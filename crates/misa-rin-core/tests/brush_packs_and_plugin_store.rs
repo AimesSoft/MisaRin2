@@ -19,19 +19,15 @@ use misa_rin_core::core_state::{
 use misa_rin_core::document::LiveDocument;
 use misa_rin_core::engine::MisaRinEngine;
 use misa_rin_core::plugin_manager::default_plugin_modal_state;
-use misa_rin_core::plugin_store::{sha256_hex, validate_package_bytes, StoreIndex};
-use misa_rin_formats::preferences::StrokePressureProfile as PrefPressureProfile;
+use misa_rin_core::plugin_store::{StoreIndex, sha256_hex, validate_package_bytes};
 use misa_rin_formats::PresetExternalResources;
+use misa_rin_formats::preferences::StrokePressureProfile as PrefPressureProfile;
 use misa_rin_protocol::misarin::{CanvasTool, Commands as _, Engine as _};
 
 fn unique_temp_dir(prefix: &str) -> PathBuf {
     static SEQ: AtomicU64 = AtomicU64::new(1);
     let n = SEQ.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!(
-        "misarin2_{prefix}_{}_{}",
-        std::process::id(),
-        n
-    ));
+    let dir = std::env::temp_dir().join(format!("misarin2_{prefix}_{}_{}", std::process::id(), n));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).expect("create temp dir");
     dir
@@ -378,7 +374,11 @@ fn test_plugin_store_brush_upload_and_install_mrb_and_kpp() {
 
     let index_raw = fs::read_to_string(mock_repo.join("plugins.json")).unwrap();
     let index: StoreIndex = serde_json::from_str(&index_raw).expect("parse updated plugins.json");
-    assert_eq!(index.plugins.len(), 4, "expected 1 existing + 3 brush packs");
+    assert_eq!(
+        index.plugins.len(),
+        4,
+        "expected 1 existing + 3 brush packs"
+    );
 
     let expected_specs = [
         ("my-misarin-pen", "My MisaRin Pen", "mrb", 1u32),
@@ -597,7 +597,10 @@ fn test_multi_brush_pack_plugin_full_lifecycle() {
         "disabled brush pack presets must be removed from brush_library"
     );
     assert!(
-        state_disabled.brushes.iter().any(|b| b.id == user_custom_id),
+        state_disabled
+            .brushes
+            .iter()
+            .any(|b| b.id == user_custom_id),
         "user custom brush must survive disabling brush pack"
     );
     for bid in &builtin_ids {
@@ -641,14 +644,18 @@ fn test_multi_brush_pack_plugin_full_lifecycle() {
         .expect("uninstall brush pack");
     let state_uninstalled = engine_restarted.state();
     assert_eq!(state_uninstalled.brushes.len(), baseline_count);
-    assert!(state_uninstalled
-        .brushes
-        .iter()
-        .all(|b| b.pack_id != "multi-brush-suite"));
-    assert!(state_uninstalled
-        .brushes
-        .iter()
-        .any(|b| b.id == user_custom_id));
+    assert!(
+        state_uninstalled
+            .brushes
+            .iter()
+            .all(|b| b.pack_id != "multi-brush-suite")
+    );
+    assert!(
+        state_uninstalled
+            .brushes
+            .iter()
+            .any(|b| b.id == user_custom_id)
+    );
 
     let _ = fs::remove_dir_all(&tmp);
 }
@@ -661,10 +668,20 @@ fn test_airbrush_eraser_mouse_simulated_pressure_and_stylus_erase_clearly() {
     core.active_doc_index = 0;
 
     let (eraser_preset, _) = core
-        .import_kpp_bytes_into_library(&make_airbrush_eraser_kpp(), Some("Airbrush_eraser.kpp"), None)
+        .import_kpp_bytes_into_library(
+            &make_airbrush_eraser_kpp(),
+            Some("Airbrush_eraser.kpp"),
+            None,
+        )
         .expect("import Airbrush_eraser");
-    assert!(eraser_preset.is_eraser, "Airbrush_eraser must have is_eraser=true");
-    assert_eq!(eraser_preset.paint_mode, 1, "Airbrush_eraser must use BuildUp");
+    assert!(
+        eraser_preset.is_eraser,
+        "Airbrush_eraser must have is_eraser=true"
+    );
+    assert_eq!(
+        eraser_preset.paint_mode, 1,
+        "Airbrush_eraser must use BuildUp"
+    );
     assert!(eraser_preset.hfade <= 0.001 && eraser_preset.vfade <= 0.001);
     assert!(eraser_preset.size_dynamics_enabled);
     assert!(eraser_preset.opacity_dynamics_enabled);
@@ -975,7 +992,9 @@ fn test_soft_airbrush_and_blend_mode_brushes_visibility_and_preview() {
 #[test]
 fn test_import_and_render_external_brush_packs_dir() {
     let Ok(raw_root) = std::env::var("MISARIN_EXTERNAL_BRUSH_PACKS_DIR") else {
-        eprintln!("Skipping external brush packs corpus test: MISARIN_EXTERNAL_BRUSH_PACKS_DIR not set");
+        eprintln!(
+            "Skipping external brush packs corpus test: MISARIN_EXTERNAL_BRUSH_PACKS_DIR not set"
+        );
         return;
     };
     let root = PathBuf::from(raw_root.trim());
@@ -1070,7 +1089,10 @@ fn test_import_and_render_external_brush_packs_dir() {
     let mut imported_ids: Vec<(String, String)> = Vec::new();
 
     for bpath in &bundle_paths {
-        let bname = bpath.file_name().and_then(|s| s.to_str()).unwrap_or("pack.bundle");
+        let bname = bpath
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("pack.bundle");
         let bytes = fs::read(bpath).expect("read bundle");
         let (presets, _pat_cnt, warnings) = core
             .import_kpp_bundle_bytes_into_library(&bytes, Some(bname), Some(&global_resources))
@@ -1163,11 +1185,7 @@ fn test_import_and_render_external_brush_packs_dir() {
         if !non_empty_preview {
             preview_failures.push(format!(
                 "{} ({origin}) [eng={eng}, eraser={}, smudge={}, op={:.2}, fl={:.2}]",
-                preset.name,
-                preset.is_eraser,
-                preset.smudge_enabled,
-                preset.opacity,
-                preset.flow,
+                preset.name, preset.is_eraser, preset.smudge_enabled, preset.opacity, preset.flow,
             ));
         }
     }

@@ -1545,7 +1545,11 @@ pub fn streamline_switch(app: misarin::Client) -> impl View {
 /// The active highlight and draft synchronization are local to the slider.
 /// Keep pointer down/up from invalidating the surrounding tool options.
 #[component]
-pub fn brush_size_background(app: misarin::Client, tool: CanvasTool, #[session] draft: StudioDraft) -> impl View {
+pub fn brush_size_background(
+    app: misarin::Client,
+    tool: CanvasTool,
+    #[session] draft: StudioDraft,
+) -> impl View {
     ui! {
         Stack {
             if tool == CanvasTool::Pen {
@@ -2689,7 +2693,10 @@ pub fn selection_options_inline(app: misarin::Client) -> impl View {
 
 /// SelectionPen dedicated inline controls (Add/Erase mode, scrubbable size track, Deselect).
 #[component]
-pub fn selection_pen_options_inline(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
+pub fn selection_pen_options_inline(
+    app: misarin::Client,
+    #[session] draft: StudioDraft,
+) -> impl View {
     ui! {
         Stack {
             Row(gap: 8, align: center) {

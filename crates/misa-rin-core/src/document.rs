@@ -37,14 +37,15 @@ fn parallel_dirty_region(width: usize, height: usize) -> bool {
 
 use bern::media::MediaSource;
 use misa_rin_creative::{
+    CanvasBounds, CanvasTextAlign as CreativeTextAlign, CanvasTextData as CreativeTextData,
+    CanvasTextOrientation as CreativeTextOrientation, CurveControlPoint, CurveInterpolationMode,
+    CurvePenPath, FreeTransformState, PerspectiveGuide,
+    PerspectiveGuideMode as CreativePerspectiveMode, Point2, Rect2D, RenderedTextBitmap,
+    Scene3dProxyMode, ShapeGenerator, ShapeToolVariant, SplatterSprayEngine, SplatterSpraySettings,
+    StrokeStabilizer, TextEngine, TextLayoutGeometry, VirtualPressure,
     bake_screen_proxy_to_paint_sublayer, composite_paint_sublayers,
     composite_stroke_proxy_with_gbuffer, compute_perspective_guide_from_camera,
-    project_paint_sublayer_unlit_to_canvas, CanvasBounds, CanvasTextAlign as CreativeTextAlign,
-    CanvasTextData as CreativeTextData, CanvasTextOrientation as CreativeTextOrientation,
-    CurveControlPoint, CurveInterpolationMode, CurvePenPath, FreeTransformState, PerspectiveGuide,
-    PerspectiveGuideMode as CreativePerspectiveMode, Point2, Rect2D, RenderedTextBitmap,
-    Scene3dProxyMode, ShapeGenerator, ShapeToolVariant, SplatterSprayEngine,
-    SplatterSpraySettings, StrokeStabilizer, TextEngine, TextLayoutGeometry, VirtualPressure,
+    project_paint_sublayer_unlit_to_canvas,
 };
 use misa_rin_engine::{
     api::{
@@ -55,37 +56,37 @@ use misa_rin_engine::{
     blend::blend_brush_pixel,
     brush_math::{StrokePaintMode, StrokeSpeedSmoother},
     cpu_brush::{
-        cpu_brush_draw_dabs_buildup_ex, cpu_brush_draw_dabs_wash_ex, cpu_brush_draw_smudge_ex,
-        cpu_brush_draw_points_ex, cpu_brush_draw_points_wash_ex, cpu_brush_draw_spray_ex,
-        cpu_brush_fill_polygon, cpu_brush_sample_segment_points_with_residual,
-        cpu_brush_single_stamp_point, BrushDab, BrushRenderExtras, BrushTarget, BrushWashTileStore,
-        FlatBrushWashStore, MaskedBrushTip, PatternTexture, SmudgeBrushParams, SmudgeStrokeState,
-        StampPoint, WashTileStore,
+        BrushDab, BrushRenderExtras, BrushTarget, BrushWashTileStore, FlatBrushWashStore,
+        MaskedBrushTip, PatternTexture, SmudgeBrushParams, SmudgeStrokeState, StampPoint,
+        WashTileStore, cpu_brush_draw_dabs_buildup_ex, cpu_brush_draw_dabs_wash_ex,
+        cpu_brush_draw_points_ex, cpu_brush_draw_points_wash_ex, cpu_brush_draw_smudge_ex,
+        cpu_brush_draw_spray_ex, cpu_brush_fill_polygon,
+        cpu_brush_sample_segment_points_with_residual, cpu_brush_single_stamp_point,
     },
 };
 use misa_rin_formats::{
     blend::{argb_to_rgba, blend_argb, build_layer_argb, rgba_to_argb},
     brush_library::{BrushDynamics, BrushPreset},
     color_range::{count_layer_colors, reduce_color_range},
-    export::{resize_rgba, ResampleFilter},
+    export::{ResampleFilter, resize_rgba},
     rin::{
-        generate_layer_id, generate_project_id, now_micros, CanvasCreationLogic,
-        CanvasLayerBlendMode, CanvasLayerData, CanvasSettings, CanvasTextAlign as RinTextAlign,
-        CanvasTextData as RinTextData, CanvasTextOrientation as RinTextOrientation,
-        PerspectiveGuideMode as RinPerspectiveMode, PerspectiveGuideState, PointF, ProjectDocument,
+        CanvasCreationLogic, CanvasLayerBlendMode, CanvasLayerData, CanvasSettings,
+        CanvasTextAlign as RinTextAlign, CanvasTextData as RinTextData,
+        CanvasTextOrientation as RinTextOrientation, PerspectiveGuideMode as RinPerspectiveMode,
+        PerspectiveGuideState, PointF, ProjectDocument, generate_layer_id, generate_project_id,
+        now_micros,
     },
 };
 use misa_rin_protocol::misarin::{
     BlendMode, CanvasAnchor, FilterKind, FilterSessionState, FreeTransformViewState, LayerSummary,
-    PerspectiveMode, PerspectiveState, ResampleMode, SelectionShape,
-    SelectionState, ShapeVariant, SwallowColorLineMode, SymmetryMode, SymmetryState, TextAlign,
-    TextOrientation,
+    PerspectiveMode, PerspectiveState, ResampleMode, SelectionShape, SelectionState, ShapeVariant,
+    SwallowColorLineMode, SymmetryMode, SymmetryState, TextAlign, TextOrientation,
 };
 
 use crate::mem_images;
 use crate::scene3d_layer::{
-    extract_changed_uv_tiles, params_require_gbuffer_rebuild, union_xywh, Active3dStrokeProxy,
-    Scene3dLayerState, Scene3dMetaDelta, Scene3dMetaSnapshot, Scene3dPaintTileDelta,
+    Active3dStrokeProxy, Scene3dLayerState, Scene3dMetaDelta, Scene3dMetaSnapshot,
+    Scene3dPaintTileDelta, extract_changed_uv_tiles, params_require_gbuffer_rebuild, union_xywh,
 };
 use crate::vector_pen::VectorPenState;
 
@@ -269,7 +270,9 @@ impl LiveLayer {
             return;
         }
         self.content_bbox = match self.content_bbox {
-            Some((ax0, ay0, ax1, ay1)) => Some((ax0.min(cx0), ay0.min(cy0), ax1.max(cx1), ay1.max(cy1))),
+            Some((ax0, ay0, ax1, ay1)) => {
+                Some((ax0.min(cx0), ay0.min(cy0), ax1.max(cx1), ay1.max(cy1)))
+            }
             None => Some((cx0, cy0, cx1, cy1)),
         };
     }
@@ -313,7 +316,12 @@ impl LiveLayer {
             }
         }
         self.content_bbox = if found {
-            Some((min_x as u32, min_y as u32, (max_x + 1) as u32, (max_y + 1) as u32))
+            Some((
+                min_x as u32,
+                min_y as u32,
+                (max_x + 1) as u32,
+                (max_y + 1) as u32,
+            ))
         } else {
             None
         };
@@ -514,7 +522,11 @@ impl BrushDrawParams {
             alpha_lock,
             masked_brush,
             pattern,
-            rgba_tip: if effective_erase { None } else { assets.rgba_tip },
+            rgba_tip: if effective_erase {
+                None
+            } else {
+                assets.rgba_tip
+            },
             extra_masks: extra_masks_slices,
             frame_selection_mode: assets.frame_selection_mode,
         }
@@ -951,7 +963,12 @@ impl BrushWashTileStore for StrokeTileRecorder {
     }
 
     #[inline]
-    fn tile_row_alpha16_mut(&mut self, tx: u32, ty: u32, ly: usize) -> Option<(&[u32], &mut [u16])> {
+    fn tile_row_alpha16_mut(
+        &mut self,
+        tx: u32,
+        ty: u32,
+        ly: usize,
+    ) -> Option<(&[u32], &mut [u16])> {
         let grid_idx = (ty as usize)
             .saturating_mul(self.tiles_x as usize)
             .saturating_add(tx as usize);
@@ -1446,11 +1463,12 @@ impl LiveDocument {
         let height = height.clamp(1, 16000);
         // Promote 24-bit non-zero RGB colors (missing alpha byte) to opaque ARGB while
         // preserving explicit 0x0000_0000 (transparent canvas).
-        let background_color = if (background_color >> 24) == 0 && (background_color & 0x00FF_FFFF) != 0 {
-            0xFF00_0000 | background_color
-        } else {
-            background_color
-        };
+        let background_color =
+            if (background_color >> 24) == 0 && (background_color & 0x00FF_FFFF) != 0 {
+                0xFF00_0000 | background_color
+            } else {
+                background_color
+            };
         let now = now_micros();
         let bg = LiveLayer::filled(
             crate::i18n::default_background_layer_name(locale_tag),
@@ -1458,7 +1476,11 @@ impl LiveDocument {
             height,
             background_color,
         );
-        let top = LiveLayer::blank(crate::i18n::default_layer_name(locale_tag, 2), width, height);
+        let top = LiveLayer::blank(
+            crate::i18n::default_layer_name(locale_tag, 2),
+            width,
+            height,
+        );
         let selected_layer_id = top.id.clone();
 
         Self {
@@ -1840,12 +1862,9 @@ impl LiveDocument {
             return;
         }
         let union = |cur: Option<(u32, u32, u32, u32)>| match cur {
-            Some((ax0, ay0, ax1, ay1)) => Some((
-                ax0.min(cx0),
-                ay0.min(cy0),
-                ax1.max(cx1),
-                ay1.max(cy1),
-            )),
+            Some((ax0, ay0, ax1, ay1)) => {
+                Some((ax0.min(cx0), ay0.min(cy0), ax1.max(cx1), ay1.max(cy1)))
+            }
             None => Some((cx0, cy0, cx1, cy1)),
         };
         self.dirty_rect = union(self.dirty_rect);
@@ -1956,8 +1975,7 @@ impl LiveDocument {
         self.selection_mask.is_some()
             || self.selection_preview.is_some()
             || !self.polygon_selection_points.is_empty()
-            || (self.perspective.visible
-                && self.perspective.mode != CreativePerspectiveMode::Off)
+            || (self.perspective.visible && self.perspective.mode != CreativePerspectiveMode::Off)
             || self.perspective_pen_preview.is_some()
             || self.free_transform.is_some()
             || !self.curve_pen.points().is_empty()
@@ -2114,11 +2132,7 @@ impl LiveDocument {
     }
 
     /// Push a lightweight selection mask delta onto `undo_stack`.
-    pub fn push_selection_undo(
-        &mut self,
-        before_mask: Option<Arc<Vec<u8>>>,
-        history_limit: usize,
-    ) {
+    pub fn push_selection_undo(&mut self, before_mask: Option<Arc<Vec<u8>>>, history_limit: usize) {
         if self.tile_undo_recorder.is_some() {
             let _ = self.commit_tile_undo(history_limit);
         }
@@ -2130,11 +2144,7 @@ impl LiveDocument {
     }
 
     /// Push a lightweight perspective guide delta onto `undo_stack`.
-    pub fn push_perspective_undo(
-        &mut self,
-        before_guide: PerspectiveGuide,
-        history_limit: usize,
-    ) {
+    pub fn push_perspective_undo(&mut self, before_guide: PerspectiveGuide, history_limit: usize) {
         if self.tile_undo_recorder.is_some() {
             let _ = self.commit_tile_undo(history_limit);
         }
@@ -2187,8 +2197,11 @@ impl LiveDocument {
         // A very large shared layer can take longer to detach than a quick
         // tap lasts. Never speculate on small, unique or mobile canvases.
         let size = self.width as u64 * self.height as u64;
-        if !cfg!(any(target_os = "windows", target_os = "macos", target_os = "linux"))
-            || !(16_777_216..=33_554_432).contains(&size)
+        if !cfg!(any(
+            target_os = "windows",
+            target_os = "macos",
+            target_os = "linux"
+        )) || !(16_777_216..=33_554_432).contains(&size)
             || self.active_stroke.is_some()
         {
             return None;
@@ -2227,8 +2240,7 @@ impl LiveDocument {
 
     fn update_brush_target(&mut self, layer_id: &str) {
         if let Some(shared) = &self.shared_brush
-            && (shared.layer_id != layer_id
-                || (self.brush_preview.is_none() && shared.can_merge()))
+            && (shared.layer_id != layer_id || (self.brush_preview.is_none() && shared.can_merge()))
         {
             self.finish_shared_brush();
         }
@@ -2257,13 +2269,12 @@ impl LiveDocument {
                 // Offline action replay can complete before a display pull.
                 shared.copy.prepare();
             }
-            let mut pixels = if rayon::current_thread_index().is_some()
-                && shared.copy.ready.get().is_none()
-            {
-                shared.source.to_vec()
-            } else {
-                std::mem::take(&mut *shared.copy.ready.wait().lock().unwrap())
-            };
+            let mut pixels =
+                if rayon::current_thread_index().is_some() && shared.copy.ready.get().is_none() {
+                    shared.source.to_vec()
+                } else {
+                    std::mem::take(&mut *shared.copy.ready.wait().lock().unwrap())
+                };
             SharedBrush::write_rows(&shared.rows, &mut pixels, self.width as usize);
             layer.pixels = Arc::new(pixels);
         }
@@ -2322,7 +2333,10 @@ impl LiveDocument {
             return;
         };
         let layer_pixels = self.layers[idx].pixels.as_slice();
-        let shared = self.shared_brush.as_ref().filter(|s| s.layer_id == layer_id);
+        let shared = self
+            .shared_brush
+            .as_ref()
+            .filter(|s| s.layer_id == layer_id);
         let canvas_w = self.width as usize;
         let canvas_h = self.height as usize;
         if layer_pixels.len() < canvas_w.saturating_mul(canvas_h) {
@@ -2494,7 +2508,9 @@ impl LiveDocument {
         let mut uy1 = 0u32;
         {
             let mut target = SharedBrush::target(
-                &mut self.shared_brush, &mut self.layers[idx], self.brush_preview.is_some(),
+                &mut self.shared_brush,
+                &mut self.layers[idx],
+                self.brush_preview.is_some(),
             );
             if !target.fits(canvas_w.saturating_mul(canvas_h), self.height) {
                 return None;
@@ -2571,8 +2587,15 @@ impl LiveDocument {
         let mut uy1 = 0u32;
         {
             let layer = &mut self.layers[idx];
-            let mut dst = if pending { None } else { Some(layer.pixels_mut_raw()) };
-            if dst.as_ref().is_some_and(|p| p.len() < canvas_w.saturating_mul(canvas_h)) {
+            let mut dst = if pending {
+                None
+            } else {
+                Some(layer.pixels_mut_raw())
+            };
+            if dst
+                .as_ref()
+                .is_some_and(|p| p.len() < canvas_w.saturating_mul(canvas_h))
+            {
                 self.sync_dirty_from_revision();
                 return false;
             }
@@ -2683,7 +2706,10 @@ impl LiveDocument {
     /// union dirty rect of the touched tiles (`< 0.2ms`, keeping `Arc::strong_count == 1`).
     /// Returns `Err(delta)` untouched if the target layer is missing or dimensions mismatch
     /// so callers never silently swallow a history entry.
-    fn apply_tile_delta(&mut self, mut delta: PixelTileDelta) -> Result<PixelTileDelta, PixelTileDelta> {
+    fn apply_tile_delta(
+        &mut self,
+        mut delta: PixelTileDelta,
+    ) -> Result<PixelTileDelta, PixelTileDelta> {
         if delta.width != self.width || delta.height != self.height {
             return Err(delta);
         }
@@ -2845,7 +2871,8 @@ impl LiveDocument {
             let old_bbox = s3d
                 .last_rendered_bbox
                 .or_else(|| s3d.gbuffer.as_ref().map(|g| g.bbox));
-            let scene_graph_changed = s3d.show_parent_figure_head != delta.meta.show_parent_figure_head
+            let scene_graph_changed = s3d.show_parent_figure_head
+                != delta.meta.show_parent_figure_head
                 || s3d.head_attach_transform != delta.meta.head_attach_transform
                 || s3d.extra_nodes.len() != delta.meta.extra_nodes.len()
                 || s3d
@@ -3342,11 +3369,8 @@ impl LiveDocument {
         let Some(s3d) = layer.scene_3d.as_deref() else {
             return Err("当前选中图层不是 3D 图层".to_string());
         };
-        let synced = compute_perspective_guide_from_camera(
-            &s3d.params.camera,
-            self.width,
-            self.height,
-        );
+        let synced =
+            compute_perspective_guide_from_camera(&s3d.params.camera, self.width, self.height);
         let before = sanitize_perspective_guide(&self.perspective);
         self.perspective.mode = match synced.mode {
             1 => CreativePerspectiveMode::OnePoint,
@@ -3754,14 +3778,16 @@ impl LiveDocument {
             HistoryEntry::PixelTiles(delta) => match self.apply_tile_delta(delta) {
                 Ok(_) => true,
                 Err(unapplied) => {
-                    self.undo_stack.push_back(HistoryEntry::PixelTiles(unapplied));
+                    self.undo_stack
+                        .push_back(HistoryEntry::PixelTiles(unapplied));
                     false
                 }
             },
             HistoryEntry::LayerMeta(delta) => match self.apply_layer_meta_delta(delta) {
                 Ok(_) => true,
                 Err(unapplied) => {
-                    self.undo_stack.push_back(HistoryEntry::LayerMeta(unapplied));
+                    self.undo_stack
+                        .push_back(HistoryEntry::LayerMeta(unapplied));
                     false
                 }
             },
@@ -3776,7 +3802,8 @@ impl LiveDocument {
             HistoryEntry::Scene3dMeta(delta) => match self.apply_scene3d_meta_delta(delta) {
                 Ok(_) => true,
                 Err(unapplied) => {
-                    self.undo_stack.push_back(HistoryEntry::Scene3dMeta(unapplied));
+                    self.undo_stack
+                        .push_back(HistoryEntry::Scene3dMeta(unapplied));
                     false
                 }
             },
@@ -3816,14 +3843,16 @@ impl LiveDocument {
             HistoryEntry::PixelTiles(delta) => match self.apply_tile_delta(delta) {
                 Ok(swapped) => HistoryEntry::PixelTiles(swapped),
                 Err(unapplied) => {
-                    self.undo_stack.push_back(HistoryEntry::PixelTiles(unapplied));
+                    self.undo_stack
+                        .push_back(HistoryEntry::PixelTiles(unapplied));
                     return false;
                 }
             },
             HistoryEntry::LayerMeta(delta) => match self.apply_layer_meta_delta(delta) {
                 Ok(swapped) => HistoryEntry::LayerMeta(swapped),
                 Err(unapplied) => {
-                    self.undo_stack.push_back(HistoryEntry::LayerMeta(unapplied));
+                    self.undo_stack
+                        .push_back(HistoryEntry::LayerMeta(unapplied));
                     return false;
                 }
             },
@@ -3838,7 +3867,8 @@ impl LiveDocument {
             HistoryEntry::Scene3dMeta(delta) => match self.apply_scene3d_meta_delta(delta) {
                 Ok(swapped) => HistoryEntry::Scene3dMeta(swapped),
                 Err(unapplied) => {
-                    self.undo_stack.push_back(HistoryEntry::Scene3dMeta(unapplied));
+                    self.undo_stack
+                        .push_back(HistoryEntry::Scene3dMeta(unapplied));
                     return false;
                 }
             },
@@ -3943,11 +3973,7 @@ impl LiveDocument {
                 pixels: &s.source,
                 rows: &s.rows,
             }
-        } else if let Some(proxy) = l
-            .scene_3d
-            .as_ref()
-            .and_then(|s| s.active_proxy.as_deref())
-        {
+        } else if let Some(proxy) = l.scene_3d.as_ref().and_then(|s| s.active_proxy.as_deref()) {
             LayerPixelSource::Direct(proxy.preview_argb.as_slice())
         } else if let Some(tp) = active_text_preview.as_ref() {
             if tp.editing_layer_id.as_deref() == Some(l.id.as_str()) {
@@ -4166,7 +4192,8 @@ impl LiveDocument {
                     let row = y * w;
                     for x in 0..w {
                         let idx = row + x;
-                        let (c, clip) = composite_layers_step(&below_prepared, x as i32, y as i32, idx, 0, 0);
+                        let (c, clip) =
+                            composite_layers_step(&below_prepared, x as i32, y as i32, idx, 0, 0);
                         self.tier_cache.below_argb[idx] = c;
                         self.tier_cache.below_clip_alpha[idx] = clip;
                     }
@@ -4177,7 +4204,8 @@ impl LiveDocument {
                 let row = y * w;
                 for x in 0..w {
                     let idx = row + x;
-                    let (c, clip) = composite_layers_step(&below_prepared, x as i32, y as i32, idx, 0, 0);
+                    let (c, clip) =
+                        composite_layers_step(&below_prepared, x as i32, y as i32, idx, 0, 0);
                     self.tier_cache.below_argb[idx] = c;
                     self.tier_cache.below_clip_alpha[idx] = clip;
                 }
@@ -4245,7 +4273,8 @@ impl LiveDocument {
                     let row = y * w;
                     for x in 0..w {
                         let idx = row + x;
-                        let (c, _) = composite_layers_step(&above_prepared, x as i32, y as i32, idx, 0, 0);
+                        let (c, _) =
+                            composite_layers_step(&above_prepared, x as i32, y as i32, idx, 0, 0);
                         above_buf[idx] = c;
                     }
                 }
@@ -4255,7 +4284,8 @@ impl LiveDocument {
                 let row = y * w;
                 for x in 0..w {
                     let idx = row + x;
-                    let (c, _) = composite_layers_step(&above_prepared, x as i32, y as i32, idx, 0, 0);
+                    let (c, _) =
+                        composite_layers_step(&above_prepared, x as i32, y as i32, idx, 0, 0);
                     above_buf[idx] = c;
                 }
             }
@@ -4429,7 +4459,8 @@ impl LiveDocument {
                         }
                         _ => None,
                     };
-                    let rgba_slice = &mut self.composite_cache_rgba[y0 * row_stride..y1 * row_stride];
+                    let rgba_slice =
+                        &mut self.composite_cache_rgba[y0 * row_stride..y1 * row_stride];
                     let bgra_slice =
                         &mut self.composite_cache_bgra_premul[y0 * row_stride..y1 * row_stride];
                     let run_row = |y: usize, rgba_row: &mut [u8], bgra_row: &mut [u8]| {
@@ -4544,7 +4575,8 @@ impl LiveDocument {
                             ));
                         }
                     }
-                    let rgba_slice = &mut self.composite_cache_rgba[y0 * row_stride..y1 * row_stride];
+                    let rgba_slice =
+                        &mut self.composite_cache_rgba[y0 * row_stride..y1 * row_stride];
                     let bgra_slice =
                         &mut self.composite_cache_bgra_premul[y0 * row_stride..y1 * row_stride];
                     let run_row = |y: usize, rgba_row: &mut [u8], bgra_row: &mut [u8]| {
@@ -4677,7 +4709,11 @@ impl LiveDocument {
 
     /// Copy the latest composited RGBA8 pixels directly into `out_buf` without allocating an
     /// intermediate `Vec<u8>`, optionally applying horizontal mirror and B&W proof in-place.
-    pub fn write_composite_rgba_into(&mut self, out_buf: &mut [u8], apply_view_proof: bool) -> usize {
+    pub fn write_composite_rgba_into(
+        &mut self,
+        out_buf: &mut [u8],
+        apply_view_proof: bool,
+    ) -> usize {
         self.ensure_composite_cache_rgba();
         let copy_len = self.composite_cache_rgba.len().min(out_buf.len());
         out_buf[..copy_len].copy_from_slice(&self.composite_cache_rgba[..copy_len]);
@@ -4692,7 +4728,11 @@ impl LiveDocument {
             if self.black_white_preview {
                 for px in out_buf[..copy_len].chunks_exact_mut(4) {
                     // Integer BT.601 approximation (77/256, 150/256, 29/256) avoids float overhead at 120Hz.
-                    let luma = ((77u32 * px[0] as u32 + 150u32 * px[1] as u32 + 29u32 * px[2] as u32 + 128) >> 8) as u8;
+                    let luma = ((77u32 * px[0] as u32
+                        + 150u32 * px[1] as u32
+                        + 29u32 * px[2] as u32
+                        + 128)
+                        >> 8) as u8;
                     px[0] = luma;
                     px[1] = luma;
                     px[2] = luma;
@@ -4753,10 +4793,26 @@ impl LiveDocument {
         let required = (rw as usize).saturating_mul(rh as usize).saturating_mul(4);
 
         let Some(dst) = out_buf else {
-            return (-(required.min(i32::MAX as usize) as i32), w, h, dx0, sy0, rw, rh);
+            return (
+                -(required.min(i32::MAX as usize) as i32),
+                w,
+                h,
+                dx0,
+                sy0,
+                rw,
+                rh,
+            );
         };
         if dst.len() < required {
-            return (-(required.min(i32::MAX as usize) as i32), w, h, dx0, sy0, rw, rh);
+            return (
+                -(required.min(i32::MAX as usize) as i32),
+                w,
+                h,
+                dx0,
+                sy0,
+                rw,
+                rh,
+            );
         }
 
         // Composite only the pending dirty region in `composite_cache_rgba` & `composite_cache_bgra_premul`.
@@ -4810,8 +4866,8 @@ impl LiveDocument {
                     let g = cache[s_off + 1];
                     let b = cache[s_off + 2];
                     let a = cache[s_off + 3];
-                    let luma =
-                        ((77u32 * r as u32 + 150u32 * g as u32 + 29u32 * b as u32 + 128) >> 8) as u8;
+                    let luma = ((77u32 * r as u32 + 150u32 * g as u32 + 29u32 * b as u32 + 128)
+                        >> 8) as u8;
                     let d_off = col * 4;
                     if a == 255 {
                         dst_row_slice[d_off] = luma;
@@ -4839,7 +4895,8 @@ impl LiveDocument {
                     .enumerate()
                     .for_each(|(row, dst_row_slice)| convert_row(row, dst_row_slice));
             } else {
-                for (row, dst_row_slice) in dst[..required].chunks_exact_mut(row_bytes).enumerate() {
+                for (row, dst_row_slice) in dst[..required].chunks_exact_mut(row_bytes).enumerate()
+                {
                     convert_row(row, dst_row_slice);
                 }
             }
@@ -4981,8 +5038,8 @@ impl LiveDocument {
                     let g = cache[s_off + 1];
                     let b = cache[s_off + 2];
                     let a = cache[s_off + 3];
-                    let luma =
-                        ((77u32 * r as u32 + 150u32 * g as u32 + 29u32 * b as u32 + 128) >> 8) as u8;
+                    let luma = ((77u32 * r as u32 + 150u32 * g as u32 + 29u32 * b as u32 + 128)
+                        >> 8) as u8;
                     let d_off = col * 4;
                     dst_row_slice[d_off] = luma;
                     dst_row_slice[d_off + 1] = luma;
@@ -4997,7 +5054,8 @@ impl LiveDocument {
                     .enumerate()
                     .for_each(|(row, dst_row_slice)| convert_row(row, dst_row_slice));
             } else {
-                for (row, dst_row_slice) in dst[..required].chunks_exact_mut(row_bytes).enumerate() {
+                for (row, dst_row_slice) in dst[..required].chunks_exact_mut(row_bytes).enumerate()
+                {
                     convert_row(row, dst_row_slice);
                 }
             }
@@ -5190,7 +5248,15 @@ impl LiveDocument {
             params.snap_to_pixel,
             custom_mask.is_some(),
         );
-        self.draw_brush_points_ex(layer_id, &[pt], color_argb, params, erase, custom_mask, assets)
+        self.draw_brush_points_ex(
+            layer_id,
+            &[pt],
+            color_argb,
+            params,
+            erase,
+            custom_mask,
+            assets,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -5306,7 +5372,15 @@ impl LiveDocument {
         if batch.is_empty() {
             return true;
         }
-        self.draw_brush_points_ex(layer_id, &batch, color_argb, params, erase, custom_mask, assets)
+        self.draw_brush_points_ex(
+            layer_id,
+            &batch,
+            color_argb,
+            params,
+            erase,
+            custom_mask,
+            assets,
+        )
     }
 
     /// Rasterize a batch of evaluated brush dabs using 16-bit Wash alpha-darken mode
@@ -5410,7 +5484,8 @@ impl LiveDocument {
         let mut max_x = f32::NEG_INFINITY;
         let mut max_y = f32::NEG_INFINITY;
         for d in dabs {
-            if !d.x.is_finite() || !d.y.is_finite() || !d.diameter.is_finite() || d.diameter <= 0.0 {
+            if !d.x.is_finite() || !d.y.is_finite() || !d.diameter.is_finite() || d.diameter <= 0.0
+            {
                 continue;
             }
             let r = (d.diameter * 0.5).max(0.5);
@@ -5439,7 +5514,8 @@ impl LiveDocument {
         };
         self.record_tile_undo_rect(layer_id, rx0, ry0, rx1, ry1);
 
-        let overlay_backdrop = if params.smudge_enabled && !effective_erase && params.smudge_overlay {
+        let overlay_backdrop = if params.smudge_enabled && !effective_erase && params.smudge_overlay
+        {
             // Freeze the same visible layers for this entire batch. Include a
             // one-texel halo for the bilinear neighbours at the brush edge.
             let x0 = rx0.saturating_sub(1).clamp(0, w as i32) as usize;
@@ -5456,46 +5532,22 @@ impl LiveDocument {
         let sel = self.selection_mask.as_deref().map(|m| m.as_slice());
         let use_wash = params.use_wash_mode();
 
-        let ok = if params.smudge_enabled && !effective_erase {
-            let mut local_smudge = SmudgeStrokeState::default();
-            let state_ref = smudge_state.unwrap_or(&mut local_smudge);
-            let smudge_params = SmudgeBrushParams {
-                smudge_rate: params.smudge_rate,
-                color_rate: params.color_rate,
-                dulling: params.smudge_dulling,
-                overlay: params.smudge_overlay,
-            };
-            let pixels = SharedBrush::target(
-                &mut self.shared_brush, &mut self.layers[idx], self.brush_preview.is_some(),
-            );
-            cpu_brush_draw_smudge_ex(
-                pixels,
-                w,
-                h,
-                dabs,
-                color_argb,
-                params.opacity,
-                params.shape,
-                params.antialias_level,
-                cm,
-                sel,
-                &extras,
-                smudge_params,
-                overlay_backdrop,
-                state_ref,
-            )
-        } else if use_wash {
-            if self
-                .tile_undo_recorder
-                .as_ref()
-                .is_some_and(|rec| rec.layer_id == layer_id && rec.width == w && rec.height == h)
-            {
-                let rec = self.tile_undo_recorder.as_mut().unwrap();
-                rec.ensure_wash_alpha16_tiles();
+        let ok =
+            if params.smudge_enabled && !effective_erase {
+                let mut local_smudge = SmudgeStrokeState::default();
+                let state_ref = smudge_state.unwrap_or(&mut local_smudge);
+                let smudge_params = SmudgeBrushParams {
+                    smudge_rate: params.smudge_rate,
+                    color_rate: params.color_rate,
+                    dulling: params.smudge_dulling,
+                    overlay: params.smudge_overlay,
+                };
                 let pixels = SharedBrush::target(
-                    &mut self.shared_brush, &mut self.layers[idx], self.brush_preview.is_some(),
+                    &mut self.shared_brush,
+                    &mut self.layers[idx],
+                    self.brush_preview.is_some(),
                 );
-                cpu_brush_draw_dabs_wash_ex(
+                cpu_brush_draw_smudge_ex(
                     pixels,
                     w,
                     h,
@@ -5504,24 +5556,81 @@ impl LiveDocument {
                     params.opacity,
                     params.shape,
                     params.antialias_level,
-                    effective_erase,
-                    params.creamy_alpha_darken,
                     cm,
                     sel,
-                    params.screentone_enabled,
-                    params.screentone_spacing,
-                    params.screentone_dot_size,
-                    params.screentone_rotation,
-                    params.screentone_softness,
-                    params.screentone_shape,
-                    dab_colors,
                     &extras,
-                    rec,
+                    smudge_params,
+                    overlay_backdrop,
+                    state_ref,
                 )
+            } else if use_wash {
+                if self.tile_undo_recorder.as_ref().is_some_and(|rec| {
+                    rec.layer_id == layer_id && rec.width == w && rec.height == h
+                }) {
+                    let rec = self.tile_undo_recorder.as_mut().unwrap();
+                    rec.ensure_wash_alpha16_tiles();
+                    let pixels = SharedBrush::target(
+                        &mut self.shared_brush,
+                        &mut self.layers[idx],
+                        self.brush_preview.is_some(),
+                    );
+                    cpu_brush_draw_dabs_wash_ex(
+                        pixels,
+                        w,
+                        h,
+                        dabs,
+                        color_argb,
+                        params.opacity,
+                        params.shape,
+                        params.antialias_level,
+                        effective_erase,
+                        params.creamy_alpha_darken,
+                        cm,
+                        sel,
+                        params.screentone_enabled,
+                        params.screentone_spacing,
+                        params.screentone_dot_size,
+                        params.screentone_rotation,
+                        params.screentone_softness,
+                        params.screentone_shape,
+                        dab_colors,
+                        &extras,
+                        rec,
+                    )
+                } else {
+                    let pixels = self.layers[idx].pixels_mut_raw();
+                    let mut flat = FlatBrushWashStore::from_pixels(pixels, w, h);
+                    cpu_brush_draw_dabs_wash_ex(
+                        pixels,
+                        w,
+                        h,
+                        dabs,
+                        color_argb,
+                        params.opacity,
+                        params.shape,
+                        params.antialias_level,
+                        effective_erase,
+                        params.creamy_alpha_darken,
+                        cm,
+                        sel,
+                        params.screentone_enabled,
+                        params.screentone_spacing,
+                        params.screentone_dot_size,
+                        params.screentone_rotation,
+                        params.screentone_softness,
+                        params.screentone_shape,
+                        dab_colors,
+                        &extras,
+                        &mut flat,
+                    )
+                }
             } else {
-                let pixels = self.layers[idx].pixels_mut_raw();
-                let mut flat = FlatBrushWashStore::from_pixels(pixels, w, h);
-                cpu_brush_draw_dabs_wash_ex(
+                let pixels = SharedBrush::target(
+                    &mut self.shared_brush,
+                    &mut self.layers[idx],
+                    self.brush_preview.is_some(),
+                );
+                cpu_brush_draw_dabs_buildup_ex(
                     pixels,
                     w,
                     h,
@@ -5531,7 +5640,6 @@ impl LiveDocument {
                     params.shape,
                     params.antialias_level,
                     effective_erase,
-                    params.creamy_alpha_darken,
                     cm,
                     sel,
                     params.screentone_enabled,
@@ -5542,35 +5650,8 @@ impl LiveDocument {
                     params.screentone_shape,
                     dab_colors,
                     &extras,
-                    &mut flat,
                 )
-            }
-        } else {
-            let pixels = SharedBrush::target(
-                &mut self.shared_brush, &mut self.layers[idx], self.brush_preview.is_some(),
-            );
-            cpu_brush_draw_dabs_buildup_ex(
-                pixels,
-                w,
-                h,
-                dabs,
-                color_argb,
-                params.opacity,
-                params.shape,
-                params.antialias_level,
-                effective_erase,
-                cm,
-                sel,
-                params.screentone_enabled,
-                params.screentone_spacing,
-                params.screentone_dot_size,
-                params.screentone_rotation,
-                params.screentone_softness,
-                params.screentone_shape,
-                dab_colors,
-                &extras,
-            )
-        };
+            };
         self.layers[idx].overflow = None;
         self.layers[idx].thumb_dirty = true;
         if !effective_erase
@@ -5692,7 +5773,9 @@ impl LiveDocument {
             let rec = self.tile_undo_recorder.as_mut().unwrap();
             rec.ensure_wash_tiles();
             let pixels = SharedBrush::target(
-                &mut self.shared_brush, &mut self.layers[idx], self.brush_preview.is_some(),
+                &mut self.shared_brush,
+                &mut self.layers[idx],
+                self.brush_preview.is_some(),
             );
             cpu_brush_draw_points_wash_ex(
                 pixels,
@@ -5717,7 +5800,9 @@ impl LiveDocument {
             )
         } else {
             let pixels = SharedBrush::target(
-                &mut self.shared_brush, &mut self.layers[idx], self.brush_preview.is_some(),
+                &mut self.shared_brush,
+                &mut self.layers[idx],
+                self.brush_preview.is_some(),
             );
             cpu_brush_draw_points_ex(
                 pixels,
@@ -5872,7 +5957,9 @@ impl LiveDocument {
                 ..BrushRenderExtras::default()
             };
             let pixels = SharedBrush::target(
-                &mut self.shared_brush, &mut self.layers[idx], self.brush_preview.is_some(),
+                &mut self.shared_brush,
+                &mut self.layers[idx],
+                self.brush_preview.is_some(),
             );
             let pass1 = cpu_brush_draw_points_ex(
                 pixels,
@@ -5896,7 +5983,9 @@ impl LiveDocument {
                 &extras,
             );
             let pixels = SharedBrush::target(
-                &mut self.shared_brush, &mut self.layers[idx], self.brush_preview.is_some(),
+                &mut self.shared_brush,
+                &mut self.layers[idx],
+                self.brush_preview.is_some(),
             );
             let pass2 = cpu_brush_draw_points_ex(
                 pixels,
@@ -6014,7 +6103,9 @@ impl LiveDocument {
             );
             if pass1 {
                 let mut pixels = SharedBrush::target(
-                    &mut self.shared_brush, &mut self.layers[idx], self.brush_preview.is_some(),
+                    &mut self.shared_brush,
+                    &mut self.layers[idx],
+                    self.brush_preview.is_some(),
                 );
                 let cw = w as usize;
                 let bw_u = bw as usize;
@@ -6107,7 +6198,15 @@ impl LiveDocument {
                 assets,
             )
         } else {
-            self.draw_brush_points_ex(layer_id, points, color_argb, params, erase, custom_mask, assets)
+            self.draw_brush_points_ex(
+                layer_id,
+                points,
+                color_argb,
+                params,
+                erase,
+                custom_mask,
+                assets,
+            )
         }
     }
 
@@ -6170,19 +6269,7 @@ impl LiveDocument {
         let ok = {
             let pixels = self.layers[idx].pixels_mut_raw();
             cpu_brush_draw_spray_ex(
-                pixels,
-                w,
-                h,
-                &points,
-                color_argb,
-                0,
-                1,
-                softness,
-                erase,
-                true,
-                sel,
-                0,
-                alpha_lock,
+                pixels, w, h, &points, color_argb, 0, 1, softness, erase, true, sel, 0, alpha_lock,
             )
         };
         self.layers[idx].overflow = None;
@@ -6278,7 +6365,8 @@ impl LiveDocument {
                 if sx < s_min_x || sy < s_min_y || sx > s_max_x || sy > s_max_y {
                     continue;
                 }
-                let s_px = src_patch[((sy - s_min_y) as usize) * patch_w + ((sx - s_min_x) as usize)];
+                let s_px =
+                    src_patch[((sy - s_min_y) as usize) * patch_w + ((sx - s_min_x) as usize)];
                 let d_px = dst[p_idx];
                 let dst_a = d_px & 0xFF00_0000;
                 if alpha_lock && (dst_a == 0 || (s_px >> 24) == 0) {
@@ -6457,10 +6545,7 @@ impl LiveDocument {
         if is_3d_layer && self.selection_mask.is_none() {
             let doc_w = self.width;
             let doc_h = self.height;
-            if start_x < 0
-                || start_y < 0
-                || (start_x as u32) >= doc_w
-                || (start_y as u32) >= doc_h
+            if start_x < 0 || start_y < 0 || (start_x as u32) >= doc_w || (start_y as u32) >= doc_h
             {
                 return false;
             }
@@ -6535,7 +6620,15 @@ impl LiveDocument {
                 } else {
                     None
                 };
-                (sub_idx, paint_w, paint_h, uv_x, uv_y, sublayer_pixels, sample_pixels)
+                (
+                    sub_idx,
+                    paint_w,
+                    paint_h,
+                    uv_x,
+                    uv_y,
+                    sublayer_pixels,
+                    sample_pixels,
+                )
             };
 
             let (sub_idx, paint_w, paint_h, uv_x, uv_y, sublayer_pixels, sample_pixels) =
@@ -6650,7 +6743,9 @@ impl LiveDocument {
                 {
                     let _ = s3d.render_full(w, h);
                 }
-                if let (Some(gb), Some(sub_idx)) = (s3d.gbuffer.as_ref(), s3d.active_sublayer_index()) {
+                if let (Some(gb), Some(sub_idx)) =
+                    (s3d.gbuffer.as_ref(), s3d.active_sublayer_index())
+                {
                     project_paint_sublayer_unlit_to_canvas(
                         gb,
                         s3d.paint_layers[sub_idx].pixels.as_slice(),
@@ -6820,7 +6915,8 @@ impl LiveDocument {
         } else {
             end
         };
-        let check_pts = ShapeGenerator::build_stroke_points(start, effective_end, creative_variant, false);
+        let check_pts =
+            ShapeGenerator::build_stroke_points(start, effective_end, creative_variant, false);
         if check_pts.len() < 2 {
             return false;
         }
@@ -6837,7 +6933,8 @@ impl LiveDocument {
             self.begin_tile_undo(&layer_id, history_limit);
         }
         if filled && variant != ShapeVariant::Line {
-            let poly = ShapeGenerator::build_fill_polygon(start, effective_end, creative_variant, false);
+            let poly =
+                ShapeGenerator::build_fill_polygon(start, effective_end, creative_variant, false);
             if poly.len() >= 3 {
                 let mut verts = Vec::with_capacity(poly.len() * 2);
                 let mut min_x = f64::INFINITY;
@@ -6956,10 +7053,8 @@ impl LiveDocument {
             self.curve_pen.clear();
             return false;
         }
-        let Some((layer_id, is_3d_layer, missing_3d)) = self
-            .selected_layer()
-            .filter(|l| !l.locked)
-            .map(|l| {
+        let Some((layer_id, is_3d_layer, missing_3d)) =
+            self.selected_layer().filter(|l| !l.locked).map(|l| {
                 (
                     l.id.clone(),
                     l.scene_3d.is_some(),
@@ -7138,7 +7233,14 @@ impl LiveDocument {
         let mut temp = self.vector_pen.clone();
         temp.closed = true;
         let poly = temp.sample_path_points(1.5);
-        self.fill_polygon_points(&poly, stroke_width, color_argb, preset, erase, history_limit)
+        self.fill_polygon_points(
+            &poly,
+            stroke_width,
+            color_argb,
+            preset,
+            erase,
+            history_limit,
+        )
     }
 
     /// Fill an arbitrary sampled polygon onto the selected layer (shared by VectorPen and Actions replay).
@@ -7436,13 +7538,7 @@ impl LiveDocument {
         }
     }
 
-    pub fn paint_selection_segment(
-        &mut self,
-        from: Point2,
-        to: Point2,
-        radius: f64,
-        erase: bool,
-    ) {
+    pub fn paint_selection_segment(&mut self, from: Point2, to: Point2, radius: f64, erase: bool) {
         let dist = from.distance(to);
         let r = radius.max(0.5);
         let spacing = (r * 0.35).max(1.0);
@@ -7673,7 +7769,10 @@ impl LiveDocument {
         Ok(session)
     }
 
-    pub fn preview_filter(&mut self, session: &FilterSessionState) -> Result<FilterSessionState, String> {
+    pub fn preview_filter(
+        &mut self,
+        session: &FilterSessionState,
+    ) -> Result<FilterSessionState, String> {
         let Some(backup) = self.filter_backup.as_ref() else {
             return Err("未处于滤镜预览状态".to_string());
         };
@@ -7915,12 +8014,14 @@ impl LiveDocument {
         }
         let w = self.width as f64;
         let h = self.height as f64;
-        let bounds = self.non_transparent_bounds(&layer.pixels).unwrap_or_else(|| {
-            // Fallback for blank layers: centered region so handles remain cleanly accessible.
-            let bw = (w * 0.5).max(1.0);
-            let bh = (h * 0.5).max(1.0);
-            Rect2D::from_ltwh((w - bw) * 0.5, (h - bh) * 0.5, bw, bh)
-        });
+        let bounds = self
+            .non_transparent_bounds(&layer.pixels)
+            .unwrap_or_else(|| {
+                // Fallback for blank layers: centered region so handles remain cleanly accessible.
+                let bw = (w * 0.5).max(1.0);
+                let bh = (h * 0.5).max(1.0);
+                Rect2D::from_ltwh((w - bw) * 0.5, (h - bh) * 0.5, bw, bh)
+            });
         let init_bbox = {
             let x0 = (bounds.left.floor() as i32 - 2).clamp(0, self.width as i32) as u32;
             let y0 = (bounds.top.floor() as i32 - 2).clamp(0, self.height as i32) as u32;
@@ -7969,12 +8070,7 @@ impl LiveDocument {
             self.layers[idx].thumb_dirty = true;
             if let Some((dx0, dy0, dx1, dy1)) = union_u32_bbox(prev_bbox, next_bbox) {
                 self.mark_layer_changed_rect(
-                    &layer_id,
-                    dx0 as i32,
-                    dy0 as i32,
-                    dx1 as i32,
-                    dy1 as i32,
-                    false,
+                    &layer_id, dx0 as i32, dy0 as i32, dx1 as i32, dy1 as i32, false,
                 );
             } else {
                 self.mark_active_layer_changed(false);
@@ -8058,12 +8154,7 @@ impl LiveDocument {
                 self.layers[idx].overflow = None;
                 self.layers[idx].thumb_dirty = true;
                 self.mark_layer_changed_rect(
-                    &layer_id,
-                    dx0 as i32,
-                    dy0 as i32,
-                    dx1 as i32,
-                    dy1 as i32,
-                    false,
+                    &layer_id, dx0 as i32, dy0 as i32, dx1 as i32, dy1 as i32, false,
                 );
             }
         }
@@ -8092,7 +8183,8 @@ impl LiveDocument {
             return false;
         };
         // Re-render final committed pixels with high-quality bilinear filtering strictly within the transformed bbox.
-        if let (Some(inv), Some(idx)) = (ft.state.inverse_matrix(), self.layer_index(&ft.layer_id)) {
+        if let (Some(inv), Some(idx)) = (ft.state.inverse_matrix(), self.layer_index(&ft.layer_id))
+        {
             let w = self.width as usize;
             let h = self.height as usize;
             let next_bbox = transformed_state_bbox(&ft.state, self.width, self.height);
@@ -8417,7 +8509,19 @@ impl LiveDocument {
                     ov.origin_y + ov.height as i32,
                 ))
             } else {
-                self.non_transparent_bounds(&self.layers[idx].pixels).map(|r| {
+                self.non_transparent_bounds(&self.layers[idx].pixels)
+                    .map(|r| {
+                        (
+                            r.left.floor() as i32,
+                            r.top.floor() as i32,
+                            r.right.ceil() as i32,
+                            r.bottom.ceil() as i32,
+                        )
+                    })
+            }
+        } else {
+            self.non_transparent_bounds(&self.layers[idx].pixels)
+                .map(|r| {
                     (
                         r.left.floor() as i32,
                         r.top.floor() as i32,
@@ -8425,16 +8529,6 @@ impl LiveDocument {
                         r.bottom.ceil() as i32,
                     )
                 })
-            }
-        } else {
-            self.non_transparent_bounds(&self.layers[idx].pixels).map(|r| {
-                (
-                    r.left.floor() as i32,
-                    r.top.floor() as i32,
-                    r.right.ceil() as i32,
-                    r.bottom.ceil() as i32,
-                )
-            })
         };
         self.layer_adjust_preview = Some(LayerAdjustPreview {
             layer_id: layer_id.to_string(),
@@ -8459,7 +8553,9 @@ impl LiveDocument {
         prev.dy = dy;
         let layer_id = prev.layer_id.clone();
         let old_rect = prev.last_dirty_rect;
-        let new_rect = prev.content_bounds.map(|(x0, y0, x1, y1)| (x0 + dx, y0 + dy, x1 + dx, y1 + dy));
+        let new_rect = prev
+            .content_bounds
+            .map(|(x0, y0, x1, y1)| (x0 + dx, y0 + dy, x1 + dx, y1 + dy));
         prev.last_dirty_rect = new_rect;
 
         match union_i32_rect(old_rect, new_rect) {
@@ -8480,7 +8576,9 @@ impl LiveDocument {
             return false;
         };
         if prev.dx != 0 || prev.dy != 0 {
-            if let Some((ux0, uy0, ux1, uy1)) = union_i32_rect(prev.last_dirty_rect, prev.content_bounds) {
+            if let Some((ux0, uy0, ux1, uy1)) =
+                union_i32_rect(prev.last_dirty_rect, prev.content_bounds)
+            {
                 self.mark_layer_changed_rect(&prev.layer_id, ux0, uy0, ux1, uy1, false);
             } else {
                 self.mark_active_layer_changed(false);
@@ -8513,13 +8611,16 @@ impl LiveDocument {
         let mut moved = vec![0u32; (w as usize) * (h as usize)];
 
         if !prev.crop_outside {
-            let ov = self.layers[idx].overflow.clone().unwrap_or(LayerOverflowBuffer {
-                origin_x: 0,
-                origin_y: 0,
-                width: self.width,
-                height: self.height,
-                pixels: self.layers[idx].pixels.clone(),
-            });
+            let ov = self.layers[idx]
+                .overflow
+                .clone()
+                .unwrap_or(LayerOverflowBuffer {
+                    origin_x: 0,
+                    origin_y: 0,
+                    width: self.width,
+                    height: self.height,
+                    pixels: self.layers[idx].pixels.clone(),
+                });
             let new_ox = ov.origin_x + dx;
             let new_oy = ov.origin_y + dy;
             let ow = ov.width as i32;
@@ -8573,7 +8674,9 @@ impl LiveDocument {
             td.origin_y += dy as f32;
         }
         self.layers[idx].thumb_dirty = true;
-        if let Some((ux0, uy0, ux1, uy1)) = union_i32_rect(prev.last_dirty_rect, prev.content_bounds) {
+        if let Some((ux0, uy0, ux1, uy1)) =
+            union_i32_rect(prev.last_dirty_rect, prev.content_bounds)
+        {
             self.mark_layer_changed_rect(&prev.layer_id, ux0, uy0, ux1, uy1, true);
         } else {
             self.mark_active_layer_changed(true);
@@ -8648,7 +8751,10 @@ impl LiveDocument {
 
     /// Replace `active_text_preview` and dirty only `old_bounds ∪ new_bounds`.
     pub fn set_active_text_preview(&mut self, mut preview: Option<ActiveTextPreview>) {
-        let old_rect = self.active_text_preview.as_ref().and_then(|p| p.dirty_bounds);
+        let old_rect = self
+            .active_text_preview
+            .as_ref()
+            .and_then(|p| p.dirty_bounds);
         let old_edit_id = self
             .active_text_preview
             .as_ref()
@@ -8658,9 +8764,7 @@ impl LiveDocument {
             p.dirty_bounds = rect;
             rect
         });
-        let new_edit_id = preview
-            .as_ref()
-            .and_then(|p| p.editing_layer_id.clone());
+        let new_edit_id = preview.as_ref().and_then(|p| p.editing_layer_id.clone());
         let old_layer_bounds = old_edit_id
             .as_deref()
             .and_then(|id| self.layers.iter().find(|l| l.id == id))
@@ -8751,14 +8855,16 @@ impl LiveDocument {
         let Some(idx) = self.layer_index(layer_id) else {
             return Err("未找到目标文本图层".to_string());
         };
-        let old_bounds = self.non_transparent_bounds(&self.layers[idx].pixels).map(|r| {
-            (
-                r.left.floor() as i32 - 2,
-                r.top.floor() as i32 - 2,
-                r.right.ceil() as i32 + 2,
-                r.bottom.ceil() as i32 + 2,
-            )
-        });
+        let old_bounds = self
+            .non_transparent_bounds(&self.layers[idx].pixels)
+            .map(|r| {
+                (
+                    r.left.floor() as i32 - 2,
+                    r.top.floor() as i32 - 2,
+                    r.right.ceil() as i32 + 2,
+                    r.bottom.ceil() as i32 + 2,
+                )
+            });
         let w = self.width as usize;
         let h = self.height as usize;
         let mut pixels = vec![0u32; w * h];
@@ -8784,8 +8890,7 @@ impl LiveDocument {
                 let r = rendered.pixels[off] as u32;
                 let g = rendered.pixels[off + 1] as u32;
                 let b = rendered.pixels[off + 2] as u32;
-                pixels[(cy as usize) * w + (cx as usize)] =
-                    (a << 24) | (r << 16) | (g << 8) | b;
+                pixels[(cy as usize) * w + (cx as usize)] = (a << 24) | (r << 16) | (g << 8) | b;
             }
         }
         self.layers[idx].set_pixels_owned(pixels);
@@ -8851,7 +8956,13 @@ impl LiveDocument {
                 let top = oy.min(b.top);
                 let right = (ox + est_w).max(b.right);
                 let bottom = (oy + est_h).max(b.bottom);
-                return Some((left, top, (right - left).max(1.0), (bottom - top).max(1.0), 0.0));
+                return Some((
+                    left,
+                    top,
+                    (right - left).max(1.0),
+                    (bottom - top).max(1.0),
+                    0.0,
+                ));
             }
         }
 
@@ -8866,8 +8977,12 @@ impl LiveDocument {
         let fs = (td.font_size as f64).clamp(6.0, 1000.0);
         let lh = (td.line_height as f64).clamp(0.5, 3.0);
         let (est_w, est_h) = match td.orientation {
-            RinTextOrientation::Horizontal => (max_chars * fs * 0.75 + 12.0, line_count * fs * lh + 8.0),
-            RinTextOrientation::Vertical => (line_count * fs * lh + 12.0, max_chars * fs * 1.05 + 8.0),
+            RinTextOrientation::Horizontal => {
+                (max_chars * fs * 0.75 + 12.0, line_count * fs * lh + 8.0)
+            }
+            RinTextOrientation::Vertical => {
+                (line_count * fs * lh + 12.0, max_chars * fs * 1.05 + 8.0)
+            }
         };
         let bw = explicit_w.unwrap_or(est_w).max(1.0);
         let bh = explicit_h.unwrap_or(est_h).max(1.0);
@@ -8879,12 +8994,7 @@ impl LiveDocument {
     pub fn text_layer_corners(&self, layer: &LiveLayer) -> Option<[[f64; 2]; 4]> {
         let (ox, oy, bw, bh, rot) = self.text_layer_local_box(layer)?;
         if rot.abs() < 1e-4 {
-            return Some([
-                [ox, oy],
-                [ox + bw, oy],
-                [ox + bw, oy + bh],
-                [ox, oy + bh],
-            ]);
+            return Some([[ox, oy], [ox + bw, oy], [ox + bw, oy + bh], [ox, oy + bh]]);
         }
         let cx = ox + bw * 0.5;
         let cy = oy + bh * 0.5;
@@ -9016,9 +9126,8 @@ impl LiveDocument {
 
     pub fn perspective_state(&self) -> PerspectiveState {
         let canvas_h = (self.height.max(1)) as f64;
-        let norm_horizon = ((self.perspective.horizon_y / canvas_h).clamp(0.0, 1.0) * 10_000.0)
-            .round()
-            / 10_000.0;
+        let norm_horizon =
+            ((self.perspective.horizon_y / canvas_h).clamp(0.0, 1.0) * 10_000.0).round() / 10_000.0;
         let vp2 = self.perspective.vp2.unwrap_or(Point2::new(
             self.width as f64 * 0.75,
             self.perspective.horizon_y,
@@ -9036,7 +9145,11 @@ impl LiveDocument {
             },
             enabled: self.perspective.enabled,
             visible: self.perspective.visible,
-            horizon_y: if norm_horizon == 0.0 { 0.0 } else { norm_horizon },
+            horizon_y: if norm_horizon == 0.0 {
+                0.0
+            } else {
+                norm_horizon
+            },
             vp1_x: self.perspective.vp1.x,
             vp1_y: self.perspective.vp1.y,
             vp2_x: vp2.x,
@@ -9063,8 +9176,10 @@ impl LiveDocument {
     }
 
     pub fn curve_pen_add(&mut self, x: f64, y: f64, pressure: f64) {
-        self.curve_pen
-            .add_point(CurveControlPoint::with_pressure(Point2::new(x, y), pressure));
+        self.curve_pen.add_point(CurveControlPoint::with_pressure(
+            Point2::new(x, y),
+            pressure,
+        ));
         self.mark_overlay_changed();
     }
 
@@ -9901,24 +10016,25 @@ pub fn apply_filter_pixels_with_meta(
             let hue_delta = session.hue as f32;
             let sat_delta = (session.saturation as f32) / 100.0;
             let val_delta = (session.lightness as f32) / 100.0;
-            let out = map_argb_region_parallel(src_argb, width, height, region, selection_mask, |px| {
-                let a = px & 0xFF00_0000;
-                if a == 0 {
-                    return px;
-                }
-                let r = ((px >> 16) & 0xff) as u8;
-                let g = ((px >> 8) & 0xff) as u8;
-                let b = (px & 0xff) as u8;
-                let (mut hue, mut sat, mut val) = filter_rgb_to_hsv(r, g, b);
-                hue = (hue + hue_delta) % 360.0;
-                if hue < 0.0 {
-                    hue += 360.0;
-                }
-                sat = (sat + sat_delta).clamp(0.0, 1.0);
-                val = (val + val_delta).clamp(0.0, 1.0);
-                let (nr, ng, nb) = filter_hsv_to_rgb(hue, sat, val);
-                a | ((nr as u32) << 16) | ((ng as u32) << 8) | (nb as u32)
-            });
+            let out =
+                map_argb_region_parallel(src_argb, width, height, region, selection_mask, |px| {
+                    let a = px & 0xFF00_0000;
+                    if a == 0 {
+                        return px;
+                    }
+                    let r = ((px >> 16) & 0xff) as u8;
+                    let g = ((px >> 8) & 0xff) as u8;
+                    let b = (px & 0xff) as u8;
+                    let (mut hue, mut sat, mut val) = filter_rgb_to_hsv(r, g, b);
+                    hue = (hue + hue_delta) % 360.0;
+                    if hue < 0.0 {
+                        hue += 360.0;
+                    }
+                    sat = (sat + sat_delta).clamp(0.0, 1.0);
+                    val = (val + val_delta).clamp(0.0, 1.0);
+                    let (nr, ng, nb) = filter_hsv_to_rgb(hue, sat, val);
+                    a | ((nr as u32) << 16) | ((ng as u32) << 8) | (nb as u32)
+                });
             (out, None)
         }
         FilterKind::BrightnessContrast => {
@@ -9926,21 +10042,21 @@ pub fn apply_filter_pixels_with_meta(
             let contrast_factor = (1.0 + (session.contrast as f32) / 100.0).max(0.0);
             let mut lut = [0u8; 256];
             for (i, slot) in lut.iter_mut().enumerate() {
-                let adjusted =
-                    ((i as f32 - 128.0) * contrast_factor + 128.0 + brightness_offset)
-                        .clamp(0.0, 255.0);
+                let adjusted = ((i as f32 - 128.0) * contrast_factor + 128.0 + brightness_offset)
+                    .clamp(0.0, 255.0);
                 *slot = filter_round_channel(adjusted);
             }
-            let out = map_argb_region_parallel(src_argb, width, height, region, selection_mask, |px| {
-                let a = px & 0xFF00_0000;
-                if a == 0 {
-                    return px;
-                }
-                let nr = lut[((px >> 16) & 0xff) as usize];
-                let ng = lut[((px >> 8) & 0xff) as usize];
-                let nb = lut[(px & 0xff) as usize];
-                a | ((nr as u32) << 16) | ((ng as u32) << 8) | (nb as u32)
-            });
+            let out =
+                map_argb_region_parallel(src_argb, width, height, region, selection_mask, |px| {
+                    let a = px & 0xFF00_0000;
+                    if a == 0 {
+                        return px;
+                    }
+                    let nr = lut[((px >> 16) & 0xff) as usize];
+                    let ng = lut[((px >> 8) & 0xff) as usize];
+                    let nb = lut[(px & 0xff) as usize];
+                    a | ((nr as u32) << 16) | ((ng as u32) << 8) | (nb as u32)
+                });
             (out, None)
         }
         FilterKind::BlackWhite => {
@@ -9949,35 +10065,37 @@ pub fn apply_filter_pixels_with_meta(
             let safe_white = (black + (1.0 / 100.0)).max(white);
             let inv_range = 1.0 / (safe_white - black).max(0.0001);
             let gamma = 2.0_f32.powf((session.bw_midtone as f32) / 100.0);
-            let out = map_argb_region_parallel(src_argb, width, height, region, selection_mask, |px| {
-                let a = px & 0xFF00_0000;
-                if a == 0 {
-                    return px;
-                }
-                let r = ((px >> 16) & 0xff) as f32;
-                let g = ((px >> 8) & 0xff) as f32;
-                let b = (px & 0xff) as f32;
-                let luminance = (r * 0.299 + g * 0.587 + b * 0.114) / 255.0;
-                let mut normalized = ((luminance - black) * inv_range).clamp(0.0, 1.0);
-                normalized = normalized.powf(gamma).clamp(0.0, 1.0);
-                let gray = filter_round_channel(normalized * 255.0) as u32;
-                a | (gray << 16) | (gray << 8) | gray
-            });
+            let out =
+                map_argb_region_parallel(src_argb, width, height, region, selection_mask, |px| {
+                    let a = px & 0xFF00_0000;
+                    if a == 0 {
+                        return px;
+                    }
+                    let r = ((px >> 16) & 0xff) as f32;
+                    let g = ((px >> 8) & 0xff) as f32;
+                    let b = (px & 0xff) as f32;
+                    let luminance = (r * 0.299 + g * 0.587 + b * 0.114) / 255.0;
+                    let mut normalized = ((luminance - black) * inv_range).clamp(0.0, 1.0);
+                    normalized = normalized.powf(gamma).clamp(0.0, 1.0);
+                    let gray = filter_round_channel(normalized * 255.0) as u32;
+                    a | (gray << 16) | (gray << 8) | gray
+                });
             (out, None)
         }
         FilterKind::Binarize => {
             let threshold = session.binarize_threshold.clamp(0, 255) as u8;
-            let out = map_argb_region_parallel(src_argb, width, height, region, selection_mask, |px| {
-                let alpha = ((px >> 24) & 0xff) as u8;
-                if alpha == 0 {
-                    return px;
-                }
-                if alpha >= threshold {
-                    0xFF00_0000 | (px & 0x00FF_FFFF)
-                } else {
-                    0
-                }
-            });
+            let out =
+                map_argb_region_parallel(src_argb, width, height, region, selection_mask, |px| {
+                    let alpha = ((px >> 24) & 0xff) as u8;
+                    if alpha == 0 {
+                        return px;
+                    }
+                    if alpha >= threshold {
+                        0xFF00_0000 | (px & 0x00FF_FFFF)
+                    } else {
+                        0
+                    }
+                });
             (out, None)
         }
         FilterKind::ScanPaperDrawing => {
@@ -9992,34 +10110,36 @@ pub fn apply_filter_pixels_with_meta(
             let safe_white = (black_norm + (1.0 / 100.0)).max(white_norm);
             let inv_range = 1.0 / (safe_white - black_norm).max(0.0001);
             let gamma = 2.0_f32.powf(mid_tone.clamp(-100.0, 100.0) / 100.0);
-            let out = map_argb_region_parallel(src_argb, width, height, region, selection_mask, |px| {
-                if (px >> 24) == 0 {
-                    return px;
-                }
-                let r = ((px >> 16) & 0xff) as u8;
-                let g = ((px >> 8) & 0xff) as u8;
-                let b = (px & 0xff) as u8;
-                filter_scan_paper_pixel(
-                    r,
-                    g,
-                    b,
-                    tone_mapping_enabled,
-                    black_norm,
-                    inv_range,
-                    gamma,
-                )
-            });
+            let out =
+                map_argb_region_parallel(src_argb, width, height, region, selection_mask, |px| {
+                    if (px >> 24) == 0 {
+                        return px;
+                    }
+                    let r = ((px >> 16) & 0xff) as u8;
+                    let g = ((px >> 8) & 0xff) as u8;
+                    let b = (px & 0xff) as u8;
+                    filter_scan_paper_pixel(
+                        r,
+                        g,
+                        b,
+                        tone_mapping_enabled,
+                        black_norm,
+                        inv_range,
+                        gamma,
+                    )
+                });
             (out, None)
         }
         FilterKind::Invert => {
-            let out = map_argb_region_parallel(src_argb, width, height, region, selection_mask, |px| {
-                let a = px & 0xFF00_0000;
-                if a == 0 {
-                    px
-                } else {
-                    a | ((!px) & 0x00FF_FFFF)
-                }
-            });
+            let out =
+                map_argb_region_parallel(src_argb, width, height, region, selection_mask, |px| {
+                    let a = px & 0xFF00_0000;
+                    if a == 0 {
+                        px
+                    } else {
+                        a | ((!px) & 0x00FF_FFFF)
+                    }
+                });
             (out, None)
         }
         FilterKind::EdgeSoftening => {
@@ -10425,10 +10545,7 @@ fn render_free_transform_region(
         let fy = y as f64 + 0.5;
         for x in (x0 as usize)..(x1 as usize) {
             let local_pt = inv.transform_point(Point2::new(x as f64 + 0.5, fy));
-            if local_pt.x < 0.0
-                || local_pt.y < 0.0
-                || local_pt.x > local_w
-                || local_pt.y > local_h
+            if local_pt.x < 0.0 || local_pt.y < 0.0 || local_pt.x > local_w || local_pt.y > local_h
             {
                 dst[row + x] = 0;
                 continue;
@@ -10594,7 +10711,8 @@ pub(crate) fn render_argb_thumbnail_rgba(
     if sw == 0 || sh == 0 || pixels.len() < sw * sh {
         for y in 0..dh {
             for x in 0..dw {
-                let px = blend_over_transparent_checker(0.0, 0.0, 0.0, 0.0, x as u32, y as u32, cell);
+                let px =
+                    blend_over_transparent_checker(0.0, 0.0, 0.0, 0.0, x as u32, y as u32, cell);
                 let idx = (y * dw + x) * 4;
                 out[idx..idx + 4].copy_from_slice(&px);
             }
@@ -10667,7 +10785,8 @@ pub(crate) fn render_rgba_thumbnail_rgba(
     if sw == 0 || sh == 0 || src_rgba.len() < sw * sh * 4 {
         for y in 0..dh {
             for x in 0..dw {
-                let px = blend_over_transparent_checker(0.0, 0.0, 0.0, 0.0, x as u32, y as u32, cell);
+                let px =
+                    blend_over_transparent_checker(0.0, 0.0, 0.0, 0.0, x as u32, y as u32, cell);
                 let idx = (y * dw + x) * 4;
                 out[idx..idx + 4].copy_from_slice(&px);
             }
@@ -11170,7 +11289,10 @@ mod tests {
     #[test]
     fn hover_copy_tracks_the_selected_shared_pixels_without_pinning_them() {
         // Queue the worker until all pointer and snapshot transitions are done.
-        let pool = rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap();
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .build()
+            .unwrap();
         let discarded = pool.install(|| {
             let mut doc = LiveDocument::new("hover", 4096, 4096, 0);
             assert!(doc.hover_brush_copy().is_none());
@@ -11247,7 +11369,8 @@ mod tests {
             }
             doc.mark_dirty_rect(x0 as i32, y0 as i32, x1 as i32, y1 as i32);
             doc.ensure_composite_cache_rgba();
-            let layer = LiveDocument::build_prepared_layer(&None, &None, w, h, &doc.layers[1], None);
+            let layer =
+                LiveDocument::build_prepared_layer(&None, &None, w, h, &doc.layers[1], None);
             // The cached path preserves RGB hidden under a transparent base.
             for (i, &background) in doc.tier_cache.below_argb.iter().enumerate() {
                 let (argb, _) = composite_single_layer(
@@ -11278,7 +11401,10 @@ mod tests {
         doc.mirror_preview = true;
         doc.black_white_preview = true;
         let mut full = vec![0; 640 * 360 * 4];
-        assert_eq!(doc.write_dirty_bgra_premul_into(Some(&mut full), false).0, 2);
+        assert_eq!(
+            doc.write_dirty_bgra_premul_into(Some(&mut full), false).0,
+            2
+        );
         for (w, h, color) in [(360, 100, 0x8060_A0FF), (512, 257, 0xD090_4030)] {
             for y in 12..12 + h {
                 let row = y * 640 + 17;
@@ -11336,7 +11462,10 @@ mod tests {
             None,
             1,
         ));
-        assert!(!doc.composite_dirty, "draw_brush_stamp must not trigger full composite_dirty");
+        assert!(
+            !doc.composite_dirty,
+            "draw_brush_stamp must not trigger full composite_dirty"
+        );
         assert!(doc.dirty_rect.is_some());
         doc.ensure_composite_cache_rgba();
 
@@ -11355,7 +11484,10 @@ mod tests {
             None,
             2,
         ));
-        assert!(!doc.composite_dirty, "draw_brush_segment must not trigger full composite_dirty");
+        assert!(
+            !doc.composite_dirty,
+            "draw_brush_segment must not trigger full composite_dirty"
+        );
         doc.ensure_composite_cache_rgba();
 
         assert!(doc.draw_brush_segment(
@@ -11373,12 +11505,17 @@ mod tests {
             None,
             3,
         ));
-        assert!(!doc.composite_dirty, "eraser segment must not trigger full composite_dirty");
+        assert!(
+            !doc.composite_dirty,
+            "eraser segment must not trigger full composite_dirty"
+        );
         doc.ensure_composite_cache_rgba();
 
         assert!(doc.draw_spray_particles(
             &paint_layer_id,
-            vec![180.0, 60.0, 5.0, 1.0, 190.0, 68.0, 7.0, 0.8, 175.0, 75.0, 4.0, 0.9],
+            vec![
+                180.0, 60.0, 5.0, 1.0, 190.0, 68.0, 7.0, 0.8, 175.0, 75.0, 4.0, 0.9
+            ],
             0xFF10_AA55,
             0.5,
             false,
@@ -11471,15 +11608,27 @@ mod tests {
         // Navigator thumbnail: 512x288 PNG, crisp 1px darkroom border, pure white interior.
         let nav_bytes = bern::files::read_served(&doc.navigator_thumbnail_url.url)
             .expect("navigator thumbnail must be served");
-        let nav_img = image::load_from_memory(&nav_bytes).expect("valid navigator PNG").to_rgba8();
+        let nav_img = image::load_from_memory(&nav_bytes)
+            .expect("valid navigator PNG")
+            .to_rgba8();
         assert_eq!(nav_img.dimensions(), (512, 288));
-        assert_eq!(nav_img.get_pixel(0, 0).0, [62, 62, 72, 255], "1px darkroom border");
-        assert_eq!(nav_img.get_pixel(256, 144).0, [255, 255, 255, 255], "opaque white canvas center");
+        assert_eq!(
+            nav_img.get_pixel(0, 0).0,
+            [62, 62, 72, 255],
+            "1px darkroom border"
+        );
+        assert_eq!(
+            nav_img.get_pixel(256, 144).0,
+            [255, 255, 255, 255],
+            "opaque white canvas center"
+        );
 
         // Background layer thumbnail: 128x72 PNG, crisp border + white interior.
         let bg_bytes = bern::files::read_served(&doc.layers[0].thumbnail_url.url)
             .expect("background layer thumbnail must be served");
-        let bg_img = image::load_from_memory(&bg_bytes).expect("valid bg layer PNG").to_rgba8();
+        let bg_img = image::load_from_memory(&bg_bytes)
+            .expect("valid bg layer PNG")
+            .to_rgba8();
         assert_eq!(bg_img.dimensions(), (128, 72));
         assert_eq!(bg_img.get_pixel(0, 0).0, [62, 62, 72, 255]);
         assert_eq!(bg_img.get_pixel(64, 36).0, [255, 255, 255, 255]);
@@ -11487,13 +11636,21 @@ mod tests {
         // Blank transparent layer thumbnail: bright gray-white checkerboard + border (never dark/black).
         let top_bytes = bern::files::read_served(&doc.layers[1].thumbnail_url.url)
             .expect("top layer thumbnail must be served");
-        let top_img = image::load_from_memory(&top_bytes).expect("valid top layer PNG").to_rgba8();
+        let top_img = image::load_from_memory(&top_bytes)
+            .expect("valid top layer PNG")
+            .to_rgba8();
         assert_eq!(top_img.dimensions(), (128, 72));
         assert_eq!(top_img.get_pixel(0, 0).0, [62, 62, 72, 255]);
         let light_px = top_img.get_pixel(2, 2).0;
         let dark_px = top_img.get_pixel(2 + LAYER_THUMB_CHECKER_CELL, 2).0;
-        assert_eq!(light_px[3], 255, "transparent layer thumbnail must be opaque checkerboard");
-        assert_eq!(dark_px[3], 255, "transparent layer thumbnail must be opaque checkerboard");
+        assert_eq!(
+            light_px[3], 255,
+            "transparent layer thumbnail must be opaque checkerboard"
+        );
+        assert_eq!(
+            dark_px[3], 255,
+            "transparent layer thumbnail must be opaque checkerboard"
+        );
         assert!(
             light_px[0] >= 240 && light_px[1] >= 240 && light_px[2] >= 240,
             "light checker cell must be bright white-gray, got {light_px:?}"
@@ -11513,7 +11670,9 @@ mod tests {
         let tiny_doc = LiveDocument::new("tiny-thumb", 16, 16, 0x0000_0000);
         let tiny_bytes = bern::files::read_served(&tiny_doc.layers[1].thumbnail_url.url)
             .expect("tiny layer thumbnail must be served");
-        let tiny_img = image::load_from_memory(&tiny_bytes).expect("valid tiny PNG").to_rgba8();
+        let tiny_img = image::load_from_memory(&tiny_bytes)
+            .expect("valid tiny PNG")
+            .to_rgba8();
         assert_eq!(tiny_img.dimensions(), (128, 128));
         assert_ne!(
             tiny_img.get_pixel(2, 2).0,
@@ -11562,8 +11721,14 @@ mod tests {
         assert!(!Arc::ptr_eq(&doc.layers[1].pixels, &snap.layers[1].pixels));
 
         let (st2, _, _, dx, dy, drw, drh) = doc.write_dirty_bgra_premul_into(Some(&mut buf), false);
-        assert_eq!(st2, 1, "localized brush stamp must export partial dirty rect");
-        assert!(drw < 64 && drh < 64, "dirty rect should stay localized ({drw}x{drh})");
+        assert_eq!(
+            st2, 1,
+            "localized brush stamp must export partial dirty rect"
+        );
+        assert!(
+            drw < 64 && drh < 64,
+            "dirty rect should stay localized ({drw}x{drh})"
+        );
         assert!(dx <= 100 && dx + drw > 100 && dy <= 120 && dy + drh > 120);
 
         // Verify premultiplied BGRA channel ordering at the stamp center (B=0xE0, G=0x60, R=0x20, A=0xFF).
@@ -11571,7 +11736,10 @@ mod tests {
         let ly = (120 - dy) as usize;
         let off = (ly * drw as usize + lx) * 4;
         assert_eq!(buf[off + 3], 255);
-        assert!(buf[off] > buf[off + 2], "BGRA blue channel should exceed red for #2060E0");
+        assert!(
+            buf[off] > buf[off + 2],
+            "BGRA blue channel should exceed red for #2060E0"
+        );
     }
 
     #[test]
@@ -11609,7 +11777,10 @@ mod tests {
         assert!(drw < 48 && drh < 48);
         assert!(dx <= 30 && dx + drw > 30 && dy <= 40 && dy + drh > 40);
         let off = (((40 - dy) as usize) * drw as usize + ((30 - dx) as usize)) * 4;
-        assert!(buf[off] > buf[off + 2], "Straight RGBA red channel must exceed blue for #E06020");
+        assert!(
+            buf[off] > buf[off + 2],
+            "Straight RGBA red channel must exceed blue for #E06020"
+        );
         assert_eq!(buf[off + 3], 255);
 
         // Mirror preview flips dirty rect x-coordinates and horizontal pixels.
@@ -11630,7 +11801,10 @@ mod tests {
         let mirrored_x = 128 - 1 - 20;
         assert!(mdx <= mirrored_x && mdx + mrw > mirrored_x && mdy <= 50 && mdy + mrh > 50);
         let moff = (((50 - mdy) as usize) * mrw as usize + ((mirrored_x - mdx) as usize)) * 4;
-        assert!(buf[moff + 1] > buf[moff], "Mirrored RGBA green channel must land at mirrored x");
+        assert!(
+            buf[moff + 1] > buf[moff],
+            "Mirrored RGBA green channel must land at mirrored x"
+        );
 
         // Black & white preview converts RGB to luma while keeping Straight RGBA8 alpha.
         doc.black_white_preview = true;
@@ -11659,11 +11833,7 @@ mod tests {
             for y in 0..h as usize {
                 for x in 0..w as usize {
                     // Top half: 1px checkerboard; bottom half: 1px vertical stripes.
-                    let is_b = if y < 32 {
-                        (x + y) & 1 == 1
-                    } else {
-                        x & 1 == 1
-                    };
+                    let is_b = if y < 32 { (x + y) & 1 == 1 } else { x & 1 == 1 };
                     px[y * w as usize + x] = if is_b { COL_B_ARGB } else { COL_A_ARGB };
                 }
             }
@@ -11695,7 +11865,11 @@ mod tests {
                 } else {
                     let sx = x / 8;
                     let sy = y / 8;
-                    let is_b = if sy < 32 { (sx + sy) & 1 == 1 } else { sx & 1 == 1 };
+                    let is_b = if sy < 32 {
+                        (sx + sy) & 1 == 1
+                    } else {
+                        sx & 1 == 1
+                    };
                     let expected = if is_b { COL_B_RGBA } else { COL_A_RGBA };
                     assert_eq!(
                         got, expected,
@@ -11735,7 +11909,11 @@ mod tests {
                 } else {
                     let sx = x / 2;
                     let sy = y / 2;
-                    let is_b = if sy < 32 { (sx + sy) & 1 == 1 } else { sx & 1 == 1 };
+                    let is_b = if sy < 32 {
+                        (sx + sy) & 1 == 1
+                    } else {
+                        sx & 1 == 1
+                    };
                     let expected = if is_b { COL_B_RGBA } else { COL_A_RGBA };
                     assert_eq!(
                         got, expected,
@@ -11793,9 +11971,8 @@ mod tests {
         //    (preserving alpha with no checkerboard/border), and downscales 512×128 -> 256×64 / 128×32.
         doc.layers[0].thumb_dirty = true;
         doc.refresh_thumbnails();
-        let (nav_rw, nav_rh, nav_raw) =
-            mem_images::read_raw_rgba(&doc.navigator_thumbnail_url.url)
-                .expect("navigator raw RGBA cached");
+        let (nav_rw, nav_rh, nav_raw) = mem_images::read_raw_rgba(&doc.navigator_thumbnail_url.url)
+            .expect("navigator raw RGBA cached");
         assert_eq!((nav_rw, nav_rh), (64, 64));
         assert_eq!(&nav_raw[0..4], &COL_A_RGBA);
         let (layer_rw, layer_rh, layer_raw) =
@@ -11804,9 +11981,8 @@ mod tests {
         assert_eq!((layer_rw, layer_rh), (64, 64));
         assert_eq!(&layer_raw[0..4], &COL_A_RGBA);
         // Transparent layer keeps alpha=0 in raw RGBA (no baked checkerboard).
-        let (trw, trh, traw) =
-            mem_images::read_raw_rgba(&doc.layers[1].thumbnail_url.url)
-                .expect("transparent layer raw RGBA cached");
+        let (trw, trh, traw) = mem_images::read_raw_rgba(&doc.layers[1].thumbnail_url.url)
+            .expect("transparent layer raw RGBA cached");
         assert_eq!((trw, trh), (64, 64));
         assert_eq!(&traw[0..4], &[0, 0, 0, 0]);
         // Large 512×128 downscales proportionally without upscaling or interpolation.

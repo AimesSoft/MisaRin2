@@ -16,8 +16,8 @@ use base64::Engine as _;
 use flate2::read::ZlibDecoder;
 
 use crate::brush_library::{
-    clean_imported_brush_name, sanitize_file_id, unique_id, unique_name, BrushPackageCodec,
-    BrushPreset, BrushShape, BrushShapeFileType,
+    BrushPackageCodec, BrushPreset, BrushShape, BrushShapeFileType, clean_imported_brush_name,
+    sanitize_file_id, unique_id, unique_name,
 };
 use crate::rin::CanvasLayerBlendMode;
 
@@ -250,7 +250,9 @@ pub fn convert_kpp_bytes_to_mrb_with_resources(
                 );
             }
             Err(e) => {
-                warnings.push(format!("解析 brush_definition 失败，已回退默认圆形笔尖: {e}"));
+                warnings.push(format!(
+                    "解析 brush_definition 失败，已回退默认圆形笔尖: {e}"
+                ));
             }
         }
     }
@@ -438,8 +440,10 @@ pub fn convert_kpp_bytes_to_mrb_with_resources(
     let pressure_v = param_bool(&params, &["Pressurev", "PressureValue"]);
 
     if pressure_h != Some(false) {
-        if let Some(h) = param_f64(&params, &["HueValue", "hValue", "ColorSource/Hue", "Color/Hue"])
-        {
+        if let Some(h) = param_f64(
+            &params,
+            &["HueValue", "hValue", "ColorSource/Hue", "Color/Hue"],
+        ) {
             preset.hue_jitter = normalize_unit_or_pct(h);
         }
     }
@@ -782,9 +786,7 @@ fn apply_paintop_specific_params(
             preset.vfade = 0.75;
         }
         "sketchbrush" => {
-            warnings.push(
-                "KPP 引擎类型为 'sketchbrush'，已按细线条素描笔刷近似导入".to_string(),
-            );
+            warnings.push("KPP 引擎类型为 'sketchbrush'，已按细线条素描笔刷近似导入".to_string());
             preset.spacing = 0.08;
             preset.hardness = 0.85;
             preset.hfade = 0.85;
@@ -796,8 +798,7 @@ fn apply_paintop_specific_params(
         }
         "hairybrush" => {
             warnings.push(
-                "KPP 引擎类型为 'hairybrush'，已提取刷毛密度与随机度按像素笔刷近似导入"
-                    .to_string(),
+                "KPP 引擎类型为 'hairybrush'，已提取刷毛密度与随机度按像素笔刷近似导入".to_string(),
             );
             if let Some(dens) = param_f64(params, &["HairyBristle/density"]) {
                 preset.density = normalize_unit_or_pct(dens).max(0.3);
@@ -826,9 +827,7 @@ fn apply_paintop_specific_params(
             preset.vfade = 0.95;
         }
         "chalkbrush" => {
-            warnings.push(
-                "KPP 引擎类型为 'chalkbrush'，已按粉笔颗粒笔刷近似导入".to_string(),
-            );
+            warnings.push("KPP 引擎类型为 'chalkbrush'，已按粉笔颗粒笔刷近似导入".to_string());
             preset.hardness = 0.65;
             preset.hfade = 0.65;
             preset.vfade = 0.65;
@@ -849,9 +848,7 @@ fn apply_paintop_specific_params(
             preset.vfade = 0.9;
         }
         "gridbrush" => {
-            warnings.push(
-                "KPP 引擎类型为 'gridbrush'，已按方形网格笔刷近似导入".to_string(),
-            );
+            warnings.push("KPP 引擎类型为 'gridbrush'，已按方形网格笔刷近似导入".to_string());
             preset.shape = BrushShape::Square;
             preset.shape_id = Some("square".to_string());
             preset.hardness = 1.0;
@@ -860,9 +857,7 @@ fn apply_paintop_specific_params(
             preset.spacing = 0.25;
         }
         "particlebrush" => {
-            warnings.push(
-                "KPP 引擎类型为 'particlebrush'，已按粒子散射笔刷近似导入".to_string(),
-            );
+            warnings.push("KPP 引擎类型为 'particlebrush'，已按粒子散射笔刷近似导入".to_string());
             preset.spacing = 0.15;
             preset.scatter = preset.scatter.max(0.55);
             preset.density = 0.6;
@@ -871,9 +866,7 @@ fn apply_paintop_specific_params(
             preset.vfade = 0.6;
         }
         "deformbrush" => {
-            warnings.push(
-                "KPP 引擎类型为 'deformbrush'，已按纯涂抹混色模式近似导入".to_string(),
-            );
+            warnings.push("KPP 引擎类型为 'deformbrush'，已按纯涂抹混色模式近似导入".to_string());
             preset.smudge_enabled = true;
             preset.smudge_rate = 0.75;
             preset.color_rate = 0.0;
@@ -933,8 +926,9 @@ fn estimate_tip_diameter(bytes: &[u8], file_type: BrushShapeFileType, scale: f64
         BrushShapeFileType::Gih => crate::gbr::decode_gih(bytes)
             .ok()
             .and_then(|g| g.frames.first().map(|f| f.width.max(f.height) as f64)),
-        BrushShapeFileType::Png => image_dimensions_from_bytes_helper(bytes)
-            .map(|(w, h)| w.max(h) as f64),
+        BrushShapeFileType::Png => {
+            image_dimensions_from_bytes_helper(bytes).map(|(w, h)| w.max(h) as f64)
+        }
         BrushShapeFileType::Svg => Some(128.0),
     };
     base_dim.map(|d| (d * scale.max(0.01)).max(1.0))
@@ -1344,9 +1338,8 @@ fn apply_pattern_params(
                         .filter(|s| !s.is_empty())
                         .unwrap_or("kpp_embedded_pattern")
                         .to_string();
-                    let pat_id =
-                        sanitize_file_id(strip_resource_ext(&pname), "kpp_pattern")
-                            .to_ascii_lowercase();
+                    let pat_id = sanitize_file_id(strip_resource_ext(&pname), "kpp_pattern")
+                        .to_ascii_lowercase();
                     preset.pattern_id = Some(pat_id);
                     embedded_png = Some((pname, decoded));
                 }
@@ -1364,9 +1357,8 @@ fn apply_pattern_params(
                 .and_then(|q| res.find_pattern(q))
                 .or_else(|| pat_name_attr.and_then(|q| res.find_pattern(q)));
             if let Some((matched_name, bytes)) = hit {
-                let pat_id =
-                    sanitize_file_id(strip_resource_ext(&matched_name), "kpp_pattern")
-                        .to_ascii_lowercase();
+                let pat_id = sanitize_file_id(strip_resource_ext(&matched_name), "kpp_pattern")
+                    .to_ascii_lowercase();
                 preset.pattern_id = Some(pat_id);
                 embedded_png = Some((matched_name, bytes.to_vec()));
             }
@@ -1556,11 +1548,7 @@ fn parse_kpp_channel(
     })
 }
 
-fn parse_sensor_param_value(
-    raw: &str,
-    sensors: &mut Vec<String>,
-    curve_out: &mut Option<String>,
-) {
+fn parse_sensor_param_value(raw: &str, sensors: &mut Vec<String>, curve_out: &mut Option<String>) {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return;
@@ -1758,7 +1746,10 @@ fn param_str<'a>(params: &'a HashMap<String, String>, keys: &[&str]) -> Option<&
     None
 }
 
-fn param_str_by_suffix<'a>(params: &'a HashMap<String, String>, suffix_lower: &str) -> Option<&'a str> {
+fn param_str_by_suffix<'a>(
+    params: &'a HashMap<String, String>,
+    suffix_lower: &str,
+) -> Option<&'a str> {
     for (pk, pv) in params {
         if pk.to_ascii_lowercase().ends_with(suffix_lower) {
             return Some(pv.as_str());
@@ -2091,8 +2082,8 @@ fn unescape_xml_entities(input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use flate2::write::ZlibEncoder;
     use flate2::Compression;
+    use flate2::write::ZlibEncoder;
     use std::io::Write;
 
     fn crc32(bytes: &[u8]) -> u32 {
@@ -2278,7 +2269,9 @@ mod tests {
         assert!((p.pattern_strength - 0.68).abs() < 1e-6);
         assert_eq!(p.pattern_mode, 2);
         assert!(p.pattern_invert);
-        let (pat_name, pat_bytes) = res.embedded_pattern_png.expect("embedded pattern extracted");
+        let (pat_name, pat_bytes) = res
+            .embedded_pattern_png
+            .expect("embedded pattern extracted");
         assert_eq!(pat_name, "Custom Cold Paper");
         assert_eq!(pat_bytes, tiny_pattern_png);
 

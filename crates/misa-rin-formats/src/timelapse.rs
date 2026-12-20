@@ -6,9 +6,9 @@
 
 use std::io::{Read, Write};
 
+use flate2::Compression;
 use flate2::read::ZlibDecoder;
 use flate2::write::ZlibEncoder;
-use flate2::Compression;
 use serde::{Deserialize, Serialize};
 
 use crate::{FormatError, Result};
@@ -136,10 +136,14 @@ impl TimelapseStreamHeader {
 
     pub fn decode(bytes: &[u8]) -> Result<Self> {
         if bytes.len() < TIMELAPSE_HEADER_SIZE {
-            return Err(FormatError::InvalidData("过程录像文件头长度不足".to_string()));
+            return Err(FormatError::InvalidData(
+                "过程录像文件头长度不足".to_string(),
+            ));
         }
         if &bytes[0..4] != TIMELAPSE_FRAMES_MAGIC {
-            return Err(FormatError::InvalidData("无效的过程录像文件魔数".to_string()));
+            return Err(FormatError::InvalidData(
+                "无效的过程录像文件魔数".to_string(),
+            ));
         }
         let version = u16::from_be_bytes([bytes[4], bytes[5]]);
         if version == 0 || version > TIMELAPSE_FORMAT_VERSION {
@@ -348,7 +352,9 @@ pub fn decode_frame_region(
     let h = height as usize;
     let expected = w * h * 4;
     if dst_rgba.len() != expected {
-        return Err(FormatError::InvalidData("目标解码缓冲区尺寸不匹配".to_string()));
+        return Err(FormatError::InvalidData(
+            "目标解码缓冲区尺寸不匹配".to_string(),
+        ));
     }
     match encoding {
         TimelapseFrameEncoding::FullZlibRgba => {
@@ -388,8 +394,10 @@ pub fn decode_frame_region(
                     return Err(FormatError::InvalidData("增量瓦片数据越界".to_string()));
                 }
                 bounds = (
-                    bounds.0.min(x0), bounds.1.min(y0),
-                    bounds.2.max(x0 + tw), bounds.3.max(y0 + th),
+                    bounds.0.min(x0),
+                    bounds.1.min(y0),
+                    bounds.2.max(x0 + tw),
+                    bounds.3.max(y0 + th),
                 );
                 for row in 0..th {
                     let dst_off = ((y0 + row) * w + x0) * 4;
@@ -399,19 +407,28 @@ pub fn decode_frame_region(
                 }
                 cursor += tile_bytes;
             }
-            Ok(Some((bounds.0 as u32, bounds.1 as u32, bounds.2 as u32, bounds.3 as u32)))
+            Ok(Some((
+                bounds.0 as u32,
+                bounds.1 as u32,
+                bounds.2 as u32,
+                bounds.3 as u32,
+            )))
         }
     }
 }
 
 /// 扫描完整 `frames.mrtl` 字节流，返回头与所有帧索引（遇尾部截断容错忽略最后残帧）。
-pub fn scan_frame_stream(bytes: &[u8]) -> Result<(TimelapseStreamHeader, Vec<TimelapseFrameIndexEntry>)> {
+pub fn scan_frame_stream(
+    bytes: &[u8],
+) -> Result<(TimelapseStreamHeader, Vec<TimelapseFrameIndexEntry>)> {
     let header = TimelapseStreamHeader::decode(bytes)?;
     let mut entries = Vec::new();
     let mut off = TIMELAPSE_HEADER_SIZE;
     while off + TIMELAPSE_FRAME_HEADER_SIZE <= bytes.len() {
         let payload_offset = off + TIMELAPSE_FRAME_HEADER_SIZE;
-        let Some(entry) = TimelapseFrameIndexEntry::from_header(&bytes[off..], payload_offset as u64) else {
+        let Some(entry) =
+            TimelapseFrameIndexEntry::from_header(&bytes[off..], payload_offset as u64)
+        else {
             break;
         };
         let next_off = payload_offset.saturating_add(entry.payload_len as usize);
@@ -838,7 +855,8 @@ mod tests {
         )
         .unwrap();
 
-        let (cnt2, p2) = encode_delta_tiles_zlib(&f1, &f2, 128, 128, Some((70, 70, 90, 90))).unwrap();
+        let (cnt2, p2) =
+            encode_delta_tiles_zlib(&f1, &f2, 128, 128, Some((70, 70, 90, 90))).unwrap();
         assert_eq!(cnt2, 1);
         append_encoded_frame(
             &mut stream,
@@ -854,9 +872,18 @@ mod tests {
         let (parsed_hdr, entries) = scan_frame_stream(&stream).unwrap();
         assert_eq!(parsed_hdr, header);
         assert_eq!(entries.len(), 3);
-        assert_eq!(reconstruct_frame_rgba(&stream, &parsed_hdr, &entries, 0).unwrap(), f0);
-        assert_eq!(reconstruct_frame_rgba(&stream, &parsed_hdr, &entries, 1).unwrap(), f1);
-        assert_eq!(reconstruct_frame_rgba(&stream, &parsed_hdr, &entries, 2).unwrap(), f2);
+        assert_eq!(
+            reconstruct_frame_rgba(&stream, &parsed_hdr, &entries, 0).unwrap(),
+            f0
+        );
+        assert_eq!(
+            reconstruct_frame_rgba(&stream, &parsed_hdr, &entries, 1).unwrap(),
+            f1
+        );
+        assert_eq!(
+            reconstruct_frame_rgba(&stream, &parsed_hdr, &entries, 2).unwrap(),
+            f2
+        );
     }
 
     #[test]
@@ -878,7 +905,10 @@ mod tests {
             mk(3, 2, TL_FLAG_UNDO),
             mk(4, 4, 0),
         ];
-        assert_eq!(filter_active_frame_indices(&entries, false), vec![0, 1, 2, 3, 4]);
+        assert_eq!(
+            filter_active_frame_indices(&entries, false),
+            vec![0, 1, 2, 3, 4]
+        );
         assert_eq!(filter_active_frame_indices(&entries, true), vec![0, 1, 4]);
     }
 

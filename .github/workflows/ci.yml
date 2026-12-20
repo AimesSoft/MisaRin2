@@ -1,9 +1,8 @@
 # Pull-request and branch CI for the Cargo workspace + GPUI Linux app.
 #
-# The repository does not currently enforce a rustfmt/clippy-clean baseline
-# (rust-toolchain.toml installs both, but existing crates contain formatting and
-# deny-by-default clippy debt). Lint checks therefore run as advisory, while
-# workspace type-check/tests and the real GPUI build are required.
+# Formatting and Clippy are required gates. The clippy invocation keeps explicit
+# allowances for legacy deny-by-default lints so the baseline remains buildable
+# while new lint regressions still fail the job.
 
 name: CI
 
@@ -25,7 +24,7 @@ env:
 
 jobs:
   lint:
-    name: Lint (advisory)
+    name: Lint
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -49,12 +48,10 @@ jobs:
         with:
           key: lint
 
-      - name: Format check (advisory)
-        continue-on-error: true
+      - name: Format check
         run: cargo fmt --all -- --check
 
-      - name: Clippy (advisory)
-        continue-on-error: true
+      - name: Clippy
         run: >
           cargo clippy --locked --workspace --all-targets --
           -A clippy::not_unsafe_ptr_arg_deref

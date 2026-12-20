@@ -40,11 +40,7 @@ mod imp {
             self.cached_x10 = 0;
         }
 
-        fn sample_at(
-            &mut self,
-            now: Instant,
-            read_cpu: impl FnOnce() -> Option<Duration>,
-        ) -> u32 {
+        fn sample_at(&mut self, now: Instant, read_cpu: impl FnOnce() -> Option<Duration>) -> u32 {
             let elapsed = if let Some(prev_at) = self.last_attempt {
                 match now.checked_duration_since(prev_at) {
                     Some(delta) if delta < MIN_SAMPLE_INTERVAL => return self.cached_x10,
@@ -123,7 +119,10 @@ mod imp {
         let micros = u64::try_from(tv.tv_usec).ok()?;
         let extra_secs = micros / 1_000_000;
         let rem_micros = (micros % 1_000_000) as u32;
-        Some(Duration::new(secs.checked_add(extra_secs)?, rem_micros * 1_000))
+        Some(Duration::new(
+            secs.checked_add(extra_secs)?,
+            rem_micros * 1_000,
+        ))
     }
 
     #[cfg(unix)]

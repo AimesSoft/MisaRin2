@@ -69,9 +69,9 @@ static DARK_RULER_BG_RGB: AtomicU32 = AtomicU32::new(0x0032_3232);
 static BRIDGE_EPOCH: OnceLock<MonotonicInstant> = OnceLock::new();
 static GESTURE_UI_SYNC_NEEDED: AtomicBool = AtomicBool::new(false);
 mod frame_stats;
-mod process_stats;
 #[cfg(any(target_os = "linux", test))]
 pub mod gtk_input;
+mod process_stats;
 pub use frame_stats::{frame_tick, reset_frame_clock};
 
 // Pack both measurements so the status bar never mixes consecutive windows.
@@ -195,9 +195,7 @@ fn render_backend_slot() -> &'static RwLock<(String, String)> {
 /// Register the active `CoreState` instance for the in-process `NativeView` bridge.
 pub fn register_core(core: Arc<Mutex<CoreState>>) {
     let (dark_brightness, text_editing, has_live_ref, sample_cpu) = {
-        let guard = core
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
+        let guard = core.lock().unwrap_or_else(|poison| poison.into_inner());
         let has_live = guard.reference_cards.iter().any(|c| {
             c.source_doc_id
                 .as_deref()
@@ -264,9 +262,7 @@ pub(crate) fn sync_text_editing_flag_value(active: bool) {
 pub fn sync_text_editing_flag() {
     let active = active_core()
         .map(|core_arc| {
-            let guard = core_arc
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner());
+            let guard = core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
             guard.is_text_editing_active()
         })
         .unwrap_or(false);
@@ -305,7 +301,10 @@ pub fn is_freehand_stroke_active() -> bool {
 
 /// Synchronize the lock-free darkroom canvas & ruler RGB caches from `dark_brightness`.
 pub fn sync_dark_palette_colors(brightness: f64) {
-    DARK_CANVAS_BG_RGB.store(core_state::dark_canvas_bg_rgb(brightness), Ordering::Release);
+    DARK_CANVAS_BG_RGB.store(
+        core_state::dark_canvas_bg_rgb(brightness),
+        Ordering::Release,
+    );
     DARK_RULER_BG_RGB.store(core_state::dark_ruler_bg_rgb(brightness), Ordering::Release);
 }
 
@@ -577,9 +576,7 @@ fn queue_perf_sample(fps_x10: u32, frame_time_us: u32) -> bool {
 /// revision counters under a minimal (< 5 µs) lock with zero allocations.
 pub fn read_viewport() -> Option<MisarinBridgeViewport> {
     let core_arc = active_core()?;
-    let guard = core_arc
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
+    let guard = core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
     let doc = guard.active_doc();
     let flags = compute_viewport_flags(&guard);
     Some(MisarinBridgeViewport {
@@ -616,9 +613,9 @@ pub(crate) fn wake_ui() {
 
 fn active_core() -> Option<Arc<Mutex<CoreState>>> {
     #[cfg(test)]
-    if let Some(core) = TEST_ACTIVE_CORE.with(|slot| {
-        slot.borrow().as_ref().and_then(std::sync::Weak::upgrade)
-    }) {
+    if let Some(core) =
+        TEST_ACTIVE_CORE.with(|slot| slot.borrow().as_ref().and_then(std::sync::Weak::upgrade))
+    {
         return Some(core);
     }
     core_slot()
@@ -634,9 +631,7 @@ fn active_core() -> Option<Arc<Mutex<CoreState>>> {
 /// Read the active canvas dimensions in pixels without unsafe FFI.
 pub fn canvas_dimensions() -> Option<(u32, u32)> {
     let core_arc = active_core()?;
-    let guard = core_arc
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
+    let guard = core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
     let doc = guard.active_doc();
     Some((doc.width, doc.height))
 }
@@ -653,9 +648,7 @@ pub fn render_composite_rgba_into(
     let Some(core_arc) = active_core() else {
         return Ok((0, 0, current_revision(), 0));
     };
-    let mut guard = core_arc
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
+    let mut guard = core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
     guard.flush_pending_scene3d_interactive_render();
     let rev = current_revision();
     let doc = guard.active_doc_mut();
@@ -665,9 +658,8 @@ pub fn render_composite_rgba_into(
     if out_buf.len() < required {
         return Err((w, h, rev, required));
     }
-    let written = guard.with_canvas_preview(|doc| {
-        doc.write_composite_rgba_into(&mut out_buf[..required], true)
-    });
+    let written = guard
+        .with_canvas_preview(|doc| doc.write_composite_rgba_into(&mut out_buf[..required], true));
     Ok((w, h, rev, written))
 }
 
@@ -760,33 +752,34 @@ pub fn dispatch_pointer_event_pencil(
         stroke_ended,
         actions_changed,
     ) = {
-        let mut guard = core_arc
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
+        let mut guard = core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
         let vp_before = capture_viewport_fingerprint(&guard);
         let pixel_before = guard.active_doc().pixel_revision;
         let actions_rev_before = guard.actions.mutation_revision;
-        let ending_stroke = kind == core_state::POINTER_UP && guard.active_doc().active_stroke.is_some();
+        let ending_stroke =
+            kind == core_state::POINTER_UP && guard.active_doc().active_stroke.is_some();
         let was_hidden = !guard.hover_active;
         let latency_before = guard.last_stroke_latency_ms;
-        let (changed, should_wake_ui, overlay_changed) = guard.handle_pointer_event_detailed_pencil(
-            kind,
-            x,
-            y,
-            pressure,
-            tilt_x,
-            tilt_y,
-            barrel_rotation_deg,
-            hover_z,
-            altitude_deg,
-            azimuth_deg,
-            device_type,
-            modifiers,
-            timestamp_ms,
-        );
+        let (changed, should_wake_ui, overlay_changed) = guard
+            .handle_pointer_event_detailed_pencil(
+                kind,
+                x,
+                y,
+                pressure,
+                tilt_x,
+                tilt_y,
+                barrel_rotation_deg,
+                hover_z,
+                altitude_deg,
+                azimuth_deg,
+                device_type,
+                modifiers,
+                timestamp_ms,
+            );
         // The host caches the cursor diameter even outside the canvas. Refresh
         // it once on re-entry if the user resized the brush while it was hidden.
-        if was_hidden && !overlay_changed
+        if was_hidden
+            && !overlay_changed
             && let Some(cached) = guard.presented_cursor_diameter
             && guard.visible_brush_diameter().is_some_and(|d| d != cached)
         {
@@ -861,9 +854,7 @@ pub fn dispatch_pencil_interaction(
         return false;
     };
     let (changed, viewport_changed, overlay_changed) = {
-        let mut guard = core_arc
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
+        let mut guard = core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
         let vp_before = capture_viewport_fingerprint(&guard);
         let ov_before = guard.active_doc().overlay_revision;
         let ok = guard.handle_pencil_interaction(
@@ -906,9 +897,7 @@ pub fn set_brush_curve(channel: &str, curve: &str) -> i32 {
         return 0;
     };
     let changed = {
-        let mut guard = core_arc
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
+        let mut guard = core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
         let ok = guard.set_brush_draft_curve_channel_curve(channel, curve);
         if ok {
             guard.bridge_mutated = true;
@@ -931,9 +920,7 @@ pub fn dispatch_fit_view(view_w: f64, view_h: f64) -> bool {
         return false;
     };
     let changed = {
-        let mut guard = core_arc
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
+        let mut guard = core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
         guard.fit_active_view_to_viewport(view_w, view_h)
     };
     if changed {
@@ -955,9 +942,7 @@ pub fn dispatch_canvas_viewport_size(view_w: f64, view_h: f64, ruler_px: f64) {
     let Some(core_arc) = active_core() else {
         return;
     };
-    let mut guard = core_arc
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
+    let mut guard = core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
     guard.set_canvas_viewport(view_w, view_h, ruler_px);
 }
 
@@ -971,45 +956,46 @@ pub fn start_text_layer_guard_ticker(generation: u64) {
         };
         let _ = std::thread::Builder::new()
             .name("misarin-text-guard-tick".to_string())
-            .spawn(move || loop {
-                std::thread::sleep(Duration::from_millis(50));
-                if !active_core().is_some_and(|cur| Arc::ptr_eq(&cur, &core_arc)) {
-                    break;
-                }
-                let (keep_running, should_wake) = {
-                    let mut guard = core_arc
-                        .lock()
-                        .unwrap_or_else(|poison| poison.into_inner());
-                    let prev_rem = guard
-                        .text_layer_guard
-                        .as_ref()
-                        .filter(|g| g.generation == generation)
-                        .map(|g| g.remaining_ms.to_bits());
-                    if let Some(prev_bits) = prev_rem {
-                        let alive = guard.tick_text_layer_guard(Some(generation));
-                        if !alive {
-                            guard.bridge_mutated = true;
-                            (false, true)
-                        } else {
-                            let next_bits = guard
-                                .text_layer_guard
-                                .as_ref()
-                                .map(|g| g.remaining_ms.to_bits());
-                            let changed = next_bits != Some(prev_bits);
-                            if changed {
-                                guard.bridge_mutated = true;
-                            }
-                            (true, changed)
-                        }
-                    } else {
-                        (false, false)
+            .spawn(move || {
+                loop {
+                    std::thread::sleep(Duration::from_millis(50));
+                    if !active_core().is_some_and(|cur| Arc::ptr_eq(&cur, &core_arc)) {
+                        break;
                     }
-                };
-                if should_wake {
-                    wake_ui();
-                }
-                if !keep_running {
-                    break;
+                    let (keep_running, should_wake) = {
+                        let mut guard =
+                            core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
+                        let prev_rem = guard
+                            .text_layer_guard
+                            .as_ref()
+                            .filter(|g| g.generation == generation)
+                            .map(|g| g.remaining_ms.to_bits());
+                        if let Some(prev_bits) = prev_rem {
+                            let alive = guard.tick_text_layer_guard(Some(generation));
+                            if !alive {
+                                guard.bridge_mutated = true;
+                                (false, true)
+                            } else {
+                                let next_bits = guard
+                                    .text_layer_guard
+                                    .as_ref()
+                                    .map(|g| g.remaining_ms.to_bits());
+                                let changed = next_bits != Some(prev_bits);
+                                if changed {
+                                    guard.bridge_mutated = true;
+                                }
+                                (true, changed)
+                            }
+                        } else {
+                            (false, false)
+                        }
+                    };
+                    if should_wake {
+                        wake_ui();
+                    }
+                    if !keep_running {
+                        break;
+                    }
                 }
             });
     }
@@ -1026,9 +1012,7 @@ pub fn dispatch_set_hsv(h: f64, s: f64, v: f64) -> bool {
         return false;
     };
     let (changed, text_session_active) = {
-        let mut guard = core_arc
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
+        let mut guard = core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
         let ok = guard.set_primary_color_hsv_bridge(h, s, v);
         (ok, guard.text_tool.session_active)
     };
@@ -1076,9 +1060,7 @@ pub fn read_ref_rgba_into(
     let Some(core_arc) = active_core() else {
         return Ok((0, 0, rev, 0));
     };
-    let mut guard = core_arc
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
+    let mut guard = core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
     guard.flush_pending_scene3d_interactive_render();
     let rev = current_ref_revision();
     match guard.copy_reference_card_rgba_into(card_id, out_buf) {
@@ -1090,9 +1072,7 @@ pub fn read_ref_rgba_into(
 /// Read raw Straight RGBA8 pixels for a reference image card into an owned `Vec<u8>`.
 pub fn read_ref_rgba_vec(card_id: &str) -> Option<(u32, u32, u64, Vec<u8>)> {
     let core_arc = active_core()?;
-    let mut guard = core_arc
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
+    let mut guard = core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
     guard.flush_pending_scene3d_interactive_render();
     let rev = current_ref_revision();
     let (w, h, rgba) = guard.read_reference_card_rgba_vec(card_id)?;
@@ -1105,9 +1085,7 @@ pub fn dispatch_ref_view_update(card_id: &str, zoom: f64, pan_x: f64, pan_y: f64
         return false;
     };
     let changed = {
-        let mut guard = core_arc
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
+        let mut guard = core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
         guard.update_reference_card_view_bridge(card_id, zoom, pan_x, pan_y)
     };
     if changed {
@@ -1125,9 +1103,7 @@ pub fn dispatch_ref_eyedrop(card_id: &str, u: f64, v: f64, commit: bool) -> u32 
         return 0;
     };
     let (argb, text_session_active) = {
-        let mut guard = core_arc
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
+        let mut guard = core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
         let Some(sampled) = guard.sample_reference_card_argb(card_id, u, v) else {
             return 0;
         };
@@ -1153,13 +1129,7 @@ pub fn dispatch_ref_eyedrop(card_id: &str, u: f64, v: f64, commit: bool) -> u32 
 
 /// Dispatch a multi-touch or Apple Pencil gesture directly into the active engine
 /// (default focal point at viewport center `(0.0, 0.0)`).
-pub fn dispatch_gesture(
-    kind: u32,
-    scale: f64,
-    rotation_rad: f64,
-    dx: f64,
-    dy: f64,
-) -> bool {
+pub fn dispatch_gesture(kind: u32, scale: f64, rotation_rad: f64, dx: f64, dy: f64) -> bool {
     dispatch_gesture_at(kind, scale, rotation_rad, dx, dy, 0.0, 0.0)
 }
 
@@ -1183,14 +1153,10 @@ pub fn dispatch_gesture_at(
         && rotation_rad.abs() < 1e-9
         && dx.abs() < 1e-9
         && dy.abs() < 1e-9;
-    let is_pure_pan = kind == 0
-        && !is_end_flush
-        && (scale - 1.0).abs() < 1e-6
-        && rotation_rad.abs() < 1e-6;
+    let is_pure_pan =
+        kind == 0 && !is_end_flush && (scale - 1.0).abs() < 1e-6 && rotation_rad.abs() < 1e-6;
     let (changed, viewport_changed, overlay_changed) = {
-        let mut guard = core_arc
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
+        let mut guard = core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
         let vp_before = capture_viewport_fingerprint(&guard);
         let ov_before = guard.active_doc().overlay_revision;
         let ok = guard.handle_gesture_at(kind, scale, rotation_rad, dx, dy, focal_dx, focal_dy);
@@ -1237,9 +1203,7 @@ pub fn dispatch_spray_tick(timestamp_ms: f64) -> bool {
         return false;
     };
     let changed = {
-        let mut guard = core_arc
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
+        let mut guard = core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
         guard.handle_spray_tick(timestamp_ms)
     };
     if changed {
@@ -1285,9 +1249,7 @@ pub struct OverlaySnapshot {
 /// Read the current overlay state directly as a typed Rust struct (used by GTK 4 `canvas.gtk.rs`).
 pub fn overlay_snapshot() -> Option<OverlaySnapshot> {
     let core_arc = active_core()?;
-    let guard = core_arc
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
+    let guard = core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
     let doc = guard.active_doc();
     let perspective_visible = doc.perspective.visible
         && doc.perspective.mode != misa_rin_creative::PerspectiveGuideMode::Off;
@@ -1295,7 +1257,15 @@ pub fn overlay_snapshot() -> Option<OverlaySnapshot> {
         doc.perspective
             .generate_guide_lines(doc.width as f64, doc.height as f64)
             .into_iter()
-            .map(|seg| (seg.start.x, seg.start.y, seg.end.x, seg.end.y, seg.is_horizon))
+            .map(|seg| {
+                (
+                    seg.start.x,
+                    seg.start.y,
+                    seg.end.x,
+                    seg.end.y,
+                    seg.is_horizon,
+                )
+            })
             .collect()
     } else {
         Vec::new()
@@ -1314,37 +1284,38 @@ pub fn overlay_snapshot() -> Option<OverlaySnapshot> {
             }
         }
     }
-    let (free_transform_corners, free_transform_handles) = if let Some(ft) = doc.free_transform.as_ref() {
-        let c = ft.state.corners();
-        let corners = [
-            [c[0].x, c[0].y],
-            [c[1].x, c[1].y],
-            [c[2].x, c[2].y],
-            [c[3].x, c[3].y],
-        ];
-        let rot_dist = ft.state.rotation_handle_distance(doc.view_zoom);
-        let handles = [
-            misa_rin_creative::FreeTransformHandle::TopLeft,
-            misa_rin_creative::FreeTransformHandle::Top,
-            misa_rin_creative::FreeTransformHandle::TopRight,
-            misa_rin_creative::FreeTransformHandle::Right,
-            misa_rin_creative::FreeTransformHandle::BottomRight,
-            misa_rin_creative::FreeTransformHandle::Bottom,
-            misa_rin_creative::FreeTransformHandle::BottomLeft,
-            misa_rin_creative::FreeTransformHandle::Left,
-            misa_rin_creative::FreeTransformHandle::Rotation,
-        ]
-        .into_iter()
-        .map(|h| {
-            let pt = ft.state.handle_position(h, Some(rot_dist));
-            let is_rot = matches!(h, misa_rin_creative::FreeTransformHandle::Rotation);
-            (pt.x, pt.y, is_rot)
-        })
-        .collect();
-        (Some(corners), handles)
-    } else {
-        (None, Vec::new())
-    };
+    let (free_transform_corners, free_transform_handles) =
+        if let Some(ft) = doc.free_transform.as_ref() {
+            let c = ft.state.corners();
+            let corners = [
+                [c[0].x, c[0].y],
+                [c[1].x, c[1].y],
+                [c[2].x, c[2].y],
+                [c[3].x, c[3].y],
+            ];
+            let rot_dist = ft.state.rotation_handle_distance(doc.view_zoom);
+            let handles = [
+                misa_rin_creative::FreeTransformHandle::TopLeft,
+                misa_rin_creative::FreeTransformHandle::Top,
+                misa_rin_creative::FreeTransformHandle::TopRight,
+                misa_rin_creative::FreeTransformHandle::Right,
+                misa_rin_creative::FreeTransformHandle::BottomRight,
+                misa_rin_creative::FreeTransformHandle::Bottom,
+                misa_rin_creative::FreeTransformHandle::BottomLeft,
+                misa_rin_creative::FreeTransformHandle::Left,
+                misa_rin_creative::FreeTransformHandle::Rotation,
+            ]
+            .into_iter()
+            .map(|h| {
+                let pt = ft.state.handle_position(h, Some(rot_dist));
+                let is_rot = matches!(h, misa_rin_creative::FreeTransformHandle::Rotation);
+                (pt.x, pt.y, is_rot)
+            })
+            .collect();
+            (Some(corners), handles)
+        } else {
+            (None, Vec::new())
+        };
     let curve_points = doc
         .curve_pen
         .points()
@@ -1358,7 +1329,12 @@ pub fn overlay_snapshot() -> Option<OverlaySnapshot> {
         canvas_width: doc.width,
         canvas_height: doc.height,
         active_tool: CoreState::active_tool_id(&guard.active_tool).to_string(),
-        cursor_kind: if resizing { "brush" } else { CoreState::cursor_kind_id(&guard.active_tool, doc.free_transform.is_some()) }.to_string(),
+        cursor_kind: if resizing {
+            "brush"
+        } else {
+            CoreState::cursor_kind_id(&guard.active_tool, doc.free_transform.is_some())
+        }
+        .to_string(),
         zoom: doc.view_zoom,
         pan_x: doc.view_pan_x,
         pan_y: doc.view_pan_y,
@@ -1388,9 +1364,7 @@ pub fn overlay_json_string() -> String {
     let Some(core_arc) = active_core() else {
         return String::new();
     };
-    let mut guard = core_arc
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
+    let mut guard = core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
     guard.presented_cursor_diameter = Some(guard.brush_cursor().1);
     guard.build_overlay_json()
 }
@@ -1430,9 +1404,7 @@ pub fn dispatch_text_insert(text: &str) -> bool {
         return false;
     };
     let (changed, pixel_changed, overlay_changed, viewport_changed) = {
-        let mut guard = core_arc
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
+        let mut guard = core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
         let vp_before = capture_viewport_fingerprint(&guard);
         let pix_before = guard.active_doc().pixel_revision;
         let ov_before = guard.active_doc().overlay_revision;
@@ -1441,9 +1413,20 @@ pub fn dispatch_text_insert(text: &str) -> bool {
         let vp_after = capture_viewport_fingerprint(&guard);
         let pix_after = guard.active_doc().pixel_revision;
         let ov_after = guard.active_doc().overlay_revision;
-        (ok, pix_before != pix_after, ov_before != ov_after, vp_before != vp_after)
+        (
+            ok,
+            pix_before != pix_after,
+            ov_before != ov_after,
+            vp_before != vp_after,
+        )
     };
-    finish_text_bridge_mutation(changed, changed, pixel_changed, overlay_changed, viewport_changed)
+    finish_text_bridge_mutation(
+        changed,
+        changed,
+        pixel_changed,
+        overlay_changed,
+        viewport_changed,
+    )
 }
 
 /// Set active IME preedit (marked text) and selection within preedit (UTF-16 offsets).
@@ -1452,9 +1435,7 @@ pub fn dispatch_text_set_preedit(text: &str, sel_start_utf16: u32, sel_len_utf16
         return false;
     };
     let (changed, pixel_changed, overlay_changed, viewport_changed) = {
-        let mut guard = core_arc
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
+        let mut guard = core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
         let vp_before = capture_viewport_fingerprint(&guard);
         let pix_before = guard.active_doc().pixel_revision;
         let ov_before = guard.active_doc().overlay_revision;
@@ -1463,9 +1444,20 @@ pub fn dispatch_text_set_preedit(text: &str, sel_start_utf16: u32, sel_len_utf16
         let vp_after = capture_viewport_fingerprint(&guard);
         let pix_after = guard.active_doc().pixel_revision;
         let ov_after = guard.active_doc().overlay_revision;
-        (ok, pix_before != pix_after, ov_before != ov_after, vp_before != vp_after)
+        (
+            ok,
+            pix_before != pix_after,
+            ov_before != ov_after,
+            vp_before != vp_after,
+        )
     };
-    finish_text_bridge_mutation(changed, changed, pixel_changed, overlay_changed, viewport_changed)
+    finish_text_bridge_mutation(
+        changed,
+        changed,
+        pixel_changed,
+        overlay_changed,
+        viewport_changed,
+    )
 }
 
 /// Clear active IME preedit text without committing it.
@@ -1474,9 +1466,7 @@ pub fn dispatch_text_clear_preedit() -> bool {
         return false;
     };
     let (changed, pixel_changed, overlay_changed, viewport_changed) = {
-        let mut guard = core_arc
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
+        let mut guard = core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
         let vp_before = capture_viewport_fingerprint(&guard);
         let pix_before = guard.active_doc().pixel_revision;
         let ov_before = guard.active_doc().overlay_revision;
@@ -1485,9 +1475,20 @@ pub fn dispatch_text_clear_preedit() -> bool {
         let vp_after = capture_viewport_fingerprint(&guard);
         let pix_after = guard.active_doc().pixel_revision;
         let ov_after = guard.active_doc().overlay_revision;
-        (ok, pix_before != pix_after, ov_before != ov_after, vp_before != vp_after)
+        (
+            ok,
+            pix_before != pix_after,
+            ov_before != ov_after,
+            vp_before != vp_after,
+        )
     };
-    finish_text_bridge_mutation(changed, changed, pixel_changed, overlay_changed, viewport_changed)
+    finish_text_bridge_mutation(
+        changed,
+        changed,
+        pixel_changed,
+        overlay_changed,
+        viewport_changed,
+    )
 }
 
 /// Dispatch a cross-platform keyboard editing / navigation / style action (`TEXT_ACTION_*`).
@@ -1496,9 +1497,7 @@ pub fn dispatch_text_key_action(action_code: u32, modifiers: u32) -> bool {
         return false;
     };
     let (changed, wake_ui, pixel_changed, overlay_changed, viewport_changed) = {
-        let mut guard = core_arc
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
+        let mut guard = core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
         let vp_before = capture_viewport_fingerprint(&guard);
         let pix_before = guard.active_doc().pixel_revision;
         let ov_before = guard.active_doc().overlay_revision;
@@ -1515,7 +1514,13 @@ pub fn dispatch_text_key_action(action_code: u32, modifiers: u32) -> bool {
             vp_before != vp_after,
         )
     };
-    finish_text_bridge_mutation(changed, wake_ui, pixel_changed, overlay_changed, viewport_changed)
+    finish_text_bridge_mutation(
+        changed,
+        wake_ui,
+        pixel_changed,
+        overlay_changed,
+        viewport_changed,
+    )
 }
 
 /// Dispatch a multi-click selection event (1=caret, 2=word, 3=line/column, 4+=all).
@@ -1529,9 +1534,7 @@ pub fn dispatch_text_pointer_click(
         return false;
     };
     let (changed, wake_ui, pixel_changed, overlay_changed, viewport_changed) = {
-        let mut guard = core_arc
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
+        let mut guard = core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
         let vp_before = capture_viewport_fingerprint(&guard);
         let pix_before = guard.active_doc().pixel_revision;
         let ov_before = guard.active_doc().overlay_revision;
@@ -1549,16 +1552,20 @@ pub fn dispatch_text_pointer_click(
             vp_before != vp_after,
         )
     };
-    finish_text_bridge_mutation(changed, wake_ui, pixel_changed, overlay_changed, viewport_changed)
+    finish_text_bridge_mutation(
+        changed,
+        wake_ui,
+        pixel_changed,
+        overlay_changed,
+        viewport_changed,
+    )
 }
 
 /// Copy (or cut when `cut == true`) the active text selection.
 pub fn dispatch_text_copy_selection(cut: bool) -> Option<String> {
     let core_arc = active_core()?;
     let (selected, wake_ui, pixel_changed, overlay_changed, viewport_changed) = {
-        let mut guard = core_arc
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
+        let mut guard = core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
         let vp_before = capture_viewport_fingerprint(&guard);
         let pix_before = guard.active_doc().pixel_revision;
         let ov_before = guard.active_doc().overlay_revision;
@@ -1584,9 +1591,7 @@ pub fn dispatch_text_copy_selection(cut: bool) -> Option<String> {
 /// Read the active display text content (including IME preedit) as UTF-8.
 pub fn text_content_utf8() -> Option<String> {
     let core_arc = active_core()?;
-    let guard = core_arc
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
+    let guard = core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
     guard.text_get_display_content()
 }
 
@@ -1596,9 +1601,7 @@ pub fn dispatch_text_set_selection_utf16(loc: u32, len: u32) -> bool {
         return false;
     };
     let (changed, pixel_changed, overlay_changed, viewport_changed) = {
-        let mut guard = core_arc
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
+        let mut guard = core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
         let vp_before = capture_viewport_fingerprint(&guard);
         let pix_before = guard.active_doc().pixel_revision;
         let ov_before = guard.active_doc().overlay_revision;
@@ -1606,17 +1609,26 @@ pub fn dispatch_text_set_selection_utf16(loc: u32, len: u32) -> bool {
         let vp_after = capture_viewport_fingerprint(&guard);
         let pix_after = guard.active_doc().pixel_revision;
         let ov_after = guard.active_doc().overlay_revision;
-        (ok, pix_before != pix_after, ov_before != ov_after, vp_before != vp_after)
+        (
+            ok,
+            pix_before != pix_after,
+            ov_before != ov_after,
+            vp_before != vp_after,
+        )
     };
-    finish_text_bridge_mutation(changed, false, pixel_changed, overlay_changed, viewport_changed)
+    finish_text_bridge_mutation(
+        changed,
+        false,
+        pixel_changed,
+        overlay_changed,
+        viewport_changed,
+    )
 }
 
 /// Read IME caret segment (canvas coordinates) and UTF-16 selected/marked ranges.
 pub fn text_ime_state() -> Option<(f32, f32, f32, f32, u32, u32, u32, u32)> {
     let core_arc = active_core()?;
-    let mut guard = core_arc
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
+    let mut guard = core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
     guard.text_get_ime_state()
 }
 
@@ -1664,9 +1676,7 @@ pub extern "C" fn misarin_bridge_render_composite_rgba(
     let Some(core_arc) = active_core() else {
         return 0;
     };
-    let mut guard = core_arc
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
+    let mut guard = core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
     guard.flush_pending_scene3d_interactive_render();
     let rev = current_revision();
     let doc = guard.active_doc_mut();
@@ -1949,11 +1959,7 @@ pub extern "C" fn misarin_bridge_set_canvas_viewport(view_w: f64, view_h: f64, r
 /// Returns `1` if the color or hue changed, `0` otherwise.
 #[unsafe(no_mangle)]
 pub extern "C" fn misarin_bridge_set_hsv(h: f64, s: f64, v: f64) -> i32 {
-    if dispatch_set_hsv(h, s, v) {
-        1
-    } else {
-        0
-    }
+    if dispatch_set_hsv(h, s, v) { 1 } else { 0 }
 }
 
 /// Serialize lightweight 120Hz overlay instructions (marching ants polygons, 1/2/3-point
@@ -2092,9 +2098,7 @@ pub extern "C" fn misarin_bridge_invalidate_present() -> i32 {
     let Some(core_arc) = active_core() else {
         return 0;
     };
-    let mut guard = core_arc
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
+    let mut guard = core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
     let doc = guard.active_doc_mut();
     doc.present_full_dirty = true;
     doc.present_dirty_rect = Some((0, 0, doc.width, doc.height));
@@ -2125,9 +2129,7 @@ pub extern "C" fn misarin_bridge_pull_dirty_bgra_premul(
     let Some(core_arc) = active_core() else {
         return 0;
     };
-    let mut guard = core_arc
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
+    let mut guard = core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
     // 在读取 pixel_rev 与脏区前先合并消费挂起的 3D 交互渲染，保证每帧 VSync 仅光栅化最新视角 1 次。
     guard.flush_pending_scene3d_interactive_render();
     let pixel_rev = current_pixel_revision();
@@ -2139,25 +2141,39 @@ pub extern "C" fn misarin_bridge_pull_dirty_bgra_premul(
     };
     let (status, w, h, x, y, rw, rh) = guard.write_canvas_dirty_bgra(out_slice, false);
     if !out_w.is_null() {
-        unsafe { *out_w = w; }
+        unsafe {
+            *out_w = w;
+        }
     }
     if !out_h.is_null() {
-        unsafe { *out_h = h; }
+        unsafe {
+            *out_h = h;
+        }
     }
     if !out_x.is_null() {
-        unsafe { *out_x = x; }
+        unsafe {
+            *out_x = x;
+        }
     }
     if !out_y.is_null() {
-        unsafe { *out_y = y; }
+        unsafe {
+            *out_y = y;
+        }
     }
     if !out_rw.is_null() {
-        unsafe { *out_rw = rw; }
+        unsafe {
+            *out_rw = rw;
+        }
     }
     if !out_rh.is_null() {
-        unsafe { *out_rh = rh; }
+        unsafe {
+            *out_rh = rh;
+        }
     }
     if !out_pixel_rev.is_null() {
-        unsafe { *out_pixel_rev = pixel_rev; }
+        unsafe {
+            *out_pixel_rev = pixel_rev;
+        }
     }
     status
 }
@@ -2311,10 +2327,7 @@ pub extern "C" fn misarin_bridge_text_copy_selection(
 /// - Returns `-(required as i32)` when `out_buf` is null or `buf_len < required`.
 /// - Returns bytes written (`> 0`) on success.
 #[unsafe(no_mangle)]
-pub extern "C" fn misarin_bridge_text_get_content_utf8(
-    out_buf: *mut u8,
-    buf_len: usize,
-) -> i32 {
+pub extern "C" fn misarin_bridge_text_get_content_utf8(out_buf: *mut u8, buf_len: usize) -> i32 {
     let Some(text) = text_content_utf8() else {
         return 0;
     };
@@ -2362,28 +2375,44 @@ pub extern "C" fn misarin_bridge_text_get_ime_state(
         return 0;
     };
     if !out_x0.is_null() {
-        unsafe { *out_x0 = x0; }
+        unsafe {
+            *out_x0 = x0;
+        }
     }
     if !out_y0.is_null() {
-        unsafe { *out_y0 = y0; }
+        unsafe {
+            *out_y0 = y0;
+        }
     }
     if !out_x1.is_null() {
-        unsafe { *out_x1 = x1; }
+        unsafe {
+            *out_x1 = x1;
+        }
     }
     if !out_y1.is_null() {
-        unsafe { *out_y1 = y1; }
+        unsafe {
+            *out_y1 = y1;
+        }
     }
     if !out_sel_loc.is_null() {
-        unsafe { *out_sel_loc = sel_loc; }
+        unsafe {
+            *out_sel_loc = sel_loc;
+        }
     }
     if !out_sel_len.is_null() {
-        unsafe { *out_sel_len = sel_len; }
+        unsafe {
+            *out_sel_len = sel_len;
+        }
     }
     if !out_marked_loc.is_null() {
-        unsafe { *out_marked_loc = marked_loc; }
+        unsafe {
+            *out_marked_loc = marked_loc;
+        }
     }
     if !out_marked_len.is_null() {
-        unsafe { *out_marked_len = marked_len; }
+        unsafe {
+            *out_marked_len = marked_len;
+        }
     }
     1
 }
@@ -2426,9 +2455,7 @@ pub extern "C" fn misarin_bridge_ref_rgba(
     let Some(core_arc) = active_core() else {
         return 0;
     };
-    let mut guard = core_arc
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
+    let mut guard = core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
     guard.flush_pending_scene3d_interactive_render();
     let rev = current_ref_revision();
     if out_buf.is_null() {
@@ -2440,13 +2467,19 @@ pub extern "C" fn misarin_bridge_ref_rgba(
             return 0;
         }
         if !out_w.is_null() {
-            unsafe { *out_w = w; }
+            unsafe {
+                *out_w = w;
+            }
         }
         if !out_h.is_null() {
-            unsafe { *out_h = h; }
+            unsafe {
+                *out_h = h;
+            }
         }
         if !out_rev.is_null() {
-            unsafe { *out_rev = rev; }
+            unsafe {
+                *out_rev = rev;
+            }
         }
         return -(required.min(i32::MAX as usize) as i32);
     }
@@ -2459,25 +2492,37 @@ pub extern "C" fn misarin_bridge_ref_rgba(
                 return 0;
             }
             if !out_w.is_null() {
-                unsafe { *out_w = w; }
+                unsafe {
+                    *out_w = w;
+                }
             }
             if !out_h.is_null() {
-                unsafe { *out_h = h; }
+                unsafe {
+                    *out_h = h;
+                }
             }
             if !out_rev.is_null() {
-                unsafe { *out_rev = rev; }
+                unsafe {
+                    *out_rev = rev;
+                }
             }
             written.min(i32::MAX as usize) as i32
         }
         Err((w, h, required)) => {
             if !out_w.is_null() {
-                unsafe { *out_w = w; }
+                unsafe {
+                    *out_w = w;
+                }
             }
             if !out_h.is_null() {
-                unsafe { *out_h = h; }
+                unsafe {
+                    *out_h = h;
+                }
             }
             if !out_rev.is_null() {
-                unsafe { *out_rev = rev; }
+                unsafe {
+                    *out_rev = rev;
+                }
             }
             -(required.min(i32::MAX as usize) as i32)
         }
@@ -2586,7 +2631,10 @@ pub fn publish_viewport3d_rgba(viewport_id: &str, width: u32, height: u32, rgba:
     if key.is_empty()
         || width == 0
         || height == 0
-        || rgba.len() != (width as usize).saturating_mul(height as usize).saturating_mul(4)
+        || rgba.len()
+            != (width as usize)
+                .saturating_mul(height as usize)
+                .saturating_mul(4)
     {
         return 0;
     }
@@ -2685,9 +2733,7 @@ pub fn dispatch_viewport3d_orbit(viewport_id: &str, dyaw_deg: f64, dpitch_deg: f
     let Some(core_arc) = active_core() else {
         return false;
     };
-    let mut guard = core_arc
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
+    let mut guard = core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
     guard.host3d_viewport_orbit(viewport_id, dyaw_deg, dpitch_deg)
 }
 
@@ -2697,9 +2743,7 @@ pub fn dispatch_viewport3d_zoom(viewport_id: &str, factor: f64) -> bool {
         return false;
     };
     let changed = {
-        let mut guard = core_arc
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
+        let mut guard = core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
         let ok = guard.host3d_viewport_zoom(viewport_id, factor);
         if ok {
             guard.bridge_mutated = true;
@@ -2718,9 +2762,7 @@ pub fn dispatch_viewport3d_reset(viewport_id: &str) -> bool {
         return false;
     };
     let changed = {
-        let mut guard = core_arc
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
+        let mut guard = core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
         let ok = guard.host3d_viewport_reset(viewport_id);
         if ok {
             guard.bridge_mutated = true;
@@ -2738,9 +2780,7 @@ pub fn dispatch_viewport3d_resize(viewport_id: &str, width: u32, height: u32) ->
     let Some(core_arc) = active_core() else {
         return false;
     };
-    let mut guard = core_arc
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
+    let mut guard = core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
     guard.host3d_viewport_resize(viewport_id, width, height)
 }
 
@@ -2750,9 +2790,7 @@ pub fn dispatch_card_focus(card_id: &str) -> bool {
         return false;
     };
     let changed = {
-        let mut guard = core_arc
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
+        let mut guard = core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
         let ok = guard.focus_floating_card(card_id);
         if ok {
             guard.bridge_mutated = true;
@@ -2771,9 +2809,7 @@ pub fn dispatch_card_drag(card_id: &str, dx: f64, dy: f64) -> bool {
         return false;
     };
     let changed = {
-        let mut guard = core_arc
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
+        let mut guard = core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
         let ok = guard.move_floating_card(card_id, dx, dy);
         if ok {
             guard.bridge_mutated = true;
@@ -2830,10 +2866,14 @@ pub extern "C" fn misarin_bridge_viewport3d_copy_rgba(
         return 0;
     }
     if !out_w.is_null() {
-        unsafe { *out_w = frame.width; }
+        unsafe {
+            *out_w = frame.width;
+        }
     }
     if !out_h.is_null() {
-        unsafe { *out_h = frame.height; }
+        unsafe {
+            *out_h = frame.height;
+        }
     }
     if out_ptr.is_null() || out_cap < required {
         return -(required.min(i32::MAX as usize) as i32);
@@ -2866,10 +2906,14 @@ pub extern "C" fn misarin_bridge_viewport3d_copy_bgra_premul(
         return 0;
     }
     if !out_w.is_null() {
-        unsafe { *out_w = frame.width; }
+        unsafe {
+            *out_w = frame.width;
+        }
     }
     if !out_h.is_null() {
-        unsafe { *out_h = frame.height; }
+        unsafe {
+            *out_h = frame.height;
+        }
     }
     if out_ptr.is_null() || out_cap < required {
         return -(required.min(i32::MAX as usize) as i32);
@@ -2969,10 +3013,14 @@ pub extern "C" fn misarin_pixel_image_meta(
         return 0;
     };
     if !out_w.is_null() {
-        unsafe { *out_w = w; }
+        unsafe {
+            *out_w = w;
+        }
     }
     if !out_h.is_null() {
-        unsafe { *out_h = h; }
+        unsafe {
+            *out_h = h;
+        }
     }
     1
 }
@@ -3003,10 +3051,14 @@ pub extern "C" fn misarin_pixel_image_copy_rgba(
         std::ptr::copy_nonoverlapping(rgba.as_ptr(), dst_ptr, required);
     }
     if !out_w.is_null() {
-        unsafe { *out_w = w; }
+        unsafe {
+            *out_w = w;
+        }
     }
     if !out_h.is_null() {
-        unsafe { *out_h = h; }
+        unsafe {
+            *out_h = h;
+        }
     }
     1
 }
@@ -3050,13 +3102,7 @@ mod android_jni {
                 return Some(String::new());
             }
             let mut buf = vec![0u8; len as usize];
-            ((**env).v1_6.GetByteArrayRegion)(
-                env,
-                arr,
-                0,
-                len,
-                buf.as_mut_ptr() as *mut jbyte,
-            );
+            ((**env).v1_6.GetByteArrayRegion)(env, arr, 0, len, buf.as_mut_ptr() as *mut jbyte);
             String::from_utf8(buf).ok()
         }
     }
@@ -3066,13 +3112,7 @@ mod android_jni {
         unsafe {
             let arr = ((**env).v1_6.NewByteArray)(env, len);
             if !arr.is_null() && len > 0 {
-                ((**env).v1_6.SetByteArrayRegion)(
-                    env,
-                    arr,
-                    0,
-                    len,
-                    bytes.as_ptr() as *const jbyte,
-                );
+                ((**env).v1_6.SetByteArrayRegion)(env, arr, 0, len, bytes.as_ptr() as *const jbyte);
             }
             arr
         }
@@ -3149,13 +3189,8 @@ mod android_jni {
             }
         };
 
-        let status = misarin_bridge_render_composite_rgba(
-            ptr,
-            cap,
-            &mut out_w,
-            &mut out_h,
-            &mut out_rev,
-        );
+        let status =
+            misarin_bridge_render_composite_rgba(ptr, cap, &mut out_w, &mut out_h, &mut out_rev);
         let values: [jlong; 4] = [
             status as jlong,
             out_w as jlong,
@@ -3180,13 +3215,7 @@ mod android_jni {
         unsafe {
             let arr = ((**env).v1_6.NewByteArray)(env, len);
             if !arr.is_null() && len > 0 {
-                ((**env).v1_6.SetByteArrayRegion)(
-                    env,
-                    arr,
-                    0,
-                    len,
-                    bytes.as_ptr() as *const jbyte,
-                );
+                ((**env).v1_6.SetByteArrayRegion)(env, arr, 0, len, bytes.as_ptr() as *const jbyte);
             }
             arr
         }
@@ -3217,10 +3246,7 @@ mod android_jni {
             $set_canvas_viewport_fn:ident
         ) => {
             #[unsafe(no_mangle)]
-            pub unsafe extern "system" fn $dim_fn(
-                env: *mut JNIEnv,
-                _this: jobject,
-            ) -> jintArray {
+            pub unsafe extern "system" fn $dim_fn(env: *mut JNIEnv, _this: jobject) -> jintArray {
                 unsafe { jni_canvas_dimensions(env) }
             }
 
@@ -3287,7 +3313,10 @@ mod android_jni {
             }
 
             #[unsafe(no_mangle)]
-            pub unsafe extern "system" fn $pixel_rev_fn(_env: *mut JNIEnv, _this: jobject) -> jlong {
+            pub unsafe extern "system" fn $pixel_rev_fn(
+                _env: *mut JNIEnv,
+                _this: jobject,
+            ) -> jlong {
                 misarin_bridge_pixel_revision() as jlong
             }
 
@@ -3301,10 +3330,7 @@ mod android_jni {
             }
 
             #[unsafe(no_mangle)]
-            pub unsafe extern "system" fn $reset_frame_clock_fn(
-                _env: *mut JNIEnv,
-                _this: jobject,
-            ) {
+            pub unsafe extern "system" fn $reset_frame_clock_fn(_env: *mut JNIEnv, _this: jobject) {
                 reset_frame_clock();
             }
 
@@ -3421,10 +3447,8 @@ mod android_jni {
                 loc: jint,
                 len: jint,
             ) -> jint {
-                misarin_bridge_text_set_selection_utf16(
-                    loc.max(0) as u32,
-                    len.max(0) as u32,
-                ) as jint
+                misarin_bridge_text_set_selection_utf16(loc.max(0) as u32, len.max(0) as u32)
+                    as jint
             }
 
             #[unsafe(no_mangle)]
@@ -3703,7 +3727,8 @@ mod android_jni {
                 channel_bytes: jbyteArray,
                 curve_bytes: jbyteArray,
             ) -> jint {
-                let channel = unsafe { jni_read_utf8_bytes(env, channel_bytes) }.unwrap_or_default();
+                let channel =
+                    unsafe { jni_read_utf8_bytes(env, channel_bytes) }.unwrap_or_default();
                 let curve = unsafe { jni_read_utf8_bytes(env, curve_bytes) }.unwrap_or_default();
                 set_brush_curve(&channel, &curve) as jint
             }
@@ -3836,8 +3861,13 @@ mod android_jni {
                 pan_x: jdouble,
                 pan_y: jdouble,
             ) -> jint {
-                let card_id = unsafe { jni_read_utf8_bytes(env, card_id_bytes) }.unwrap_or_default();
-                if dispatch_ref_view_update(&card_id, zoom, pan_x, pan_y) { 1 } else { 0 }
+                let card_id =
+                    unsafe { jni_read_utf8_bytes(env, card_id_bytes) }.unwrap_or_default();
+                if dispatch_ref_view_update(&card_id, zoom, pan_x, pan_y) {
+                    1
+                } else {
+                    0
+                }
             }
 
             #[unsafe(no_mangle)]
@@ -3849,7 +3879,8 @@ mod android_jni {
                 v: jdouble,
                 commit: jint,
             ) -> jint {
-                let card_id = unsafe { jni_read_utf8_bytes(env, card_id_bytes) }.unwrap_or_default();
+                let card_id =
+                    unsafe { jni_read_utf8_bytes(env, card_id_bytes) }.unwrap_or_default();
                 dispatch_ref_eyedrop(&card_id, u, v, commit != 0) as jint
             }
         };
@@ -3951,7 +3982,11 @@ mod android_jni {
             ) -> jint {
                 let viewport_id =
                     unsafe { jni_read_utf8_bytes(env, viewport_id_bytes) }.unwrap_or_default();
-                i32::from(dispatch_viewport3d_orbit(&viewport_id, dyaw_deg, dpitch_deg)) as jint
+                i32::from(dispatch_viewport3d_orbit(
+                    &viewport_id,
+                    dyaw_deg,
+                    dpitch_deg,
+                )) as jint
             }
 
             #[unsafe(no_mangle)]
@@ -4325,9 +4360,7 @@ pub fn dispatch_flush_thumbnails() -> bool {
         return false;
     };
     let updated = {
-        let mut guard = core_arc
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
+        let mut guard = core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
         if guard.flush_pending_thumbnails_sync() {
             guard.bridge_mutated = true;
             true
@@ -4347,9 +4380,7 @@ pub fn dispatch_viewport3d_step_cpu_bake(viewport_id: &str, max_samples: u32) ->
         return false;
     };
     let updated = {
-        let mut guard = core_arc
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
+        let mut guard = core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
         guard.step_wasm_bedrock_bake_cpu(viewport_id, max_samples)
     };
     if updated {
@@ -4369,9 +4400,7 @@ pub fn dispatch_viewport3d_report_gpu_progress(
         return false;
     };
     let updated = {
-        let mut guard = core_arc
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
+        let mut guard = core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
         guard.report_wasm_bedrock_gpu_progress(viewport_id, current, total, done)
     };
     if updated {
@@ -4485,9 +4514,7 @@ pub mod wasm_bridge {
                 DIRTY_RGBA_LEN.with(|c| c.set(0));
                 return vec![0, 0, 0, 0, 0, 0, 0, 0, 0];
             };
-            let mut guard = core_arc
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner());
+            let mut guard = core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
             guard.flush_pending_scene3d_interactive_render();
             let pixel_rev = super::current_pixel_revision();
             let (status, w, h, x, y, rw, rh) = guard.with_canvas_preview(|doc| {
@@ -4562,9 +4589,7 @@ pub mod wasm_bridge {
             let Some(core_arc) = super::active_core() else {
                 return Vec::new();
             };
-            let mut guard = core_arc
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner());
+            let mut guard = core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
             let doc = guard.active_doc_mut();
             let w = doc.width;
             let h = doc.height;
@@ -4573,7 +4598,8 @@ pub mod wasm_bridge {
                 return Vec::new();
             }
             let mut buf = vec![0u8; required];
-            let written = guard.with_canvas_preview(|doc| doc.write_composite_rgba_into(&mut buf, true));
+            let written =
+                guard.with_canvas_preview(|doc| doc.write_composite_rgba_into(&mut buf, true));
             buf.truncate(written);
             buf
         }
@@ -4694,14 +4720,7 @@ pub mod wasm_bridge {
         }
 
         #[wasm_bindgen(js_name = "gesture")]
-        pub fn gesture(
-            &self,
-            kind: u32,
-            scale: f64,
-            rotation_rad: f64,
-            dx: f64,
-            dy: f64,
-        ) -> i32 {
+        pub fn gesture(&self, kind: u32, scale: f64, rotation_rad: f64, dx: f64, dy: f64) -> i32 {
             if super::dispatch_gesture(kind, scale, rotation_rad, dx, dy) {
                 1
             } else {
@@ -4771,11 +4790,14 @@ pub mod wasm_bridge {
             let Some(core_arc) = super::active_core() else {
                 return vec![0, 0, 0, 0];
             };
-            let guard = core_arc
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner());
+            let guard = core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
             let Some((w, h)) = guard.resolve_reference_card_dims(card_id) else {
-                return vec![0, 0, (rev & 0xffff_ffff) as i32, ((rev >> 32) & 0xffff_ffff) as i32];
+                return vec![
+                    0,
+                    0,
+                    (rev & 0xffff_ffff) as i32,
+                    ((rev >> 32) & 0xffff_ffff) as i32,
+                ];
             };
             vec![
                 w as i32,
@@ -4879,13 +4901,7 @@ pub mod wasm_bridge {
         }
 
         #[wasm_bindgen(js_name = "textPointerClick")]
-        pub fn text_pointer_click(
-            &self,
-            x: f64,
-            y: f64,
-            click_count: u32,
-            shift: bool,
-        ) -> i32 {
+        pub fn text_pointer_click(&self, x: f64, y: f64, click_count: u32, shift: bool) -> i32 {
             let modifiers = if shift { core_state::MOD_SHIFT } else { 0 };
             if super::dispatch_text_pointer_click(x, y, click_count, modifiers) {
                 1
@@ -4978,7 +4994,11 @@ pub mod wasm_bridge {
 
         #[wasm_bindgen(js_name = "viewport3dResize")]
         pub fn viewport3d_resize(&self, viewport_id: &str, width: u32, height: u32) -> i32 {
-            i32::from(super::dispatch_viewport3d_resize(viewport_id, width, height))
+            i32::from(super::dispatch_viewport3d_resize(
+                viewport_id,
+                width,
+                height,
+            ))
         }
 
         #[wasm_bindgen(js_name = "cardFocus")]

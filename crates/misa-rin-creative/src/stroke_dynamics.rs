@@ -277,7 +277,7 @@ impl VelocitySmoother {
 }
 
 mod stabilizer;
-pub use stabilizer::{map_stroke_stabilizer_strength, StrokeStabilizer};
+pub use stabilizer::{StrokeStabilizer, map_stroke_stabilizer_strength};
 
 /// 喷枪径向分布类型。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
@@ -488,8 +488,8 @@ impl SplatterSprayEngine {
             return 0;
         }
         let radius = self.settings.radius_for_pressure(pressure);
-        let particle_count = ((particle_budget as f64 * self.settings.particle_multiplier)
-            .round() as isize)
+        let particle_count = ((particle_budget as f64 * self.settings.particle_multiplier).round()
+            as isize)
             .max(1) as usize;
         let jitter = self.settings.jitter_movement && self.settings.jitter_amount > 0.0;
         let jitter_radius = if jitter {
@@ -698,7 +698,8 @@ mod tests {
                 ..Default::default()
             };
             let mut engine = SplatterSprayEngine::new(settings, 42);
-            let particles = engine.generate_particles(center, 40, 0.8, [255, 100, 50, 255], Some(bounds));
+            let particles =
+                engine.generate_particles(center, 40, 0.8, [255, 100, 50, 255], Some(bounds));
             assert_eq!(particles.len(), 60);
             for p in &particles {
                 assert!(p.position.x >= 0.0 && p.position.x <= 500.0);

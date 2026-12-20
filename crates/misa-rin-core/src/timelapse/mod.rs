@@ -11,25 +11,24 @@
 mod compact;
 pub mod encoder;
 pub mod hud;
-pub mod web_host;
 #[cfg(not(target_family = "wasm"))]
 mod recorder;
+pub mod web_host;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use bern::media::MediaSource;
 use misa_rin_creative::text_engine::TextEngine;
 use misa_rin_formats::timelapse::{
-    append_encoded_frame, collect_delta_tiles, decode_frame_into, TimelapseHistory,
-    encode_full_frame_zlib, TimelapseTileDelta,
-    encode_meta_entry_line, filter_active_frame_indices, parse_meta_jsonl, reconstruct_frame_rgba,
-    scan_frame_stream, TimelapseActionCategory, TimelapseActionEvent, TimelapseEmbeddedBundle,
-    TimelapseFrameEncoding, TimelapseFrameIndexEntry, TimelapseLayerChangeKind,
-    TimelapseLayerSummary, TimelapseLayerThumb, TimelapseMetaEntry, TimelapseResolutionPreset,
-    TimelapseStreamHeader, TIMELAPSE_FORMAT_VERSION, TIMELAPSE_TILE_SIZE, TL_FLAG_KEYFRAME, TL_FLAG_MID_STROKE,
-    TL_FLAG_REDO, TL_FLAG_UNDO,
+    TIMELAPSE_FORMAT_VERSION, TIMELAPSE_TILE_SIZE, TL_FLAG_KEYFRAME, TL_FLAG_MID_STROKE,
+    TL_FLAG_REDO, TL_FLAG_UNDO, TimelapseActionCategory, TimelapseActionEvent,
+    TimelapseEmbeddedBundle, TimelapseFrameEncoding, TimelapseFrameIndexEntry, TimelapseHistory,
+    TimelapseLayerChangeKind, TimelapseLayerSummary, TimelapseLayerThumb, TimelapseMetaEntry,
+    TimelapseResolutionPreset, TimelapseStreamHeader, TimelapseTileDelta, append_encoded_frame,
+    collect_delta_tiles, decode_frame_into, encode_full_frame_zlib, encode_meta_entry_line,
+    filter_active_frame_indices, parse_meta_jsonl, reconstruct_frame_rgba, scan_frame_stream,
 };
-use bern::media::MediaSource;
 use misa_rin_protocol::misarin::{
     TimelapseActionHudPosition, TimelapseAspectRatio, TimelapseDurationPreset,
     TimelapseLayerHudLayout, TimelapseLayerHudPosition, TimelapseLayerHudScope,
@@ -41,8 +40,8 @@ use crate::{file_io, mem_images};
 
 use self::encoder::PlatformMp4Writer;
 use self::hud::{
-    compose_timelapse_output_frame, compute_output_dimensions, HudTextCache,
-    TimelapseHudFrameState, TimelapseRenderConfig,
+    HudTextCache, TimelapseHudFrameState, TimelapseRenderConfig, compose_timelapse_output_frame,
+    compute_output_dimensions,
 };
 
 const KEYFRAME_INTERVAL: u32 = 60;
@@ -246,7 +245,8 @@ impl TimelapseRuntime {
         if self.docs.contains_key(doc_id) {
             return;
         }
-        let mut meta = DocTimelapseMeta::new(default_auto_record, default_res, default_embed_in_rin);
+        let mut meta =
+            DocTimelapseMeta::new(default_auto_record, default_res, default_embed_in_rin);
         if let Some((f_bytes, m_bytes)) = self.read_raw_streams(doc_id) {
             if let Ok((_hdr, entries)) = scan_frame_stream(&f_bytes) {
                 meta.total_frames = entries.len() as u32;
@@ -329,10 +329,7 @@ impl TimelapseRuntime {
         action: Option<TimelapseActionEvent>,
     ) {
         let doc_id = doc.id.clone();
-        let enabled = self
-            .docs
-            .get(&doc_id)
-            .is_some_and(|m| m.recording_enabled);
+        let enabled = self.docs.get(&doc_id).is_some_and(|m| m.recording_enabled);
         if !enabled {
             return;
         }
@@ -388,10 +385,7 @@ impl TimelapseRuntime {
         timestamp_ms: u64,
     ) {
         let doc_id = doc.id.clone();
-        let enabled = self
-            .docs
-            .get(&doc_id)
-            .is_some_and(|m| m.recording_enabled);
+        let enabled = self.docs.get(&doc_id).is_some_and(|m| m.recording_enabled);
         if !enabled {
             return;
         }
@@ -437,7 +431,8 @@ impl TimelapseRuntime {
         if need_init_buf {
             self.close_recorder();
             self.active_buf = None;
-            if let Err(err) = self.load_or_init_active_buffer(&doc_id, target_fw, target_fh, cw, ch) {
+            if let Err(err) = self.load_or_init_active_buffer(&doc_id, target_fw, target_fh, cw, ch)
+            {
                 self.last_error = format!("无法续录，保留原始录像。{err}");
                 return;
             }
@@ -530,8 +525,12 @@ impl TimelapseRuntime {
         // Small dirty regions own a handful of tiles. The live buffers
         // stay available for a second sample even during a file handover.
         let small_patch = scaled_dirty.is_some_and(|(x0, y0, x1, y1)| {
-            let tiles_x = x1.div_ceil(TIMELAPSE_TILE_SIZE).saturating_sub(x0 / TIMELAPSE_TILE_SIZE);
-            let tiles_y = y1.div_ceil(TIMELAPSE_TILE_SIZE).saturating_sub(y0 / TIMELAPSE_TILE_SIZE);
+            let tiles_x = x1
+                .div_ceil(TIMELAPSE_TILE_SIZE)
+                .saturating_sub(x0 / TIMELAPSE_TILE_SIZE);
+            let tiles_y = y1
+                .div_ceil(TIMELAPSE_TILE_SIZE)
+                .saturating_sub(y0 / TIMELAPSE_TILE_SIZE);
             tiles_x.saturating_mul(tiles_y) <= 16
         });
         let defer_diff = cfg!(not(target_family = "wasm")) && required && !small_patch;
@@ -618,13 +617,15 @@ impl TimelapseRuntime {
             .get(&doc_id)
             .map(|m| m.last_layers.clone())
             .unwrap_or_default();
-        let (curr_layers, layers_changed) = build_layer_snapshot_with_diff(doc, &prev_layers, is_first_frame);
+        let (curr_layers, layers_changed) =
+            build_layer_snapshot_with_diff(doc, &prev_layers, is_first_frame);
         let thumb = if include_active_layer_thumb || is_first_frame {
             sample_active_layer_mini_thumb(doc)
         } else {
             None
         };
-        let meta_entry = if layers_changed || thumb.is_some() || action.is_some() || is_first_frame {
+        let meta_entry = if layers_changed || thumb.is_some() || action.is_some() || is_first_frame
+        {
             Some(TimelapseMetaEntry {
                 frame_index,
                 timestamp_ms,
@@ -738,8 +739,12 @@ impl TimelapseRuntime {
             let last = entries.last().ok_or_else(|| invalid("无完整录像帧"))?;
             if last.payload_offset + last.payload_len as u64 != frames.len() as u64
                 || entries[0].encoding != TimelapseFrameEncoding::FullZlibRgba
-                || entries.iter().enumerate().any(|(i, e)| e.frame_index as usize != i)
-                || hdr.frame_width.max(hdr.frame_height) > TimelapseResolutionPreset::K2.max_long_edge()
+                || entries
+                    .iter()
+                    .enumerate()
+                    .any(|(i, e)| e.frame_index as usize != i)
+                || hdr.frame_width.max(hdr.frame_height)
+                    > TimelapseResolutionPreset::K2.max_long_edge()
             {
                 return Err(invalid("录像帧尺寸、序号或长度无效"));
             }
@@ -751,7 +756,8 @@ impl TimelapseRuntime {
                 if line.iter().all(u8::is_ascii_whitespace) {
                     continue;
                 }
-                let entry: TimelapseMetaEntry = serde_json::from_slice(line).map_err(Error::other)?;
+                let entry: TimelapseMetaEntry =
+                    serde_json::from_slice(line).map_err(Error::other)?;
                 if entry.frame_index > last.frame_index {
                     return Err(invalid("录像元数据与帧号不符"));
                 }
@@ -763,9 +769,10 @@ impl TimelapseRuntime {
             let rgba = reconstruct_frame_rgba(&frames, &hdr, &entries, entries.len() - 1)
                 .map_err(Error::other)?;
             if hdr.canvas_width == cw && hdr.canvas_height == ch {
-                let last_key = entries.iter().rposition(|e| {
-                    e.encoding == TimelapseFrameEncoding::FullZlibRgba
-                }).unwrap_or(0);
+                let last_key = entries
+                    .iter()
+                    .rposition(|e| e.encoding == TimelapseFrameEncoding::FullZlibRgba)
+                    .unwrap_or(0);
                 let history = TimelapseHistory::from_entries(&entries);
                 if let Some(meta) = self.docs.get_mut(doc_id) {
                     meta.storage_bytes = (frames.len() + metadata.len()) as u64;
@@ -833,13 +840,20 @@ impl TimelapseRuntime {
 
     #[cfg(target_family = "wasm")]
     fn advance_compaction(&mut self, doc_id: &str, count: usize) {
-        let Some(buf) = self.active_buf.as_mut() else { return };
-        let Some(streams) = self.mem_streams.get_mut(doc_id) else { return };
+        let Some(buf) = self.active_buf.as_mut() else {
+            return;
+        };
+        let Some(streams) = self.mem_streams.get_mut(doc_id) else {
+            return;
+        };
         let step = (|| {
             if buf.pending_compaction.is_none() {
                 buf.pending_compaction = Some(compact::Incremental::start(&streams.0, count)?);
             }
-            buf.pending_compaction.as_mut().unwrap().advance(&streams.0, &streams.1, 4)
+            buf.pending_compaction
+                .as_mut()
+                .unwrap()
+                .advance(&streams.0, &streams.1, 4)
         })();
         match step {
             Ok(false) => {}
@@ -856,7 +870,9 @@ impl TimelapseRuntime {
     }
 
     fn apply_compaction(&mut self, result: std::io::Result<compact::Summary>) {
-        let Some(buf) = self.active_buf.as_mut() else { return };
+        let Some(buf) = self.active_buf.as_mut() else {
+            return;
+        };
         let summary = match result {
             Ok(s) => s,
             Err(e) => {
@@ -923,7 +939,9 @@ impl TimelapseRuntime {
     }
 
     fn read_raw_streams(&self, doc_id: &str) -> Option<(Vec<u8>, Vec<u8>)> {
-        self.try_read_raw_streams(doc_id).ok().filter(|(frames, _)| !frames.is_empty())
+        self.try_read_raw_streams(doc_id)
+            .ok()
+            .filter(|(frames, _)| !frames.is_empty())
     }
 
     fn try_read_raw_streams(&self, doc_id: &str) -> std::io::Result<(Vec<u8>, Vec<u8>)> {
@@ -944,7 +962,10 @@ impl TimelapseRuntime {
                     other => other,
                 }
             }
-            Ok((read(self.frames_path(doc_id))?, read(self.meta_path(doc_id))?))
+            Ok((
+                read(self.frames_path(doc_id))?,
+                read(self.meta_path(doc_id))?,
+            ))
         }
         #[cfg(target_family = "wasm")]
         {
@@ -1154,7 +1175,8 @@ impl TimelapseRuntime {
             return Err("过滤撤回后无可导出帧".to_string());
         }
 
-        let target_frame_indices = select_output_frame_schedule(&active_indices, &self.duration_preset);
+        let target_frame_indices =
+            select_output_frame_schedule(&active_indices, &self.duration_preset);
         let config = self.render_config();
         let (out_w, out_h) = compute_output_dimensions(
             hdr.frame_width,
@@ -1211,7 +1233,9 @@ impl TimelapseRuntime {
             // 推进源像素帧
             if decoded_cursor != Some(entry_idx) {
                 let need_full_seek = match decoded_cursor {
-                    Some(prev) if entry_idx > prev && entry_idx - prev <= KEYFRAME_INTERVAL as usize => {
+                    Some(prev)
+                        if entry_idx > prev && entry_idx - prev <= KEYFRAME_INTERVAL as usize =>
+                    {
                         false
                     }
                     _ => true,
@@ -1273,8 +1297,8 @@ impl TimelapseRuntime {
         // 若目标为 Bern URL 句柄（如 iOS/Android SAF 句柄），将编好的临时 MP4 转写到目标句柄
         #[cfg(not(target_family = "wasm"))]
         if use_url_bridge {
-            let mp4_bytes = std::fs::read(&write_path)
-                .map_err(|e| format!("读取临时 MP4 失败: {e}"))?;
+            let mp4_bytes =
+                std::fs::read(&write_path).map_err(|e| format!("读取临时 MP4 失败: {e}"))?;
             let _ = std::fs::remove_file(&write_path);
             file_io::write_bytes(&normalized_target, &mp4_bytes)
                 .map_err(|e| format!("写入导出视频目标失败: {e}"))?;
@@ -1546,7 +1570,11 @@ fn recording_at_original_size_preserves_alpha_and_dirty_bounds() {
     downsample_rect_bilinear_into(&src, 3, 2, &mut dst, 3, 2, (1, 0, 2, 2));
     for i in 0..6 {
         let range = 4 * i..4 * (i + 1);
-        let expected = if i % 3 == 1 { &src[range.clone()] } else { &[255; 4] };
+        let expected = if i % 3 == 1 {
+            &src[range.clone()]
+        } else {
+            &[255; 4]
+        };
         assert_eq!(&dst[range], expected);
     }
     downsample_rect_bilinear_into(&src, 3, 2, &mut dst, 3, 2, (0, 0, 3, 2));
@@ -1560,7 +1588,12 @@ fn integer_recording_scales_match_bilinear_centres_and_rounding() {
         let src: Vec<u8> = (0..sw * sh * 4)
             .map(|n: u32| (n.wrapping_mul(1664525).wrapping_add(1013904223) >> 24) as u8)
             .collect();
-        for rect in [(0, 0, w, h), (2, 1, w - 2, h - 1), (w - 1, h - 1, w, h), (4, 1, 4, h)] {
+        for rect in [
+            (0, 0, w, h),
+            (2, 1, w - 2, h - 1),
+            (w - 1, h - 1, w, h),
+            (4, 1, 4, h),
+        ] {
             let mut dst = vec![197; (w * h * 4) as usize];
             downsample_rect_bilinear_into(&src, sw, sh, &mut dst, w, h, rect);
             let mut expected = vec![197; dst.len()];
@@ -1584,7 +1617,6 @@ fn integer_recording_scales_match_bilinear_centres_and_rounding() {
     }
 }
 
-
 fn downsample_rect_bilinear_into(
     src_rgba: &[u8],
     src_w: u32,
@@ -1605,15 +1637,28 @@ fn downsample_rect_bilinear_into(
         if rect == (0, 0, dst_w, dst_h) {
             dst_rgba.copy_from_slice(src_rgba);
         } else {
-            copy_rect_rgba(src_rgba, dst_rgba, dst_w, rx0, ry0, rx1.min(dst_w), ry1.min(dst_h));
+            copy_rect_rgba(
+                src_rgba,
+                dst_rgba,
+                dst_w,
+                rx0,
+                ry0,
+                rx1.min(dst_w),
+                ry1.min(dst_h),
+            );
         }
         return;
     }
     // An integer scale maps the output centre either to an exact texel
     // (odd) or to four equally weighted samples (even). Round each RGBA
     // channel only once, just as in the floating-point path below.
-    if dw > 0 && dh > 0 && sw > 0 && sh > 0
-        && sw.is_multiple_of(dw) && sh.is_multiple_of(dh) && sw / dw == sh / dh
+    if dw > 0
+        && dh > 0
+        && sw > 0
+        && sh > 0
+        && sw.is_multiple_of(dw)
+        && sh.is_multiple_of(dh)
+        && sw / dw == sh / dh
     {
         let step = sw / dw;
         let (x0, x1) = (rx0 as usize, (rx1 as usize).min(dw));
@@ -1662,7 +1707,9 @@ fn downsample_rect_bilinear_into(
                 .for_each(sample_row);
             return;
         }
-        rows.chunks_exact_mut(dw * 4).enumerate().for_each(sample_row);
+        rows.chunks_exact_mut(dw * 4)
+            .enumerate()
+            .for_each(sample_row);
         return;
     }
 

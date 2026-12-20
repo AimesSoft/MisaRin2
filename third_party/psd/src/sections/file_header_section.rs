@@ -31,9 +31,7 @@ pub enum FileHeaderSectionError {
          which in string form is '8BPS'."#
     )]
     InvalidSignature {},
-    #[error(
-        r#"Bytes 5 and 6 (indices 4-5) must be [0, 1] (PSD) or [0, 2] (PSB)."#
-    )]
+    #[error(r#"Bytes 5 and 6 (indices 4-5) must be [0, 1] (PSD) or [0, 2] (PSB)."#)]
     InvalidVersion {},
     #[error(r#"Bytes 7-12 (indices 6-11) must be zeroes"#)]
     InvalidReserved {},
@@ -122,19 +120,18 @@ impl FileHeaderSection {
             .try_read_u16()
             .map_err(|_| FileHeaderSectionError::UnexpectedEof {})?;
         let depth_u8 = depth_u16.min(u8::MAX as u16) as u8;
-        let depth =
-            PsdDepth::new(depth_u8).ok_or(FileHeaderSectionError::InvalidDepth { depth: depth_u8 })?;
+        let depth = PsdDepth::new(depth_u8)
+            .ok_or(FileHeaderSectionError::InvalidDepth { depth: depth_u8 })?;
 
         // 2 bytes for color mode
         let color_mode_u16 = cursor
             .try_read_u16()
             .map_err(|_| FileHeaderSectionError::UnexpectedEof {})?;
         let color_mode_u8 = color_mode_u16.min(u8::MAX as u16) as u8;
-        let color_mode = ColorMode::new(color_mode_u8).ok_or(
-            FileHeaderSectionError::InvalidColorMode {
+        let color_mode =
+            ColorMode::new(color_mode_u8).ok_or(FileHeaderSectionError::InvalidColorMode {
                 color_mode: color_mode_u8,
-            },
-        )?;
+            })?;
 
         Ok(FileHeaderSection {
             version,

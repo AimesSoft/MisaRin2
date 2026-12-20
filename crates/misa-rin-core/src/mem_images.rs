@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, RwLock};
 
 use bern::media::MediaSource;
-use misa_rin_formats::export::{encode_png_rgba, resize_rgba, ResampleFilter};
+use misa_rin_formats::export::{ResampleFilter, encode_png_rgba, resize_rgba};
 
 #[cfg(not(target_family = "wasm"))]
 const SCHEME: &str = "misarin-mem";
@@ -106,8 +106,7 @@ pub fn has_url(url: &str) -> bool {
 
 #[cfg(target_family = "wasm")]
 fn encode_base64(input: &[u8]) -> String {
-    const TABLE: &[u8; 64] =
-        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
     let mut chunks = input.chunks_exact(3);
     for chunk in &mut chunks {
@@ -197,10 +196,18 @@ pub(crate) fn put_preview(
                 return None;
             }
             let png = encode_png_rgba(&rgba, width, height).ok()?;
-            Some((RawImage { width, height, rgba: Arc::new(rgba) }, png))
+            Some((
+                RawImage {
+                    width,
+                    height,
+                    rgba: Arc::new(rgba),
+                },
+                png,
+            ))
         });
         store_image(slot, |reg, url| {
-            reg.previews.insert(url.to_owned(), Arc::new(std::sync::LazyLock::new(create)));
+            reg.previews
+                .insert(url.to_owned(), Arc::new(std::sync::LazyLock::new(create)));
         })
     }
 }
@@ -322,7 +329,9 @@ pub fn put_pixel_thumbnail(
     fb_h: u32,
 ) -> MediaSource {
     ensure_registered();
-    let fb_expected = (fb_w as usize).saturating_mul(fb_h as usize).saturating_mul(4);
+    let fb_expected = (fb_w as usize)
+        .saturating_mul(fb_h as usize)
+        .saturating_mul(4);
     if fb_w == 0 || fb_h == 0 || fallback_png_rgba.len() != fb_expected {
         return blank_placeholder();
     }
@@ -337,7 +346,9 @@ pub fn put_pixel_thumbnail(
     }
     #[cfg(not(target_family = "wasm"))]
     {
-        let raw_expected = (raw_w as usize).saturating_mul(raw_h as usize).saturating_mul(4);
+        let raw_expected = (raw_w as usize)
+            .saturating_mul(raw_h as usize)
+            .saturating_mul(4);
         let raw = if raw_w > 0 && raw_h > 0 && raw_rgba.len() == raw_expected {
             Some(RawImage {
                 width: raw_w,
@@ -368,7 +379,9 @@ pub fn put_thumbnail(
     max_side: u32,
 ) -> MediaSource {
     ensure_registered();
-    let expected = (width as usize).saturating_mul(height as usize).saturating_mul(4);
+    let expected = (width as usize)
+        .saturating_mul(height as usize)
+        .saturating_mul(4);
     if width == 0 || height == 0 || rgba.len() != expected {
         return blank_placeholder();
     }
@@ -601,9 +614,18 @@ mod tests {
                 guard.by_url.get(&s1.url).is_none(),
                 "oldest 1st URL must be evicted once 4th version is written"
             );
-            assert_eq!(guard.by_url.get(&s2.url).map(Vec::as_slice), Some(&[2, 2, 2][..]));
-            assert_eq!(guard.by_url.get(&s3.url).map(Vec::as_slice), Some(&[3, 3, 3][..]));
-            assert_eq!(guard.by_url.get(&s4.url).map(Vec::as_slice), Some(&[4, 4, 4][..]));
+            assert_eq!(
+                guard.by_url.get(&s2.url).map(Vec::as_slice),
+                Some(&[2, 2, 2][..])
+            );
+            assert_eq!(
+                guard.by_url.get(&s3.url).map(Vec::as_slice),
+                Some(&[3, 3, 3][..])
+            );
+            assert_eq!(
+                guard.by_url.get(&s4.url).map(Vec::as_slice),
+                Some(&[4, 4, 4][..])
+            );
         }
 
         assert!(bern::files::read_served(&s1.url).is_none());
@@ -638,7 +660,9 @@ mod tests {
 
         let bytes = bern::files::read_served(&s1.url).expect("opaque swatch PNG served");
         assert!(bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]));
-        let decoded = image::load_from_memory(&bytes).expect("decode opaque swatch").to_rgba8();
+        let decoded = image::load_from_memory(&bytes)
+            .expect("decode opaque swatch")
+            .to_rgba8();
         assert_eq!(decoded.dimensions(), (16, 16));
         assert_eq!(decoded.get_pixel(0, 0).0, [0xE6, 0x39, 0x46, 0xFF]);
         assert_eq!(decoded.get_pixel(15, 15).0, [0xE6, 0x39, 0x46, 0xFF]);
@@ -648,7 +672,9 @@ mod tests {
         let t1 = put_or_get_swatch_png(translucent);
         assert_eq!(t1.url, "misarin-mem:/swatch/80000000.png");
         let t_bytes = bern::files::read_served(&t1.url).expect("translucent swatch PNG served");
-        let t_dec = image::load_from_memory(&t_bytes).expect("decode translucent swatch").to_rgba8();
+        let t_dec = image::load_from_memory(&t_bytes)
+            .expect("decode translucent swatch")
+            .to_rgba8();
         assert_eq!(t_dec.dimensions(), (16, 16));
         assert_ne!(t_dec.get_pixel(0, 0).0, t_dec.get_pixel(4, 0).0);
         assert_eq!(t_dec.get_pixel(0, 0).0[3], 0xFF);
@@ -678,7 +704,9 @@ mod tests {
         }
         let up_src = put_thumbnail("test/nearest-up", &small, 64, 64, 256);
         let up_png = bern::files::read_served(&up_src.url).expect("upscaled thumb served");
-        let up_dec = image::load_from_memory(&up_png).expect("decode upscaled thumb").to_rgba8();
+        let up_dec = image::load_from_memory(&up_png)
+            .expect("decode upscaled thumb")
+            .to_rgba8();
         assert_eq!(up_dec.dimensions(), (256, 256));
         for (x, y, px) in up_dec.enumerate_pixels() {
             assert!(
@@ -692,14 +720,20 @@ mod tests {
         let mut large = vec![0u8; 512 * 256 * 4];
         for y in 0..256usize {
             for x in 0..512usize {
-                let c = if ((x / 4) + (y / 4)) & 1 == 0 { COL_A } else { COL_B };
+                let c = if ((x / 4) + (y / 4)) & 1 == 0 {
+                    COL_A
+                } else {
+                    COL_B
+                };
                 let off = (y * 512 + x) * 4;
                 large[off..off + 4].copy_from_slice(&c);
             }
         }
         let down_src = put_thumbnail("test/nearest-down", &large, 512, 256, 128);
         let down_png = bern::files::read_served(&down_src.url).expect("downscaled thumb served");
-        let down_dec = image::load_from_memory(&down_png).expect("decode downscaled thumb").to_rgba8();
+        let down_dec = image::load_from_memory(&down_png)
+            .expect("decode downscaled thumb")
+            .to_rgba8();
         assert_eq!(down_dec.dimensions(), (128, 64));
         for (x, y, px) in down_dec.enumerate_pixels() {
             assert!(
@@ -756,7 +790,9 @@ mod tests {
 
         // Fallback PNG still serves the 128×128 framed image.
         let fb_png = bern::files::read_served(&s1.url).expect("fallback PNG must be served");
-        let fb_dec = image::load_from_memory(&fb_png).expect("decode fallback PNG").to_rgba8();
+        let fb_dec = image::load_from_memory(&fb_png)
+            .expect("decode fallback PNG")
+            .to_rgba8();
         assert_eq!(fb_dec.dimensions(), (128, 128));
         assert_eq!(fb_dec.get_pixel(0, 0).0, [62, 62, 72, 255]); // 1px border only in fallback
 
@@ -815,7 +851,10 @@ mod tests {
         let s3 = put_pixel_thumbnail(slot, &raw_rgba, raw_w, raw_h, &fb_rgba, fb_w, fb_h);
         let s4 = put_pixel_thumbnail(slot, &raw_rgba, raw_w, raw_h, &fb_rgba, fb_w, fb_h);
 
-        assert!(read_raw_rgba(&s1.url).is_none(), "evicted 1st URL must be removed from by_url_rgba");
+        assert!(
+            read_raw_rgba(&s1.url).is_none(),
+            "evicted 1st URL must be removed from by_url_rgba"
+        );
         assert!(bern::files::read_served(&s1.url).is_none());
         assert_eq!(
             crate::native_bridge::misarin_pixel_image_meta(

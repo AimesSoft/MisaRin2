@@ -333,11 +333,7 @@ pub(crate) fn blend_rgb_mode(
         BrushBlendMode::Normal | BrushBlendMode::Dissolve => (sr, sg, sb),
         BrushBlendMode::Darken => (sr.min(dr), sg.min(dg), sb.min(db)),
         BrushBlendMode::Multiply => (sr * dr, sg * dg, sb * db),
-        BrushBlendMode::ColorBurn => (
-            color_burn(sr, dr),
-            color_burn(sg, dg),
-            color_burn(sb, db),
-        ),
+        BrushBlendMode::ColorBurn => (color_burn(sr, dr), color_burn(sg, dg), color_burn(sb, db)),
         BrushBlendMode::LinearBurn => (
             clamp01(dr + sr - 1.0),
             clamp01(dg + sg - 1.0),
@@ -361,9 +357,7 @@ pub(crate) fn blend_rgb_mode(
             color_dodge(sg, dg),
             color_dodge(sb, db),
         ),
-        BrushBlendMode::LinearDodge => {
-            (clamp01(dr + sr), clamp01(dg + sg), clamp01(db + sb))
-        }
+        BrushBlendMode::LinearDodge => (clamp01(dr + sr), clamp01(dg + sg), clamp01(db + sb)),
         BrushBlendMode::LighterColor => {
             if lum(sr, sg, sb) > lum(dr, dg, db) {
                 (sr, sg, sb)
@@ -392,9 +386,7 @@ pub(crate) fn blend_rgb_mode(
             dg + sg - 2.0 * dg * sg,
             db + sb - 2.0 * db * sb,
         ),
-        BrushBlendMode::Subtract => {
-            ((dr - sr).max(0.0), (dg - sg).max(0.0), (db - sb).max(0.0))
-        }
+        BrushBlendMode::Subtract => ((dr - sr).max(0.0), (dg - sg).max(0.0), (db - sb).max(0.0)),
         BrushBlendMode::Divide => (divide(dr, sr), divide(dg, sg), divide(db, sb)),
         BrushBlendMode::Hue
         | BrushBlendMode::Saturation
@@ -649,7 +641,14 @@ mod tests {
         assert_eq!(blend_brush_pixel(dst, src, 0.0, 0, 0, false), dst);
 
         // Multiply: (180*100/255, 120*200/255, 60*150/255) = (71, 94, 35)
-        let mul = ch(blend_brush_pixel(dst, src, 1.0, BrushBlendMode::Multiply.as_u8(), 0, false));
+        let mul = ch(blend_brush_pixel(
+            dst,
+            src,
+            1.0,
+            BrushBlendMode::Multiply.as_u8(),
+            0,
+            false,
+        ));
         assert_eq!(mul.0, 255);
         assert!((mul.1 as i32 - 71).abs() <= 1);
         assert!((mul.2 as i32 - 94).abs() <= 1);
@@ -668,7 +667,14 @@ mod tests {
         );
 
         // Screen: 1 - (1-d)*(1-s)
-        let scr = ch(blend_brush_pixel(dst, src, 1.0, BrushBlendMode::Screen.as_u8(), 0, false));
+        let scr = ch(blend_brush_pixel(
+            dst,
+            src,
+            1.0,
+            BrushBlendMode::Screen.as_u8(),
+            0,
+            false,
+        ));
         assert!(scr.1 > 180 && scr.2 > 200 && scr.3 > 150);
 
         // LinearDodge (Add): clamped sum -> (255, 255, 210)
@@ -690,7 +696,14 @@ mod tests {
             dst
         );
         assert_eq!(
-            blend_brush_pixel(dst, src, 1.0, BrushBlendMode::LighterColor.as_u8(), 0, false),
+            blend_brush_pixel(
+                dst,
+                src,
+                1.0,
+                BrushBlendMode::LighterColor.as_u8(),
+                0,
+                false
+            ),
             src
         );
 
@@ -707,7 +720,14 @@ mod tests {
         );
 
         // HardMix: each channel is 0 or 255
-        let hm = ch(blend_brush_pixel(dst, src, 1.0, BrushBlendMode::HardMix.as_u8(), 0, false));
+        let hm = ch(blend_brush_pixel(
+            dst,
+            src,
+            1.0,
+            BrushBlendMode::HardMix.as_u8(),
+            0,
+            false,
+        ));
         assert!(hm.1 == 0 || hm.1 == 255);
         assert!(hm.2 == 0 || hm.2 == 255);
         assert!(hm.3 == 0 || hm.3 == 255);
@@ -715,13 +735,17 @@ mod tests {
         // Dissolve at 50% alpha produces mix of dst and opaque src across indices
         let mut hits = 0usize;
         for idx in 0..200 {
-            let out = blend_brush_pixel(dst, src, 0.5, BrushBlendMode::Dissolve.as_u8(), idx, false);
+            let out =
+                blend_brush_pixel(dst, src, 0.5, BrushBlendMode::Dissolve.as_u8(), idx, false);
             assert!(out == dst || out == src);
             if out == src {
                 hits += 1;
             }
         }
-        assert!(hits > 50 && hits < 150, "dissolve distribution skewed: {hits}/200");
+        assert!(
+            hits > 50 && hits < 150,
+            "dissolve distribution skewed: {hits}/200"
+        );
 
         // All 27 modes run cleanly for both opaque & semi-transparent dst and src
         let semi_dst = rgba(128, 180, 120, 60);

@@ -458,7 +458,9 @@ fn is_effect_enabled(desc: &DescriptorStructure) -> bool {
 }
 
 /// Extract a `GradientFillData` from any descriptor containing `Grad`, `Type`, `Angl`, `Scl `, etc.
-pub(super) fn parse_gradient_from_descriptor(desc: &DescriptorStructure) -> Option<GradientFillData> {
+pub(super) fn parse_gradient_from_descriptor(
+    desc: &DescriptorStructure,
+) -> Option<GradientFillData> {
     let grad_desc = match desc.fields.get("Grad") {
         Some(DescriptorField::Descriptor(d)) => d,
         _ => return None,
@@ -858,7 +860,11 @@ pub(super) fn parse_lfx2_block(bytes: &[u8]) -> Option<LayerEffects> {
     let outer_glow = match desc.fields.get("OrGl") {
         Some(DescriptorField::Descriptor(d)) => {
             let e = parse_outer_glow_desc(d);
-            if e.enabled { Some(e) } else { None }
+            if e.enabled {
+                Some(e)
+            } else {
+                None
+            }
         }
         _ => None,
     };
@@ -866,7 +872,11 @@ pub(super) fn parse_lfx2_block(bytes: &[u8]) -> Option<LayerEffects> {
     let inner_glow = match desc.fields.get("IrGl") {
         Some(DescriptorField::Descriptor(d)) => {
             let e = parse_inner_glow_desc(d);
-            if e.enabled { Some(e) } else { None }
+            if e.enabled {
+                Some(e)
+            } else {
+                None
+            }
         }
         _ => None,
     };
@@ -890,16 +900,18 @@ pub(super) fn parse_lfx2_block(bytes: &[u8]) -> Option<LayerEffects> {
         .collect();
 
     let pattern_overlay = match desc.fields.get("patternFill") {
-        Some(DescriptorField::Descriptor(d)) => {
-            parse_pattern_overlay_desc(d).filter(|e| e.enabled)
-        }
+        Some(DescriptorField::Descriptor(d)) => parse_pattern_overlay_desc(d).filter(|e| e.enabled),
         _ => None,
     };
 
     let satin = match desc.fields.get("ChFX") {
         Some(DescriptorField::Descriptor(d)) => {
             let e = parse_satin_desc(d);
-            if e.enabled { Some(e) } else { None }
+            if e.enabled {
+                Some(e)
+            } else {
+                None
+            }
         }
         _ => None,
     };
@@ -907,7 +919,11 @@ pub(super) fn parse_lfx2_block(bytes: &[u8]) -> Option<LayerEffects> {
     let bevel_emboss = match desc.fields.get("ebbl") {
         Some(DescriptorField::Descriptor(d)) => {
             let e = parse_bevel_emboss_desc(d);
-            if e.enabled { Some(e) } else { None }
+            if e.enabled {
+                Some(e)
+            } else {
+                None
+            }
         }
         _ => None,
     };
@@ -1191,7 +1207,8 @@ fn channel_bytes_to_u8(raw: &[u8], depth: u16, pixel_count: usize) -> Vec<u8> {
             for i in 0..pixel_count {
                 let off = i * 4;
                 if off + 3 < raw.len() {
-                    let f = f32::from_be_bytes([raw[off], raw[off + 1], raw[off + 2], raw[off + 3]]);
+                    let f =
+                        f32::from_be_bytes([raw[off], raw[off + 1], raw[off + 2], raw[off + 3]]);
                     let c = f.clamp(0.0, 1.0);
                     let s = if c <= 0.003_130_8 {
                         c * 12.92
@@ -1222,8 +1239,8 @@ pub(super) fn parse_patt_block(bytes: &[u8]) -> Vec<PatternData> {
     let mut sp = 0usize;
 
     while sp + 4 <= bytes.len() {
-        let plen = u32::from_be_bytes([bytes[sp], bytes[sp + 1], bytes[sp + 2], bytes[sp + 3]])
-            as usize;
+        let plen =
+            u32::from_be_bytes([bytes[sp], bytes[sp + 1], bytes[sp + 2], bytes[sp + 3]]) as usize;
         sp += 4;
         if plen == 0 || sp + plen > bytes.len() {
             break;
@@ -1372,9 +1389,7 @@ fn parse_single_pattern(sub: &[u8]) -> Option<PatternData> {
         }
     }
 
-    let alpha_plane = slot_planes
-        .get(num_channels + 1)
-        .and_then(|o| o.as_deref());
+    let alpha_plane = slot_planes.get(num_channels + 1).and_then(|o| o.as_deref());
 
     let mut rgba = vec![0u8; pixel_count.checked_mul(4)?];
     match image_mode {

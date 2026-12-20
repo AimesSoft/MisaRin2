@@ -571,7 +571,7 @@ impl<'a> AbrReader<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::{abr_decode, AbrFile};
+    use super::{AbrFile, abr_decode};
 
     fn push_i16_be(bytes: &mut Vec<u8>, value: i16) {
         bytes.extend_from_slice(&value.to_be_bytes());

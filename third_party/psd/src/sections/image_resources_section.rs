@@ -779,7 +779,8 @@ impl DescriptorStructure {
     ) -> Result<AliasStructure, ImageResourcesDescriptorError> {
         let length = cursor
             .try_read_u32()
-            .map_err(|_| ImageResourcesDescriptorError::UnexpectedEof {})? as usize;
+            .map_err(|_| ImageResourcesDescriptorError::UnexpectedEof {})?
+            as usize;
         let data = cursor
             .try_read(length)
             .map_err(|_| ImageResourcesDescriptorError::UnexpectedEof {})?
@@ -810,7 +811,8 @@ impl DescriptorStructure {
     fn read_raw_data(cursor: &mut PsdCursor) -> Result<Vec<u8>, ImageResourcesDescriptorError> {
         let length = cursor
             .try_read_u32()
-            .map_err(|_| ImageResourcesDescriptorError::UnexpectedEof {})? as usize;
+            .map_err(|_| ImageResourcesDescriptorError::UnexpectedEof {})?
+            as usize;
         Ok(cursor
             .try_read(length)
             .map_err(|_| ImageResourcesDescriptorError::UnexpectedEof {})?
@@ -838,7 +840,8 @@ impl DescriptorStructure {
     ) -> Result<&'a [u8], ImageResourcesDescriptorError> {
         let length = cursor
             .try_read_u32()
-            .map_err(|_| ImageResourcesDescriptorError::UnexpectedEof {})? as usize;
+            .map_err(|_| ImageResourcesDescriptorError::UnexpectedEof {})?
+            as usize;
         let length = if length > 0 { length } else { 4 };
 
         cursor

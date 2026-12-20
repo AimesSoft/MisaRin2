@@ -11,12 +11,12 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 use misa_rin_core::{
+    MisaRinEngine,
     core_state::{
         DEVICE_MOUSE, MOD_ALT, MOD_CTRL, MOD_SPACE, POINTER_DOWN, POINTER_HOVER, POINTER_MOVE,
         POINTER_UP,
     },
     native_bridge::{misarin_bridge_overlay_json, misarin_bridge_pointer_event_ext},
-    MisaRinEngine,
 };
 use misa_rin_protocol::misarin::{
     CanvasTool, Commands, Engine, SelectionPenMode, SelectionShape, VectorPenMode,
@@ -39,7 +39,10 @@ fn temp_dir(tag: &str) -> PathBuf {
 
 fn read_overlay_json() -> serde_json::Value {
     let need = misarin_bridge_overlay_json(std::ptr::null_mut(), 0);
-    assert!(need < 0, "overlay_json should return negative required size");
+    assert!(
+        need < 0,
+        "overlay_json should return negative required size"
+    );
     let mut buf = vec![0u8; (-need) as usize];
     let got = misarin_bridge_overlay_json(buf.as_mut_ptr(), buf.len());
     assert_eq!(got as usize, buf.len());
@@ -80,14 +83,19 @@ fn test_selection_pen_add_erase_alt_toggle_and_prune() {
     engine
         .set_selection_params(SelectionShape::Rectangle, false, 30.0)
         .unwrap();
-    engine.set_selection_pen_mode(SelectionPenMode::Add).unwrap();
+    engine
+        .set_selection_pen_mode(SelectionPenMode::Add)
+        .unwrap();
 
     // 1. Paint selection in Add mode
     send_ptr(POINTER_DOWN, 100.0, 100.0, 0, 100.0);
     send_ptr(POINTER_MOVE, 130.0, 100.0, 0, 116.0);
     send_ptr(POINTER_UP, 130.0, 100.0, 0, 132.0);
     let after_add = count_selected_pixels(&engine);
-    assert!(after_add > 200, "Add mode should paint selection pixels, got {after_add}");
+    assert!(
+        after_add > 200,
+        "Add mode should paint selection pixels, got {after_add}"
+    );
 
     // 2. Temporary Alt erase while staying in Add mode (must NOT be hijacked by Eyedropper)
     let before_color = engine.state().color.primary_argb;
@@ -201,7 +209,10 @@ fn test_vector_pen_ps_workflow_path_and_shape_modes() {
         let core = engine.shared_core();
         let g = core.lock().unwrap();
         let a1 = &g.active_doc().vector_pen.anchors[1];
-        assert!(a1.handle_out.is_none(), "Alt-click tail anchor must retract handle_out");
+        assert!(
+            a1.handle_out.is_none(),
+            "Alt-click tail anchor must retract handle_out"
+        );
         assert!(a1.handle_in.is_some(), "handle_in must remain intact");
     }
 
@@ -242,7 +253,10 @@ fn test_vector_pen_ps_workflow_path_and_shape_modes() {
 
     engine.vector_pen_fill_path().unwrap();
     let px_filled = count_opaque_pixels(&engine);
-    assert!(px_filled > px_stroked, "vector_pen_fill_path must fill interior pixels");
+    assert!(
+        px_filled > px_stroked,
+        "vector_pen_fill_path must fill interior pixels"
+    );
 
     engine.vector_pen_make_selection(false).unwrap();
     assert!(
@@ -250,13 +264,16 @@ fn test_vector_pen_ps_workflow_path_and_shape_modes() {
         "vector_pen_make_selection must produce non-empty selection mask"
     );
     assert_eq!(
-        engine.state().tools.vector_pen_anchor_count, 0,
+        engine.state().tools.vector_pen_anchor_count,
+        0,
         "Making selection clears working path cleanly"
     );
 
     // 9. Shape mode: closing a triangle automatically fills onto canvas and clears working path
     engine.deselect().unwrap();
-    engine.clear_layer(engine.state().selected_layer_id.clone()).unwrap();
+    engine
+        .clear_layer(engine.state().selected_layer_id.clone())
+        .unwrap();
     assert_eq!(count_opaque_pixels(&engine), 0);
     engine
         .set_vector_pen_params(VectorPenMode::Shape, true, true)
@@ -277,7 +294,8 @@ fn test_vector_pen_ps_workflow_path_and_shape_modes() {
         "VectorPen Shape mode must auto-fill closed shape onto layer"
     );
     assert_eq!(
-        engine.state().tools.vector_pen_anchor_count, 0,
+        engine.state().tools.vector_pen_anchor_count,
+        0,
         "VectorPen Shape mode clears working path after auto-fill"
     );
 

@@ -12,15 +12,13 @@ use std::time::{Duration, Instant};
 use bern::platform::{self, Services};
 use bern::prelude::CommandError;
 use misa_rin_core::{
+    MisaRinEngine,
     native_bridge::{
         is_cpu_sampling_enabled, live_cpu_percent, misarin_bridge_frame_tick,
         misarin_bridge_set_render_backend, render_backend_generation, set_render_backend_info,
     },
-    MisaRinEngine,
 };
-use misa_rin_protocol::misarin::{
-    Commands, DialogKind, Engine, PreferenceItemId, PreferencesTab,
-};
+use misa_rin_protocol::misarin::{Commands, DialogKind, Engine, PreferenceItemId, PreferencesTab};
 
 static TEST_BRIDGE_LOCK: Mutex<()> = Mutex::new(());
 
@@ -122,7 +120,10 @@ fn diagnostics_visibility_drives_on_demand_cpu_sampling_without_hud() {
 
     // Opening Preferences defaults to BrushStylus -> CPU sampling stays off.
     engine.open_dialog(DialogKind::Preferences).unwrap();
-    assert_eq!(engine.state().preferences.active_tab, PreferencesTab::BrushStylus);
+    assert_eq!(
+        engine.state().preferences.active_tab,
+        PreferencesTab::BrushStylus
+    );
     assert!(!is_cpu_sampling_enabled());
 
     // Switching to StorageDiagnostics enables on-demand CPU sampling.

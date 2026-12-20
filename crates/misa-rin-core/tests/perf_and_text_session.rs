@@ -47,10 +47,7 @@ use misa_rin_protocol::misarin::{
 static TEST_LOCK: Mutex<()> = Mutex::new(());
 
 fn temp_dir(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "misarin2-perf-text-{tag}-{}",
-        std::process::id()
-    ));
+    let dir = std::env::temp_dir().join(format!("misarin2-perf-text-{tag}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     let _ = fs::create_dir_all(&dir);
     dir
@@ -98,11 +95,31 @@ fn test_layer_adjust_zero_copy_preview_commit_and_text_origin_sync() {
 
     // Drag by (+30, +25) via native bridge: during POINTER_MOVE, underlying layer pixels MUST NOT be copied or mutated!
     assert_eq!(
-        misarin_bridge_pointer_event(POINTER_DOWN, 30.0, 30.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 10.0),
+        misarin_bridge_pointer_event(
+            POINTER_DOWN,
+            30.0,
+            30.0,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            10.0
+        ),
         1
     );
     assert_eq!(
-        misarin_bridge_pointer_event(POINTER_MOVE, 60.0, 55.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 26.0),
+        misarin_bridge_pointer_event(
+            POINTER_MOVE,
+            60.0,
+            55.0,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            26.0
+        ),
         1
     );
 
@@ -110,7 +127,10 @@ fn test_layer_adjust_zero_copy_preview_commit_and_text_origin_sync() {
         let core = engine.shared_core();
         let mut g = core.lock().unwrap();
         let doc = g.active_doc_mut();
-        assert!(doc.layer_adjust_preview.is_some(), "拖拽期间应处于零拷贝预览模式");
+        assert!(
+            doc.layer_adjust_preview.is_some(),
+            "拖拽期间应处于零拷贝预览模式"
+        );
         assert!(
             Arc::ptr_eq(&doc.selected_layer().unwrap().pixels, &orig_arc),
             "LayerAdjust 拖拽期间绝不得重新分配或改写底层像素缓冲"
@@ -131,7 +151,10 @@ fn test_layer_adjust_zero_copy_preview_commit_and_text_origin_sync() {
             "原位置在预览期应露出白色背景"
         );
         // Full composite parity check while preview is active
-        assert_eq!(doc.composite_cache_rgba, argb_to_rgba(&doc.composite_argb()));
+        assert_eq!(
+            doc.composite_cache_rgba,
+            argb_to_rgba(&doc.composite_argb())
+        );
     }
 
     // Pointer up commits once, writes pixels + overflow, pushes exactly 1 Undo!
@@ -152,39 +175,99 @@ fn test_layer_adjust_zero_copy_preview_commit_and_text_origin_sync() {
     }
 
     // 2. Verify LayerAdjust on an editable text layer synchronizes `layer.text.origin_x/y` and undoes cleanly.
-    engine.set_primary_color_argb(0xFF10_2030u32 as i64).unwrap();
+    engine
+        .set_primary_color_argb(0xFF10_2030u32 as i64)
+        .unwrap();
     engine.select_tool(CanvasTool::Text).unwrap();
     assert_eq!(
-        misarin_bridge_pointer_event(POINTER_DOWN, 20.0, 20.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 100.0),
+        misarin_bridge_pointer_event(
+            POINTER_DOWN,
+            20.0,
+            20.0,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            100.0
+        ),
         1
     );
     assert_eq!(
-        misarin_bridge_pointer_event(POINTER_UP, 20.0, 20.0, 0.0, 0.0, 0.0, DEVICE_MOUSE, 0, 110.0),
+        misarin_bridge_pointer_event(
+            POINTER_UP,
+            20.0,
+            20.0,
+            0.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            110.0
+        ),
         1
     );
     engine.wake();
-    engine.set_text_tool_content("移动文字".into(), String::new()).unwrap();
+    engine
+        .set_text_tool_content("移动文字".into(), String::new())
+        .unwrap();
     engine.commit_text_session().unwrap();
     let text_layer_id = engine.state().selected_layer_id.clone();
 
     let (orig_tx, orig_ty) = {
         let core = engine.shared_core();
         let g = core.lock().unwrap();
-        let td = g.active_doc().selected_layer().unwrap().text.as_ref().unwrap();
+        let td = g
+            .active_doc()
+            .selected_layer()
+            .unwrap()
+            .text
+            .as_ref()
+            .unwrap();
         (td.origin_x, td.origin_y)
     };
 
     engine.select_tool(CanvasTool::LayerAdjust).unwrap();
     assert_eq!(
-        misarin_bridge_pointer_event(POINTER_DOWN, 30.0, 30.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 200.0),
+        misarin_bridge_pointer_event(
+            POINTER_DOWN,
+            30.0,
+            30.0,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            200.0
+        ),
         1
     );
     assert_eq!(
-        misarin_bridge_pointer_event(POINTER_MOVE, 50.0, 45.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 216.0),
+        misarin_bridge_pointer_event(
+            POINTER_MOVE,
+            50.0,
+            45.0,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            216.0
+        ),
         1
     );
     assert_eq!(
-        misarin_bridge_pointer_event(POINTER_UP, 50.0, 45.0, 0.0, 0.0, 0.0, DEVICE_MOUSE, 0, 232.0),
+        misarin_bridge_pointer_event(
+            POINTER_UP,
+            50.0,
+            45.0,
+            0.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            232.0
+        ),
         1
     );
     engine.wake();
@@ -199,8 +282,14 @@ fn test_layer_adjust_zero_copy_preview_commit_and_text_origin_sync() {
             .find(|l| l.id == text_layer_id)
             .unwrap();
         let td = layer.text.as_ref().unwrap();
-        assert!((td.origin_x - (orig_tx + 20.0)).abs() < 1e-3, "文本层 origin_x 应同步平移 +20");
-        assert!((td.origin_y - (orig_ty + 15.0)).abs() < 1e-3, "文本层 origin_y 应同步平移 +15");
+        assert!(
+            (td.origin_x - (orig_tx + 20.0)).abs() < 1e-3,
+            "文本层 origin_x 应同步平移 +20"
+        );
+        assert!(
+            (td.origin_y - (orig_ty + 15.0)).abs() < 1e-3,
+            "文本层 origin_y 应同步平移 +15"
+        );
     }
 
     // Undo restores both pixels and text origin.
@@ -235,15 +324,45 @@ fn test_selection_arc_zero_copy_and_cached_bounds_polygons() {
     // Create rectangular selection [30..90, 40..100]
     engine.select_tool(CanvasTool::Selection).unwrap();
     assert_eq!(
-        misarin_bridge_pointer_event(POINTER_DOWN, 30.0, 40.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 10.0),
+        misarin_bridge_pointer_event(
+            POINTER_DOWN,
+            30.0,
+            40.0,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            10.0
+        ),
         1
     );
     assert_eq!(
-        misarin_bridge_pointer_event(POINTER_MOVE, 90.0, 100.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 20.0),
+        misarin_bridge_pointer_event(
+            POINTER_MOVE,
+            90.0,
+            100.0,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            20.0
+        ),
         1
     );
     assert_eq!(
-        misarin_bridge_pointer_event(POINTER_UP, 90.0, 100.0, 0.0, 0.0, 0.0, DEVICE_MOUSE, 0, 30.0),
+        misarin_bridge_pointer_event(
+            POINTER_UP,
+            90.0,
+            100.0,
+            0.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            30.0
+        ),
         1
     );
     engine.wake();
@@ -321,7 +440,9 @@ fn test_three_tier_composite_opacity_pct_and_pixel_parity() {
 
     // Adjust opacity via `set_layer_opacity_pct`: verify opacity_pct field, speed, and exact parity!
     for pct in [0.0, 25.0, 50.0, 73.0, 100.0] {
-        engine.set_layer_opacity_pct(active_id.clone(), pct).unwrap();
+        engine
+            .set_layer_opacity_pct(active_id.clone(), pct)
+            .unwrap();
         let summary = engine
             .state()
             .layers
@@ -344,7 +465,9 @@ fn test_three_tier_composite_opacity_pct_and_pixel_parity() {
     // Verify async debounced thumbnail refresh updates navigator thumbnail without blocking opacity changes.
     std::thread::sleep(Duration::from_millis(260));
     engine.wake();
-    assert!(bern::files::served(&engine.state().view.navigator_thumbnail_url.url));
+    assert!(bern::files::served(
+        &engine.state().view.navigator_thumbnail_url.url
+    ));
 
     let _ = fs::remove_dir_all(&dir);
 }
@@ -366,14 +489,29 @@ fn test_text_session_live_preview_color_backfill_drag_esc_cancel_and_exact_undo(
 
     engine.select_tool(CanvasTool::Text).unwrap();
     let ov_idle = read_overlay();
-    assert!(ov_idle["text_preview"].is_null(), "未开启会话时 overlay 不应输出 text_preview");
+    assert!(
+        ov_idle["text_preview"].is_null(),
+        "未开启会话时 overlay 不应输出 text_preview"
+    );
 
     // 2. Click blank canvas -> opens new session (session_active = true, session_seq = 1).
     let layers_initial = engine.state().layers.len();
     let undo_initial = engine.state().undo_count;
-    engine.set_primary_color_argb(0xFFE0_2020u32 as i64).unwrap();
+    engine
+        .set_primary_color_argb(0xFFE0_2020u32 as i64)
+        .unwrap();
     assert_eq!(
-        misarin_bridge_pointer_event(POINTER_DOWN, 40.0, 50.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 10.0),
+        misarin_bridge_pointer_event(
+            POINTER_DOWN,
+            40.0,
+            50.0,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            10.0
+        ),
         1
     );
     assert_eq!(
@@ -386,16 +524,28 @@ fn test_text_session_live_preview_color_backfill_drag_esc_cancel_and_exact_undo(
     assert!(engine.state().text_tool.text.is_empty());
 
     // 3. Type text -> real pixels appear immediately on composited canvas WITHOUT creating a layer or pushing Undo yet!
-    engine.set_text_tool_content("你好漫画".into(), String::new()).unwrap();
-    assert_eq!(engine.state().layers.len(), layers_initial, "实时预览期尚未提交，不应提前创建图层");
-    assert_eq!(engine.state().undo_count, undo_initial, "实时预览期不应提前压 Undo");
+    engine
+        .set_text_tool_content("你好漫画".into(), String::new())
+        .unwrap();
+    assert_eq!(
+        engine.state().layers.len(),
+        layers_initial,
+        "实时预览期尚未提交，不应提前创建图层"
+    );
+    assert_eq!(
+        engine.state().undo_count,
+        undo_initial,
+        "实时预览期不应提前压 Undo"
+    );
 
     let (preview_bounds, preview_red_count) = {
         let core = engine.shared_core();
         let mut g = core.lock().unwrap();
         let doc = g.active_doc_mut();
         assert!(doc.active_text_preview.is_some());
-        let b = doc.active_text_preview_bounds(0.0).expect("实时预览应有非空真实包围盒");
+        let b = doc
+            .active_text_preview_bounds(0.0)
+            .expect("实时预览应有非空真实包围盒");
         doc.ensure_composite_cache_rgba();
         let red_pixels = doc
             .composite_cache_rgba
@@ -456,7 +606,10 @@ fn test_text_session_live_preview_color_backfill_drag_esc_cancel_and_exact_undo(
         1
     );
     engine.wake();
-    assert!(engine.state().text_tool.session_active, "拖拽抬手后会话仍应保持活跃");
+    assert!(
+        engine.state().text_tool.session_active,
+        "拖拽抬手后会话仍应保持活跃"
+    );
     assert!((engine.state().text_tool.origin_x - 64.0).abs() < 1.0);
     assert!((engine.state().text_tool.origin_y - 68.0).abs() < 1.0);
 
@@ -499,7 +652,9 @@ fn test_text_session_live_preview_color_backfill_drag_esc_cancel_and_exact_undo(
     );
 
     // 7. Change primary color to blue, then click existing red text layer -> backfills RED into primary color!
-    engine.set_primary_color_argb(0xFF10_40EEu32 as i64).unwrap();
+    engine
+        .set_primary_color_argb(0xFF10_40EEu32 as i64)
+        .unwrap();
     assert_eq!(engine.state().color.primary_argb, 0x0010_40EE);
     assert_eq!(
         misarin_bridge_pointer_event(
@@ -542,7 +697,9 @@ fn test_text_session_live_preview_color_backfill_drag_esc_cancel_and_exact_undo(
     );
 
     // 8. Edit text live -> underlying layer pixels remain untouched -> Esc cancel restores losslessly!
-    engine.set_text_tool_content("临时草稿测试".into(), String::new()).unwrap();
+    engine
+        .set_text_tool_content("临时草稿测试".into(), String::new())
+        .unwrap();
     {
         let core = engine.shared_core();
         let g = core.lock().unwrap();
@@ -560,7 +717,11 @@ fn test_text_session_live_preview_color_backfill_drag_esc_cancel_and_exact_undo(
     let undo_before_esc = engine.state().undo_count;
     engine.cancel_text_session().unwrap();
     assert!(!engine.state().text_tool.session_active);
-    assert_eq!(engine.state().undo_count, undo_before_esc, "Esc 取消不应压 Undo");
+    assert_eq!(
+        engine.state().undo_count,
+        undo_before_esc,
+        "Esc 取消不应压 Undo"
+    );
     {
         let core = engine.shared_core();
         let g = core.lock().unwrap();
@@ -576,7 +737,9 @@ fn test_text_session_live_preview_color_backfill_drag_esc_cancel_and_exact_undo(
 
     // 9. Re-edit and commit -> Undo restores exact pre-edit text & pixels in 1 step!
     engine.edit_text_layer(text_layer_id.clone()).unwrap();
-    engine.set_text_tool_content("最终定稿".into(), String::new()).unwrap();
+    engine
+        .set_text_tool_content("最终定稿".into(), String::new())
+        .unwrap();
     engine.commit_text_session().unwrap();
     {
         let core = engine.shared_core();
@@ -610,22 +773,52 @@ fn test_text_session_live_preview_color_backfill_drag_esc_cancel_and_exact_undo(
     let layers_before_empty = engine.state().layers.len();
     let undo_before_empty = engine.state().undo_count;
     assert_eq!(
-        misarin_bridge_pointer_event(POINTER_DOWN, 220.0, 220.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 300.0),
+        misarin_bridge_pointer_event(
+            POINTER_DOWN,
+            220.0,
+            220.0,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            300.0
+        ),
         1
     );
     assert_eq!(
-        misarin_bridge_pointer_event(POINTER_UP, 220.0, 220.0, 0.0, 0.0, 0.0, DEVICE_MOUSE, 0, 310.0),
+        misarin_bridge_pointer_event(
+            POINTER_UP,
+            220.0,
+            220.0,
+            0.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            310.0
+        ),
         1
     );
     engine.wake();
     assert!(engine.state().text_tool.session_active);
     engine.select_tool(CanvasTool::Pen).unwrap();
     assert!(!engine.state().text_tool.session_active);
-    assert_eq!(engine.state().layers.len(), layers_before_empty, "空文本会话离开工具时应静默取消，不新建图层");
-    assert_eq!(engine.state().undo_count, undo_before_empty, "空文本静默取消不应压 Undo");
+    assert_eq!(
+        engine.state().layers.len(),
+        layers_before_empty,
+        "空文本会话离开工具时应静默取消，不新建图层"
+    );
+    assert_eq!(
+        engine.state().undo_count,
+        undo_before_empty,
+        "空文本静默取消不应压 Undo"
+    );
 
     // 11. Locked text layer click notifies instead of editing.
-    engine.set_layer_locked(text_layer_id.clone(), true).unwrap();
+    engine
+        .set_layer_locked(text_layer_id.clone(), true)
+        .unwrap();
     engine.select_tool(CanvasTool::Text).unwrap();
     assert_eq!(
         misarin_bridge_pointer_event(
@@ -665,7 +858,9 @@ fn test_large_brush_pixel_art_spray_and_selection_parity() {
     engine
         .new_canvas_with_options("大画笔与喷枪校验".into(), 512, 512, 0xFFFF_FFFFu32 as i64)
         .unwrap();
-    engine.set_primary_color_argb(0xFF11_44CCu32 as i64).unwrap();
+    engine
+        .set_primary_color_argb(0xFF11_44CCu32 as i64)
+        .unwrap();
 
     // 1. 200px large brush with multi-core parallel row path paints solid interior + smooth edge
     let mut buf = vec![0u32; 512 * 512];
@@ -701,7 +896,11 @@ fn test_large_brush_pixel_art_spray_and_selection_parity() {
         0,
     );
     assert_eq!(ok, 1);
-    assert_eq!(buf[256 * 512 + 256], 0xFF11_44CC, "大画笔实心中心应完全不透明");
+    assert_eq!(
+        buf[256 * 512 + 256],
+        0xFF11_44CC,
+        "大画笔实心中心应完全不透明"
+    );
     assert_eq!(buf[256 * 512 + 300], 0xFF11_44CC, "半径内像素应完全着色");
     assert_eq!(buf[256 * 512 + 400], 0, "半径外像素应保持透明");
     // Edge pixel near r=100 should have partial AA alpha (0 < a < 255)
@@ -762,7 +961,7 @@ fn test_large_brush_pixel_art_spray_and_selection_parity() {
         }
     }
     let pts: Vec<f32> = vec![
-        64.0, 128.0, 6.0, 1.0,  // inside selection
+        64.0, 128.0, 6.0, 1.0, // inside selection
         192.0, 128.0, 6.0, 1.0, // outside selection
     ];
     let ok_spray = cpu_brush_draw_spray(
@@ -782,7 +981,11 @@ fn test_large_brush_pixel_art_spray_and_selection_parity() {
         sel.len(),
     );
     assert_eq!(ok_spray, 1);
-    assert_eq!(spray_buf[128 * 256 + 64], 0xFF22_AA44, "选区内喷枪粒子应正常绘制");
+    assert_eq!(
+        spray_buf[128 * 256 + 64],
+        0xFF22_AA44,
+        "选区内喷枪粒子应正常绘制"
+    );
     assert_eq!(spray_buf[128 * 256 + 192], 0, "选区外喷枪粒子应被选区裁剪");
 
     // Erase the painted spray particle
@@ -813,7 +1016,17 @@ fn test_large_brush_pixel_art_spray_and_selection_parity() {
     let core = engine.shared_core();
     {
         let mut g = core.lock().unwrap();
-        let _ = g.handle_pointer_event(POINTER_DOWN, 256.0, 256.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 100.0);
+        let _ = g.handle_pointer_event(
+            POINTER_DOWN,
+            256.0,
+            256.0,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            100.0,
+        );
         let mut drew_any = false;
         for i in 1..=6 {
             drew_any |= g.handle_spray_tick(100.0 + i as f64 * 50.0);
@@ -832,7 +1045,17 @@ fn test_large_brush_pixel_art_spray_and_selection_parity() {
                 400.0 + i as f64 * 16.0,
             );
         }
-        let _ = g.handle_pointer_event(POINTER_UP, 376.0, 256.0, 0.0, 0.0, 0.0, DEVICE_MOUSE, 0, 600.0);
+        let _ = g.handle_pointer_event(
+            POINTER_UP,
+            376.0,
+            256.0,
+            0.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            600.0,
+        );
         let non_empty = g
             .active_doc()
             .selected_layer()
@@ -841,7 +1064,10 @@ fn test_large_brush_pixel_art_spray_and_selection_parity() {
             .iter()
             .filter(|&&p| (p >> 24) != 0)
             .count();
-        assert!(non_empty > 100, "Splatter 应真实绘制出粒子像素，实际={non_empty}");
+        assert!(
+            non_empty > 100,
+            "Splatter 应真实绘制出粒子像素，实际={non_empty}"
+        );
     }
 
     // 5. Large brush stamp on LiveDocument expands content_bbox in O(1)
@@ -861,7 +1087,12 @@ fn test_content_bbox_opacity_bgra_parity_and_selective_overlay_revision() {
     let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
     engine.bind_native_bridge();
     engine
-        .new_canvas_with_options("局部包围盒与BGRA校验".into(), 320, 240, 0xFFFF_F8F0u32 as i64)
+        .new_canvas_with_options(
+            "局部包围盒与BGRA校验".into(),
+            320,
+            240,
+            0xFFFF_F8F0u32 as i64,
+        )
         .unwrap();
 
     let layer_id = engine.state().selected_layer_id.clone();
@@ -884,9 +1115,17 @@ fn test_content_bbox_opacity_bgra_parity_and_selective_overlay_revision() {
             1,
         ));
         let idx = doc.layer_index(&layer_id).unwrap();
-        assert!(!doc.layers[idx].content_bbox_dirty, "局部笔刷绘制应 O(1) 更新 content_bbox");
-        let bbox = doc.layers[idx].content_bbox.expect("绘制后 content_bbox 不应为空");
-        assert!(bbox.2 - bbox.0 < 80 && bbox.3 - bbox.1 < 80, "content_bbox 应紧凑包围笔触: {bbox:?}");
+        assert!(
+            !doc.layers[idx].content_bbox_dirty,
+            "局部笔刷绘制应 O(1) 更新 content_bbox"
+        );
+        let bbox = doc.layers[idx]
+            .content_bbox
+            .expect("绘制后 content_bbox 不应为空");
+        assert!(
+            bbox.2 - bbox.0 < 80 && bbox.3 - bbox.1 < 80,
+            "content_bbox 应紧凑包围笔触: {bbox:?}"
+        );
         doc.ensure_composite_cache_rgba();
         let mut dummy = vec![0u8; 320 * 240 * 4];
         let _ = doc.write_dirty_bgra_premul_into(Some(&mut dummy), true);
@@ -894,7 +1133,9 @@ fn test_content_bbox_opacity_bgra_parity_and_selective_overlay_revision() {
 
     // Adjusting opacity on a localized layer must NOT mark full composite_dirty, and must NOT bump overlay_revision!
     let ov_before = misarin_bridge_overlay_revision();
-    engine.set_layer_opacity_pct(layer_id.clone(), 42.0).unwrap();
+    engine
+        .set_layer_opacity_pct(layer_id.clone(), 42.0)
+        .unwrap();
     assert_eq!(
         misarin_bridge_overlay_revision(),
         ov_before,
@@ -927,7 +1168,9 @@ fn test_content_bbox_opacity_bgra_parity_and_selective_overlay_revision() {
         let mut dummy = vec![0u8; 320 * 240 * 4];
         let _ = doc.write_dirty_bgra_premul_into(Some(&mut dummy), true);
     }
-    engine.set_layer_opacity_pct(layer_id.clone(), 60.0).unwrap();
+    engine
+        .set_layer_opacity_pct(layer_id.clone(), 60.0)
+        .unwrap();
     {
         let mut g = core.lock().unwrap();
         let doc = g.active_doc_mut();
@@ -943,9 +1186,15 @@ fn test_content_bbox_opacity_bgra_parity_and_selective_overlay_revision() {
         if let Some(pending) = doc.dirty_rect {
             assert_eq!(pending, dr);
         } else {
-            assert_eq!(doc.composite_cache_rgba, argb_to_rgba(&doc.composite_argb()));
+            assert_eq!(
+                doc.composite_cache_rgba,
+                argb_to_rgba(&doc.composite_argb())
+            );
         }
-        assert!(dr.2 - dr.0 < 100 && dr.3 - dr.1 < 100, "dirty_rect 应限制在 content_bbox 内: {dr:?}");
+        assert!(
+            dr.2 - dr.0 < 100 && dr.3 - dr.1 < 100,
+            "dirty_rect 应限制在 content_bbox 内: {dr:?}"
+        );
 
         let mut partial = vec![0u8; 320 * 240 * 4];
         let dirty = doc.write_dirty_bgra_premul_into(Some(&mut partial), false);
@@ -963,16 +1212,31 @@ fn test_content_bbox_opacity_bgra_parity_and_selective_overlay_revision() {
         let stride = (dr.2 - dr.0) as usize * 4;
         for (i, row) in (dr.1..dr.3).enumerate() {
             let offset = (row * w + dr.0) as usize * 4;
-            assert_eq!(&partial[i * stride..(i + 1) * stride], &pulled[offset..offset + stride]);
+            assert_eq!(
+                &partial[i * stride..(i + 1) * stride],
+                &pulled[offset..offset + stride]
+            );
         }
         for i in 0..(320 * 240) {
             let r = ref_rgba[i * 4];
             let gr = ref_rgba[i * 4 + 1];
             let b = ref_rgba[i * 4 + 2];
             let a = ref_rgba[i * 4 + 3];
-            let exp_b = if a == 255 { b } else { ((b as u32 * a as u32 + 127) / 255) as u8 };
-            let exp_g = if a == 255 { gr } else { ((gr as u32 * a as u32 + 127) / 255) as u8 };
-            let exp_r = if a == 255 { r } else { ((r as u32 * a as u32 + 127) / 255) as u8 };
+            let exp_b = if a == 255 {
+                b
+            } else {
+                ((b as u32 * a as u32 + 127) / 255) as u8
+            };
+            let exp_g = if a == 255 {
+                gr
+            } else {
+                ((gr as u32 * a as u32 + 127) / 255) as u8
+            };
+            let exp_r = if a == 255 {
+                r
+            } else {
+                ((r as u32 * a as u32 + 127) / 255) as u8
+            };
             assert_eq!(
                 &pulled[i * 4..i * 4 + 4],
                 &[exp_b, exp_g, exp_r, a],
@@ -995,25 +1259,36 @@ fn test_content_bbox_opacity_bgra_parity_and_selective_overlay_revision() {
     // Commands that DO affect overlay MUST still bump overlay_revision!
     let ov1 = misarin_bridge_overlay_revision();
     engine.select_tool(CanvasTool::Eraser).unwrap();
-    assert!(misarin_bridge_overlay_revision() > ov1, "select_tool 必须 bump_overlay_revision");
+    assert!(
+        misarin_bridge_overlay_revision() > ov1,
+        "select_tool 必须 bump_overlay_revision"
+    );
 
     let ov2 = misarin_bridge_overlay_revision();
-    engine.set_dark_theme_tone(DarkThemeTone::SoftNeutral).unwrap();
-    assert!(misarin_bridge_overlay_revision() > ov2, "set_dark_theme_tone 必须 bump_overlay_revision");
+    engine
+        .set_dark_theme_tone(DarkThemeTone::SoftNeutral)
+        .unwrap();
+    assert!(
+        misarin_bridge_overlay_revision() > ov2,
+        "set_dark_theme_tone 必须 bump_overlay_revision"
+    );
 
     let ov3 = misarin_bridge_overlay_revision();
     engine.select_all().unwrap();
-    assert!(misarin_bridge_overlay_revision() > ov3, "select_all 必须 bump_overlay_revision");
+    assert!(
+        misarin_bridge_overlay_revision() > ov3,
+        "select_all 必须 bump_overlay_revision"
+    );
 
     let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn test_tile_undo_zero_copy_consecutive_strokes_and_thumb_suspend() {
-    use std::sync::Arc;
     use misa_rin_core::core_state::POINTER_CANCEL;
     use misa_rin_core::document::HistoryEntry;
     use misa_rin_core::native_bridge::misarin_bridge_overlay_revision;
+    use std::sync::Arc;
 
     let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let dir = temp_dir("tile_undo_zero_copy");
@@ -1030,7 +1305,11 @@ fn test_tile_undo_zero_copy_consecutive_strokes_and_thumb_suspend() {
     let (initial_ptr, pixels_0) = {
         let g = core.lock().unwrap();
         let layer = g.active_doc().selected_layer().unwrap();
-        assert_eq!(Arc::strong_count(&layer.pixels), 1, "新建图层 Arc::strong_count 应为 1");
+        assert_eq!(
+            Arc::strong_count(&layer.pixels),
+            1,
+            "新建图层 Arc::strong_count 应为 1"
+        );
         (Arc::as_ptr(&layer.pixels), (*layer.pixels).clone())
     };
 
@@ -1049,12 +1328,25 @@ fn test_tile_undo_zero_copy_consecutive_strokes_and_thumb_suspend() {
         let y0 = 120.0 + (s_idx as f64) * 40.0;
 
         assert_eq!(
-            misarin_bridge_pointer_event(POINTER_DOWN, 80.0, y0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, base_t),
+            misarin_bridge_pointer_event(
+                POINTER_DOWN,
+                80.0,
+                y0,
+                1.0,
+                0.0,
+                0.0,
+                DEVICE_MOUSE,
+                0,
+                base_t
+            ),
             1
         );
         {
             let g = core.lock().unwrap();
-            assert!(g.is_stroke_active(), "POINTER_DOWN 后 stroke_active 必须为 true");
+            assert!(
+                g.is_stroke_active(),
+                "POINTER_DOWN 后 stroke_active 必须为 true"
+            );
             let layer = g.active_doc().selected_layer().unwrap();
             assert_eq!(
                 Arc::strong_count(&layer.pixels),
@@ -1118,7 +1410,10 @@ fn test_tile_undo_zero_copy_consecutive_strokes_and_thumb_suspend() {
         );
         {
             let g = core.lock().unwrap();
-            assert!(!g.is_stroke_active(), "POINTER_UP 后 stroke_active 必须恢复 false");
+            assert!(
+                !g.is_stroke_active(),
+                "POINTER_UP 后 stroke_active 必须恢复 false"
+            );
             let layer = g.active_doc().selected_layer().unwrap();
             assert_eq!(Arc::strong_count(&layer.pixels), 1);
             assert_eq!(Arc::as_ptr(&layer.pixels), initial_ptr);
@@ -1154,15 +1449,45 @@ fn test_tile_undo_zero_copy_consecutive_strokes_and_thumb_suspend() {
 
     // Cancel mid-stroke restores pixels in-place with ZERO undo/redo change and ZERO reallocation!
     assert_eq!(
-        misarin_bridge_pointer_event(POINTER_DOWN, 200.0, 400.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 2000.0),
+        misarin_bridge_pointer_event(
+            POINTER_DOWN,
+            200.0,
+            400.0,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            2000.0
+        ),
         1
     );
     assert_eq!(
-        misarin_bridge_pointer_event(POINTER_MOVE, 260.0, 420.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 2016.0),
+        misarin_bridge_pointer_event(
+            POINTER_MOVE,
+            260.0,
+            420.0,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            2016.0
+        ),
         1
     );
     assert_eq!(
-        misarin_bridge_pointer_event(POINTER_CANCEL, 260.0, 420.0, 0.0, 0.0, 0.0, DEVICE_MOUSE, 0, 2032.0),
+        misarin_bridge_pointer_event(
+            POINTER_CANCEL,
+            260.0,
+            420.0,
+            0.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            2032.0
+        ),
         1
     );
     {
@@ -1172,7 +1497,10 @@ fn test_tile_undo_zero_copy_consecutive_strokes_and_thumb_suspend() {
         assert!(doc.redo_stack.is_empty(), "POINTER_CANCEL 不得污染 Redo");
         let layer = doc.selected_layer().unwrap();
         assert_eq!(Arc::as_ptr(&layer.pixels), initial_ptr);
-        assert_eq!(*layer.pixels, snapshots[3], "POINTER_CANCEL 必须精确恢复取消前像素");
+        assert_eq!(
+            *layer.pixels, snapshots[3],
+            "POINTER_CANCEL 必须精确恢复取消前像素"
+        );
     }
 
     // Exact 3-step Undo -> 3-step Redo pixel parity with ZERO full-layer reallocation!
@@ -1182,7 +1510,12 @@ fn test_tile_undo_zero_copy_consecutive_strokes_and_thumb_suspend() {
         let layer = g.active_doc().selected_layer().unwrap();
         assert_eq!(Arc::strong_count(&layer.pixels), 1);
         assert_eq!(Arc::as_ptr(&layer.pixels), initial_ptr);
-        assert_eq!(*layer.pixels, snapshots[step], "第 {} 步撤销像素必须 100% 精确一致", 3 - step);
+        assert_eq!(
+            *layer.pixels,
+            snapshots[step],
+            "第 {} 步撤销像素必须 100% 精确一致",
+            3 - step
+        );
     }
     for step in 1..=3 {
         engine.redo().unwrap();
@@ -1190,7 +1523,11 @@ fn test_tile_undo_zero_copy_consecutive_strokes_and_thumb_suspend() {
         let layer = g.active_doc().selected_layer().unwrap();
         assert_eq!(Arc::strong_count(&layer.pixels), 1);
         assert_eq!(Arc::as_ptr(&layer.pixels), initial_ptr);
-        assert_eq!(*layer.pixels, snapshots[step], "第 {} 步重做像素必须 100% 精确一致", step);
+        assert_eq!(
+            *layer.pixels, snapshots[step],
+            "第 {} 步重做像素必须 100% 精确一致",
+            step
+        );
     }
 
     // Mixed Full (add_layer) + PixelTiles undo/redo chain works cleanly.
@@ -1202,12 +1539,18 @@ fn test_tile_undo_zero_copy_consecutive_strokes_and_thumb_suspend() {
     engine.undo().unwrap(); // pops PixelTiles stroke 3
     {
         let g = core.lock().unwrap();
-        assert_eq!(*g.active_doc().selected_layer().unwrap().pixels, snapshots[2]);
+        assert_eq!(
+            *g.active_doc().selected_layer().unwrap().pixels,
+            snapshots[2]
+        );
     }
     engine.redo().unwrap();
     {
         let g = core.lock().unwrap();
-        assert_eq!(*g.active_doc().selected_layer().unwrap().pixels, snapshots[3]);
+        assert_eq!(
+            *g.active_doc().selected_layer().unwrap().pixels,
+            snapshots[3]
+        );
     }
 
     let _ = fs::remove_dir_all(&dir);
@@ -1223,7 +1566,9 @@ fn test_default_pencil_3px_pen_30px_taper_and_sumi_e_40px_regression() {
         .new_canvas_with_options("全笔刷快速路径回归".into(), 640, 480, 0xFFFF_FFFFu32 as i64)
         .unwrap();
     engine.select_tool(CanvasTool::Pen).unwrap();
-    engine.set_primary_color_argb(0xFF1A_2B3Cu32 as i64).unwrap();
+    engine
+        .set_primary_color_argb(0xFF1A_2B3Cu32 as i64)
+        .unwrap();
 
     let core = engine.shared_core();
 
@@ -1232,7 +1577,17 @@ fn test_default_pencil_3px_pen_30px_taper_and_sumi_e_40px_regression() {
     engine.set_pen_size(3.0).unwrap();
     {
         let mut g = core.lock().unwrap();
-        let _ = g.handle_pointer_event(POINTER_DOWN, 40.0, 120.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 100.0);
+        let _ = g.handle_pointer_event(
+            POINTER_DOWN,
+            40.0,
+            120.0,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            100.0,
+        );
         for i in 1..=60 {
             let x = 40.0 + (i as f64) * 9.0;
             let y = 120.0 + ((i as f64) * 0.25).sin() * 35.0;
@@ -1248,26 +1603,53 @@ fn test_default_pencil_3px_pen_30px_taper_and_sumi_e_40px_regression() {
                 100.0 + (i as f64) * 8.0,
             );
         }
-        let _ = g.handle_pointer_event(POINTER_UP, 580.0, 120.0, 0.0, 0.0, 0.0, DEVICE_MOUSE, 0, 600.0);
+        let _ = g.handle_pointer_event(
+            POINTER_UP,
+            580.0,
+            120.0,
+            0.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            600.0,
+        );
         let px = &g.active_doc().selected_layer().unwrap().pixels;
         let non_empty = px.iter().filter(|&&p| (p >> 24) != 0).count();
         let has_aa = px.iter().any(|&p| {
             let a = (p >> 24) & 0xff;
             a > 0 && a < 255
         });
-        assert!(non_empty > 1_200, "默认 3px pencil 曲线应连续着色，实际={non_empty}");
+        assert!(
+            non_empty > 1_200,
+            "默认 3px pencil 曲线应连续着色，实际={non_empty}"
+        );
         assert!(has_aa, "默认 3px pencil (AA=1) 应具有平滑抗锯齿边缘");
     }
     engine.undo().unwrap();
     {
         let g = core.lock().unwrap();
-        let rem = g.active_doc().selected_layer().unwrap().pixels.iter().filter(|&&p| (p >> 24) != 0).count();
+        let rem = g
+            .active_doc()
+            .selected_layer()
+            .unwrap()
+            .pixels
+            .iter()
+            .filter(|&&p| (p >> 24) != 0)
+            .count();
         assert_eq!(rem, 0, "pencil 3px 撤销后应完全恢复空白");
     }
     engine.redo().unwrap();
     {
         let g = core.lock().unwrap();
-        let rem = g.active_doc().selected_layer().unwrap().pixels.iter().filter(|&&p| (p >> 24) != 0).count();
+        let rem = g
+            .active_doc()
+            .selected_layer()
+            .unwrap()
+            .pixels
+            .iter()
+            .filter(|&&p| (p >> 24) != 0)
+            .count();
         assert!(rem > 1_200, "pencil 3px 重做后应完全恢复笔迹");
     }
 
@@ -1277,7 +1659,17 @@ fn test_default_pencil_3px_pen_30px_taper_and_sumi_e_40px_regression() {
     engine.set_pen_size(30.0).unwrap();
     {
         let mut g = core.lock().unwrap();
-        let _ = g.handle_pointer_event(POINTER_DOWN, 60.0, 240.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 1000.0);
+        let _ = g.handle_pointer_event(
+            POINTER_DOWN,
+            60.0,
+            240.0,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            1000.0,
+        );
         for i in 1..=20 {
             let x = 60.0 + (i as f64) * 24.0;
             let y = 240.0 + ((i as f64) * 0.4).sin() * 45.0;
@@ -1293,16 +1685,35 @@ fn test_default_pencil_3px_pen_30px_taper_and_sumi_e_40px_regression() {
                 1000.0 + (i as f64) * 16.0,
             );
         }
-        let _ = g.handle_pointer_event(POINTER_UP, 540.0, 240.0, 0.0, 0.0, 0.0, DEVICE_MOUSE, 0, 1360.0);
+        let _ = g.handle_pointer_event(
+            POINTER_UP,
+            540.0,
+            240.0,
+            0.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            1360.0,
+        );
         let px = &g.active_doc().selected_layer().unwrap().pixels;
         let non_empty = px.iter().filter(|&&p| (p >> 24) != 0).count();
-        assert!(non_empty > 4_000, "30px pen 收锋笔触应绘制出完整像素，实际={non_empty}");
+        assert!(
+            non_empty > 4_000,
+            "30px pen 收锋笔触应绘制出完整像素，实际={non_empty}"
+        );
     }
     engine.undo().unwrap();
     {
         let g = core.lock().unwrap();
         assert_eq!(
-            g.active_doc().selected_layer().unwrap().pixels.iter().filter(|&&p| (p >> 24) != 0).count(),
+            g.active_doc()
+                .selected_layer()
+                .unwrap()
+                .pixels
+                .iter()
+                .filter(|&&p| (p >> 24) != 0)
+                .count(),
             0
         );
     }
@@ -1313,7 +1724,17 @@ fn test_default_pencil_3px_pen_30px_taper_and_sumi_e_40px_regression() {
     engine.set_pen_size(40.0).unwrap();
     {
         let mut g = core.lock().unwrap();
-        let _ = g.handle_pointer_event(POINTER_DOWN, 80.0, 360.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 2000.0);
+        let _ = g.handle_pointer_event(
+            POINTER_DOWN,
+            80.0,
+            360.0,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            2000.0,
+        );
         for i in 1..=20 {
             let x = 80.0 + (i as f64) * 22.0;
             let y = 360.0 + ((i as f64) * 0.35).sin() * 40.0;
@@ -1329,21 +1750,43 @@ fn test_default_pencil_3px_pen_30px_taper_and_sumi_e_40px_regression() {
                 2000.0 + (i as f64) * 16.0,
             );
         }
-        let _ = g.handle_pointer_event(POINTER_UP, 520.0, 360.0, 0.0, 0.0, 0.0, DEVICE_MOUSE, 0, 2360.0);
+        let _ = g.handle_pointer_event(
+            POINTER_UP,
+            520.0,
+            360.0,
+            0.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            2360.0,
+        );
         let px = &g.active_doc().selected_layer().unwrap().pixels;
         let non_empty = px.iter().filter(|&&p| (p >> 24) != 0).count();
         let has_texture_alpha = px.iter().any(|&p| {
             let a = (p >> 24) & 0xff;
             a > 0 && a < 255
         });
-        assert!(non_empty > 5_000, "40px sumi_e 毛笔应绘制出完整笔触，实际={non_empty}");
-        assert!(has_texture_alpha, "sumi_e 纹理笔尖应保留半透明飞白/双线性层次");
+        assert!(
+            non_empty > 5_000,
+            "40px sumi_e 毛笔应绘制出完整笔触，实际={non_empty}"
+        );
+        assert!(
+            has_texture_alpha,
+            "sumi_e 纹理笔尖应保留半透明飞白/双线性层次"
+        );
     }
     engine.undo().unwrap();
     {
         let g = core.lock().unwrap();
         assert_eq!(
-            g.active_doc().selected_layer().unwrap().pixels.iter().filter(|&&p| (p >> 24) != 0).count(),
+            g.active_doc()
+                .selected_layer()
+                .unwrap()
+                .pixels
+                .iter()
+                .filter(|&&p| (p >> 24) != 0)
+                .count(),
             0
         );
     }
@@ -1355,7 +1798,17 @@ fn test_default_pencil_3px_pen_30px_taper_and_sumi_e_40px_regression() {
     engine.set_pen_size(3.0).unwrap();
     {
         let mut g = core.lock().unwrap();
-        let _ = g.handle_pointer_event(POINTER_DOWN, 100.0, 200.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 3000.0);
+        let _ = g.handle_pointer_event(
+            POINTER_DOWN,
+            100.0,
+            200.0,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            3000.0,
+        );
         for i in 1..=10 {
             let _ = g.handle_pointer_event(
                 POINTER_MOVE,
@@ -1369,17 +1822,27 @@ fn test_default_pencil_3px_pen_30px_taper_and_sumi_e_40px_regression() {
                 3000.0 + (i as f64) * 16.0,
             );
         }
-        let _ = g.handle_pointer_event(POINTER_UP, 220.0, 240.0, 0.0, 0.0, 0.0, DEVICE_MOUSE, 0, 3200.0);
+        let _ = g.handle_pointer_event(
+            POINTER_UP,
+            220.0,
+            240.0,
+            0.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            3200.0,
+        );
         let px = &g.active_doc().selected_layer().unwrap().pixels;
         let non_empty = px.iter().filter(|&&p| (p >> 24) != 0).count();
         assert!(non_empty > 200, "cel 3px 应正常绘制");
-    assert!(
-        px.iter().all(|&p| {
-            let a = (p >> 24) & 0xff;
-            a == 0 || a == 255
-        }),
-        "cel 3px (AA=0) 硬边解析路径不得产生半透明像素"
-    );
+        assert!(
+            px.iter().all(|&p| {
+                let a = (p >> 24) & 0xff;
+                a == 0 || a == 255
+            }),
+            "cel 3px (AA=0) 硬边解析路径不得产生半透明像素"
+        );
     }
 
     let _ = fs::remove_dir_all(&dir);
@@ -1406,7 +1869,8 @@ fn bridge_get_content() -> String {
 }
 
 fn bridge_copy_selection(cut: bool) -> String {
-    let needed = misarin_bridge_text_copy_selection(std::ptr::null_mut(), 0, if cut { 1 } else { 0 });
+    let needed =
+        misarin_bridge_text_copy_selection(std::ptr::null_mut(), 0, if cut { 1 } else { 0 });
     if needed == 0 {
         return String::new();
     }
@@ -1459,7 +1923,17 @@ fn test_photoshop_text_direct_typing_navigation_selection_copy_cut_and_vertical(
 
     // Click blank canvas -> enters editing mode immediately.
     assert_eq!(
-        misarin_bridge_pointer_event(POINTER_DOWN, 60.0, 60.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 10.0),
+        misarin_bridge_pointer_event(
+            POINTER_DOWN,
+            60.0,
+            60.0,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            10.0
+        ),
         1
     );
     assert_eq!(
@@ -1486,29 +1960,54 @@ fn test_photoshop_text_direct_typing_navigation_selection_copy_cut_and_vertical(
             .chunks_exact(4)
             .filter(|p| p[2] > 150 && p[0] < 80)
             .count();
-        assert!(blue_px > 20, "直接打字应立即渲染蓝色实时预览像素，实际={blue_px}");
+        assert!(
+            blue_px > 20,
+            "直接打字应立即渲染蓝色实时预览像素，实际={blue_px}"
+        );
     }
 
     // Horizontal navigation: Up to line 1, Shift+Left x2 to select 2 chars, Copy then Cut!
     assert_eq!(misarin_bridge_text_key_action(TEXT_ACTION_UP, 0), 1);
-    assert_eq!(misarin_bridge_text_key_action(TEXT_ACTION_LEFT, MOD_SHIFT), 1);
-    assert_eq!(misarin_bridge_text_key_action(TEXT_ACTION_LEFT, MOD_SHIFT), 1);
+    assert_eq!(
+        misarin_bridge_text_key_action(TEXT_ACTION_LEFT, MOD_SHIFT),
+        1
+    );
+    assert_eq!(
+        misarin_bridge_text_key_action(TEXT_ACTION_LEFT, MOD_SHIFT),
+        1
+    );
 
     let ov_sel = read_overlay();
     assert_eq!(ov_sel["text_preview"]["has_selection"], true);
-    assert!(!ov_sel["text_preview"]["selection_quads"].as_array().unwrap().is_empty());
+    assert!(
+        !ov_sel["text_preview"]["selection_quads"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
 
     let copied = bridge_copy_selection(false);
-    assert_eq!(copied.chars().count(), 2, "Shift+Left x2 应选中 2 个字符，实际={copied:?}");
+    assert_eq!(
+        copied.chars().count(),
+        2,
+        "Shift+Left x2 应选中 2 个字符，实际={copied:?}"
+    );
 
     // Cut with buffer-size probing: null probe MUST NOT mutate text before actual cut!
     let needed = misarin_bridge_text_copy_selection(std::ptr::null_mut(), 0, 1);
     assert_eq!(needed, -(copied.len() as i32));
-    assert_eq!(bridge_get_content(), "Hello\nWorld", "探测缓冲长度阶段绝不得提前剪切");
+    assert_eq!(
+        bridge_get_content(),
+        "Hello\nWorld",
+        "探测缓冲长度阶段绝不得提前剪切"
+    );
 
     let cut_text = bridge_copy_selection(true);
     assert_eq!(cut_text, copied);
-    assert_eq!(bridge_get_content().len(), "Hello\nWorld".len() - copied.len());
+    assert_eq!(
+        bridge_get_content().len(),
+        "Hello\nWorld".len() - copied.len()
+    );
 
     // Re-insert cut text, then verify Backspace & Delete.
     assert_eq!(bridge_insert(&cut_text), 1);
@@ -1602,7 +2101,17 @@ fn test_photoshop_text_ime_preedit_cancel_commit_and_local_undo_redo() {
 
     engine.select_tool(CanvasTool::Text).unwrap();
     assert_eq!(
-        misarin_bridge_pointer_event(POINTER_DOWN, 50.0, 50.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 10.0),
+        misarin_bridge_pointer_event(
+            POINTER_DOWN,
+            50.0,
+            50.0,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            10.0
+        ),
         1
     );
     assert_eq!(
@@ -1635,7 +2144,11 @@ fn test_photoshop_text_ime_preedit_cancel_commit_and_local_undo_redo() {
 
     // 2. Esc / TEXT_ACTION_CANCEL while preedit active cancels ONLY preedit, keeping session open!
     assert_eq!(misarin_bridge_text_key_action(TEXT_ACTION_CANCEL, 0), 1);
-    assert_eq!(misarin_bridge_text_is_editing(), 1, "取消预编辑不得关闭文本会话");
+    assert_eq!(
+        misarin_bridge_text_is_editing(),
+        1,
+        "取消预编辑不得关闭文本会话"
+    );
     assert_eq!(bridge_get_content(), "漫画");
     assert_eq!(read_overlay()["text_preview"]["has_preedit"], false);
 
@@ -1663,8 +2176,17 @@ fn test_photoshop_text_ime_preedit_cancel_commit_and_local_undo_redo() {
     {
         let core = engine.shared_core();
         let g = core.lock().unwrap();
-        let td = g.active_doc().selected_layer().unwrap().text.as_ref().unwrap();
-        assert_eq!(td.text, "漫画你好世界", "提交会话时未上屏的 preedit 必须自动合入，不得丢字");
+        let td = g
+            .active_doc()
+            .selected_layer()
+            .unwrap()
+            .text
+            .as_ref()
+            .unwrap();
+        assert_eq!(
+            td.text, "漫画你好世界",
+            "提交会话时未上屏的 preedit 必须自动合入，不得丢字"
+        );
     }
 
     let _ = fs::remove_dir_all(&dir);
@@ -1697,11 +2219,31 @@ fn test_photoshop_text_multiclick_area_box_resize_rotate_and_decorations() {
 
     // 1. Drag on blank canvas (> 8px) -> creates an area text box with auto-wrapping!
     assert_eq!(
-        misarin_bridge_pointer_event(POINTER_DOWN, 80.0, 80.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 10.0),
+        misarin_bridge_pointer_event(
+            POINTER_DOWN,
+            80.0,
+            80.0,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            10.0
+        ),
         1
     );
     assert_eq!(
-        misarin_bridge_pointer_event(POINTER_MOVE, 240.0, 180.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 20.0),
+        misarin_bridge_pointer_event(
+            POINTER_MOVE,
+            240.0,
+            180.0,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            20.0
+        ),
         1
     );
     let ov_creating = read_overlay();
@@ -1710,7 +2252,17 @@ fn test_photoshop_text_multiclick_area_box_resize_rotate_and_decorations() {
         "空白拖拽期间应输出 creating_box 预览矩形"
     );
     assert_eq!(
-        misarin_bridge_pointer_event(POINTER_UP, 240.0, 180.0, 0.0, 0.0, 0.0, DEVICE_MOUSE, 0, 30.0),
+        misarin_bridge_pointer_event(
+            POINTER_UP,
+            240.0,
+            180.0,
+            0.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            30.0
+        ),
         1
     );
     engine.wake();
@@ -1724,7 +2276,11 @@ fn test_photoshop_text_multiclick_area_box_resize_rotate_and_decorations() {
         let core = engine.shared_core();
         let g = core.lock().unwrap();
         let geom = g.text_editor.geometry.as_ref().unwrap();
-        assert!(geom.lines.len() >= 2, "区域文本框应自动换行，实际行数={}", geom.lines.len());
+        assert!(
+            geom.lines.len() >= 2,
+            "区域文本框应自动换行，实际行数={}",
+            geom.lines.len()
+        );
     }
 
     // 2. Multi-click selection: double-click word, triple-click line, quad-click all!
@@ -1733,20 +2289,36 @@ fn test_photoshop_text_multiclick_area_box_resize_rotate_and_decorations() {
         let g = core.lock().unwrap();
         let geom = g.text_editor.geometry.as_ref().unwrap();
         let cell = &geom.lines[0].cells[1]; // inside "hello"
-        let p = geom.local_to_canvas(cell.rect[0] + cell.rect[2] * 0.5, cell.rect[1] + cell.rect[3] * 0.5);
+        let p = geom.local_to_canvas(
+            cell.rect[0] + cell.rect[2] * 0.5,
+            cell.rect[1] + cell.rect[3] * 0.5,
+        );
         [p[0] as f64, p[1] as f64]
     };
-    assert_eq!(misarin_bridge_text_pointer_click(click_pt[0], click_pt[1], 2, 0), 1);
-    assert_eq!(bridge_copy_selection(false), "hello", "双击应精准选中单词 'hello'");
+    assert_eq!(
+        misarin_bridge_text_pointer_click(click_pt[0], click_pt[1], 2, 0),
+        1
+    );
+    assert_eq!(
+        bridge_copy_selection(false),
+        "hello",
+        "双击应精准选中单词 'hello'"
+    );
 
-    assert_eq!(misarin_bridge_text_pointer_click(click_pt[0], click_pt[1], 3, 0), 1);
+    assert_eq!(
+        misarin_bridge_text_pointer_click(click_pt[0], click_pt[1], 3, 0),
+        1
+    );
     let line_sel = bridge_copy_selection(false);
     assert!(
         line_sel.starts_with("hello") && line_sel.len() < "hello world alpha beta gamma".len(),
         "三击应精准选中整行，实际={line_sel:?}"
     );
 
-    assert_eq!(misarin_bridge_text_pointer_click(click_pt[0], click_pt[1], 4, 0), 1);
+    assert_eq!(
+        misarin_bridge_text_pointer_click(click_pt[0], click_pt[1], 4, 0),
+        1
+    );
     assert_eq!(
         bridge_copy_selection(false),
         "hello world alpha beta gamma",
@@ -1823,11 +2395,20 @@ fn test_photoshop_text_multiclick_area_box_resize_rotate_and_decorations() {
     // 4. Drag border band -> translates box cleanly!
     let ov_after_w = read_overlay();
     let corners = ov_after_w["text_preview"]["corners"].as_array().unwrap();
-    let tl = [corners[0][0].as_f64().unwrap(), corners[0][1].as_f64().unwrap()];
-    let tr = [corners[1][0].as_f64().unwrap(), corners[1][1].as_f64().unwrap()];
+    let tl = [
+        corners[0][0].as_f64().unwrap(),
+        corners[0][1].as_f64().unwrap(),
+    ];
+    let tr = [
+        corners[1][0].as_f64().unwrap(),
+        corners[1][1].as_f64().unwrap(),
+    ];
     // Point on top border between NW and N handles (away from handle radius 9px)
     let border_pt = [tl[0] + (tr[0] - tl[0]) * 0.25, tl[1]];
-    let origin_before_move = (engine.state().text_tool.origin_x, engine.state().text_tool.origin_y);
+    let origin_before_move = (
+        engine.state().text_tool.origin_x,
+        engine.state().text_tool.origin_y,
+    );
     assert_eq!(
         misarin_bridge_pointer_event(
             POINTER_HOVER,
@@ -1938,17 +2519,32 @@ fn test_photoshop_text_multiclick_area_box_resize_rotate_and_decorations() {
     );
     engine.wake();
     let snapped_deg = engine.state().text_tool.rotation_deg;
-    assert!(snapped_deg.abs() >= 15.0, "拖拽旋转控点应产生非零旋转角，实际={snapped_deg}");
+    assert!(
+        snapped_deg.abs() >= 15.0,
+        "拖拽旋转控点应产生非零旋转角，实际={snapped_deg}"
+    );
     assert!(
         (snapped_deg / 15.0 - (snapped_deg / 15.0).round()).abs() < 1e-4,
         "按住 Shift 旋转必须吸附到 15° 倍数，实际={snapped_deg}"
     );
 
     // 6. Decorations (B/I/U/S via shortcuts & protocol commands) + commit + re-open backfill!
-    assert_eq!(misarin_bridge_text_key_action(TEXT_ACTION_TOGGLE_BOLD, 0), 1);
-    assert_eq!(misarin_bridge_text_key_action(TEXT_ACTION_TOGGLE_ITALIC, 0), 1);
-    assert_eq!(misarin_bridge_text_key_action(TEXT_ACTION_TOGGLE_UNDERLINE, 0), 1);
-    assert_eq!(misarin_bridge_text_key_action(TEXT_ACTION_TOGGLE_STRIKETHROUGH, 0), 1);
+    assert_eq!(
+        misarin_bridge_text_key_action(TEXT_ACTION_TOGGLE_BOLD, 0),
+        1
+    );
+    assert_eq!(
+        misarin_bridge_text_key_action(TEXT_ACTION_TOGGLE_ITALIC, 0),
+        1
+    );
+    assert_eq!(
+        misarin_bridge_text_key_action(TEXT_ACTION_TOGGLE_UNDERLINE, 0),
+        1
+    );
+    assert_eq!(
+        misarin_bridge_text_key_action(TEXT_ACTION_TOGGLE_STRIKETHROUGH, 0),
+        1
+    );
     engine.wake();
     assert!(engine.state().text_tool.bold);
     assert!(engine.state().text_tool.italic);
@@ -1962,7 +2558,12 @@ fn test_photoshop_text_multiclick_area_box_resize_rotate_and_decorations() {
     let center = {
         let core = engine.shared_core();
         let g = core.lock().unwrap();
-        let layer = g.active_doc().layers.iter().find(|l| l.id == layer_id).unwrap();
+        let layer = g
+            .active_doc()
+            .layers
+            .iter()
+            .find(|l| l.id == layer_id)
+            .unwrap();
         let td = layer.text.as_ref().unwrap();
         assert!(td.bold && td.italic && td.underline && td.strikethrough);
         assert!((td.rotation_deg as f64 - snapped_deg).abs() < 1e-2);
@@ -1984,11 +2585,19 @@ fn test_photoshop_text_multiclick_area_box_resize_rotate_and_decorations() {
         1
     );
     let ov_hover = read_overlay();
-    assert_eq!(ov_hover["text_hover"]["layer_id"].as_str(), Some(layer_id.as_str()));
-    assert_eq!(ov_hover["text_hover"]["corners"].as_array().unwrap().len(), 4);
+    assert_eq!(
+        ov_hover["text_hover"]["layer_id"].as_str(),
+        Some(layer_id.as_str())
+    );
+    assert_eq!(
+        ov_hover["text_hover"]["corners"].as_array().unwrap().len(),
+        4
+    );
 
     // Re-open existing text layer -> backfills all decorations, rotation & box mode!
-    engine.set_text_tool_decorations(false, false, false, false).unwrap();
+    engine
+        .set_text_tool_decorations(false, false, false, false)
+        .unwrap();
     engine.set_text_tool_rotation(0.0).unwrap();
     engine.edit_text_layer(layer_id).unwrap();
     assert!(engine.state().text_tool.bold);
@@ -2099,7 +2708,10 @@ fn test_photoshop_text_multiclick_area_box_resize_rotate_and_decorations() {
         1
     );
     engine.wake();
-    assert!(engine.state().text_tool.is_box_mode, "点文字拖右边控点应自动转为区域文本框");
+    assert!(
+        engine.state().text_tool.is_box_mode,
+        "点文字拖右边控点应自动转为区域文本框"
+    );
     assert!(engine.state().text_tool.box_width.is_some());
 
     let _ = fs::remove_dir_all(&dir);

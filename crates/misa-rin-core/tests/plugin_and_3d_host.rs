@@ -5,12 +5,11 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use misa_rin_core::{
-    mem_images,
-    misarin_bridge_card_drag, misarin_bridge_card_focus,
+    MisaRinEngine, mem_images, misarin_bridge_card_drag, misarin_bridge_card_focus,
     misarin_bridge_viewport3d_copy_bgra_premul, misarin_bridge_viewport3d_copy_rgba,
     misarin_bridge_viewport3d_orbit, misarin_bridge_viewport3d_reset,
     misarin_bridge_viewport3d_resize, misarin_bridge_viewport3d_revision,
-    misarin_bridge_viewport3d_zoom, native_bridge, MisaRinEngine,
+    misarin_bridge_viewport3d_zoom, native_bridge,
 };
 use misa_rin_protocol::misarin::{
     AnimePoseBakeResolution, AnimePoseCameraPreset, AnimePoseLightingPreset, AnimePoseRenderMode,
@@ -21,16 +20,17 @@ use misa_rin_protocol::misarin::{
 static PLUGIN_TEST_LOCK: Mutex<()> = Mutex::new(());
 
 fn temp_dir(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "misarin2-plugin3d-{tag}-{}",
-        std::process::id()
-    ));
+    let dir = std::env::temp_dir().join(format!("misarin2-plugin3d-{tag}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     let _ = fs::create_dir_all(&dir);
     dir
 }
 
-fn wait_until(engine: &mut MisaRinEngine, timeout: Duration, mut pred: impl FnMut(&MisaRinEngine) -> bool) -> bool {
+fn wait_until(
+    engine: &mut MisaRinEngine,
+    timeout: Duration,
+    mut pred: impl FnMut(&MisaRinEngine) -> bool,
+) -> bool {
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
         engine.wake();
@@ -74,7 +74,11 @@ fn pack_dir_to_msr(src_dir: &std::path::Path, out_msr: &std::path::Path) {
             if path.is_dir() {
                 add_rec(root, &path, zw, opts);
             } else if path.is_file() {
-                let rel = path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
+                let rel = path
+                    .strip_prefix(root)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/");
                 zw.start_file(rel, opts).unwrap();
                 zw.write_all(&fs::read(&path).unwrap()).unwrap();
             }
@@ -140,23 +144,36 @@ fn plugin_discovery_icons_persistence_and_install_uninstall() {
         assert!(cube_icon.starts_with(b"\x89PNG"));
 
         // Verify seamless menu slot integration (reference + text, NEVER dumped in "plugins")
-        assert!(plugins.has_menu_reference, "MC 3D 插件应集成到参考图像菜单与面板");
-        assert!(plugins.has_menu_text, "3D 艺术字插件应集成到文本工具栏与工具菜单");
         assert!(
-            plugins.enabled_menus.iter().all(|m| m.target_menu != "plugins"),
+            plugins.has_menu_reference,
+            "MC 3D 插件应集成到参考图像菜单与面板"
+        );
+        assert!(
+            plugins.has_menu_text,
+            "3D 艺术字插件应集成到文本工具栏与工具菜单"
+        );
+        assert!(
+            plugins
+                .enabled_menus
+                .iter()
+                .all(|m| m.target_menu != "plugins"),
             "任何插件都不应塞入「插件」菜单"
         );
         assert!(
             plugins
                 .enabled_menus
                 .iter()
-                .any(|m| m.plugin_id == "minecraft-bedrock-3d" && m.action_id == "open_steve" && m.target_menu == "reference")
+                .any(|m| m.plugin_id == "minecraft-bedrock-3d"
+                    && m.action_id == "open_steve"
+                    && m.target_menu == "reference")
         );
         assert!(
             plugins
                 .enabled_menus
                 .iter()
-                .any(|m| m.plugin_id == "cube-3d-text" && m.action_id == "open_cube3d" && m.target_menu == "text")
+                .any(|m| m.plugin_id == "cube-3d-text"
+                    && m.action_id == "open_cube3d"
+                    && m.target_menu == "text")
         );
 
         // 2. Disable plugin -> immediately removed from enabled_menus & persisted to plugins_state.json
@@ -282,7 +299,10 @@ globalThis.__misarinPlugins["sample-ext"] = {
             .iter()
             .find(|p| p.id == "cube-3d-text")
             .unwrap();
-        assert!(!cube.enabled, "重启后插件禁用状态应从 plugins_state.json 恢复");
+        assert!(
+            !cube.enabled,
+            "重启后插件禁用状态应从 plugins_state.json 恢复"
+        );
         assert!(
             !engine
                 .state()
@@ -389,7 +409,10 @@ fn external_js_plugins_drive_host3d_cards_live_texture_sync_zero_copy_ffi_and_as
         .find(|c| c.id == card2.id)
         .unwrap()
         .clone();
-    assert!(card1_after.z_order > card2_after.z_order, "点击聚焦应置顶卡片");
+    assert!(
+        card1_after.z_order > card2_after.z_order,
+        "点击聚焦应置顶卡片"
+    );
     assert!((card1_after.x - (card1.x + 45.0)).abs() < 1e-6);
     assert!((card1_after.y - (card1.y + 30.0)).abs() < 1e-6);
 
@@ -454,7 +477,9 @@ fn external_js_plugins_drive_host3d_cards_live_texture_sync_zero_copy_ffi_and_as
     assert!(
         wait_until(&mut engine, Duration::from_secs(6), |_| {
             let f = native_bridge::read_viewport3d_frame(&vp_id);
-            f.is_some_and(|frame| frame.revision > rev1 && frame.width == 320 && frame.height == 280)
+            f.is_some_and(|frame| {
+                frame.revision > rev1 && frame.width == 320 && frame.height == 280
+            })
         }),
         "orbit/zoom/resize 应异步刷新零拷贝 3D 帧缓冲"
     );
@@ -618,15 +643,23 @@ fn external_js_plugins_drive_host3d_cards_live_texture_sync_zero_copy_ffi_and_as
     assert_eq!(engine.state().cube3d.output_width, 800);
     assert_eq!(engine.state().cube3d.output_height, 450);
 
-    engine.cube3d_set_export_format(CubeExportFormat::Glb).unwrap();
-    assert_eq!(engine.state().cube3d.suggested_export_name, "cube_3d_text.glb");
-    engine.cube3d_set_export_format(CubeExportFormat::Obj).unwrap();
-    assert_eq!(engine.state().cube3d.suggested_export_name, "cube_3d_text.obj");
-
-    let cube_rev_before = misarin_bridge_viewport3d_revision(
-        b"cube3d:preview".as_ptr(),
-        b"cube3d:preview".len(),
+    engine
+        .cube3d_set_export_format(CubeExportFormat::Glb)
+        .unwrap();
+    assert_eq!(
+        engine.state().cube3d.suggested_export_name,
+        "cube_3d_text.glb"
     );
+    engine
+        .cube3d_set_export_format(CubeExportFormat::Obj)
+        .unwrap();
+    assert_eq!(
+        engine.state().cube3d.suggested_export_name,
+        "cube_3d_text.obj"
+    );
+
+    let cube_rev_before =
+        misarin_bridge_viewport3d_revision(b"cube3d:preview".as_ptr(), b"cube3d:preview".len());
     engine.cube3d_set_fov(0.0).unwrap();
     assert!(wait_until(&mut engine, Duration::from_secs(6), |_| {
         misarin_bridge_viewport3d_revision(b"cube3d:preview".as_ptr(), b"cube3d:preview".len())
@@ -822,7 +855,12 @@ fn live_plugin_store_fetch_install_and_hot_reload() {
     let plugins = &engine.state().plugins;
     assert!(plugins.has_menu_reference);
     assert!(plugins.has_menu_text);
-    assert!(plugins.enabled_menus.iter().all(|m| m.target_menu != "plugins"));
+    assert!(
+        plugins
+            .enabled_menus
+            .iter()
+            .all(|m| m.target_menu != "plugins")
+    );
     assert!(
         engine.state().bedrock.animations.len() == 42,
         "安装 MC 3D 插件后应立即热重载 42 组内置动作"
@@ -960,7 +998,8 @@ fn anime_pose_3d_plugin_preview_lighting_poses_and_bake_to_canvas() {
         .unwrap();
     assert_eq!(engine.state().anime_pose.left_hand.preset_id, "peace");
     assert_eq!(
-        engine.state().anime_pose.right_hand.preset_id, "relax",
+        engine.state().anime_pose.right_hand.preset_id,
+        "relax",
         "单独切换左手手势不应覆盖右手"
     );
     let frame_peace_hand = wait_studio_frame_after(&mut engine, frame_open_hand.revision);
@@ -1151,12 +1190,11 @@ fn anime_pose_3d_plugin_preview_lighting_poses_and_bake_to_canvas() {
         .host3d_anime_pose_card_next_pose(card_id.clone())
         .unwrap();
     assert_ne!(
-        engine.state().anime_pose.pose_id, "look_back",
+        engine.state().anime_pose.pose_id,
+        "look_back",
         "悬浮卡片点击切姿势应切换到下一套固定姿势"
     );
-    engine
-        .host3d_anime_pose_card_reset_camera(card_id)
-        .unwrap();
+    engine.host3d_anime_pose_card_reset_camera(card_id).unwrap();
 
     // 5. Bake to canvas layer (transparent background) -> inserts new non-empty layer onto active canvas!
     engine

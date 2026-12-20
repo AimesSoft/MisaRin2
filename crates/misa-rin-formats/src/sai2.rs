@@ -11,8 +11,8 @@ use std::path::Path;
 
 use crate::blend::{argb_to_rgba, build_layer_rgba, composite_layers_argb};
 use crate::rin::{
-    generate_layer_id, now_micros, CanvasCreationLogic, CanvasLayerBlendMode, CanvasLayerData,
-    CanvasSettings, ProjectDocument,
+    CanvasCreationLogic, CanvasLayerBlendMode, CanvasLayerData, CanvasSettings, ProjectDocument,
+    generate_layer_id, now_micros,
 };
 use crate::{FormatError, Result};
 
@@ -1289,11 +1289,7 @@ fn delta_unpack_row_16bpc(
     }
 }
 
-fn delta_pack_row_16bpc(
-    current_row: &[u32],
-    previous_row: &[u32],
-    pixel_count: usize,
-) -> Vec<i16> {
+fn delta_pack_row_16bpc(current_row: &[u32], previous_row: &[u32], pixel_count: usize) -> Vec<i16> {
     let mut deltas = vec![0i16; pixel_count * 4];
     let mut sum16 = [0u16; 4];
     let mut prev_row_pixel = [0u16; 4];

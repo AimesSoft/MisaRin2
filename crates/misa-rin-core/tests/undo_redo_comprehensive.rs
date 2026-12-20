@@ -16,17 +16,16 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use misa_rin_core::{
+    MisaRinEngine,
     core_state::{
         DEVICE_MOUSE, GESTURE_THREE_FINGER_TAP_REDO, GESTURE_TWO_FINGER_TAP_UNDO, POINTER_CANCEL,
         POINTER_DOWN, POINTER_MOVE, POINTER_UP,
     },
     document::{HistoryEntry, LayerOverflowBuffer, LiveDocument, PixelTileDelta},
     native_bridge::{
-        misarin_bridge_gesture_at, misarin_bridge_pointer_event,
-        misarin_bridge_text_clear_preedit, misarin_bridge_text_insert,
-        misarin_bridge_text_set_preedit,
+        misarin_bridge_gesture_at, misarin_bridge_pointer_event, misarin_bridge_text_clear_preedit,
+        misarin_bridge_text_insert, misarin_bridge_text_set_preedit,
     },
-    MisaRinEngine,
 };
 use misa_rin_protocol::misarin::{
     BlendMode, CanvasAnchor, CanvasTool, Commands, DialogKind, Engine, FilterKind, PerspectiveMode,
@@ -74,9 +73,13 @@ fn test_layer_meta_undo_redo_and_opacity_preview_commit_transaction() {
     };
 
     // 1. Visibility
-    engine.set_layer_visibility(layer_id.clone(), false).unwrap();
+    engine
+        .set_layer_visibility(layer_id.clone(), false)
+        .unwrap();
     // Duplicate no-op call must NOT push an empty undo entry.
-    engine.set_layer_visibility(layer_id.clone(), false).unwrap();
+    engine
+        .set_layer_visibility(layer_id.clone(), false)
+        .unwrap();
     assert_eq!(engine.state().undo_count, 1);
 
     // 2. Continuous opacity preview (100 drag steps) + single commit -> ONLY 1 undo entry!
@@ -173,31 +176,75 @@ fn test_layer_meta_undo_redo_and_opacity_preview_commit_transaction() {
 
     // Undo all 6 steps and verify exact restoration at each step.
     engine.undo().unwrap(); // lock -> false
-    assert!(!engine.state().layers.iter().find(|l| l.id == layer_id).unwrap().locked);
+    assert!(
+        !engine
+            .state()
+            .layers
+            .iter()
+            .find(|l| l.id == layer_id)
+            .unwrap()
+            .locked
+    );
 
     engine.undo().unwrap(); // name -> initial_name
     assert_eq!(
-        engine.state().layers.iter().find(|l| l.id == layer_id).unwrap().name,
+        engine
+            .state()
+            .layers
+            .iter()
+            .find(|l| l.id == layer_id)
+            .unwrap()
+            .name,
         initial_name
     );
 
     engine.undo().unwrap(); // clipping_mask -> false
-    assert!(!engine.state().layers.iter().find(|l| l.id == layer_id).unwrap().clipping_mask);
+    assert!(
+        !engine
+            .state()
+            .layers
+            .iter()
+            .find(|l| l.id == layer_id)
+            .unwrap()
+            .clipping_mask
+    );
 
     engine.undo().unwrap(); // blend_mode -> Normal
     assert_eq!(
-        engine.state().layers.iter().find(|l| l.id == layer_id).unwrap().blend_mode,
+        engine
+            .state()
+            .layers
+            .iter()
+            .find(|l| l.id == layer_id)
+            .unwrap()
+            .blend_mode,
         BlendMode::Normal
     );
 
     engine.undo().unwrap(); // opacity -> 1.0 (from 0.4 in a single step!)
     assert!(
-        (engine.state().layers.iter().find(|l| l.id == layer_id).unwrap().opacity - 1.0).abs()
+        (engine
+            .state()
+            .layers
+            .iter()
+            .find(|l| l.id == layer_id)
+            .unwrap()
+            .opacity
+            - 1.0)
+            .abs()
             < 1e-6
     );
 
     engine.undo().unwrap(); // visible -> true
-    assert!(engine.state().layers.iter().find(|l| l.id == layer_id).unwrap().visible);
+    assert!(
+        engine
+            .state()
+            .layers
+            .iter()
+            .find(|l| l.id == layer_id)
+            .unwrap()
+            .visible
+    );
     assert_eq!(engine.state().undo_count, 0);
     assert_eq!(engine.state().redo_count, 6);
 
@@ -205,7 +252,12 @@ fn test_layer_meta_undo_redo_and_opacity_preview_commit_transaction() {
     for _ in 0..6 {
         engine.redo().unwrap();
     }
-    let layer = engine.state().layers.iter().find(|l| l.id == layer_id).unwrap();
+    let layer = engine
+        .state()
+        .layers
+        .iter()
+        .find(|l| l.id == layer_id)
+        .unwrap();
     assert!(!layer.visible);
     assert!((layer.opacity - 0.4).abs() < 1e-6);
     assert_eq!(layer.blend_mode, BlendMode::Multiply);
@@ -295,7 +347,9 @@ fn test_perspective_commands_and_canvas_handle_drag_undo_redo() {
         .unwrap();
 
     // 1. Set mode -> TwoPoint
-    engine.set_perspective_mode(PerspectiveMode::TwoPoint).unwrap();
+    engine
+        .set_perspective_mode(PerspectiveMode::TwoPoint)
+        .unwrap();
     assert_eq!(engine.state().perspective.mode, PerspectiveMode::TwoPoint);
     assert_eq!(engine.state().undo_count, 1);
 
@@ -451,10 +505,15 @@ fn test_save_point_dirty_auto_reset_across_undo_redo_and_branching() {
         e.state().tabs.iter().find(|t| &t.id == id).unwrap().dirty
     };
 
-    assert!(!active_tab_dirty(&engine), "新建画布初始应为未修改 (dirty=false)");
+    assert!(
+        !active_tab_dirty(&engine),
+        "新建画布初始应为未修改 (dirty=false)"
+    );
 
     let layer_id = engine.state().selected_layer_id.clone();
-    engine.rename_layer(layer_id.clone(), "步骤 1".into()).unwrap();
+    engine
+        .rename_layer(layer_id.clone(), "步骤 1".into())
+        .unwrap();
     assert!(active_tab_dirty(&engine));
 
     // Undo back to initial clean state -> dirty auto-resets to false!
@@ -476,7 +535,9 @@ fn test_save_point_dirty_auto_reset_across_undo_redo_and_branching() {
     assert!(!active_tab_dirty(&engine));
 
     // Edit step 2 -> dirty = true
-    engine.rename_layer(layer_id.clone(), "步骤 2".into()).unwrap();
+    engine
+        .rename_layer(layer_id.clone(), "步骤 2".into())
+        .unwrap();
     assert!(active_tab_dirty(&engine));
 
     // Undo back to saved step 1 -> dirty = false!
@@ -488,10 +549,7 @@ fn test_save_point_dirty_auto_reset_across_undo_redo_and_branching() {
 
     // Undo past saved step 1 to step 0 -> dirty = true (differs from saved step 1)!
     engine.undo().unwrap();
-    assert!(
-        active_tab_dirty(&engine),
-        "撤销越过保存点后应为 dirty=true"
-    );
+    assert!(active_tab_dirty(&engine), "撤销越过保存点后应为 dirty=true");
 
     // Redo back to saved step 1 -> dirty = false!
     engine.redo().unwrap();
@@ -499,7 +557,9 @@ fn test_save_point_dirty_auto_reset_across_undo_redo_and_branching() {
 
     // Undo to step 0 then branch with a new edit -> must get a fresh revision != saved step 1, so dirty = true!
     engine.undo().unwrap();
-    engine.rename_layer(layer_id.clone(), "分支步骤".into()).unwrap();
+    engine
+        .rename_layer(layer_id.clone(), "分支步骤".into())
+        .unwrap();
     assert!(
         active_tab_dirty(&engine),
         "从保存点前分支产生的新历史 revision 不得与旧保存点碰撞"
@@ -545,7 +605,9 @@ fn test_filter_and_free_transform_undo_overflow_preservation_and_identity_cancel
 
     // Also create a redo entry by pushing a rename and undoing it, so we can verify
     // cancelling filter/transform via Undo does NOT pollute or destroy redo_stack!
-    engine.rename_layer(layer_id.clone(), "已改名".into()).unwrap();
+    engine
+        .rename_layer(layer_id.clone(), "已改名".into())
+        .unwrap();
     engine.undo().unwrap();
     assert_eq!(engine.state().redo_count, 1);
     let undo_before_filter = engine.state().undo_count;
@@ -559,7 +621,10 @@ fn test_filter_and_free_transform_undo_overflow_preservation_and_identity_cancel
     engine.set_filter_params(40.0, 20.0, 0.0, 0).unwrap();
 
     engine.undo().unwrap();
-    assert!(!engine.state().filter_session.active, "滤镜预览期间 Undo 应取消滤镜预览");
+    assert!(
+        !engine.state().filter_session.active,
+        "滤镜预览期间 Undo 应取消滤镜预览"
+    );
     assert_eq!(engine.state().active_dialog, DialogKind::None);
     assert_eq!(engine.state().undo_count, undo_before_filter);
     assert_eq!(
@@ -572,8 +637,14 @@ fn test_filter_and_free_transform_undo_overflow_preservation_and_identity_cancel
         let g = core.lock().unwrap();
         let layer = g.active_doc().selected_layer().unwrap();
         assert_eq!(layer.pixels[15 * 64 + 15], 0xFFFF_2020);
-        let ov = layer.overflow.as_ref().expect("取消滤镜后 overflow 必须无损恢复");
-        assert_eq!((ov.origin_x, ov.origin_y, ov.width, ov.height), (-10, -8, 8, 8));
+        let ov = layer
+            .overflow
+            .as_ref()
+            .expect("取消滤镜后 overflow 必须无损恢复");
+        assert_eq!(
+            (ov.origin_x, ov.origin_y, ov.width, ov.height),
+            (-10, -8, 8, 8)
+        );
         assert_eq!(ov.pixels[0], 0xFF11_2233);
     }
 
@@ -594,7 +665,10 @@ fn test_filter_and_free_transform_undo_overflow_preservation_and_identity_cancel
         let g = core.lock().unwrap();
         let layer = g.active_doc().selected_layer().unwrap();
         assert_eq!(layer.pixels[15 * 64 + 15], 0xFFFF_2020);
-        let ov = layer.overflow.as_ref().expect("提交滤镜后 Undo 必须完整还原 overflow");
+        let ov = layer
+            .overflow
+            .as_ref()
+            .expect("提交滤镜后 Undo 必须完整还原 overflow");
         assert_eq!(ov.pixels[0], 0xFF11_2233);
     }
 
@@ -615,7 +689,10 @@ fn test_filter_and_free_transform_undo_overflow_preservation_and_identity_cancel
         let core = engine.shared_core();
         let g = core.lock().unwrap();
         let layer = g.active_doc().selected_layer().unwrap();
-        assert!(layer.overflow.is_some(), "恒等自由变换取消不得丢失 overflow");
+        assert!(
+            layer.overflow.is_some(),
+            "恒等自由变换取消不得丢失 overflow"
+        );
     }
 
     // 4. Non-identity Free Transform -> Undo while active cancels preview without polluting redo_stack!
@@ -648,7 +725,10 @@ fn test_filter_and_free_transform_undo_overflow_preservation_and_identity_cancel
         let g = core.lock().unwrap();
         let layer = g.active_doc().selected_layer().unwrap();
         assert_eq!(layer.pixels[15 * 64 + 15], 0xFFFF_2020);
-        let ov = layer.overflow.as_ref().expect("自由变换提交后 Undo 必须完整还原 overflow");
+        let ov = layer
+            .overflow
+            .as_ref()
+            .expect("自由变换提交后 Undo 必须完整还原 overflow");
         assert_eq!(ov.pixels[0], 0xFF11_2233);
     }
 
@@ -667,13 +747,25 @@ fn test_text_session_local_undo_redo_all_attributes_and_drag_transactions() {
 
     // Push 1 canvas edit beforehand so we can prove canvas undo stack is NEVER touched during text session.
     let init_layer_id = engine.state().selected_layer_id.clone();
-    engine.rename_layer(init_layer_id.clone(), "底层画布".into()).unwrap();
+    engine
+        .rename_layer(init_layer_id.clone(), "底层画布".into())
+        .unwrap();
     assert_eq!(engine.state().undo_count, 1);
 
     // Start text session.
     engine.select_tool(CanvasTool::Text).unwrap();
     assert_eq!(
-        misarin_bridge_pointer_event(POINTER_DOWN, 40.0, 50.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 10.0),
+        misarin_bridge_pointer_event(
+            POINTER_DOWN,
+            40.0,
+            50.0,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            10.0
+        ),
         1
     );
     assert_eq!(
@@ -710,16 +802,12 @@ fn test_text_session_local_undo_redo_all_attributes_and_drag_transactions() {
 
     // 2. Change font
     let initial_font = engine.state().text_tool.font_family.clone();
-    engine
-        .set_text_tool_font("TestCustomFont".into())
-        .unwrap();
+    engine.set_text_tool_font("TestCustomFont".into()).unwrap();
     assert_eq!(engine.state().text_tool.font_family, "TestCustomFont");
 
     // 3. Change text color
     let initial_color = engine.state().color.primary_argb;
-    engine
-        .set_text_tool_color(0xFFFF_1122u32 as i64)
-        .unwrap();
+    engine.set_text_tool_color(0xFFFF_1122u32 as i64).unwrap();
     assert_eq!(engine.state().color.primary_argb, 0x00FF_1122);
 
     // 4. Continuous preview_text_tool_style (100 times) + commit_text_tool_style -> 1 local undo!
@@ -842,11 +930,31 @@ fn test_cancelled_gesture_no_redo_pollution_and_empty_op_guards() {
     // 1. SelectionPen uses `history_pushed = true` (non-tile path): POINTER_CANCEL must rollback WITHOUT polluting redo_stack!
     engine.select_tool(CanvasTool::SelectionPen).unwrap();
     assert_eq!(
-        misarin_bridge_pointer_event(POINTER_DOWN, 40.0, 40.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 10.0),
+        misarin_bridge_pointer_event(
+            POINTER_DOWN,
+            40.0,
+            40.0,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            10.0
+        ),
         1
     );
     assert_eq!(
-        misarin_bridge_pointer_event(POINTER_MOVE, 60.0, 50.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 26.0),
+        misarin_bridge_pointer_event(
+            POINTER_MOVE,
+            60.0,
+            50.0,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            26.0
+        ),
         1
     );
     assert_eq!(
@@ -864,7 +972,11 @@ fn test_cancelled_gesture_no_redo_pollution_and_empty_op_guards() {
         1
     );
     engine.wake();
-    assert_eq!(engine.state().undo_count, 0, "取消选区笔手势不应保留撤销条目");
+    assert_eq!(
+        engine.state().undo_count,
+        0,
+        "取消选区笔手势不应保留撤销条目"
+    );
     assert_eq!(
         engine.state().redo_count,
         0,
@@ -875,11 +987,31 @@ fn test_cancelled_gesture_no_redo_pollution_and_empty_op_guards() {
     // 2. Smudge click-in-place (no movement) must NOT push an empty undo entry!
     engine.select_tool(CanvasTool::Smudge).unwrap();
     assert_eq!(
-        misarin_bridge_pointer_event(POINTER_DOWN, 30.0, 30.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 100.0),
+        misarin_bridge_pointer_event(
+            POINTER_DOWN,
+            30.0,
+            30.0,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            100.0
+        ),
         1
     );
     assert_eq!(
-        misarin_bridge_pointer_event(POINTER_UP, 30.0, 30.0, 0.0, 0.0, 0.0, DEVICE_MOUSE, 0, 120.0),
+        misarin_bridge_pointer_event(
+            POINTER_UP,
+            30.0,
+            30.0,
+            0.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            120.0
+        ),
         1
     );
     engine.wake();
@@ -892,14 +1024,36 @@ fn test_cancelled_gesture_no_redo_pollution_and_empty_op_guards() {
     // 3. Text rotate/resize/border handle click without dragging must NOT push duplicate local undo!
     engine.select_tool(CanvasTool::Text).unwrap();
     assert_eq!(
-        misarin_bridge_pointer_event(POINTER_DOWN, 30.0, 30.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 200.0),
+        misarin_bridge_pointer_event(
+            POINTER_DOWN,
+            30.0,
+            30.0,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            200.0
+        ),
         1
     );
     assert_eq!(
-        misarin_bridge_pointer_event(POINTER_UP, 30.0, 30.0, 0.0, 0.0, 0.0, DEVICE_MOUSE, 0, 210.0),
+        misarin_bridge_pointer_event(
+            POINTER_UP,
+            30.0,
+            30.0,
+            0.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            210.0
+        ),
         1
     );
-    engine.set_text_tool_content("ABC".into(), String::new()).unwrap();
+    engine
+        .set_text_tool_content("ABC".into(), String::new())
+        .unwrap();
     let local_undo_before_click = {
         let core = engine.shared_core();
         let g = core.lock().unwrap();
@@ -1059,16 +1213,17 @@ fn test_set_history_limit_trims_immediately_and_low_level_history_invariants() {
     );
 
     // Push a synthetic mismatched PixelTiles delta (missing layer) -> undo returns false AND preserves the entry!
-    doc.undo_stack.push_back(HistoryEntry::PixelTiles(PixelTileDelta {
-        layer_id: "non-existent-layer".to_string(),
-        width: 64,
-        height: 64,
-        tiles: Vec::new(),
-        content_bbox: None,
-        content_bbox_dirty: false,
-        overflow: None,
-        revision: doc.history_revision,
-    }));
+    doc.undo_stack
+        .push_back(HistoryEntry::PixelTiles(PixelTileDelta {
+            layer_id: "non-existent-layer".to_string(),
+            width: 64,
+            height: 64,
+            tiles: Vec::new(),
+            content_bbox: None,
+            content_bbox_dirty: false,
+            overflow: None,
+            revision: doc.history_revision,
+        }));
     let len_before = doc.undo_stack.len();
     assert!(!doc.undo(20));
     assert_eq!(

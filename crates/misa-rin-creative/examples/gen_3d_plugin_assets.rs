@@ -27,9 +27,7 @@ fn repo_root() -> PathBuf {
 }
 
 /// Minimal glTF geometry extractor for UV baking of anime_female_head.glb
-fn load_head_mesh_for_uv_bake(
-    glb: &[u8],
-) -> (Vec<Vec3>, Vec<Vec3>, Vec<Vec2>, Vec<u32>) {
+fn load_head_mesh_for_uv_bake(glb: &[u8]) -> (Vec<Vec3>, Vec<Vec3>, Vec<Vec2>, Vec<u32>) {
     assert!(&glb[0..4] == b"glTF");
     let json_len = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
     let gltf: serde_json::Value = serde_json::from_slice(&glb[20..20 + json_len]).unwrap();
@@ -64,7 +62,9 @@ fn load_head_mesh_for_uv_bake(
         let mut out = Vec::with_capacity(count);
         for i in 0..count {
             let v = match ctype {
-                5123 => u16::from_le_bytes(bin[off + i * 2..off + i * 2 + 2].try_into().unwrap()) as u32,
+                5123 => {
+                    u16::from_le_bytes(bin[off + i * 2..off + i * 2 + 2].try_into().unwrap()) as u32
+                }
                 5125 => u32::from_le_bytes(bin[off + i * 4..off + i * 4 + 4].try_into().unwrap()),
                 _ => panic!("unsupported index component type"),
             };
@@ -76,7 +76,10 @@ fn load_head_mesh_for_uv_bake(
     let prim = &gltf["meshes"][0]["primitives"][0];
     let pos_raw = read_f32s(prim["attributes"]["POSITION"].as_u64().unwrap() as usize, 3);
     let nrm_raw = read_f32s(prim["attributes"]["NORMAL"].as_u64().unwrap() as usize, 3);
-    let uv_raw = read_f32s(prim["attributes"]["TEXCOORD_0"].as_u64().unwrap() as usize, 2);
+    let uv_raw = read_f32s(
+        prim["attributes"]["TEXCOORD_0"].as_u64().unwrap() as usize,
+        2,
+    );
     let indices = read_indices(prim["indices"].as_u64().unwrap() as usize);
 
     let positions = pos_raw
@@ -229,10 +232,10 @@ fn eval_structure_line_pixel(p: Vec3, _n: Vec3, guide_ys: [f32; 4]) -> [u8; 4] {
     // 3. Horizontal facial proportion lines (brow, eye, nose, mouth, hairline, chin)
     if p.z > -0.25 {
         let h_lines: [(f32, [u8; 3], f32, f32); 5] = [
-            (0.38, [120, 195, 245], 0.0048, 0.72),   // Hairline arc
-            (y_brow, [70, 185, 235], 0.0055, 0.88),  // Brow line
-            (y_eye, [242, 98, 138], 0.0062, 0.96),   // Eye line (key accent)
-            (y_nose, [245, 168, 72], 0.0052, 0.86),  // Nose base
+            (0.38, [120, 195, 245], 0.0048, 0.72),    // Hairline arc
+            (y_brow, [70, 185, 235], 0.0055, 0.88),   // Brow line
+            (y_eye, [242, 98, 138], 0.0062, 0.96),    // Eye line (key accent)
+            (y_nose, [245, 168, 72], 0.0052, 0.86),   // Nose base
             (y_mouth, [238, 128, 102], 0.0050, 0.84), // Mouth line
         ];
         for (ly, rgb, hw, strength) in h_lines {
@@ -347,7 +350,12 @@ fn dilate_rgba(buf: &mut [u8], mask: &[u8], w: usize, h: usize, iters: usize) {
     }
 }
 
-fn bake_head_guide_textures(head_glb: &[u8], head_radius: f32, guide_ys: [f32; 4], out_dir: &PathBuf) {
+fn bake_head_guide_textures(
+    head_glb: &[u8],
+    head_radius: f32,
+    guide_ys: [f32; 4],
+    out_dir: &PathBuf,
+) {
     let (positions, normals, uvs, indices) = load_head_mesh_for_uv_bake(head_glb);
     let size = 2048usize;
     let mut lines_rgba = vec![0u8; size * size * 4];
@@ -371,7 +379,8 @@ fn bake_head_guide_textures(head_glb: &[u8], head_radius: f32, guide_ys: [f32; 4
         let min_y = uv0.y.min(uv1.y).min(uv2.y).floor().max(0.0) as usize;
         let max_y = uv0.y.max(uv1.y).max(uv2.y).ceil().min((size - 1) as f32) as usize;
 
-        let edge = |a: Vec2, b: Vec2, c: Vec2| (c.x - a.x) * (b.y - a.y) - (c.y - a.y) * (b.x - a.x);
+        let edge =
+            |a: Vec2, b: Vec2, c: Vec2| (c.x - a.x) * (b.y - a.y) - (c.y - a.y) * (b.x - a.x);
         let area = edge(uv0, uv1, uv2);
         if area.abs() < 1e-6 {
             continue;
@@ -426,7 +435,12 @@ fn bake_head_guide_textures(head_glb: &[u8], head_radius: f32, guide_ys: [f32; 4
                 || (orig_regions[idx + size] != 0 && orig_regions[idx + size] != r);
             if diff {
                 let o = idx * 4;
-                let cur = [planes_rgba[o], planes_rgba[o + 1], planes_rgba[o + 2], planes_rgba[o + 3]];
+                let cur = [
+                    planes_rgba[o],
+                    planes_rgba[o + 1],
+                    planes_rgba[o + 2],
+                    planes_rgba[o + 3],
+                ];
                 let edged = alpha_over(cur, [255, 255, 255, 165]);
                 planes_rgba[o..o + 4].copy_from_slice(&edged);
             }
@@ -439,12 +453,19 @@ fn bake_head_guide_textures(head_glb: &[u8], head_radius: f32, guide_ys: [f32; 4
     fs::create_dir_all(out_dir).unwrap();
     let lines_img: ImageBuffer<Rgba<u8>, Vec<u8>> =
         ImageBuffer::from_raw(size as u32, size as u32, lines_rgba).unwrap();
-    lines_img.save(out_dir.join("face_structure_lines.png")).unwrap();
+    lines_img
+        .save(out_dir.join("face_structure_lines.png"))
+        .unwrap();
 
     let planes_img: ImageBuffer<Rgba<u8>, Vec<u8>> =
         ImageBuffer::from_raw(size as u32, size as u32, planes_rgba).unwrap();
-    planes_img.save(out_dir.join("face_planes_color.png")).unwrap();
-    println!("Baked 2048x2048 face guide textures into {}", out_dir.display());
+    planes_img
+        .save(out_dir.join("face_planes_color.png"))
+        .unwrap();
+    println!(
+        "Baked 2048x2048 face guide textures into {}",
+        out_dir.display()
+    );
 }
 
 fn rounded_rect_sdf(x: f32, y: f32, half: f32, r: f32) -> f32 {
@@ -465,7 +486,12 @@ fn sample_rgba_bilinear(src: &[u8], w: usize, h: usize, u: f32, v: f32) -> [f32;
     let fy = v - y0 as f32;
     let get = |x: usize, y: usize| -> [f32; 4] {
         let i = (y * w + x) * 4;
-        [src[i] as f32, src[i + 1] as f32, src[i + 2] as f32, src[i + 3] as f32]
+        [
+            src[i] as f32,
+            src[i + 1] as f32,
+            src[i + 2] as f32,
+            src[i + 3] as f32,
+        ]
     };
     let c00 = get(x0, y0);
     let c10 = get(x0 + 1, y0);
@@ -589,7 +615,8 @@ fn compose_beautified_icon(
                     let rot_x = bx * 0.707 - by * 0.707;
                     let rot_y = bx * 0.707 + by * 0.707;
                     let stem = rot_x.abs() < 0.022 && rot_y > -0.055 && rot_y < 0.042;
-                    let tip = rot_y >= 0.042 && rot_y < 0.075 && rot_x.abs() < (0.075 - rot_y) * 0.68;
+                    let tip =
+                        rot_y >= 0.042 && rot_y < 0.075 && rot_x.abs() < (0.075 - rot_y) * 0.68;
                     if stem || tip {
                         r = 255.0;
                         g = 255.0;
@@ -599,7 +626,8 @@ fn compose_beautified_icon(
             }
 
             // Crisp glass top/inner border highlight
-            let border = (1.0 - smoothstep(0.0, 2.2, (sdf + 2.2).abs())) * (0.28 + (1.0 - ny) * 0.28);
+            let border =
+                (1.0 - smoothstep(0.0, 2.2, (sdf + 2.2).abs())) * (0.28 + (1.0 - ny) * 0.28);
             r = r * (1.0 - border) + 255.0 * border;
             g = g * (1.0 - border) + 255.0 * border;
             b = b * (1.0 - border) + 255.0 * border;
@@ -634,7 +662,12 @@ fn main() {
         ys_arr[2].as_f64().unwrap() as f32,
         ys_arr[3].as_f64().unwrap() as f32,
     ];
-    bake_head_guide_textures(&head_glb, head_radius, guide_ys, &head_dir.join("assets/guides"));
+    bake_head_guide_textures(
+        &head_glb,
+        head_radius,
+        guide_ys,
+        &head_dir.join("assets/guides"),
+    );
 
     // 2. Render & beautify anime-pose-3d icon.png (full graceful 3/4 upper-body mannequin portrait)
     let pose_glb = fs::read(pose_dir.join("assets/anime_female_6head.glb")).unwrap();
@@ -663,8 +696,8 @@ fn main() {
         &pose_rgba,
         512,
         512,
-        [44.0, 50.0, 96.0],    // deep twilight indigo
-        [24.0, 28.0, 56.0],    // rich midnight navy
+        [44.0, 50.0, 96.0],                                // deep twilight indigo
+        [24.0, 28.0, 56.0],                                // rich midnight navy
         ([0.78, 0.22], 0.58, [255.0, 188.0, 134.0], 0.56), // warm studio key glow
         ([0.20, 0.80], 0.64, [132.0, 156.0, 255.0], 0.45), // cool rim glow
         [192.0, 210.0, 255.0],
@@ -719,8 +752,8 @@ fn main() {
         &head_rgba,
         512,
         512,
-        [32.0, 62.0, 98.0],    // studio cyan-indigo
-        [22.0, 32.0, 58.0],    // deep slate blue
+        [32.0, 62.0, 98.0],                                // studio cyan-indigo
+        [22.0, 32.0, 58.0],                                // deep slate blue
         ([0.24, 0.24], 0.58, [92.0, 218.0, 255.0], 0.52),  // crisp cyan guide glow
         ([0.80, 0.72], 0.56, [255.0, 168.0, 198.0], 0.42), // soft rose accent glow
         [135.0, 226.0, 255.0],

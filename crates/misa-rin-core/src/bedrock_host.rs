@@ -12,11 +12,10 @@ use std::sync::Arc;
 
 use bern::resources::Resources;
 use misa_rin_creative::{
-    build_bedrock_model_mesh, render_path_traced_bake, BakeRenderOptions, BakeRendererPreset,
-    BakeResolutionPreset, BedrockAnimationLibrary, BedrockGeometryModel, BedrockModelMesh,
-    BedrockRenderer, CloudNoiseTexture, GroundMaterialKind, PathTraceOptions,
-    ProgressiveBakeSession, RealtimeRenderOptions, RenderViewMode, Rgba8, SkyEnvironmentKind,
-    TextureView,
+    BakeRenderOptions, BakeRendererPreset, BakeResolutionPreset, BedrockAnimationLibrary,
+    BedrockGeometryModel, BedrockModelMesh, BedrockRenderer, CloudNoiseTexture, GroundMaterialKind,
+    PathTraceOptions, ProgressiveBakeSession, RealtimeRenderOptions, RenderViewMode, Rgba8,
+    SkyEnvironmentKind, TextureView, build_bedrock_model_mesh, render_path_traced_bake,
 };
 use misa_rin_formats::export::{decode_bitmap_image, encode_png_rgba};
 use misa_rin_protocol::misarin::{
@@ -39,9 +38,7 @@ pub fn resolve_bedrock_animation_display_name_localized(
     locale_tag: &str,
 ) -> (String, u32) {
     let trimmed = raw_id.trim();
-    if let Some((label, order)) =
-        crate::i18n::bedrock_builtin_animation_name(trimmed, locale_tag)
-    {
+    if let Some((label, order)) = crate::i18n::bedrock_builtin_animation_name(trimmed, locale_tag) {
         return (label.to_string(), order);
     }
     let stripped = if let Some(rest) = trimmed.strip_prefix("animation.") {
@@ -74,7 +71,10 @@ pub fn resolve_bedrock_animation_display_name_localized(
 }
 
 /// 根据 `BedrockBakeState` 分辨率配置与可选预览最大边长，计算实际渲染像素尺寸。
-pub fn resolve_bake_dimensions(bake: &BedrockBakeState, preview_max_side: Option<u32>) -> (u32, u32) {
+pub fn resolve_bake_dimensions(
+    bake: &BedrockBakeState,
+    preview_max_side: Option<u32>,
+) -> (u32, u32) {
     let (base_w, base_h) = match bake.resolution {
         BakeResolution::Hd => (1280u32, 720u32),
         BakeResolution::FullHd => (1920u32, 1080u32),
@@ -173,10 +173,7 @@ impl BedrockHost {
                 plugin_assets_vfs,
                 &resources,
                 assets_dir,
-                &[
-                    format!("models/{file}"),
-                    format!("bedrock_models/{file}"),
-                ],
+                &[format!("models/{file}"), format!("bedrock_models/{file}")],
                 &[
                     format!("{PLUGIN_BEDROCK_ASSETS_REL}/models/{file}"),
                     format!("assets/bedrock_models/{file}"),
@@ -264,7 +261,11 @@ impl BedrockHost {
                 ));
             }
         }
-        entries.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.name.cmp(&b.2.name)));
+        entries.sort_by(|a, b| {
+            a.0.cmp(&b.0)
+                .then(a.1.cmp(&b.1))
+                .then(a.2.name.cmp(&b.2.name))
+        });
         let animation_infos: Vec<BedrockAnimationInfo> =
             entries.into_iter().map(|(_, _, info)| info).collect();
 
@@ -313,8 +314,7 @@ impl BedrockHost {
     /// 导入外部 `.json` 模型文件：支持标准 `minecraft:geometry` 与 `minecraft:client_entity`
     /// （自动向上遍历最多 6 层目录查找 `models/entity/` 并匹配目标 `geometryId`）。
     pub fn import_custom_model(&mut self, path: &Path) -> Result<String, String> {
-        let json_text =
-            fs::read_to_string(path).map_err(|e| format!("读取模型文件失败: {e}"))?;
+        let json_text = fs::read_to_string(path).map_err(|e| format!("读取模型文件失败: {e}"))?;
         self.import_custom_model_json_with_path(&json_text, Some(path))
     }
 
@@ -333,8 +333,8 @@ impl BedrockHost {
             return Ok((name, mesh));
         }
 
-        let root: Value = serde_json::from_str(json_text)
-            .map_err(|e| format!("JSON 解析失败: {e}"))?;
+        let root: Value =
+            serde_json::from_str(json_text).map_err(|e| format!("JSON 解析失败: {e}"))?;
         let Some(geometry_id) = extract_client_entity_geometry_id(&root) else {
             return Err("不是有效的 Bedrock 几何或 client_entity JSON 文件".to_string());
         };
@@ -728,15 +728,7 @@ impl BedrockHost {
             None
         };
         let opts = self.build_path_trace_options(
-            bake,
-            target_w,
-            target_h,
-            yaw_deg,
-            pitch_deg,
-            zoom,
-            view_mode,
-            1,
-            denoise,
+            bake, target_w, target_h, yaw_deg, pitch_deg, zoom, view_mode, 1, denoise,
         );
         ProgressiveBakeSession::new(model, texture, anim, clouds, &opts).map_err(|e| e.to_string())
     }
@@ -793,15 +785,7 @@ impl BedrockHost {
                 }
             };
             let pt_opts = self.build_path_trace_options(
-                bake,
-                target_w,
-                target_h,
-                yaw_deg,
-                pitch_deg,
-                zoom,
-                view_mode,
-                samples,
-                true,
+                bake, target_w, target_h, yaw_deg, pitch_deg, zoom, view_mode, samples, true,
             );
             return render_path_traced_bake(model, texture, anim, clouds, &pt_opts)
                 .map_err(|e| e.to_string());
@@ -1170,9 +1154,7 @@ fn resolve_client_entity_geometry(
         ));
     }
 
-    let guessed_name = geometry_id
-        .strip_prefix("geometry.")
-        .unwrap_or(geometry_id);
+    let guessed_name = geometry_id.strip_prefix("geometry.").unwrap_or(geometry_id);
     let guessed_path = models_entity_dir.join(format!("{guessed_name}.json"));
     if guessed_path.is_file() {
         if let Ok(text) = fs::read_to_string(&guessed_path) {
@@ -1181,7 +1163,8 @@ fn resolve_client_entity_geometry(
                     return Ok(parsed);
                 }
                 // 与 MisaRin1 一致：若猜测文件名直接命中且仅含单一几何，继续扫描前先记住备选
-                if let Ok(exact) = scan_models_entity_for_geometry(&models_entity_dir, geometry_id) {
+                if let Ok(exact) = scan_models_entity_for_geometry(&models_entity_dir, geometry_id)
+                {
                     return Ok(exact);
                 }
                 return Ok(parsed);
@@ -1436,9 +1419,14 @@ mod tests {
     #[test]
     fn test_builtin_42_chinese_action_display_names_and_custom_fallback() {
         let plugin_assets = test_bedrock_plugin_assets_dir();
-        let host = BedrockHost::load_with_plugin_dir(Path::new("/nonexistent"), Some(&plugin_assets));
+        let host =
+            BedrockHost::load_with_plugin_dir(Path::new("/nonexistent"), Some(&plugin_assets));
         let infos = host.animation_infos();
-        assert_eq!(infos.len(), 42, "builtin animation library should have 42 entries");
+        assert_eq!(
+            infos.len(),
+            42,
+            "builtin animation library should have 42 entries"
+        );
         for info in infos {
             assert!(
                 !info.display_name.is_empty() && !info.display_name.starts_with("animation."),
@@ -1455,7 +1443,10 @@ mod tests {
                 .unwrap_or("")
         };
         assert_eq!(find_label("animation.dfsteve_armor.default_pose"), "站立");
-        assert_eq!(find_label("animation.dfsteve_armor.houbunjump_pose"), "芳文跳");
+        assert_eq!(
+            find_label("animation.dfsteve_armor.houbunjump_pose"),
+            "芳文跳"
+        );
         assert_eq!(find_label("animation.dfsteve_armor.jojo_pose"), "JOJO 立");
         assert_eq!(find_label("animation.dfsteve_armor.bata_pose"), "异议！！");
         assert_eq!(find_label("animation.dfsteve_armor.anime_head"), "分头行动");

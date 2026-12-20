@@ -9,8 +9,8 @@
 //!     and fixed 30px bottom bare-icon CRUD bar)
 //! - iPad Collapsible Dock (`right_inspector_dock`): reuses the exact same panels in a 244px dock.
 
-use crate::actions_panel::*;
 use crate::AppWindows;
+use crate::actions_panel::*;
 use crate::plugin_ui::{pixel_image_view, pixel_image_view_props};
 use crate::sai2_workspace::{docked_tool_options_panel, docked_tool_options_panel_props};
 use crate::state::{
@@ -2525,7 +2525,11 @@ pub fn layers_panel(app: misarin::Client) -> impl View {
 /// The eye has its own space. Everything from the thumbnail through the trailing
 /// edge belongs to a single gesture surface, independent of the text's intrinsic width.
 #[component]
-pub fn layer_row_content(app: misarin::Client, layer: LayerSummary, #[session] draft: StudioDraft) -> impl View {
+pub fn layer_row_content(
+    app: misarin::Client,
+    layer: LayerSummary,
+    #[session] draft: StudioDraft,
+) -> impl View {
     ui! {
         Row(gap: 0, height: 44, align: center) {
             Stack(width: 32, height: 44) {

@@ -212,7 +212,10 @@ fn render_gradient_for_effect(
         return out;
     }
 
-    let (bx0, by0, bx1, by1) = if grad.align_with_layer && align_bounds.2 > align_bounds.0 && align_bounds.3 > align_bounds.1 {
+    let (bx0, by0, bx1, by1) = if grad.align_with_layer
+        && align_bounds.2 > align_bounds.0
+        && align_bounds.3 > align_bounds.1
+    {
         align_bounds
     } else {
         (0, 0, width, height)
@@ -239,7 +242,9 @@ fn render_gradient_for_effect(
                 b"Rflc" => ((px * dx + py * dy).abs() / (0.5 * proj_span)).clamp(0.0, 1.0),
                 b"Angl" => {
                     let a = (-py).atan2(px) - rad;
-                    ((-a) / (2.0 * std::f64::consts::PI)).rem_euclid(1.0).clamp(0.0, 1.0)
+                    ((-a) / (2.0 * std::f64::consts::PI))
+                        .rem_euclid(1.0)
+                        .clamp(0.0, 1.0)
                 }
                 b"Dmnd" => {
                     let u = (px * dx + py * dy).abs();
@@ -400,7 +405,12 @@ pub(crate) fn edt_2d(seed_costs: &[f32], width: usize, height: usize) -> Vec<f32
 /// For `R <= 18.0`, evaluates the exact circular disk maximum (preserving subpixel antialiasing,
 /// feathered alpha ramps, and partial mask density identically to Photoshop).
 /// For `R > 18.0`, uses O(W * H) Felzenszwalb 2D EDT for fast linear-time distance computation.
-pub(crate) fn expand_alpha_field(alpha: &[f32], width: usize, height: usize, radius: f32) -> Vec<f32> {
+pub(crate) fn expand_alpha_field(
+    alpha: &[f32],
+    width: usize,
+    height: usize,
+    radius: f32,
+) -> Vec<f32> {
     if radius <= 1e-4 || width == 0 || height == 0 {
         return alpha.to_vec();
     }
@@ -490,7 +500,12 @@ pub(crate) fn expand_alpha_field(alpha: &[f32], width: usize, height: usize, rad
 /// `shrink(a, R) = 1.0 - expand(1.0 - a, R)`.
 /// Pixels outside the canvas are treated as `alpha = 0.0` (so `1.0 - a = 1.0`),
 /// ensuring shapes touching canvas borders shrink inward cleanly when `pad == 0`.
-pub(crate) fn shrink_alpha_field(alpha: &[f32], width: usize, height: usize, radius: f32) -> Vec<f32> {
+pub(crate) fn shrink_alpha_field(
+    alpha: &[f32],
+    width: usize,
+    height: usize,
+    radius: f32,
+) -> Vec<f32> {
     if radius <= 1e-4 || width == 0 || height == 0 {
         return alpha.to_vec();
     }
@@ -665,8 +680,8 @@ fn box_blur_3pass_f32(
     }
     let wl = wl.max(1);
     let wu = wl + 2;
-    let m_ideal = (12.0 * s * s - 3.0 * (wl * wl) as f64 - 12.0 * wl as f64 - 9.0)
-        / (-4.0 * wl as f64 - 4.0);
+    let m_ideal =
+        (12.0 * s * s - 3.0 * (wl * wl) as f64 - 12.0 * wl as f64 - 9.0) / (-4.0 * wl as f64 - 4.0);
     let m = m_ideal.round().clamp(0.0, 3.0) as usize;
 
     let mut cur = src.to_vec();
@@ -688,7 +703,11 @@ fn box_blur_3pass_f32(
                 tmp[row + x] = acc * inv;
                 let add_x = x + r + 1;
                 let sub_x = x as isize - r as isize;
-                let add_v = if add_x < width { cur[row + add_x] } else { outside_val };
+                let add_v = if add_x < width {
+                    cur[row + add_x]
+                } else {
+                    outside_val
+                };
                 let sub_v = if sub_x >= 0 {
                     cur[row + sub_x as usize]
                 } else {
@@ -999,7 +1018,17 @@ fn prepare_strokes(
             }
             psd::StrokePaint::Gradient(grad) => {
                 if &grad.gradient_type == b"ShpB" {
-                    render_shapeburst_stroke_gradient(grad, shape_alpha, &outer, &inner, w, h, size, st.position, ctx.icc)
+                    render_shapeburst_stroke_gradient(
+                        grad,
+                        shape_alpha,
+                        &outer,
+                        &inner,
+                        w,
+                        h,
+                        size,
+                        st.position,
+                        ctx.icc,
+                    )
                 } else {
                     // For gradient strokes, align bounds include stroke expansion!
                     let pad = r_out.ceil() as usize;
@@ -1013,9 +1042,20 @@ fn prepare_strokes(
                 }
             }
             psd::StrokePaint::Pattern(pfill) => {
-                if let Some(pat) = ctx.psd.pattern_by_id(&pfill.pattern_id, &pfill.pattern_name) {
-                    let ox = if pfill.linked { bounds.0 as f64 } else { ctx.pad as f64 };
-                    let oy = if pfill.linked { bounds.1 as f64 } else { ctx.pad as f64 };
+                if let Some(pat) = ctx
+                    .psd
+                    .pattern_by_id(&pfill.pattern_id, &pfill.pattern_name)
+                {
+                    let ox = if pfill.linked {
+                        bounds.0 as f64
+                    } else {
+                        ctx.pad as f64
+                    };
+                    let oy = if pfill.linked {
+                        bounds.1 as f64
+                    } else {
+                        ctx.pad as f64
+                    };
                     render_pattern_rgba(pat, pfill, w, h, ox, oy, ctx.icc)
                         .unwrap_or_else(|| vec![0u8; w * h * 4])
                 } else {
@@ -1070,7 +1110,11 @@ fn render_shapeburst_stroke_gradient(
             psd::StrokePosition::Outside => (d_out[i] / s).clamp(0.0, 1.0) as f64,
             psd::StrokePosition::Inside => ((s - d_in[i]) / s).clamp(0.0, 1.0) as f64,
             psd::StrokePosition::Center => {
-                let signed = if shape_alpha[i] >= 0.5 { -d_in[i] } else { d_out[i] };
+                let signed = if shape_alpha[i] >= 0.5 {
+                    -d_in[i]
+                } else {
+                    d_out[i]
+                };
                 ((signed + s * 0.5) / s).clamp(0.0, 1.0) as f64
             }
         };
@@ -1152,22 +1196,23 @@ pub(crate) fn apply_interior_effects(
         }
     };
 
-    let apply_solid = |buf: &mut [u32], matte: &[f32], rgb: [u8; 3], opa: f64, mode: CanvasLayerBlendMode| {
-        if pre_scale_body {
-            let rgb_bits = ((rgb[0] as u32) << 16) | ((rgb[1] as u32) << 8) | (rgb[2] as u32);
-            for (idx, dst_px) in buf.iter_mut().enumerate() {
-                let a = (shape_alpha[idx] as f64) * (matte[idx] as f64) * opa;
-                let a_u8 = (a * 255.0).round().clamp(0.0, 255.0) as u32;
-                if a_u8 == 0 {
-                    continue;
+    let apply_solid =
+        |buf: &mut [u32], matte: &[f32], rgb: [u8; 3], opa: f64, mode: CanvasLayerBlendMode| {
+            if pre_scale_body {
+                let rgb_bits = ((rgb[0] as u32) << 16) | ((rgb[1] as u32) << 8) | (rgb[2] as u32);
+                for (idx, dst_px) in buf.iter_mut().enumerate() {
+                    let a = (shape_alpha[idx] as f64) * (matte[idx] as f64) * opa;
+                    let a_u8 = (a * 255.0).round().clamp(0.0, 255.0) as u32;
+                    if a_u8 == 0 {
+                        continue;
+                    }
+                    let src_px = (a_u8 << 24) | rgb_bits;
+                    *dst_px = blend_argb(*dst_px, src_px, mode, idx);
                 }
-                let src_px = (a_u8 << 24) | rgb_bits;
-                *dst_px = blend_argb(*dst_px, src_px, mode, idx);
+            } else {
+                blend_interior_matte_color_atop(buf, matte, rgb, opa, mode);
             }
-        } else {
-            blend_interior_matte_color_atop(buf, matte, rgb, opa, mode);
-        }
-    };
+        };
 
     // 1. Pattern Overlay (patternFill)
     if let Some(ref po) = fx.pattern_overlay {
@@ -1185,8 +1230,14 @@ pub(crate) fn apply_interior_effects(
                 } else {
                     (ctx.pad as f64, ctx.pad as f64)
                 };
-                if let Some(pat_rgba) = render_pattern_rgba(pat, &po.pattern, w, h, ox, oy, ctx.icc) {
-                    apply_rgba(&mut working_buf, &pat_rgba, po.opacity, blend_mode_from_bytes(po.blend_mode));
+                if let Some(pat_rgba) = render_pattern_rgba(pat, &po.pattern, w, h, ox, oy, ctx.icc)
+                {
+                    apply_rgba(
+                        &mut working_buf,
+                        &pat_rgba,
+                        po.opacity,
+                        blend_mode_from_bytes(po.blend_mode),
+                    );
                 }
             }
         }
@@ -1236,7 +1287,13 @@ pub(crate) fn apply_interior_effects(
                 diff[i] = if sat.invert { 1.0 - d } else { d };
             }
             let matte = if sat.size > 0.1 {
-                gaussian_blur_f32(&diff, w, h, (sat.size as f32) * 0.45, if sat.invert { 1.0 } else { 0.0 })
+                gaussian_blur_f32(
+                    &diff,
+                    w,
+                    h,
+                    (sat.size as f32) * 0.45,
+                    if sat.invert { 1.0 } else { 0.0 },
+                )
             } else {
                 diff
             };
@@ -1314,7 +1371,9 @@ pub(crate) fn apply_interior_effects(
         if bev.enabled
             && matches!(
                 bev.style,
-                psd::BevelStyle::InnerBevel | psd::BevelStyle::Emboss | psd::BevelStyle::PillowEmboss
+                psd::BevelStyle::InnerBevel
+                    | psd::BevelStyle::Emboss
+                    | psd::BevelStyle::PillowEmboss
             )
         {
             let (hl_matte, sh_matte) = compute_bevel_mattes(ctx, bev, shape_alpha, true);
@@ -1482,45 +1541,47 @@ pub(crate) fn apply_interior_effects_onto_dst(
         *o = (a * opacity as f32).clamp(0.0, 1.0);
     }
 
-    let blend_rgba_masked = |target: &mut [u32], src_rgba: &[u8], opa: f64, mode: CanvasLayerBlendMode| {
-        if opa <= 0.0 {
-            return;
-        }
-        for (idx, dst_px) in target.iter_mut().enumerate() {
-            let sa = eff_shape[idx] as f64;
-            if sa <= 1e-4 {
-                continue;
+    let blend_rgba_masked =
+        |target: &mut [u32], src_rgba: &[u8], opa: f64, mode: CanvasLayerBlendMode| {
+            if opa <= 0.0 {
+                return;
             }
-            let si = idx * 4;
-            let a_u8 = ((src_rgba[si + 3] as f64 / 255.0) * sa * opa * 255.0)
-                .round()
-                .clamp(0.0, 255.0) as u32;
-            if a_u8 == 0 {
-                continue;
+            for (idx, dst_px) in target.iter_mut().enumerate() {
+                let sa = eff_shape[idx] as f64;
+                if sa <= 1e-4 {
+                    continue;
+                }
+                let si = idx * 4;
+                let a_u8 = ((src_rgba[si + 3] as f64 / 255.0) * sa * opa * 255.0)
+                    .round()
+                    .clamp(0.0, 255.0) as u32;
+                if a_u8 == 0 {
+                    continue;
+                }
+                let src_px = (a_u8 << 24)
+                    | ((src_rgba[si] as u32) << 16)
+                    | ((src_rgba[si + 1] as u32) << 8)
+                    | (src_rgba[si + 2] as u32);
+                *dst_px = blend_argb(*dst_px, src_px, mode, idx);
             }
-            let src_px = (a_u8 << 24)
-                | ((src_rgba[si] as u32) << 16)
-                | ((src_rgba[si + 1] as u32) << 8)
-                | (src_rgba[si + 2] as u32);
-            *dst_px = blend_argb(*dst_px, src_px, mode, idx);
-        }
-    };
+        };
 
-    let blend_solid_masked = |target: &mut [u32], matte: &[f32], rgb: [u8; 3], opa: f64, mode: CanvasLayerBlendMode| {
-        if opa <= 0.0 {
-            return;
-        }
-        let rgb_bits = ((rgb[0] as u32) << 16) | ((rgb[1] as u32) << 8) | (rgb[2] as u32);
-        for (idx, dst_px) in target.iter_mut().enumerate() {
-            let a = (eff_shape[idx] as f64) * (matte[idx] as f64) * opa;
-            let a_u8 = (a * 255.0).round().clamp(0.0, 255.0) as u32;
-            if a_u8 == 0 {
-                continue;
+    let blend_solid_masked =
+        |target: &mut [u32], matte: &[f32], rgb: [u8; 3], opa: f64, mode: CanvasLayerBlendMode| {
+            if opa <= 0.0 {
+                return;
             }
-            let src_px = (a_u8 << 24) | rgb_bits;
-            *dst_px = blend_argb(*dst_px, src_px, mode, idx);
-        }
-    };
+            let rgb_bits = ((rgb[0] as u32) << 16) | ((rgb[1] as u32) << 8) | (rgb[2] as u32);
+            for (idx, dst_px) in target.iter_mut().enumerate() {
+                let a = (eff_shape[idx] as f64) * (matte[idx] as f64) * opa;
+                let a_u8 = (a * 255.0).round().clamp(0.0, 255.0) as u32;
+                if a_u8 == 0 {
+                    continue;
+                }
+                let src_px = (a_u8 << 24) | rgb_bits;
+                *dst_px = blend_argb(*dst_px, src_px, mode, idx);
+            }
+        };
 
     if let Some(ref po) = fx.pattern_overlay {
         if po.enabled && po.opacity > 0.0 {
@@ -1537,8 +1598,14 @@ pub(crate) fn apply_interior_effects_onto_dst(
                 } else {
                     (ctx.pad as f64, ctx.pad as f64)
                 };
-                if let Some(pat_rgba) = render_pattern_rgba(pat, &po.pattern, w, h, ox, oy, ctx.icc) {
-                    blend_rgba_masked(dst, &pat_rgba, po.opacity, blend_mode_from_bytes(po.blend_mode));
+                if let Some(pat_rgba) = render_pattern_rgba(pat, &po.pattern, w, h, ox, oy, ctx.icc)
+                {
+                    blend_rgba_masked(
+                        dst,
+                        &pat_rgba,
+                        po.opacity,
+                        blend_mode_from_bytes(po.blend_mode),
+                    );
                 }
             }
         }
@@ -1546,14 +1613,25 @@ pub(crate) fn apply_interior_effects_onto_dst(
     for go in fx.gradient_overlays.iter().rev() {
         if go.enabled && go.opacity > 0.0 {
             let grad_rgba = render_gradient_for_effect(&go.gradient, w, h, bounds, ctx.icc);
-            blend_rgba_masked(dst, &grad_rgba, go.opacity, blend_mode_from_bytes(go.blend_mode));
+            blend_rgba_masked(
+                dst,
+                &grad_rgba,
+                go.opacity,
+                blend_mode_from_bytes(go.blend_mode),
+            );
         }
     }
     for co in fx.color_overlays.iter().rev() {
         if co.enabled && co.opacity > 0.0 {
             let rgb = ctx.convert_rgb(co.color);
             let full = vec![1.0f32; w * h];
-            blend_solid_masked(dst, &full, rgb, co.opacity, blend_mode_from_bytes(co.blend_mode));
+            blend_solid_masked(
+                dst,
+                &full,
+                rgb,
+                co.opacity,
+                blend_mode_from_bytes(co.blend_mode),
+            );
         }
     }
     if let Some(ref sat) = fx.satin {
@@ -1569,41 +1647,83 @@ pub(crate) fn apply_interior_effects_onto_dst(
                 diff[i] = if sat.invert { 1.0 - d } else { d };
             }
             let matte = if sat.size > 0.1 {
-                gaussian_blur_f32(&diff, w, h, (sat.size as f32) * 0.45, if sat.invert { 1.0 } else { 0.0 })
+                gaussian_blur_f32(
+                    &diff,
+                    w,
+                    h,
+                    (sat.size as f32) * 0.45,
+                    if sat.invert { 1.0 } else { 0.0 },
+                )
             } else {
                 diff
             };
-            blend_solid_masked(dst, &matte, ctx.convert_rgb(sat.color), sat.opacity, blend_mode_from_bytes(sat.blend_mode));
+            blend_solid_masked(
+                dst,
+                &matte,
+                ctx.convert_rgb(sat.color),
+                sat.opacity,
+                blend_mode_from_bytes(sat.blend_mode),
+            );
         }
     }
     if let Some(ref ig) = fx.inner_glow {
         if ig.enabled && ig.opacity > 0.0 {
             let matte = compute_inner_glow_matte(shape_alpha, w, h, ig);
-            blend_solid_masked(dst, &matte, ctx.convert_rgb(ig.color), ig.opacity, blend_mode_from_bytes(ig.blend_mode));
+            blend_solid_masked(
+                dst,
+                &matte,
+                ctx.convert_rgb(ig.color),
+                ig.opacity,
+                blend_mode_from_bytes(ig.blend_mode),
+            );
         }
     }
     for is in fx.inner_shadows.iter().rev() {
         if is.enabled && is.opacity > 0.0 {
-            let angle = if is.use_global_light { ctx.global_angle() } else { is.angle };
+            let angle = if is.use_global_light {
+                ctx.global_angle()
+            } else {
+                is.angle
+            };
             let rad = angle.to_radians();
             let dx = -is.distance * rad.cos();
             let dy = is.distance * rad.sin();
             let inv: Vec<f32> = shape_alpha.iter().map(|&a| 1.0 - a).collect();
             let shifted = shift_f32_bilinear(&inv, w, h, dx, dy, 1.0);
             let matte = compute_spread_blur_matte(&shifted, w, h, is.size, is.choke, 1.0);
-            blend_solid_masked(dst, &matte, ctx.convert_rgb(is.color), is.opacity, blend_mode_from_bytes(is.blend_mode));
+            blend_solid_masked(
+                dst,
+                &matte,
+                ctx.convert_rgb(is.color),
+                is.opacity,
+                blend_mode_from_bytes(is.blend_mode),
+            );
         }
     }
     if let Some(ref bev) = fx.bevel_emboss {
         if bev.enabled
             && matches!(
                 bev.style,
-                psd::BevelStyle::InnerBevel | psd::BevelStyle::Emboss | psd::BevelStyle::PillowEmboss
+                psd::BevelStyle::InnerBevel
+                    | psd::BevelStyle::Emboss
+                    | psd::BevelStyle::PillowEmboss
             )
         {
             let (hl_m, sh_m) = compute_bevel_mattes(ctx, bev, shape_alpha, true);
-            blend_solid_masked(dst, &hl_m, ctx.convert_rgb(bev.highlight_color), bev.highlight_opacity, blend_mode_from_bytes(bev.highlight_mode));
-            blend_solid_masked(dst, &sh_m, ctx.convert_rgb(bev.shadow_color), bev.shadow_opacity, blend_mode_from_bytes(bev.shadow_mode));
+            blend_solid_masked(
+                dst,
+                &hl_m,
+                ctx.convert_rgb(bev.highlight_color),
+                bev.highlight_opacity,
+                blend_mode_from_bytes(bev.highlight_mode),
+            );
+            blend_solid_masked(
+                dst,
+                &sh_m,
+                ctx.convert_rgb(bev.shadow_color),
+                bev.shadow_opacity,
+                blend_mode_from_bytes(bev.shadow_mode),
+            );
         }
     }
 }
@@ -1645,7 +1765,12 @@ pub(crate) fn composite_layer_with_effects(
 
         // Precompute stroke silhouette union for Drop Shadow knockout (`layerConceals == true`)
         let mut stroke_union_alpha: Option<Vec<f32>> = None;
-        if !strokes.is_empty() && fx.drop_shadows.iter().any(|ds| ds.enabled && ds.layer_conceals) {
+        if !strokes.is_empty()
+            && fx
+                .drop_shadows
+                .iter()
+                .any(|ds| ds.enabled && ds.layer_conceals)
+        {
             let mut union = shape_alpha.to_vec();
             for st in &strokes {
                 for (u, &o) in union.iter_mut().zip(st.outer.iter()) {
@@ -1784,7 +1909,13 @@ pub(crate) fn composite_layer_with_effects(
 
         // 5. Composite Body + Strokes
         if strokes.is_empty() {
-            composite_body_over(target, &final_body, opacity, effective_body_fill, blend_mode);
+            composite_body_over(
+                target,
+                &final_body,
+                opacity,
+                effective_body_fill,
+                blend_mode,
+            );
         } else {
             composite_body_and_strokes(
                 target,
@@ -1824,8 +1955,7 @@ fn composite_body_over(
     if opacity <= 0.0 || fill_opacity <= 0.0 {
         return;
     }
-    let use_special =
-        fill_opacity < 1.0 - 1e-6 && crate::blend::is_special_fill_opacity_mode(mode);
+    let use_special = fill_opacity < 1.0 - 1e-6 && crate::blend::is_special_fill_opacity_mode(mode);
     let combined = opacity * fill_opacity;
     for (idx, dst_px) in dst.iter_mut().enumerate() {
         let src = body[idx];
@@ -1920,7 +2050,9 @@ fn composite_body_and_strokes(
                     if overlap_out > 1e-4 {
                         let ov_a = overlap_out * paint_a;
                         // Blend only the overlapping fraction
-                        let scale = 1.0 - (ov_a / acc_a.max(1e-6)).min(1.0) * (overlap_out / (acc_a.max(overlap_out)));
+                        let scale = 1.0
+                            - (ov_a / acc_a.max(1e-6)).min(1.0)
+                                * (overlap_out / (acc_a.max(overlap_out)));
                         acc_r = sr * ov_a + acc_r * scale;
                         acc_g = sg * ov_a + acc_g * scale;
                         acc_b = sb * ov_a + acc_b * scale;
@@ -1933,7 +2065,11 @@ fn composite_body_and_strokes(
                 if in_part > 1e-4 {
                     // Within the interior region `sa`, the stroke covers fraction `frac = in_part / sa`
                     // with opacity `paint_a`, replacing/blending over the body!
-                    let frac_of_sa = if sa > 1e-4 { (in_part / sa).clamp(0.0, 1.0) } else { 0.0 };
+                    let frac_of_sa = if sa > 1e-4 {
+                        (in_part / sa).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
                     let replace_weight = frac_of_sa * paint_a;
                     // Also handle body_fill == 0 (hollow fill, inside stroke still visible at `in_part * paint_a`!)
                     let in_stroke_a = in_part * paint_a;
@@ -1989,8 +2125,12 @@ fn composite_body_and_strokes(
             let cov = if st.overprint {
                 match st.position {
                     psd::StrokePosition::Outside => st.outer[idx] as f64,
-                    psd::StrokePosition::Inside => (shape_alpha[idx] - st.inner[idx]).clamp(0.0, 1.0) as f64,
-                    psd::StrokePosition::Center => (st.outer[idx] - st.inner[idx]).clamp(0.0, 1.0) as f64,
+                    psd::StrokePosition::Inside => {
+                        (shape_alpha[idx] - st.inner[idx]).clamp(0.0, 1.0) as f64
+                    }
+                    psd::StrokePosition::Center => {
+                        (st.outer[idx] - st.inner[idx]).clamp(0.0, 1.0) as f64
+                    }
                 }
             } else {
                 (st.outer[idx] - st.inner[idx]).clamp(0.0, 1.0) as f64
@@ -2045,7 +2185,9 @@ pub(crate) fn effects_max_outward_margin(fx: &psd::LayerEffects) -> usize {
         if bev.enabled
             && matches!(
                 bev.style,
-                psd::BevelStyle::OuterBevel | psd::BevelStyle::Emboss | psd::BevelStyle::PillowEmboss
+                psd::BevelStyle::OuterBevel
+                    | psd::BevelStyle::Emboss
+                    | psd::BevelStyle::PillowEmboss
             )
         {
             margin = margin.max(bev.size + bev.soften + 2.0);
@@ -2088,8 +2230,16 @@ mod tests {
 
         let exp_half = expand_alpha_field(&a, w, h, 0.5);
         // Sharp right edge at x=11 (a=1.0), x=12 (a=0.0): dist 1 -> 1.0 + 0.5 - 1.0 = 0.5
-        assert!((exp_half[12] - 0.5).abs() < 1e-4, "exp_half[12]={}", exp_half[12]);
-        assert!((exp_half[13] - 0.0).abs() < 1e-4, "exp_half[13]={}", exp_half[13]);
+        assert!(
+            (exp_half[12] - 0.5).abs() < 1e-4,
+            "exp_half[12]={}",
+            exp_half[12]
+        );
+        assert!(
+            (exp_half[13] - 0.0).abs() < 1e-4,
+            "exp_half[13]={}",
+            exp_half[13]
+        );
 
         // Shrink is exact dual of expand (use 2D 7x7 square inside 16x16 so top/bottom aren't clipped)
         let mut sq = vec![0.0f32; 16 * 16];
@@ -2099,8 +2249,16 @@ mod tests {
             }
         }
         let sh2 = shrink_alpha_field(&sq, 16, 16, 2.0);
-        assert!(sh2[4 * 16 + 7] < 0.01, "edge pixel should shrink away: {}", sh2[4 * 16 + 7]);
-        assert!((sh2[7 * 16 + 7] - 1.0).abs() < 1e-4, "deep interior should remain 1.0: {}", sh2[7 * 16 + 7]);
+        assert!(
+            sh2[4 * 16 + 7] < 0.01,
+            "edge pixel should shrink away: {}",
+            sh2[4 * 16 + 7]
+        );
+        assert!(
+            (sh2[7 * 16 + 7] - 1.0).abs() < 1e-4,
+            "deep interior should remain 1.0: {}",
+            sh2[7 * 16 + 7]
+        );
     }
 
     #[test]
@@ -2112,8 +2270,7 @@ mod tests {
             width: 2,
             height: 2,
             rgba: vec![
-                10, 20, 30, 255, 40, 50, 60, 255,
-                70, 80, 90, 255, 100, 110, 120, 0,
+                10, 20, 30, 255, 40, 50, 60, 255, 70, 80, 90, 255, 100, 110, 120, 0,
             ],
         };
         let fill = psd::PatternFillData {

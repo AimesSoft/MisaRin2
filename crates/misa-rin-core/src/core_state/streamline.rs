@@ -365,9 +365,12 @@ impl CoreState {
             && !line.pixel
             && !params.smudge_enabled
             && !params.is_hollow_active(session.is_erase)
-            && session.brush_dynamics.size.sensors.iter().all(|s| {
-                s.sensor == misa_rin_engine::brush_math::DynamicsSensorId::Pressure
-            });
+            && session
+                .brush_dynamics
+                .size
+                .sensors
+                .iter()
+                .all(|s| s.sensor == misa_rin_engine::brush_math::DynamicsSensorId::Pressure);
         let end = if defer { line.fixed } else { line.stable_end() };
         if end > line.fixed {
             let sealed = line.draw(self, session, line.fixed..end, params);

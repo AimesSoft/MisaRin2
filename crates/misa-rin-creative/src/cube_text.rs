@@ -1,13 +1,12 @@
-use serde::Deserialize;
-use serde_json::{json, Map, Value};
 use clipper2_rust::{
-    area as clipper_area, boolean_op_64, boolean_op_tree_64, inflate_paths_64,
-    trim_collinear_64,
     ClipType, EndType, FillRule, JoinType, Path64, Paths64, Point64, PolyTree64,
+    area as clipper_area, boolean_op_64, boolean_op_tree_64, inflate_paths_64, trim_collinear_64,
 };
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
 use spade::{ConstrainedDelaunayTriangulation, Point2, Triangulation};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-use ttf_parser::{name_id, Face, GlyphId, OutlineBuilder};
+use ttf_parser::{Face, GlyphId, OutlineBuilder, name_id};
 
 const PLACEHOLDER_WIDTH_RATIO: f64 = 0.6;
 const PLACEHOLDER_HEIGHT_RATIO: f64 = 0.8;
@@ -973,14 +972,8 @@ fn create_outline_shapes(shapes: &[Shape2D], outline_width: f64) -> Vec<Shape2D>
     let mut result = Vec::new();
     for shape in shapes {
         if let Some(paths) = shape_to_paths64(shape) {
-            let inflated = inflate_paths_64(
-                &paths,
-                delta,
-                JoinType::Miter,
-                EndType::Polygon,
-                2.0,
-                0.0,
-            );
+            let inflated =
+                inflate_paths_64(&paths, delta, JoinType::Miter, EndType::Polygon, 2.0, 0.0);
             if inflated.is_empty() {
                 continue;
             }
@@ -1018,7 +1011,12 @@ fn create_outline_shapes(shapes: &[Shape2D], outline_width: f64) -> Vec<Shape2D>
                 continue;
             }
 
-            let union_paths = boolean_op_64(ClipType::Union, FillRule::NonZero, subjects, &Paths64::new());
+            let union_paths = boolean_op_64(
+                ClipType::Union,
+                FillRule::NonZero,
+                subjects,
+                &Paths64::new(),
+            );
             for union_path in union_paths {
                 let mut outer = clean_loop(&path64_to_shape_loop(&union_path));
                 if outer.len() < 3 || polygon_area(&outer).abs() <= EPSILON {
@@ -1206,7 +1204,9 @@ fn triangulate_shape(shape: &Shape2D) -> Vec<[P2; 3]> {
     }
 
     let triangulation = match ConstrainedDelaunayTriangulation::<Point2<f64>>::try_bulk_load_cdt(
-        vertices, edges, |_| {},
+        vertices,
+        edges,
+        |_| {},
     ) {
         Ok(value) => value,
         Err(_) => return triangulate_simple_polygon(&shape.outer),
@@ -1479,11 +1479,7 @@ fn apply_cube_material_repeat_scales(
 
 fn side_material_slot(normal: P2) -> i32 {
     if normal.x.abs() > 0.8 {
-        if normal.x >= 0.0 {
-            0
-        } else {
-            1
-        }
+        if normal.x >= 0.0 { 0 } else { 1 }
     } else if normal.y >= 0.0 {
         2
     } else {
@@ -1696,8 +1692,8 @@ fn export_gltf(scene: &CubeTextScene, binary: bool) -> Result<Vec<u8>, String> {
             .max(0) as usize;
         if let Some(mat) = scene.materials.get(mat_idx) {
             let opt = &mat.option;
-            let is_img = opt.mode.eq_ignore_ascii_case("image")
-                || opt.mode.eq_ignore_ascii_case("texture");
+            let is_img =
+                opt.mode.eq_ignore_ascii_case("image") || opt.mode.eq_ignore_ascii_case("texture");
             for &vi in tri {
                 let u_idx = vi as usize * 2;
                 if u_idx + 1 >= gltf_uvs.len() {

@@ -628,8 +628,11 @@ pub(crate) fn collect_face_and_feature_morph_weights(
             }
         };
 
-        cov.crown_height =
-            push_feat("feat_crown_height", features.head.crown_height, morph_weights);
+        cov.crown_height = push_feat(
+            "feat_crown_height",
+            features.head.crown_height,
+            morph_weights,
+        );
         cov.head_width = push_feat("feat_head_width", features.head.head_width, morph_weights);
         cov.head_depth = push_feat("feat_head_depth", features.head.head_depth, morph_weights);
         cov.jaw_width = push_feat("feat_jaw_width", features.head.jaw_width, morph_weights);
@@ -656,11 +659,7 @@ pub(crate) fn collect_face_and_feature_morph_weights(
             features.neck.thickness,
             morph_weights,
         );
-        cov.neck_length = push_feat(
-            "feat_neck_length",
-            features.neck.length,
-            morph_weights,
-        );
+        cov.neck_length = push_feat("feat_neck_length", features.neck.length, morph_weights);
     }
 
     (use_parametric_style_fallback, cov)
@@ -784,50 +783,32 @@ impl ParametricHeadDeformContext {
             let [w_real, w_ms, w_mh, w_as, w_ah, w_toon, w_tough, w_chibi] = self.style_weights;
             // 各风格映射到清晰的净室颅面比例参数
             let crown_d = w_real * 0.10 + w_mh * 0.06 + w_tough * 0.08 - w_chibi * 0.06;
-            let width_d = -w_real * 0.06
-                + w_ms * 0.05
-                - w_mh * 0.05
+            let width_d = -w_real * 0.06 + w_ms * 0.05 - w_mh * 0.05
                 + w_as * 0.06
                 + w_toon * 0.10
                 + w_tough * 0.12
                 + w_chibi * 0.24;
             let depth_d = w_real * 0.10 + w_tough * 0.08 - w_toon * 0.08 - w_chibi * 0.12;
-            let jaw_d = w_real * 0.08
-                - w_ms * 0.08
-                - w_mh * 0.16
-                - w_as * 0.14
-                - w_ah * 0.22
+            let jaw_d = w_real * 0.08 - w_ms * 0.08 - w_mh * 0.16 - w_as * 0.14 - w_ah * 0.22
                 + w_toon * 0.08
                 + w_tough * 0.28
                 + w_chibi * 0.16;
-            let chin_d = w_real * 0.12
-                - w_ms * 0.06
-                + w_mh * 0.08
-                - w_as * 0.10
-                + w_ah * 0.04
+            let chin_d = w_real * 0.12 - w_ms * 0.06 + w_mh * 0.08 - w_as * 0.10 + w_ah * 0.04
                 - w_toon * 0.18
                 + w_tough * 0.16
                 - w_chibi * 0.34;
-            let cheek_d = -w_real * 0.04
-                + w_ms * 0.08
-                - w_mh * 0.08
-                + w_as * 0.12
-                - w_ah * 0.06
+            let cheek_d = -w_real * 0.04 + w_ms * 0.08 - w_mh * 0.08 + w_as * 0.12 - w_ah * 0.06
                 + w_toon * 0.18
                 - w_tough * 0.12
                 + w_chibi * 0.30;
-            let nose_d = w_real * 0.22 + w_tough * 0.18 - w_as * 0.12 - w_toon * 0.16 - w_chibi * 0.24;
-            let eye_scale_d = -w_real * 0.10
-                + w_ms * 0.10
-                + w_as * 0.16
-                + w_ah * 0.12
-                + w_toon * 0.18
-                - w_tough * 0.12
-                + w_chibi * 0.28;
+            let nose_d =
+                w_real * 0.22 + w_tough * 0.18 - w_as * 0.12 - w_toon * 0.16 - w_chibi * 0.24;
+            let eye_scale_d =
+                -w_real * 0.10 + w_ms * 0.10 + w_as * 0.16 + w_ah * 0.12 + w_toon * 0.18
+                    - w_tough * 0.12
+                    + w_chibi * 0.28;
 
-            h = apply_head_proportion_deform(
-                h, crown_d, width_d, depth_d, jaw_d, chin_d, cheek_d,
-            );
+            h = apply_head_proportion_deform(h, crown_d, width_d, depth_d, jaw_d, chin_d, cheek_d);
             if nose_d.abs() > 1e-5 {
                 let w_nose = gaussian_ellipsoid(
                     h - Vec3::new(0.0, nose_y, 0.85),
@@ -862,11 +843,31 @@ impl ParametricHeadDeformContext {
         let cov = &self.cov;
 
         // 1. Head（头部整体比例；已被 GLB feat_* morph 覆盖的通道不重复加倍）
-        let crown_h = if cov.crown_height { 0.0 } else { f.head.crown_height.clamp(-1.5, 1.5) };
-        let head_w = if cov.head_width { 0.0 } else { f.head.head_width.clamp(-1.5, 1.5) };
-        let head_d = if cov.head_depth { 0.0 } else { f.head.head_depth.clamp(-1.5, 1.5) };
-        let jaw_w = if cov.jaw_width { 0.0 } else { f.head.jaw_width.clamp(-1.5, 1.5) };
-        let chin_l = if cov.chin_length { 0.0 } else { f.head.chin_length.clamp(-1.5, 1.5) };
+        let crown_h = if cov.crown_height {
+            0.0
+        } else {
+            f.head.crown_height.clamp(-1.5, 1.5)
+        };
+        let head_w = if cov.head_width {
+            0.0
+        } else {
+            f.head.head_width.clamp(-1.5, 1.5)
+        };
+        let head_d = if cov.head_depth {
+            0.0
+        } else {
+            f.head.head_depth.clamp(-1.5, 1.5)
+        };
+        let jaw_w = if cov.jaw_width {
+            0.0
+        } else {
+            f.head.jaw_width.clamp(-1.5, 1.5)
+        };
+        let chin_l = if cov.chin_length {
+            0.0
+        } else {
+            f.head.chin_length.clamp(-1.5, 1.5)
+        };
         let cheek_f = if cov.cheek_fullness {
             0.0
         } else {
@@ -918,12 +919,16 @@ impl ParametricHeadDeformContext {
         if !f.nose.is_neutral() && front_mask > 1e-4 {
             let n = &f.nose;
             let nose_center = Vec3::new(0.0, nose_y, 0.86);
-            let w_nose = gaussian_ellipsoid(h0 - nose_center, Vec3::new(0.24, 0.26, 0.38))
-                * front_mask;
+            let w_nose =
+                gaussian_ellipsoid(h0 - nose_center, Vec3::new(0.24, 0.26, 0.38)) * front_mask;
             if w_nose > 1e-4 {
                 let mut p = h - nose_center;
                 let s = n.size.clamp(-1.0, 1.0);
-                let width = if cov.nose_width { 0.0 } else { n.width.clamp(-1.0, 1.0) };
+                let width = if cov.nose_width {
+                    0.0
+                } else {
+                    n.width.clamp(-1.0, 1.0)
+                };
                 let bridge = if cov.nose_bridge {
                     0.0
                 } else {
@@ -953,11 +958,15 @@ impl ParametricHeadDeformContext {
         if !f.mouth.is_neutral() && front_mask > 1e-4 {
             let m = &f.mouth;
             let mouth_center = Vec3::new(0.0, mouth_y, 0.78);
-            let w_mouth = gaussian_ellipsoid(h0 - mouth_center, Vec3::new(0.36, 0.18, 0.34))
-                * front_mask;
+            let w_mouth =
+                gaussian_ellipsoid(h0 - mouth_center, Vec3::new(0.36, 0.18, 0.34)) * front_mask;
             if w_mouth > 1e-4 {
                 let mut p = h - mouth_center;
-                let mw = if cov.mouth_width { 0.0 } else { m.width.clamp(-1.0, 1.0) };
+                let mw = if cov.mouth_width {
+                    0.0
+                } else {
+                    m.width.clamp(-1.0, 1.0)
+                };
                 let lip = if cov.lip_thickness {
                     0.0
                 } else {
@@ -1086,11 +1095,7 @@ fn gaussian_ellipsoid(delta: Vec3, radii: Vec3) -> f32 {
     let ry = delta.y / radii.y.max(1e-4);
     let rz = delta.z / radii.z.max(1e-4);
     let d2 = rx * rx + ry * ry + rz * rz;
-    if d2 >= 9.0 {
-        0.0
-    } else {
-        (-d2 * 1.6).exp()
-    }
+    if d2 >= 9.0 { 0.0 } else { (-d2 * 1.6).exp() }
 }
 
 #[inline]

@@ -20,9 +20,9 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, Sender};
 #[cfg(not(target_family = "wasm"))]
 use std::sync::OnceLock;
+use std::sync::mpsc::{self, Receiver, Sender};
 
 use aimes_plugin_mirror_client as mirror;
 pub use aimes_plugin_mirror_client::{
@@ -49,8 +49,7 @@ pub const JP_MIRROR_ORIGIN: &str = "https://plugins.aimes-soft.com/misarin2/";
 /// Legacy Japan root origin (accepted for smooth migration of cached base URLs).
 const LEGACY_JP_MIRROR_ORIGIN: &str = "https://plugins.aimes-soft.com/";
 /// jsDelivr public CDN mirror origin.
-pub const JSDELIVR_ORIGIN: &str =
-    "https://cdn.jsdelivr.net/gh/AimesSoft/misarin2_plugin@main/";
+pub const JSDELIVR_ORIGIN: &str = "https://cdn.jsdelivr.net/gh/AimesSoft/misarin2_plugin@main/";
 /// Official GitHub raw main branch origin.
 pub const GITHUB_RAW_ORIGIN: &str =
     "https://raw.githubusercontent.com/AimesSoft/misarin2_plugin/main/";
@@ -62,8 +61,7 @@ pub const GHFAST_ORIGIN: &str =
 pub const STORE_VERIFYING_KEY_HEX: &str = mirror::DEFAULT_VERIFYING_KEY_HEX;
 
 /// Official repository raw prefix allowed to use mirrors.
-const OFFICIAL_RAW_PREFIX: &str =
-    "https://raw.githubusercontent.com/AimesSoft/misarin2_plugin/";
+const OFFICIAL_RAW_PREFIX: &str = "https://raw.githubusercontent.com/AimesSoft/misarin2_plugin/";
 
 #[cfg(target_family = "wasm")]
 const MAX_INDEX_BYTES: usize = 1024 * 1024; // 1 MiB
@@ -512,8 +510,12 @@ impl StoreListing {
     }
 
     pub fn localized_readme(&self, locale: &str) -> Option<&str> {
-        self.localized_i18n_readme(locale)
-            .or_else(|| self.readme.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+        self.localized_i18n_readme(locale).or_else(|| {
+            self.readme
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
     }
 
     pub fn localized_menu_label<'a>(
@@ -931,9 +933,8 @@ impl PluginStoreClient {
             self.item_errors.remove(&listing.id);
             let tx = self.tx.clone();
             let wake = bern::wake::waker();
-            let web_origins = default_web_origins(
-                crate::web_plugin_bridge::same_origin_store_base().as_deref(),
-            );
+            let web_origins =
+                default_web_origins(crate::web_plugin_bridge::same_origin_store_base().as_deref());
             crate::web_plugin_bridge::fetch_first_ok(
                 &candidates,
                 MAX_PACKAGE_BYTES,
@@ -1381,11 +1382,7 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     mirror::sha256_hex(bytes)
 }
 
-fn infer_icon_rel_name(
-    listing: Option<&StoreListing>,
-    path: &str,
-    mime: &str,
-) -> String {
+fn infer_icon_rel_name(listing: Option<&StoreListing>, path: &str, mime: &str) -> String {
     if let Some(fname) = path
         .trim()
         .rsplit('/')
@@ -1486,20 +1483,17 @@ pub(crate) fn shared_http_agent() -> &'static ureq::Agent {
 }
 
 #[cfg(not(target_family = "wasm"))]
-fn fetch_http_bytes(
-    url: &str,
-    timeout_secs: u64,
-    max_bytes: usize,
-) -> Result<Vec<u8>, String> {
+fn fetch_http_bytes(url: &str, timeout_secs: u64, max_bytes: usize) -> Result<Vec<u8>, String> {
     let allow_http = is_allowed_http_url(url);
     if url.starts_with("http://") && !allow_http {
         return Err("已禁止未授权的明文 HTTP 请求".to_string());
     }
 
     let agent = shared_http_agent();
-    let req = agent
-        .get(url)
-        .header("User-Agent", concat!("MisaRin2/", env!("CARGO_PKG_VERSION")));
+    let req = agent.get(url).header(
+        "User-Agent",
+        concat!("MisaRin2/", env!("CARGO_PKG_VERSION")),
+    );
 
     let mut cfg = req
         .config()
@@ -1511,10 +1505,7 @@ fn fetch_http_bytes(
             .timeout_connect(Some(std::time::Duration::from_secs(6)))
             .timeout_recv_response(Some(std::time::Duration::from_secs(15)));
     }
-    let mut response = cfg
-        .build()
-        .call()
-        .map_err(|e| format!("请求失败: {e}"))?;
+    let mut response = cfg.build().call().map_err(|e| format!("请求失败: {e}"))?;
 
     let status = response.status().as_u16();
     if status != 200 {
@@ -1622,10 +1613,7 @@ fn atomic_write_bytes(path: &Path, bytes: &[u8]) {
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    let tmp = path.with_extension(format!(
-        "tmp.{}",
-        std::process::id()
-    ));
+    let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
     if std::fs::write(&tmp, bytes).is_ok() {
         if std::fs::rename(&tmp, path).is_err() {
             let _ = std::fs::write(path, bytes);
@@ -1779,8 +1767,8 @@ fn collect_missing_icon_jobs(
 
 #[cfg(not(target_family = "wasm"))]
 fn fetch_icons_concurrently(jobs: Vec<MissingIconJob>) -> Vec<StoreIconPayload> {
-    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     if jobs.is_empty() {
         return Vec::new();
@@ -1794,35 +1782,34 @@ fn fetch_icons_concurrently(jobs: Vec<MissingIconJob>) -> Vec<StoreIconPayload> 
             let jobs_ref = &jobs;
             let next_ref = &next;
             let res_ref = &results;
-            s.spawn(move || loop {
-                let idx = next_ref.fetch_add(1, Ordering::Relaxed);
-                let Some(job) = jobs_ref.get(idx) else {
-                    break;
-                };
-                let expected_sha = job.expected_sha256.as_deref();
-                if let Ok(bytes) = fetch_candidates_with_fallback(
-                    &job.candidates,
-                    6,
-                    MAX_ICON_BYTES,
-                    |b| {
-                        if b.is_empty() {
-                            return Err("图标为空".to_string());
+            s.spawn(move || {
+                loop {
+                    let idx = next_ref.fetch_add(1, Ordering::Relaxed);
+                    let Some(job) = jobs_ref.get(idx) else {
+                        break;
+                    };
+                    let expected_sha = job.expected_sha256.as_deref();
+                    if let Ok(bytes) =
+                        fetch_candidates_with_fallback(&job.candidates, 6, MAX_ICON_BYTES, |b| {
+                            if b.is_empty() {
+                                return Err("图标为空".to_string());
+                            }
+                            if mirror::looks_like_html(b) {
+                                return Err("图标响应为 HTML 页面".to_string());
+                            }
+                            if let Some(expected) = expected_sha {
+                                mirror::verify_sha256(b, expected)?;
+                            }
+                            Ok(())
+                        })
+                    {
+                        if let Ok(mut guard) = res_ref.lock() {
+                            guard.push(StoreIconPayload {
+                                plugin_id: job.plugin_id.clone(),
+                                rel_name: job.rel_name.clone(),
+                                bytes,
+                            });
                         }
-                        if mirror::looks_like_html(b) {
-                            return Err("图标响应为 HTML 页面".to_string());
-                        }
-                        if let Some(expected) = expected_sha {
-                            mirror::verify_sha256(b, expected)?;
-                        }
-                        Ok(())
-                    },
-                ) {
-                    if let Ok(mut guard) = res_ref.lock() {
-                        guard.push(StoreIconPayload {
-                            plugin_id: job.plugin_id.clone(),
-                            rel_name: job.rel_name.clone(),
-                            bytes,
-                        });
                     }
                 }
             });
@@ -2174,7 +2161,12 @@ fn wasm_fetch_origins_chain(
                 }
 
                 let parsed: Result<
-                    (StoreIndex, Vec<StoreIconPayload>, TrustedFileHashes, Option<String>),
+                    (
+                        StoreIndex,
+                        Vec<StoreIconPayload>,
+                        TrustedFileHashes,
+                        Option<String>,
+                    ),
                     String,
                 > = if use_bootstrap {
                     serde_json::from_slice::<StoreBootstrapPayload>(&raw)
@@ -2299,7 +2291,8 @@ fn wasm_fetch_origins_chain(
                                             if bytes.is_empty() || mirror::looks_like_html(bytes) {
                                                 return false;
                                             }
-                                            if let Some(expected) = icon_expected_sha.get(plugin_id) {
+                                            if let Some(expected) = icon_expected_sha.get(plugin_id)
+                                            {
                                                 mirror::verify_sha256(bytes, expected).is_ok()
                                             } else {
                                                 true
@@ -2312,7 +2305,8 @@ fn wasm_fetch_origins_chain(
                                         })
                                         .collect();
                                     if !extra.is_empty() {
-                                        let _ = tx.send(StoreJobEvent::IconsLoaded { icons: extra });
+                                        let _ =
+                                            tx.send(StoreJobEvent::IconsLoaded { icons: extra });
                                         if let Some(w) = wake {
                                             w.wake();
                                         }
@@ -2448,15 +2442,15 @@ fn fetch_verified_package(
 
 /// Upload a packaged brush pack JSON payload (with base64 `.msr` bytes) to an HTTP/HTTPS endpoint.
 #[cfg(not(target_family = "wasm"))]
-pub fn post_brush_pack_upload(
-    url: &str,
-    payload: &serde_json::Value,
-) -> Result<String, String> {
+pub fn post_brush_pack_upload(url: &str, payload: &serde_json::Value) -> Result<String, String> {
     let agent = shared_http_agent();
     let body = serde_json::to_vec(payload).map_err(|e| format!("序列化上传载荷失败: {e}"))?;
     let mut response = agent
         .post(url)
-        .header("User-Agent", concat!("MisaRin2/", env!("CARGO_PKG_VERSION")))
+        .header(
+            "User-Agent",
+            concat!("MisaRin2/", env!("CARGO_PKG_VERSION")),
+        )
         .header("Content-Type", "application/json")
         .config()
         .timeout_connect(Some(std::time::Duration::from_secs(10)))
@@ -2526,7 +2520,8 @@ mod tests {
         let custom = "https://example.com/plugins.json";
         assert_eq!(mirror_candidates(custom), vec![custom.to_string()]);
 
-        let traversal = "https://raw.githubusercontent.com/AimesSoft/misarin2_plugin/main/../secret";
+        let traversal =
+            "https://raw.githubusercontent.com/AimesSoft/misarin2_plugin/main/../secret";
         assert!(!is_mirror_eligible(traversal));
         assert_eq!(mirror_candidates(traversal), vec![traversal.to_string()]);
     }
@@ -2545,58 +2540,70 @@ mod tests {
         let sig_b64 = base64::engine::general_purpose::STANDARD.encode(sig.to_bytes());
 
         // Plaintext HTTP: missing signature -> rejected
-        assert!(verify_index_response_security(
-            "http://43.142.85.190/plugins/misarin2/v1/bootstrap.json",
-            body,
-            None,
-            &pk_hex
-        )
-        .is_err());
+        assert!(
+            verify_index_response_security(
+                "http://43.142.85.190/plugins/misarin2/v1/bootstrap.json",
+                body,
+                None,
+                &pk_hex
+            )
+            .is_err()
+        );
 
         // Plaintext HTTP: invalid signature -> rejected
-        assert!(verify_index_response_security(
-            "http://43.142.85.190/plugins/misarin2/v1/bootstrap.json",
-            body,
-            Some("AAAA"),
-            &pk_hex
-        )
-        .is_err());
+        assert!(
+            verify_index_response_security(
+                "http://43.142.85.190/plugins/misarin2/v1/bootstrap.json",
+                body,
+                Some("AAAA"),
+                &pk_hex
+            )
+            .is_err()
+        );
 
         // Plaintext HTTP: tampered body -> rejected
-        assert!(verify_index_response_security(
-            "http://43.142.85.190/plugins/misarin2/v1/bootstrap.json",
-            br#"{"version":1,"plugins":[{"id":"evil"}]}"#,
-            Some(&sig_b64),
-            &pk_hex
-        )
-        .is_err());
+        assert!(
+            verify_index_response_security(
+                "http://43.142.85.190/plugins/misarin2/v1/bootstrap.json",
+                br#"{"version":1,"plugins":[{"id":"evil"}]}"#,
+                Some(&sig_b64),
+                &pk_hex
+            )
+            .is_err()
+        );
 
         // Plaintext HTTP: valid signature -> accepted
-        assert!(verify_index_response_security(
-            "http://43.142.85.190/plugins/misarin2/v1/bootstrap.json",
-            body,
-            Some(&sig_b64),
-            &pk_hex
-        )
-        .is_ok());
+        assert!(
+            verify_index_response_security(
+                "http://43.142.85.190/plugins/misarin2/v1/bootstrap.json",
+                body,
+                Some(&sig_b64),
+                &pk_hex
+            )
+            .is_ok()
+        );
 
         // HTTPS: no signature header (e.g. jsDelivr/GitHub) -> accepted
-        assert!(verify_index_response_security(
-            "https://cdn.jsdelivr.net/gh/AimesSoft/misarin2_plugin@main/plugins.json",
-            body,
-            None,
-            &pk_hex
-        )
-        .is_ok());
+        assert!(
+            verify_index_response_security(
+                "https://cdn.jsdelivr.net/gh/AimesSoft/misarin2_plugin@main/plugins.json",
+                body,
+                None,
+                &pk_hex
+            )
+            .is_ok()
+        );
 
         // HTTPS: bad signature header -> rejected
-        assert!(verify_index_response_security(
-            "https://plugins.aimes-soft.com/misarin2/v1/bootstrap.json",
-            body,
-            Some("AAAA"),
-            &pk_hex
-        )
-        .is_err());
+        assert!(
+            verify_index_response_security(
+                "https://plugins.aimes-soft.com/misarin2/v1/bootstrap.json",
+                body,
+                Some("AAAA"),
+                &pk_hex
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -2633,12 +2640,14 @@ mod tests {
         let cands = mirror_candidates_for_package(&pkg_url, resolved.is_some());
         assert_eq!(cands[0], pkg_url);
         validate_package_bytes_with_sha256(payload, &listing, resolved.as_deref()).unwrap();
-        assert!(validate_package_bytes_with_sha256(
-            b"PK\x03\x04tampered-bytes",
-            &listing,
-            resolved.as_deref()
-        )
-        .is_err());
+        assert!(
+            validate_package_bytes_with_sha256(
+                b"PK\x03\x04tampered-bytes",
+                &listing,
+                resolved.as_deref()
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -2707,7 +2716,10 @@ mod tests {
         assert_eq!(listing.localized_title("en-US"), "English Title");
         assert_eq!(listing.localized_description("en"), "English Desc");
         assert_eq!(listing.localized_readme("en"), Some("README.en.md"));
-        assert_eq!(listing.localized_menu_label("open", "打开", "en"), "Open Panel");
+        assert_eq!(
+            listing.localized_menu_label("open", "打开", "en"),
+            "Open Panel"
+        );
         assert_eq!(
             listing.localized_media_caption("media/demo.gif", "默认图注", "en"),
             "English GIF"
@@ -2762,14 +2774,24 @@ mod tests {
         ];
         let msg = summarize_candidate_failures(errors.len(), &errors);
         assert!(msg.contains("共尝试 5 个"), "msg={msg}");
-        assert!(msg.contains("43.142.85.190: 读取响应失败: timed out"), "msg={msg}");
-        assert!(msg.contains("plugins.aimes-soft.com: HTTP 504"), "msg={msg}");
+        assert!(
+            msg.contains("43.142.85.190: 读取响应失败: timed out"),
+            "msg={msg}"
+        );
+        assert!(
+            msg.contains("plugins.aimes-soft.com: HTTP 504"),
+            "msg={msg}"
+        );
         assert!(msg.contains("cdn.jsdelivr.net: HTTP 403"), "msg={msg}");
         assert!(
             msg.contains("raw.githubusercontent.com: 请求失败: connection reset"),
             "msg={msg}"
         );
         assert!(msg.contains("ghfast.top: HTTP 502"), "msg={msg}");
-        assert_eq!(msg.matches('；').count(), 4, "5 个节点应以 4 个中文分号拼接: {msg}");
+        assert_eq!(
+            msg.matches('；').count(),
+            4,
+            "5 个节点应以 4 个中文分号拼接: {msg}"
+        );
     }
 }

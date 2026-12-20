@@ -14,11 +14,11 @@ mod native {
     use std::path::{Path, PathBuf};
 
     use misa_rin_core::{
-        core_state::{
-            DEVICE_MOUSE, DEVICE_STYLUS, DEVICE_STYLUS_ERASER, DEVICE_TOUCH, POINTER_CANCEL, POINTER_DOWN,
-            POINTER_HOVER, POINTER_MOVE, POINTER_UP,
-        },
         MisaRinEngine,
+        core_state::{
+            DEVICE_MOUSE, DEVICE_STYLUS, DEVICE_STYLUS_ERASER, DEVICE_TOUCH, POINTER_CANCEL,
+            POINTER_DOWN, POINTER_HOVER, POINTER_MOVE, POINTER_UP,
+        },
     };
     use misa_rin_formats::export::encode_png_rgba;
     use misa_rin_protocol::misarin::{CanvasTool, Commands};
@@ -256,7 +256,8 @@ mod native {
                 g.prefs.stylus_pressure_enabled = true;
                 g.prefs.touch_drawing_enabled = true;
                 g.prefs.simulate_pen_pressure = cfg.simulate_pressure;
-                g.prefs.stylus_pressure_curve = cfg.pressure_curve
+                g.prefs.stylus_pressure_curve = cfg
+                    .pressure_curve
                     .unwrap_or(misa_rin_creative::DEFAULT_STYLUS_PRESSURE_CURVE);
                 g.active_doc_mut().view_zoom = 1.0;
             }
@@ -296,7 +297,10 @@ mod native {
 
         let mut mismatch_pixels = 0usize;
         let mut max_diff = 0u8;
-        for (a, b) in presented_bgra.chunks_exact(4).zip(full_bgra.chunks_exact(4)) {
+        for (a, b) in presented_bgra
+            .chunks_exact(4)
+            .zip(full_bgra.chunks_exact(4))
+        {
             if a != b {
                 mismatch_pixels += 1;
                 for c in 0..4 {
@@ -406,7 +410,8 @@ mod native {
                 let width = center_width(half_scan, |s| {
                     let px = (sx + nx * s as f64).round() as i32;
                     let py = (sy + ny * s as f64).round() as i32;
-                    (px as usize) < w && (py as usize) < h
+                    (px as usize) < w
+                        && (py as usize) < h
                         && layer.pixels[py as usize * w + px as usize] >> 24 >= 24
                 });
                 widths.push(width as f64);
@@ -960,7 +965,11 @@ mod native {
         if json_only {
             println!("{json_str}");
         } else {
-            println!("Saved {} scenario(s) to {}", reports.len(), out_dir.display());
+            println!(
+                "Saved {} scenario(s) to {}",
+                reports.len(),
+                out_dir.display()
+            );
             for r in &reports {
                 println!(
                     "- {}: dirty_mismatch={}px (max_diff={}), png={}",

@@ -5,16 +5,16 @@
 //! FontPicker, Filter (12 real-time filters including ColorRange 1–256 quantization),
 //! and Floating Palette Manager.
 
+use crate::AppWindows;
 use crate::actions_dialogs::*;
 use crate::anime_pose_ui::*;
-use crate::AppWindows;
 use crate::dialogs_3d::*;
 use crate::dialogs_project::*;
 use crate::onboarding::*;
 use crate::plugin_ui::*;
 use crate::preferences_ui::*;
-use crate::timelapse_dialog::*;
 use crate::state::{NewCanvasBg, StudioDraft};
+use crate::timelapse_dialog::*;
 use bern::prelude::*;
 use misa_rin_protocol::misarin::{
     self, AppThemeMode, BitmapExportFormat, CanvasAnchor, DialogKind, ExportModeKind, FilterKind,

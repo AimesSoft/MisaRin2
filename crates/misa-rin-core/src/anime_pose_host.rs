@@ -5,10 +5,10 @@ use std::path::Path;
 use std::sync::Arc;
 
 use misa_rin_creative::{
-    find_builtin_bust_preset, find_builtin_hand_pose, find_builtin_pose, render_anime_pose_rgba,
     AnimeBodyShapeParams, AnimeCameraPreset, AnimeHandPose, AnimeLightingPreset, AnimePoseAsset,
     AnimePoseRenderParams, AnimeRenderMode, BUILTIN_ANIME_BUST_PRESETS, BUILTIN_ANIME_HAND_POSES,
-    BUILTIN_ANIME_POSES,
+    BUILTIN_ANIME_POSES, find_builtin_bust_preset, find_builtin_hand_pose, find_builtin_pose,
+    render_anime_pose_rgba,
 };
 use misa_rin_protocol::misarin::{
     AnimeBodyMorphSlider, AnimeHandPoseState, AnimePoseBakeResolution, AnimePoseCameraPreset,
@@ -118,13 +118,9 @@ impl AnimePoseHost {
 
         // 1. 优先内存 VFS（ZIP / Web 插件包）
         if let Some(vfs) = plugin_assets_vfs {
-            let glb = glb_candidates
-                .iter()
-                .find_map(|k| vfs.get(*k).cloned());
+            let glb = glb_candidates.iter().find_map(|k| vfs.get(*k).cloned());
             if glb.is_some() {
-                let meta = meta_candidates
-                    .iter()
-                    .find_map(|k| vfs.get(*k).cloned());
+                let meta = meta_candidates.iter().find_map(|k| vfs.get(*k).cloned());
                 return (glb, meta);
             }
         }
@@ -192,7 +188,13 @@ impl AnimePoseHost {
                 let min = round_slider_2dp(sp.min as f64);
                 let max = round_slider_2dp(sp.max as f64);
                 let def = round_slider_2dp((sp.default_value as f64).clamp(min, max));
-                let val = round_slider_2dp(prev_vals.get(&sp.id).copied().unwrap_or(def).clamp(min, max));
+                let val = round_slider_2dp(
+                    prev_vals
+                        .get(&sp.id)
+                        .copied()
+                        .unwrap_or(def)
+                        .clamp(min, max),
+                );
                 AnimeBodyMorphSlider {
                     id: sp.id.clone(),
                     label,

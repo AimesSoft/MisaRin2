@@ -8,11 +8,11 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use misa_rin_core::{
+    MisaRinEngine,
     native_bridge::{
         is_cpu_sampling_enabled, live_cpu_percent, misarin_bridge_frame_tick,
         misarin_bridge_reset_frame_clock,
     },
-    MisaRinEngine,
 };
 use misa_rin_protocol::misarin::{Commands, DialogKind, Engine};
 
@@ -69,10 +69,7 @@ fn steady_fps_wakes_engine_on_cpu_change_when_hud_enabled_and_stays_quiet_when_d
         misarin_bridge_frame_tick(1000.0 * i as f64 / 60.0);
     }
     engine.wake();
-    assert!(
-        engine.quiet(),
-        "关闭 HUD 时稳帧不应因 CPU 变化而唤醒引擎"
-    );
+    assert!(engine.quiet(), "关闭 HUD 时稳帧不应因 CPU 变化而唤醒引擎");
     assert_eq!(engine.state().perf.cpu_percent, 0.0);
     assert_eq!(live_cpu_percent(), 0.0);
 
@@ -114,10 +111,7 @@ fn steady_fps_wakes_engine_on_cpu_change_when_hud_enabled_and_stays_quiet_when_d
         misarin_bridge_frame_tick(1000.0 * i as f64 / 60.0);
     }
     engine.wake();
-    assert!(
-        engine.quiet(),
-        "关闭 HUD 后稳帧 60 FPS 必须恢复静默"
-    );
+    assert!(engine.quiet(), "关闭 HUD 后稳帧 60 FPS 必须恢复静默");
     assert_eq!(engine.state().perf.cpu_percent, 0.0);
 
     let _ = fs::remove_dir_all(&dir);

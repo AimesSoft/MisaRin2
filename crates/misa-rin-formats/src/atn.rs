@@ -9,7 +9,7 @@
 use std::fs;
 use std::path::Path;
 
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 
 use crate::actions::{
     ActionDef, ActionLabelColor, ActionSet, ActionStep, ActionStepKind, LayerTargetRef,
@@ -495,7 +495,9 @@ impl AtnValue {
                 }
             }
             Self::Double(v) => format_number(*v),
-            Self::UnitFloat { unit, value } => format!("{}{}", format_number(*value), unit_suffix(unit)),
+            Self::UnitFloat { unit, value } => {
+                format!("{}{}", format_number(*value), unit_suffix(unit))
+            }
             Self::UnitFloats { unit, values } => {
                 format!("{} 项 ({})", values.len(), unit.trim())
             }
@@ -821,16 +823,16 @@ fn format_ps_shortcut(index: u16, shift: bool, command: bool) -> String {
 fn extract_layer_target_from_refs(refs: &[AtnRefItem]) -> Option<LayerTargetRef> {
     for r in refs {
         match r {
-            AtnRefItem::Enumerated {
-                type_id, value, ..
-            } if type_id == "Ordn" => match value.as_str() {
-                "Frwr" => return Some(LayerTargetRef::Forward),
-                "Bckw" => return Some(LayerTargetRef::Backward),
-                "Frnt" => return Some(LayerTargetRef::Front),
-                "Back" => return Some(LayerTargetRef::Back),
-                "Trgt" => return Some(LayerTargetRef::Active),
-                _ => {}
-            },
+            AtnRefItem::Enumerated { type_id, value, .. } if type_id == "Ordn" => {
+                match value.as_str() {
+                    "Frwr" => return Some(LayerTargetRef::Forward),
+                    "Bckw" => return Some(LayerTargetRef::Backward),
+                    "Frnt" => return Some(LayerTargetRef::Front),
+                    "Back" => return Some(LayerTargetRef::Back),
+                    "Trgt" => return Some(LayerTargetRef::Active),
+                    _ => {}
+                }
+            }
             AtnRefItem::Name { value, .. } => {
                 if !value.is_empty() {
                     return Some(LayerTargetRef::ByName(value.clone()));
@@ -1237,9 +1239,7 @@ fn map_atn_item_to_step(step_id: String, item: RawAtnItem) -> ActionStep {
         "ImgS" | "imageSize" => {
             let width_uf = desc.and_then(|d| d.get_unit_float("Wdth"));
             let height_uf = desc.and_then(|d| d.get_unit_float("Hght"));
-            let intr = desc
-                .and_then(|d| d.get_enum("Intr"))
-                .map(|(_, v)| v);
+            let intr = desc.and_then(|d| d.get_enum("Intr")).map(|(_, v)| v);
             let resample = map_ps_resample(intr);
 
             let mut params = Map::new();
@@ -1296,8 +1296,12 @@ fn map_atn_item_to_step(step_id: String, item: RawAtnItem) -> ActionStep {
             }
         }
         "CnvS" | "canvasSize" => {
-            let width = desc.and_then(|d| d.get_f64("Wdth")).map(|v| v.round() as i64);
-            let height = desc.and_then(|d| d.get_f64("Hght")).map(|v| v.round() as i64);
+            let width = desc
+                .and_then(|d| d.get_f64("Wdth"))
+                .map(|v| v.round() as i64);
+            let height = desc
+                .and_then(|d| d.get_f64("Hght"))
+                .map(|v| v.round() as i64);
             let hrzn = desc.and_then(|d| d.get_enum("Hrzn")).map(|(_, v)| v);
             let vrtc = desc.and_then(|d| d.get_enum("Vrtc")).map(|(_, v)| v);
             let relative = desc.and_then(|d| d.get_bool("Rltv")).unwrap_or(false);
@@ -1329,8 +1333,12 @@ fn map_atn_item_to_step(step_id: String, item: RawAtnItem) -> ActionStep {
                 },
                 summary: format!(
                     "画布 {} × {} ({anchor})",
-                    width.map(|v| v.to_string()).unwrap_or_else(|| "自动".to_string()),
-                    height.map(|v| v.to_string()).unwrap_or_else(|| "自动".to_string())
+                    width
+                        .map(|v| v.to_string())
+                        .unwrap_or_else(|| "自动".to_string()),
+                    height
+                        .map(|v| v.to_string())
+                        .unwrap_or_else(|| "自动".to_string())
                 ),
                 detail_lines,
                 enabled: item.enabled,
@@ -1348,11 +1356,23 @@ fn map_atn_item_to_step(step_id: String, item: RawAtnItem) -> ActionStep {
             let angle = desc.and_then(|d| d.get_f64("Angl")).unwrap_or(90.0);
             let norm = ((angle % 360.0) + 360.0) % 360.0;
             let (target, summary, params) = if (norm - 90.0).abs() < 1e-3 {
-                ("misarin.rotate_canvas_90_cw", "顺时针旋转 90°".to_string(), json!({}))
+                (
+                    "misarin.rotate_canvas_90_cw",
+                    "顺时针旋转 90°".to_string(),
+                    json!({}),
+                )
             } else if (norm - 270.0).abs() < 1e-3 {
-                ("misarin.rotate_canvas_90_ccw", "逆时针旋转 90°".to_string(), json!({}))
+                (
+                    "misarin.rotate_canvas_90_ccw",
+                    "逆时针旋转 90°".to_string(),
+                    json!({}),
+                )
             } else if (norm - 180.0).abs() < 1e-3 {
-                ("misarin.rotate_canvas_180", "旋转 180°".to_string(), json!({}))
+                (
+                    "misarin.rotate_canvas_180",
+                    "旋转 180°".to_string(),
+                    json!({}),
+                )
             } else {
                 (
                     "misarin.apply_free_transform_direct",
@@ -1402,7 +1422,10 @@ fn map_atn_item_to_step(step_id: String, item: RawAtnItem) -> ActionStep {
                     display.to_string()
                 },
                 summary: label.to_string(),
-                detail_lines: vec![format!("方向: {}", if is_vertical { "垂直" } else { "水平" })],
+                detail_lines: vec![format!(
+                    "方向: {}",
+                    if is_vertical { "垂直" } else { "水平" }
+                )],
                 enabled: item.enabled,
                 modal_control: item.with_dialog,
                 has_dialog: item.with_dialog,
@@ -1476,7 +1499,8 @@ fn map_atn_item_to_step(step_id: String, item: RawAtnItem) -> ActionStep {
             let layer_target = extract_layer_target(desc).unwrap_or(LayerTargetRef::Active);
             let new_name = desc.and_then(|d| d.get_text("Nm  ")).map(str::to_string);
             let mut params = Map::new();
-            let mut detail_lines = vec![format!("目标图层: {}", format_layer_target(&layer_target))];
+            let mut detail_lines =
+                vec![format!("目标图层: {}", format_layer_target(&layer_target))];
             if let Some(ref name) = new_name {
                 params.insert("name".to_string(), json!(name));
                 detail_lines.push(format!("副本名称: {name}"));
@@ -1934,7 +1958,8 @@ fn map_set_event(step_id: String, item: RawAtnItem) -> ActionStep {
 
     // 3. 图层属性设置（不透明度、混合模式、名称、可见性）
     if let Some(to_desc) = desc.get_descriptor("T   ") {
-        let layer_target = extract_layer_target_from_refs(null_refs).unwrap_or(LayerTargetRef::Active);
+        let layer_target =
+            extract_layer_target_from_refs(null_refs).unwrap_or(LayerTargetRef::Active);
 
         if let Some((unit, raw_opct)) = to_desc.get_unit_float("Opct") {
             let opacity = if unit == "#Prc" || raw_opct > 1.0 {
@@ -1952,7 +1977,11 @@ fn map_set_event(step_id: String, item: RawAtnItem) -> ActionStep {
                 summary: format!("不透明度 {}%", format_number(opacity * 100.0)),
                 detail_lines: vec![
                     format!("目标图层: {}", format_layer_target(&layer_target)),
-                    format!("不透明度: {} ({}%)", format_number(opacity), format_number(opacity * 100.0)),
+                    format!(
+                        "不透明度: {} ({}%)",
+                        format_number(opacity),
+                        format_number(opacity * 100.0)
+                    ),
                 ],
                 enabled: item.enabled,
                 modal_control: item.with_dialog,
@@ -2025,7 +2054,12 @@ fn map_set_event(step_id: String, item: RawAtnItem) -> ActionStep {
                 } else {
                     display.to_string()
                 },
-                summary: if visible { "显示图层" } else { "隐藏图层" }.to_string(),
+                summary: if visible {
+                    "显示图层"
+                } else {
+                    "隐藏图层"
+                }
+                .to_string(),
                 detail_lines: vec![
                     format!("目标图层: {}", format_layer_target(&layer_target)),
                     format!("可见: {}", if visible { "是" } else { "否" }),
@@ -2715,7 +2749,15 @@ mod tests {
         b.push_string_id("None");
 
         // 5. Set Foreground Color (#102030)
-        b.push_item_header(false, true, false, b"long", "setd", "Set Foreground Color", true);
+        b.push_item_header(
+            false,
+            true,
+            false,
+            b"long",
+            "setd",
+            "Set Foreground Color",
+            true,
+        );
         b.push_unicode("");
         b.push_string_id("setd");
         b.push_u32(2);
@@ -2826,7 +2868,15 @@ mod tests {
         b.push_u32(10);
 
         // 1. BrgC (Brightness +15, Contrast +30)
-        b.push_item_header(false, true, false, b"long", "BrgC", "Brightness/Contrast", true);
+        b.push_item_header(
+            false,
+            true,
+            false,
+            b"long",
+            "BrgC",
+            "Brightness/Contrast",
+            true,
+        );
         b.push_unicode("");
         b.push_string_id("BrgC");
         b.push_u32(2);

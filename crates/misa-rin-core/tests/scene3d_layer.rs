@@ -30,10 +30,7 @@ fn wait_until(
 }
 
 fn temp_dir(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "misarin2-scene3d-{tag}-{}",
-        std::process::id()
-    ));
+    let dir = std::env::temp_dir().join(format!("misarin2-scene3d-{tag}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     let _ = fs::create_dir_all(&dir);
     dir
@@ -156,7 +153,11 @@ fn find_face_hit_point(engine: &MisaRinEngine, x_bias: f32) -> (f64, f64) {
     let s3d = layer.scene_3d.as_deref().expect("is 3d layer");
     let gb = s3d.gbuffer.as_ref().expect("gbuffer rendered");
     let (bx, by, bw, bh) = gb.bbox;
-    assert!(bw > 20 && bh > 20, "3D 模型应渲染出有效包围盒: {:?}", gb.bbox);
+    assert!(
+        bw > 20 && bh > 20,
+        "3D 模型应渲染出有效包围盒: {:?}",
+        gb.bbox
+    );
 
     let target_x = (bx as f32 + bw as f32 * (0.5 + x_bias)).round() as u32;
     let target_y = (by as f32 + bh as f32 * 0.5).round() as u32;
@@ -210,11 +211,7 @@ fn active_sublayer_uv_pixels_clone(engine: &MisaRinEngine) -> Vec<u32> {
     (*sub.pixels).clone()
 }
 
-fn send_mouse_stroke(
-    engine: &mut MisaRinEngine,
-    points: &[(f64, f64)],
-    modifiers: i64,
-) {
+fn send_mouse_stroke(engine: &mut MisaRinEngine, points: &[(f64, f64)], modifiers: i64) {
     assert!(!points.is_empty());
     let mut ts = 100.0;
     let first = points[0];
@@ -359,16 +356,18 @@ fn scene3d_import_local_glb_and_plugin_permission_insert() {
         assert!(!st.active_scene3d.missing_asset);
         assert!(st.active_scene3d.has_view_morphs);
         assert_eq!(st.active_scene3d.paint_layers.len(), 2);
-        assert!(st
-            .active_scene3d
-            .paint_layers
-            .iter()
-            .any(|p| p.name == "草稿"));
-        assert!(st
-            .active_scene3d
-            .paint_layers
-            .iter()
-            .any(|p| p.name == "五官"));
+        assert!(
+            st.active_scene3d
+                .paint_layers
+                .iter()
+                .any(|p| p.name == "草稿")
+        );
+        assert!(
+            st.active_scene3d
+                .paint_layers
+                .iter()
+                .any(|p| p.name == "五官")
+        );
         assert!(!st.active_scene3d.camera_presets.is_empty());
     }
 
@@ -399,7 +398,9 @@ fn scene3d_pen_symmetry_undo_redo_and_eraser_preserves_skin() {
     assert!(engine.state().active_scene3d.symmetry_x);
 
     engine.select_tool(CanvasTool::Pen).unwrap();
-    engine.set_primary_color_argb(0xFFE5_2020u32 as i64).unwrap();
+    engine
+        .set_primary_color_argb(0xFFE5_2020u32 as i64)
+        .unwrap();
     engine.set_pen_size(24.0).unwrap();
 
     let active_sub_id = engine.state().active_scene3d.active_paint_layer_id.clone();
@@ -416,7 +417,11 @@ fn scene3d_pen_symmetry_undo_redo_and_eraser_preserves_skin() {
     };
     assert_eq!(base_skin_at_hit >> 24, 255, "落笔点底模肤色应完全不透明");
 
-    send_mouse_stroke(&mut engine, &[(hx - 4.0, hy - 4.0), (hx + 4.0, hy + 4.0)], 0);
+    send_mouse_stroke(
+        &mut engine,
+        &[(hx - 4.0, hy - 4.0), (hx + 4.0, hy + 4.0)],
+        0,
+    );
 
     let after_paint_uv_count = count_opaque_uv_pixels(&engine, &active_sub_id);
     assert!(
@@ -495,7 +500,9 @@ fn scene3d_sublayers_export_import_png_and_camera_orbit_perspective_rasterize() 
 
     // 1. 先在初始子层画一笔，测试多自绘子层全套操作
     engine.select_tool(CanvasTool::Pen).unwrap();
-    engine.set_primary_color_argb(0xFF1A_8CFFu32 as i64).unwrap();
+    engine
+        .set_primary_color_argb(0xFF1A_8CFFu32 as i64)
+        .unwrap();
     engine.set_pen_size(24.0).unwrap();
     let (hx, hy) = find_face_hit_point(&engine, 0.0);
     send_mouse_stroke(&mut engine, &[(hx - 5.0, hy), (hx + 5.0, hy)], 0);
@@ -523,12 +530,14 @@ fn scene3d_sublayers_export_import_png_and_camera_orbit_perspective_rasterize() 
     engine
         .scene3d_rename_paint_sublayer(sub_new_id.clone(), "眼部高光".into())
         .unwrap();
-    assert!(engine
-        .state()
-        .active_scene3d
-        .paint_layers
-        .iter()
-        .any(|s| s.id == sub_new_id && s.name == "眼部高光"));
+    assert!(
+        engine
+            .state()
+            .active_scene3d
+            .paint_layers
+            .iter()
+            .any(|s| s.id == sub_new_id && s.name == "眼部高光")
+    );
 
     engine
         .scene3d_set_paint_sublayer_opacity(sub1_id.clone(), 0.5)
@@ -589,11 +598,15 @@ fn scene3d_sublayers_export_import_png_and_camera_orbit_perspective_rasterize() 
             .map(|p| p.id.clone())
             .collect();
         if ids.len() <= 1 {
-            engine.scene3d_delete_paint_sublayer(ids[0].clone()).unwrap();
+            engine
+                .scene3d_delete_paint_sublayer(ids[0].clone())
+                .unwrap();
             assert_eq!(engine.state().active_scene3d.paint_layers.len(), 1);
             break;
         }
-        engine.scene3d_delete_paint_sublayer(ids[0].clone()).unwrap();
+        engine
+            .scene3d_delete_paint_sublayer(ids[0].clone())
+            .unwrap();
     }
 
     // 2. LayerAdjust 拖动旋转视角 + 撤销恢复
@@ -640,12 +653,7 @@ fn scene3d_sublayers_export_import_png_and_camera_orbit_perspective_rasterize() 
     let pixels_before_raster = {
         let core = engine.shared_core();
         let guard = core.lock().unwrap();
-        guard
-            .active_doc()
-            .selected_layer()
-            .unwrap()
-            .pixels
-            .clone()
+        guard.active_doc().selected_layer().unwrap().pixels.clone()
     };
     engine.scene3d_rasterize_layer(layer_id).unwrap();
     assert!(!engine.state().active_layer_is_3d);
@@ -698,7 +706,9 @@ fn scene3d_rin_roundtrip_normal_and_missing_plugin_frozen_fallback() {
             .unwrap();
 
         engine.select_tool(CanvasTool::Pen).unwrap();
-        engine.set_primary_color_argb(0xFF22_CC44u32 as i64).unwrap();
+        engine
+            .set_primary_color_argb(0xFF22_CC44u32 as i64)
+            .unwrap();
         engine.set_pen_size(22.0).unwrap();
         let (hx, hy) = find_face_hit_point(&engine, 0.0);
         send_mouse_stroke(&mut engine, &[(hx - 4.0, hy), (hx + 4.0, hy)], 0);
@@ -863,7 +873,10 @@ fn anime_head_3d_real_msr_bundle_install_icon_guides_and_insert() {
         let layer = guard.active_doc().selected_layer().unwrap();
         let s3d = layer.scene_3d.as_ref().unwrap();
         let asset = s3d.asset.as_ref().unwrap();
-        assert!(asset.head_info.has_head, "cleanroom_head_v2 must be recognized as head");
+        assert!(
+            asset.head_info.has_head,
+            "cleanroom_head_v2 must be recognized as head"
+        );
         for expected_morph in [
             "style_realistic",
             "style_manga_soft",
@@ -885,12 +898,21 @@ fn anime_head_3d_real_msr_bundle_install_icon_guides_and_insert() {
             "feat_neck_length",
         ] {
             assert!(
-                asset.morph_target_names().iter().any(|n| n == expected_morph),
+                asset
+                    .morph_target_names()
+                    .iter()
+                    .any(|n| n == expected_morph),
                 "cleanroom_head_v2.glb must contain morph target `{expected_morph}`"
             );
         }
-        assert!(asset.guide_structure_tex.is_some(), "structure guide PNG must load");
-        assert!(asset.guide_planes_tex.is_some(), "planes guide PNG must load");
+        assert!(
+            asset.guide_structure_tex.is_some(),
+            "structure guide PNG must load"
+        );
+        assert!(
+            asset.guide_planes_tex.is_some(),
+            "planes guide PNG must load"
+        );
         layer.pixels.as_ref().clone()
     };
 
@@ -898,7 +920,13 @@ fn anime_head_3d_real_msr_bundle_install_icon_guides_and_insert() {
     let pixels_both = {
         let core = engine.shared_core();
         let guard = core.lock().unwrap();
-        guard.active_doc().selected_layer().unwrap().pixels.as_ref().clone()
+        guard
+            .active_doc()
+            .selected_layer()
+            .unwrap()
+            .pixels
+            .as_ref()
+            .clone()
     };
     let diff = pixels_off
         .iter()
@@ -916,7 +944,13 @@ fn anime_head_3d_real_msr_bundle_install_icon_guides_and_insert() {
     let pixels_chibi = {
         let core = engine.shared_core();
         let guard = core.lock().unwrap();
-        guard.active_doc().selected_layer().unwrap().pixels.as_ref().clone()
+        guard
+            .active_doc()
+            .selected_layer()
+            .unwrap()
+            .pixels
+            .as_ref()
+            .clone()
     };
     let chibi_diff = pixels_off
         .iter()
@@ -964,10 +998,7 @@ fn scene3d_head_defaults_white_clay_unshaded_toggle_bucket_fill_and_orbit_drag()
             !st.active_scene3d.show_base_texture,
             "3D 人头应默认关闭底模皮肤与脸贴图"
         );
-        assert!(
-            st.active_scene3d.show_shading,
-            "3D 人头应默认开启阴影光照"
-        );
+        assert!(st.active_scene3d.show_shading, "3D 人头应默认开启阴影光照");
     }
 
     // 关闭阴影光照后，白模内部每个非描边表面像素都应严格等于 0xFFFF_FFFF
@@ -1135,9 +1166,7 @@ fn scene3d_head_defaults_white_clay_unshaded_toggle_bucket_fill_and_orbit_drag()
     }
 
     // 3. 验证 3D 拖拽旋转方向（右拖 yaw_deg 减小）与 view_zoom 无关的温和灵敏度
-    engine
-        .scene3d_apply_camera_preset("front".into())
-        .unwrap();
+    engine.scene3d_apply_camera_preset("front".into()).unwrap();
     engine.select_tool(CanvasTool::LayerAdjust).unwrap();
     engine.set_view_zoom(1.0).unwrap();
     let yaw0 = engine.state().active_scene3d.yaw_deg;
@@ -1150,9 +1179,7 @@ fn scene3d_head_defaults_white_clay_unshaded_toggle_bucket_fill_and_orbit_drag()
     );
 
     // 将视口缩小到 0.25x，拖动等效 100 屏幕像素（即 400 画布像素）：旋转角度应几乎一致
-    engine
-        .scene3d_apply_camera_preset("front".into())
-        .unwrap();
+    engine.scene3d_apply_camera_preset("front".into()).unwrap();
     engine.set_view_zoom(0.25).unwrap();
     let yaw0_z = engine.state().active_scene3d.yaw_deg;
     send_mouse_stroke(&mut engine, &[(50.0, 200.0), (450.0, 200.0)], 0);
@@ -1239,7 +1266,10 @@ fn scene3d_interactive_drag_vsync_coalescing_and_pointer_up_gbuffer_rebuild() {
         status == 1 || status == 2,
         "首次 VSync pull 应成功消费挂起的交互渲染并返回脏区，实际 status={status}"
     );
-    assert!(rw > 20 && rh > 20, "返回脏区应覆盖 3D 模型: ({ox},{oy},{rw},{rh})");
+    assert!(
+        rw > 20 && rh > 20,
+        "返回脏区应覆盖 3D 模型: ({ox},{oy},{rw},{rh})"
+    );
     assert_eq!(
         out_rev,
         misarin_bridge_pixel_revision(),
@@ -1290,7 +1320,9 @@ fn scene3d_interactive_drag_vsync_coalescing_and_pointer_up_gbuffer_rebuild() {
 
     // 5. 抬笔后立刻切换 Pen 落笔，验证首笔即可精准 3D 回投
     engine.select_tool(CanvasTool::Pen).unwrap();
-    engine.set_primary_color_argb(0xFFDD_3344u32 as i64).unwrap();
+    engine
+        .set_primary_color_argb(0xFFDD_3344u32 as i64)
+        .unwrap();
     engine.set_pen_size(24.0).unwrap();
     let active_sub_id = engine.state().active_scene3d.active_paint_layer_id.clone();
     let (hx, hy) = find_face_hit_point(&engine, 0.0);
@@ -1342,7 +1374,8 @@ fn build_anime_pose_plugin_msr(out_msr: &Path) {
     zw.write_all(b"async function onMenuAction() { return { ok: true }; }\n")
         .unwrap();
 
-    zw.start_file("assets/anime_female_6head.glb", opts).unwrap();
+    zw.start_file("assets/anime_female_6head.glb", opts)
+        .unwrap();
     zw.write_all(&fs::read(anime_pose_glb_path()).expect("read anime_female_6head.glb"))
         .unwrap();
 
@@ -1373,7 +1406,10 @@ fn scene3d_v2_face_mixer_nine_styles_limit_and_undo_redo() {
     engine.scene3d_apply_style_preset("chibi".into()).unwrap();
     assert_eq!(engine.state().active_scene3d.mix_chibi, 1.0);
     let px_chibi = active_layer_pixels_clone(&engine);
-    assert_ne!(px_basic, px_chibi, "应用 chibi 预设后渲染画面应发生明显形变");
+    assert_ne!(
+        px_basic, px_chibi,
+        "应用 chibi 预设后渲染画面应发生明显形变"
+    );
 
     // 2. 多风格混血（总权重 2.6 > 1.0）：对比限幅开启 vs 关闭
     engine
@@ -1498,10 +1534,30 @@ fn scene3d_v2_facial_features_independent_sides_reset_head_direction_and_gizmo()
     let ov: serde_json::Value = serde_json::from_str(&ov_json).unwrap();
     assert_eq!(ov["scene3d_gizmo"]["active"], true);
     assert_eq!(ov["scene3d_gizmo"]["mode"], "scale");
-    assert!(ov["scene3d_gizmo"]["center"][0].as_f64().unwrap().is_finite());
-    assert!(ov["scene3d_gizmo"]["axes"]["x"][0].as_f64().unwrap().is_finite());
-    assert!(ov["scene3d_gizmo"]["axes"]["y"][1].as_f64().unwrap().is_finite());
-    assert!(ov["scene3d_gizmo"]["axes"]["z"][0].as_f64().unwrap().is_finite());
+    assert!(
+        ov["scene3d_gizmo"]["center"][0]
+            .as_f64()
+            .unwrap()
+            .is_finite()
+    );
+    assert!(
+        ov["scene3d_gizmo"]["axes"]["x"][0]
+            .as_f64()
+            .unwrap()
+            .is_finite()
+    );
+    assert!(
+        ov["scene3d_gizmo"]["axes"]["y"][1]
+            .as_f64()
+            .unwrap()
+            .is_finite()
+    );
+    assert!(
+        ov["scene3d_gizmo"]["axes"]["z"][0]
+            .as_f64()
+            .unwrap()
+            .is_finite()
+    );
 
     // 6. 扩展着色器、双光、自阴影、PBR 材质、漫画透视与参考线细分
     engine
@@ -1552,18 +1608,25 @@ fn scene3d_v2_template_library_save_load_locked_base_paint_and_eraser_guard() {
         .unwrap();
 
     // 在原始 3D 人头上画一笔底绘并调节风格与五官
-    engine.scene3d_apply_style_preset("anime_soft".into()).unwrap();
+    engine
+        .scene3d_apply_style_preset("anime_soft".into())
+        .unwrap();
     engine
         .scene3d_set_facial_feature("eyes".into(), "both".into(), "size".into(), 0.4, true)
         .unwrap();
     engine.select_tool(CanvasTool::Pen).unwrap();
-    engine.set_primary_color_argb(0xFFEE_2255u32 as i64).unwrap();
+    engine
+        .set_primary_color_argb(0xFFEE_2255u32 as i64)
+        .unwrap();
     engine.set_pen_size(26.0).unwrap();
     let orig_sub = engine.state().active_scene3d.active_paint_layer_id.clone();
     let (hx, hy) = find_face_hit_point(&engine, 0.0);
     send_mouse_stroke(&mut engine, &[(hx - 6.0, hy), (hx + 6.0, hy)], 0);
     let orig_painted = count_opaque_uv_pixels(&engine, &orig_sub);
-    assert!(orig_painted > 80, "保存模板前应有非空底绘像素，实际 {orig_painted}");
+    assert!(
+        orig_painted > 80,
+        "保存模板前应有非空底绘像素，实际 {orig_painted}"
+    );
 
     // 1. 保存角色模板
     engine.scene3d_save_template("招牌主角头模".into()).unwrap();
@@ -1608,13 +1671,25 @@ fn scene3d_v2_template_library_save_load_locked_base_paint_and_eraser_guard() {
         loaded_base_px,
         "橡皮擦严禁擦除 base_locked/locked 锁定底绘子层"
     );
-    assert!(engine.scene3d_clear_paint_sublayer(base_id.clone()).is_err());
-    assert!(engine.scene3d_delete_paint_sublayer(base_id.clone()).is_err());
+    assert!(
+        engine
+            .scene3d_clear_paint_sublayer(base_id.clone())
+            .is_err()
+    );
+    assert!(
+        engine
+            .scene3d_delete_paint_sublayer(base_id.clone())
+            .is_err()
+    );
 
     // 4. 切回上方「眼神/细节层」应可正常画笔与橡皮擦
-    engine.scene3d_select_paint_sublayer(top_id.clone()).unwrap();
+    engine
+        .scene3d_select_paint_sublayer(top_id.clone())
+        .unwrap();
     engine.select_tool(CanvasTool::Pen).unwrap();
-    engine.set_primary_color_argb(0xFF11_88FFu32 as i64).unwrap();
+    engine
+        .set_primary_color_argb(0xFF11_88FFu32 as i64)
+        .unwrap();
     engine.set_pen_size(24.0).unwrap();
     send_mouse_stroke(&mut engine, &[(ehx - 5.0, ehy), (ehx + 5.0, ehy)], 0);
     let top_painted = count_opaque_uv_pixels(&engine, &top_id);
@@ -1693,8 +1768,14 @@ fn scene3d_v2_quad_view_four_panes_and_orbit_sync() {
         .unwrap();
     let st2 = engine.state().active_scene3d.clone();
     assert_ne!(st2.yaw_deg, yaw_before, "四视图拖动应联动主相机 yaw_deg");
-    assert_ne!(st2.pitch_deg, pitch_before, "四视图拖动应联动主相机 pitch_deg");
-    assert!(st2.quad_view_version > ver_before, "四视图拖动后应刷新四视图版本号");
+    assert_ne!(
+        st2.pitch_deg, pitch_before,
+        "四视图拖动应联动主相机 pitch_deg"
+    );
+    assert!(
+        st2.quad_view_version > ver_before,
+        "四视图拖动后应刷新四视图版本号"
+    );
     assert_ne!(px_before, active_layer_pixels_clone(&engine));
 }
 
@@ -1765,7 +1846,9 @@ fn scene3d_v2_scene_graph_body_figure_attachments_and_rin_roundtrip() {
             true,
         )
         .unwrap();
-    engine.scene3d_apply_style_preset("manga_soft".into()).unwrap();
+    engine
+        .scene3d_apply_style_preset("manga_soft".into())
+        .unwrap();
 
     // 保存为 `.rin` 并在全新引擎实例中打开，验证全部 V2 场景图与参数无损往返
     let rin_path = dir.join("scene_graph_v2.rin");
@@ -1839,7 +1922,10 @@ fn scene3d_v2_lt_conversion_vector_lines_tone_and_undo() {
         let doc = guard.active_doc();
         let line_layer = doc.layers.iter().find(|l| l.id == line_summary.id).unwrap();
         let line_opaque = line_layer.pixels.iter().filter(|&&p| (p >> 24) > 0).count();
-        assert!(line_opaque > 100, "线稿层应有非空可见像素，实际 {line_opaque}");
+        assert!(
+            line_opaque > 100,
+            "线稿层应有非空可见像素，实际 {line_opaque}"
+        );
         let strokes = line_layer
             .vector_strokes
             .as_ref()
@@ -1849,7 +1935,10 @@ fn scene3d_v2_lt_conversion_vector_lines_tone_and_undo() {
 
         let tone_layer = doc.layers.iter().find(|l| l.id == tone_summary.id).unwrap();
         let tone_opaque = tone_layer.pixels.iter().filter(|&&p| (p >> 24) > 0).count();
-        assert!(tone_opaque > 100, "网点阴影层应有非空像素，实际 {tone_opaque}");
+        assert!(
+            tone_opaque > 100,
+            "网点阴影层应有非空像素，实际 {tone_opaque}"
+        );
     }
 
     // 单步 Undo 应一次性撤销两个 LT 图层，Redo 恢复

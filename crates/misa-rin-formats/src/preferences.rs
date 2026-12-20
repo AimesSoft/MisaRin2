@@ -9,10 +9,10 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::brush_library::BrushShape;
 #[cfg(not(target_family = "wasm"))]
 use crate::FormatError;
 use crate::Result;
+use crate::brush_library::BrushShape;
 
 /// 偏好设置目录名。
 pub const PREFERENCES_FOLDER_NAME: &str = "MisaRin";
@@ -637,7 +637,9 @@ impl AppPreferences {
             .ok_or_else(|| FormatError::NotFound("无法定位系统文档目录".into()))?;
         #[cfg(target_family = "wasm")]
         let base = PathBuf::from(".");
-        Ok(base.join(PREFERENCES_FOLDER_NAME).join(PREFERENCES_FILE_NAME))
+        Ok(base
+            .join(PREFERENCES_FOLDER_NAME)
+            .join(PREFERENCES_FILE_NAME))
     }
 
     /// 裁剪并规范化所有字段至有效范围。
@@ -691,15 +693,20 @@ impl AppPreferences {
         self.pen_antialias_level = self.pen_antialias_level.min(9);
         self.bucket_antialias_level = self.bucket_antialias_level.min(9);
         self.bucket_fill_gap = self.bucket_fill_gap.min(64);
-        self.new_canvas_width = decode_new_canvas_dimension(self.new_canvas_width, DEFAULT_NEW_CANVAS_WIDTH);
+        self.new_canvas_width =
+            decode_new_canvas_dimension(self.new_canvas_width, DEFAULT_NEW_CANVAS_WIDTH);
         self.new_canvas_height =
             decode_new_canvas_dimension(self.new_canvas_height, DEFAULT_NEW_CANVAS_HEIGHT);
         self.auto_save_cleanup_threshold_mb =
             clamp_autosave_threshold_mb(self.auto_save_cleanup_threshold_mb);
         self.sai2_tool_panel_split =
             round_ratio(clamp_finite(self.sai2_tool_panel_split, 0.5, 0.0, 1.0));
-        self.sai2_layer_panel_width_split =
-            round_ratio(clamp_finite(self.sai2_layer_panel_width_split, 0.5, 0.0, 1.0));
+        self.sai2_layer_panel_width_split = round_ratio(clamp_finite(
+            self.sai2_layer_panel_width_split,
+            0.5,
+            0.0,
+            1.0,
+        ));
         self.canvas_backend = CanvasBackend::RustWgpu;
     }
 
@@ -717,10 +724,8 @@ impl AppPreferences {
 
         let floating_color = encode_panel_extent(p.floating_color_panel_height);
         let sai2_color = encode_panel_extent(p.sai2_color_panel_height);
-        let spray_slider = encode_optional_slider_range(
-            p.spray_stroke_slider_range,
-            PenStrokeSliderRange::Huge,
-        );
+        let spray_slider =
+            encode_optional_slider_range(p.spray_stroke_slider_range, PenStrokeSliderRange::Huge);
         let eraser_slider = encode_optional_slider_range(
             p.eraser_stroke_slider_range,
             PenStrokeSliderRange::Medium,
@@ -730,86 +735,86 @@ impl AppPreferences {
         let new_bg = p.new_canvas_background_color;
 
         let out = vec![
-            PREFERENCES_VERSION,                                            // 0
-            u8::from(p.bucket_sample_all_layers),                           // 1
-            u8::from(p.bucket_contiguous),                                  // 2
-            (history & 0xff) as u8,                                         // 3
-            (history >> 8) as u8,                                           // 4
-            p.theme_mode as u8,                                             // 5
-            (stroke_width & 0xff) as u8,                                    // 6
-            (stroke_width >> 8) as u8,                                      // 7
-            u8::from(p.simulate_pen_pressure),                              // 8
-            p.pen_pressure_profile as u8,                                   // 9
-            p.pen_antialias_level.min(9),                                   // 10
-            u8::from(p.stylus_pressure_enabled),                            // 11
+            PREFERENCES_VERSION,                  // 0
+            u8::from(p.bucket_sample_all_layers), // 1
+            u8::from(p.bucket_contiguous),        // 2
+            (history & 0xff) as u8,               // 3
+            (history >> 8) as u8,                 // 4
+            p.theme_mode as u8,                   // 5
+            (stroke_width & 0xff) as u8,          // 6
+            (stroke_width >> 8) as u8,            // 7
+            u8::from(p.simulate_pen_pressure),    // 8
+            p.pen_pressure_profile as u8,         // 9
+            p.pen_antialias_level.min(9),         // 10
+            u8::from(p.stylus_pressure_enabled),  // 11
             encode_stylus_factor(
                 p.stylus_pressure_curve,
                 STYLUS_CURVE_LOWER_BOUND,
                 STYLUS_CURVE_UPPER_BOUND,
-            ),                                                              // 12
-            u8::from(p.auto_sharp_peak_enabled),                            // 13
-            p.pen_stroke_slider_range as u8,                                // 14
-            encode_ratio_byte(p.stroke_stabilizer_strength),                // 15
-            p.brush_shape as u8,                                            // 16
-            u8::from(p.layer_adjust_crop_outside),                          // 17
-            encode_color_line_color(p.color_line_color),                    // 18
-            u8::from(p.bucket_swallow_color_line),                          // 19
-            p.bucket_tolerance,                                             // 20
-            p.magic_wand_tolerance,                                         // 21
-            u8::from(p.brush_tools_eraser_mode),                            // 22
-            p.bucket_antialias_level.min(9),                                // 23
-            u8::from(p.show_fps_overlay),                                   // 24
-            p.workspace_layout as u8,                                       // 25
-            (floating_color & 0xff) as u8,                                  // 26
-            (floating_color >> 8) as u8,                                    // 27
-            (sai2_color & 0xff) as u8,                                      // 28
-            (sai2_color >> 8) as u8,                                        // 29
-            encode_ratio_byte(p.sai2_tool_panel_split),                     // 30
-            encode_ratio_byte(p.sai2_layer_panel_width_split),              // 31
-            spray_slider,                                                   // 32
-            eraser_slider,                                                  // 33
-            u8::from(p.shape_tool_fill_enabled),                            // 34
-            (spray_width & 0xff) as u8,                                     // 35
-            (spray_width >> 8) as u8,                                       // 36
-            p.spray_mode as u8,                                             // 37
-            u8::from(p.pixel_grid_visible),                                 // 38
-            (primary & 0xff) as u8,                                         // 39
-            ((primary >> 8) & 0xff) as u8,                                  // 40
-            ((primary >> 16) & 0xff) as u8,                                 // 41
-            ((primary >> 24) & 0xff) as u8,                                 // 42
-            0,                                                              // 43 reserved
-            LocaleOverride::encode(p.locale_override),                      // 44
-            u8::from(p.hollow_stroke_enabled),                              // 45
-            encode_ratio_byte(p.hollow_stroke_ratio),                       // 46
-            u8::from(p.hollow_stroke_erase_occluded_parts),                 // 47
-            p.bucket_swallow_color_line_mode as u8,                         // 48
-            p.bucket_fill_gap.min(64),                                      // 49
-            u8::from(p.brush_random_rotation_enabled),                      // 50
-            encode_ratio_byte(p.streamline_strength),                       // 51
-            p.canvas_backend as u8,                                         // 52
-            (p.new_canvas_width & 0xff) as u8,                              // 53
-            (p.new_canvas_width >> 8) as u8,                                // 54
-            (p.new_canvas_height & 0xff) as u8,                             // 55
-            (p.new_canvas_height >> 8) as u8,                               // 56
-            (new_bg & 0xff) as u8,                                          // 57
-            ((new_bg >> 8) & 0xff) as u8,                                   // 58
-            ((new_bg >> 16) & 0xff) as u8,                                  // 59
-            ((new_bg >> 24) & 0xff) as u8,                                  // 60
-            (p.auto_save_cleanup_threshold_mb & 0xff) as u8,                // 61
-            (p.auto_save_cleanup_threshold_mb >> 8) as u8,                  // 62
-            (eraser_width & 0xff) as u8,                                    // 63
-            (eraser_width >> 8) as u8,                                      // 64
-            u8::from(p.touch_drawing_enabled),                              // 65
-            (liquify_width & 0xff) as u8,                                   // 66
-            (liquify_width >> 8) as u8,                                     // 67
-            encode_ratio_byte(p.liquify_strength),                          // 68
-            encode_ratio_byte(p.liquify_softness),                          // 69
-            encode_ratio_byte(p.liquify_mix),                               // 70
-            (smudge_width & 0xff) as u8,                                    // 71
-            (smudge_width >> 8) as u8,                                      // 72
-            encode_ratio_byte(p.smudge_strength),                           // 73
-            encode_ratio_byte(p.smudge_softness),                           // 74
-            u8::from(p.block_ui_touch_while_drawing),                       // 75
+            ), // 12
+            u8::from(p.auto_sharp_peak_enabled),  // 13
+            p.pen_stroke_slider_range as u8,      // 14
+            encode_ratio_byte(p.stroke_stabilizer_strength), // 15
+            p.brush_shape as u8,                  // 16
+            u8::from(p.layer_adjust_crop_outside), // 17
+            encode_color_line_color(p.color_line_color), // 18
+            u8::from(p.bucket_swallow_color_line), // 19
+            p.bucket_tolerance,                   // 20
+            p.magic_wand_tolerance,               // 21
+            u8::from(p.brush_tools_eraser_mode),  // 22
+            p.bucket_antialias_level.min(9),      // 23
+            u8::from(p.show_fps_overlay),         // 24
+            p.workspace_layout as u8,             // 25
+            (floating_color & 0xff) as u8,        // 26
+            (floating_color >> 8) as u8,          // 27
+            (sai2_color & 0xff) as u8,            // 28
+            (sai2_color >> 8) as u8,              // 29
+            encode_ratio_byte(p.sai2_tool_panel_split), // 30
+            encode_ratio_byte(p.sai2_layer_panel_width_split), // 31
+            spray_slider,                         // 32
+            eraser_slider,                        // 33
+            u8::from(p.shape_tool_fill_enabled),  // 34
+            (spray_width & 0xff) as u8,           // 35
+            (spray_width >> 8) as u8,             // 36
+            p.spray_mode as u8,                   // 37
+            u8::from(p.pixel_grid_visible),       // 38
+            (primary & 0xff) as u8,               // 39
+            ((primary >> 8) & 0xff) as u8,        // 40
+            ((primary >> 16) & 0xff) as u8,       // 41
+            ((primary >> 24) & 0xff) as u8,       // 42
+            0,                                    // 43 reserved
+            LocaleOverride::encode(p.locale_override), // 44
+            u8::from(p.hollow_stroke_enabled),    // 45
+            encode_ratio_byte(p.hollow_stroke_ratio), // 46
+            u8::from(p.hollow_stroke_erase_occluded_parts), // 47
+            p.bucket_swallow_color_line_mode as u8, // 48
+            p.bucket_fill_gap.min(64),            // 49
+            u8::from(p.brush_random_rotation_enabled), // 50
+            encode_ratio_byte(p.streamline_strength), // 51
+            p.canvas_backend as u8,               // 52
+            (p.new_canvas_width & 0xff) as u8,    // 53
+            (p.new_canvas_width >> 8) as u8,      // 54
+            (p.new_canvas_height & 0xff) as u8,   // 55
+            (p.new_canvas_height >> 8) as u8,     // 56
+            (new_bg & 0xff) as u8,                // 57
+            ((new_bg >> 8) & 0xff) as u8,         // 58
+            ((new_bg >> 16) & 0xff) as u8,        // 59
+            ((new_bg >> 24) & 0xff) as u8,        // 60
+            (p.auto_save_cleanup_threshold_mb & 0xff) as u8, // 61
+            (p.auto_save_cleanup_threshold_mb >> 8) as u8, // 62
+            (eraser_width & 0xff) as u8,          // 63
+            (eraser_width >> 8) as u8,            // 64
+            u8::from(p.touch_drawing_enabled),    // 65
+            (liquify_width & 0xff) as u8,         // 66
+            (liquify_width >> 8) as u8,           // 67
+            encode_ratio_byte(p.liquify_strength), // 68
+            encode_ratio_byte(p.liquify_softness), // 69
+            encode_ratio_byte(p.liquify_mix),     // 70
+            (smudge_width & 0xff) as u8,          // 71
+            (smudge_width >> 8) as u8,            // 72
+            encode_ratio_byte(p.smudge_strength), // 73
+            encode_ratio_byte(p.smudge_softness), // 74
+            u8::from(p.block_ui_touch_while_drawing), // 75
         ];
         debug_assert_eq!(out.len(), PREFERENCES_V46_BYTE_LEN);
         out
@@ -886,8 +891,7 @@ impl AppPreferences {
             if version == 16 && bytes.len() >= 25 {
                 prefs.bucket_tolerance = bytes[20];
                 prefs.magic_wand_tolerance = bytes[21];
-                prefs.brush_tools_eraser_mode =
-                    bytes[22] != 0 || bytes[23] != 0 || bytes[24] != 0;
+                prefs.brush_tools_eraser_mode = bytes[22] != 0 || bytes[23] != 0 || bytes[24] != 0;
             } else if version >= 17 && bytes.len() >= 23 {
                 prefs.bucket_tolerance = bytes[20];
                 prefs.magic_wand_tolerance = bytes[21];
@@ -908,14 +912,10 @@ impl AppPreferences {
                         prefs.sai2_layer_panel_width_split = decode_ratio_byte(bytes[31]);
                     }
                     if version >= 28 && bytes.len() >= 35 {
-                        prefs.spray_stroke_slider_range = decode_optional_slider_range(
-                            bytes[32],
-                            PenStrokeSliderRange::Huge,
-                        );
-                        prefs.eraser_stroke_slider_range = decode_optional_slider_range(
-                            bytes[33],
-                            PenStrokeSliderRange::Medium,
-                        );
+                        prefs.spray_stroke_slider_range =
+                            decode_optional_slider_range(bytes[32], PenStrokeSliderRange::Huge);
+                        prefs.eraser_stroke_slider_range =
+                            decode_optional_slider_range(bytes[33], PenStrokeSliderRange::Medium);
                     }
                     if version >= 23 {
                         if version >= 28 && bytes.len() >= 35 {
@@ -926,11 +926,11 @@ impl AppPreferences {
                     }
                     if version >= 24 {
                         if version >= 28 && bytes.len() >= 37 {
-                            prefs.spray_stroke_width = u16::from_le_bytes([bytes[35], bytes[36]])
-                                .clamp(1, 5000) as f64;
+                            prefs.spray_stroke_width =
+                                u16::from_le_bytes([bytes[35], bytes[36]]).clamp(1, 5000) as f64;
                         } else if version < 28 && bytes.len() >= 36 {
-                            prefs.spray_stroke_width = u16::from_le_bytes([bytes[34], bytes[35]])
-                                .clamp(1, 5000) as f64;
+                            prefs.spray_stroke_width =
+                                u16::from_le_bytes([bytes[34], bytes[35]]).clamp(1, 5000) as f64;
                         }
                     }
                     if version >= 28 && bytes.len() >= 43 {
@@ -941,7 +941,9 @@ impl AppPreferences {
                         prefs.eraser_stroke_width = if version >= 42 && bytes.len() >= 65 {
                             u16::from_le_bytes([bytes[63], bytes[64]]).clamp(1, 5000) as f64
                         } else {
-                            prefs.pen_stroke_width.clamp(ERASER_STROKE_MIN, ERASER_STROKE_MAX)
+                            prefs
+                                .pen_stroke_width
+                                .clamp(ERASER_STROKE_MIN, ERASER_STROKE_MAX)
                         };
                         if version >= 30 && bytes.len() >= 45 {
                             prefs.locale_override = LocaleOverride::from_u8(bytes[44]);
@@ -1001,8 +1003,9 @@ impl AppPreferences {
                         if version >= 27 && bytes.len() >= 42 {
                             prefs.primary_color =
                                 u32::from_le_bytes([bytes[38], bytes[39], bytes[40], bytes[41]]);
-                            prefs.eraser_stroke_width =
-                                prefs.pen_stroke_width.clamp(ERASER_STROKE_MIN, ERASER_STROKE_MAX);
+                            prefs.eraser_stroke_width = prefs
+                                .pen_stroke_width
+                                .clamp(ERASER_STROKE_MIN, ERASER_STROKE_MAX);
                         }
                     }
                 }
@@ -1023,7 +1026,8 @@ impl AppPreferences {
             prefs.theme_mode = ThemeMode::from_u8(bytes[5]);
         }
         if version >= 4 && bytes.len() >= 9 {
-            prefs.pen_stroke_width = (bytes[6].clamp(1, 60) as f64).clamp(PEN_STROKE_MIN, PEN_STROKE_MAX);
+            prefs.pen_stroke_width =
+                (bytes[6].clamp(1, 60) as f64).clamp(PEN_STROKE_MIN, PEN_STROKE_MAX);
             prefs.simulate_pen_pressure = bytes[7] != 0;
             prefs.pen_pressure_profile = StrokePressureProfile::from_u8(bytes[8]);
         }
@@ -1131,11 +1135,7 @@ fn encode_panel_extent(value: Option<f64>) -> u16 {
 
 fn decode_panel_extent(low: u8, high: u8) -> Option<f64> {
     let raw = u16::from_le_bytes([low, high]);
-    if raw == 0 {
-        None
-    } else {
-        Some(raw as f64)
-    }
+    if raw == 0 { None } else { Some(raw as f64) }
 }
 
 /// 将笔刷直径规范化到干净数值（`< 60.0` 按 `0.5` 步进吸附，`>= 60.0` 四舍五入为整数），消除 IEEE754 长尾浮点噪声。
@@ -1224,10 +1224,7 @@ fn decode_stylus_factor(value: u8, lower: f64, upper: f64) -> f64 {
     ((raw * 100.0).round() / 100.0).clamp(lower, upper)
 }
 
-fn encode_optional_slider_range(
-    value: PenStrokeSliderRange,
-    fallback: PenStrokeSliderRange,
-) -> u8 {
+fn encode_optional_slider_range(value: PenStrokeSliderRange, fallback: PenStrokeSliderRange) -> u8 {
     if value == fallback {
         0
     } else {
@@ -1235,10 +1232,7 @@ fn encode_optional_slider_range(
     }
 }
 
-fn decode_optional_slider_range(
-    raw: u8,
-    fallback: PenStrokeSliderRange,
-) -> PenStrokeSliderRange {
+fn decode_optional_slider_range(raw: u8, fallback: PenStrokeSliderRange) -> PenStrokeSliderRange {
     if raw == 0 {
         fallback
     } else {
@@ -1347,9 +1341,18 @@ mod appearance_tuning_tests {
     #[test]
     fn pen_stroke_width_and_ratio_byte_roundtrip_exact_without_float_tail() {
         // Specifically guard against 12.0 -> 12.000068945223807 regression.
-        assert_eq!(decode_pen_stroke_width_v10(encode_pen_stroke_width(12.0)), 12.0);
-        assert_eq!(decode_pen_stroke_width_v10(encode_pen_stroke_width(12.5)), 12.5);
-        assert_eq!(decode_pen_stroke_width_v10(encode_pen_stroke_width(42.5)), 42.5);
+        assert_eq!(
+            decode_pen_stroke_width_v10(encode_pen_stroke_width(12.0)),
+            12.0
+        );
+        assert_eq!(
+            decode_pen_stroke_width_v10(encode_pen_stroke_width(12.5)),
+            12.5
+        );
+        assert_eq!(
+            decode_pen_stroke_width_v10(encode_pen_stroke_width(42.5)),
+            42.5
+        );
 
         // Exhaustive check: every 0.5 step in 1.0..=60.0 round-trips identically.
         for half_steps in 2..=120 {

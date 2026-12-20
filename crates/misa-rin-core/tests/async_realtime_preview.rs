@@ -4,11 +4,12 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use misa_rin_core::{
+    MisaRinEngine,
     document::{
-        apply_filter_pixels, compute_filter_full_preview, filter_fast_preview_dimensions,
-        LayerOverflowBuffer,
+        LayerOverflowBuffer, apply_filter_pixels, compute_filter_full_preview,
+        filter_fast_preview_dimensions,
     },
-    mem_images, native_bridge, MisaRinEngine,
+    mem_images, native_bridge,
 };
 use misa_rin_protocol::misarin::{
     BakeAtmosphere, BakeGroundMaterial, BakePreset, BakeQuality, BakeResolution, Commands,
@@ -59,9 +60,7 @@ fn fill_test_pattern(pixels: &mut [u32], w: usize, h: usize) {
 
 #[test]
 fn async_filter_latest_wins_two_stage_non_modal_and_pixel_rev() {
-    let _guard = ASYNC_PREVIEW_LOCK
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
+    let _guard = ASYNC_PREVIEW_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let dir = temp_test_dir("latest_wins");
     let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
     engine.bind_native_bridge();
@@ -120,12 +119,10 @@ fn async_filter_latest_wins_two_stage_non_modal_and_pixel_rev() {
     assert!((engine.state().filter_session.gaussian_blur_radius - 22.0).abs() < 1e-6);
 
     // Confirm two-stage preview is enabled for 960x720 GaussianBlur.
-    assert!(filter_fast_preview_dimensions(
-        w as u32,
-        h as u32,
-        &engine.state().filter_session
-    )
-    .is_some());
+    assert!(
+        filter_fast_preview_dimensions(w as u32, h as u32, &engine.state().filter_session)
+            .is_some()
+    );
 
     // Wait for Stage-1 + 80ms settle + Stage-2 full-resolution completion.
     assert!(
@@ -173,9 +170,7 @@ fn async_filter_latest_wins_two_stage_non_modal_and_pixel_rev() {
 
 #[test]
 fn async_filter_mid_drag_commit_is_full_res_exact_and_undo_lossless() {
-    let _guard = ASYNC_PREVIEW_LOCK
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
+    let _guard = ASYNC_PREVIEW_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let dir = temp_test_dir("mid_drag_commit");
     let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
 
@@ -251,9 +246,7 @@ fn async_filter_mid_drag_commit_is_full_res_exact_and_undo_lossless() {
 
 #[test]
 fn async_filter_cancel_undo_and_tab_switch_prevent_stale_writeback() {
-    let _guard = ASYNC_PREVIEW_LOCK
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
+    let _guard = ASYNC_PREVIEW_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let dir = temp_test_dir("cancel_race");
     let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
 
@@ -329,9 +322,7 @@ fn async_filter_cancel_undo_and_tab_switch_prevent_stale_writeback() {
 
 #[test]
 fn per_pixel_filters_bbox_optimization_and_selection_mask_exact_parity() {
-    let _guard = ASYNC_PREVIEW_LOCK
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
+    let _guard = ASYNC_PREVIEW_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let (w, h) = (256u32, 256u32);
     let mut src = vec![0u32; (w * h) as usize];
     let bbox = Some((40u32, 60u32, 120u32, 140u32));
@@ -393,8 +384,7 @@ fn per_pixel_filters_bbox_optimization_and_selection_mask_exact_parity() {
         );
 
         // 2. Selection mask fusion must modify ONLY masked pixels and leave outside untouched.
-        let (masked_out, _) =
-            compute_filter_full_preview(&src, w, h, &session, bbox, Some(&mask));
+        let (masked_out, _) = compute_filter_full_preview(&src, w, h, &session, bbox, Some(&mask));
         for i in 0..src.len() {
             let expected = if mask[i] != 0 { full_ref[i] } else { src[i] };
             assert_eq!(
@@ -441,9 +431,7 @@ fn per_pixel_filters_bbox_optimization_and_selection_mask_exact_parity() {
 
 #[test]
 fn bedrock_bake_params_and_cube3d_all_params_async_preview() {
-    let _guard = ASYNC_PREVIEW_LOCK
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
+    let _guard = ASYNC_PREVIEW_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let dir = temp_test_dir("bedrock_cube3d");
     let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
     let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/plugins");
@@ -552,7 +540,8 @@ fn bedrock_bake_params_and_cube3d_all_params_async_preview() {
         engine.wake();
     }
     assert_ne!(
-        engine.state().bedrock.bake.last_baked_url.url, first_bake_url,
+        engine.state().bedrock.bake.last_baked_url.url,
+        first_bake_url,
         "再次修改 Bedrock 烘焙参数后应自动刷新 last_baked_url"
     );
 
@@ -618,9 +607,7 @@ fn bedrock_bake_params_and_cube3d_all_params_async_preview() {
 
 #[test]
 fn bedrock_progressive_atmosphere_presets_converge_with_valid_pixels() {
-    let _guard = ASYNC_PREVIEW_LOCK
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
+    let _guard = ASYNC_PREVIEW_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let dir = temp_test_dir("bedrock_atmospheres");
     let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
     let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/plugins");

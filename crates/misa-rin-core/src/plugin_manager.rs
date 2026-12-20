@@ -26,11 +26,11 @@ use misa_rin_protocol::misarin::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::plugin_detail::{resolve_repository_url, DetailFetchRequest, PluginDetailLoader};
+use crate::plugin_detail::{DetailFetchRequest, PluginDetailLoader, resolve_repository_url};
 use crate::plugin_store::{
+    LocalizedPluginMeta, PluginMediaManifest, PluginStoreClient, StoreJobEvent, StoreListing,
     canonical_plugin_locale, find_localized_field, find_localized_meta, format_size_label,
-    host_meets_min_version, is_newer_version, lookup_media_caption_in_meta, LocalizedPluginMeta,
-    PluginMediaManifest, PluginStoreClient, StoreJobEvent, StoreListing,
+    host_meets_min_version, is_newer_version, lookup_media_caption_in_meta,
 };
 use crate::{file_io, mem_images, native_bridge};
 
@@ -177,8 +177,12 @@ impl PluginManifest {
     }
 
     pub fn localized_readme(&self, locale: &str) -> Option<&str> {
-        self.localized_i18n_readme(locale)
-            .or_else(|| self.readme.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+        self.localized_i18n_readme(locale).or_else(|| {
+            self.readme
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
     }
 
     pub fn localized_menu_label<'a>(
@@ -781,8 +785,9 @@ impl PluginManager {
                     let cap = l
                         .localized_i18n_media_caption(&m.src, locale)
                         .or_else(|| {
-                            installed
-                                .and_then(|p| p.manifest.localized_i18n_media_caption(&m.src, locale))
+                            installed.and_then(|p| {
+                                p.manifest.localized_i18n_media_caption(&m.src, locale)
+                            })
                         })
                         .unwrap_or(fallback);
                     cloned.caption = cap.to_string();
@@ -795,9 +800,9 @@ impl PluginManager {
                 .iter()
                 .map(|m| {
                     let mut cloned = m.clone();
-                    let cap = p
-                        .manifest
-                        .localized_media_caption(&m.src, m.display_caption(), locale);
+                    let cap =
+                        p.manifest
+                            .localized_media_caption(&m.src, m.display_caption(), locale);
                     cloned.caption = cap.to_string();
                     cloned
                 })
@@ -1001,8 +1006,11 @@ impl PluginManager {
             }
             let mut files = Vec::new();
             collect_dir_files_recursive(root, root, &mut files);
-            let (pending, _, _) =
-                extract_brush_import_from_files(&plugin.manifest.id, &plugin.manifest.title, &files);
+            let (pending, _, _) = extract_brush_import_from_files(
+                &plugin.manifest.id,
+                &plugin.manifest.title,
+                &files,
+            );
             (!pending.brush_files.is_empty()).then_some(pending)
         }
         #[cfg(target_family = "wasm")]
@@ -1036,7 +1044,8 @@ impl PluginManager {
         #[cfg(not(target_family = "wasm"))]
         {
             if self.bundled_dir.is_dir() {
-                for plugin in scan_plugin_dir(&self.bundled_dir, PluginSource::Bundled, &self.persisted)
+                for plugin in
+                    scan_plugin_dir(&self.bundled_dir, PluginSource::Bundled, &self.persisted)
                 {
                     discovered.insert(plugin.manifest.id.clone(), plugin);
                 }
@@ -1107,7 +1116,9 @@ impl PluginManager {
             plugin.error_message.clear();
             self.pending_evals.retain(|e| e.plugin_id != plugin_id);
         }
-        self.persisted.enabled.insert(plugin_id.to_string(), enabled);
+        self.persisted
+            .enabled
+            .insert(plugin_id.to_string(), enabled);
         save_persisted_state(&self.state_file_path, &self.persisted);
         self.last_notice = if enabled {
             format!("已启用插件: {}", plugin.manifest.title)
@@ -1127,8 +1138,8 @@ impl PluginManager {
                 return Err("插件路径为空".to_string());
             }
             let file_name = file_io::display_name(trimmed);
-            let bytes = file_io::read_bytes(trimmed)
-                .map_err(|e| format!("读取本地插件包失败: {e}"))?;
+            let bytes =
+                file_io::read_bytes(trimmed).map_err(|e| format!("读取本地插件包失败: {e}"))?;
             return self.install_from_package_bytes(&bytes, Some(&file_name), None);
         }
         #[cfg(not(target_family = "wasm"))]
@@ -1189,8 +1200,8 @@ impl PluginManager {
                     .file_name()
                     .and_then(|s| s.to_str())
                     .map(ToString::to_string);
-                let bytes = std::fs::read(&resolved)
-                    .map_err(|e| format!("读取插件安装包失败: {e}"))?;
+                let bytes =
+                    std::fs::read(&resolved).map_err(|e| format!("读取插件安装包失败: {e}"))?;
                 let id = self.install_from_package_bytes(&bytes, file_name.as_deref(), None)?;
                 return Ok(id);
             }
@@ -1215,7 +1226,9 @@ impl PluginManager {
         expected_store: Option<&StoreListing>,
     ) -> Result<String, String> {
         // Check whether `bytes` is a single-file brush (.mrb / .kpp / .bundle / .myb) without pack.json/plugin.json.
-        if let Some(single_ext) = detect_single_brush_payload(bytes, source_file_name, expected_store) {
+        if let Some(single_ext) =
+            detect_single_brush_payload(bytes, source_file_name, expected_store)
+        {
             return self.install_single_brush_bytes(
                 bytes,
                 single_ext,
@@ -1234,7 +1247,8 @@ impl PluginManager {
             let is_brush = plugin.manifest.is_brush_package()
                 || expected_store.is_some_and(StoreListing::is_brush_package);
             if is_brush {
-                let (pending, _, _) = extract_brush_import_from_files(&id, &title, &extracted_files);
+                let (pending, _, _) =
+                    extract_brush_import_from_files(&id, &title, &extracted_files);
                 if !pending.brush_files.is_empty() {
                     self.pending_brush_imports.push(pending);
                 }
@@ -1333,9 +1347,11 @@ impl PluginManager {
             std::fs::create_dir_all(&self.user_plugins_dir)
                 .map_err(|e| format!("创建用户插件目录失败: {e}"))?;
             let dest_dir = self.user_plugins_dir.join(&manifest.id);
-            let staging_dir = self
-                .user_plugins_dir
-                .join(format!(".staging_{}_{}", manifest.id, std::process::id()));
+            let staging_dir = self.user_plugins_dir.join(format!(
+                ".staging_{}_{}",
+                manifest.id,
+                std::process::id()
+            ));
             let _ = std::fs::remove_dir_all(&staging_dir);
             std::fs::create_dir_all(&staging_dir)
                 .map_err(|e| format!("创建插件解压临时目录失败: {e}"))?;
@@ -1377,14 +1393,16 @@ impl PluginManager {
                             .to_string();
                         extracted_files.push((key, buf.clone()));
                     }
-                    std::fs::write(&out_path, buf)
-                        .map_err(|e| format!("写入插件文件失败: {e}"))?;
+                    std::fs::write(&out_path, buf).map_err(|e| format!("写入插件文件失败: {e}"))?;
                 }
             }
 
             if is_brush {
-                let (pending, _, _) =
-                    extract_brush_import_from_files(&manifest.id, &manifest.title, &extracted_files);
+                let (pending, _, _) = extract_brush_import_from_files(
+                    &manifest.id,
+                    &manifest.title,
+                    &extracted_files,
+                );
                 if !pending.brush_files.is_empty() {
                     self.pending_brush_imports.push(pending);
                 }
@@ -1485,7 +1503,10 @@ impl PluginManager {
             "minHostVersion": "0.7.0",
             "icon": icon_bytes.as_ref().map(|_| "icon.png"),
         });
-        if let Some(store_i18n) = expected_store.filter(|s| !s.i18n.is_empty()).map(|s| &s.i18n) {
+        if let Some(store_i18n) = expected_store
+            .filter(|s| !s.i18n.is_empty())
+            .map(|s| &s.i18n)
+        {
             if let Ok(val) = serde_json::to_value(store_i18n) {
                 pack_json["i18n"] = val;
             }
@@ -1502,8 +1523,7 @@ impl PluginManager {
                 std::fs::remove_dir_all(&dest_dir)
                     .map_err(|e| format!("清理旧笔刷包目录失败: {e}"))?;
             }
-            std::fs::create_dir_all(&dest_dir)
-                .map_err(|e| format!("创建笔刷包目录失败: {e}"))?;
+            std::fs::create_dir_all(&dest_dir).map_err(|e| format!("创建笔刷包目录失败: {e}"))?;
             std::fs::write(dest_dir.join("pack.json"), &pack_json_bytes)
                 .map_err(|e| format!("写入笔刷包清单失败: {e}"))?;
             std::fs::write(dest_dir.join(&base_file_name), bytes)
@@ -1569,8 +1589,7 @@ impl PluginManager {
         #[cfg(not(target_family = "wasm"))]
         if let Some(dir) = root_dir {
             if dir.starts_with(&self.user_plugins_dir) && dir.is_dir() {
-                std::fs::remove_dir_all(&dir)
-                    .map_err(|e| format!("删除插件目录失败: {e}"))?;
+                std::fs::remove_dir_all(&dir).map_err(|e| format!("删除插件目录失败: {e}"))?;
             }
         }
         #[cfg(target_family = "wasm")]
@@ -1616,7 +1635,8 @@ impl PluginManager {
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner());
             if rt_guard.is_none() {
-                let policy = build_plugin_cli_policy(&plugin.manifest.id, &plugin.manifest.permissions);
+                let policy =
+                    build_plugin_cli_policy(&plugin.manifest.id, &plugin.manifest.permissions);
                 let ctx = bern::script::Context::with_policy(policy)
                     .map_err(|e| format!("无法初始化插件 JS 运行时 ({plugin_id}): {e}"))?;
                 *rt_guard = Some(PluginJsRuntime {
@@ -1626,7 +1646,8 @@ impl PluginManager {
             }
             let rt = rt_guard.as_mut().expect("plugin JS runtime initialized");
 
-            let pid_json = serde_json::to_string(&plugin.manifest.id).unwrap_or_else(|_| "\"\"".into());
+            let pid_json =
+                serde_json::to_string(&plugin.manifest.id).unwrap_or_else(|_| "\"\"".into());
             let hook_json = serde_json::to_string(hook_name).unwrap_or_else(|_| "\"\"".into());
             let args_json = serde_json::to_string(&args).unwrap_or_else(|_| "[]".into());
 
@@ -1757,7 +1778,9 @@ impl PluginManager {
                             installed_plugins_changed = true;
                         }
                         Err(err) => {
-                            self.store.item_errors.insert(listing.id.clone(), err.clone());
+                            self.store
+                                .item_errors
+                                .insert(listing.id.clone(), err.clone());
                             self.last_notice = format!("安装插件失败: {err}");
                         }
                     }
@@ -1816,7 +1839,10 @@ impl PluginManager {
             match Pin::new(&mut item.eval).poll(&mut cx) {
                 Poll::Pending => remaining.push(item),
                 Poll::Ready(Ok(_)) => {
-                    if let Some(p) = self.plugins.iter_mut().find(|p| p.manifest.id == item.plugin_id)
+                    if let Some(p) = self
+                        .plugins
+                        .iter_mut()
+                        .find(|p| p.manifest.id == item.plugin_id)
                     {
                         if p.has_error {
                             p.has_error = false;
@@ -1826,8 +1852,14 @@ impl PluginManager {
                     }
                 }
                 Poll::Ready(Err(err)) => {
-                    let msg = format!("插件 {} 执行 {} 失败: {err}", item.plugin_id, item.hook_name);
-                    if let Some(p) = self.plugins.iter_mut().find(|p| p.manifest.id == item.plugin_id)
+                    let msg = format!(
+                        "插件 {} 执行 {} 失败: {err}",
+                        item.plugin_id, item.hook_name
+                    );
+                    if let Some(p) = self
+                        .plugins
+                        .iter_mut()
+                        .find(|p| p.manifest.id == item.plugin_id)
                     {
                         p.has_error = true;
                         p.error_message = msg.clone();
@@ -1858,11 +1890,7 @@ impl PluginManager {
         let locale = self.locale.as_str();
 
         for p in &self.plugins {
-            let store_match = self
-                .store
-                .listings
-                .iter()
-                .find(|l| l.id == p.manifest.id);
+            let store_match = self.store.listings.iter().find(|l| l.id == p.manifest.id);
 
             let menus: Vec<PluginMenuEntryState> = p
                 .manifest
@@ -2147,7 +2175,9 @@ impl PluginManager {
                     let label = p
                         .manifest
                         .localized_i18n_menu_label(&m.id, locale)
-                        .or_else(|| listing.and_then(|l| l.localized_i18n_menu_label(&m.id, locale)))
+                        .or_else(|| {
+                            listing.and_then(|l| l.localized_i18n_menu_label(&m.id, locale))
+                        })
                         .unwrap_or(m.label.as_str())
                         .to_string();
                     PluginMenuEntryState {
@@ -2660,7 +2690,9 @@ pub fn sanitize_brush_pack_id(raw: &str) -> String {
     if trimmed.is_empty() {
         "brush_pack".to_string()
     } else if trimmed.len() > 64 {
-        trimmed[..64].trim_matches(|c| c == '_' || c == '-').to_string()
+        trimmed[..64]
+            .trim_matches(|c| c == '_' || c == '-')
+            .to_string()
     } else {
         trimmed
     }
@@ -2757,7 +2789,10 @@ fn detect_single_brush_payload(
         return Some("mrb");
     }
     if bytes.len() >= 8 && &bytes[..4] == b"\x89PNG" {
-        if ext_hint == "kpp" || kind_hint == "brush_kpp" || expected_store.is_some_and(StoreListing::is_brush_package) {
+        if ext_hint == "kpp"
+            || kind_hint == "brush_kpp"
+            || expected_store.is_some_and(StoreListing::is_brush_package)
+        {
             return Some("kpp");
         }
         return Some("kpp");
@@ -2766,7 +2801,10 @@ fn detect_single_brush_payload(
         if zip_has_plugin_manifest(bytes) {
             return None;
         }
-        if ext_hint == "bundle" || kind_hint == "brush_bundle" || count_brushes_in_bundle_zip(bytes) > 0 {
+        if ext_hint == "bundle"
+            || kind_hint == "brush_bundle"
+            || count_brushes_in_bundle_zip(bytes) > 0
+        {
             return Some("bundle");
         }
         if ext_hint == "mrb" || kind_hint == "brush_mrb" {
@@ -2777,7 +2815,10 @@ fn detect_single_brush_payload(
         }
         return None;
     }
-    let first_non_ws = trimmed_bom.iter().copied().find(|b| !b.is_ascii_whitespace());
+    let first_non_ws = trimmed_bom
+        .iter()
+        .copied()
+        .find(|b| !b.is_ascii_whitespace());
     if first_non_ws == Some(b'{') && (ext_hint == "myb" || kind_hint == "brush_myb") {
         return Some("myb");
     }
@@ -3042,7 +3083,8 @@ mod vfs_tests {
 
         // Verify localized_pack_title
         assert_eq!(
-            mgr.localized_pack_title("demo-brush-pack", "zh-Hans").as_deref(),
+            mgr.localized_pack_title("demo-brush-pack", "zh-Hans")
+                .as_deref(),
             Some("经典笔刷包")
         );
         assert_eq!(

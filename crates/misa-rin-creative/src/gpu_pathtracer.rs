@@ -9,7 +9,7 @@ use crate::bedrock_pathtracer::{
     SkyEnvironmentKind, ViewCamera,
 };
 use crate::bedrock_renderer::{
-    RenderViewMode, CAMERA_ZOOM_MAX, CAMERA_ZOOM_MIN, GRID_VIEW_FILL_RATIO, SINGLE_VIEW_FILL_RATIO,
+    CAMERA_ZOOM_MAX, CAMERA_ZOOM_MIN, GRID_VIEW_FILL_RATIO, RenderViewMode, SINGLE_VIEW_FILL_RATIO,
 };
 use std::f64::consts::FRAC_PI_2;
 use std::ffi::c_void;
@@ -372,11 +372,7 @@ impl GpuPathTraceScenePacket {
             .map(|(idx, node)| GpuBvhNode::from_cpu(idx, node))
             .collect();
 
-        let triangles: Vec<GpuTriangle> = bvh
-            .triangles
-            .iter()
-            .map(GpuTriangle::from_cpu)
-            .collect();
+        let triangles: Vec<GpuTriangle> = bvh.triangles.iter().map(GpuTriangle::from_cpu).collect();
 
         // 若模型未绑定皮肤纹理，提供 1×1 默认灰占位（与 CPU 无纹理默认线性色 [0.58, 0.60, 0.64] 对应 sRGB [200, 203, 209, 255]）
         // 并将 u_scale/v_scale 置 0，确保任意 UV 均命中有效像素且 GPU 无需创建 0×0 纹理。
@@ -398,28 +394,25 @@ impl GpuPathTraceScenePacket {
             };
 
         let env = session.env_map();
-        let (env_rgba32f, env_width, env_height) = if env.width > 0
-            && env.height > 0
-            && env.pixels.len() == env.width * env.height
-        {
-            let mut buf = Vec::with_capacity(env.pixels.len() * 4);
-            for &[r, g, b] in &env.pixels {
-                buf.push(r);
-                buf.push(g);
-                buf.push(b);
-                buf.push(1.0);
-            }
-            (buf, env.width as u32, env.height as u32)
-        } else {
-            (vec![0.0, 0.0, 0.0, 1.0], 1, 1)
-        };
+        let (env_rgba32f, env_width, env_height) =
+            if env.width > 0 && env.height > 0 && env.pixels.len() == env.width * env.height {
+                let mut buf = Vec::with_capacity(env.pixels.len() * 4);
+                for &[r, g, b] in &env.pixels {
+                    buf.push(r);
+                    buf.push(g);
+                    buf.push(b);
+                    buf.push(1.0);
+                }
+                (buf, env.width as u32, env.height as u32)
+            } else {
+                (vec![0.0, 0.0, 0.0, 1.0], 1, 1)
+            };
 
         let mut lights = [GpuAreaLight::default(); GPU_MAX_AREA_LIGHTS];
         let light_count = env.lights.len().min(GPU_MAX_AREA_LIGHTS);
         for (dst, src) in lights.iter_mut().zip(env.lights.iter().take(light_count)) {
-            let luma = src.irradiance.x * 0.2126
-                + src.irradiance.y * 0.7152
-                + src.irradiance.z * 0.0722;
+            let luma =
+                src.irradiance.x * 0.2126 + src.irradiance.y * 0.7152 + src.irradiance.z * 0.0722;
             *dst = GpuAreaLight {
                 dir: src.dir.to_array(),
                 angular_radius: src.angular_radius,
@@ -498,19 +491,10 @@ impl GpuPathTraceScenePacket {
             lights,
         };
 
-        let scene_hash = compute_scene_hash(
-            &bvh_nodes,
-            &triangles,
-            &skin_rgba,
-            skin_width,
-            skin_height,
-        );
-        let env_hash = compute_env_hash(
-            &env_rgba32f,
-            env_width,
-            env_height,
-            &lights[..light_count],
-        );
+        let scene_hash =
+            compute_scene_hash(&bvh_nodes, &triangles, &skin_rgba, skin_width, skin_height);
+        let env_hash =
+            compute_env_hash(&env_rgba32f, env_width, env_height, &lights[..light_count]);
 
         let base_fill_ratio = match opts.view_mode {
             RenderViewMode::Single => SINGLE_VIEW_FILL_RATIO,
@@ -842,7 +826,7 @@ fn compute_env_hash(
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 mod native_ffi {
     use super::{GpuBvhNode, GpuPathTraceUniforms, GpuTriangle};
-    use std::ffi::{c_char, c_void, CStr};
+    use std::ffi::{CStr, c_char, c_void};
 
     unsafe extern "C" {
         fn misarin_gpu_pt_is_available() -> i32;
@@ -1108,11 +1092,7 @@ impl GpuPathTracerContext {
     }
 
     /// 执行一批次 GPU 蒙特卡洛路径追踪采样，并将后处理结果写回直通 RGBA8 缓冲 `out_rgba`。
-    pub fn render_batch(
-        &mut self,
-        uniforms: &GpuPathTraceUniforms,
-        out_rgba: &mut [u8],
-    ) -> bool {
+    pub fn render_batch(&mut self, uniforms: &GpuPathTraceUniforms, out_rgba: &mut [u8]) -> bool {
         if self.raw.is_null() || uniforms.width == 0 || uniforms.height == 0 {
             return false;
         }
@@ -1161,11 +1141,7 @@ static SHARED_GPU_CTX: OnceLock<Mutex<Option<GpuPathTracerContext>>> = OnceLock:
 #[inline]
 pub fn gpu_safe_batch_spp(width: u32, height: u32) -> u32 {
     let pixels = (width as u64).saturating_mul(height as u64);
-    if pixels >= 3_000_000 {
-        8
-    } else {
-        16
-    }
+    if pixels >= 3_000_000 { 8 } else { 16 }
 }
 
 /// 在进程级共享 `GpuPathTracerContext` 上执行回调 `f`。
@@ -1194,7 +1170,7 @@ pub fn try_with_shared_gpu_context<R>(f: impl FnOnce(&mut GpuPathTracerContext) 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bedrock_model::{build_bedrock_model_mesh, BedrockGeometryModel};
+    use crate::bedrock_model::{BedrockGeometryModel, build_bedrock_model_mesh};
     use crate::bedrock_renderer::TextureView;
     use glam::Vec3;
     use std::path::PathBuf;
@@ -1283,11 +1259,16 @@ mod tests {
         let cpu_cam = &session.cameras()[0];
         let u = &packet.uniforms;
         let aspect = u.width as f32 / u.height as f32;
-        for &(px, py) in &[(0.5f32, 0.5f32), (160.0, 90.0), (319.5, 179.5), (73.25, 141.75)] {
+        for &(px, py) in &[
+            (0.5f32, 0.5f32),
+            (160.0, 90.0),
+            (319.5, 179.5),
+            (73.25, 141.75),
+        ] {
             let cpu_ndc_x = (px - cpu_cam.width as f32 * 0.5) / cpu_cam.effective_focal_px;
             let cpu_ndc_y = (cpu_cam.height as f32 * 0.5 - py) / cpu_cam.effective_focal_px;
-            let cpu_dir = (cpu_cam.right * cpu_ndc_x + cpu_cam.up * cpu_ndc_y + cpu_cam.forward)
-                .normalize();
+            let cpu_dir =
+                (cpu_cam.right * cpu_ndc_x + cpu_cam.up * cpu_ndc_y + cpu_cam.forward).normalize();
 
             let sx = ((px / u.width as f32) * 2.0 - 1.0) * aspect * u.fov_tan_half;
             let sy = (1.0 - (py / u.height as f32) * 2.0) * u.fov_tan_half;
@@ -1383,7 +1364,10 @@ mod tests {
                 "macOS Metal GPU path tracer should be available"
             );
             let reused_ok = try_with_shared_gpu_context(|ctx| !ctx.raw.is_null()).unwrap_or(false);
-            assert!(reused_ok, "shared GPU context pool should lazily initialize");
+            assert!(
+                reused_ok,
+                "shared GPU context pool should lazily initialize"
+            );
             let second_ok = try_with_shared_gpu_context(|ctx| !ctx.raw.is_null()).unwrap_or(false);
             assert!(second_ok, "shared GPU context pool should reuse context");
         }
@@ -1487,9 +1471,11 @@ mod tests {
         assert_eq!(session.accumulated_samples(), 24);
         let (pw, ph, prog_rgba) = session.resolve_rgba();
         assert_eq!((pw, ph), (160, 96));
-        assert!(prog_rgba
-            .chunks_exact(4)
-            .any(|px| px[0] > 20 || px[1] > 20 || px[2] > 20));
+        assert!(
+            prog_rgba
+                .chunks_exact(4)
+                .any(|px| px[0] > 20 || px[1] > 20 || px[2] > 20)
+        );
 
         let cancel = AtomicBool::new(true);
         assert!(!session.render_samples_with_gpu(&mut gpu_ctx, 8, Some(&cancel)));

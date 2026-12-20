@@ -11,8 +11,8 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 use misa_rin_core::{
-    misarin_bridge_ref_eyedrop, misarin_bridge_ref_revision, misarin_bridge_ref_rgba,
-    misarin_bridge_ref_view_update, MisaRinEngine,
+    MisaRinEngine, misarin_bridge_ref_eyedrop, misarin_bridge_ref_revision,
+    misarin_bridge_ref_rgba, misarin_bridge_ref_view_update,
 };
 use misa_rin_formats::export::encode_png_rgba;
 use misa_rin_protocol::misarin::{Commands, Engine};
@@ -72,7 +72,9 @@ fn test_reference_snapshot_import_switch_zoom_reset_and_close() {
 
     // 1. Canvas snapshot creation
     let rev0 = misarin_bridge_ref_revision();
-    engine.add_reference_from_canvas().expect("add canvas snapshot");
+    engine
+        .add_reference_from_canvas()
+        .expect("add canvas snapshot");
     let s1 = engine.state();
     assert_eq!(s1.reference_cards.len(), 1);
     let snap_id = s1.reference_cards[0].id.clone();
@@ -89,7 +91,9 @@ fn test_reference_snapshot_import_switch_zoom_reset_and_close() {
     write_quadrant_png(&png_path);
     let png_str = png_path.to_string_lossy().to_string();
 
-    engine.import_reference_image(png_str.clone()).expect("first import");
+    engine
+        .import_reference_image(png_str.clone())
+        .expect("first import");
     let s2 = engine.state();
     assert_eq!(s2.reference_cards.len(), 2);
     let imp1_id = s2.reference_cards[1].id.clone();
@@ -98,7 +102,9 @@ fn test_reference_snapshot_import_switch_zoom_reset_and_close() {
     assert_eq!(s2.reference_cards[1].img_width, 4);
     assert_eq!(s2.reference_cards[1].img_height, 4);
 
-    engine.import_reference_image(png_str).expect("repeated same-path import");
+    engine
+        .import_reference_image(png_str)
+        .expect("repeated same-path import");
     let s3 = engine.state();
     assert_eq!(s3.reference_cards.len(), 3);
     let imp2_id = s3.reference_cards[2].id.clone();
@@ -107,7 +113,9 @@ fn test_reference_snapshot_import_switch_zoom_reset_and_close() {
     assert_eq!(s3.panels.reference_open_revision, 3);
 
     // 3. Multi-card switch
-    engine.select_reference_card(snap_id.clone()).expect("select snapshot card");
+    engine
+        .select_reference_card(snap_id.clone())
+        .expect("select snapshot card");
     let s4 = engine.state();
     assert_eq!(s4.active_reference_id, snap_id);
     assert_eq!(s4.active_reference_width, s4.canvas_width);
@@ -115,10 +123,14 @@ fn test_reference_snapshot_import_switch_zoom_reset_and_close() {
     assert!(engine.select_reference_card("missing_card".into()).is_err());
 
     // 4. Zoom clamping (0.35..=8.0) & reset
-    engine.zoom_reference_card(snap_id.clone(), 0.01).expect("zoom min clamp");
+    engine
+        .zoom_reference_card(snap_id.clone(), 0.01)
+        .expect("zoom min clamp");
     assert!((engine.state().active_reference_zoom - 0.35).abs() < 1e-6);
 
-    engine.zoom_reference_card(snap_id.clone(), 100.0).expect("zoom max clamp");
+    engine
+        .zoom_reference_card(snap_id.clone(), 100.0)
+        .expect("zoom max clamp");
     assert!((engine.state().active_reference_zoom - 8.0).abs() < 1e-6);
 
     assert!(engine.zoom_reference_card(snap_id.clone(), 0.0).is_err());
@@ -132,14 +144,18 @@ fn test_reference_snapshot_import_switch_zoom_reset_and_close() {
     assert!((s5.active_reference_pan_x - 42.0).abs() < 1e-6);
     assert!((s5.active_reference_pan_y + 18.0).abs() < 1e-6);
 
-    engine.reset_reference_card_view(snap_id.clone()).expect("reset view");
+    engine
+        .reset_reference_card_view(snap_id.clone())
+        .expect("reset view");
     let s6 = engine.state();
     assert!((s6.active_reference_zoom - 1.0).abs() < 1e-6);
     assert!(s6.active_reference_pan_x.abs() < 1e-6);
     assert!(s6.active_reference_pan_y.abs() < 1e-6);
 
     // 5. Closing active card falls back to last remaining card; closing all clears active_reference_id
-    engine.close_reference_card(snap_id).expect("close active snapshot");
+    engine
+        .close_reference_card(snap_id)
+        .expect("close active snapshot");
     let s7 = engine.state();
     assert_eq!(s7.reference_cards.len(), 2);
     assert_eq!(s7.active_reference_id, imp2_id);
@@ -149,7 +165,9 @@ fn test_reference_snapshot_import_switch_zoom_reset_and_close() {
     assert_eq!(s8.reference_cards.len(), 1);
     assert_eq!(s8.active_reference_id, imp1_id);
 
-    engine.close_reference_card(imp1_id).expect("close last card");
+    engine
+        .close_reference_card(imp1_id)
+        .expect("close last card");
     let s9 = engine.state();
     assert!(s9.reference_cards.is_empty());
     assert!(s9.active_reference_id.is_empty());
@@ -221,9 +239,18 @@ fn test_reference_eyedrop_preview_vs_commit_and_native_bridge() {
     );
     assert_eq!(written, 64);
     assert_eq!(&rgba[0..4], &[255, 0, 0, 255]); // TL red
-    assert_eq!(&rgba[(0 * 4 + 3) * 4..(0 * 4 + 3) * 4 + 4], &[0, 255, 0, 255]); // TR green
-    assert_eq!(&rgba[(3 * 4 + 0) * 4..(3 * 4 + 0) * 4 + 4], &[0, 0, 255, 255]); // BL blue
-    assert_eq!(&rgba[(3 * 4 + 3) * 4..(3 * 4 + 3) * 4 + 4], &[255, 255, 0, 255]); // BR yellow
+    assert_eq!(
+        &rgba[(0 * 4 + 3) * 4..(0 * 4 + 3) * 4 + 4],
+        &[0, 255, 0, 255]
+    ); // TR green
+    assert_eq!(
+        &rgba[(3 * 4 + 0) * 4..(3 * 4 + 0) * 4 + 4],
+        &[0, 0, 255, 255]
+    ); // BL blue
+    assert_eq!(
+        &rgba[(3 * 4 + 3) * 4..(3 * 4 + 3) * 4 + 4],
+        &[255, 255, 0, 255]
+    ); // BR yellow
 
     // 4. Native bridge view update (with zoom clamping) + wake() publish loop
     let updated = misarin_bridge_ref_view_update(std::ptr::null(), 0, 99.0, 15.5, -22.5);
@@ -327,7 +354,10 @@ fn test_live_canvas_reference_updates_in_realtime_and_freezes_on_doc_close() {
     );
     assert_eq!(n1, 16 * 16 * 4);
     assert_eq!(rev, rev_after_draw);
-    assert_eq!(&buf[(8 * 16 + 8) * 4..(8 * 16 + 8) * 4 + 4], &[255, 0, 170, 255]);
+    assert_eq!(
+        &buf[(8 * 16 + 8) * 4..(8 * 16 + 8) * 4 + 4],
+        &[255, 0, 170, 255]
+    );
 
     // 3. Eyedropper on the reference card must sample the updated magenta color.
     engine

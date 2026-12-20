@@ -7,14 +7,14 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use bern::media::MediaSource;
 use misa_rin_creative::{
-    composite_paint_sublayers, default_scene3d_camera_presets, extract_scene3d_lt_layers,
-    recomposite_scene3d_from_gbuffer, render_scene3d_frame, render_scene3d_frame_interactive_into,
-    render_scene3d_quad_view, render_scene3d_scene_graph,
-    render_scene3d_scene_graph_interactive_into, Point2, Scene3dAsset, Scene3dAttachAnchor,
-    Scene3dCamera, Scene3dCompositeNode, Scene3dFaceMixer, Scene3dFacialFeatures,
-    Scene3dFeaturePart, Scene3dFeatureSide, Scene3dGBuffer, Scene3dGizmoMode, Scene3dGuideMode,
-    Scene3dLtParams, Scene3dNodeTransform, Scene3dPaintSublayer, Scene3dProxyMode,
-    Scene3dRenderParams, Scene3dShadingMode, Scene3dToneDotStyle,
+    Point2, Scene3dAsset, Scene3dAttachAnchor, Scene3dCamera, Scene3dCompositeNode,
+    Scene3dFaceMixer, Scene3dFacialFeatures, Scene3dFeaturePart, Scene3dFeatureSide,
+    Scene3dGBuffer, Scene3dGizmoMode, Scene3dGuideMode, Scene3dLtParams, Scene3dNodeTransform,
+    Scene3dPaintSublayer, Scene3dProxyMode, Scene3dRenderParams, Scene3dShadingMode,
+    Scene3dToneDotStyle, composite_paint_sublayers, default_scene3d_camera_presets,
+    extract_scene3d_lt_layers, recomposite_scene3d_from_gbuffer, render_scene3d_frame,
+    render_scene3d_frame_interactive_into, render_scene3d_quad_view, render_scene3d_scene_graph,
+    render_scene3d_scene_graph_interactive_into,
 };
 use misa_rin_formats::rin::{CanvasScene3dData, CanvasScene3dPaintLayer};
 use misa_rin_protocol::misarin::{
@@ -386,18 +386,19 @@ pub fn apply_facial_feature_param(
         }
         Scene3dFeaturePart::Eyebrows => {
             let v = value.clamp(-1.0, 1.0);
-            let apply_one = |s: &mut misa_rin_creative::Scene3dBrowSideParams| -> Result<bool, String> {
-                let c = match key.as_str() {
-                    "pos_y" | "v0" => set_f32(&mut s.pos_y, v),
-                    "pos_x" | "v1" => set_f32(&mut s.pos_x, v),
-                    "pos_z" | "v2" => set_f32(&mut s.pos_z, v),
-                    "size" | "v3" => set_f32(&mut s.size, v),
-                    "angle" | "v4" => set_f32(&mut s.angle, v),
-                    "curve" | "v5" => set_f32(&mut s.curve, v),
-                    _ => return Err(format!("未知的眉毛参数: {param}")),
+            let apply_one =
+                |s: &mut misa_rin_creative::Scene3dBrowSideParams| -> Result<bool, String> {
+                    let c = match key.as_str() {
+                        "pos_y" | "v0" => set_f32(&mut s.pos_y, v),
+                        "pos_x" | "v1" => set_f32(&mut s.pos_x, v),
+                        "pos_z" | "v2" => set_f32(&mut s.pos_z, v),
+                        "size" | "v3" => set_f32(&mut s.size, v),
+                        "angle" | "v4" => set_f32(&mut s.angle, v),
+                        "curve" | "v5" => set_f32(&mut s.curve, v),
+                        _ => return Err(format!("未知的眉毛参数: {param}")),
+                    };
+                    Ok(c)
                 };
-                Ok(c)
-            };
             match side {
                 Scene3dFeatureSide::Both => {
                     let c1 = apply_one(&mut f.eyebrows.left)?;
@@ -410,18 +411,19 @@ pub fn apply_facial_feature_param(
         }
         Scene3dFeaturePart::Eyes => {
             let v = value.clamp(-1.0, 1.0);
-            let apply_one = |s: &mut misa_rin_creative::Scene3dEyeSideParams| -> Result<bool, String> {
-                let c = match key.as_str() {
-                    "pos_y" | "v0" => set_f32(&mut s.pos_y, v),
-                    "pos_x" | "v1" => set_f32(&mut s.pos_x, v),
-                    "pos_z" | "v2" => set_f32(&mut s.pos_z, v),
-                    "size" | "v3" => set_f32(&mut s.size, v),
-                    "angle" | "v4" => set_f32(&mut s.angle, v),
-                    "openness" | "v5" => set_f32(&mut s.openness, v),
-                    _ => return Err(format!("未知的眼睛参数: {param}")),
+            let apply_one =
+                |s: &mut misa_rin_creative::Scene3dEyeSideParams| -> Result<bool, String> {
+                    let c = match key.as_str() {
+                        "pos_y" | "v0" => set_f32(&mut s.pos_y, v),
+                        "pos_x" | "v1" => set_f32(&mut s.pos_x, v),
+                        "pos_z" | "v2" => set_f32(&mut s.pos_z, v),
+                        "size" | "v3" => set_f32(&mut s.size, v),
+                        "angle" | "v4" => set_f32(&mut s.angle, v),
+                        "openness" | "v5" => set_f32(&mut s.openness, v),
+                        _ => return Err(format!("未知的眼睛参数: {param}")),
+                    };
+                    Ok(c)
                 };
-                Ok(c)
-            };
             match side {
                 Scene3dFeatureSide::Both => {
                     let c1 = apply_one(&mut f.eyes.left)?;
@@ -458,16 +460,17 @@ pub fn apply_facial_feature_param(
         }
         Scene3dFeaturePart::Ears => {
             let v = value.clamp(-1.0, 1.0);
-            let apply_one = |s: &mut misa_rin_creative::Scene3dEarSideParams| -> Result<bool, String> {
-                let c = match key.as_str() {
-                    "pos_y" | "v0" => set_f32(&mut s.pos_y, v),
-                    "size" | "v1" => set_f32(&mut s.size, v),
-                    "angle" | "v2" => set_f32(&mut s.angle, v),
-                    "flare" | "v3" => set_f32(&mut s.flare, v),
-                    _ => return Err(format!("未知的耳朵参数: {param}")),
+            let apply_one =
+                |s: &mut misa_rin_creative::Scene3dEarSideParams| -> Result<bool, String> {
+                    let c = match key.as_str() {
+                        "pos_y" | "v0" => set_f32(&mut s.pos_y, v),
+                        "size" | "v1" => set_f32(&mut s.size, v),
+                        "angle" | "v2" => set_f32(&mut s.angle, v),
+                        "flare" | "v3" => set_f32(&mut s.flare, v),
+                        _ => return Err(format!("未知的耳朵参数: {param}")),
+                    };
+                    Ok(c)
                 };
-                Ok(c)
-            };
             match side {
                 Scene3dFeatureSide::Both => {
                     let c1 = apply_one(&mut f.ears.left)?;
@@ -542,10 +545,7 @@ pub fn normalize_meta_json_bytes(raw: &[u8]) -> (Vec<u8>, NormalizedMetaExtras) 
                 obj.insert("name".to_string(), serde_json::Value::String(d));
             }
         }
-        if let Some(res) = obj
-            .get("default_paint_resolution")
-            .and_then(|v| v.as_u64())
-        {
+        if let Some(res) = obj.get("default_paint_resolution").and_then(|v| v.as_u64()) {
             extras.default_paint_resolution = Some((res as u32).clamp(256, 4096));
         }
 
@@ -1017,7 +1017,8 @@ impl Scene3dLayerState {
     /// 构建多节点场景图渲染列表（自动处理全身人偶父节点 + 主人头 + 任意挂点配件）。
     pub fn build_composite_nodes<'a>(&'a self) -> Option<Vec<Scene3dCompositeNode<'a>>> {
         let primary_asset = self.asset.as_ref()?;
-        let mut nodes: Vec<Scene3dCompositeNode<'a>> = Vec::with_capacity(self.extra_nodes.len() + 1);
+        let mut nodes: Vec<Scene3dCompositeNode<'a>> =
+            Vec::with_capacity(self.extra_nodes.len() + 1);
         let mut id_to_idx: HashMap<&str, usize> = HashMap::new();
 
         // 1. 若有父级全身人偶节点，先放入根节点 0
@@ -1085,7 +1086,13 @@ impl Scene3dLayerState {
         self.paint_layers
             .iter()
             .position(|l| l.id == self.active_paint_layer_id)
-            .or_else(|| if self.paint_layers.is_empty() { None } else { Some(0) })
+            .or_else(|| {
+                if self.paint_layers.is_empty() {
+                    None
+                } else {
+                    Some(0)
+                }
+            })
     }
 
     pub fn ensure_valid_active_sublayer(&mut self) {
@@ -1500,7 +1507,13 @@ impl Scene3dLayerState {
             .collect();
 
         let mut composited = Vec::new();
-        composite_paint_sublayers(&paint_layers, paint_width, paint_height, None, &mut composited);
+        composite_paint_sublayers(
+            &paint_layers,
+            paint_width,
+            paint_height,
+            None,
+            &mut composited,
+        );
         let paint_has_pixels = composited.iter().any(|&p| (p >> 24) != 0);
 
         let mut state = Self {
@@ -1630,9 +1643,7 @@ impl Scene3dLayerState {
                 true
             }
             Err(err) => {
-                log::warn!(
-                    "[scene3d] Failed to parse plugin GLB ({plugin_id}/{asset_rel}): {err}"
-                );
+                log::warn!("[scene3d] Failed to parse plugin GLB ({plugin_id}/{asset_rel}): {err}");
                 self.missing_asset = true;
                 false
             }
@@ -2159,7 +2170,9 @@ pub fn union_xywh(
     b: Option<(u32, u32, u32, u32)>,
 ) -> Option<(u32, u32, u32, u32)> {
     match (a, b) {
-        (Some((ax, ay, aw, ah)), Some((bx, by, bw, bh))) if aw > 0 && ah > 0 && bw > 0 && bh > 0 => {
+        (Some((ax, ay, aw, ah)), Some((bx, by, bw, bh)))
+            if aw > 0 && ah > 0 && bw > 0 && bh > 0 =>
+        {
             let x0 = ax.min(bx);
             let y0 = ay.min(by);
             let x1 = ax.saturating_add(aw).max(bx.saturating_add(bw));
@@ -2315,9 +2328,9 @@ impl crate::core_state::CoreState {
             default_sublayers,
         );
         let history_limit = self.prefs.history_limit as usize;
-        let layer_id = self
-            .active_doc_mut()
-            .insert_3d_layer(display_name.clone(), state, history_limit);
+        let layer_id =
+            self.active_doc_mut()
+                .insert_3d_layer(display_name.clone(), state, history_limit);
         self.scene3d_preview_initial_meta = None;
         self.schedule_thumbnail_refresh();
         self.status_notice = format!("已导入 3D 图层: {display_name}");
@@ -2416,9 +2429,9 @@ impl crate::core_state::CoreState {
         );
 
         let history_limit = self.prefs.history_limit as usize;
-        let layer_id = self
-            .active_doc_mut()
-            .insert_3d_layer(final_layer_name.clone(), state, history_limit);
+        let layer_id =
+            self.active_doc_mut()
+                .insert_3d_layer(final_layer_name.clone(), state, history_limit);
         self.scene3d_preview_initial_meta = None;
         self.schedule_thumbnail_refresh();
         self.status_notice = format!("已插入 3D 图层: {final_layer_name}");
@@ -3301,14 +3314,46 @@ impl crate::core_state::CoreState {
         commit: bool,
     ) -> Result<(), String> {
         let next = Scene3dFaceMixer {
-            realistic: if realistic.is_finite() { realistic.clamp(0.0, 1.5) as f32 } else { 0.0 },
-            manga_soft: if manga_soft.is_finite() { manga_soft.clamp(0.0, 1.5) as f32 } else { 0.0 },
-            manga_hard: if manga_hard.is_finite() { manga_hard.clamp(0.0, 1.5) as f32 } else { 0.0 },
-            anime_soft: if anime_soft.is_finite() { anime_soft.clamp(0.0, 1.5) as f32 } else { 0.0 },
-            anime_hard: if anime_hard.is_finite() { anime_hard.clamp(0.0, 1.5) as f32 } else { 0.0 },
-            toon_soft: if toon_soft.is_finite() { toon_soft.clamp(0.0, 1.5) as f32 } else { 0.0 },
-            tough: if tough.is_finite() { tough.clamp(0.0, 1.5) as f32 } else { 0.0 },
-            chibi: if chibi.is_finite() { chibi.clamp(0.0, 1.5) as f32 } else { 0.0 },
+            realistic: if realistic.is_finite() {
+                realistic.clamp(0.0, 1.5) as f32
+            } else {
+                0.0
+            },
+            manga_soft: if manga_soft.is_finite() {
+                manga_soft.clamp(0.0, 1.5) as f32
+            } else {
+                0.0
+            },
+            manga_hard: if manga_hard.is_finite() {
+                manga_hard.clamp(0.0, 1.5) as f32
+            } else {
+                0.0
+            },
+            anime_soft: if anime_soft.is_finite() {
+                anime_soft.clamp(0.0, 1.5) as f32
+            } else {
+                0.0
+            },
+            anime_hard: if anime_hard.is_finite() {
+                anime_hard.clamp(0.0, 1.5) as f32
+            } else {
+                0.0
+            },
+            toon_soft: if toon_soft.is_finite() {
+                toon_soft.clamp(0.0, 1.5) as f32
+            } else {
+                0.0
+            },
+            tough: if tough.is_finite() {
+                tough.clamp(0.0, 1.5) as f32
+            } else {
+                0.0
+            },
+            chibi: if chibi.is_finite() {
+                chibi.clamp(0.0, 1.5) as f32
+            } else {
+                0.0
+            },
             limit_face_mixer,
         };
         self.mutate_active_scene3d_params_live(commit, |p| {
@@ -3383,7 +3428,13 @@ impl crate::core_state::CoreState {
         };
         let param_owned = param.to_string();
         self.mutate_active_scene3d_params_live(commit, |p| {
-            apply_facial_feature_param(&mut p.facial_features, p_enum, s_enum, &param_owned, value as f32)
+            apply_facial_feature_param(
+                &mut p.facial_features,
+                p_enum,
+                s_enum,
+                &param_owned,
+                value as f32,
+            )
         })
     }
 
@@ -3419,9 +3470,21 @@ impl crate::core_state::CoreState {
         commit: bool,
     ) -> Result<(), String> {
         let target = [
-            if sx.is_finite() { sx.clamp(0.4, 2.2) as f32 } else { 1.0 },
-            if sy.is_finite() { sy.clamp(0.4, 2.2) as f32 } else { 1.0 },
-            if sz.is_finite() { sz.clamp(0.4, 2.2) as f32 } else { 1.0 },
+            if sx.is_finite() {
+                sx.clamp(0.4, 2.2) as f32
+            } else {
+                1.0
+            },
+            if sy.is_finite() {
+                sy.clamp(0.4, 2.2) as f32
+            } else {
+                1.0
+            },
+            if sz.is_finite() {
+                sz.clamp(0.4, 2.2) as f32
+            } else {
+                1.0
+            },
         ];
         self.mutate_active_scene3d_params_live(commit, |p| {
             if p.facial_features.head.scale_xyz == target {
@@ -3440,9 +3503,21 @@ impl crate::core_state::CoreState {
         side_tilt: f64,
         commit: bool,
     ) -> Result<(), String> {
-        let t = if tilt.is_finite() { tilt.clamp(-45.0, 45.0) as f32 } else { 0.0 };
-        let a = if angle.is_finite() { angle.clamp(-70.0, 70.0) as f32 } else { 0.0 };
-        let s = if side_tilt.is_finite() { side_tilt.clamp(-40.0, 40.0) as f32 } else { 0.0 };
+        let t = if tilt.is_finite() {
+            tilt.clamp(-45.0, 45.0) as f32
+        } else {
+            0.0
+        };
+        let a = if angle.is_finite() {
+            angle.clamp(-70.0, 70.0) as f32
+        } else {
+            0.0
+        };
+        let s = if side_tilt.is_finite() {
+            side_tilt.clamp(-40.0, 40.0) as f32
+        } else {
+            0.0
+        };
         self.mutate_active_scene3d_params_live(commit, |p| {
             let d = &mut p.facial_features.direction;
             if (d.tilt_deg - t).abs() <= 1e-4
@@ -3464,8 +3539,8 @@ impl crate::core_state::CoreState {
     // ========================================================================
 
     pub fn scene3d_set_shading_mode_name(&mut self, mode: &str) -> Result<(), String> {
-        let target = shading_mode_from_name(mode)
-            .ok_or_else(|| format!("未知的 3D 着色模式: {mode}"))?;
+        let target =
+            shading_mode_from_name(mode).ok_or_else(|| format!("未知的 3D 着色模式: {mode}"))?;
         self.mutate_active_scene3d_params_live(true, |p| {
             if p.shading_mode == target {
                 Ok(false)
@@ -3476,7 +3551,11 @@ impl crate::core_state::CoreState {
         })
     }
 
-    pub fn scene3d_set_manga_perspective(&mut self, strength: f64, commit: bool) -> Result<(), String> {
+    pub fn scene3d_set_manga_perspective(
+        &mut self,
+        strength: f64,
+        commit: bool,
+    ) -> Result<(), String> {
         let s = if strength.is_finite() {
             strength.clamp(0.0, 1.0) as f32
         } else {
@@ -3706,10 +3785,9 @@ impl crate::core_state::CoreState {
                 .unwrap_or(0);
 
             // 合成 256×256 缩略图
-            let thumb_argb = if let Some([cur, _, _, _]) = s3d.render_quad_view_buffers(
-                SCENE3D_TEMPLATE_THUMB_SIZE,
-                SCENE3D_TEMPLATE_THUMB_SIZE,
-            ) {
+            let thumb_argb = if let Some([cur, _, _, _]) = s3d
+                .render_quad_view_buffers(SCENE3D_TEMPLATE_THUMB_SIZE, SCENE3D_TEMPLATE_THUMB_SIZE)
+            {
                 cur
             } else {
                 vec![0u32; (SCENE3D_TEMPLATE_THUMB_SIZE * SCENE3D_TEMPLATE_THUMB_SIZE) as usize]
@@ -3777,8 +3855,7 @@ impl crate::core_state::CoreState {
         };
 
         let tpl_dir = self.scene3d_templates_dir().join(&record.id);
-        std::fs::create_dir_all(&tpl_dir)
-            .map_err(|e| format!("创建模板目录失败: {e}"))?;
+        std::fs::create_dir_all(&tpl_dir).map_err(|e| format!("创建模板目录失败: {e}"))?;
         let base_png = misa_rin_formats::export::encode_png_rgba(&base_paint_rgba, pw, ph)
             .map_err(|e| format!("模板底绘编码失败: {e}"))?;
         std::fs::write(tpl_dir.join("base_paint.png"), &base_png)
@@ -3825,8 +3902,8 @@ impl crate::core_state::CoreState {
         let tpl_dir = self.scene3d_templates_dir().join(tid);
         let raw_json = std::fs::read_to_string(tpl_dir.join("template.json"))
             .map_err(|e| format!("未找到角色模板「{tid}」: {e}"))?;
-        let rec: Scene3dTemplateRecord = serde_json::from_str(&raw_json)
-            .map_err(|e| format!("解析角色模板失败: {e}"))?;
+        let rec: Scene3dTemplateRecord =
+            serde_json::from_str(&raw_json).map_err(|e| format!("解析角色模板失败: {e}"))?;
 
         let pw = rec.paint_width.clamp(64, 4096);
         let ph = rec.paint_height.clamp(64, 4096);
@@ -3900,12 +3977,8 @@ impl crate::core_state::CoreState {
             ph,
             Arc::new(base_argb),
         );
-        let top_sub = Scene3dPaintSublayer::new_empty(
-            generate_scene3d_sublayer_id(),
-            "眼神/细节层",
-            pw,
-            ph,
-        );
+        let top_sub =
+            Scene3dPaintSublayer::new_empty(generate_scene3d_sublayer_id(), "眼神/细节层", pw, ph);
         let active_paint_layer_id = top_sub.id.clone();
         let paint_layers = vec![base_sub, top_sub];
 
@@ -3976,8 +4049,7 @@ impl crate::core_state::CoreState {
         }
         let tpl_dir = self.scene3d_templates_dir().join(tid);
         if tpl_dir.exists() {
-            std::fs::remove_dir_all(&tpl_dir)
-                .map_err(|e| format!("删除角色模板失败: {e}"))?;
+            std::fs::remove_dir_all(&tpl_dir).map_err(|e| format!("删除角色模板失败: {e}"))?;
         }
         self.scene3d_list_templates();
         self.status_notice = "已删除 3D 角色模板".to_string();
@@ -4073,8 +4145,7 @@ impl crate::core_state::CoreState {
                 yaw += 360.0;
             }
             s3d.params.camera.yaw_deg = yaw;
-            s3d.params.camera.pitch_deg =
-                (s3d.params.camera.pitch_deg + dpitch).clamp(-84.0, 84.0);
+            s3d.params.camera.pitch_deg = (s3d.params.camera.pitch_deg + dpitch).clamp(-84.0, 84.0);
             s3d.params.camera.roll_deg += droll;
             (before, s3d.params.camera != prev_cam)
         };
@@ -4115,8 +4186,8 @@ impl crate::core_state::CoreState {
 
         let (glb_bytes, meta_bytes, plugin_id, asset_rel_path, display_name, embed_glb) =
             if !custom_glb_path.trim().is_empty() {
-                let bytes = crate::file_io::read_bytes(custom_glb_path.trim())
-                    .map_err(|e| e.message)?;
+                let bytes =
+                    crate::file_io::read_bytes(custom_glb_path.trim()).map_err(|e| e.message)?;
                 let fname = crate::file_io::display_name(custom_glb_path.trim());
                 let stem = Path::new(&fname)
                     .file_stem()
@@ -4167,13 +4238,8 @@ impl crate::core_state::CoreState {
         } else {
             format!("body_figure:local:{sha}")
         };
-        let body_asset = load_or_cache_scene3d_asset(
-            &cache_key,
-            &glb_bytes,
-            meta_bytes.as_deref(),
-            None,
-            None,
-        )?;
+        let body_asset =
+            load_or_cache_scene3d_asset(&cache_key, &glb_bytes, meta_bytes.as_deref(), None, None)?;
 
         let node_id = generate_scene3d_node_id("body");
         let before = {
@@ -4408,9 +4474,21 @@ impl crate::core_state::CoreState {
                 if rz.is_finite() { rz as f32 } else { 0.0 },
             ],
             scale: [
-                if sx.is_finite() { sx.clamp(0.01, 20.0) as f32 } else { 1.0 },
-                if sy.is_finite() { sy.clamp(0.01, 20.0) as f32 } else { 1.0 },
-                if sz.is_finite() { sz.clamp(0.01, 20.0) as f32 } else { 1.0 },
+                if sx.is_finite() {
+                    sx.clamp(0.01, 20.0) as f32
+                } else {
+                    1.0
+                },
+                if sy.is_finite() {
+                    sy.clamp(0.01, 20.0) as f32
+                } else {
+                    1.0
+                },
+                if sz.is_finite() {
+                    sz.clamp(0.01, 20.0) as f32
+                } else {
+                    1.0
+                },
             ],
         };
 
@@ -4594,10 +4672,7 @@ impl crate::core_state::CoreState {
                 .scene_3d
                 .as_deref()
                 .ok_or("图层不是 3D 图层")?;
-            let gb = s3d
-                .gbuffer
-                .clone()
-                .ok_or("当前 3D 图层 G-Buffer 未就绪")?;
+            let gb = s3d.gbuffer.clone().ok_or("当前 3D 图层 G-Buffer 未就绪")?;
             (gb, s3d.params.clone())
         };
 
@@ -4821,10 +4896,14 @@ pub fn compute_scene3d_gizmo_overlay(
     }
     let scale = s3d.params.camera.model_scale.clamp(0.1, 10.0);
     let arm = 0.65 * scale;
-    let center = project_scene3d_world_point(&s3d.params.camera, canvas_w, canvas_h, [0.0, 0.0, 0.0])?;
-    let x_end = project_scene3d_world_point(&s3d.params.camera, canvas_w, canvas_h, [arm, 0.0, 0.0])?;
-    let y_end = project_scene3d_world_point(&s3d.params.camera, canvas_w, canvas_h, [0.0, arm, 0.0])?;
-    let z_end = project_scene3d_world_point(&s3d.params.camera, canvas_w, canvas_h, [0.0, 0.0, arm])?;
+    let center =
+        project_scene3d_world_point(&s3d.params.camera, canvas_w, canvas_h, [0.0, 0.0, 0.0])?;
+    let x_end =
+        project_scene3d_world_point(&s3d.params.camera, canvas_w, canvas_h, [arm, 0.0, 0.0])?;
+    let y_end =
+        project_scene3d_world_point(&s3d.params.camera, canvas_w, canvas_h, [0.0, arm, 0.0])?;
+    let z_end =
+        project_scene3d_world_point(&s3d.params.camera, canvas_w, canvas_h, [0.0, 0.0, arm])?;
     Some(Scene3dGizmoOverlay {
         mode,
         active_axis,

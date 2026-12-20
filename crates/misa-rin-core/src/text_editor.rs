@@ -251,9 +251,7 @@ impl TextEditorState {
 
     /// 清空 IME 预编辑状态。
     pub fn clear_preedit(&mut self) -> bool {
-        if self.preedit_text.is_empty()
-            && self.preedit_sel_start == 0
-            && self.preedit_sel_end == 0
+        if self.preedit_text.is_empty() && self.preedit_sel_start == 0 && self.preedit_sel_end == 0
         {
             return false;
         }
@@ -280,7 +278,12 @@ impl TextEditorState {
     pub fn display_text(
         &self,
         committed_text: &str,
-    ) -> (String, usize, Option<(usize, usize)>, Option<(usize, usize)>) {
+    ) -> (
+        String,
+        usize,
+        Option<(usize, usize)>,
+        Option<(usize, usize)>,
+    ) {
         let (sel_start, sel_end) = self.selection_range(committed_text);
         if self.preedit_text.is_empty() {
             let caret = Self::clamp_char_boundary(committed_text, self.cursor_byte);
@@ -299,8 +302,7 @@ impl TextEditorState {
             combined.push_str(&committed_text[sel_end..]);
 
             let preedit_end = sel_start + self.preedit_text.len();
-            let preedit_caret =
-                Self::clamp_char_boundary(&self.preedit_text, self.preedit_sel_end);
+            let preedit_caret = Self::clamp_char_boundary(&self.preedit_text, self.preedit_sel_end);
             let caret = sel_start + preedit_caret;
             (combined, caret, None, Some((sel_start, preedit_end)))
         }
@@ -340,7 +342,13 @@ impl TextEditorState {
     }
 
     /// 命中检测旋转控点与 8 个缩放控点（优先旋转控点，其次 8 缩放控点）。
-    pub fn hit_test_handles(&self, pos: Point2, zoom: f64, drag_dx: f32, drag_dy: f32) -> Option<TextHandleKind> {
+    pub fn hit_test_handles(
+        &self,
+        pos: Point2,
+        zoom: f64,
+        drag_dx: f32,
+        drag_dy: f32,
+    ) -> Option<TextHandleKind> {
         let geom = self.geometry.as_ref()?;
         let rot_offset = Self::rotate_handle_offset_canvas(zoom);
         let radius = Self::handle_hit_radius_canvas(zoom);
@@ -414,7 +422,11 @@ impl TextEditorState {
         drag_dy: f32,
     ) -> &'static str {
         if let Some(handle) = self.hit_test_handles(pos, zoom, drag_dx, drag_dy) {
-            let rot = self.geometry.as_ref().map(|g| g.rotation_deg as f64).unwrap_or(0.0);
+            let rot = self
+                .geometry
+                .as_ref()
+                .map(|g| g.rotation_deg as f64)
+                .unwrap_or(0.0);
             return cursor_for_handle(handle, rot);
         }
         match self.hit_test_box(pos, zoom, drag_dx, drag_dy) {
@@ -528,9 +540,5 @@ pub fn normalize_rotation_deg(deg: f64) -> f64 {
     if r <= -180.0 {
         r = 180.0;
     }
-    if r.abs() < 1e-6 {
-        0.0
-    } else {
-        r
-    }
+    if r.abs() < 1e-6 { 0.0 } else { r }
 }

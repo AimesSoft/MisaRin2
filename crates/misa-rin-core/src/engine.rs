@@ -7,24 +7,24 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use bern::prelude::Answer;
 use bern::CommandError;
+use bern::prelude::Answer;
 use misa_rin_creative::{PerspectiveGuideMode as CreativePerspectiveMode, Point2};
 use misa_rin_formats::{
     actions::LayerTargetRef,
     blend::{argb_to_rgba, blend_argb, rgba_to_argb},
-    brush_library::{convert_abr_bytes_to_mrb, BrushShape, BrushShapeFileType},
+    brush_library::{BrushShape, BrushShapeFileType, convert_abr_bytes_to_mrb},
     export::{
-        decode_bitmap_or_svg, encode_png_rgba, export_document, import_image_as_document,
-        BitmapFormat, ExportMode, ExportOptions, ResampleFilter,
+        BitmapFormat, ExportMode, ExportOptions, ResampleFilter, decode_bitmap_or_svg,
+        encode_png_rgba, export_document, import_image_as_document,
     },
     palette::{
-        build_gradient_palette_from_primary, export_palette, extract_palette_from_rgba,
-        import_palette, is_builtin_palette_id, PaletteColor, PaletteFormat,
+        PaletteColor, PaletteFormat, build_gradient_palette_from_primary, export_palette,
+        extract_palette_from_rgba, import_palette, is_builtin_palette_id,
     },
     preferences::{
-        round_ratio, round_stroke_width, round_stroke_width_clamped, round_stylus_curve,
-        AppPreferences, AppearanceTuning,
+        AppPreferences, AppearanceTuning, round_ratio, round_stroke_width,
+        round_stroke_width_clamped, round_stylus_curve,
     },
     psd_export::{export_psd_bytes, import_psd_bytes},
     rin::{self, generate_project_id, now_micros},
@@ -35,48 +35,48 @@ use misa_rin_protocol::misarin::{
     AnimePoseLightingPreset, AnimePoseRenderMode, AppLocale, AppThemeMode, BakeAtmosphere,
     BakeGroundMaterial, BakePreset, BakeQuality, BakeResolution, BatchDestinationKind,
     BatchSourceKind, BedrockBakeState, BedrockModelKind, BedrockViewMode, BitmapExportFormat,
-    BlendMode, BrushPresetInfo, BrushShapeKind, CanvasAnchor, CanvasFilterMode, CanvasTool, ColorPickerMode,
-    CubeExportFormat, CubeMaterialFace, CubeMaterialMode, CubeMaterialSlotState, CubeOverlayKind,
-    CubeTextObjectState, DarkThemeTone, DialogKind, ExportDialogState, ExportModeKind, FilterKind,
-    FilterSessionState, FloatingCardState, NamedOption, PaletteExportFormat, PencilAction,
-    PerspectiveMode, PluginModalState, PreferenceItemId, PreferencesTab, ResampleMode,
-    SelectionPenMode, SelectionShape, ShapeVariant, ShortcutPreset, SprayMode, State, StrokeSliderRange,
-    SwallowColorLineMode, SymmetryMode, TextAlign, TextOrientation, TextToolState, VectorPenMode,
-    WorkspaceLayout,
+    BlendMode, BrushPresetInfo, BrushShapeKind, CanvasAnchor, CanvasFilterMode, CanvasTool,
+    ColorPickerMode, CubeExportFormat, CubeMaterialFace, CubeMaterialMode, CubeMaterialSlotState,
+    CubeOverlayKind, CubeTextObjectState, DarkThemeTone, DialogKind, ExportDialogState,
+    ExportModeKind, FilterKind, FilterSessionState, FloatingCardState, NamedOption,
+    PaletteExportFormat, PencilAction, PerspectiveMode, PluginModalState, PreferenceItemId,
+    PreferencesTab, ResampleMode, SelectionPenMode, SelectionShape, ShapeVariant, ShortcutPreset,
+    SprayMode, State, StrokeSliderRange, SwallowColorLineMode, SymmetryMode, TextAlign,
+    TextOrientation, TextToolState, VectorPenMode, WorkspaceLayout,
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
+#[cfg(not(target_family = "wasm"))]
+use crate::core_state::{project_lists_metadata_equal, scan_project_lists};
 use crate::{
     actions::{self, WaitingDialogTarget},
     core_state::{
-        argb_to_hex, brush_preset_from_info, brush_shape_to_proto, build_bedrock_card_actions,
-        build_palette_swatch, canvas_filter_mode_to_pref, create_palette_card, create_reference_card, dark_tone_to_pref,
-        layout_from_pref, layout_to_pref, linear_pos_to_int, locale_to_pref, log_pos_to_zoom,
-        make_layer_from_rgba, normalize_opaque_color_argb, parse_floating_card_actions_json,
-        parse_hex_argb, parse_plugin_modal_fields_json, pct_to_ratio,
-        rebuild_palette_card_swatches, slider_range_to_pref, spray_mode_to_pref,
-        step_ratio_by_delta, swallow_mode_from_pref, swallow_mode_to_pref, theme_to_pref,
-        ClipboardPixels, CoreState, PendingOpacityTransaction, PendingPerspectiveTransaction,
-        PendingTextDraftTransaction, DEVICE_MOUSE, DEVICE_STYLUS, DEVICE_STYLUS_ERASER,
-        DEVICE_TOUCH, GESTURE_PENCIL_DOUBLE_TAP, GESTURE_PENCIL_SQUEEZE,
-        GESTURE_PINCH_PAN_ROTATE, GESTURE_THREE_FINGER_TAP_REDO,
-        GESTURE_TWO_FINGER_FLICK_RESET, GESTURE_TWO_FINGER_TAP_UNDO, PENCIL_ACTION_DEFAULT,
-        PENCIL_ACTION_EYEDROPPER, PENCIL_ACTION_IGNORE, PENCIL_ACTION_SWITCH_ERASER,
-        PENCIL_ACTION_SWITCH_PREVIOUS, PENCIL_ACTION_TOGGLE_BRUSH_WHEEL,
-        PENCIL_ACTION_TOGGLE_COLOR_PANEL, PENCIL_ACTION_UNDO, PENCIL_INTERACTION_DOUBLE_TAP,
-        PENCIL_INTERACTION_SQUEEZE, PENCIL_PHASE_BEGAN, PENCIL_PHASE_CANCELLED,
-        PENCIL_PHASE_CHANGED, PENCIL_PHASE_ENDED, POINTER_CANCEL, POINTER_DOWN, POINTER_HOVER,
-        POINTER_MOVE, POINTER_UP,
+        ClipboardPixels, CoreState, DEVICE_MOUSE, DEVICE_STYLUS, DEVICE_STYLUS_ERASER,
+        DEVICE_TOUCH, GESTURE_PENCIL_DOUBLE_TAP, GESTURE_PENCIL_SQUEEZE, GESTURE_PINCH_PAN_ROTATE,
+        GESTURE_THREE_FINGER_TAP_REDO, GESTURE_TWO_FINGER_FLICK_RESET, GESTURE_TWO_FINGER_TAP_UNDO,
+        PENCIL_ACTION_DEFAULT, PENCIL_ACTION_EYEDROPPER, PENCIL_ACTION_IGNORE,
+        PENCIL_ACTION_SWITCH_ERASER, PENCIL_ACTION_SWITCH_PREVIOUS,
+        PENCIL_ACTION_TOGGLE_BRUSH_WHEEL, PENCIL_ACTION_TOGGLE_COLOR_PANEL, PENCIL_ACTION_UNDO,
+        PENCIL_INTERACTION_DOUBLE_TAP, PENCIL_INTERACTION_SQUEEZE, PENCIL_PHASE_BEGAN,
+        PENCIL_PHASE_CANCELLED, PENCIL_PHASE_CHANGED, PENCIL_PHASE_ENDED, POINTER_CANCEL,
+        POINTER_DOWN, POINTER_HOVER, POINTER_MOVE, POINTER_UP, PendingOpacityTransaction,
+        PendingPerspectiveTransaction, PendingTextDraftTransaction, argb_to_hex,
+        brush_preset_from_info, brush_shape_to_proto, build_bedrock_card_actions,
+        build_palette_swatch, canvas_filter_mode_to_pref, create_palette_card,
+        create_reference_card, dark_tone_to_pref, layout_from_pref, layout_to_pref,
+        linear_pos_to_int, locale_to_pref, log_pos_to_zoom, make_layer_from_rgba,
+        normalize_opaque_color_argb, parse_floating_card_actions_json, parse_hex_argb,
+        parse_plugin_modal_fields_json, pct_to_ratio, rebuild_palette_card_swatches,
+        slider_range_to_pref, spray_mode_to_pref, step_ratio_by_delta, swallow_mode_from_pref,
+        swallow_mode_to_pref, theme_to_pref,
     },
-    cube3d_host::{apply_face_slot, default_cube_object, get_face_slot, Cube3dHost},
+    cube3d_host::{Cube3dHost, apply_face_slot, default_cube_object, get_face_slot},
     document::{
-        blend_to_rin, perspective_guide_eq, sanitize_perspective_guide, LiveDocument, LiveLayer,
+        LiveDocument, LiveLayer, blend_to_rin, perspective_guide_eq, sanitize_perspective_guide,
     },
     file_io, mem_images, native_bridge,
     plugin_manager::default_plugin_modal_state,
 };
-#[cfg(not(target_family = "wasm"))]
-use crate::core_state::{project_lists_metadata_equal, scan_project_lists};
 
 /// Main Bern application engine for MisaRin2.
 pub struct MisaRinEngine {
@@ -121,9 +121,7 @@ impl MisaRinEngine {
         native_bridge::register_core(inner.clone());
         let synced_render_backend_gen = native_bridge::render_backend_generation();
         let state = {
-            let guard = inner
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner());
+            let guard = inner.lock().unwrap_or_else(|poison| poison.into_inner());
             guard.attach_self_weak(Arc::downgrade(&inner));
             guard.build_protocol_state_reusing(
                 None,
@@ -284,7 +282,10 @@ impl OverlayFingerprint {
             persp_visible: doc.perspective.visible,
             persp_mode,
             persp_horizon_bits: doc.perspective.horizon_y.to_bits(),
-            persp_vp1: (doc.perspective.vp1.x.to_bits(), doc.perspective.vp1.y.to_bits()),
+            persp_vp1: (
+                doc.perspective.vp1.x.to_bits(),
+                doc.perspective.vp1.y.to_bits(),
+            ),
             persp_vp2: doc.perspective.vp2.map(|p| (p.x.to_bits(), p.y.to_bits())),
             persp_vp3: doc.perspective.vp3.map(|p| (p.x.to_bits(), p.y.to_bits())),
             ft_active,
@@ -383,8 +384,12 @@ impl MisaRinEngine {
         &mut self,
         edit: impl FnOnce(&mut CoreState) -> Result<(), CommandError>,
     ) -> Result<(), CommandError> {
-        let mut core = self.inner.lock().unwrap_or_else(|poison| poison.into_inner());
-        if core.bridge_mutated || core.actions.is_recording_active()
+        let mut core = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if core.bridge_mutated
+            || core.actions.is_recording_active()
             || core.pending_opacity_undo.is_some()
             || core.pending_perspective_undo.is_some()
             || core.pending_text_draft_undo.is_some()
@@ -409,14 +414,22 @@ impl MisaRinEngine {
         Ok(())
     }
 
-    fn with_core<T>(&mut self, bump_canvas: bool, f: impl FnOnce(&mut CoreState) -> Result<T, CommandError>) -> Result<T, CommandError> {
+    fn with_core<T>(
+        &mut self,
+        bump_canvas: bool,
+        f: impl FnOnce(&mut CoreState) -> Result<T, CommandError>,
+    ) -> Result<T, CommandError> {
         self.with_core_raw(bump_canvas, |core| {
             core.flush_pending_property_transactions();
             f(core)
         })
     }
 
-    fn with_core_raw<T>(&mut self, bump_canvas: bool, f: impl FnOnce(&mut CoreState) -> Result<T, CommandError>) -> Result<T, CommandError> {
+    fn with_core_raw<T>(
+        &mut self,
+        bump_canvas: bool,
+        f: impl FnOnce(&mut CoreState) -> Result<T, CommandError>,
+    ) -> Result<T, CommandError> {
         native_bridge::set_waker(bern::wake::waker());
         let mut pixels_changed = false;
         let mut overlay_changed = false;
@@ -508,7 +521,8 @@ impl MisaRinEngine {
                             } else {
                                 ""
                             };
-                            let pixels_mutated = guard.active_doc().pixel_revision != prev_pixel_rev;
+                            let pixels_mutated =
+                                guard.active_doc().pixel_revision != prev_pixel_rev;
                             let action_evt = infer_command_timelapse_event(
                                 fresh_notice,
                                 prev_layer_count,
@@ -527,8 +541,10 @@ impl MisaRinEngine {
                 if pixels_changed || doc_switched {
                     guard.schedule_live_bedrock_texture_sync_if_needed();
                 }
-                overlay_changed = doc_switched || OverlayFingerprint::capture(&guard) != overlay_before;
-                viewport_changed = doc_switched || ViewportFingerprint::capture(&guard) != viewport_before;
+                overlay_changed =
+                    doc_switched || OverlayFingerprint::capture(&guard) != overlay_before;
+                viewport_changed =
+                    doc_switched || ViewportFingerprint::capture(&guard) != viewport_before;
                 #[cfg(target_family = "wasm")]
                 guard.flush_pending_thumbnails_sync();
                 guard.sync_cpu_sampling_enabled();
@@ -556,7 +572,10 @@ impl MisaRinEngine {
         result
     }
 
-    pub(crate) fn open_file_into_core(core: &mut CoreState, path_str: &str) -> Result<(), CommandError> {
+    pub(crate) fn open_file_into_core(
+        core: &mut CoreState,
+        path_str: &str,
+    ) -> Result<(), CommandError> {
         let display_name = file_io::display_name(path_str);
         let ext = file_io::extension_lower(path_str);
         let stem = Path::new(&display_name)
@@ -597,8 +616,12 @@ impl MisaRinEngine {
                     let default_res = crate::timelapse::resolution_from_u8(
                         core.appearance_tuning.timelapse_default_resolution,
                     );
-                    core.timelapse
-                        .import_embedded_bundle(&opened_doc_id, &bundle, auto_rec, default_res);
+                    core.timelapse.import_embedded_bundle(
+                        &opened_doc_id,
+                        &bundle,
+                        auto_rec,
+                        default_res,
+                    );
                 } else {
                     core.ensure_active_doc_timelapse();
                 }
@@ -905,7 +928,8 @@ impl misarin::Engine for MisaRinEngine {
                     guard.requeue_active_filter_if_pending();
                     guard.active_doc_mut().mark_present_full_dirty();
                 }
-                actions_pixels_changed = doc_switched || guard.active_doc().pixel_revision != prev_pixel_rev;
+                actions_pixels_changed =
+                    doc_switched || guard.active_doc().pixel_revision != prev_pixel_rev;
                 actions_overlay_changed =
                     doc_switched || OverlayFingerprint::capture(&guard) != overlay_before;
                 actions_viewport_changed =
@@ -1178,7 +1202,11 @@ impl misarin::Commands for MisaRinEngine {
     fn reorder_tabs(&mut self, from_index: i64, to_index: i64) -> Result<(), CommandError> {
         self.with_core(false, |core| {
             let len = core.documents.len();
-            if from_index < 0 || to_index < 0 || from_index as usize >= len || to_index as usize >= len {
+            if from_index < 0
+                || to_index < 0
+                || from_index as usize >= len
+                || to_index as usize >= len
+            {
                 return Err(CommandError::invalid_params("tab index out of range"));
             }
             let active_id = core.active_doc().id.clone();
@@ -1276,7 +1304,10 @@ impl misarin::Commands for MisaRinEngine {
             }
             if dialog == DialogKind::Export {
                 let scale = core.export_options.scale.clamp(0.1, 8.0);
-                let (dw, dh) = (core.active_doc().width as f64, core.active_doc().height as f64);
+                let (dw, dh) = (
+                    core.active_doc().width as f64,
+                    core.active_doc().height as f64,
+                );
                 core.export_options.width = (dw * scale).round().clamp(1.0, 16000.0) as i64;
                 core.export_options.height = (dh * scale).round().clamp(1.0, 16000.0) as i64;
             }
@@ -1377,9 +1408,7 @@ impl misarin::Commands for MisaRinEngine {
                 let core_arc = Arc::clone(&self.inner);
                 let mut run_cube3d = move || -> bool {
                     let (vw, vh) = {
-                        let guard = core_arc
-                            .lock()
-                            .unwrap_or_else(|poison| poison.into_inner());
+                        let guard = core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
                         (
                             guard.cube3d_viewport_w.clamp(64, 1600),
                             guard.cube3d_viewport_h.clamp(64, 1600),
@@ -1400,9 +1429,7 @@ impl misarin::Commands for MisaRinEngine {
                         None
                     };
                     let need_png = if rendered_rev.is_some() {
-                        let guard = core_arc
-                            .lock()
-                            .unwrap_or_else(|poison| poison.into_inner());
+                        let guard = core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
                         guard.cube3d_preview_gen == generation
                             && (cfg!(target_family = "wasm")
                                 || guard.cube3d_state.viewport_revision == 0
@@ -1422,9 +1449,8 @@ impl misarin::Commands for MisaRinEngine {
                     let rendered = rendered_rev.map(|vp_rev| (vp_rev, png));
                     let mut should_wake = false;
                     {
-                        let mut guard = core_arc
-                            .lock()
-                            .unwrap_or_else(|poison| poison.into_inner());
+                        let mut guard =
+                            core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
                         if need_fonts && guard.system_font_paths.is_empty() {
                             guard.refresh_system_fonts();
                             guard.bridge_mutated = true;
@@ -1437,8 +1463,7 @@ impl misarin::Commands for MisaRinEngine {
                                     guard.cube3d_state.preview_url =
                                         mem_images::put_png("cube3d/preview", png);
                                 }
-                                guard.cube3d_preview_gen =
-                                    guard.cube3d_preview_gen.wrapping_add(1);
+                                guard.cube3d_preview_gen = guard.cube3d_preview_gen.wrapping_add(1);
                                 guard.bridge_mutated = true;
                                 should_wake = true;
                             }
@@ -1470,9 +1495,8 @@ impl misarin::Commands for MisaRinEngine {
                 let core_arc = Arc::clone(&self.inner);
                 let run_bedrock = move || -> bool {
                     let snapshot = {
-                        let mut guard = core_arc
-                            .lock()
-                            .unwrap_or_else(|poison| poison.into_inner());
+                        let mut guard =
+                            core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
                         if guard.bedrock_preview_gen != generation
                             || !guard.bedrock_preview_needs_refresh()
                         {
@@ -1535,16 +1559,14 @@ impl misarin::Commands for MisaRinEngine {
                     };
                     let mut should_wake = false;
                     {
-                        let mut guard = core_arc
-                            .lock()
-                            .unwrap_or_else(|poison| poison.into_inner());
+                        let mut guard =
+                            core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
                         if guard.bedrock_preview_gen == generation {
                             guard.bedrock_state.preview_url =
                                 mem_images::put_png("bedrock/preview", png);
                             guard.bedrock_preview_doc_id = doc_id;
                             guard.bedrock_preview_doc_revision = doc_rev;
-                            guard.bedrock_preview_gen =
-                                guard.bedrock_preview_gen.wrapping_add(1);
+                            guard.bedrock_preview_gen = guard.bedrock_preview_gen.wrapping_add(1);
                             guard.bridge_mutated = true;
                             should_wake = true;
                         }
@@ -1579,9 +1601,8 @@ impl misarin::Commands for MisaRinEngine {
                         let (recents, autosaves, total_bytes) = scan_project_lists(&store);
                         let mut should_wake = false;
                         {
-                            let mut guard = core_arc
-                                .lock()
-                                .unwrap_or_else(|poison| poison.into_inner());
+                            let mut guard =
+                                core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
                             guard.project_lists_refresh_in_flight = false;
                             if let Some(new_recents) = recents {
                                 if !project_lists_metadata_equal(
@@ -1735,7 +1756,10 @@ impl misarin::Commands for MisaRinEngine {
                     core.appearance_tuning.feature_plugins = true;
                 }
                 _ => {
-                    return Err(CommandError::new("unknown_optional_features_preset", preset));
+                    return Err(CommandError::new(
+                        "unknown_optional_features_preset",
+                        preset,
+                    ));
                 }
             }
             if !core.appearance_tuning.feature_plugins
@@ -1793,7 +1817,8 @@ impl misarin::Commands for MisaRinEngine {
             if tool != CanvasTool::Eraser {
                 core.previous_non_eraser_tool = tool.clone();
             }
-            let leaving_curve = core.active_tool == CanvasTool::CurvePen && tool != CanvasTool::CurvePen;
+            let leaving_curve =
+                core.active_tool == CanvasTool::CurvePen && tool != CanvasTool::CurvePen;
             let leaving_vector_pen =
                 core.active_tool == CanvasTool::VectorPen && tool != CanvasTool::VectorPen;
             let tool_name = actions::canvas_tool_name(&tool);
@@ -1859,7 +1884,10 @@ impl misarin::Commands for MisaRinEngine {
     }
 
     fn preview_brush_size_pos(&mut self, tool: CanvasTool, pos: f64) -> Result<(), CommandError> {
-        let mut core = self.inner.lock().unwrap_or_else(|poison| poison.into_inner());
+        let mut core = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
         let diameter = core.visible_brush_diameter();
         if core.set_brush_size_pos(&tool, pos) {
             if diameter != core.visible_brush_diameter() {
@@ -1871,7 +1899,10 @@ impl misarin::Commands for MisaRinEngine {
     }
 
     fn step_brush_preset(&mut self, larger: bool) -> Result<(), CommandError> {
-        self.update_brush_size(|core| { core.step_brush_preset(larger); Ok(()) })
+        self.update_brush_size(|core| {
+            core.step_brush_preset(larger);
+            Ok(())
+        })
     }
 
     fn set_shortcut_query(&mut self, query: String) -> Result<(), CommandError> {
@@ -1914,7 +1945,10 @@ impl misarin::Commands for MisaRinEngine {
         self.with_core(false, |core| core.set_shortcut_preset(preset))
     }
 
-    fn set_brush_drag(&mut self, gesture: misa_rin_protocol::misarin::BrushDragBinding) -> Result<(), CommandError> {
+    fn set_brush_drag(
+        &mut self,
+        gesture: misa_rin_protocol::misarin::BrushDragBinding,
+    ) -> Result<(), CommandError> {
         self.with_core(false, |core| {
             let mut profile = core.shortcut_profile.clone();
             profile.drag = gesture;
@@ -2353,7 +2387,8 @@ impl misarin::Commands for MisaRinEngine {
 
     fn curve_pen_add_point(&mut self, x: f64, y: f64, pressure: f64) -> Result<(), CommandError> {
         self.with_core(true, |core| {
-            core.active_doc_mut().curve_pen_add(x, y, pressure.clamp(0.05, 1.0));
+            core.active_doc_mut()
+                .curve_pen_add(x, y, pressure.clamp(0.05, 1.0));
             Ok(())
         })
     }
@@ -2705,7 +2740,12 @@ impl misarin::Commands for MisaRinEngine {
 
     fn begin_edit_brush(&mut self, brush_id: String) -> Result<(), CommandError> {
         self.with_core(false, |core| {
-            if !core.brush_library.presets().iter().any(|p| p.id == brush_id) {
+            if !core
+                .brush_library
+                .presets()
+                .iter()
+                .any(|p| p.id == brush_id)
+            {
                 return Err(CommandError::new("not_found", "未找到指定笔刷预设"));
             }
             core.brush_library.select_preset(&brush_id);
@@ -3403,7 +3443,8 @@ impl misarin::Commands for MisaRinEngine {
 
     fn delete_layer(&mut self, layer_id: String) -> Result<(), CommandError> {
         self.with_core(true, |core| {
-            let layer_target = actions::resolve_layer_target_for_recording(core.active_doc(), &layer_id);
+            let layer_target =
+                actions::resolve_layer_target_for_recording(core.active_doc(), &layer_id);
             if core.text_tool.editing_layer_id.as_deref() == Some(layer_id.as_str()) {
                 core.cancel_text_session();
             }
@@ -3443,7 +3484,8 @@ impl misarin::Commands for MisaRinEngine {
 
     fn duplicate_layer(&mut self, layer_id: String) -> Result<(), CommandError> {
         self.with_core(true, |core| {
-            let layer_target = actions::resolve_layer_target_for_recording(core.active_doc(), &layer_id);
+            let layer_target =
+                actions::resolve_layer_target_for_recording(core.active_doc(), &layer_id);
             let locale = core.effective_locale_tag();
             let limit = core.prefs.history_limit as usize;
             let doc = core.active_doc_mut();
@@ -3476,7 +3518,8 @@ impl misarin::Commands for MisaRinEngine {
 
     fn merge_layer_down(&mut self, layer_id: String) -> Result<(), CommandError> {
         self.with_core(true, |core| {
-            let layer_target = actions::resolve_layer_target_for_recording(core.active_doc(), &layer_id);
+            let layer_target =
+                actions::resolve_layer_target_for_recording(core.active_doc(), &layer_id);
             let limit = core.prefs.history_limit as usize;
             let locale = core.effective_locale_tag();
             let doc = core.active_doc_mut();
@@ -3543,7 +3586,8 @@ impl misarin::Commands for MisaRinEngine {
 
     fn rasterize_text_layer(&mut self, layer_id: String) -> Result<(), CommandError> {
         self.with_core(true, |core| {
-            let layer_target = actions::resolve_layer_target_for_recording(core.active_doc(), &layer_id);
+            let layer_target =
+                actions::resolve_layer_target_for_recording(core.active_doc(), &layer_id);
             let limit = core.prefs.history_limit as usize;
             let is_text = {
                 let doc = core.active_doc();
@@ -3658,7 +3702,8 @@ impl misarin::Commands for MisaRinEngine {
 
     fn rename_layer(&mut self, layer_id: String, name: String) -> Result<(), CommandError> {
         self.with_core(false, |core| {
-            let layer_target = actions::resolve_layer_target_for_recording(core.active_doc(), &layer_id);
+            let layer_target =
+                actions::resolve_layer_target_for_recording(core.active_doc(), &layer_id);
             let limit = core.prefs.history_limit as usize;
             let doc = core.active_doc_mut();
             let Some(idx) = doc.layer_index(&layer_id) else {
@@ -3694,7 +3739,11 @@ impl misarin::Commands for MisaRinEngine {
             let limit = core.prefs.history_limit as usize;
             let doc = core.active_doc_mut();
             let len = doc.layers.len();
-            if from_index < 0 || to_index < 0 || from_index as usize >= len || to_index as usize >= len {
+            if from_index < 0
+                || to_index < 0
+                || from_index as usize >= len
+                || to_index as usize >= len
+            {
                 return Err(CommandError::invalid_params("layer index out of range"));
             }
             if from_index == to_index {
@@ -3723,7 +3772,8 @@ impl misarin::Commands for MisaRinEngine {
 
     fn clear_layer(&mut self, layer_id: String) -> Result<(), CommandError> {
         self.with_core(true, |core| {
-            let layer_target = actions::resolve_layer_target_for_recording(core.active_doc(), &layer_id);
+            let layer_target =
+                actions::resolve_layer_target_for_recording(core.active_doc(), &layer_id);
             let limit = core.prefs.history_limit as usize;
             let (locked, is_text) = {
                 let doc = core.active_doc();
@@ -3775,7 +3825,8 @@ impl misarin::Commands for MisaRinEngine {
 
     fn fill_layer(&mut self, layer_id: String) -> Result<(), CommandError> {
         self.with_core(true, |core| {
-            let layer_target = actions::resolve_layer_target_for_recording(core.active_doc(), &layer_id);
+            let layer_target =
+                actions::resolve_layer_target_for_recording(core.active_doc(), &layer_id);
             let limit = core.prefs.history_limit as usize;
             let color = core.prefs.primary_color;
             let (locked, is_text) = {
@@ -3832,7 +3883,8 @@ impl misarin::Commands for MisaRinEngine {
         visible: bool,
     ) -> Result<(), CommandError> {
         self.with_core(true, |core| {
-            let layer_target = actions::resolve_layer_target_for_recording(core.active_doc(), &layer_id);
+            let layer_target =
+                actions::resolve_layer_target_for_recording(core.active_doc(), &layer_id);
             let limit = core.prefs.history_limit as usize;
             let changed = {
                 let doc = core.active_doc_mut();
@@ -3857,7 +3909,11 @@ impl misarin::Commands for MisaRinEngine {
                     json!({ "visible": visible }),
                     Some(layer_target),
                     "设置图层可见性",
-                    if visible { "显示图层" } else { "隐藏图层" },
+                    if visible {
+                        "显示图层"
+                    } else {
+                        "隐藏图层"
+                    },
                     vec![format!("可见: {}", if visible { "是" } else { "否" })],
                     false,
                 );
@@ -3868,7 +3924,8 @@ impl misarin::Commands for MisaRinEngine {
 
     fn set_layer_opacity(&mut self, layer_id: String, opacity: f64) -> Result<(), CommandError> {
         self.with_core(true, |core| {
-            let layer_target = actions::resolve_layer_target_for_recording(core.active_doc(), &layer_id);
+            let layer_target =
+                actions::resolve_layer_target_for_recording(core.active_doc(), &layer_id);
             let limit = core.prefs.history_limit as usize;
             let clamped = if opacity.is_finite() {
                 opacity.clamp(0.0, 1.0)
@@ -3965,11 +4022,7 @@ impl misarin::Commands for MisaRinEngine {
         })
     }
 
-    fn commit_layer_opacity_pct(
-        &mut self,
-        layer_id: String,
-        pct: f64,
-    ) -> Result<(), CommandError> {
+    fn commit_layer_opacity_pct(&mut self, layer_id: String, pct: f64) -> Result<(), CommandError> {
         self.with_core_raw(true, |core| {
             let _ = core.flush_pending_perspective_transaction();
             let _ = core.flush_pending_text_draft_transaction();
@@ -4014,7 +4067,8 @@ impl misarin::Commands for MisaRinEngine {
                 }
             };
             if committed {
-                let layer_target = actions::resolve_layer_target_for_recording(core.active_doc(), &layer_id);
+                let layer_target =
+                    actions::resolve_layer_target_for_recording(core.active_doc(), &layer_id);
                 core.schedule_thumbnail_refresh();
                 let pct_i = (ratio * 100.0).round() as i64;
                 core.actions.record_command(
@@ -4037,7 +4091,8 @@ impl misarin::Commands for MisaRinEngine {
         mode: BlendMode,
     ) -> Result<(), CommandError> {
         self.with_core(true, |core| {
-            let layer_target = actions::resolve_layer_target_for_recording(core.active_doc(), &layer_id);
+            let layer_target =
+                actions::resolve_layer_target_for_recording(core.active_doc(), &layer_id);
             let limit = core.prefs.history_limit as usize;
             let mode_name = actions::blend_mode_name(&mode);
             let changed = {
@@ -4078,7 +4133,8 @@ impl misarin::Commands for MisaRinEngine {
         clipping: bool,
     ) -> Result<(), CommandError> {
         self.with_core(true, |core| {
-            let layer_target = actions::resolve_layer_target_for_recording(core.active_doc(), &layer_id);
+            let layer_target =
+                actions::resolve_layer_target_for_recording(core.active_doc(), &layer_id);
             let limit = core.prefs.history_limit as usize;
             let changed = {
                 let doc = core.active_doc_mut();
@@ -4103,7 +4159,11 @@ impl misarin::Commands for MisaRinEngine {
                     json!({ "clipping": clipping }),
                     Some(layer_target),
                     "设置剪贴蒙版",
-                    if clipping { "启用剪贴蒙版" } else { "关闭剪贴蒙版" },
+                    if clipping {
+                        "启用剪贴蒙版"
+                    } else {
+                        "关闭剪贴蒙版"
+                    },
                     vec![format!("剪贴蒙版: {}", if clipping { "是" } else { "否" })],
                     false,
                 );
@@ -4114,7 +4174,8 @@ impl misarin::Commands for MisaRinEngine {
 
     fn set_layer_locked(&mut self, layer_id: String, locked: bool) -> Result<(), CommandError> {
         self.with_core(false, |core| {
-            let layer_target = actions::resolve_layer_target_for_recording(core.active_doc(), &layer_id);
+            let layer_target =
+                actions::resolve_layer_target_for_recording(core.active_doc(), &layer_id);
             let limit = core.prefs.history_limit as usize;
             let doc = core.active_doc_mut();
             let Some(idx) = doc.layer_index(&layer_id) else {
@@ -4133,7 +4194,11 @@ impl misarin::Commands for MisaRinEngine {
                 json!({ "locked": locked }),
                 Some(layer_target),
                 "锁定图层",
-                if locked { "锁定图层" } else { "解锁图层" },
+                if locked {
+                    "锁定图层"
+                } else {
+                    "解锁图层"
+                },
                 vec![format!("锁定: {}", if locked { "是" } else { "否" })],
                 false,
             );
@@ -4633,7 +4698,10 @@ impl misarin::Commands for MisaRinEngine {
                             ft_view.rotation_deg
                         ),
                         vec![
-                            format!("平移: ({:.1}, {:.1})", ft_view.translate_x, ft_view.translate_y),
+                            format!(
+                                "平移: ({:.1}, {:.1})",
+                                ft_view.translate_x, ft_view.translate_y
+                            ),
                             format!("缩放: ({:.2}, {:.2})", ft_view.scale_x, ft_view.scale_y),
                             format!("旋转: {:.1}°", ft_view.rotation_deg),
                         ],
@@ -4672,7 +4740,10 @@ impl misarin::Commands for MisaRinEngine {
             core.cancel_incompatible_canvas_previews();
             let limit = core.prefs.history_limit as usize;
             core.active_doc_mut().rotate_90(true, limit);
-            let (w, h) = (core.active_doc().width as i64, core.active_doc().height as i64);
+            let (w, h) = (
+                core.active_doc().width as i64,
+                core.active_doc().height as i64,
+            );
             core.export_options.width = w;
             core.export_options.height = h;
             core.actions.record_command(
@@ -4693,7 +4764,10 @@ impl misarin::Commands for MisaRinEngine {
             core.cancel_incompatible_canvas_previews();
             let limit = core.prefs.history_limit as usize;
             core.active_doc_mut().rotate_90(false, limit);
-            let (w, h) = (core.active_doc().width as i64, core.active_doc().height as i64);
+            let (w, h) = (
+                core.active_doc().width as i64,
+                core.active_doc().height as i64,
+            );
             core.export_options.width = w;
             core.export_options.height = h;
             core.actions.record_command(
@@ -4770,7 +4844,9 @@ impl misarin::Commands for MisaRinEngine {
         resample: ResampleMode,
     ) -> Result<(), CommandError> {
         if width <= 0 || height <= 0 || width > 16000 || height > 16000 {
-            return Err(CommandError::invalid_params("dimensions must be in 1..=16000"));
+            return Err(CommandError::invalid_params(
+                "dimensions must be in 1..=16000",
+            ));
         }
         self.with_core(true, |core| {
             core.cancel_incompatible_canvas_previews();
@@ -4816,7 +4892,9 @@ impl misarin::Commands for MisaRinEngine {
         anchor: CanvasAnchor,
     ) -> Result<(), CommandError> {
         if width <= 0 || height <= 0 || width > 16000 || height > 16000 {
-            return Err(CommandError::invalid_params("dimensions must be in 1..=16000"));
+            return Err(CommandError::invalid_params(
+                "dimensions must be in 1..=16000",
+            ));
         }
         self.with_core(true, |core| {
             core.cancel_incompatible_canvas_previews();
@@ -5439,7 +5517,11 @@ impl misarin::Commands for MisaRinEngine {
                 None,
                 "设置前景色 (HSV)",
                 format!("前景色 {hex}"),
-                vec![format!("HSV: ({h:.0}°, {:.0}%, {:.0}%)", s * 100.0, v * 100.0)],
+                vec![format!(
+                    "HSV: ({h:.0}°, {:.0}%, {:.0}%)",
+                    s * 100.0,
+                    v * 100.0
+                )],
                 false,
             );
             Ok(())
@@ -5532,7 +5614,11 @@ impl misarin::Commands for MisaRinEngine {
                 0 => 0xFFFF_0000u32,
                 1 => 0xFF00_00FFu32,
                 2 => 0xFF00_FF00u32,
-                _ => return Err(CommandError::invalid_params("preset_index must be 0, 1, or 2")),
+                _ => {
+                    return Err(CommandError::invalid_params(
+                        "preset_index must be 0, 1, or 2",
+                    ));
+                }
             };
             core.prefs.color_line_color = color;
             core.set_primary_color(color);
@@ -5617,8 +5703,12 @@ impl misarin::Commands for MisaRinEngine {
             let card = &mut core.palette_cards[idx];
             let next_index = card.swatches.len();
             let card_id_owned = card.id.clone();
-            card.swatches
-                .push(build_palette_swatch(&card_id_owned, next_index, primary, String::new()));
+            card.swatches.push(build_palette_swatch(
+                &card_id_owned,
+                next_index,
+                primary,
+                String::new(),
+            ));
             rebuild_palette_card_swatches(card);
             let card_name = card.name.clone();
             let hex = argb_to_hex(primary);
@@ -5647,8 +5737,12 @@ impl misarin::Commands for MisaRinEngine {
             let card = &mut core.palette_cards[idx];
             let next_index = card.swatches.len();
             let card_id_owned = card.id.clone();
-            card.swatches
-                .push(build_palette_swatch(&card_id_owned, next_index, norm, String::new()));
+            card.swatches.push(build_palette_swatch(
+                &card_id_owned,
+                next_index,
+                norm,
+                String::new(),
+            ));
             rebuild_palette_card_swatches(card);
             let card_name = card.name.clone();
             let hex = argb_to_hex(norm);
@@ -5700,11 +5794,8 @@ impl misarin::Commands for MisaRinEngine {
                     "画布有效颜色不足（至少需要 2 种不透明颜色），未创建调色盘".to_string();
                 return Ok(());
             }
-            let card = create_palette_card(
-                "画布提色".to_string(),
-                &colors,
-                core.palette_cards.len(),
-            );
+            let card =
+                create_palette_card("画布提色".to_string(), &colors, core.palette_cards.len());
             let extracted_len = colors.len();
             core.add_palette_card_and_activate(card, true);
             core.status_notice = format!("已提取 {extracted_len} 色调色盘");
@@ -5847,8 +5938,8 @@ impl misarin::Commands for MisaRinEngine {
                 core.text_editor.push_undo_snapshot(snap);
             }
             let old_len = core.text_tool.text.len();
-            let caret_was_at_end = core.text_editor.cursor_byte == old_len
-                && core.text_editor.anchor_byte == old_len;
+            let caret_was_at_end =
+                core.text_editor.cursor_byte == old_len && core.text_editor.anchor_byte == old_len;
             core.text_tool.text = text;
             if let Some(f) = next_font {
                 core.text_tool.font_family = f;
@@ -6281,7 +6372,8 @@ impl misarin::Commands for MisaRinEngine {
             core.reference_cards.push(card);
             core.sync_live_canvas_ref_flag();
             core.panels.reference_panel_open = true;
-            core.panels.reference_open_revision = core.panels.reference_open_revision.saturating_add(1);
+            core.panels.reference_open_revision =
+                core.panels.reference_open_revision.saturating_add(1);
             native_bridge::bump_ref_revision();
             core.status_notice = "已从画布创建实时参考图卡片".to_string();
             Ok(())
@@ -6310,7 +6402,8 @@ impl misarin::Commands for MisaRinEngine {
             core.active_reference_id = card.id.clone();
             core.reference_cards.push(card);
             core.panels.reference_panel_open = true;
-            core.panels.reference_open_revision = core.panels.reference_open_revision.saturating_add(1);
+            core.panels.reference_open_revision =
+                core.panels.reference_open_revision.saturating_add(1);
             native_bridge::bump_ref_revision();
             core.status_notice = "已导入参考图卡片".to_string();
             Ok(())
@@ -6324,7 +6417,8 @@ impl misarin::Commands for MisaRinEngine {
             }
             core.active_reference_id = card_id;
             core.panels.reference_panel_open = true;
-            core.panels.reference_open_revision = core.panels.reference_open_revision.saturating_add(1);
+            core.panels.reference_open_revision =
+                core.panels.reference_open_revision.saturating_add(1);
             native_bridge::bump_ref_revision();
             Ok(())
         })
@@ -6514,7 +6608,11 @@ impl misarin::Commands for MisaRinEngine {
 
     fn step_bedrock_animation(&mut self, delta_sec: f64) -> Result<(), CommandError> {
         self.with_core(false, |core| {
-            let delta = if delta_sec.is_finite() { delta_sec } else { 0.0 };
+            let delta = if delta_sec.is_finite() {
+                delta_sec
+            } else {
+                0.0
+            };
             core.bedrock_state.anim_time_sec = (core.bedrock_state.anim_time_sec + delta).max(0.0);
 
             let playing_cards: Vec<String> = core
@@ -6530,7 +6628,11 @@ impl misarin::Commands for MisaRinEngine {
                 core.schedule_bedrock_card_render(&cid);
             }
             if core.active_dialog == DialogKind::BedrockActions
-                && !core.bedrock_actions_state.selected_animation.trim().is_empty()
+                && !core
+                    .bedrock_actions_state
+                    .selected_animation
+                    .trim()
+                    .is_empty()
             {
                 core.bedrock_actions_anim_time_sec =
                     (core.bedrock_actions_anim_time_sec + delta).max(0.0);
@@ -6585,8 +6687,10 @@ impl misarin::Commands for MisaRinEngine {
             };
             let vp_rev = core.bedrock_state.bake.viewport_revision;
             core.bedrock_state.bake = bake;
-            core.bedrock_state.bake.custom_width = core.bedrock_state.bake.custom_width.clamp(64, 8192);
-            core.bedrock_state.bake.custom_height = core.bedrock_state.bake.custom_height.clamp(64, 8192);
+            core.bedrock_state.bake.custom_width =
+                core.bedrock_state.bake.custom_width.clamp(64, 8192);
+            core.bedrock_state.bake.custom_height =
+                core.bedrock_state.bake.custom_height.clamp(64, 8192);
             core.bedrock_state.bake.last_baked_url = last_url;
             core.bedrock_state.bake.last_export_path = last_path;
             if core.bedrock_state.bake.card_id.trim().is_empty() {
@@ -6732,7 +6836,10 @@ impl misarin::Commands for MisaRinEngine {
     fn cube3d_remove_object(&mut self, object_id: String) -> Result<(), CommandError> {
         self.with_core(false, |core| {
             if core.cube3d_state.objects.len() <= 1 {
-                return Err(CommandError::new("cannot_remove", "至少保留一个 3D 文本对象"));
+                return Err(CommandError::new(
+                    "cannot_remove",
+                    "至少保留一个 3D 文本对象",
+                ));
             }
             core.cube3d_state.objects.retain(|o| o.id != object_id);
             if core.cube3d_state.selected_object_id == object_id {
@@ -6753,7 +6860,10 @@ impl misarin::Commands for MisaRinEngine {
         })
     }
 
-    fn cube3d_update_object(&mut self, mut object: CubeTextObjectState) -> Result<(), CommandError> {
+    fn cube3d_update_object(
+        &mut self,
+        mut object: CubeTextObjectState,
+    ) -> Result<(), CommandError> {
         self.with_core(false, |core| {
             let resolved_font = core
                 .cube3d_host
@@ -6905,10 +7015,7 @@ impl misarin::Commands for MisaRinEngine {
         })
     }
 
-    fn cube3d_select_material_face(
-        &mut self,
-        face: CubeMaterialFace,
-    ) -> Result<(), CommandError> {
+    fn cube3d_select_material_face(&mut self, face: CubeMaterialFace) -> Result<(), CommandError> {
         self.with_core(false, |core| {
             core.cube3d_state.active_face = face.clone();
             if let Some(obj) = core
@@ -7361,7 +7468,10 @@ impl misarin::Commands for MisaRinEngine {
         vector_simplify_epsilon: f64,
     ) -> Result<(), CommandError> {
         self.with_core(false, |core| {
-            let (dw, dh) = (core.active_doc().width as f64, core.active_doc().height as f64);
+            let (dw, dh) = (
+                core.active_doc().width as f64,
+                core.active_doc().height as f64,
+            );
             let clamped_scale = scale.clamp(0.1, 8.0);
             let eo = &mut core.export_options;
             eo.mode = mode;
@@ -7442,7 +7552,10 @@ impl misarin::Commands for MisaRinEngine {
                 None,
                 "导出作品",
                 format!("{display} ({fmt_str})"),
-                vec![format!("输出路径: {output_path}"), format!("格式: {mode_str}/{fmt_str}")],
+                vec![
+                    format!("输出路径: {output_path}"),
+                    format!("格式: {mode_str}/{fmt_str}"),
+                ],
                 true,
             );
             if core
@@ -7495,8 +7608,7 @@ impl misarin::Commands for MisaRinEngine {
             {
                 let bytes = misa_rin_formats::rin::encode(&project)
                     .map_err(|e| CommandError::new("autosave_failed", e.to_string()))?;
-                let target =
-                    file_io::download_target(&format!("{}-backup", project.name), "rin");
+                let target = file_io::download_target(&format!("{}-backup", project.name), "rin");
                 let display = file_io::write_bytes(&target, &bytes)?;
                 core.status_notice = format!("已下载工程备份: {display}");
                 return Ok(());
@@ -7576,7 +7688,9 @@ impl misarin::Commands for MisaRinEngine {
     }
 
     fn reveal_project(&mut self, path_or_id: String) -> Result<(), CommandError> {
-        self.with_core(false, |core| core.reveal_project_in_file_manager(&path_or_id))
+        self.with_core(false, |core| {
+            core.reveal_project_in_file_manager(&path_or_id)
+        })
     }
 
     // =========================================================================
@@ -7972,7 +8086,9 @@ impl misarin::Commands for MisaRinEngine {
                 None,
                 "魔棒选区",
                 format!("坐标 ({x}, {y}) · 容差 {tolerance}"),
-                vec![format!("位置: ({x}, {y}), 容差: {tolerance}, 累加: {additive}")],
+                vec![format!(
+                    "位置: ({x}, {y}), 容差: {tolerance}, 累加: {additive}"
+                )],
                 false,
             );
             Ok(())
@@ -8021,7 +8137,11 @@ impl misarin::Commands for MisaRinEngine {
                     "additive": additive,
                 }),
                 None,
-                if ellipse { "椭圆选区" } else { "矩形选区" },
+                if ellipse {
+                    "椭圆选区"
+                } else {
+                    "矩形选区"
+                },
                 format!("({x1:.0}, {y1:.0}) → ({x2:.0}, {y2:.0})"),
                 vec![format!(
                     "区域: ({x1:.1}, {y1:.1}) → ({x2:.1}, {y2:.1}), 累加: {additive}"
@@ -8112,7 +8232,9 @@ impl misarin::Commands for MisaRinEngine {
                 Some(LayerTargetRef::Active),
                 format!("绘制形状 ({v_name})"),
                 format!("({x1:.0}, {y1:.0}) → ({x2:.0}, {y2:.0})"),
-                vec![format!("类型: {v_name}, 填充: {filled}, 线宽: {stroke_width:.1} px")],
+                vec![format!(
+                    "类型: {v_name}, 填充: {filled}, 线宽: {stroke_width:.1} px"
+                )],
                 false,
             );
             Ok(())
@@ -8147,14 +8269,7 @@ impl misarin::Commands for MisaRinEngine {
             )
             .map_err(|e| CommandError::new("stroke_replay_failed", e))?;
             core.actions.record_brush_stroke_with_meta(
-                &tool,
-                pts,
-                color,
-                brush_size,
-                opacity,
-                hardness,
-                erase,
-                meta,
+                &tool, pts, color, brush_size, opacity, hardness, erase, meta,
             );
             Ok(())
         })
@@ -9229,7 +9344,8 @@ impl misarin::Commands for MisaRinEngine {
             {
                 field.value_text = value_text;
                 if value_num.is_finite() {
-                    field.value_num = value_num.clamp(field.min_num, field.max_num.max(field.min_num));
+                    field.value_num =
+                        value_num.clamp(field.min_num, field.max_num.max(field.min_num));
                 }
                 field.value_bool = value_bool;
             }
@@ -9325,15 +9441,17 @@ impl misarin::Commands for MisaRinEngine {
 
     fn host3d_bedrock_card_toggle_six_view(&mut self, card_id: String) -> Result<(), CommandError> {
         self.with_core(false, |core| {
-            let Some((model_kind, next_mode)) = core.bedrock_scenes.get_mut(&card_id).map(|scene| {
-                if scene.model_kind != BedrockModelKind::Cube {
-                    scene.view_mode = match scene.view_mode {
-                        BedrockViewMode::SixView => BedrockViewMode::Single,
-                        _ => BedrockViewMode::SixView,
-                    };
-                }
-                (scene.model_kind.clone(), scene.view_mode.clone())
-            }) else {
+            let Some((model_kind, next_mode)) =
+                core.bedrock_scenes.get_mut(&card_id).map(|scene| {
+                    if scene.model_kind != BedrockModelKind::Cube {
+                        scene.view_mode = match scene.view_mode {
+                            BedrockViewMode::SixView => BedrockViewMode::Single,
+                            _ => BedrockViewMode::SixView,
+                        };
+                    }
+                    (scene.model_kind.clone(), scene.view_mode.clone())
+                })
+            else {
                 return Err(CommandError::new("not_found", "未找到目标 3D 卡片"));
             };
             if let Some(card) = core.floating_cards.iter_mut().find(|c| c.id == card_id) {
@@ -9369,7 +9487,10 @@ impl misarin::Commands for MisaRinEngine {
         })
     }
 
-    fn host3d_bedrock_actions_select(&mut self, animation_name: String) -> Result<(), CommandError> {
+    fn host3d_bedrock_actions_select(
+        &mut self,
+        animation_name: String,
+    ) -> Result<(), CommandError> {
         self.with_core(false, |core| {
             let is_dynamic = core
                 .bedrock_state
@@ -9412,7 +9533,11 @@ impl misarin::Commands for MisaRinEngine {
 
     fn host3d_bedrock_bake_step_time(&mut self, delta_sec: f64) -> Result<(), CommandError> {
         self.with_core(false, |core| {
-            let delta = if delta_sec.is_finite() { delta_sec } else { 0.0 };
+            let delta = if delta_sec.is_finite() {
+                delta_sec
+            } else {
+                0.0
+            };
             if core.bedrock_state.bake.animate_time {
                 // Advance 24h daylight cycle (~2.0 hours per second of real time)
                 core.bedrock_state.bake.time_hours =
@@ -9607,10 +9732,7 @@ impl misarin::Commands for MisaRinEngine {
         })
     }
 
-    fn host3d_anime_pose_set_bust_preset(
-        &mut self,
-        preset_id: String,
-    ) -> Result<(), CommandError> {
+    fn host3d_anime_pose_set_bust_preset(&mut self, preset_id: String) -> Result<(), CommandError> {
         self.with_core(false, |core| {
             core.anime_pose_set_bust_preset(&preset_id);
             Ok(())
@@ -9694,7 +9816,8 @@ impl misarin::Commands for MisaRinEngine {
             let st = &mut core.anime_pose_state;
             if sun_time_hours.is_finite() {
                 st.sun_time_hours = sun_time_hours.clamp(5.0, 20.0);
-                st.sun_time_label = crate::anime_pose_host::format_sun_time_label(st.sun_time_hours);
+                st.sun_time_label =
+                    crate::anime_pose_host::format_sun_time_label(st.sun_time_hours);
             }
             if sun_azimuth_offset_deg.is_finite() {
                 st.sun_azimuth_offset_deg = sun_azimuth_offset_deg.clamp(-180.0, 180.0);
@@ -10056,8 +10179,10 @@ impl misarin::Commands for MisaRinEngine {
         pan_y: f64,
     ) -> Result<(), CommandError> {
         self.with_core(true, |core| {
-            core.scene3d_preview_camera(yaw_deg, pitch_deg, roll_deg, fov_deg, distance, pan_x, pan_y)
-                .map_err(|e| CommandError::new("scene3d_camera_failed", e))
+            core.scene3d_preview_camera(
+                yaw_deg, pitch_deg, roll_deg, fov_deg, distance, pan_x, pan_y,
+            )
+            .map_err(|e| CommandError::new("scene3d_camera_failed", e))
         })
     }
 
@@ -10073,8 +10198,10 @@ impl misarin::Commands for MisaRinEngine {
         pan_y: f64,
     ) -> Result<(), CommandError> {
         self.with_core(true, |core| {
-            core.scene3d_commit_camera(yaw_deg, pitch_deg, roll_deg, fov_deg, distance, pan_x, pan_y)
-                .map_err(|e| CommandError::new("scene3d_camera_failed", e))
+            core.scene3d_commit_camera(
+                yaw_deg, pitch_deg, roll_deg, fov_deg, distance, pan_x, pan_y,
+            )
+            .map_err(|e| CommandError::new("scene3d_camera_failed", e))
         })
     }
 
@@ -10882,21 +11009,41 @@ fn infer_command_timelapse_event(
     fresh_status_notice: &str,
     prev_layer_count: usize,
     cur_layer_count: usize,
-    prev_sel: &Option<(String, misa_rin_protocol::misarin::BlendMode, bool, bool, i32)>,
-    cur_sel: &Option<(String, misa_rin_protocol::misarin::BlendMode, bool, bool, i32)>,
+    prev_sel: &Option<(
+        String,
+        misa_rin_protocol::misarin::BlendMode,
+        bool,
+        bool,
+        i32,
+    )>,
+    cur_sel: &Option<(
+        String,
+        misa_rin_protocol::misarin::BlendMode,
+        bool,
+        bool,
+        i32,
+    )>,
     selection_changed: bool,
     pixels_mutated: bool,
     primary_color_argb: u32,
 ) -> Option<misa_rin_formats::timelapse::TimelapseActionEvent> {
     let trimmed = fresh_status_notice.trim();
     if !trimmed.is_empty() && trimmed.chars().count() <= 36 {
-        let cat = if trimmed.contains("滤镜") || trimmed.contains("模糊") || trimmed.contains("锐化") || trimmed.contains("色") {
+        let cat = if trimmed.contains("滤镜")
+            || trimmed.contains("模糊")
+            || trimmed.contains("锐化")
+            || trimmed.contains("色")
+        {
             misa_rin_formats::timelapse::TimelapseActionCategory::Filter
-        } else if trimmed.contains("变换") || trimmed.contains("旋转") || trimmed.contains("翻转") {
+        } else if trimmed.contains("变换") || trimmed.contains("旋转") || trimmed.contains("翻转")
+        {
             misa_rin_formats::timelapse::TimelapseActionCategory::Transform
         } else if trimmed.contains("选区") {
             misa_rin_formats::timelapse::TimelapseActionCategory::Selection
-        } else if trimmed.contains("图层") || cur_layer_count != prev_layer_count || selection_changed {
+        } else if trimmed.contains("图层")
+            || cur_layer_count != prev_layer_count
+            || selection_changed
+        {
             misa_rin_formats::timelapse::TimelapseActionCategory::Layer
         } else {
             misa_rin_formats::timelapse::TimelapseActionCategory::Canvas
@@ -10937,7 +11084,11 @@ fn infer_command_timelapse_event(
                 ));
             }
             if p.2 != c.2 {
-                let title = if c.2 { "开启剪贴蒙版" } else { "关闭剪贴蒙版" };
+                let title = if c.2 {
+                    "开启剪贴蒙版"
+                } else {
+                    "关闭剪贴蒙版"
+                };
                 return Some(crate::timelapse::make_simple_action_event(
                     misa_rin_formats::timelapse::TimelapseActionCategory::Layer,
                     title,
@@ -11097,12 +11248,11 @@ fn parse_stylus_stroke_samples(
     samples_json: &str,
     default_device: u32,
 ) -> Result<Vec<SimulatedStylusSample>, CommandError> {
-    let parsed: Value = serde_json::from_str(samples_json).map_err(|e| {
-        CommandError::invalid_params(format!("samples_json 解析失败: {e}"))
-    })?;
-    let arr = parsed.as_array().ok_or_else(|| {
-        CommandError::invalid_params("samples_json 必须是 JSON 数组")
-    })?;
+    let parsed: Value = serde_json::from_str(samples_json)
+        .map_err(|e| CommandError::invalid_params(format!("samples_json 解析失败: {e}")))?;
+    let arr = parsed
+        .as_array()
+        .ok_or_else(|| CommandError::invalid_params("samples_json 必须是 JSON 数组"))?;
     let mut out = Vec::with_capacity(arr.len());
     for (idx, item) in arr.iter().enumerate() {
         match item {
@@ -11147,11 +11297,12 @@ fn parse_stylus_stroke_samples(
                     Some(k) if !k.trim().is_empty() => Some(parse_stylus_pointer_kind(k)?),
                     _ => None,
                 };
-                let default_pressure = if matches!(kind, Some(POINTER_HOVER | POINTER_UP | POINTER_CANCEL)) {
-                    0.0
-                } else {
-                    1.0
-                };
+                let default_pressure =
+                    if matches!(kind, Some(POINTER_HOVER | POINTER_UP | POINTER_CANCEL)) {
+                        0.0
+                    } else {
+                        1.0
+                    };
                 let pressure = map
                     .get("pressure")
                     .and_then(Value::as_f64)
@@ -11285,19 +11436,14 @@ fn dispatch_plugin_cli_on_core(
             .unwrap_or("")
             .to_string()
     };
-    let f64_param = |k: &str, def: f64| -> f64 {
-        params.get(k).and_then(|v| v.as_f64()).unwrap_or(def)
-    };
-    let i64_param = |k: &str, def: i64| -> i64 {
-        params.get(k).and_then(|v| v.as_i64()).unwrap_or(def)
-    };
-    let bool_param = |k: &str, def: bool| -> bool {
-        params.get(k).and_then(|v| v.as_bool()).unwrap_or(def)
-    };
+    let f64_param =
+        |k: &str, def: f64| -> f64 { params.get(k).and_then(|v| v.as_f64()).unwrap_or(def) };
+    let i64_param =
+        |k: &str, def: i64| -> i64 { params.get(k).and_then(|v| v.as_i64()).unwrap_or(def) };
+    let bool_param =
+        |k: &str, def: bool| -> bool { params.get(k).and_then(|v| v.as_bool()).unwrap_or(def) };
 
-    let mut core = core_arc
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
+    let mut core = core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
     let out: std::result::Result<Value, String> = match target {
         "state" => Ok(json!({
             "active_dialog": format!("{:?}", core.active_dialog),
@@ -12106,10 +12252,8 @@ mod platform_service_tests {
 
     #[test]
     fn bern_platform_clipboard_fonts_and_reveal_integration() {
-        let dir = std::env::temp_dir().join(format!(
-            "misarin2-platform-svc-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("misarin2-platform-svc-{}", std::process::id()));
         let _ = fs::create_dir_all(&dir);
         let dummy_font = dir.join("MockComic.ttf");
         let _ = fs::write(&dummy_font, b"not-a-real-ttf");
@@ -12133,10 +12277,12 @@ mod platform_service_tests {
         // 1. System fonts enumeration & local path resolution via bern::platform::system_fonts()
         //    (AppState lazily omits the 800+ font list until FontPicker opens; search_fonts always reads core cache)
         assert!(engine.state().text_tool.available_fonts.is_empty());
-        assert!(engine
-            .filter_fonts("MockComic")
-            .iter()
-            .any(|f| f.name == "MockComic"));
+        assert!(
+            engine
+                .filter_fonts("MockComic")
+                .iter()
+                .any(|f| f.name == "MockComic")
+        );
         engine.open_dialog(DialogKind::FontPicker).unwrap();
         assert!(
             engine
@@ -12197,10 +12343,7 @@ mod platform_service_tests {
     fn open_dialog_nonblocking_async_preview_and_font_cache_search() {
         use std::time::{Duration, Instant};
 
-        let dir = std::env::temp_dir().join(format!(
-            "misarin2-dialog-perf-{}",
-            std::process::id()
-        ));
+        let dir = std::env::temp_dir().join(format!("misarin2-dialog-perf-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let _ = fs::create_dir_all(&dir);
         let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
@@ -12235,7 +12378,9 @@ mod platform_service_tests {
         // 2. Cube3dText reuses valid cached preview without regenerating
         engine.cube3d_render_preview().unwrap();
         let cached_cube_url = engine.state().cube3d.preview_url.url.clone();
-        assert!(!mem_images::is_blank_placeholder(&engine.state().cube3d.preview_url));
+        assert!(!mem_images::is_blank_placeholder(
+            &engine.state().cube3d.preview_url
+        ));
         engine.open_dialog(DialogKind::Cube3dText).unwrap();
         assert_eq!(engine.state().active_dialog, DialogKind::Cube3dText);
         assert_eq!(engine.state().cube3d.preview_url.url, cached_cube_url);
@@ -12273,14 +12418,14 @@ mod platform_service_tests {
         engine.open_dialog(DialogKind::BedrockBake).unwrap();
         assert_eq!(engine.state().active_dialog, DialogKind::BedrockBake);
         let deadline = Instant::now() + Duration::from_secs(5);
-        while engine.state().bedrock.preview_url.url == old_bedrock_url
-            && Instant::now() < deadline
+        while engine.state().bedrock.preview_url.url == old_bedrock_url && Instant::now() < deadline
         {
             std::thread::sleep(Duration::from_millis(15));
             engine.wake();
         }
         assert_ne!(
-            engine.state().bedrock.preview_url.url, old_bedrock_url,
+            engine.state().bedrock.preview_url.url,
+            old_bedrock_url,
             "BedrockBake async background render should refresh preview_url for new canvas"
         );
         engine.close_dialog().unwrap();
@@ -12289,9 +12434,11 @@ mod platform_service_tests {
         let empty_results = engine.filter_fonts("");
         assert!(empty_results.len() <= 80);
         if !engine.state().text_tool.font_family.is_empty() {
-            assert!(empty_results
-                .iter()
-                .any(|f| f.name == engine.state().text_tool.font_family));
+            assert!(
+                empty_results
+                    .iter()
+                    .any(|f| f.name == engine.state().text_tool.font_family)
+            );
         }
 
         if let Some(sample) = initial_fonts.first() {
@@ -12301,9 +12448,11 @@ mod platform_service_tests {
             assert!(filtered.len() <= 120);
             // Ubuntu's first family can be "AR PL UKai CN". The three-letter
             // prefix then ends in a space, which filter_fonts trims.
-            assert!(filtered
-                .iter()
-                .all(|f| f.name.to_lowercase().contains(needle.trim())));
+            assert!(
+                filtered
+                    .iter()
+                    .all(|f| f.name.to_lowercase().contains(needle.trim()))
+            );
         }
 
         let _ = fs::remove_dir_all(&dir);
@@ -12311,15 +12460,17 @@ mod platform_service_tests {
 
     #[test]
     fn layer_summaries_top_to_bottom_and_reorder_mapping() {
-        let dir = std::env::temp_dir().join(format!(
-            "misarin2-layer-order-{}",
-            std::process::id()
-        ));
+        let dir = std::env::temp_dir().join(format!("misarin2-layer-order-{}", std::process::id()));
         let _ = fs::create_dir_all(&dir);
         let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
 
         let ui_names = |engine: &MisaRinEngine| -> Vec<String> {
-            engine.state().layers.iter().map(|l| l.name.clone()).collect()
+            engine
+                .state()
+                .layers
+                .iter()
+                .map(|l| l.name.clone())
+                .collect()
         };
         let doc_names = |engine: &MisaRinEngine| -> Vec<String> {
             let core = engine.shared_core();
@@ -12360,10 +12511,8 @@ mod platform_service_tests {
 
     #[test]
     fn add_layer_renders_bright_checkerboard_thumbnail_immediately() {
-        let dir = std::env::temp_dir().join(format!(
-            "misarin2-add-layer-thumb-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("misarin2-add-layer-thumb-{}", std::process::id()));
         let _ = fs::create_dir_all(&dir);
         let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
 
@@ -12447,9 +12596,7 @@ mod platform_service_tests {
         let mut text_engine = TextEngine::new_with_system_fonts();
         let (families, _) = discover_system_fonts(&mut text_engine);
         assert!(
-            families
-                .iter()
-                .all(|f| !is_hidden_system_font_family(f)),
+            families.iter().all(|f| !is_hidden_system_font_family(f)),
             "discovered font list must not contain dot-prefixed or LastResort hidden fonts"
         );
         let picked = pick_default_text_font(&families);
@@ -12470,7 +12617,9 @@ mod platform_service_tests {
     }
 
     fn test_png_with_text_chunk(xml: &str) -> Vec<u8> {
-        let base_rgba = vec![200u8, 180, 160, 255, 120, 110, 100, 255, 80, 90, 100, 255, 240, 230, 220, 255];
+        let base_rgba = vec![
+            200u8, 180, 160, 255, 120, 110, 100, 255, 80, 90, 100, 255, 240, 230, 220, 255,
+        ];
         let base_png = encode_png_rgba(&base_rgba, 2, 2).expect("encode base png");
         // Insert tEXt chunk immediately before the final IEND chunk (last 12 bytes).
         assert!(base_png.len() > 20);
@@ -12532,13 +12681,15 @@ mod platform_service_tests {
         // Enable Alpha Lock via command + verify Undo/Redo
         engine.set_layer_alpha_lock(layer_id.clone(), true).unwrap();
         assert!(engine.state().active_layer_alpha_lock);
-        assert!(engine
-            .state()
-            .layers
-            .iter()
-            .find(|l| l.id == layer_id)
-            .unwrap()
-            .alpha_lock);
+        assert!(
+            engine
+                .state()
+                .layers
+                .iter()
+                .find(|l| l.id == layer_id)
+                .unwrap()
+                .alpha_lock
+        );
         engine.undo().unwrap();
         assert!(!engine.state().active_layer_alpha_lock);
         engine.redo().unwrap();
@@ -12593,7 +12744,14 @@ mod platform_service_tests {
                 rot_sin: 0.0,
                 rot_cos: 1.0,
             };
-            assert!(doc.draw_brush_points(&layer_id, &[pt], 0xFFFF_FF00, buildup_params, false, None));
+            assert!(doc.draw_brush_points(
+                &layer_id,
+                &[pt],
+                0xFFFF_FF00,
+                buildup_params,
+                false,
+                None
+            ));
 
             assert!(doc.draw_spray_particles(
                 &layer_id,
@@ -12629,16 +12787,30 @@ mod platform_service_tests {
             for y in 0..64usize {
                 for x in 32..64usize {
                     let a = (px[y * 64 + x] >> 24) & 0xff;
-                    assert_eq!(a, 0, "alpha lock violated at transparent ({x},{y}): {:#010x}", px[y * 64 + x]);
+                    assert_eq!(
+                        a,
+                        0,
+                        "alpha lock violated at transparent ({x},{y}): {:#010x}",
+                        px[y * 64 + x]
+                    );
                 }
                 for x in 0..32usize {
                     let a = (px[y * 64 + x] >> 24) & 0xff;
-                    assert_eq!(a, 0x80, "alpha lock altered original alpha at ({x},{y}): {:#010x}", px[y * 64 + x]);
+                    assert_eq!(
+                        a,
+                        0x80,
+                        "alpha lock altered original alpha at ({x},{y}): {:#010x}",
+                        px[y * 64 + x]
+                    );
                 }
             }
             // Confirm RGB actually changed on the opaque side under the dab!
             let painted = px[20 * 64 + 28];
-            assert_ne!(painted & 0x00FF_FFFF, 0x00FF_0000, "opaque side RGB should update under alpha lock");
+            assert_ne!(
+                painted & 0x00FF_FFFF,
+                0x00FF_0000,
+                "opaque side RGB should update under alpha lock"
+            );
 
             // Verify .rin serialization roundtrip preserves alpha_lock
             let project = doc.to_project_document();
@@ -12659,7 +12831,9 @@ mod platform_service_tests {
         let dir = test_temp_dir("symmetry-painting");
         let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
         engine.new_canvas(120, 120).unwrap();
-        engine.set_primary_color_argb(0xFFFF_0000u32 as i64).unwrap();
+        engine
+            .set_primary_color_argb(0xFFFF_0000u32 as i64)
+            .unwrap();
         engine.set_pen_size(8.0).unwrap();
         engine.set_symmetry_axis(60.0, 60.0).unwrap();
 
@@ -12681,8 +12855,30 @@ mod platform_service_tests {
         let tap_at = |eng: &mut MisaRinEngine, x: f64, y: f64| {
             let core = eng.shared_core();
             let mut guard = core.lock().unwrap();
-            guard.handle_pointer_event_ext(POINTER_DOWN, x, y, 1.0, 0.0, 0.0, 0.0, DEVICE_MOUSE, 0, 10.0);
-            guard.handle_pointer_event_ext(POINTER_UP, x, y, 0.0, 0.0, 0.0, 0.0, DEVICE_MOUSE, 0, 20.0);
+            guard.handle_pointer_event_ext(
+                POINTER_DOWN,
+                x,
+                y,
+                1.0,
+                0.0,
+                0.0,
+                0.0,
+                DEVICE_MOUSE,
+                0,
+                10.0,
+            );
+            guard.handle_pointer_event_ext(
+                POINTER_UP,
+                x,
+                y,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                DEVICE_MOUSE,
+                0,
+                20.0,
+            );
         };
 
         // 1. Vertical symmetry: (20, 30) -> mirrors to (100, 30)
@@ -12690,7 +12886,10 @@ mod platform_service_tests {
         engine.set_symmetry_mode(SymmetryMode::Vertical).unwrap();
         tap_at(&mut engine, 20.0, 30.0);
         assert!(pixel_alpha(&engine, 20, 30) > 0);
-        assert!(pixel_alpha(&engine, 100, 30) > 0, "vertical symmetry must paint mirrored x=100");
+        assert!(
+            pixel_alpha(&engine, 100, 30) > 0,
+            "vertical symmetry must paint mirrored x=100"
+        );
         assert_eq!(pixel_alpha(&engine, 20, 90), 0);
 
         // Verify overlay JSON
@@ -12710,7 +12909,10 @@ mod platform_service_tests {
         engine.set_symmetry_mode(SymmetryMode::Horizontal).unwrap();
         tap_at(&mut engine, 20.0, 30.0);
         assert!(pixel_alpha(&engine, 20, 30) > 0);
-        assert!(pixel_alpha(&engine, 20, 90) > 0, "horizontal symmetry must paint mirrored y=90");
+        assert!(
+            pixel_alpha(&engine, 20, 90) > 0,
+            "horizontal symmetry must paint mirrored y=90"
+        );
         assert_eq!(pixel_alpha(&engine, 100, 30), 0);
 
         // 3. Both axes symmetry: (20, 30) -> (100, 30), (20, 90), (100, 90)
@@ -12728,9 +12930,18 @@ mod platform_service_tests {
         engine.set_symmetry_mode(SymmetryMode::Radial).unwrap();
         tap_at(&mut engine, 90.0, 60.0);
         assert!(pixel_alpha(&engine, 90, 60) > 0);
-        assert!(pixel_alpha(&engine, 60, 90) > 0, "radial 90 deg replica missing");
-        assert!(pixel_alpha(&engine, 30, 60) > 0, "radial 180 deg replica missing");
-        assert!(pixel_alpha(&engine, 60, 30) > 0, "radial 270 deg replica missing");
+        assert!(
+            pixel_alpha(&engine, 60, 90) > 0,
+            "radial 90 deg replica missing"
+        );
+        assert!(
+            pixel_alpha(&engine, 30, 60) > 0,
+            "radial 180 deg replica missing"
+        );
+        assert!(
+            pixel_alpha(&engine, 60, 30) > 0,
+            "radial 270 deg replica missing"
+        );
 
         // Toggle visibility hides guide lines in overlay_json
         engine.toggle_symmetry_visible().unwrap();
@@ -12777,11 +12988,13 @@ mod platform_service_tests {
 
         // Built-in 6 paper patterns must already be exposed in protocol state
         assert!(engine.state().brush_patterns.len() >= 6);
-        assert!(engine
-            .state()
-            .brush_patterns
-            .iter()
-            .all(|p| p.preview_url.url.starts_with("data:image/png;base64,")));
+        assert!(
+            engine
+                .state()
+                .brush_patterns
+                .iter()
+                .all(|p| p.preview_url.url.starts_with("data:image/png;base64,"))
+        );
 
         // Build a KPP with embedded PNG pattern, Multiply blend, MaskedBrush, Pattern & HSV jitter
         let embedded_rgba = vec![180u8; 4 * 4 * 4];
@@ -12819,7 +13032,10 @@ mod platform_service_tests {
         assert!(draft.masked_brush_enabled);
         assert!(draft.pattern_enabled);
         assert!(!draft.pattern_id.is_empty());
-        assert_ne!(draft.pattern_id, "paper_fine", "embedded KPP pattern must be bound");
+        assert_ne!(
+            draft.pattern_id, "paper_fine",
+            "embedded KPP pattern must be bound"
+        );
         assert!(
             engine
                 .state()
@@ -12836,7 +13052,13 @@ mod platform_service_tests {
             .import_brush_pattern_file(pat_path.to_string_lossy().into_owned())
             .unwrap();
         assert!(engine.state().brush_editor_draft.pattern_enabled);
-        assert!(engine.state().brush_editor_draft.pattern_id.contains("my_grain"));
+        assert!(
+            engine
+                .state()
+                .brush_editor_draft
+                .pattern_id
+                .contains("my_grain")
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -12848,7 +13070,9 @@ mod platform_service_tests {
         let dir = test_temp_dir("barrel-rotation");
         let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
         engine.new_canvas(128, 128).unwrap();
-        engine.set_primary_color_argb(0xFFFF_0000u32 as i64).unwrap();
+        engine
+            .set_primary_color_argb(0xFFFF_0000u32 as i64)
+            .unwrap();
         engine.set_pen_size(40.0).unwrap();
 
         // Configure an elongated elliptical brush whose rotation is driven by stylus barrel rotation
@@ -12941,8 +13165,14 @@ mod platform_service_tests {
 
         let (w0, h0) = render_dab_bbox(&mut engine, 0.0);
         let (w90, h90) = render_dab_bbox(&mut engine, 90.0);
-        assert!(w0 > h0 + 8, "0 deg elliptical dab should be wider than tall: ({w0}, {h0})");
-        assert!(h90 > w90 + 8, "90 deg barrel-rotated dab should be taller than wide: ({w90}, {h90})");
+        assert!(
+            w0 > h0 + 8,
+            "0 deg elliptical dab should be wider than tall: ({w0}, {h0})"
+        );
+        assert!(
+            h90 > w90 + 8,
+            "90 deg barrel-rotated dab should be taller than wide: ({w90}, {h90})"
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -12968,14 +13198,20 @@ mod platform_service_tests {
             "value",
         ];
         for (i, ch) in channels.iter().enumerate() {
-            let curve = format!("0.000,0.000;0.500,{:.3};1.000,1.000;", 0.2 + (i as f64) * 0.05);
+            let curve = format!(
+                "0.000,0.000;0.500,{:.3};1.000,1.000;",
+                0.2 + (i as f64) * 0.05
+            );
             let rc = native_bridge::misarin_bridge_set_brush_curve(
                 ch.as_ptr(),
                 ch.len(),
                 curve.as_ptr(),
                 curve.len(),
             );
-            assert_eq!(rc, 1, "misarin_bridge_set_brush_curve failed for channel {ch}");
+            assert_eq!(
+                rc, 1,
+                "misarin_bridge_set_brush_curve failed for channel {ch}"
+            );
         }
         // Unknown channel must return 0
         let bad_ch = "nonexistent";
@@ -13018,7 +13254,10 @@ mod platform_service_tests {
         assert_eq!(d.hue_curve, "0.000,0.000;0.500,0.600;1.000,1.000;");
         assert_eq!(d.saturation_curve, "0.000,0.000;0.500,0.650;1.000,1.000;");
         assert_eq!(d.value_curve, "0.000,0.000;0.500,0.700;1.000,1.000;");
-        assert!(d.is_modified, "updating curve via bridge must mark draft as modified");
+        assert!(
+            d.is_modified,
+            "updating curve via bridge must mark draft as modified"
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -13067,7 +13306,10 @@ mod platform_service_tests {
             .filter(|c| c[3] > 20)
             .map(|c| [c[0], c[1], c[2], c[3]])
             .collect();
-        assert!(!visible_pixels.is_empty(), "preview must contain visible pixels");
+        assert!(
+            !visible_pixels.is_empty(),
+            "preview must contain visible pixels"
+        );
         // HSV hue jitter must produce multiple distinct RGB colors across the S-curve stroke
         let first_rgb = &visible_pixels[0][..3];
         assert!(
@@ -13180,11 +13422,7 @@ mod platform_service_tests {
         engine
             .append_stylus_diagnostic("   \n\t  ".to_string())
             .unwrap();
-        assert!(engine
-            .state()
-            .preferences
-            .stylus_diagnostics_log
-            .is_empty());
+        assert!(engine.state().preferences.stylus_diagnostics_log.is_empty());
 
         let long_cjk = "压感测试".repeat(100);
         engine.append_stylus_diagnostic(long_cjk).unwrap();
@@ -13222,14 +13460,18 @@ mod platform_service_tests {
         engine.set_preferences_search_query("透明".into()).unwrap();
         let prefs = engine.state().preferences.clone();
         assert!(prefs.search_active);
-        assert!(prefs
-            .search_setting_hits
-            .iter()
-            .any(|h| h.item == PreferenceItemId::DefaultCanvasBackground));
-        assert!(prefs
-            .search_hits
-            .iter()
-            .any(|h| h.id == "canvas.default_background"));
+        assert!(
+            prefs
+                .search_setting_hits
+                .iter()
+                .any(|h| h.item == PreferenceItemId::DefaultCanvasBackground)
+        );
+        assert!(
+            prefs
+                .search_hits
+                .iter()
+                .any(|h| h.id == "canvas.default_background")
+        );
 
         // 2. Reveal setting item -> switches tab, highlights exact item, clears search
         engine
@@ -13251,10 +13493,12 @@ mod platform_service_tests {
         let prefs = engine.state().preferences.clone();
         assert!(prefs.search_active);
         assert!(prefs.search_shortcut_count > 0);
-        assert!(prefs
-            .search_shortcut_entries
-            .iter()
-            .any(|e| e.id == "mb_free_transform"));
+        assert!(
+            prefs
+                .search_shortcut_entries
+                .iter()
+                .any(|e| e.id == "mb_free_transform")
+        );
 
         // 4. Reveal shortcut hit -> switches to Shortcuts tab, highlights & filters that command
         engine
@@ -13265,10 +13509,12 @@ mod platform_service_tests {
         assert_eq!(prefs.active_tab, PreferencesTab::Shortcuts);
         assert_eq!(prefs.highlighted_item, PreferenceItemId::ShortcutCommand);
         assert_eq!(prefs.highlighted_shortcut_id, "mb_free_transform");
-        assert!(prefs
-            .shortcut_entries
-            .iter()
-            .any(|e| e.id == "mb_free_transform"));
+        assert!(
+            prefs
+                .shortcut_entries
+                .iter()
+                .any(|e| e.id == "mb_free_transform")
+        );
 
         // 5. Closing Preferences clears search & highlight state
         engine.set_preferences_search_query("gamma".into()).unwrap();
@@ -13321,8 +13567,14 @@ mod platform_service_tests {
         assert!((tel.hover_z - 0.42).abs() < 1e-6);
         assert!((tel.hover_altitude_deg - 30.0).abs() < 1e-3);
         assert!((tel.hover_azimuth_deg - 60.0).abs() < 1e-3);
-        assert!((tel.hover_tilt_x - (30.0f64.to_radians().cos() * 60.0f64.to_radians().cos())).abs() < 1e-4);
-        assert!((tel.hover_tilt_y - (30.0f64.to_radians().cos() * 60.0f64.to_radians().sin())).abs() < 1e-4);
+        assert!(
+            (tel.hover_tilt_x - (30.0f64.to_radians().cos() * 60.0f64.to_radians().cos())).abs()
+                < 1e-4
+        );
+        assert!(
+            (tel.hover_tilt_y - (30.0f64.to_radians().cos() * 60.0f64.to_radians().sin())).abs()
+                < 1e-4
+        );
         assert!((tel.hover_barrel_rotation_deg - (-90.0)).abs() < 1e-6);
         assert_eq!(tel.last_kind, "hover");
         assert_eq!(tel.last_device, "stylus");
@@ -13344,7 +13596,9 @@ mod platform_service_tests {
         assert!((overlay["cursor"]["hover_z"].as_f64().unwrap() - 0.42).abs() < 1e-6);
         assert!((overlay["cursor"]["altitude_deg"].as_f64().unwrap() - 30.0).abs() < 1e-3);
         assert!((overlay["cursor"]["azimuth_deg"].as_f64().unwrap() - 60.0).abs() < 1e-3);
-        assert!((overlay["cursor"]["barrel_rotation_deg"].as_f64().unwrap() - (-90.0)).abs() < 1e-6);
+        assert!(
+            (overlay["cursor"]["barrel_rotation_deg"].as_f64().unwrap() - (-90.0)).abs() < 1e-6
+        );
         assert_eq!(overlay["cursor"]["hover_preview_enabled"], true);
 
         // Cancel clears hover_z and hides hover.
@@ -13377,7 +13631,9 @@ mod platform_service_tests {
         let dir = test_temp_dir("pencil-sim-stroke");
         let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
         engine.new_canvas(128, 128).unwrap();
-        engine.set_primary_color_argb(0xFFCC_1122u32 as i64).unwrap();
+        engine
+            .set_primary_color_argb(0xFFCC_1122u32 as i64)
+            .unwrap();
         engine.set_pen_size(12.0).unwrap();
         engine.set_stylus_pressure(true, 1.5).unwrap();
 
@@ -13413,7 +13669,11 @@ mod platform_service_tests {
                 true,
             )
             .unwrap();
-        assert_eq!(count_ink(&engine), 0, "palm rejection must block touch stroke");
+        assert_eq!(
+            count_ink(&engine),
+            0,
+            "palm rejection must block touch stroke"
+        );
 
         // Touch stroke with respect_palm_rejection = false draws WITHOUT disabling palm rejection.
         engine
@@ -13423,7 +13683,10 @@ mod platform_service_tests {
                 false,
             )
             .unwrap();
-        assert!(count_ink(&engine) > 200, "simulated touch stroke should draw when palm rejection bypassed");
+        assert!(
+            count_ink(&engine) > 200,
+            "simulated touch stroke should draw when palm rejection bypassed"
+        );
         assert!(
             !engine.state().canvas_controls.touch_drawing_enabled,
             "touch_drawing_enabled preference must remain false"
@@ -13464,7 +13727,9 @@ mod platform_service_tests {
         let dir = test_temp_dir("pencil-interactions");
         let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
         engine.new_canvas(128, 128).unwrap();
-        engine.set_primary_color_argb(0xFF11_88EEu32 as i64).unwrap();
+        engine
+            .set_primary_color_argb(0xFF11_88EEu32 as i64)
+            .unwrap();
         engine.set_pen_size(14.0).unwrap();
 
         // 1. Default Double-Tap -> SwitchEraser.
@@ -13543,7 +13808,9 @@ mod platform_service_tests {
             .unwrap();
         assert!(engine.state().stylus_telemetry.squeeze_active);
         assert!(!engine.state().panels.brush_wheel_open);
-        assert!((engine.state().stylus_telemetry.hover_barrel_rotation_deg - (-170.0)).abs() < 1e-6);
+        assert!(
+            (engine.state().stylus_telemetry.hover_barrel_rotation_deg - (-170.0)).abs() < 1e-6
+        );
 
         engine
             .stylus_pencil_interaction(
@@ -13592,10 +13859,16 @@ mod platform_service_tests {
 
         // 5. Draw stroke, test Eyedropper hover sampling, Undo action, and canvas gestures.
         engine
-            .stylus_simulate_stroke("[[40, 40, 1.0], [80, 40, 1.0]]".into(), "stylus".into(), true)
+            .stylus_simulate_stroke(
+                "[[40, 40, 1.0], [80, 40, 1.0]]".into(),
+                "stylus".into(),
+                true,
+            )
             .unwrap();
         assert!(engine.state().can_undo);
-        engine.set_primary_color_argb(0xFF00_0000u32 as i64).unwrap();
+        engine
+            .set_primary_color_argb(0xFF00_0000u32 as i64)
+            .unwrap();
         engine
             .stylus_pencil_interaction(
                 "double_tap".into(),
@@ -13640,7 +13913,15 @@ mod platform_service_tests {
         assert!((engine.state().view.rotation_deg - 30.0).abs() < 1e-3);
 
         engine
-            .canvas_gesture("two_finger_flick_reset".into(), 1.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+            .canvas_gesture(
+                "two_finger_flick_reset".into(),
+                1.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+            )
             .unwrap();
         assert!((engine.state().view.zoom - 1.0).abs() < 1e-3);
         assert!(engine.state().view.rotation_deg.abs() < 1e-3);

@@ -5,8 +5,8 @@
 //! pin toggle & close button, followed by the horizontal palette tab strip, active palette action
 //! row, clickable dynamic swatch grid with right-click context menu, and bottom recent-color strip.
 
-use crate::state::PaletteWindowDraft;
 use crate::AppWindows;
+use crate::state::PaletteWindowDraft;
 use bern::prelude::*;
 use misa_rin_protocol::misarin;
 

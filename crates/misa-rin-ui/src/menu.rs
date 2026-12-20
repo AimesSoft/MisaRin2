@@ -1,12 +1,10 @@
 //! In-app horizontal menu bar for iPad fullscreen (`!window.menu_bar`),
 //! cascading top-left main menu for phone (`compact`), and the Command Palette modal.
 
-use crate::state::{CommandCategory, StudioDraft};
 use crate::AppWindows;
+use crate::state::{CommandCategory, StudioDraft};
 use bern::prelude::*;
-use misa_rin_protocol::misarin::{
-    self, DialogKind, FilterKind, PerspectiveMode, WorkspaceLayout,
-};
+use misa_rin_protocol::misarin::{self, DialogKind, FilterKind, PerspectiveMode, WorkspaceLayout};
 
 #[component]
 fn iamb_tools_menu(
@@ -898,10 +896,7 @@ pub fn in_app_menu_bar(
 /// Top-left cascading main menu shown on phone (`compact`).
 /// Mirrors the desktop `MenuBar` structure cleanly with native `Menu` controls.
 #[component]
-pub fn compact_main_menu(
-    app: misarin::Client,
-    windows: AppWindows,
-) -> impl View {
+pub fn compact_main_menu(app: misarin::Client, windows: AppWindows) -> impl View {
     ui! {
         compact_main_menu_body(app: app, windows: windows)
     }

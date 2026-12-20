@@ -10,13 +10,13 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 use misa_rin_core::{
+    MisaRinEngine,
     core_state::{DEVICE_STYLUS, POINTER_DOWN, POINTER_MOVE, POINTER_UP},
     misarin_bridge_pointer_event,
     timelapse::hud::{
-        compose_timelapse_output_frame, compute_output_dimensions, HudTextCache,
-        TimelapseHudFrameState, TimelapseRenderConfig,
+        HudTextCache, TimelapseHudFrameState, TimelapseRenderConfig,
+        compose_timelapse_output_frame, compute_output_dimensions,
     },
-    MisaRinEngine,
 };
 use misa_rin_creative::text_engine::TextEngine;
 use misa_rin_formats::timelapse::{
@@ -96,7 +96,9 @@ fn timelapse_auto_record_mid_stroke_undo_filter_and_preview() {
 
     // 1. Draw a long continuous brush stroke -> triggers mid-stroke capture(s) + commit frame.
     engine.select_tool(CanvasTool::Pen).unwrap();
-    engine.set_primary_color_argb(0xFFCC_3344u32 as i64).unwrap();
+    engine
+        .set_primary_color_argb(0xFFCC_3344u32 as i64)
+        .unwrap();
     draw_long_stroke(20.0, 20.0, 280.0, 200.0, 12, 1000.0);
     engine.wake();
     let after_stroke_a = engine.state().timelapse.total_frames;
@@ -108,21 +110,47 @@ fn timelapse_auto_record_mid_stroke_undo_filter_and_preview() {
     // 2. Add a new layer, set Multiply + Clipping + Opacity, and draw shape B.
     engine.add_layer().unwrap();
     let layer2_id = engine.state().selected_layer_id.clone();
-    engine.set_layer_blend_mode(layer2_id.clone(), BlendMode::Multiply).unwrap();
-    engine.set_layer_clipping_mask(layer2_id.clone(), true).unwrap();
-    engine.set_layer_opacity(layer2_id.clone(), 0.65).unwrap();
-    engine.set_primary_color_argb(0xFF22_66CCu32 as i64).unwrap();
     engine
-        .canvas_draw_shape(ShapeVariant::Rectangle, true, 40.0, 40.0, 140.0, 120.0, 1.0, false)
+        .set_layer_blend_mode(layer2_id.clone(), BlendMode::Multiply)
+        .unwrap();
+    engine
+        .set_layer_clipping_mask(layer2_id.clone(), true)
+        .unwrap();
+    engine.set_layer_opacity(layer2_id.clone(), 0.65).unwrap();
+    engine
+        .set_primary_color_argb(0xFF22_66CCu32 as i64)
+        .unwrap();
+    engine
+        .canvas_draw_shape(
+            ShapeVariant::Rectangle,
+            true,
+            40.0,
+            40.0,
+            140.0,
+            120.0,
+            1.0,
+            false,
+        )
         .unwrap();
 
     let before_reverted = engine.state().timelapse.total_frames;
     let filtered_before_reverted = engine.state().timelapse.filtered_frames;
 
     // 3. Draw an unwanted shape C and immediately Undo it.
-    engine.set_primary_color_argb(0xFF22_CC44u32 as i64).unwrap();
     engine
-        .canvas_draw_shape(ShapeVariant::Ellipse, true, 160.0, 60.0, 260.0, 180.0, 1.0, false)
+        .set_primary_color_argb(0xFF22_CC44u32 as i64)
+        .unwrap();
+    engine
+        .canvas_draw_shape(
+            ShapeVariant::Ellipse,
+            true,
+            160.0,
+            60.0,
+            260.0,
+            180.0,
+            1.0,
+            false,
+        )
         .unwrap();
     let after_c = engine.state().timelapse.total_frames;
     assert!(after_c > before_reverted);
@@ -187,7 +215,9 @@ fn timelapse_off_canvas_stroke_skips_frames_and_commits_in_canvas_ink() {
         .new_canvas_with_options("OffCanvas".into(), 320, 240, 0xFFFF_FFFF)
         .unwrap();
     engine.select_tool(CanvasTool::Pen).unwrap();
-    engine.set_primary_color_argb(0xFF00_0000u32 as i64).unwrap();
+    engine
+        .set_primary_color_argb(0xFF00_0000u32 as i64)
+        .unwrap();
     engine.set_pen_size(12.0).unwrap();
 
     assert!(engine.state().timelapse.recording_enabled);
@@ -222,18 +252,31 @@ fn timelapse_off_canvas_stroke_skips_frames_and_commits_in_canvas_ink() {
         );
     }
     assert_eq!(
-        engine.state().timelapse.total_frames, base_frames,
+        engine.state().timelapse.total_frames,
+        base_frames,
         "off-canvas moves must not append mid-stroke or empty commit frames"
     );
     assert_eq!(
-        engine.state().timelapse.storage_bytes, base_bytes,
+        engine.state().timelapse.storage_bytes,
+        base_bytes,
         "off-canvas moves must not grow the timelapse streams"
     );
 
     // 2. Cross out of the canvas, travel outside, and come back in: in-canvas ink must commit.
-    misarin_bridge_pointer_event(POINTER_DOWN, 40.0, 120.0, 0.8, 0.0, 0.0, DEVICE_STYLUS, 0, 2000.0);
+    misarin_bridge_pointer_event(
+        POINTER_DOWN,
+        40.0,
+        120.0,
+        0.8,
+        0.0,
+        0.0,
+        DEVICE_STYLUS,
+        0,
+        2000.0,
+    );
     for i in 1..=24 {
-        let x = 40.0 + (360.0 - 40.0) * (i as f64 / 12.0).min(1.0)
+        let x = 40.0
+            + (360.0 - 40.0) * (i as f64 / 12.0).min(1.0)
             + if i > 12 { (i - 12) as f64 * 18.0 } else { 0.0 };
         let y = 120.0 + (i as f64) * 1.5;
         misarin_bridge_pointer_event(
@@ -347,12 +390,32 @@ fn timelapse_rin_embed_and_cross_session_resume() {
             .new_canvas_with_options("EmbedTest".into(), 256, 256, 0xFFFF_FFFF)
             .unwrap();
         engine_a.set_timelapse_embed_in_rin(true).unwrap();
-        engine_a.set_primary_color_argb(0xFF11_2233u32 as i64).unwrap();
         engine_a
-            .canvas_draw_shape(ShapeVariant::Rectangle, true, 16.0, 16.0, 120.0, 120.0, 1.0, false)
+            .set_primary_color_argb(0xFF11_2233u32 as i64)
             .unwrap();
         engine_a
-            .canvas_draw_shape(ShapeVariant::Ellipse, true, 100.0, 100.0, 220.0, 220.0, 1.0, false)
+            .canvas_draw_shape(
+                ShapeVariant::Rectangle,
+                true,
+                16.0,
+                16.0,
+                120.0,
+                120.0,
+                1.0,
+                false,
+            )
+            .unwrap();
+        engine_a
+            .canvas_draw_shape(
+                ShapeVariant::Ellipse,
+                true,
+                100.0,
+                100.0,
+                220.0,
+                220.0,
+                1.0,
+                false,
+            )
             .unwrap();
         let total = engine_a.state().timelapse.total_frames;
         assert!(total >= 3);
@@ -372,13 +435,23 @@ fn timelapse_rin_embed_and_cross_session_resume() {
 
     assert!(engine_b.state().timelapse.embed_in_rin);
     assert_eq!(
-        engine_b.state().timelapse.total_frames, frames_saved,
+        engine_b.state().timelapse.total_frames,
+        frames_saved,
         "reopened .rin with TLAP chunk should restore exact frame count across clean cache"
     );
 
     // Continuing to draw appends seamlessly to the restored stream!
     engine_b
-        .canvas_draw_shape(ShapeVariant::Rectangle, true, 180.0, 20.0, 240.0, 80.0, 1.0, false)
+        .canvas_draw_shape(
+            ShapeVariant::Rectangle,
+            true,
+            180.0,
+            20.0,
+            240.0,
+            80.0,
+            1.0,
+            false,
+        )
         .unwrap();
     assert!(engine_b.state().timelapse.total_frames > frames_saved);
 
@@ -481,7 +554,13 @@ fn timelapse_hud_auto_sidecar_and_aspect_ratios_render_cleanly() {
             layer_hud_opacity: 0.86,
             action_hud_position: action_pos,
         };
-        let (ow, oh) = compute_output_dimensions(src_w, src_h, cfg.export_resolution.clone(), aspect, Some(640));
+        let (ow, oh) = compute_output_dimensions(
+            src_w,
+            src_h,
+            cfg.export_resolution.clone(),
+            aspect,
+            Some(640),
+        );
         assert_eq!(ow % 2, 0);
         assert_eq!(oh % 2, 0);
         let out = compose_timelapse_output_frame(
@@ -497,9 +576,16 @@ fn timelapse_hud_auto_sidecar_and_aspect_ratios_render_cleanly() {
         );
         assert_eq!(out.len(), (ow * oh * 4) as usize);
         // Verify non-uniform pixels (both white canvas and dark HUD chrome exist)
-        let has_bright = out.chunks_exact(4).any(|p| p[0] > 240 && p[1] > 240 && p[2] > 240);
-        let has_dark_hud = out.chunks_exact(4).any(|p| p[0] < 45 && p[1] < 45 && p[2] < 45);
-        assert!(has_bright && has_dark_hud, "output frame should contain both canvas and HUD");
+        let has_bright = out
+            .chunks_exact(4)
+            .any(|p| p[0] > 240 && p[1] > 240 && p[2] > 240);
+        let has_dark_hud = out
+            .chunks_exact(4)
+            .any(|p| p[0] < 45 && p[1] < 45 && p[2] < 45);
+        assert!(
+            has_bright && has_dark_hud,
+            "output frame should contain both canvas and HUD"
+        );
     }
 }
 
@@ -517,26 +603,58 @@ fn timelapse_real_macos_videotoolbox_mp4_export() {
         .unwrap();
 
     // Create several distinct visual steps + layer changes
-    engine.set_primary_color_argb(0xFFE6_3946u32 as i64).unwrap();
     engine
-        .canvas_draw_shape(ShapeVariant::Rectangle, true, 20.0, 20.0, 120.0, 100.0, 1.0, false)
+        .set_primary_color_argb(0xFFE6_3946u32 as i64)
+        .unwrap();
+    engine
+        .canvas_draw_shape(
+            ShapeVariant::Rectangle,
+            true,
+            20.0,
+            20.0,
+            120.0,
+            100.0,
+            1.0,
+            false,
+        )
         .unwrap();
     engine.add_layer().unwrap();
     let l2 = engine.state().selected_layer_id.clone();
-    engine.set_layer_blend_mode(l2.clone(), BlendMode::Multiply).unwrap();
-    engine.set_layer_clipping_mask(l2, true).unwrap();
-    engine.set_primary_color_argb(0xFF45_7B9Du32 as i64).unwrap();
     engine
-        .canvas_draw_shape(ShapeVariant::Ellipse, true, 90.0, 60.0, 240.0, 200.0, 1.0, false)
+        .set_layer_blend_mode(l2.clone(), BlendMode::Multiply)
         .unwrap();
-    engine.set_primary_color_argb(0xFF1D_3557u32 as i64).unwrap();
+    engine.set_layer_clipping_mask(l2, true).unwrap();
+    engine
+        .set_primary_color_argb(0xFF45_7B9Du32 as i64)
+        .unwrap();
+    engine
+        .canvas_draw_shape(
+            ShapeVariant::Ellipse,
+            true,
+            90.0,
+            60.0,
+            240.0,
+            200.0,
+            1.0,
+            false,
+        )
+        .unwrap();
+    engine
+        .set_primary_color_argb(0xFF1D_3557u32 as i64)
+        .unwrap();
     draw_long_stroke(40.0, 180.0, 290.0, 40.0, 8, 5000.0);
     engine.wake();
 
     // Configure 720p + 16:9 + Right Sidecar Layer HUD + BottomLeft Action HUD + Full duration
-    engine.set_timelapse_duration(TimelapseDurationPreset::Full).unwrap();
-    engine.set_timelapse_export_resolution(TimelapseResolution::P720).unwrap();
-    engine.set_timelapse_aspect_ratio(TimelapseAspectRatio::Landscape16x9).unwrap();
+    engine
+        .set_timelapse_duration(TimelapseDurationPreset::Full)
+        .unwrap();
+    engine
+        .set_timelapse_export_resolution(TimelapseResolution::P720)
+        .unwrap();
+    engine
+        .set_timelapse_aspect_ratio(TimelapseAspectRatio::Landscape16x9)
+        .unwrap();
     engine
         .set_timelapse_layer_hud(
             TimelapseLayerHudPosition::Right,
@@ -607,17 +725,7 @@ fn generate_demo_timelapse_mp4() {
             } else {
                 base_pressure
             };
-            misarin_bridge_pointer_event(
-                POINTER_MOVE,
-                x,
-                y,
-                p,
-                0.0,
-                0.0,
-                DEVICE_STYLUS,
-                0,
-                t_ms,
-            );
+            misarin_bridge_pointer_event(POINTER_MOVE, x, y, p, 0.0, 0.0, DEVICE_STYLUS, 0, t_ms);
         }
         t_ms += 36.0;
         let last = *pts.last().unwrap();
@@ -642,7 +750,9 @@ fn generate_demo_timelapse_mp4() {
 
     // Layer 1: 天空底色
     let sky_id = engine.state().selected_layer_id.clone();
-    engine.rename_layer(sky_id.clone(), "天空底色".into()).unwrap();
+    engine
+        .rename_layer(sky_id.clone(), "天空底色".into())
+        .unwrap();
     engine.select_tool(CanvasTool::Pen).unwrap();
 
     // Paint warm twilight horizon bands
@@ -656,30 +766,68 @@ fn generate_demo_timelapse_mp4() {
     for (col, y0, y1) in sky_bands {
         engine.set_primary_color_argb(col as i64).unwrap();
         engine
-            .canvas_draw_shape(ShapeVariant::Rectangle, true, 0.0, y0, 1280.0, y1, 1.0, false)
+            .canvas_draw_shape(
+                ShapeVariant::Rectangle,
+                true,
+                0.0,
+                y0,
+                1280.0,
+                y1,
+                1.0,
+                false,
+            )
             .unwrap();
     }
 
     // Layer 2: 落日与星光
     engine.add_layer().unwrap();
     let sun_id = engine.state().selected_layer_id.clone();
-    engine.rename_layer(sun_id.clone(), "落日与云".into()).unwrap();
-    engine.set_primary_color_argb(0xFFFF_E4A8u32 as i64).unwrap();
     engine
-        .canvas_draw_shape(ShapeVariant::Ellipse, true, 520.0, 260.0, 760.0, 500.0, 1.0, false)
+        .rename_layer(sun_id.clone(), "落日与云".into())
         .unwrap();
-    engine.set_primary_color_argb(0xFFFF_F6DCu32 as i64).unwrap();
     engine
-        .canvas_draw_shape(ShapeVariant::Ellipse, true, 556.0, 296.0, 724.0, 464.0, 1.0, false)
+        .set_primary_color_argb(0xFFFF_E4A8u32 as i64)
+        .unwrap();
+    engine
+        .canvas_draw_shape(
+            ShapeVariant::Ellipse,
+            true,
+            520.0,
+            260.0,
+            760.0,
+            500.0,
+            1.0,
+            false,
+        )
+        .unwrap();
+    engine
+        .set_primary_color_argb(0xFFFF_F6DCu32 as i64)
+        .unwrap();
+    engine
+        .canvas_draw_shape(
+            ShapeVariant::Ellipse,
+            true,
+            556.0,
+            296.0,
+            724.0,
+            464.0,
+            1.0,
+            false,
+        )
         .unwrap();
 
     // Soft sweeping cloud strokes
     engine.set_pen_size(26.0).unwrap();
-    engine.set_primary_color_argb(0xFFF9_B68Bu32 as i64).unwrap();
+    engine
+        .set_primary_color_argb(0xFFF9_B68Bu32 as i64)
+        .unwrap();
     let cloud1: Vec<(f64, f64)> = (0..=16)
         .map(|i| {
             let u = i as f64 / 16.0;
-            (140.0 + u * 400.0, 280.0 + (u * std::f64::consts::PI * 2.0).sin() * 14.0)
+            (
+                140.0 + u * 400.0,
+                280.0 + (u * std::f64::consts::PI * 2.0).sin() * 14.0,
+            )
         })
         .collect();
     draw_curve(&cloud1, 0.85);
@@ -688,7 +836,10 @@ fn generate_demo_timelapse_mp4() {
     let cloud2: Vec<(f64, f64)> = (0..=16)
         .map(|i| {
             let u = i as f64 / 16.0;
-            (720.0 + u * 380.0, 225.0 + (u * std::f64::consts::PI * 2.0).cos() * 12.0)
+            (
+                720.0 + u * 380.0,
+                225.0 + (u * std::f64::consts::PI * 2.0).cos() * 12.0,
+            )
         })
         .collect();
     draw_curve(&cloud2, 0.80);
@@ -697,35 +848,79 @@ fn generate_demo_timelapse_mp4() {
     // Layer 3: 远山剪影
     engine.add_layer().unwrap();
     let hill_id = engine.state().selected_layer_id.clone();
-    engine.rename_layer(hill_id.clone(), "远山与草坡".into()).unwrap();
-    engine.set_primary_color_argb(0xFF4A_3559u32 as i64).unwrap();
     engine
-        .canvas_draw_shape(ShapeVariant::Triangle, true, -80.0, 380.0, 680.0, 720.0, 1.0, false)
+        .rename_layer(hill_id.clone(), "远山与草坡".into())
         .unwrap();
-    engine.set_primary_color_argb(0xFF39_284Cu32 as i64).unwrap();
     engine
-        .canvas_draw_shape(ShapeVariant::Triangle, true, 540.0, 350.0, 1360.0, 720.0, 1.0, false)
+        .set_primary_color_argb(0xFF4A_3559u32 as i64)
         .unwrap();
-    engine.set_primary_color_argb(0xFF21_1A34u32 as i64).unwrap();
     engine
-        .canvas_draw_shape(ShapeVariant::Ellipse, true, -160.0, 520.0, 1440.0, 940.0, 1.0, false)
+        .canvas_draw_shape(
+            ShapeVariant::Triangle,
+            true,
+            -80.0,
+            380.0,
+            680.0,
+            720.0,
+            1.0,
+            false,
+        )
+        .unwrap();
+    engine
+        .set_primary_color_argb(0xFF39_284Cu32 as i64)
+        .unwrap();
+    engine
+        .canvas_draw_shape(
+            ShapeVariant::Triangle,
+            true,
+            540.0,
+            350.0,
+            1360.0,
+            720.0,
+            1.0,
+            false,
+        )
+        .unwrap();
+    engine
+        .set_primary_color_argb(0xFF21_1A34u32 as i64)
+        .unwrap();
+    engine
+        .canvas_draw_shape(
+            ShapeVariant::Ellipse,
+            true,
+            -160.0,
+            520.0,
+            1440.0,
+            940.0,
+            1.0,
+            false,
+        )
         .unwrap();
 
     // Layer 4: 阴影层 (Multiply + Clipping Mask + 65% Opacity)
     engine.add_layer().unwrap();
     let shade_id = engine.state().selected_layer_id.clone();
-    engine.rename_layer(shade_id.clone(), "阴影层".into()).unwrap();
+    engine
+        .rename_layer(shade_id.clone(), "阴影层".into())
+        .unwrap();
     engine
         .set_layer_blend_mode(shade_id.clone(), BlendMode::Multiply)
         .unwrap();
-    engine.set_layer_clipping_mask(shade_id.clone(), true).unwrap();
+    engine
+        .set_layer_clipping_mask(shade_id.clone(), true)
+        .unwrap();
     engine.set_layer_opacity(shade_id.clone(), 0.65).unwrap();
     engine.set_pen_size(48.0).unwrap();
-    engine.set_primary_color_argb(0xFF2E_1F52u32 as i64).unwrap();
+    engine
+        .set_primary_color_argb(0xFF2E_1F52u32 as i64)
+        .unwrap();
     let shade_stroke: Vec<(f64, f64)> = (0..=18)
         .map(|i| {
             let u = i as f64 / 18.0;
-            (100.0 + u * 1080.0, 610.0 + (u * std::f64::consts::PI).sin() * 26.0)
+            (
+                100.0 + u * 1080.0,
+                610.0 + (u * std::f64::consts::PI).sin() * 26.0,
+            )
         })
         .collect();
     draw_curve(&shade_stroke, 0.9);
@@ -734,20 +929,60 @@ fn generate_demo_timelapse_mp4() {
     // Layer 5: 主体线稿 (draw a cute cat silhouette sitting on the hill)
     engine.add_layer().unwrap();
     let line_id = engine.state().selected_layer_id.clone();
-    engine.rename_layer(line_id.clone(), "角色线稿".into()).unwrap();
-    engine.set_primary_color_argb(0xFF14_1022u32 as i64).unwrap();
+    engine
+        .rename_layer(line_id.clone(), "角色线稿".into())
+        .unwrap();
+    engine
+        .set_primary_color_argb(0xFF14_1022u32 as i64)
+        .unwrap();
     // Cat body + head + ears
     engine
-        .canvas_draw_shape(ShapeVariant::Ellipse, true, 575.0, 455.0, 705.0, 600.0, 1.0, false)
+        .canvas_draw_shape(
+            ShapeVariant::Ellipse,
+            true,
+            575.0,
+            455.0,
+            705.0,
+            600.0,
+            1.0,
+            false,
+        )
         .unwrap();
     engine
-        .canvas_draw_shape(ShapeVariant::Ellipse, true, 590.0, 380.0, 690.0, 476.0, 1.0, false)
+        .canvas_draw_shape(
+            ShapeVariant::Ellipse,
+            true,
+            590.0,
+            380.0,
+            690.0,
+            476.0,
+            1.0,
+            false,
+        )
         .unwrap();
     engine
-        .canvas_draw_shape(ShapeVariant::Triangle, true, 594.0, 344.0, 632.0, 408.0, 1.0, false)
+        .canvas_draw_shape(
+            ShapeVariant::Triangle,
+            true,
+            594.0,
+            344.0,
+            632.0,
+            408.0,
+            1.0,
+            false,
+        )
         .unwrap();
     engine
-        .canvas_draw_shape(ShapeVariant::Triangle, true, 648.0, 344.0, 686.0, 408.0, 1.0, false)
+        .canvas_draw_shape(
+            ShapeVariant::Triangle,
+            true,
+            648.0,
+            344.0,
+            686.0,
+            408.0,
+            1.0,
+            false,
+        )
         .unwrap();
 
     // Sweeping curved cat tail
@@ -764,22 +999,37 @@ fn generate_demo_timelapse_mp4() {
     engine.wake();
 
     // Intentional mistake + Undo (demonstrating automatic undo filtering!)
-    engine.set_primary_color_argb(0xFF00_FF44u32 as i64).unwrap();
     engine
-        .canvas_draw_shape(ShapeVariant::Rectangle, true, 180.0, 80.0, 320.0, 200.0, 1.0, false)
+        .set_primary_color_argb(0xFF00_FF44u32 as i64)
+        .unwrap();
+    engine
+        .canvas_draw_shape(
+            ShapeVariant::Rectangle,
+            true,
+            180.0,
+            80.0,
+            320.0,
+            200.0,
+            1.0,
+            false,
+        )
         .unwrap();
     engine.undo().unwrap();
 
     // Layer 6: 轮廓高光 (Screen + 85% opacity)
     engine.add_layer().unwrap();
     let glow_id = engine.state().selected_layer_id.clone();
-    engine.rename_layer(glow_id.clone(), "轮廓高光".into()).unwrap();
+    engine
+        .rename_layer(glow_id.clone(), "轮廓高光".into())
+        .unwrap();
     engine
         .set_layer_blend_mode(glow_id.clone(), BlendMode::Screen)
         .unwrap();
     engine.set_layer_opacity(glow_id.clone(), 0.85).unwrap();
     engine.set_pen_size(7.0).unwrap();
-    engine.set_primary_color_argb(0xFFFF_EAB3u32 as i64).unwrap();
+    engine
+        .set_primary_color_argb(0xFFFF_EAB3u32 as i64)
+        .unwrap();
 
     // Rim light around cat head & back
     let rim_head: Vec<(f64, f64)> = (0..=14)
@@ -793,7 +1043,9 @@ fn generate_demo_timelapse_mp4() {
 
     // Twinkling stars
     engine.set_pen_size(9.0).unwrap();
-    engine.set_primary_color_argb(0xFFFF_F9E2u32 as i64).unwrap();
+    engine
+        .set_primary_color_argb(0xFFFF_F9E2u32 as i64)
+        .unwrap();
     for &(sx, sy) in &[
         (180.0, 95.0),
         (340.0, 145.0),
@@ -803,14 +1055,29 @@ fn generate_demo_timelapse_mp4() {
         (460.0, 75.0),
     ] {
         engine
-            .canvas_draw_shape(ShapeVariant::Ellipse, true, sx - 5.0, sy - 5.0, sx + 5.0, sy + 5.0, 1.0, false)
+            .canvas_draw_shape(
+                ShapeVariant::Ellipse,
+                true,
+                sx - 5.0,
+                sy - 5.0,
+                sx + 5.0,
+                sy + 5.0,
+                1.0,
+                false,
+            )
             .unwrap();
     }
 
     // Export 1080p 16:9 MP4 using the new default sleek Overlay Layer HUD + BottomLeft Action HUD
-    engine.set_timelapse_duration(TimelapseDurationPreset::Full).unwrap();
-    engine.set_timelapse_export_resolution(TimelapseResolution::P1080).unwrap();
-    engine.set_timelapse_aspect_ratio(TimelapseAspectRatio::Landscape16x9).unwrap();
+    engine
+        .set_timelapse_duration(TimelapseDurationPreset::Full)
+        .unwrap();
+    engine
+        .set_timelapse_export_resolution(TimelapseResolution::P1080)
+        .unwrap();
+    engine
+        .set_timelapse_aspect_ratio(TimelapseAspectRatio::Landscape16x9)
+        .unwrap();
     engine.set_timelapse_filter_undo(true).unwrap();
     engine
         .set_timelapse_layer_hud(

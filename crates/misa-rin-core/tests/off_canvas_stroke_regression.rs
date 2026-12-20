@@ -9,8 +9,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use misa_rin_core::{
+    MisaRinEngine,
     core_state::{DEVICE_STYLUS, POINTER_DOWN, POINTER_MOVE, POINTER_UP},
-    misarin_bridge_pointer_event, MisaRinEngine,
+    misarin_bridge_pointer_event,
 };
 use misa_rin_protocol::misarin::{CanvasTool, Commands, Engine};
 
@@ -31,17 +32,7 @@ fn temp_test_dir(tag: &str) -> PathBuf {
 }
 
 fn pointer(kind: u32, x: f64, y: f64, pressure: f64, ts_ms: f64) {
-    misarin_bridge_pointer_event(
-        kind,
-        x,
-        y,
-        pressure,
-        0.0,
-        0.0,
-        DEVICE_STYLUS,
-        0,
-        ts_ms,
-    );
+    misarin_bridge_pointer_event(kind, x, y, pressure, 0.0, 0.0, DEVICE_STYLUS, 0, ts_ms);
 }
 
 fn setup_pen_engine(tag: &str) -> (MisaRinEngine, PathBuf) {
@@ -52,7 +43,9 @@ fn setup_pen_engine(tag: &str) -> (MisaRinEngine, PathBuf) {
         .new_canvas_with_options("OffCanvasRegression".into(), 320, 240, 0xFFFF_FFFF)
         .unwrap();
     engine.select_tool(CanvasTool::Pen).unwrap();
-    engine.set_primary_color_argb(0xFF00_0000u32 as i64).unwrap();
+    engine
+        .set_primary_color_argb(0xFF00_0000u32 as i64)
+        .unwrap();
     engine.set_pen_size(12.0).unwrap();
     engine.set_streamline_enabled(false).unwrap();
     (engine, dir)
@@ -117,9 +110,12 @@ fn parse_frame_entries(bytes: &[u8]) -> Vec<(u8, u8, usize)> {
     while off + 26 <= bytes.len() {
         let flags = bytes[off + 20];
         let encoding = bytes[off + 21];
-        let payload_len =
-            u32::from_be_bytes([bytes[off + 22], bytes[off + 23], bytes[off + 24], bytes[off + 25]])
-                as usize;
+        let payload_len = u32::from_be_bytes([
+            bytes[off + 22],
+            bytes[off + 23],
+            bytes[off + 24],
+            bytes[off + 25],
+        ]) as usize;
         let payload_start = off + 26;
         let next = payload_start + payload_len;
         if next > bytes.len() {
@@ -135,13 +131,19 @@ fn assert_frame_not_empty(bytes: &[u8], entry_index: usize) {
     let mut off = 24usize;
     for idx in 0..=entry_index {
         let encoding = bytes[off + 21];
-        let payload_len =
-            u32::from_be_bytes([bytes[off + 22], bytes[off + 23], bytes[off + 24], bytes[off + 25]])
-                as usize;
+        let payload_len = u32::from_be_bytes([
+            bytes[off + 22],
+            bytes[off + 23],
+            bytes[off + 24],
+            bytes[off + 25],
+        ]) as usize;
         let payload_start = off + 26;
         if idx == entry_index {
             let flags = bytes[off + 20];
-            assert!(payload_len > 0, "timelapse frame payload must not be empty (flags={flags} enc={encoding})");
+            assert!(
+                payload_len > 0,
+                "timelapse frame payload must not be empty (flags={flags} enc={encoding})"
+            );
             if encoding == 1 {
                 // DeltaTilesZlib starts with a big-endian changed-tile count.
                 assert!(payload_len >= 4, "delta frame lacks tile count");
@@ -221,7 +223,10 @@ fn off_canvas_only_stroke_touches_no_pixels_history_or_timelapse() {
         after_stream, before_stream,
         "off-canvas stroke must leave frames.mrtl byte-for-byte unchanged"
     );
-    assert_eq!(parse_frame_entries(&after_stream).len(), before_entries.len());
+    assert_eq!(
+        parse_frame_entries(&after_stream).len(),
+        before_entries.len()
+    );
 
     let _ = fs::remove_dir_all(&dir);
 }

@@ -142,7 +142,12 @@ pub fn extract_scene3d_lt_layers(
     let mut tone_argb_pixels = vec![0u32; total];
 
     let (bx, by, bw, bh) = gbuffer.bbox;
-    if cw == 0 || ch == 0 || bw == 0 || bh == 0 || gbuffer.pixels.len() < (bw as usize) * (bh as usize) {
+    if cw == 0
+        || ch == 0
+        || bw == 0
+        || bh == 0
+        || gbuffer.pixels.len() < (bw as usize) * (bh as usize)
+    {
         return Scene3dLtOutput {
             width: cw,
             height: ch,
@@ -267,7 +272,8 @@ pub fn extract_scene3d_lt_layers(
                         if dist <= radius_f + 0.75 {
                             let s = edge_strength[ny as usize * rw + nx as usize];
                             if s > edge_thr * 0.6 {
-                                let falloff = (1.0 - ((dist - radius_f).max(0.0) / 0.75)).clamp(0.0, 1.0);
+                                let falloff =
+                                    (1.0 - ((dist - radius_f).max(0.0) / 0.75)).clamp(0.0, 1.0);
                                 strength = strength.max(s * falloff);
                             }
                         }
@@ -323,7 +329,7 @@ pub fn extract_scene3d_lt_layers(
                 let luma = (0.2126 * (g.light_rgb[0] + g.add_rgb[0])
                     + 0.7152 * (g.light_rgb[1] + g.add_rgb[1])
                     + 0.0722 * (g.light_rgb[2] + g.add_rgb[2]))
-                .clamp(0.0, 1.0);
+                    .clamp(0.0, 1.0);
                 // 高光区域留白，阴影区将 [tone_start, 1.0] 均匀量化到 1..=levels 阶非零漫画网点密度
                 const TONE_START: f32 = 0.12;
                 let raw_dark = (1.0 - luma).clamp(0.0, 1.0);
@@ -540,7 +546,10 @@ fn trace_and_simplify_polylines(
                     // 闭合环检测：若尾点与首点相邻则闭合
                     let first = raw_pts[0];
                     let last = *raw_pts.last().unwrap();
-                    if pass == 1 && (first[0] - last[0]).abs() <= 1.5 && (first[1] - last[1]).abs() <= 1.5 {
+                    if pass == 1
+                        && (first[0] - last[0]).abs() <= 1.5
+                        && (first[1] - last[1]).abs() <= 1.5
+                    {
                         raw_pts.push(first);
                     }
                     let simplified = douglas_peucker(&raw_pts, epsilon);

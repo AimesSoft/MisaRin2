@@ -360,10 +360,8 @@ mod tests {
         };
         use misa_rin_protocol::misarin::{CanvasTool, Commands};
 
-        let dir = std::env::temp_dir().join(format!(
-            "misarin-freehand-flag-test-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("misarin-freehand-flag-test-{}", std::process::id()));
         let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
         engine
             .new_canvas_with_options("freehand".into(), 200, 200, 0x0000_0000)
@@ -378,17 +376,44 @@ mod tests {
         //    when finalized at the last real contact point (never drawing to (0, 0)).
         core.active_tool = CanvasTool::Pen;
         core.handle_pointer_event_detailed_ext(
-            POINTER_DOWN, 100.0, 100.0, 0.8, 0.0, 0.0, 0.0, DEVICE_STYLUS, 0, 10.0,
+            POINTER_DOWN,
+            100.0,
+            100.0,
+            0.8,
+            0.0,
+            0.0,
+            0.0,
+            DEVICE_STYLUS,
+            0,
+            10.0,
         );
         assert!(core.is_freehand_stroke_active());
         core.handle_pointer_event_detailed_ext(
-            POINTER_MOVE, 160.0, 100.0, 0.8, 0.0, 0.0, 0.0, DEVICE_STYLUS, 0, 20.0,
+            POINTER_MOVE,
+            160.0,
+            100.0,
+            0.8,
+            0.0,
+            0.0,
+            0.0,
+            DEVICE_STYLUS,
+            0,
+            20.0,
         );
         assert!(core.is_freehand_stroke_active());
 
         // Finalize at the saved last contact point (160, 100).
         core.handle_pointer_event_detailed_ext(
-            POINTER_UP, 160.0, 100.0, 0.0, 0.0, 0.0, 0.0, DEVICE_STYLUS, 0, 30.0,
+            POINTER_UP,
+            160.0,
+            100.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            DEVICE_STYLUS,
+            0,
+            30.0,
         );
         assert!(!core.is_freehand_stroke_active());
 
@@ -412,31 +437,85 @@ mod tests {
         // 2. Stylus tail eraser under a non-freehand tool (Shape) still counts as freehand.
         core.active_tool = CanvasTool::Shape;
         core.handle_pointer_event_detailed_ext(
-            POINTER_DOWN, 120.0, 100.0, 0.8, 0.0, 0.0, 0.0, DEVICE_STYLUS_ERASER, 0, 40.0,
+            POINTER_DOWN,
+            120.0,
+            100.0,
+            0.8,
+            0.0,
+            0.0,
+            0.0,
+            DEVICE_STYLUS_ERASER,
+            0,
+            40.0,
         );
         assert!(core.is_freehand_stroke_active());
         core.handle_pointer_event_detailed_ext(
-            POINTER_UP, 120.0, 100.0, 0.0, 0.0, 0.0, 0.0, DEVICE_STYLUS_ERASER, 0, 50.0,
+            POINTER_UP,
+            120.0,
+            100.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            DEVICE_STYLUS_ERASER,
+            0,
+            50.0,
         );
         assert!(!core.is_freehand_stroke_active());
 
         // 3. Non-freehand tools (Shape, Alt eyedropper, Ctrl+Alt brush resize) must stay false.
         core.active_tool = CanvasTool::Shape;
         core.handle_pointer_event_detailed_ext(
-            POINTER_DOWN, 50.0, 50.0, 0.8, 0.0, 0.0, 0.0, DEVICE_STYLUS, 0, 60.0,
+            POINTER_DOWN,
+            50.0,
+            50.0,
+            0.8,
+            0.0,
+            0.0,
+            0.0,
+            DEVICE_STYLUS,
+            0,
+            60.0,
         );
         assert!(!core.is_freehand_stroke_active());
         core.handle_pointer_event_detailed_ext(
-            POINTER_CANCEL, 50.0, 50.0, 0.0, 0.0, 0.0, 0.0, DEVICE_STYLUS, 0, 70.0,
+            POINTER_CANCEL,
+            50.0,
+            50.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            DEVICE_STYLUS,
+            0,
+            70.0,
         );
 
         core.active_tool = CanvasTool::Pen;
         core.handle_pointer_event_detailed_ext(
-            POINTER_DOWN, 50.0, 50.0, 0.8, 0.0, 0.0, 0.0, DEVICE_STYLUS, MOD_ALT, 80.0,
+            POINTER_DOWN,
+            50.0,
+            50.0,
+            0.8,
+            0.0,
+            0.0,
+            0.0,
+            DEVICE_STYLUS,
+            MOD_ALT,
+            80.0,
         );
         assert!(!core.is_freehand_stroke_active());
         core.handle_pointer_event_detailed_ext(
-            POINTER_CANCEL, 50.0, 50.0, 0.0, 0.0, 0.0, 0.0, DEVICE_STYLUS, MOD_ALT, 90.0,
+            POINTER_CANCEL,
+            50.0,
+            50.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            DEVICE_STYLUS,
+            MOD_ALT,
+            90.0,
         );
 
         core.handle_pointer_event_detailed_ext(

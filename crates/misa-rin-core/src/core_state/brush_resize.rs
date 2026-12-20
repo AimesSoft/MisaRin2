@@ -120,7 +120,10 @@ impl CoreState {
             return Some(self.brush_cursor().1);
         }
         if self.hover_active
-            && Self::cursor_kind_id(&self.active_tool, self.active_doc().free_transform.is_some()) == "brush"
+            && Self::cursor_kind_id(
+                &self.active_tool,
+                self.active_doc().free_transform.is_some(),
+            ) == "brush"
         {
             Some(self.tool_diameter(&self.active_tool))
         } else {

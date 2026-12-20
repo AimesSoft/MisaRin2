@@ -43,8 +43,13 @@ pub struct BedrockUvFace {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum BedrockCubeUv {
-    Box { offset: DVec2, mirror: bool },
-    PerFace { faces: HashMap<String, BedrockUvFace> },
+    Box {
+        offset: DVec2,
+        mirror: bool,
+    },
+    PerFace {
+        faces: HashMap<String, BedrockUvFace>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -390,7 +395,8 @@ fn build_bedrock_mesh_triangles(
     const FACE_ORDER: [&str; 6] = ["east", "west", "up", "down", "south", "north"];
 
     for bone in &model.bones {
-        let bone_world = compute_bone_transform(bone, &bones_by_name, pose, &mut bone_world_transforms);
+        let bone_world =
+            compute_bone_transform(bone, &bones_by_name, pose, &mut bone_world_transforms);
         for cube in &bone.cubes {
             let cube_local = cube_local_transform(cube);
             let world = bone_world * cube_local;
@@ -629,12 +635,48 @@ fn build_uv_for_cube(cube: &BedrockCube) -> HashMap<&'static str, [DVec2; 4]> {
             let v = offset.y;
 
             let mut rects = [
-                UvRect { face: "east", x: 0.0, y: dz, w: dz, h: dy },
-                UvRect { face: "west", x: dz + dx, y: dz, w: dz, h: dy },
-                UvRect { face: "up", x: dz + dx, y: dz, w: -dx, h: -dz },
-                UvRect { face: "down", x: dz + dx * 2.0, y: 0.0, w: -dx, h: dz },
-                UvRect { face: "south", x: dz * 2.0 + dx, y: dz, w: dx, h: dy },
-                UvRect { face: "north", x: dz, y: dz, w: dx, h: dy },
+                UvRect {
+                    face: "east",
+                    x: 0.0,
+                    y: dz,
+                    w: dz,
+                    h: dy,
+                },
+                UvRect {
+                    face: "west",
+                    x: dz + dx,
+                    y: dz,
+                    w: dz,
+                    h: dy,
+                },
+                UvRect {
+                    face: "up",
+                    x: dz + dx,
+                    y: dz,
+                    w: -dx,
+                    h: -dz,
+                },
+                UvRect {
+                    face: "down",
+                    x: dz + dx * 2.0,
+                    y: 0.0,
+                    w: -dx,
+                    h: dz,
+                },
+                UvRect {
+                    face: "south",
+                    x: dz * 2.0 + dx,
+                    y: dz,
+                    w: dx,
+                    h: dy,
+                },
+                UvRect {
+                    face: "north",
+                    x: dz,
+                    y: dz,
+                    w: dx,
+                    h: dy,
+                },
             ];
             if *mirror {
                 for r in &mut rects {
@@ -705,7 +747,15 @@ fn inflate_face_vertices(vertices: &mut [DVec3], inflate: f64, from: DVec3, to: 
     let center = (from + to) * 0.5;
     for p in vertices.iter_mut() {
         let dir = *p - center;
-        let sign = |v: f64| if v > 0.0 { 1.0 } else if v < 0.0 { -1.0 } else { 0.0 };
+        let sign = |v: f64| {
+            if v > 0.0 {
+                1.0
+            } else if v < 0.0 {
+                -1.0
+            } else {
+                0.0
+            }
+        };
         let unit = DVec3::new(sign(dir.x), sign(dir.y), sign(dir.z));
         *p += unit * inflate;
     }
@@ -786,8 +836,7 @@ impl BedrockAnimatedVec3 {
         if kfs.len() > 1 {
             return true;
         }
-        kfs[0].post.is_dynamic()
-            || kfs[0].pre.as_ref().map(|p| p.is_dynamic()).unwrap_or(false)
+        kfs[0].post.is_dynamic() || kfs[0].pre.as_ref().map(|p| p.is_dynamic()).unwrap_or(false)
     }
 
     pub fn try_parse(raw: Option<&Value>) -> Option<Self> {
@@ -978,8 +1027,15 @@ impl BedrockAnimation {
             return false;
         }
         self.bones.values().any(|bone| {
-            bone.rotation.as_ref().map(|r| r.is_dynamic()).unwrap_or(false)
-                || bone.position.as_ref().map(|p| p.is_dynamic()).unwrap_or(false)
+            bone.rotation
+                .as_ref()
+                .map(|r| r.is_dynamic())
+                .unwrap_or(false)
+                || bone
+                    .position
+                    .as_ref()
+                    .map(|p| p.is_dynamic())
+                    .unwrap_or(false)
         })
     }
 
@@ -1078,9 +1134,7 @@ impl BedrockAnimationLibrary {
         let anims_obj = root
             .get("animations")
             .and_then(|v| v.as_object())
-            .ok_or_else(|| {
-                BedrockModelError::InvalidAnimation("缺少 animations 对象".into())
-            })?;
+            .ok_or_else(|| BedrockModelError::InvalidAnimation("缺少 animations 对象".into()))?;
         let mut animations = HashMap::new();
         for (name, val) in anims_obj {
             let Some(map) = val.as_object() else {
@@ -1232,7 +1286,13 @@ impl MolangExpr {
                     '+' => a + b,
                     '-' => a - b,
                     '*' => a * b,
-                    '/' => if b == 0.0 { 0.0 } else { a / b },
+                    '/' => {
+                        if b == 0.0 {
+                            0.0
+                        } else {
+                            a / b
+                        }
+                    }
                     _ => 0.0,
                 }
             }
@@ -1400,7 +1460,11 @@ impl<'a> MolangParser<'a> {
     fn parse_expression(&mut self) -> MolangExpr {
         let mut expr = self.parse_term();
         while matches!(self.current, MolangToken::Plus | MolangToken::Minus) {
-            let op = if self.current == MolangToken::Plus { '+' } else { '-' };
+            let op = if self.current == MolangToken::Plus {
+                '+'
+            } else {
+                '-'
+            };
             self.advance();
             let right = self.parse_term();
             expr = MolangExpr::Binary {
@@ -1415,7 +1479,11 @@ impl<'a> MolangParser<'a> {
     fn parse_term(&mut self) -> MolangExpr {
         let mut expr = self.parse_unary();
         while matches!(self.current, MolangToken::Star | MolangToken::Slash) {
-            let op = if self.current == MolangToken::Star { '*' } else { '/' };
+            let op = if self.current == MolangToken::Star {
+                '*'
+            } else {
+                '/'
+            };
             self.advance();
             let right = self.parse_unary();
             expr = MolangExpr::Binary {
@@ -1429,7 +1497,11 @@ impl<'a> MolangParser<'a> {
 
     fn parse_unary(&mut self) -> MolangExpr {
         if matches!(self.current, MolangToken::Plus | MolangToken::Minus) {
-            let op = if self.current == MolangToken::Plus { '+' } else { '-' };
+            let op = if self.current == MolangToken::Plus {
+                '+'
+            } else {
+                '-'
+            };
             self.advance();
             let expr = self.parse_unary();
             return MolangExpr::Unary {

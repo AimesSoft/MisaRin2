@@ -3320,6 +3320,7 @@ pub struct CoreState {
 
 impl Drop for CoreState {
     fn drop(&mut self) {
+        self.actions.flush_pending_recording_save();
         self.flush_preferences_sync();
         self.thumb_debouncer.shutdown();
         self.bedrock_worker.shutdown();

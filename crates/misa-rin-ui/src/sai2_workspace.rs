@@ -357,9 +357,7 @@ pub fn sai2_studio_body(
             Column(gap: 0) {
                 sai2_studio_upper_content(app: app, windows: windows, show_palette: show_palette)
                 Divider
-                ScrollView(indicators: hidden) {
-                    brush_quick_panel(app: app)
-                }
+                brush_quick_panel(app: app)
             }
         } else {
             ScrollView(indicators: hidden) {

@@ -361,6 +361,11 @@ impl TimelapseRuntime {
         };
 
         if should_capture {
+            // Off-canvas travel has no visual delta: consume the throttle slot
+            // without encoding an empty mid-stroke frame.
+            if dirty_rect_hint.is_none() {
+                return;
+            }
             self.capture_frame_internal(
                 doc,
                 TL_FLAG_MID_STROKE,
@@ -517,10 +522,11 @@ impl TimelapseRuntime {
         } else {
             flags
         };
-        // An action or undo/redo always emits a frame, even if no tiles
-        // changed. The writer can compare these frames off the input thread.
-        // Other samples must detect empty deltas before advancing the index.
-        let required = flags & (TL_FLAG_UNDO | TL_FLAG_REDO) != 0 || action.is_some();
+        // An action or undo/redo always emits a frame, except empty mid-stroke
+        // samples: off-canvas / smoothing-only pointer moves must not add blank
+        // video frames just because they carry an action HUD event.
+        let required = flags & (TL_FLAG_UNDO | TL_FLAG_REDO) != 0
+            || (action.is_some() && flags & TL_FLAG_MID_STROKE == 0);
         // Small dirty regions own a handful of tiles. The live buffers
         // stay available for a second sample even during a file handover.
         let small_patch = scaled_dirty.is_some_and(|(x0, y0, x1, y1)| {

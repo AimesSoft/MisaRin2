@@ -178,6 +178,161 @@ fn timelapse_auto_record_mid_stroke_undo_filter_and_preview() {
 }
 
 #[test]
+fn timelapse_off_canvas_stroke_skips_frames_and_commits_in_canvas_ink() {
+    let _guard = BRIDGE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = temp_test_dir("off-canvas-stroke");
+    let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+    engine.bind_native_bridge();
+    engine
+        .new_canvas_with_options("OffCanvas".into(), 320, 240, 0xFFFF_FFFF)
+        .unwrap();
+    engine.select_tool(CanvasTool::Pen).unwrap();
+    engine.set_primary_color_argb(0xFF00_0000u32 as i64).unwrap();
+    engine.set_pen_size(12.0).unwrap();
+
+    assert!(engine.state().timelapse.recording_enabled);
+    let base_frames = engine.state().timelapse.total_frames;
+    let base_bytes = engine.state().timelapse.storage_bytes;
+    let (before_pixels, before_history, before_revision) = {
+        let core = engine.shared_core();
+        let core = core.lock().unwrap();
+        let doc = core.active_doc();
+        let px = doc.selected_layer().unwrap().pixels.as_slice().to_vec();
+        (px, doc.history_revision, doc.revision)
+    };
+
+    // 1. A stroke entirely outside the canvas must not append timelapse frames or touch pixels.
+    draw_long_stroke(400.0, 120.0, 560.0, 120.0, 16, 1000.0);
+    engine.wake();
+    {
+        let core = engine.shared_core();
+        let core = core.lock().unwrap();
+        let doc = core.active_doc();
+        assert!(
+            doc.selected_layer().unwrap().pixels.as_slice() == before_pixels.as_slice(),
+            "off-canvas stroke must not modify canvas pixels"
+        );
+        assert_eq!(
+            doc.history_revision, before_history,
+            "off-canvas-only stroke must not create an empty history entry"
+        );
+        assert_eq!(
+            doc.revision, before_revision,
+            "off-canvas-only stroke must not churn document revisions"
+        );
+    }
+    assert_eq!(
+        engine.state().timelapse.total_frames, base_frames,
+        "off-canvas moves must not append mid-stroke or empty commit frames"
+    );
+    assert_eq!(
+        engine.state().timelapse.storage_bytes, base_bytes,
+        "off-canvas moves must not grow the timelapse streams"
+    );
+
+    // 2. Cross out of the canvas, travel outside, and come back in: in-canvas ink must commit.
+    misarin_bridge_pointer_event(POINTER_DOWN, 40.0, 120.0, 0.8, 0.0, 0.0, DEVICE_STYLUS, 0, 2000.0);
+    for i in 1..=24 {
+        let x = 40.0 + (360.0 - 40.0) * (i as f64 / 12.0).min(1.0)
+            + if i > 12 { (i - 12) as f64 * 18.0 } else { 0.0 };
+        let y = 120.0 + (i as f64) * 1.5;
+        misarin_bridge_pointer_event(
+            POINTER_MOVE,
+            x,
+            y,
+            0.85,
+            0.0,
+            0.0,
+            DEVICE_STYLUS,
+            0,
+            2000.0 + (i as f64) * 40.0,
+        );
+    }
+    // Return well inside the canvas to prove the active stroke stayed alive while outside.
+    for i in 1..=8 {
+        misarin_bridge_pointer_event(
+            POINTER_MOVE,
+            360.0 - i as f64 * 35.0,
+            156.0,
+            0.85,
+            0.0,
+            0.0,
+            DEVICE_STYLUS,
+            0,
+            2000.0 + ((24 + i) as f64) * 40.0,
+        );
+    }
+    misarin_bridge_pointer_event(
+        POINTER_UP,
+        80.0,
+        156.0,
+        0.0,
+        0.0,
+        0.0,
+        DEVICE_STYLUS,
+        0,
+        2000.0 + 34.0 * 40.0,
+    );
+    engine.wake();
+
+    let (changed_pixels, return_path_pixels, after_history) = {
+        let core = engine.shared_core();
+        let core = core.lock().unwrap();
+        let doc = core.active_doc();
+        let px = doc.selected_layer().unwrap().pixels.as_slice();
+        let width = doc.width as usize;
+        let changed = px
+            .iter()
+            .zip(before_pixels.iter())
+            .filter(|(a, b)| a != b)
+            .count();
+        let return_path_changed = (145..=168)
+            .map(|y| {
+                let row = y * width;
+                (60..320)
+                    .filter(|&x| px[row + x] != before_pixels[row + x])
+                    .count()
+            })
+            .sum::<usize>();
+        (changed, return_path_changed, doc.history_revision)
+    };
+    assert!(
+        changed_pixels > 0,
+        "in-canvas portion crossing the edge must be written into the layer"
+    );
+    assert!(
+        return_path_pixels > 0,
+        "stroke returning from outside the canvas must keep painting inside the layer"
+    );
+    assert!(
+        after_history > before_history,
+        "crossing stroke must commit an undoable history entry"
+    );
+    assert!(
+        engine.state().timelapse.total_frames > base_frames,
+        "in-canvas changes must still be recorded"
+    );
+
+    // Undo must restore the pre-stroke pixels even though the stroke left the canvas.
+    engine.undo().unwrap();
+    {
+        let core = engine.shared_core();
+        let core = core.lock().unwrap();
+        assert!(
+            core.active_doc()
+                .selected_layer()
+                .unwrap()
+                .pixels
+                .as_slice()
+                == before_pixels.as_slice(),
+            "undo after an edge-crossing stroke must restore original pixels"
+        );
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn timelapse_rin_embed_and_cross_session_resume() {
     let _guard = BRIDGE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let dir_a = temp_test_dir("rin-embed-save");

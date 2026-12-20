@@ -205,6 +205,12 @@ pub(self) struct CanvasState {
     active_button: Option<MouseButton>,
     pub(self) active_drawing: bool,
     last_contact_canvas_pos: Option<(f64, f64)>,
+    /// At most one GPUI redraw is scheduled per rendered frame for mouse-move updates.
+    mouse_redraw_scheduled: bool,
+    /// Root view captured during paint so pointer-driven frames can use a tracked
+    /// notification (preserving Bern's cached sidebar subtrees) instead of an
+    /// untracked full-window `refresh()` on every pointer event.
+    redraw_view: Option<gpui::EntityId>,
     pub(self) view_panning: bool,
     pub(self) view_rotating: bool,
     rotate_last_angle: Option<f64>,
@@ -271,6 +277,8 @@ impl CanvasState {
             active_button: None,
             active_drawing: false,
             last_contact_canvas_pos: None,
+            mouse_redraw_scheduled: false,
+            redraw_view: None,
             view_panning: false,
             view_rotating: false,
             rotate_last_angle: None,
@@ -293,6 +301,47 @@ impl CanvasState {
 
     fn now_ms(&self) -> f64 {
         self.started_at.elapsed().as_secs_f64() * 1000.0
+    }
+
+    /// Claim the single redraw slot available in the current frame.
+    /// All pointer samples still update canvas/core state; only the frame
+    /// presentation is coalesced to at most once per rendered frame.
+    fn claim_mouse_redraw(&mut self) -> bool {
+        if self.mouse_redraw_scheduled {
+            false
+        } else {
+            self.mouse_redraw_scheduled = true;
+            true
+        }
+    }
+
+    fn reset_mouse_redraw_slot(&mut self) {
+        self.mouse_redraw_scheduled = false;
+    }
+
+    /// Called when the canvas paint closure runs: reopen the redraw slot and
+    /// remember the current view entity for tracked invalidation.
+    fn begin_canvas_frame(&mut self, view: gpui::EntityId) {
+        self.reset_mouse_redraw_slot();
+        self.redraw_view = Some(view);
+    }
+
+    /// Mouse-move handlers call this after updating pending state/core input.
+    /// Only the first event before the next frame schedules a redraw; later
+    /// events update state without causing extra frames.
+    fn request_coalesced_mouse_redraw(
+        &mut self,
+        window: &mut Window,
+        cx: &mut gpui::App,
+    ) {
+        if !self.claim_mouse_redraw() {
+            return;
+        }
+        if let Some(view) = self.redraw_view {
+            cx.notify_tracked(view);
+        } else {
+            window.refresh();
+        }
     }
 
     fn reset_caret_blink(&mut self) {
@@ -1098,6 +1147,7 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                 if !window_active {
                     st.space_pressed = false;
                 }
+                st.begin_canvas_frame(window.current_view());
                 let ts = st.now_ms();
                 native_bridge::frame_tick(ts);
                 st.maybe_auto_fit_viewport(vw, vh);
@@ -1342,7 +1392,7 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                     if pointer.is_proximity_end() && st.active_button.is_none() {
                         if st.hover_view_pos.is_some() || st.hover_canvas_pos.is_some() {
                             st.dispatch_proximity_cancel(pointer);
-                            window.refresh();
+                            st.request_coalesced_mouse_redraw(window, cx);
                         }
                         return;
                     }
@@ -1404,7 +1454,7 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                             if proximity_end {
                                 st.dispatch_proximity_cancel(pointer);
                             }
-                            window.refresh();
+                            st.request_coalesced_mouse_redraw(window, cx);
                             return;
                         }
                         if st.text_multiclick_active {
@@ -1428,7 +1478,7 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                                 st.sync_viewport_if_dirty(true);
                             }
                             cx.stop_propagation();
-                            window.refresh();
+                            st.request_coalesced_mouse_redraw(window, cx);
                             return;
                         }
                         if st.view_rotating {
@@ -1454,7 +1504,7 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                                 st.rotate_last_angle = Some(angle);
                             }
                             cx.stop_propagation();
-                            window.refresh();
+                            st.request_coalesced_mouse_redraw(window, cx);
                             return;
                         }
                         if st.active_drawing {
@@ -1479,7 +1529,7 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                                 ts,
                             );
                             cx.stop_propagation();
-                            window.refresh();
+                            st.request_coalesced_mouse_redraw(window, cx);
                             return;
                         }
                     }
@@ -1504,7 +1554,7 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                             ts,
                         );
                         st.sync_overlay_if_dirty(false);
-                        window.refresh();
+                        st.request_coalesced_mouse_redraw(window, cx);
                     } else if st.hover_view_pos.is_some() || st.hover_canvas_pos.is_some() {
                         st.hover_view_pos = None;
                         st.hover_canvas_pos = None;
@@ -1522,7 +1572,7 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                             ts,
                         );
                         st.sync_overlay_if_dirty(false);
-                        window.refresh();
+                        st.request_coalesced_mouse_redraw(window, cx);
                     }
                 });
             }
@@ -1907,6 +1957,31 @@ mod tests {
             resizing.resolve_cursor(800.0, 600.0),
             ResolvedCursor::System(CursorStyle::Arrow)
         ));
+    }
+
+    #[test]
+    fn mouse_moves_coalesce_to_one_redraw_per_frame_without_dropping_state() {
+        let mut st = CanvasState::new();
+        let mut redraw_requests = 0;
+        for i in 0..8 {
+            // Pending hover/canvas state must reflect every pointer sample.
+            st.hover_view_pos = Some((i as f64 * 3.0, 20.0));
+            st.last_contact_canvas_pos = Some((i as f64 * 3.0, 20.0));
+            if st.claim_mouse_redraw() {
+                redraw_requests += 1;
+            }
+        }
+        assert_eq!(
+            redraw_requests, 1,
+            "multiple mouse moves before the next frame must schedule at most one redraw"
+        );
+        assert_eq!(st.hover_view_pos, Some((21.0, 20.0)));
+        assert_eq!(st.last_contact_canvas_pos, Some((21.0, 20.0)));
+
+        // Once the frame is painted, the next move may schedule one new redraw.
+        st.reset_mouse_redraw_slot();
+        assert!(st.claim_mouse_redraw());
+        assert!(!st.claim_mouse_redraw());
     }
 
     #[test]

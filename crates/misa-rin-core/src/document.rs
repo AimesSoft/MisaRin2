@@ -89,6 +89,27 @@ use crate::scene3d_layer::{
 };
 use crate::vector_pen::VectorPenState;
 
+/// Clip a half-open integer rectangle to the canvas `[0, w) × [0, h)`.
+/// Returns `None` when the rectangle has no overlap with the canvas.
+fn clip_canvas_rect(
+    w: u32,
+    h: u32,
+    x0: i32,
+    y0: i32,
+    x1: i32,
+    y1: i32,
+) -> Option<(i32, i32, i32, i32)> {
+    let cx0 = x0.clamp(0, w as i32);
+    let cy0 = y0.clamp(0, h as i32);
+    let cx1 = x1.clamp(0, w as i32);
+    let cy1 = y1.clamp(0, h as i32);
+    if cx0 < cx1 && cy0 < cy1 {
+        Some((cx0, cy0, cx1, cy1))
+    } else {
+        None
+    }
+}
+
 /// Non-destructive off-canvas pixel buffer preserved when `layer_adjust_crop_outside` is false.
 #[derive(Clone)]
 pub struct LayerOverflowBuffer {
@@ -5413,6 +5434,9 @@ impl LiveDocument {
         let ry0 = min_y.floor() as i32;
         let rx1 = max_x.ceil() as i32 + 1;
         let ry1 = max_y.ceil() as i32 + 1;
+        let Some((rx0, ry0, rx1, ry1)) = clip_canvas_rect(w, h, rx0, ry0, rx1, ry1) else {
+            return false;
+        };
         self.record_tile_undo_rect(layer_id, rx0, ry0, rx1, ry1);
 
         let overlay_backdrop = if params.smudge_enabled && !effective_erase && params.smudge_overlay {
@@ -5649,6 +5673,9 @@ impl LiveDocument {
         let ry0 = min_y.floor() as i32;
         let rx1 = max_x.ceil() as i32 + 1;
         let ry1 = max_y.ceil() as i32 + 1;
+        let Some((rx0, ry0, rx1, ry1)) = clip_canvas_rect(w, h, rx0, ry0, rx1, ry1) else {
+            return false;
+        };
         self.record_tile_undo_rect(layer_id, rx0, ry0, rx1, ry1);
 
         let effective_color = apply_flow_to_argb(color_argb, params.flow);
@@ -6119,14 +6146,23 @@ impl LiveDocument {
         let h = self.height;
         let bounds_valid =
             min_x.is_finite() && min_y.is_finite() && max_x.is_finite() && max_y.is_finite();
-        if bounds_valid {
-            self.record_tile_undo_rect(
-                layer_id,
+        let clipped = if bounds_valid {
+            Some(clip_canvas_rect(
+                w,
+                h,
                 min_x.floor() as i32,
                 min_y.floor() as i32,
                 max_x.ceil() as i32 + 1,
                 max_y.ceil() as i32 + 1,
-            );
+            ))
+        } else {
+            None
+        };
+        if let Some(None) = clipped {
+            return false;
+        }
+        if let Some(Some((rx0, ry0, rx1, ry1))) = clipped {
+            self.record_tile_undo_rect(layer_id, rx0, ry0, rx1, ry1);
         } else {
             self.record_tile_undo_rect(layer_id, 0, 0, w as i32, h as i32);
         }
@@ -6151,11 +6187,7 @@ impl LiveDocument {
         };
         self.layers[idx].overflow = None;
         self.layers[idx].thumb_dirty = true;
-        if bounds_valid {
-            let rx0 = min_x.floor() as i32;
-            let ry0 = min_y.floor() as i32;
-            let rx1 = max_x.ceil() as i32 + 1;
-            let ry1 = max_y.ceil() as i32 + 1;
+        if let Some(Some((rx0, ry0, rx1, ry1))) = clipped {
             if !erase && !alpha_lock && (color_argb >> 24) != 0 {
                 self.layers[idx].expand_content_bbox(rx0, ry0, rx1, ry1, w, h);
             }

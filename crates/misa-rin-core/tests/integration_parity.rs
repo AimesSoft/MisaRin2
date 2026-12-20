@@ -73,8 +73,8 @@ fn test_startup_loads_all_builtin_assets_and_protocol_descriptor() {
     assert_eq!(state.bedrock.animations.len(), 42, "安装插件后应热重载全部 42 组 Bedrock 姿势与动画");
     assert_eq!(
         state.cube3d.material_presets.len(),
-        18,
-        "安装插件后应热重载全部 18 套 Cube 3D 艺术字材质预设 (default + 17)"
+        19,
+        "安装插件后应热重载全部 19 套 Cube 3D 艺术字材质预设 (default + 18)"
     );
     assert!(
         !state.cube3d.available_fonts.is_empty(),

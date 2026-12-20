@@ -101,6 +101,7 @@ impl Drop for MisaRinEngine {
             .inner
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
+        guard.actions.flush_pending_recording_save();
         guard.flush_preferences_sync();
     }
 }
@@ -12809,26 +12810,15 @@ mod platform_service_tests {
             "saturation",
             "value",
         ];
+        let core = engine.shared_core();
         for (i, ch) in channels.iter().enumerate() {
             let curve = format!("0.000,0.000;0.500,{:.3};1.000,1.000;", 0.2 + (i as f64) * 0.05);
-            let rc = native_bridge::misarin_bridge_set_brush_curve(
-                ch.as_ptr(),
-                ch.len(),
-                curve.as_ptr(),
-                curve.len(),
-            );
-            assert_eq!(rc, 1, "misarin_bridge_set_brush_curve failed for channel {ch}");
+            let rc = native_bridge::set_brush_curve_on(&core, ch, &curve);
+            assert_eq!(rc, 1, "set_brush_curve_on failed for channel {ch}");
         }
         // Unknown channel must return 0
-        let bad_ch = "nonexistent";
-        let bad_cv = "0,0;1,1;";
         assert_eq!(
-            native_bridge::misarin_bridge_set_brush_curve(
-                bad_ch.as_ptr(),
-                bad_ch.len(),
-                bad_cv.as_ptr(),
-                bad_cv.len()
-            ),
+            native_bridge::set_brush_curve_on(&core, "nonexistent", "0,0;1,1;"),
             0
         );
 

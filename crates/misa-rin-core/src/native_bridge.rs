@@ -886,10 +886,11 @@ pub fn dispatch_pencil_interaction(
 /// `rotation`, `ratio`, `spacing`, `scatter`, `hue`, `saturation`, `value`) on the active
 /// `brush_editor_draft`, refresh its live preview, and wake the UI engine.
 /// Returns `1` on success, `0` otherwise.
-pub fn set_brush_curve(channel: &str, curve: &str) -> i32 {
-    let Some(core_arc) = active_core() else {
-        return 0;
-    };
+pub(crate) fn set_brush_curve_on(
+    core_arc: &Arc<Mutex<CoreState>>,
+    channel: &str,
+    curve: &str,
+) -> i32 {
     let changed = {
         let mut guard = core_arc
             .lock()
@@ -907,6 +908,13 @@ pub fn set_brush_curve(channel: &str, curve: &str) -> i32 {
     } else {
         0
     }
+}
+
+pub fn set_brush_curve(channel: &str, curve: &str) -> i32 {
+    let Some(core_arc) = active_core() else {
+        return 0;
+    };
+    set_brush_curve_on(&core_arc, channel, curve)
 }
 
 /// Automatically fit the active document centered inside `(view_w, view_h)` if it has not

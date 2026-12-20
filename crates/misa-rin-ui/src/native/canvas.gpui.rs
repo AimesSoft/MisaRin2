@@ -5,10 +5,10 @@
 use super::{Actions, Props, Theme};
 use bern_gpui::gpui::{
     self, Bounds, ClipboardItem, Corners, CursorStyle, DispatchPhase, FocusHandle, HitboxBehavior,
-    InteractiveElement as _, IntoElement, KeyDownEvent, Modifiers,
+    InteractiveElement as _, IntoElement, KeyDownEvent, KeyUpEvent, Modifiers,
     ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     ParentElement as _, PinchEvent, Pixels, ScrollDelta, ScrollEvent, StylusDevice, StylusPhase,
-    Styled as _, TouchPhase, Window, div, point, px, size,
+    Styled as _, Subscription, TouchPhase, Window, div, point, px, size,
 };
 use misa_rin_core::core_state::{
     DEVICE_MOUSE, DEVICE_STYLUS, DEVICE_STYLUS_ERASER, GESTURE_PINCH_PAN_ROTATE, MOD_ALT, MOD_CTRL,
@@ -86,6 +86,11 @@ fn local_pos(bounds: Bounds<Pixels>, pos: gpui::Point<Pixels>) -> (f64, f64) {
     )
 }
 
+fn sanitize_finite(v: f32) -> f64 {
+    let v = f64::from(v);
+    if v.is_finite() { v } else { 0.0 }
+}
+
 #[derive(Clone, Copy, Debug)]
 struct PointerDetails {
     pressure: f64,
@@ -93,6 +98,7 @@ struct PointerDetails {
     tilt_y: f64,
     rotation_deg: f64,
     device: u32,
+    #[cfg(test)]
     is_stylus: bool,
     phase: Option<StylusPhase>,
 }
@@ -106,21 +112,23 @@ impl PointerDetails {
                 tilt_y: 0.0,
                 rotation_deg: 0.0,
                 device: DEVICE_MOUSE,
+                #[cfg(test)]
                 is_stylus: false,
                 phase: Some(sample.phase),
             },
             // `StylusDevice` is non-exhaustive. Any future tool is treated as
             // a stylus tool; only the eraser has a distinct core device id.
             _ => Self {
-                pressure: f64::from(sample.pressure).clamp(0.0, 1.0),
-                tilt_x: f64::from(sample.tilt_x).clamp(-1.0, 1.0),
-                tilt_y: f64::from(sample.tilt_y).clamp(-1.0, 1.0),
-                rotation_deg: f64::from(sample.rotation_deg),
+                pressure: sanitize_finite(sample.pressure).clamp(0.0, 1.0),
+                tilt_x: sanitize_finite(sample.tilt_x).clamp(-1.0, 1.0),
+                tilt_y: sanitize_finite(sample.tilt_y).clamp(-1.0, 1.0),
+                rotation_deg: sanitize_finite(sample.rotation_deg),
                 device: if sample.device == StylusDevice::Eraser {
                     DEVICE_STYLUS_ERASER
                 } else {
                     DEVICE_STYLUS
                 },
+                #[cfg(test)]
                 is_stylus: true,
                 phase: Some(sample.phase),
             },
@@ -147,7 +155,7 @@ pub(super) enum ResolvedCursor {
     System(CursorStyle),
     Vector {
         kind: VectorCursorKind,
-        pos: Option<(f64, f64)>,
+        pos: (f64, f64),
         diameter: f64,
     },
 }
@@ -156,6 +164,7 @@ pub(self) struct CanvasState {
     source: SourceCanvasCache,
     compositor: ViewportCompositor,
     focus_handle: Option<FocusHandle>,
+    focus_out_sub: Option<Subscription>,
 
     last_bridge_rev: u64,
     last_overlay_rev: u64,
@@ -223,6 +232,7 @@ impl CanvasState {
             source: SourceCanvasCache::new(),
             compositor: ViewportCompositor::new(),
             focus_handle: None,
+            focus_out_sub: None,
             last_bridge_rev: 0,
             last_overlay_rev: 0,
             last_viewport_rev: 0,
@@ -288,13 +298,34 @@ impl CanvasState {
         self.caret_blink_at = Instant::now();
     }
 
-    /// Update Space-pan state from the window shortcut without cancelling an
-    /// ongoing pan drag. A pan drag finishes only on pointer up/cancel/blur.
+    /// Update Space-pan state without cancelling an ongoing pan drag.
+    /// A pan drag finishes only on pointer up/cancel.
     fn sync_space_pan(&mut self, held: bool) {
         self.space_pressed = held;
     }
 
-    /// Space held anywhere in the window temporarily pans with the Hand cursor.
+    /// Clear hover state on stylus proximity-out and notify core so any
+    /// residual cursor/hover overlay is dismissed cleanly.
+    fn dispatch_proximity_cancel(&mut self, pointer: PointerDetails) {
+        self.hover_view_pos = None;
+        self.hover_canvas_pos = None;
+        let ts = self.now_ms();
+        let _ = native_bridge::dispatch_pointer_event_ext(
+            POINTER_CANCEL,
+            0.0,
+            0.0,
+            0.0,
+            pointer.tilt_x,
+            pointer.tilt_y,
+            pointer.rotation_deg,
+            pointer.device,
+            0,
+            ts,
+        );
+        self.sync_overlay_if_dirty(false);
+    }
+
+    /// Space held while the canvas is focused temporarily pans with the Hand cursor.
     fn space_pan_active(&self) -> bool {
         self.space_pressed && !native_bridge::text_is_editing()
     }
@@ -489,6 +520,9 @@ impl CanvasState {
                 if !on_canvas {
                     return ResolvedCursor::System(CursorStyle::Arrow);
                 }
+                let Some(pos) = self.cursor_view_position(vw, vh) else {
+                    return ResolvedCursor::System(CursorStyle::Arrow);
+                };
                 let vector_kind = if kind == "brush" {
                     VectorCursorKind::Brush
                 } else {
@@ -503,7 +537,7 @@ impl CanvasState {
                     * self.zoom.max(0.05);
                 ResolvedCursor::Vector {
                     kind: vector_kind,
-                    pos: self.cursor_view_position(vw, vh),
+                    pos,
                     diameter,
                 }
             }
@@ -538,7 +572,6 @@ impl CanvasState {
         self.mirror_preview = props.mirror_preview;
         self.touch_drawing_enabled = props.touch_drawing_enabled;
         self.stylus_pressure_enabled = props.stylus_pressure_enabled;
-        self.sync_space_pan(props.space_held);
         self.block_ui_touch_while_drawing = props.block_ui_touch_while_drawing;
         self.canvas_filter_mode = props.canvas_filter_mode;
         let _ = props.dark_brightness;
@@ -1005,14 +1038,22 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
 
     let canvas_el = gpui::canvas(
         move |bounds, window, cx| {
-            let focus = {
+            if state_pre.borrow().focus_handle.is_none() {
+                let fh = cx.focus_handle();
+                let state_blur = Rc::clone(&state_pre);
+                let focus_out_sub = window.on_focus_out(&fh, cx, move |_event, window, _cx| {
+                    let mut st = state_blur.borrow_mut();
+                    if st.space_pressed {
+                        st.space_pressed = false;
+                        window.refresh();
+                    }
+                });
                 let mut st = state_pre.borrow_mut();
-                if st.focus_handle.is_none() {
-                    st.focus_handle = Some(cx.focus_handle());
-                    window.refresh();
-                }
-                st.focus_handle.clone()
-            };
+                st.focus_handle = Some(fh);
+                st.focus_out_sub = Some(focus_out_sub);
+                window.refresh();
+            }
+            let focus = state_pre.borrow().focus_handle.clone();
             let root_hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
             let paint_w = (f32::from(bounds.size.width) as f64 - RULER_SIZE).max(0.0);
             let paint_h = (f32::from(bounds.size.height) as f64 - RULER_SIZE).max(0.0);
@@ -1036,8 +1077,12 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                 compositor::composite_output_dimensions(paint_w, paint_h, scale);
 
             // 1. Frame tick, viewport sync, spray tick, dirty BGRA8 pull & tiled composite RenderImage
+            let window_active = window.is_window_active();
             let (render_tiles, resolved_cursor, schedule_ants, schedule_caret, request_raf, focus_for_text) = {
                 let mut st = state_paint.borrow_mut();
+                if !window_active {
+                    st.space_pressed = false;
+                }
                 let ts = st.now_ms();
                 native_bridge::frame_tick(ts);
                 st.maybe_auto_fit_viewport(vw, vh);
@@ -1078,7 +1123,10 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                 (tiles, cursor, ants_active, needs_caret_blink, spraying, needs_text_focus)
             };
 
-            if focus_for_text && let Some(ref fh) = focus_handle {
+            if let Some(ref fh) = focus_handle
+                && (focus_for_text
+                    || (window.focused(cx).is_none() && !native_bridge::text_is_editing()))
+            {
                 window.focus(fh, cx);
             }
             if request_raf {
@@ -1100,31 +1148,38 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
             }
 
             // 3. Paint cached composited viewport tiles (clipped to paint_bounds)
-            for tile in render_tiles {
-                let (tx, ty, tw, th) = compositor::logical_rect_for_output_rect(
-                    tile.x,
-                    tile.y,
-                    tile.w,
-                    tile.h,
-                    paint_w,
-                    paint_h,
-                    output_w,
-                    output_h,
-                );
-                let tile_origin = point(
-                    paint_bounds.origin.x + px(tx),
-                    paint_bounds.origin.y + px(ty),
-                );
-                let tile_bounds = Bounds::new(tile_origin, size(px(tw), px(th)));
-                let _ = window.paint_image(
-                    tile_bounds,
-                    tile_bounds,
-                    Corners::default(),
-                    tile.image,
-                    0,
-                    false,
-                );
-            }
+            window.with_content_mask(
+                Some(gpui::ContentMask {
+                    bounds: paint_bounds,
+                }),
+                |window| {
+                    for tile in render_tiles {
+                        let (tx, ty, tw, th) = compositor::logical_rect_for_output_rect(
+                            tile.x,
+                            tile.y,
+                            tile.w,
+                            tile.h,
+                            paint_w,
+                            paint_h,
+                            output_w,
+                            output_h,
+                        );
+                        let tile_origin = point(
+                            paint_bounds.origin.x + px(tx),
+                            paint_bounds.origin.y + px(ty),
+                        );
+                        let tile_bounds = Bounds::new(tile_origin, size(px(tw), px(th)));
+                        let _ = window.paint_image(
+                            tile_bounds,
+                            tile_bounds,
+                            Corners::default(),
+                            tile.image,
+                            0,
+                            false,
+                        );
+                    }
+                },
+            );
 
             // 4. Paint crisp screen-space vector overlays, cursor, and 18px studio rulers
             {
@@ -1271,22 +1326,7 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
 
                     if pointer.is_proximity_end() && st.active_button.is_none() {
                         if st.hover_view_pos.is_some() || st.hover_canvas_pos.is_some() {
-                            st.hover_view_pos = None;
-                            st.hover_canvas_pos = None;
-                            let ts = st.now_ms();
-                            let _ = native_bridge::dispatch_pointer_event_ext(
-                                POINTER_CANCEL,
-                                0.0,
-                                0.0,
-                                0.0,
-                                pointer.tilt_x,
-                                pointer.tilt_y,
-                                pointer.rotation_deg,
-                                pointer.device,
-                                0,
-                                ts,
-                            );
-                            st.sync_overlay_if_dirty(false);
+                            st.dispatch_proximity_cancel(pointer);
                             window.refresh();
                         }
                         return;
@@ -1294,8 +1334,10 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
 
                     // Active drag path (continues cleanly outside widget bounds)
                     if let Some(active_btn) = st.active_button {
-                        // Recover cleanly if the button was released outside the OS window.
-                        if event.pressed_button != Some(active_btn) {
+                        // Recover cleanly if the button was released outside the OS window
+                        // or the stylus left digitizer proximity mid-stroke/nav.
+                        let proximity_end = pointer.is_proximity_end();
+                        if event.pressed_button != Some(active_btn) || proximity_end {
                             st.active_button = None;
                             let was_drawing = st.active_drawing;
                             let was_nav = st.view_panning || st.view_rotating;
@@ -1304,6 +1346,11 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                             st.view_rotating = false;
                             st.rotate_last_angle = None;
                             st.text_multiclick_active = false;
+                            let last_contact = st.last_contact_canvas_pos.take();
+                            if proximity_end {
+                                st.hover_view_pos = None;
+                                st.hover_canvas_pos = None;
+                            }
                             if was_nav {
                                 let _ = native_bridge::dispatch_gesture_at(
                                     GESTURE_PINCH_PAN_ROTATE,
@@ -1316,12 +1363,13 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                                 );
                                 st.sync_from_bridge(false);
                             } else if was_drawing {
-                                let (cx_pos, cy_pos) = st
-                                    .last_contact_canvas_pos
-                                    .take()
+                                let (cx_pos, cy_pos) = last_contact
                                     .unwrap_or_else(|| st.view_to_canvas(lx, ly, vw, vh));
                                 let ts = st.now_ms();
-                                let mods = st.current_modifiers();
+                                let mut mods = st.current_modifiers();
+                                if active_btn == MouseButton::Right {
+                                    mods |= MOD_ALT | MOD_SECONDARY;
+                                }
                                 if native_bridge::dispatch_pointer_event_ext(
                                     POINTER_UP,
                                     cx_pos,
@@ -1337,24 +1385,9 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                                     st.sync_from_bridge(false);
                                     let _ = st.sync_text_editing_state();
                                 }
-                                if pointer.is_proximity_end() {
-                                    st.hover_view_pos = None;
-                                    st.hover_canvas_pos = None;
-                                    let _ = native_bridge::dispatch_pointer_event_ext(
-                                        POINTER_CANCEL,
-                                        0.0,
-                                        0.0,
-                                        0.0,
-                                        pointer.tilt_x,
-                                        pointer.tilt_y,
-                                        pointer.rotation_deg,
-                                        pointer.device,
-                                        0,
-                                        ts,
-                                    );
-                                }
-                            } else {
-                                st.last_contact_canvas_pos = None;
+                            }
+                            if proximity_end {
+                                st.dispatch_proximity_cancel(pointer);
                             }
                             window.refresh();
                             return;
@@ -1500,13 +1533,22 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                     st.last_contact_canvas_pos = None;
 
                     let (lx, ly) = local_pos(bounds, event.position);
-                    st.hover_view_pos = hover_pos_in_paint_area(lx, ly, vw, vh);
-                    if st.hover_view_pos.is_none() {
+                    let proximity_end = pointer.is_proximity_end();
+                    if proximity_end {
+                        st.hover_view_pos = None;
                         st.hover_canvas_pos = None;
+                    } else {
+                        st.hover_view_pos = hover_pos_in_paint_area(lx, ly, vw, vh);
+                        if st.hover_view_pos.is_none() {
+                            st.hover_canvas_pos = None;
+                        }
                     }
 
                     if st.text_multiclick_active {
                         st.text_multiclick_active = false;
+                        if proximity_end {
+                            st.dispatch_proximity_cancel(pointer);
+                        }
                         cx.stop_propagation();
                         window.refresh();
                         return;
@@ -1526,6 +1568,9 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                             0.0,
                         );
                         st.sync_from_bridge(false);
+                        if proximity_end {
+                            st.dispatch_proximity_cancel(pointer);
+                        }
                         cx.stop_propagation();
                         window.refresh();
                         return;
@@ -1551,6 +1596,9 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                     ) {
                         st.sync_from_bridge(false);
                         let _ = st.sync_text_editing_state();
+                    }
+                    if proximity_end {
+                        st.dispatch_proximity_cancel(pointer);
                     }
                     cx.stop_propagation();
                     window.refresh();
@@ -1655,6 +1703,7 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
     .size_full();
 
     let key_state = Rc::clone(&state);
+    let key_up_state = Rc::clone(&state);
     let mod_state = Rc::clone(&state);
 
     let mut container = div().size_full();
@@ -1663,13 +1712,31 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
     }
     container = container
         .on_key_down(move |event: &KeyDownEvent, window, cx| {
-            let m = modifiers_to_core_bits(event.keystroke.modifiers);
+            let mods = event.keystroke.modifiers;
+            let m = modifiers_to_core_bits(mods);
             key_state.borrow_mut().modifiers = m;
 
-            if native_bridge::text_is_editing()
-                && handle_text_key_down(&key_state, event, m, window, cx)
+            if native_bridge::text_is_editing() {
+                if handle_text_key_down(&key_state, event, m, window, cx) {
+                    cx.stop_propagation();
+                }
+            } else if event.keystroke.key == "space"
+                && !mods.control
+                && !mods.alt
+                && !mods.platform
             {
+                key_state.borrow_mut().space_pressed = true;
                 cx.stop_propagation();
+                window.refresh();
+            }
+        })
+        .on_key_up(move |event: &KeyUpEvent, window, _cx| {
+            let m = modifiers_to_core_bits(event.keystroke.modifiers);
+            let mut st = key_up_state.borrow_mut();
+            st.modifiers = m;
+            if event.keystroke.key == "space" {
+                st.sync_space_pan(false);
+                window.refresh();
             }
         })
         .on_modifiers_changed(move |event: &ModifiersChangedEvent, _, _| {
@@ -1758,12 +1825,26 @@ mod tests {
     }
 
     #[test]
+    fn non_finite_stylus_sample_values_fallback_to_zero() {
+        let mut s = sample(StylusDevice::Pen, StylusPhase::Move);
+        s.pressure = f32::NAN;
+        s.tilt_x = f32::INFINITY;
+        s.tilt_y = f32::NEG_INFINITY;
+        s.rotation_deg = f32::NAN;
+        let details = PointerDetails::from_sample(s);
+        assert_eq!(details.pressure, 0.0);
+        assert_eq!(details.tilt_x, 0.0);
+        assert_eq!(details.tilt_y, 0.0);
+        assert_eq!(details.rotation_deg, 0.0);
+    }
+
+    #[test]
     fn cursor_resolution_is_exclusive_between_system_and_vector() {
         let mut st = brush_cursor_state();
         match st.resolve_cursor(800.0, 600.0) {
             ResolvedCursor::Vector {
                 kind: VectorCursorKind::Brush,
-                pos: Some((x, y)),
+                pos: (x, y),
                 diameter,
             } => {
                 assert_eq!((x, y), (100.0, 120.0));
@@ -1787,6 +1868,29 @@ mod tests {
         assert!(matches!(
             st.resolve_cursor(800.0, 600.0),
             ResolvedCursor::System(CursorStyle::ClosedHand)
+        ));
+    }
+
+    #[test]
+    fn missing_vector_cursor_position_falls_back_to_system_arrow() {
+        let mut st = brush_cursor_state();
+        st.hover_view_pos = None;
+        st.active_drawing = true;
+        assert!(matches!(
+            st.resolve_cursor(800.0, 600.0),
+            ResolvedCursor::System(CursorStyle::Arrow)
+        ));
+
+        // Even while cursor_resizing is active, if overlay has no visible cursor
+        // coordinates, we must not hide the OS cursor without a drawable ring.
+        let mut resizing = CanvasState::new();
+        resizing.overlay = OverlayData::parse_json(
+            r#"{"cursor_kind":"brush","cursor":{"diameter":20,"visible":false,"resizing":true}}"#,
+        );
+        resizing.hover_view_pos = Some((100.0, 120.0));
+        assert!(matches!(
+            resizing.resolve_cursor(800.0, 600.0),
+            ResolvedCursor::System(CursorStyle::Arrow)
         ));
     }
 

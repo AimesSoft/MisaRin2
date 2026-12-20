@@ -155,9 +155,9 @@ impl SourceCanvasCache {
                     Some((ox, oy, ow, oh)) => {
                         let x0 = ox.min(rect.0);
                         let y0 = oy.min(rect.1);
-                        let x1 = (ox + ow).max(rect.0 + rect.2);
-                        let y1 = (oy + oh).max(rect.1 + rect.3);
-                        (x0, y0, x1 - x0, y1 - y0)
+                        let x1 = ox.saturating_add(ow).max(rect.0.saturating_add(rect.2));
+                        let y1 = oy.saturating_add(oh).max(rect.1.saturating_add(rect.3));
+                        (x0, y0, x1.saturating_sub(x0), y1.saturating_sub(y0))
                     }
                 });
             }
@@ -260,9 +260,9 @@ impl SourceCanvasCache {
                     Some((ox, oy, ow, oh)) => {
                         let nx0 = ox.min(x0);
                         let ny0 = oy.min(y0);
-                        let nx1 = (ox + ow).max(x0 + mw);
-                        let ny1 = (oy + oh).max(y0 + mh);
-                        Some((nx0, ny0, nx1 - nx0, ny1 - ny0))
+                        let nx1 = ox.saturating_add(ow).max(x0.saturating_add(mw));
+                        let ny1 = oy.saturating_add(oh).max(y0.saturating_add(mh));
+                        Some((nx0, ny0, nx1.saturating_sub(nx0), ny1.saturating_sub(ny0)))
                     }
                 };
             }
@@ -368,8 +368,8 @@ fn downsample_box_2x(
     let sw_us = sw as usize;
     let sh_us = sh as usize;
     let dw_us = dw as usize;
-    let x_end = (rx + rw).min(dw) as usize;
-    let y_end = (ry + rh).min(dh) as usize;
+    let x_end = rx.saturating_add(rw).min(dw) as usize;
+    let y_end = ry.saturating_add(rh).min(dh) as usize;
 
     for y in (ry as usize)..y_end {
         let sy0 = (y * 2).min(sh_us - 1);
@@ -478,6 +478,8 @@ pub(super) fn composite_output_dimensions(
 
 /// Map an output-pixel rectangle from the cached composite back into logical
 /// paint-area coordinates using the effective per-axis output scale.
+/// Width/height are derived from adjacent `f32` boundaries so neighboring tiles
+/// share an exact seam under fractional HiDPI or `MAX_COMPOSITE_DIM` capping.
 pub(super) fn logical_rect_for_output_rect(
     x: u32,
     y: u32,
@@ -490,12 +492,11 @@ pub(super) fn logical_rect_for_output_rect(
 ) -> (f32, f32, f32, f32) {
     let scale_x = out_w as f64 / paint_w.max(1.0);
     let scale_y = out_h as f64 / paint_h.max(1.0);
-    (
-        (x as f64 / scale_x) as f32,
-        (y as f64 / scale_y) as f32,
-        (w as f64 / scale_x) as f32,
-        (h as f64 / scale_y) as f32,
-    )
+    let x0 = (x as f64 / scale_x) as f32;
+    let y0 = (y as f64 / scale_y) as f32;
+    let x1 = ((x as f64 + w as f64) / scale_x) as f32;
+    let y1 = ((y as f64 + h as f64) / scale_y) as f32;
+    (x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0))
 }
 
 fn dirty_output_rect(
@@ -519,7 +520,7 @@ fn dirty_output_rect(
     let dpr_x = out_w as f64 / p.paint_w.max(1.0);
     let dpr_y = out_h as f64 / p.paint_h.max(1.0);
 
-    let canvas_margin = 4.0;
+    let canvas_margin = 1.5;
     let x0_c = (rx as f64 - canvas_margin).max(0.0);
     let y0_c = (ry as f64 - canvas_margin).max(0.0);
     let x1_c = (rx as f64 + rw as f64 + canvas_margin).min(cw);
@@ -687,17 +688,31 @@ impl ViewportCompositor {
         }
 
         if rebuild_grid {
-            for old in self.tiles.drain(..) {
-                let _ = window.drop_image(old.image);
-            }
+            let mut reusable = if !grid_changed {
+                std::mem::take(&mut self.tiles)
+            } else {
+                for old in self.tiles.drain(..) {
+                    let _ = window.drop_image(old.image);
+                }
+                Vec::new()
+            };
+            let mut reusable_iter = reusable.drain(..);
             self.base_key = Some(base_key);
+            self.tiles.reserve(expected_tiles);
             for row in 0..rows {
                 for col in 0..cols {
                     let x = col * TILE_SIZE;
                     let y = row * TILE_SIZE;
                     let w = (out_w - x).min(TILE_SIZE);
                     let h = (out_h - y).min(TILE_SIZE);
-                    let mut buf = vec![0u8; w as usize * h as usize * 4];
+                    let needed_bytes = w as usize * h as usize * 4;
+                    let mut buf = if let Some(mut old) = reusable_iter.next() {
+                        let _ = window.drop_image(old.image);
+                        old.buf.resize(needed_bytes, 0);
+                        old.buf
+                    } else {
+                        vec![0u8; needed_bytes]
+                    };
                     Self::render_tile_region(
                         source,
                         p,
@@ -712,6 +727,7 @@ impl ViewportCompositor {
                         true,
                     );
                     let Some(image) = bern_gpui::bgra_render_image(w, h, buf.clone()) else {
+                        self.base_key = None;
                         continue;
                     };
                     self.tiles.push(CachedTile {
@@ -723,6 +739,9 @@ impl ViewportCompositor {
                         image,
                     });
                 }
+            }
+            for leftover in reusable_iter {
+                let _ = window.drop_image(leftover.image);
             }
         } else {
             for (idx, dirty_tile) in dirty_flags.into_iter().enumerate() {
@@ -768,6 +787,7 @@ impl ViewportCompositor {
                     dirty_full,
                 );
                 let Some(image) = bern_gpui::bgra_render_image(w, h, tile.buf.clone()) else {
+                    self.base_key = None;
                     continue;
                 };
                 let old = std::mem::replace(&mut tile.image, image);
@@ -1147,15 +1167,15 @@ mod tests {
     #[test]
     fn dirty_output_rect_expands_and_clamps_at_identity() {
         let p = params();
-        // Canvas 0..100 centered in 100x100 output; dirty rect + 4px canvas
-        // margin + 4px screen margin -> 2..38.
+        // Canvas 0..100 centered in 100x100 output; dirty rect + 1.5px canvas
+        // margin (floor/ceil -> 8..32) + 4px screen margin -> 4..36.
         assert_eq!(
             dirty_output_rect(&p, 100, 100, 10, 10, 20, 20),
-            Some((2, 2, 38, 38))
+            Some((4, 4, 36, 36))
         );
         assert_eq!(
             dirty_output_rect(&p, 100, 100, 0, 0, 8, 8),
-            Some((0, 0, 16, 16))
+            Some((0, 0, 14, 14))
         );
         assert_eq!(dirty_output_rect(&p, 100, 100, 10, 10, 0, 20), None);
     }
@@ -1175,7 +1195,7 @@ mod tests {
         p.pan_y = -5.0;
         assert_eq!(
             dirty_output_rect(&p, 100, 100, 10, 10, 20, 20),
-            Some((12, 0, 48, 33))
+            Some((14, 0, 46, 31))
         );
 
         let unrotated = dirty_output_rect(&params(), 100, 100, 10, 40, 60, 10)
@@ -1230,6 +1250,23 @@ mod tests {
         );
         assert!((tx + tw - paint_w as f32).abs() < 0.01);
         assert!((ty + th - paint_h as f32).abs() < 0.01);
+
+        // Adjacent tiles under fractional HiDPI (1.5x) must share exact f32 edges
+        // so no 1px seam opens between neighboring tiles.
+        let (frac_w, frac_h) = (1001.0, 667.0);
+        let (fout_w, fout_h) = composite_output_dimensions(frac_w, frac_h, 1.5);
+        let cols = fout_w.div_ceil(TILE_SIZE);
+        for col in 0..cols.saturating_sub(1) {
+            let x0 = col * TILE_SIZE;
+            let w0 = (fout_w - x0).min(TILE_SIZE);
+            let x1 = (col + 1) * TILE_SIZE;
+            let w1 = (fout_w - x1).min(TILE_SIZE);
+            let (lx0, _, ltw0, _) =
+                logical_rect_for_output_rect(x0, 0, w0, TILE_SIZE, frac_w, frac_h, fout_w, fout_h);
+            let (lx1, _, _, _) =
+                logical_rect_for_output_rect(x1, 0, w1, TILE_SIZE, frac_w, frac_h, fout_w, fout_h);
+            assert_eq!(lx0 + ltw0, lx1);
+        }
     }
 
     #[test]

@@ -250,8 +250,6 @@ pub struct StudioDraft {
     pub palette_dialog_open: bool,
     pub tablet_diag_open: bool,
     pub layer_rename_open: bool,
-    // Held Space temporary Hand pan (global shortcut; read by the GPUI canvas).
-    pub space_held: bool,
 
     // A row is highlighted only while a drag has a valid destination.
     #[initial(-1)]

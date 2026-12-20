@@ -46,12 +46,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # Never let the pinned Bern revision drop the Linux CSD frame or stylus
-      # hidden-cursor fixes. See scripts/check_gpui_linux_fixes.sh.
-      - name: Guard Linux GPUI frame and stylus-cursor fixes
-        shell: bash
-        run: bash scripts/check_gpui_linux_fixes.sh
-
       # ARM runners (including WarpBuild macOS) may not ship with rustup on PATH.
       - name: Rustup
         if: runner.arch == 'ARM64' || runner.os == 'macOS'

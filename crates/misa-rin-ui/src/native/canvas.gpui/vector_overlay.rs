@@ -1,9 +1,8 @@
 use super::overlay_model::OverlayData;
 use super::{CanvasState, ResolvedCursor, RULER_SIZE, VectorCursorKind};
 use bern_gpui::gpui::{
-    self, App, Bounds, ContentMask, Corners, FillOptions, FillRule, Hsla, LineCap, LineJoin,
-    PathBuilder, PathStyle, Pixels, Point, Rgba, StrokeOptions, TextAlign, TextRun, Window, fill,
-    font, point, px, size,
+    self, Bounds, ContentMask, Corners, FillOptions, FillRule, Hsla, LineCap, LineJoin,
+    PathBuilder, PathStyle, Pixels, Point, Rgba, StrokeOptions, Window, fill, point, px, size,
 };
 use misa_rin_core::native_bridge;
 use std::sync::Arc;
@@ -268,7 +267,7 @@ pub(super) fn paint_vector_overlays_and_cursor(
         }
         if let ResolvedCursor::Vector {
             kind,
-            pos: Some((vx, vy)),
+            pos: (vx, vy),
             diameter,
         } = cursor
         {
@@ -1429,6 +1428,29 @@ fn bgra_ruler_color(rgb: [f32; 3]) -> [u8; 4] {
     [b, g, r, 255]
 }
 
+/// Maximum pixel dimension along either axis for cached ruler strip bitmaps.
+const MAX_RULER_DIM: u32 = 4096;
+
+/// Compute bounded pixel dimensions and effective render scale for a ruler strip.
+fn ruler_strip_layout(logical_w: f64, logical_h: f64, scale: f64) -> (u32, u32, f64) {
+    let max_dim = MAX_RULER_DIM as f64;
+    let raw_w = (logical_w * scale).max(1.0);
+    let raw_h = (logical_h * scale).max(1.0);
+    let max_axis = raw_w.max(raw_h);
+    let eff_scale = if max_axis > max_dim {
+        scale * (max_dim / max_axis)
+    } else {
+        scale
+    };
+    let w = (logical_w * eff_scale).round().clamp(1.0, max_dim) as u32;
+    let h = (logical_h * eff_scale).round().clamp(1.0, max_dim) as u32;
+    (w, h, eff_scale)
+}
+
+fn ruler_glyph_scale(scale: f64) -> i32 {
+    scale.floor().max(1.0) as i32
+}
+
 struct RasterRgb {
     width: u32,
     height: u32,
@@ -1490,7 +1512,7 @@ impl RasterRgb {
         color: [u8; 4],
         scale: f64,
     ) {
-        let s = scale.round().max(1.0) as i32;
+        let s = ruler_glyph_scale(scale);
         let mut cursor_x = x;
         for byte in text.bytes() {
             let rows = ruler_glyph_5x7(byte);
@@ -1534,10 +1556,8 @@ fn build_ruler_images(
     let paint_w = (vw - RULER_SIZE).max(1.0);
     let paint_h = (vh - RULER_SIZE).max(1.0);
     let z = st.zoom.max(0.05);
-    let top_w = (vw * scale).round().max(1.0) as u32;
-    let top_h = (RULER_SIZE * scale).round().max(1.0) as u32;
-    let left_w = (RULER_SIZE * scale).round().max(1.0) as u32;
-    let left_h = (paint_h * scale).round().max(1.0) as u32;
+    let (top_w, top_h, top_scale) = ruler_strip_layout(vw, RULER_SIZE, scale);
+    let (left_w, left_h, left_scale) = ruler_strip_layout(RULER_SIZE, paint_h, scale);
     let (bg, bd, mj, mn, tx) = st.ruler_colors();
     let bg = bgra_ruler_color(bg);
     let bd = bgra_ruler_color(bd);
@@ -1555,13 +1575,14 @@ fn build_ruler_images(
 
     // Top strip (including the 18x18 corner box).
     let mut top = RasterRgb::new(top_w, top_h, bg);
+    let top_glyph_s = ruler_glyph_scale(top_scale);
     top.fill_logical(
         RULER_SIZE,
         0.0,
         paint_w,
         RULER_SIZE,
         bg,
-        scale,
+        top_scale,
         0.0,
     );
     let origin_x = RULER_SIZE + paint_w * 0.5 + st.pan_x - st.canvas_width as f64 * 0.5 * z;
@@ -1591,7 +1612,7 @@ fn build_ruler_images(
                 1.0,
                 tick_h,
                 if is_major { mj } else { mn },
-                scale,
+                top_scale,
                 0.0,
             );
             if is_major {
@@ -1601,8 +1622,8 @@ fn build_ruler_images(
                     tc
                 };
                 let label = format!("{}", display_val.round() as i64);
-                let label_px = (((origin_x + tc * z).round() + 3.0) * scale).round() as i32;
-                top.draw_text(label_px, scale.round().max(1.0) as i32, &label, tx, scale);
+                let label_px = (((origin_x + tc * z).round() + 3.0) * top_scale).round() as i32;
+                top.draw_text(label_px, top_glyph_s, &label, tx, top_scale);
             }
         }
         cx_val += step;
@@ -1613,17 +1634,24 @@ fn build_ruler_images(
         1.0,
         RULER_SIZE,
         bd,
-        scale,
+        top_scale,
         0.0,
     );
-    top.fill_logical(0.0, RULER_SIZE - 1.0, vw, 1.0, bd, scale, 0.0);
-    top.draw_text(
-        (3.0 * scale).round() as i32,
-        (3.0 * scale).round() as i32,
-        "px", // bern-ignore-l10n
-        tx,
-        scale,
-    );
+    top.fill_logical(0.0, RULER_SIZE - 1.0, vw, 1.0, bd, top_scale, 0.0);
+    let corner_inner = ((RULER_SIZE - 1.0) * top_scale).round() as i32;
+    let px_w = 11 * top_glyph_s;
+    let px_h = 7 * top_glyph_s;
+    if px_w <= corner_inner && px_h <= corner_inner {
+        let px_x = ((corner_inner - px_w) / 2).max(0);
+        let px_y = ((corner_inner - px_h) / 2 - top_glyph_s).max(0);
+        top.draw_text(
+            px_x,
+            px_y,
+            "px", // bern-ignore-l10n
+            tx,
+            top_scale,
+        );
+    }
 
     // Left strip (below the corner box).
     let mut left = RasterRgb::new(left_w, left_h, bg);
@@ -1654,7 +1682,7 @@ fn build_ruler_images(
                 tick_w,
                 1.0,
                 if is_major { mj } else { mn },
-                scale,
+                left_scale,
                 RULER_SIZE,
             );
             if is_major {
@@ -1671,7 +1699,7 @@ fn build_ruler_images(
                                     1.0,
                                     1.0,
                                     tx,
-                                    scale,
+                                    left_scale,
                                     RULER_SIZE,
                                 );
                             }
@@ -1689,7 +1717,7 @@ fn build_ruler_images(
         1.0,
         paint_h,
         bd,
-        scale,
+        left_scale,
         RULER_SIZE,
     );
 
@@ -1713,10 +1741,8 @@ pub(super) fn paint_rulers(
     let origin = bounds.origin;
     let paint_h = (vh - RULER_SIZE).max(1.0);
     let scale = (f64::from(window.scale_factor())).max(1.0);
-    let top_w = (vw * scale).round().max(1.0) as u32;
-    let top_h = (RULER_SIZE * scale).round().max(1.0) as u32;
-    let left_w = (RULER_SIZE * scale).round().max(1.0) as u32;
-    let left_h = (paint_h * scale).round().max(1.0) as u32;
+    let (top_w, top_h, _) = ruler_strip_layout(vw, RULER_SIZE, scale);
+    let (left_w, left_h, _) = ruler_strip_layout(RULER_SIZE, paint_h, scale);
     let ruler_rgb = native_bridge::dark_ruler_bg_rgb();
     let key = RulerCacheKey {
         top_w,
@@ -1783,32 +1809,48 @@ pub(super) fn paint_rulers(
     } else {
         rgba(17.0 / 255.0, 17.0 / 255.0, 21.0 / 255.0, 0.92)
     };
-    if let Some((hx, _)) = st.ruler_indicator_view_pos(vw, vh)
-        && hx >= RULER_SIZE
-        && hx <= vw
-    {
-        fill_rect(
-            window,
-            origin,
-            hx.round(),
-            0.0,
-            1.0,
-            RULER_SIZE,
-            indicator_c,
-        );
+    if let Some((hx, hy)) = st.ruler_indicator_view_pos(vw, vh) {
+        if hx >= RULER_SIZE && hx <= vw {
+            let ix = hx.round().clamp(RULER_SIZE, (vw - 1.0).max(RULER_SIZE));
+            fill_rect(window, origin, ix, 0.0, 1.0, RULER_SIZE, indicator_c);
+        }
+        if hy >= RULER_SIZE && hy <= vh {
+            let iy = hy.round().clamp(RULER_SIZE, (vh - 1.0).max(RULER_SIZE));
+            fill_rect(window, origin, 0.0, iy, RULER_SIZE, 1.0, indicator_c);
+        }
     }
-    if let Some((_, hy)) = st.ruler_indicator_view_pos(vw, vh)
-        && hy >= RULER_SIZE
-        && hy <= vh
-    {
-        fill_rect(
-            window,
-            origin,
-            0.0,
-            hy.round(),
-            RULER_SIZE,
-            1.0,
-            indicator_c,
-        );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ruler_strip_layout_caps_dimensions_and_scales_proportionally() {
+        let (w, h, s) = ruler_strip_layout(1200.0, RULER_SIZE, 2.0);
+        assert_eq!((w, h), (2400, 36));
+        assert!((s - 2.0).abs() < 1e-9);
+
+        let (cw, ch, cs) = ruler_strip_layout(3000.0, RULER_SIZE, 2.0);
+        assert_eq!(cw, MAX_RULER_DIM);
+        assert!(ch <= MAX_RULER_DIM && ch >= 1);
+        assert!((cs - (2.0 * MAX_RULER_DIM as f64 / 6000.0)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn ruler_glyph_scale_keeps_corner_label_inside_box_at_fractional_hidpi() {
+        assert_eq!(ruler_glyph_scale(1.0), 1);
+        assert_eq!(ruler_glyph_scale(1.5), 1);
+        assert_eq!(ruler_glyph_scale(1.99), 1);
+        assert_eq!(ruler_glyph_scale(2.0), 2);
+
+        for scale in [1.0, 1.25, 1.5, 2.0, 3.0] {
+            let s = ruler_glyph_scale(scale);
+            let corner_inner = ((RULER_SIZE - 1.0) * scale).round() as i32;
+            let px_w = 11 * s;
+            let px_h = 7 * s;
+            assert!(px_w <= corner_inner, "px width overflow at scale {scale}");
+            assert!(px_h <= corner_inner, "px height overflow at scale {scale}");
+        }
     }
 }

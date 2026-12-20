@@ -42,6 +42,11 @@ use crate::clock::MonotonicInstant;
 use crate::core_state::{self, CoreState};
 
 static ACTIVE_CORE: OnceLock<RwLock<Option<Arc<Mutex<CoreState>>>>> = OnceLock::new();
+#[cfg(test)]
+thread_local! {
+    static TEST_ACTIVE_CORE: std::cell::RefCell<Option<std::sync::Weak<Mutex<CoreState>>>> =
+        const { std::cell::RefCell::new(None) };
+}
 static ACTIVE_WAKER: OnceLock<RwLock<Option<Waker>>> = OnceLock::new();
 static BRIDGE_REVISION: AtomicU64 = AtomicU64::new(1);
 static BRIDGE_PIXEL_REVISION: AtomicU64 = AtomicU64::new(1);
@@ -233,6 +238,10 @@ pub fn register_core(core: Arc<Mutex<CoreState>>) {
     sync_freehand_stroke_active_flag(false);
     set_has_live_canvas_ref(has_live_ref);
     GESTURE_UI_SYNC_NEEDED.store(false, Ordering::Release);
+    #[cfg(test)]
+    TEST_ACTIVE_CORE.with(|slot| {
+        *slot.borrow_mut() = Some(Arc::downgrade(&core));
+    });
     *core_slot()
         .write()
         .unwrap_or_else(|poison| poison.into_inner()) = Some(core);
@@ -606,6 +615,12 @@ pub(crate) fn wake_ui() {
 }
 
 fn active_core() -> Option<Arc<Mutex<CoreState>>> {
+    #[cfg(test)]
+    if let Some(core) = TEST_ACTIVE_CORE.with(|slot| {
+        slot.borrow().as_ref().and_then(std::sync::Weak::upgrade)
+    }) {
+        return Some(core);
+    }
     core_slot()
         .read()
         .unwrap_or_else(|poison| poison.into_inner())
@@ -886,11 +901,10 @@ pub fn dispatch_pencil_interaction(
 /// `rotation`, `ratio`, `spacing`, `scatter`, `hue`, `saturation`, `value`) on the active
 /// `brush_editor_draft`, refresh its live preview, and wake the UI engine.
 /// Returns `1` on success, `0` otherwise.
-pub(crate) fn set_brush_curve_on(
-    core_arc: &Arc<Mutex<CoreState>>,
-    channel: &str,
-    curve: &str,
-) -> i32 {
+pub fn set_brush_curve(channel: &str, curve: &str) -> i32 {
+    let Some(core_arc) = active_core() else {
+        return 0;
+    };
     let changed = {
         let mut guard = core_arc
             .lock()
@@ -908,13 +922,6 @@ pub(crate) fn set_brush_curve_on(
     } else {
         0
     }
-}
-
-pub fn set_brush_curve(channel: &str, curve: &str) -> i32 {
-    let Some(core_arc) = active_core() else {
-        return 0;
-    };
-    set_brush_curve_on(&core_arc, channel, curve)
 }
 
 /// Automatically fit the active document centered inside `(view_w, view_h)` if it has not

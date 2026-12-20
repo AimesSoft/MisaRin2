@@ -456,6 +456,48 @@ fn mark_dirty_tile_flags(
     }
 }
 
+/// Pixel dimensions of the CPU viewport composite for a logical paint area.
+/// High-DPI or large viewports are uniformly capped to `MAX_COMPOSITE_DIM`, so
+/// the effective output scale can be lower than the window scale factor.
+pub(super) fn composite_output_dimensions(
+    paint_w: f64,
+    paint_h: f64,
+    scale_factor: f64,
+) -> (u32, u32) {
+    let raw_w = (paint_w * scale_factor).round().max(1.0);
+    let raw_h = (paint_h * scale_factor).round().max(1.0);
+    let cap_scale = if raw_w.max(raw_h) > MAX_COMPOSITE_DIM as f64 {
+        MAX_COMPOSITE_DIM as f64 / raw_w.max(raw_h)
+    } else {
+        1.0
+    };
+    let out_w = (raw_w * cap_scale).round().clamp(1.0, MAX_COMPOSITE_DIM as f64) as u32;
+    let out_h = (raw_h * cap_scale).round().clamp(1.0, MAX_COMPOSITE_DIM as f64) as u32;
+    (out_w, out_h)
+}
+
+/// Map an output-pixel rectangle from the cached composite back into logical
+/// paint-area coordinates using the effective per-axis output scale.
+pub(super) fn logical_rect_for_output_rect(
+    x: u32,
+    y: u32,
+    w: u32,
+    h: u32,
+    paint_w: f64,
+    paint_h: f64,
+    out_w: u32,
+    out_h: u32,
+) -> (f32, f32, f32, f32) {
+    let scale_x = out_w as f64 / paint_w.max(1.0);
+    let scale_y = out_h as f64 / paint_h.max(1.0);
+    (
+        (x as f64 / scale_x) as f32,
+        (y as f64 / scale_y) as f32,
+        (w as f64 / scale_x) as f32,
+        (h as f64 / scale_y) as f32,
+    )
+}
+
 fn dirty_output_rect(
     p: &CompositeParams,
     out_w: u32,
@@ -594,15 +636,8 @@ impl ViewportCompositor {
         if p.paint_w < 1.0 || p.paint_h < 1.0 {
             return Vec::new();
         }
-        let raw_w = (p.paint_w * p.scale_factor).round().max(1.0);
-        let raw_h = (p.paint_h * p.scale_factor).round().max(1.0);
-        let cap_scale = if raw_w.max(raw_h) > MAX_COMPOSITE_DIM as f64 {
-            MAX_COMPOSITE_DIM as f64 / raw_w.max(raw_h)
-        } else {
-            1.0
-        };
-        let out_w = (raw_w * cap_scale).round().clamp(1.0, MAX_COMPOSITE_DIM as f64) as u32;
-        let out_h = (raw_h * cap_scale).round().clamp(1.0, MAX_COMPOSITE_DIM as f64) as u32;
+        let (out_w, out_h) =
+            composite_output_dimensions(p.paint_w, p.paint_h, p.scale_factor);
 
         let z = p.zoom.max(0.05);
         let base_key = ViewportBaseKey {
@@ -1172,6 +1207,29 @@ mod tests {
         // 2x output backs a 50x50 paint area; canvas overflow is clamped.
         let rect = dirty_output_rect(&p, 100, 100, 0, 0, 100, 100).expect("dpr rect");
         assert_eq!(rect, (0, 0, 100, 100));
+    }
+
+    #[test]
+    fn capped_high_dpi_output_maps_last_tile_to_full_logical_paint_area() {
+        assert_eq!(composite_output_dimensions(800.0, 600.0, 1.0), (800, 600));
+        assert_eq!(composite_output_dimensions(800.0, 600.0, 2.0), (1600, 1200));
+
+        // 2560x1440 at 2x would be 5120x2880; the composite is uniformly
+        // capped to 2048x1152. Tile coordinates are output pixels, so they
+        // must map back with the effective output scale (1.25x), not the
+        // window scale factor (2x), or the right/bottom of the viewport is cut.
+        let (paint_w, paint_h) = (2560.0, 1440.0);
+        let (out_w, out_h) = composite_output_dimensions(paint_w, paint_h, 2.0);
+        assert_eq!((out_w, out_h), (2048, 1152));
+        let last_x = ((out_w - 1) / TILE_SIZE) * TILE_SIZE;
+        let last_y = ((out_h - 1) / TILE_SIZE) * TILE_SIZE;
+        let last_w = (out_w - last_x).min(TILE_SIZE);
+        let last_h = (out_h - last_y).min(TILE_SIZE);
+        let (tx, ty, tw, th) = logical_rect_for_output_rect(
+            last_x, last_y, last_w, last_h, paint_w, paint_h, out_w, out_h,
+        );
+        assert!((tx + tw - paint_w as f32).abs() < 0.01);
+        assert!((ty + th - paint_h as f32).abs() < 0.01);
     }
 
     #[test]

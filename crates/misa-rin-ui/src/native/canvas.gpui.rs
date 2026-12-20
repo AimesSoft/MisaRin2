@@ -107,7 +107,7 @@ impl PointerDetails {
                 rotation_deg: 0.0,
                 device: DEVICE_MOUSE,
                 is_stylus: false,
-                phase: None,
+                phase: Some(sample.phase),
             },
             // `StylusDevice` is non-exhaustive. Any future tool is treated as
             // a stylus tool; only the eraser has a distinct core device id.
@@ -132,8 +132,7 @@ impl PointerDetails {
     }
 
     fn is_proximity_end(self) -> bool {
-        self.is_stylus
-            && matches!(self.phase, Some(StylusPhase::ProximityOut))
+        matches!(self.phase, Some(StylusPhase::ProximityOut))
     }
 }
 
@@ -1033,6 +1032,8 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
             let paint_w = (vw - RULER_SIZE).max(1.0);
             let paint_h = (vh - RULER_SIZE).max(1.0);
             let scale = (window.scale_factor() as f64).max(1.0);
+            let (output_w, output_h) =
+                compositor::composite_output_dimensions(paint_w, paint_h, scale);
 
             // 1. Frame tick, viewport sync, spray tick, dirty BGRA8 pull & tiled composite RenderImage
             let (render_tiles, resolved_cursor, schedule_ants, schedule_caret, request_raf, focus_for_text) = {
@@ -1100,17 +1101,21 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
 
             // 3. Paint cached composited viewport tiles (clipped to paint_bounds)
             for tile in render_tiles {
+                let (tx, ty, tw, th) = compositor::logical_rect_for_output_rect(
+                    tile.x,
+                    tile.y,
+                    tile.w,
+                    tile.h,
+                    paint_w,
+                    paint_h,
+                    output_w,
+                    output_h,
+                );
                 let tile_origin = point(
-                    paint_bounds.origin.x + px(tile.x as f32 / scale as f32),
-                    paint_bounds.origin.y + px(tile.y as f32 / scale as f32),
+                    paint_bounds.origin.x + px(tx),
+                    paint_bounds.origin.y + px(ty),
                 );
-                let tile_bounds = Bounds::new(
-                    tile_origin,
-                    size(
-                        px(tile.w as f32 / scale as f32),
-                        px(tile.h as f32 / scale as f32),
-                    ),
-                );
+                let tile_bounds = Bounds::new(tile_origin, size(px(tw), px(th)));
                 let _ = window.paint_image(
                     tile_bounds,
                     tile_bounds,
@@ -1719,7 +1724,7 @@ mod tests {
         assert_eq!(mouse.tilt_y, 0.0);
         assert_eq!(mouse.rotation_deg, 0.0);
         assert!(!mouse.is_stylus);
-        assert_eq!(mouse.phase, None);
+        assert_eq!(mouse.phase, Some(StylusPhase::Hover));
     }
 
     #[test]
@@ -1730,8 +1735,16 @@ mod tests {
             let pen = PointerDetails::from_sample(sample(StylusDevice::Pen, phase));
             assert!(!pen.is_proximity_end());
         }
-        let mouse = PointerDetails::from_sample(sample(StylusDevice::Mouse, StylusPhase::ProximityOut));
-        assert!(!mouse.is_proximity_end());
+        // Tablet Mouse-class tools (Wayland cursor/lens/finger, X11 cursor)
+        // still report proximity-out with DEVICE_MOUSE and must end hover.
+        let mouse_out =
+            PointerDetails::from_sample(sample(StylusDevice::Mouse, StylusPhase::ProximityOut));
+        assert_eq!(mouse_out.device, DEVICE_MOUSE);
+        assert!(mouse_out.is_proximity_end());
+        for phase in [StylusPhase::Hover, StylusPhase::Down, StylusPhase::Move, StylusPhase::Up] {
+            let mouse = PointerDetails::from_sample(sample(StylusDevice::Mouse, phase));
+            assert!(!mouse.is_proximity_end());
+        }
     }
 
     fn brush_cursor_state() -> CanvasState {

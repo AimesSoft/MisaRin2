@@ -282,19 +282,22 @@ fn test_hand_and_rotate_no_feedback_explosion_and_cursor_metadata() {
 }
 
 #[test]
-fn streamline_defaults_on_and_preserves_explicit_off_after_restart() {
+fn streamline_defaults_off_and_preserves_explicit_on_after_restart() {
     let _bridge = TEST_BRIDGE_LOCK.lock().unwrap();
     let dir = temp_dir("streamline-default");
     {
         let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+        assert!(!engine.state().tools.streamline_enabled);
+        assert_eq!(engine.state().tools.streamline_strength, 0.0);
+        assert_eq!(engine.state().tools.stabilizer_strength, 0.0);
+        assert!(!engine.state().tools.simulate_pressure);
+        engine.set_streamline_enabled(true).unwrap();
         assert!(engine.state().tools.streamline_enabled);
         assert_eq!(engine.state().tools.streamline_strength, 1.0);
-        engine.set_streamline_enabled(false).unwrap();
-        assert!(!engine.state().tools.streamline_enabled);
     }
     let reloaded = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
-    assert!(!reloaded.state().tools.streamline_enabled);
-    assert_eq!(reloaded.state().tools.streamline_strength, 0.0);
+    assert!(reloaded.state().tools.streamline_enabled);
+    assert_eq!(reloaded.state().tools.streamline_strength, 1.0);
     drop(reloaded);
     fs::remove_dir_all(dir).unwrap();
 }

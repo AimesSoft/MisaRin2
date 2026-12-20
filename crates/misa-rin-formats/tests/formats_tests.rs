@@ -1285,6 +1285,26 @@ fn palette_aseprite_old_chunks_0x0004_and_0x0011() {
 }
 
 #[test]
+fn default_stroke_assists_are_off() {
+    let prefs = AppPreferences::default();
+    assert_eq!(prefs.streamline_strength, 0.0);
+    assert_eq!(prefs.stroke_stabilizer_strength, 0.0);
+    assert!(!prefs.simulate_pen_pressure);
+    // Hardware stylus pressure stays enabled; only the mouse/finger virtual pressure is off.
+    assert!(prefs.stylus_pressure_enabled);
+
+    let decoded = AppPreferences::decode(&prefs.encode());
+    assert_eq!(decoded.streamline_strength, 0.0);
+    assert_eq!(decoded.stroke_stabilizer_strength, 0.0);
+    assert!(!decoded.simulate_pen_pressure);
+
+    let mut invalid = AppPreferences::default();
+    invalid.streamline_strength = f64::NAN;
+    invalid.sanitize();
+    assert_eq!(invalid.streamline_strength, 0.0);
+}
+
+#[test]
 fn preferences_legacy_and_bounds_clamping() {
     // v1 最小配置
     let v1 = AppPreferences::decode(&[1, 1, 0]);

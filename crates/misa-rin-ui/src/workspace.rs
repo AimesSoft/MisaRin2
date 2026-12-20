@@ -931,7 +931,7 @@ pub fn phone_workspace(
 
 /// Bottom 26px micro status bar matching r3/pc.png & r3/ipad.png:
 /// `{zoom}× · {w} × {h} px · {deg}°` | `历史 {u}/{r}` | FPS · frame interval · stroke latency | status notice | right bare `轮盘` `色卡` `双栏`.
-#[component]
+#[component(cached)]
 pub fn micro_status_bar(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
     ui! {
         Stack(variant: status_strip, height: 26) {

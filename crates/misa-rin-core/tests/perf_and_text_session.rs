@@ -935,8 +935,13 @@ fn test_content_bbox_opacity_bgra_parity_and_selective_overlay_revision() {
             !doc.composite_dirty,
             "局部内容图层调不透明度不应触发整图 composite_dirty"
         );
-        let dr = doc.dirty_rect.expect("应仅标记局部 dirty_rect");
-        assert!(dr.2 - dr.0 < 100 && dr.3 - dr.1 < 100, "dirty_rect 应限制在 content_bbox 内: {dr:?}");
+        let dr = doc
+            .present_dirty_rect
+            .expect("应仅标记局部 present_dirty_rect");
+        assert!(
+            dr.2 - dr.0 < 100 && dr.3 - dr.1 < 100,
+            "present_dirty_rect 应限制在 content_bbox 内: {dr:?}"
+        );
 
         // Verify fused composite_cache_rgba & composite_cache_bgra_premul match full composite 100%
         doc.ensure_composite_cache_rgba();

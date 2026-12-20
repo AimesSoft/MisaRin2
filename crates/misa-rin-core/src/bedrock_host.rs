@@ -1456,7 +1456,7 @@ mod tests {
         };
         assert_eq!(find_label("animation.dfsteve_armor.default_pose"), "站立");
         assert_eq!(find_label("animation.dfsteve_armor.houbunjump_pose"), "芳文跳");
-        assert_eq!(find_label("animation.dfsteve_armor.jojo_pose"), "JOJO立");
+        assert_eq!(find_label("animation.dfsteve_armor.jojo_pose"), "JOJO 立");
         assert_eq!(find_label("animation.dfsteve_armor.bata_pose"), "异议！！");
         assert_eq!(find_label("animation.dfsteve_armor.anime_head"), "分头行动");
         assert_eq!(find_label("animation.armor.swim"), "游泳");

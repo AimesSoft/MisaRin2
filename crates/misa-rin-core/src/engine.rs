@@ -101,6 +101,7 @@ impl Drop for MisaRinEngine {
             .inner
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
+        guard.actions.flush_pending_recording_save();
         guard.flush_preferences_sync();
     }
 }
@@ -11916,6 +11917,9 @@ mod platform_service_tests {
     use misa_rin_protocol::misarin::{Commands, Engine};
     use std::sync::{Arc, Mutex};
 
+    /// Serialize tests in this module that exercise process-global `native_bridge` state (`ACTIVE_CORE`, revisions).
+    static BRIDGE_TEST_LOCK: Mutex<()> = Mutex::new(());
+
     struct MockHost {
         copied_image: Mutex<Option<String>>,
         clipboard_image: Mutex<String>,
@@ -12793,8 +12797,10 @@ mod platform_service_tests {
 
     #[test]
     fn curve_editor_bridge_updates_all_11_channels_and_marks_draft_modified() {
+        let _bridge_guard = BRIDGE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = test_temp_dir("curve-bridge");
         let engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+        engine.bind_native_bridge();
 
         let channels = [
             "size",
@@ -12827,7 +12833,26 @@ mod platform_service_tests {
                 bad_ch.as_ptr(),
                 bad_ch.len(),
                 bad_cv.as_ptr(),
-                bad_cv.len()
+                bad_cv.len(),
+            ),
+            0
+        );
+        // Null channel pointer must return 0
+        assert_eq!(
+            native_bridge::misarin_bridge_set_brush_curve(
+                std::ptr::null(),
+                0,
+                bad_cv.as_ptr(),
+                bad_cv.len(),
+            ),
+            0
+        );
+        assert_eq!(
+            native_bridge::misarin_bridge_set_brush_curve(
+                std::ptr::null(),
+                4,
+                bad_cv.as_ptr(),
+                bad_cv.len(),
             ),
             0
         );
@@ -13107,11 +13132,9 @@ mod platform_service_tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    static PENCIL_BRIDGE_TEST_LOCK: Mutex<()> = Mutex::new(());
-
     #[test]
     fn apple_pencil_hover_pose_altitude_tilt_and_overlay_sync() {
-        let _bridge_guard = PENCIL_BRIDGE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _bridge_guard = BRIDGE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = test_temp_dir("pencil-hover-pose");
         let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
         engine.new_canvas(128, 128).unwrap();
@@ -13198,7 +13221,7 @@ mod platform_service_tests {
 
     #[test]
     fn apple_pencil_simulate_stroke_and_palm_rejection() {
-        let _bridge_guard = PENCIL_BRIDGE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _bridge_guard = BRIDGE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = test_temp_dir("pencil-sim-stroke");
         let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
         engine.new_canvas(128, 128).unwrap();
@@ -13285,7 +13308,7 @@ mod platform_service_tests {
 
     #[test]
     fn apple_pencil_interactions_double_tap_squeeze_and_gestures() {
-        let _bridge_guard = PENCIL_BRIDGE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _bridge_guard = BRIDGE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = test_temp_dir("pencil-interactions");
         let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
         engine.new_canvas(128, 128).unwrap();
@@ -13475,7 +13498,7 @@ mod platform_service_tests {
 
     #[test]
     fn apple_pencil_c_abi_bridge_pointer_and_interaction() {
-        let _bridge_guard = PENCIL_BRIDGE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _bridge_guard = BRIDGE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = test_temp_dir("pencil-c-abi");
         let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
         engine.new_canvas(128, 128).unwrap();

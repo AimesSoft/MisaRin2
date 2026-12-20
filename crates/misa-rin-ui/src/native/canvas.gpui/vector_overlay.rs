@@ -1,10 +1,11 @@
 use super::overlay_model::OverlayData;
-use super::{CanvasState, RULER_SIZE};
+use super::{CanvasState, ResolvedCursor, RULER_SIZE, VectorCursorKind};
 use bern_gpui::gpui::{
-    self, App, Bounds, ContentMask, FillOptions, FillRule, Hsla, LineCap, LineJoin, PathBuilder,
-    PathStyle, Pixels, Point, Rgba, StrokeOptions, TextAlign, TextRun, Window, fill, font, point,
-    px, size,
+    self, Bounds, ContentMask, Corners, FillOptions, FillRule, Hsla, LineCap, LineJoin,
+    PathBuilder, PathStyle, Pixels, Point, Rgba, StrokeOptions, Window, fill, point, px, size,
 };
+use misa_rin_core::native_bridge;
+use std::sync::Arc;
 
 #[inline]
 fn rgba(r: f32, g: f32, b: f32, a: f32) -> Hsla {
@@ -246,6 +247,7 @@ fn fill_and_stroke_square(
 
 pub(super) fn paint_vector_overlays_and_cursor(
     st: &CanvasState,
+    cursor: ResolvedCursor,
     bounds: Bounds<Pixels>,
     vw: f64,
     vh: f64,
@@ -262,7 +264,14 @@ pub(super) fn paint_vector_overlays_and_cursor(
     window.with_content_mask(Some(ContentMask { bounds: paint_bounds }), |window| {
         if let Some(ref ov) = st.overlay {
             paint_overlay_layers(st, ov, origin, vw, vh, window);
-            paint_canvas_cursor(st, ov, origin, vw, vh, window);
+        }
+        if let ResolvedCursor::Vector {
+            kind,
+            pos: (vx, vy),
+            diameter,
+        } = cursor
+        {
+            paint_canvas_cursor(kind, vx, vy, diameter, origin, window);
         }
     });
 }
@@ -1313,61 +1322,46 @@ fn paint_overlay_layers(
 }
 
 fn paint_canvas_cursor(
-    st: &CanvasState,
-    ov: &OverlayData,
+    kind: VectorCursorKind,
+    vx: f64,
+    vy: f64,
+    diameter: f64,
     origin: Point<Pixels>,
-    vw: f64,
-    vh: f64,
     window: &mut Window,
 ) {
-    if st.view_panning || st.view_rotating || st.space_pressed {
-        return;
-    }
-    let cursor_view_pos = st.hover_view_pos.filter(|_| !ov.cursor_resizing).or_else(|| {
-        if ov.cursor_visible {
-            Some(st.canvas_to_view(ov.cursor_x, ov.cursor_y, vw, vh))
-        } else {
-            None
-        }
-    });
-    let Some((vx, vy)) = cursor_view_pos else {
-        return;
-    };
+    match kind {
+        VectorCursorKind::Brush => {
+            let screen_diam = if diameter.is_finite() && diameter > 0.0 {
+                diameter
+            } else {
+                1.0
+            };
+            let r = (screen_diam * 0.5).max(0.5);
+            let outer_r = r + 1.0;
+            let inner_r = (r - 1.0).max(0.0);
 
-    if ov.cursor_kind == "brush" {
-        let z = st.zoom.max(0.05);
-        let screen_diam = if ov.cursor_diameter.is_finite() && ov.cursor_diameter > 0.0 {
-            ov.cursor_diameter * z
-        } else {
-            1.0
-        };
-        let r = (screen_diam * 0.5).max(0.5);
-        let outer_r = r + 1.0;
-        let inner_r = (r - 1.0).max(0.0);
-
-        stroke_circle(window, origin, vx, vy, outer_r, 1.0, rgba(1.0, 1.0, 1.0, 0.96));
-        stroke_circle(window, origin, vx, vy, r, 1.0, rgba(0.0, 0.0, 0.0, 0.96));
-        if inner_r > 0.5 {
-            stroke_circle(window, origin, vx, vy, inner_r, 1.0, rgba(1.0, 1.0, 1.0, 0.96));
-        } else {
-            fill_rect(window, origin, vx - 0.5, vy - 0.5, 1.0, 1.0, rgba(1.0, 1.0, 1.0, 0.96));
+            stroke_circle(window, origin, vx, vy, outer_r, 1.0, rgba(1.0, 1.0, 1.0, 0.96));
+            stroke_circle(window, origin, vx, vy, r, 1.0, rgba(0.0, 0.0, 0.0, 0.96));
+            if inner_r > 0.5 {
+                stroke_circle(window, origin, vx, vy, inner_r, 1.0, rgba(1.0, 1.0, 1.0, 0.96));
+            } else {
+                fill_rect(window, origin, vx - 0.5, vy - 0.5, 1.0, 1.0, rgba(1.0, 1.0, 1.0, 0.96));
+            }
         }
-    } else if matches!(
-        ov.cursor_kind.as_str(),
-        "crosshair" | "eyedropper" | "bucket" | "wand"
-    ) {
-        let gap = 3.0;
-        let arm = 10.0;
-        for (color, w) in [
-            (rgba(0.0, 0.0, 0.0, 0.78), 2.5_f32),
-            (rgba(1.0, 1.0, 1.0, 0.96), 1.1_f32),
-        ] {
-            stroke_line(window, origin, vx - arm, vy, vx - gap, vy, w, LineCap::Butt, color);
-            stroke_line(window, origin, vx + gap, vy, vx + arm, vy, w, LineCap::Butt, color);
-            stroke_line(window, origin, vx, vy - arm, vx, vy - gap, w, LineCap::Butt, color);
-            stroke_line(window, origin, vx, vy + gap, vx, vy + arm, w, LineCap::Butt, color);
+        VectorCursorKind::Crosshair => {
+            let gap = 3.0;
+            let arm = 10.0;
+            for (color, w) in [
+                (rgba(0.0, 0.0, 0.0, 0.78), 2.5_f32),
+                (rgba(1.0, 1.0, 1.0, 0.96), 1.1_f32),
+            ] {
+                stroke_line(window, origin, vx - arm, vy, vx - gap, vy, w, LineCap::Butt, color);
+                stroke_line(window, origin, vx + gap, vy, vx + arm, vy, w, LineCap::Butt, color);
+                stroke_line(window, origin, vx, vy - arm, vx, vy - gap, w, LineCap::Butt, color);
+                stroke_line(window, origin, vx, vy + gap, vx, vy + arm, w, LineCap::Butt, color);
+            }
+            fill_circle(window, origin, vx, vy, 1.25, rgba(1.0, 1.0, 1.0, 0.96));
         }
-        fill_circle(window, origin, vx, vy, 1.25, rgba(1.0, 1.0, 1.0, 0.96));
     }
 }
 
@@ -1389,39 +1383,7 @@ fn select_ruler_step(zoom: f64) -> f64 {
     8000.0
 }
 
-fn paint_micro_text(
-    window: &mut Window,
-    cx: &mut App,
-    origin: Point<Pixels>,
-    x: f64,
-    y: f64,
-    text: String,
-    font_size: f32,
-    color: Hsla,
-) {
-    if text.is_empty() {
-        return;
-    }
-    let run = TextRun {
-        len: text.len(),
-        font: font("monospace"),
-        color,
-        ..Default::default()
-    };
-    let shaped = window
-        .text_system()
-        .shape_line(text.into(), px(font_size), &[run], None);
-    let _ = shaped.paint(
-        win_pt(origin, x, y),
-        px(font_size + 2.0),
-        TextAlign::Left,
-        None,
-        window,
-        cx,
-    );
-}
-
-/// Crisp 3x5 bitmap glyphs for 90°-CCW rotated numeric labels inside the 18px left ruler.
+/// 3x5 pixel glyphs for the rotated left-ruler numerals.
 fn micro_glyph_3x5(ch: u8) -> [u8; 5] {
     match ch {
         b'0' => [0b111, 0b101, 0b101, 0b101, 0b111],
@@ -1439,59 +1401,169 @@ fn micro_glyph_3x5(ch: u8) -> [u8; 5] {
     }
 }
 
-/// Draw a numeric string rotated 90° counter-clockwise upward along the left ruler strip.
-fn paint_rotated_left_ruler_number(
-    window: &mut Window,
-    origin: Point<Pixels>,
-    x_left: f64,
-    y_bottom: f64,
-    text: &str,
-    color: Hsla,
-) {
-    let mut cursor_y = y_bottom;
-    for b in text.bytes() {
-        let rows = micro_glyph_3x5(b);
-        for (ry, &bits) in rows.iter().enumerate() {
-            for rx in 0..3 {
-                if (bits & (1 << (2 - rx))) != 0 {
-                    // 90° CCW rotation: glyph (rx, ry) -> screen (+ry, -rx)
-                    let px_x = x_left + ry as f64;
-                    let px_y = cursor_y - rx as f64;
-                    fill_rect(window, origin, px_x, px_y, 1.0, 1.0, color);
-                }
-            }
-        }
-        cursor_y -= 4.0;
+/// 5x7 pixel glyphs for the horizontal top-ruler numerals and corner label.
+fn ruler_glyph_5x7(ch: u8) -> [u8; 7] {
+    match ch {
+        b'0' => [0b01110, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b01110],
+        b'1' => [0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110],
+        b'2' => [0b01110, 0b10001, 0b00001, 0b00010, 0b00100, 0b01000, 0b11111],
+        b'3' => [0b11110, 0b00001, 0b00001, 0b01110, 0b00001, 0b00001, 0b11110],
+        b'4' => [0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010],
+        b'5' => [0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110],
+        b'6' => [0b00110, 0b01000, 0b10000, 0b11110, 0b10001, 0b10001, 0b01110],
+        b'7' => [0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000],
+        b'8' => [0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110],
+        b'9' => [0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00010, 0b01100],
+        b'-' => [0b00000, 0b00000, 0b00000, 0b11111, 0b00000, 0b00000, 0b00000],
+        b'p' => [0b00000, 0b00000, 0b11110, 0b10001, 0b11110, 0b10000, 0b10000],
+        b'x' => [0b00000, 0b00000, 0b10001, 0b01010, 0b00100, 0b01010, 0b10001],
+        _ => [0; 7],
     }
 }
 
-pub(super) fn paint_rulers(
+fn bgra_ruler_color(rgb: [f32; 3]) -> [u8; 4] {
+    let r = (rgb[0].clamp(0.0, 1.0) * 255.0).round() as u8;
+    let g = (rgb[1].clamp(0.0, 1.0) * 255.0).round() as u8;
+    let b = (rgb[2].clamp(0.0, 1.0) * 255.0).round() as u8;
+    [b, g, r, 255]
+}
+
+/// Maximum pixel dimension along either axis for cached ruler strip bitmaps.
+const MAX_RULER_DIM: u32 = 4096;
+
+/// Compute bounded pixel dimensions and effective render scale for a ruler strip.
+fn ruler_strip_layout(logical_w: f64, logical_h: f64, scale: f64) -> (u32, u32, f64) {
+    let max_dim = MAX_RULER_DIM as f64;
+    let raw_w = (logical_w * scale).max(1.0);
+    let raw_h = (logical_h * scale).max(1.0);
+    let max_axis = raw_w.max(raw_h);
+    let eff_scale = if max_axis > max_dim {
+        scale * (max_dim / max_axis)
+    } else {
+        scale
+    };
+    let w = (logical_w * eff_scale).round().clamp(1.0, max_dim) as u32;
+    let h = (logical_h * eff_scale).round().clamp(1.0, max_dim) as u32;
+    (w, h, eff_scale)
+}
+
+fn ruler_glyph_scale(scale: f64) -> i32 {
+    scale.floor().max(1.0) as i32
+}
+
+struct RasterRgb {
+    width: u32,
+    height: u32,
+    buf: Vec<u8>,
+}
+
+impl RasterRgb {
+    fn new(width: u32, height: u32, bg: [u8; 4]) -> Self {
+        let mut buf = vec![0u8; width as usize * height as usize * 4];
+        for px in buf.chunks_exact_mut(4) {
+            px.copy_from_slice(&bg);
+        }
+        Self { width, height, buf }
+    }
+
+    fn fill_rect(&mut self, x: i32, y: i32, w: i32, h: i32, color: [u8; 4]) {
+        if w <= 0 || h <= 0 {
+            return;
+        }
+        let x0 = x.clamp(0, self.width as i32);
+        let y0 = y.clamp(0, self.height as i32);
+        let x1 = (x + w).clamp(0, self.width as i32);
+        let y1 = (y + h).clamp(0, self.height as i32);
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+        let row_bytes = self.width as usize * 4;
+        for row in y0 as usize..y1 as usize {
+            let start = row * row_bytes + x0 as usize * 4;
+            let end = row * row_bytes + x1 as usize * 4;
+            for px in self.buf[start..end].chunks_exact_mut(4) {
+                px.copy_from_slice(&color);
+            }
+        }
+    }
+
+    fn fill_logical(
+        &mut self,
+        x: f64,
+        y: f64,
+        w: f64,
+        h: f64,
+        color: [u8; 4],
+        scale: f64,
+        offset_y: f64,
+    ) {
+        let x0 = (x * scale).round() as i32;
+        let y0 = ((y - offset_y) * scale).round() as i32;
+        let x1 = ((x + w) * scale).round() as i32;
+        let y1 = ((y + h - offset_y) * scale).round() as i32;
+        self.fill_rect(x0, y0, (x1 - x0).max(1), (y1 - y0).max(1), color);
+    }
+
+    fn draw_text(
+        &mut self,
+        x: i32,
+        y: i32,
+        text: &str,
+        color: [u8; 4],
+        scale: f64,
+    ) {
+        let s = ruler_glyph_scale(scale);
+        let mut cursor_x = x;
+        for byte in text.bytes() {
+            let rows = ruler_glyph_5x7(byte);
+            for (ry, bits) in rows.iter().enumerate() {
+                for rx in 0..5 {
+                    if bits & (1 << (4 - rx)) != 0 {
+                        self.fill_rect(cursor_x + rx * s, y + ry as i32 * s, s, s, color);
+                    }
+                }
+            }
+            cursor_x += 6 * s;
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct RulerCacheKey {
+    top_w: u32,
+    top_h: u32,
+    left_w: u32,
+    left_h: u32,
+    scale_bits: u64,
+    vw_bits: u64,
+    vh_bits: u64,
+    zoom_bits: u64,
+    pan_x_bits: u64,
+    pan_y_bits: u64,
+    canvas_w: u32,
+    canvas_h: u32,
+    ruler_rgb: u32,
+    is_dark: bool,
+    mirror_preview: bool,
+}
+
+fn build_ruler_images(
     st: &CanvasState,
-    bounds: Bounds<Pixels>,
     vw: f64,
     vh: f64,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    if vw <= RULER_SIZE || vh <= RULER_SIZE {
-        return;
-    }
-    let origin = bounds.origin;
+    scale: f64,
+) -> (Arc<gpui::RenderImage>, Arc<gpui::RenderImage>) {
     let paint_w = (vw - RULER_SIZE).max(1.0);
     let paint_h = (vh - RULER_SIZE).max(1.0);
     let z = st.zoom.max(0.05);
-
+    let (top_w, top_h, top_scale) = ruler_strip_layout(vw, RULER_SIZE, scale);
+    let (left_w, left_h, left_scale) = ruler_strip_layout(RULER_SIZE, paint_h, scale);
     let (bg, bd, mj, mn, tx) = st.ruler_colors();
-    let bg_c = rgba(bg[0], bg[1], bg[2], 1.0);
-    let bd_c = rgba(bd[0], bd[1], bd[2], 1.0);
-    let mj_c = rgba(mj[0], mj[1], mj[2], 1.0);
-    let mn_c = rgba(mn[0], mn[1], mn[2], 1.0);
-    let tx_c = rgba(tx[0], tx[1], tx[2], 1.0);
-    let indicator_c = if st.is_dark {
-        rgba(1.0, 1.0, 1.0, 0.94)
-    } else {
-        rgba(17.0 / 255.0, 17.0 / 255.0, 21.0 / 255.0, 0.92)
-    };
+    let bg = bgra_ruler_color(bg);
+    let bd = bgra_ruler_color(bd);
+    let mj = bgra_ruler_color(mj);
+    let mn = bgra_ruler_color(mn);
+    let tx = bgra_ruler_color(tx);
 
     let step = select_ruler_step(z);
     let sub_count: usize = if step >= 4.0 {
@@ -1501,139 +1573,284 @@ pub(super) fn paint_rulers(
     };
     let sub_step = step / sub_count as f64;
 
-    // 1. Top ruler strip
-    let top_bounds = Bounds::new(
-        win_pt(origin, RULER_SIZE, 0.0),
-        size(px(paint_w as f32), px(RULER_SIZE as f32)),
+    // Top strip (including the 18x18 corner box).
+    let mut top = RasterRgb::new(top_w, top_h, bg);
+    let top_glyph_s = ruler_glyph_scale(top_scale);
+    top.fill_logical(
+        RULER_SIZE,
+        0.0,
+        paint_w,
+        RULER_SIZE,
+        bg,
+        top_scale,
+        0.0,
     );
-    window.with_content_mask(Some(ContentMask { bounds: top_bounds }), |window| {
-        fill_rect(window, origin, RULER_SIZE, 0.0, paint_w, RULER_SIZE, bg_c);
-        let origin_x = RULER_SIZE + paint_w * 0.5 + st.pan_x - st.canvas_width as f64 * 0.5 * z;
-        let min_cx = (RULER_SIZE - origin_x) / z;
-        let max_cx = (vw - origin_x) / z;
-        let mut cx_val = (min_cx / step).floor() * step - step;
-        let end_cx = (max_cx / step).ceil() * step + step;
-        while cx_val <= end_cx {
-            for s in 0..sub_count {
-                let tc = cx_val + s as f64 * sub_step;
-                let sx = (origin_x + tc * z).round();
-                if sx < RULER_SIZE - 1.0 || sx > vw + 1.0 {
-                    continue;
-                }
-                let is_major = s == 0;
-                let is_mid = !is_major && sub_count == 4 && s == 2;
-                let tick_h = if is_major {
-                    7.0
-                } else if is_mid {
-                    5.0
+    let origin_x = RULER_SIZE + paint_w * 0.5 + st.pan_x - st.canvas_width as f64 * 0.5 * z;
+    let min_cx = (RULER_SIZE - origin_x) / z;
+    let max_cx = (vw - origin_x) / z;
+    let mut cx_val = (min_cx / step).floor() * step - step;
+    let end_cx = (max_cx / step).ceil() * step + step;
+    while cx_val <= end_cx {
+        for s in 0..sub_count {
+            let tc = cx_val + s as f64 * sub_step;
+            let sx = (origin_x + tc * z).round();
+            if sx < RULER_SIZE - 1.0 || sx > vw + 1.0 {
+                continue;
+            }
+            let is_major = s == 0;
+            let is_mid = !is_major && sub_count == 4 && s == 2;
+            let tick_h = if is_major {
+                7.0
+            } else if is_mid {
+                5.0
+            } else {
+                3.0
+            };
+            top.fill_logical(
+                sx,
+                RULER_SIZE - tick_h,
+                1.0,
+                tick_h,
+                if is_major { mj } else { mn },
+                top_scale,
+                0.0,
+            );
+            if is_major {
+                let display_val = if st.mirror_preview {
+                    st.canvas_width as f64 - tc
                 } else {
-                    3.0
+                    tc
                 };
-                fill_rect(
-                    window,
-                    origin,
-                    sx,
-                    RULER_SIZE - tick_h,
-                    1.0,
-                    tick_h,
-                    if is_major { mj_c } else { mn_c },
-                );
-                if is_major {
-                    let display_val = if st.mirror_preview {
-                        st.canvas_width as f64 - tc
-                    } else {
-                        tc
-                    };
-                    paint_micro_text(
-                        window,
-                        cx,
-                        origin,
-                        sx + 3.0,
-                        1.0,
-                        format!("{}", display_val.round() as i64),
-                        8.5,
-                        tx_c,
-                    );
+                let label = format!("{}", display_val.round() as i64);
+                let label_px = (((origin_x + tc * z).round() + 3.0) * top_scale).round() as i32;
+                top.draw_text(label_px, top_glyph_s, &label, tx, top_scale);
+            }
+        }
+        cx_val += step;
+    }
+    top.fill_logical(
+        RULER_SIZE - 1.0,
+        0.0,
+        1.0,
+        RULER_SIZE,
+        bd,
+        top_scale,
+        0.0,
+    );
+    top.fill_logical(0.0, RULER_SIZE - 1.0, vw, 1.0, bd, top_scale, 0.0);
+    let corner_inner = ((RULER_SIZE - 1.0) * top_scale).round() as i32;
+    let px_w = 11 * top_glyph_s;
+    let px_h = 7 * top_glyph_s;
+    if px_w <= corner_inner && px_h <= corner_inner {
+        let px_x = ((corner_inner - px_w) / 2).max(0);
+        let px_y = ((corner_inner - px_h) / 2 - top_glyph_s).max(0);
+        top.draw_text(
+            px_x,
+            px_y,
+            "px", // bern-ignore-l10n
+            tx,
+            top_scale,
+        );
+    }
+
+    // Left strip (below the corner box).
+    let mut left = RasterRgb::new(left_w, left_h, bg);
+    let origin_y = RULER_SIZE + paint_h * 0.5 + st.pan_y - st.canvas_height as f64 * 0.5 * z;
+    let min_cy = (RULER_SIZE - origin_y) / z;
+    let max_cy = (vh - origin_y) / z;
+    let mut cy_val = (min_cy / step).floor() * step - step;
+    let end_cy = (max_cy / step).ceil() * step + step;
+    while cy_val <= end_cy {
+        for s in 0..sub_count {
+            let tc = cy_val + s as f64 * sub_step;
+            let sy = (origin_y + tc * z).round();
+            if sy < RULER_SIZE - 1.0 || sy > vh + 1.0 {
+                continue;
+            }
+            let is_major = s == 0;
+            let is_mid = !is_major && sub_count == 4 && s == 2;
+            let tick_w = if is_major {
+                7.0
+            } else if is_mid {
+                5.0
+            } else {
+                3.0
+            };
+            left.fill_logical(
+                RULER_SIZE - tick_w,
+                sy,
+                tick_w,
+                1.0,
+                if is_major { mj } else { mn },
+                left_scale,
+                RULER_SIZE,
+            );
+            if is_major {
+                let label = format!("{}", tc.round() as i64);
+                let mut cursor_y = sy - 4.0;
+                for byte in label.bytes() {
+                    let rows = micro_glyph_3x5(byte);
+                    for (ry, bits) in rows.iter().enumerate() {
+                        for rx in 0..3 {
+                            if bits & (1 << (2 - rx)) != 0 {
+                                left.fill_logical(
+                                    4.0 + ry as f64,
+                                    cursor_y - rx as f64,
+                                    1.0,
+                                    1.0,
+                                    tx,
+                                    left_scale,
+                                    RULER_SIZE,
+                                );
+                            }
+                        }
+                    }
+                    cursor_y -= 4.0;
                 }
             }
-            cx_val += step;
         }
-        fill_rect(window, origin, RULER_SIZE, RULER_SIZE - 1.0, paint_w, 1.0, bd_c);
+        cy_val += step;
+    }
+    left.fill_logical(
+        RULER_SIZE - 1.0,
+        RULER_SIZE,
+        1.0,
+        paint_h,
+        bd,
+        left_scale,
+        RULER_SIZE,
+    );
 
-        if let Some((hx, _)) = st.ruler_indicator_view_pos(vw, vh)
-            && hx >= RULER_SIZE
-            && hx <= vw
-        {
-            fill_rect(window, origin, hx.round(), 0.0, 1.0, RULER_SIZE, indicator_c);
+    let top_image = bern_gpui::bgra_render_image(top_w, top_h, top.buf)
+        .expect("top ruler strip is non-empty");
+    let left_image = bern_gpui::bgra_render_image(left_w, left_h, left.buf)
+        .expect("left ruler strip is non-empty");
+    (top_image, left_image)
+}
+
+pub(super) fn paint_rulers(
+    st: &mut CanvasState,
+    bounds: Bounds<Pixels>,
+    vw: f64,
+    vh: f64,
+    window: &mut Window,
+) {
+    if vw <= RULER_SIZE || vh <= RULER_SIZE {
+        return;
+    }
+    let origin = bounds.origin;
+    let paint_h = (vh - RULER_SIZE).max(1.0);
+    let scale = (f64::from(window.scale_factor())).max(1.0);
+    let (top_w, top_h, _) = ruler_strip_layout(vw, RULER_SIZE, scale);
+    let (left_w, left_h, _) = ruler_strip_layout(RULER_SIZE, paint_h, scale);
+    let ruler_rgb = native_bridge::dark_ruler_bg_rgb();
+    let key = RulerCacheKey {
+        top_w,
+        top_h,
+        left_w,
+        left_h,
+        scale_bits: scale.to_bits(),
+        vw_bits: vw.to_bits(),
+        vh_bits: vh.to_bits(),
+        zoom_bits: st.zoom.to_bits(),
+        pan_x_bits: st.pan_x.to_bits(),
+        pan_y_bits: st.pan_y.to_bits(),
+        canvas_w: st.canvas_width,
+        canvas_h: st.canvas_height,
+        ruler_rgb,
+        is_dark: st.is_dark,
+        mirror_preview: st.mirror_preview,
+    };
+    if st.ruler_cache_key != Some(key)
+        || st.ruler_top_image.is_none()
+        || st.ruler_left_image.is_none()
+    {
+        let (top_image, left_image) = build_ruler_images(st, vw, vh, scale);
+        if let Some(old) = st.ruler_top_image.replace(top_image) {
+            let _ = window.drop_image(old);
         }
-    });
+        if let Some(old) = st.ruler_left_image.replace(left_image) {
+            let _ = window.drop_image(old);
+        }
+        st.ruler_cache_key = Some(key);
+    }
 
-    // 2. Left ruler strip
+    let top_bounds = Bounds::new(
+        origin,
+        size(px(vw as f32), px(RULER_SIZE as f32)),
+    );
+    if let Some(image) = st.ruler_top_image.as_ref().map(Arc::clone) {
+        let _ = window.paint_image(
+            top_bounds,
+            top_bounds,
+            Corners::default(),
+            image,
+            0,
+            false,
+        );
+    }
     let left_bounds = Bounds::new(
         win_pt(origin, 0.0, RULER_SIZE),
         size(px(RULER_SIZE as f32), px(paint_h as f32)),
     );
-    window.with_content_mask(Some(ContentMask { bounds: left_bounds }), |window| {
-        fill_rect(window, origin, 0.0, RULER_SIZE, RULER_SIZE, paint_h, bg_c);
-        let origin_y = RULER_SIZE + paint_h * 0.5 + st.pan_y - st.canvas_height as f64 * 0.5 * z;
-        let min_cy = (RULER_SIZE - origin_y) / z;
-        let max_cy = (vh - origin_y) / z;
-        let mut cy_val = (min_cy / step).floor() * step - step;
-        let end_cy = (max_cy / step).ceil() * step + step;
-        while cy_val <= end_cy {
-            for s in 0..sub_count {
-                let tc = cy_val + s as f64 * sub_step;
-                let sy = (origin_y + tc * z).round();
-                if sy < RULER_SIZE - 1.0 || sy > vh + 1.0 {
-                    continue;
-                }
-                let is_major = s == 0;
-                let is_mid = !is_major && sub_count == 4 && s == 2;
-                let tick_w = if is_major {
-                    7.0
-                } else if is_mid {
-                    5.0
-                } else {
-                    3.0
-                };
-                fill_rect(
-                    window,
-                    origin,
-                    RULER_SIZE - tick_w,
-                    sy,
-                    tick_w,
-                    1.0,
-                    if is_major { mj_c } else { mn_c },
-                );
-                if is_major {
-                    let label = format!("{}", tc.round() as i64);
-                    paint_rotated_left_ruler_number(window, origin, 4.0, sy - 4.0, &label, tx_c);
-                }
-            }
-            cy_val += step;
-        }
-        fill_rect(window, origin, RULER_SIZE - 1.0, RULER_SIZE, 1.0, paint_h, bd_c);
+    if let Some(image) = st.ruler_left_image.as_ref().map(Arc::clone) {
+        let _ = window.paint_image(
+            left_bounds,
+            left_bounds,
+            Corners::default(),
+            image,
+            0,
+            false,
+        );
+    }
 
-        if let Some((_, hy)) = st.ruler_indicator_view_pos(vw, vh)
-            && hy >= RULER_SIZE
-            && hy <= vh
-        {
-            fill_rect(window, origin, 0.0, hy.round(), RULER_SIZE, 1.0, indicator_c);
+    let indicator_c = if st.is_dark {
+        rgba(1.0, 1.0, 1.0, 0.94)
+    } else {
+        rgba(17.0 / 255.0, 17.0 / 255.0, 21.0 / 255.0, 0.92)
+    };
+    if let Some((hx, hy)) = st.ruler_indicator_view_pos(vw, vh) {
+        if hx >= RULER_SIZE && hx <= vw {
+            let ix = hx.round().clamp(RULER_SIZE, (vw - 1.0).max(RULER_SIZE));
+            fill_rect(window, origin, ix, 0.0, 1.0, RULER_SIZE, indicator_c);
         }
-    });
+        if hy >= RULER_SIZE && hy <= vh {
+            let iy = hy.round().clamp(RULER_SIZE, (vh - 1.0).max(RULER_SIZE));
+            fill_rect(window, origin, 0.0, iy, RULER_SIZE, 1.0, indicator_c);
+        }
+    }
+}
 
-    // 3. Top-left 18x18 corner box with "px"
-    fill_rect(window, origin, 0.0, 0.0, RULER_SIZE, RULER_SIZE, bg_c);
-    fill_rect(window, origin, RULER_SIZE - 1.0, 0.0, 1.0, RULER_SIZE, bd_c);
-    fill_rect(window, origin, 0.0, RULER_SIZE - 1.0, RULER_SIZE, 1.0, bd_c);
-    paint_micro_text(
-        window,
-        cx,
-        origin,
-        3.0,
-        3.0,
-        "px".to_string(), // bern-ignore-l10n
-        8.0,
-        tx_c,
-    );
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ruler_strip_layout_caps_dimensions_and_scales_proportionally() {
+        let (w, h, s) = ruler_strip_layout(1200.0, RULER_SIZE, 2.0);
+        assert_eq!((w, h), (2400, 36));
+        assert!((s - 2.0).abs() < 1e-9);
+
+        let (cw, ch, cs) = ruler_strip_layout(3000.0, RULER_SIZE, 2.0);
+        assert_eq!(cw, MAX_RULER_DIM);
+        assert!(ch <= MAX_RULER_DIM && ch >= 1);
+        assert!((cs - (2.0 * MAX_RULER_DIM as f64 / 6000.0)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn ruler_glyph_scale_keeps_corner_label_inside_box_at_fractional_hidpi() {
+        assert_eq!(ruler_glyph_scale(1.0), 1);
+        assert_eq!(ruler_glyph_scale(1.5), 1);
+        assert_eq!(ruler_glyph_scale(1.99), 1);
+        assert_eq!(ruler_glyph_scale(2.0), 2);
+
+        for scale in [1.0, 1.25, 1.5, 2.0, 3.0] {
+            let s = ruler_glyph_scale(scale);
+            let corner_inner = ((RULER_SIZE - 1.0) * scale).round() as i32;
+            let px_w = 11 * s;
+            let px_h = 7 * s;
+            assert!(px_w <= corner_inner, "px width overflow at scale {scale}");
+            assert!(px_h <= corner_inner, "px height overflow at scale {scale}");
+        }
+    }
 }

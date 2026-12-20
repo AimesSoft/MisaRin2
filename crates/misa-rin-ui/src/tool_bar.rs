@@ -469,7 +469,7 @@ pub fn document_tab_bar(app: misarin::Client) -> impl View {
     }
 }
 
-#[component]
+#[component(cached)]
 pub fn document_tab_bar_row(app: misarin::Client, bar_height: f64) -> impl View {
     ui! {
         Stack(variant: tab_strip, height: bar_height) {
@@ -513,7 +513,7 @@ pub fn tablet_document_tab_bar(app: misarin::Client) -> impl View {
 /// - Left: active brush selector popover (Pen / PerspectivePen / CurvePen) or tool title
 /// - Center: horizontal scrollable precision scale tracks & tool options for all 18 tools
 /// - Right: hard-bordered view inspection bay (`透视尺` | `水平镜像` | `像素网格` | `黑白校色`)
-#[component]
+#[component(cached)]
 pub fn tool_options_bar(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
     ui! {
         Stack(variant: tool_strip, height: 34) {
@@ -4345,7 +4345,7 @@ pub fn text_size_popover(app: misarin::Client, #[session] draft: StudioDraft) ->
 /// Compact single-column left tool rail for PC (`expanded`), 52px wide:
 /// - All 18 tools grouped vertically in crisp 32×32 cells (pure white `#F2F2F5` + black `#0D0D0F` active square)
 /// - Bottom-anchored overlapping FG/BG color pickers, swap arrow `⇅`, reset D, and checkerboard transparent bar
-#[component]
+#[component(cached)]
 pub fn left_tool_rail(app: misarin::Client) -> impl View {
     ui! {
         Stack(variant: tool_rail, width: 52) {

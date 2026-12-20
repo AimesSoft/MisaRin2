@@ -16,8 +16,8 @@ use crate::menu::*;
 use crate::panels::*;
 use crate::sai2_workspace::*;
 use crate::state::{
-    CompactSheet, CspTabletTab, DesktopInnerTab, InspectorTab, Sai2StudioTab, Sai2TabletTab,
-    StudioDraft,
+    CompactSheet, CspLeftTab, CspTabletTab, DesktopInnerTab, InspectorTab, Sai2StudioTab,
+    Sai2TabletTab, StudioDraft,
 };
 use crate::tool_bar::*;
 use bern::prelude::*;
@@ -135,6 +135,7 @@ pub fn studio_workspace(
             if app.actions.panel_open_revision > 0 {
                 Watch(value: app.actions.panel_open_revision) => draft.desktop_inner_tab.set(DesktopInnerTab::Actions)
                 Watch(value: app.actions.panel_open_revision) => draft.sai2_studio_tab.set(Sai2StudioTab::Actions)
+                Watch(value: app.actions.panel_open_revision) => draft.csp_left_tab.set(CspLeftTab::Actions)
                 Watch(value: app.actions.panel_open_revision) => draft.inspector_tab.set(InspectorTab::Actions)
                 Watch(value: app.actions.panel_open_revision) => draft.sai2_tablet_tab.set(Sai2TabletTab::Actions)
                 Watch(value: app.actions.panel_open_revision) => draft.csp_tablet_tab.set(CspTabletTab::Actions)
@@ -267,7 +268,7 @@ pub fn desktop_workspace_body(
                 }
                 document_tab_bar(app: app)
                 Divider
-                if app.panels.layout != WorkspaceLayout::Sai2 {
+                if app.panels.layout == WorkspaceLayout::Floating {
                     tool_options_bar(app: app)
                     Divider
                 }
@@ -315,26 +316,26 @@ pub fn desktop_workspace_body(
                                     axis: horizontal,
                                     ratio: draft.sai2_cols_split_ratio,
                                     min_first: 204,
-                                    min_second: 264,
+                                    min_second: 260,
                                 ) {
                                     sai2_nav_layers_column(app: app)
                                     sai2_studio_column(app: app, windows: windows)
                                 }
-                                sai2_canvas_pane(app: app)
+                                canvas_stage(app: app)
                             }
                         } else if app.panels.left_panel_open {
                             SplitPane(
                                 id: sai2_single_split,
                                 axis: horizontal,
                                 ratio: draft.sai2_left_split_ratio,
-                                min_first: 264,
+                                min_first: 260,
                                 min_second: 480,
                             ) {
                                 sai2_studio_column(app: app, windows: windows)
-                                sai2_canvas_pane(app: app)
+                                canvas_stage(app: app)
                             }
                         } else {
-                            sai2_canvas_pane(app: app)
+                            canvas_stage(app: app)
                         }
                     }
                     WorkspaceLayout::Csp => {
@@ -344,7 +345,7 @@ pub fn desktop_workspace_body(
                                 axis: horizontal,
                                 ratio: draft.csp_right_split_ratio,
                                 min_first: 560,
-                                min_second: 258,
+                                min_second: 220,
                             ) {
                                 Row(gap: 0) {
                                     left_tool_rail(app: app)
@@ -353,7 +354,7 @@ pub fn desktop_workspace_body(
                                         id: csp_left_split,
                                         axis: horizontal,
                                         ratio: draft.csp_left_split_ratio,
-                                        min_first: 232,
+                                        min_first: 260,
                                         min_second: 340,
                                     ) {
                                         csp_left_dock_column(app: app, windows: windows)
@@ -370,7 +371,7 @@ pub fn desktop_workspace_body(
                                     id: csp_left_only_split,
                                     axis: horizontal,
                                     ratio: draft.csp_left_split_ratio,
-                                    min_first: 232,
+                                    min_first: 260,
                                     min_second: 480,
                                 ) {
                                     csp_left_dock_column(app: app, windows: windows)
@@ -383,7 +384,7 @@ pub fn desktop_workspace_body(
                                 axis: horizontal,
                                 ratio: draft.csp_right_split_ratio,
                                 min_first: 480,
-                                min_second: 258,
+                                min_second: 220,
                             ) {
                                 canvas_stage(app: app)
                                 csp_right_dock_column(app: app, windows: windows)
@@ -506,7 +507,7 @@ pub fn tablet_workspace(
                     }
                 }
                 Divider
-                if app.panels.layout != WorkspaceLayout::Sai2 {
+                if app.panels.layout == WorkspaceLayout::Floating {
                     tool_options_bar(app: app)
                     Divider
                 }
@@ -546,10 +547,10 @@ pub fn tablet_workspace(
                                 min_second: 340,
                             ) {
                                 sai2_tablet_left_dock(app: app, windows: windows)
-                                sai2_canvas_pane(app: app)
+                                canvas_stage(app: app)
                             }
                         } else {
-                            sai2_canvas_pane(app: app)
+                            canvas_stage(app: app)
                         }
                     }
                     WorkspaceLayout::Csp => {
@@ -561,7 +562,7 @@ pub fn tablet_workspace(
                                     id: ipad_csp_split,
                                     axis: horizontal,
                                     ratio: draft.ipad_csp_split_ratio,
-                                    min_first: 252,
+                                    min_first: 260,
                                     min_second: 340,
                                 ) {
                                     csp_tablet_left_dock(app: app, windows: windows)

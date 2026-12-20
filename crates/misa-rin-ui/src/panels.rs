@@ -12,11 +12,14 @@
 use crate::actions_panel::*;
 use crate::AppWindows;
 use crate::plugin_ui::{pixel_image_view, pixel_image_view_props};
-use crate::state::{CspTabletTab, DesktopInnerTab, InspectorTab, StudioDraft};
+use crate::sai2_workspace::{docked_tool_options_panel, docked_tool_options_panel_props};
+use crate::state::{
+    CspColorTab, CspLeftTab, CspTabletTab, DesktopInnerTab, InspectorTab, StudioDraft,
+};
 use crate::tool_bar::{scrub_tick_track, scrub_tick_track_props};
 use bern::prelude::*;
 use misa_rin_protocol::misarin::{
-    self, ColorPickerMode, DialogKind, LayerSummary, PerspectiveMode,
+    self, CanvasTool, ColorPickerMode, DialogKind, LayerSummary, PerspectiveMode,
 };
 
 /// Shared resizable desktop inner dock column (`画室 | 参考 | 动作`),
@@ -99,36 +102,13 @@ pub fn desktop_inner_dock_column(
 
                 match draft.desktop_inner_tab {
                     DesktopInnerTab::Studio => {
-                        if app.features.favorite_brushes_area {
-                            SplitPane(
-                                id: studio_vsplit,
-                                axis: vertical,
-                                ratio: draft.studio_vsplit_ratio,
-                                min_first: 280,
-                                min_second: 160,
-                            ) {
-                                ScrollView(indicators: hidden) {
-                                    Column(gap: 0) {
-                                        if app.panels.navigator_open {
-                                            navigator_section(app: app)
-                                            Divider
-                                        }
-                                        color_wheel_section(app: app, windows: windows)
-                                    }
+                        ScrollView(indicators: hidden) {
+                            Column(gap: 0) {
+                                if app.panels.navigator_open {
+                                    navigator_section(app: app)
+                                    Divider
                                 }
-                                ScrollView(indicators: hidden) {
-                                    brush_quick_panel(app: app)
-                                }
-                            }
-                        } else {
-                            ScrollView(indicators: hidden) {
-                                Column(gap: 0) {
-                                    if app.panels.navigator_open {
-                                        navigator_section(app: app)
-                                        Divider
-                                    }
-                                    color_wheel_section(app: app, windows: windows)
-                                }
+                                color_wheel_section(app: app, windows: windows)
                             }
                         }
                     }
@@ -173,157 +153,183 @@ pub fn right_desktop_dock(
     }
 }
 
-/// CSP inline Tool Property block: brush size slider + quick size tiers, stabilizer slider,
-/// and feature-gated Streamline & Virtual Pressure switches.
+/// Compact lower color switcher for CSP left column (`色轮 | 色板` + Hex + quick swatches & controls).
+/// Reuses existing wheel/palette/quick-swatch/slider blocks without duplicating FG/BG (already in `left_tool_rail`).
 #[component]
-pub fn csp_tool_property_panel(app: misarin::Client) -> impl View {
+pub fn csp_color_section(
+    app: misarin::Client,
+    windows: AppWindows,
+    #[session] draft: StudioDraft,
+) -> impl View {
     ui! {
-        Column(gap: 5, padding_x: 10, padding_y: 7) {
-            Row(gap: 6, align: center) {
-                Text(
-                    content: tr! {
-                        "zh-Hans" => "工具属性",
-                        "zh-Hant" => "工具屬性",
-                        "en" => "Tool Property",
-                        "ja" => "ツールプロパティ",
-                        "ko" => "도구 속성"
-                    },
-                    style: caption,
-                    bold: true,
-                    lines: 1,
-                )
-                Spacer
-                Text(
-                    content: app.selected_brush_name,
-                    style: caption2,
-                    emphasis: secondary,
-                    lines: 1,
-                )
-            }
-
-            Row(gap: 6, align: center) {
-                Text(
-                    content: tr! { "zh-Hans" => "画笔尺寸", "zh-Hant" => "畫筆尺寸", "en" => "Brush Size", "ja" => "ブラシサイズ", "ko" => "브러시 크기" },
-                    style: caption2,
-                    emphasis: secondary,
-                    lines: 1,
-                )
-                Spacer
-                Text(
-                    content: tr! {
-                        "zh-Hans" => "{sz} px",
-                        "zh-Hant" => "{sz} px",
-                        "en" => "{sz} px",
-                        "ja" => "{sz} px",
-                        "ko" => "{sz} px";
-                        sz: app.tools.pen_size_label
-                    },
-                    style: code,
-                    emphasis: secondary,
-                    lines: 1,
-                )
-            }
-
-            Slider(
-                id: csp_prop_size,
-                label: tr! { "zh-Hans" => "画笔尺寸", "zh-Hant" => "畫筆尺寸", "en" => "Brush Size", "ja" => "ブラシサイズ", "ko" => "브러시 크기" },
-                label_hidden: true,
-                current: app.tools.pen_size_pos,
-                continuous: true,
-                min: 0,
-                max: 100,
-                step: 0.5,
-            ) => app.set_pen_size_pos(app.tools.pen_size_pos)
-
-            Row(gap: 3, align: center) {
-                if app.tools.pen_size >= 2.5 && app.tools.pen_size <= 3.5 {
-                    Button(id: csp_sz_3_on, label: tr! { "zh-Hans" => "3", "zh-Hant" => "3", "en" => "3", "ja" => "3", "ko" => "3" }, width: fill, height: 22, variant: sharp_primary) => app.set_pen_size(3.0)
-                } else {
-                    Button(id: csp_sz_3_off, label: tr! { "zh-Hans" => "3", "zh-Hant" => "3", "en" => "3", "ja" => "3", "ko" => "3" }, width: fill, height: 22, variant: sharp_micro) => app.set_pen_size(3.0)
-                }
-                if app.tools.pen_size >= 7.0 && app.tools.pen_size <= 9.0 {
-                    Button(id: csp_sz_8_on, label: tr! { "zh-Hans" => "8", "zh-Hant" => "8", "en" => "8", "ja" => "8", "ko" => "8" }, width: fill, height: 22, variant: sharp_primary) => app.set_pen_size(8.0)
-                } else {
-                    Button(id: csp_sz_8_off, label: tr! { "zh-Hans" => "8", "zh-Hant" => "8", "en" => "8", "ja" => "8", "ko" => "8" }, width: fill, height: 22, variant: sharp_micro) => app.set_pen_size(8.0)
-                }
-                if app.tools.pen_size >= 14.0 && app.tools.pen_size <= 18.0 {
-                    Button(id: csp_sz_16_on, label: tr! { "zh-Hans" => "16", "zh-Hant" => "16", "en" => "16", "ja" => "16", "ko" => "16" }, width: fill, height: 22, variant: sharp_primary) => app.set_pen_size(16.0)
-                } else {
-                    Button(id: csp_sz_16_off, label: tr! { "zh-Hans" => "16", "zh-Hant" => "16", "en" => "16", "ja" => "16", "ko" => "16" }, width: fill, height: 22, variant: sharp_micro) => app.set_pen_size(16.0)
-                }
-                if app.tools.pen_size >= 28.0 && app.tools.pen_size <= 36.0 {
-                    Button(id: csp_sz_32_on, label: tr! { "zh-Hans" => "32", "zh-Hant" => "32", "en" => "32", "ja" => "32", "ko" => "32" }, width: fill, height: 22, variant: sharp_primary) => app.set_pen_size(32.0)
-                } else {
-                    Button(id: csp_sz_32_off, label: tr! { "zh-Hans" => "32", "zh-Hant" => "32", "en" => "32", "ja" => "32", "ko" => "32" }, width: fill, height: 22, variant: sharp_micro) => app.set_pen_size(32.0)
-                }
-                if app.tools.pen_size >= 58.0 && app.tools.pen_size <= 70.0 {
-                    Button(id: csp_sz_64_on, label: tr! { "zh-Hans" => "64", "zh-Hant" => "64", "en" => "64", "ja" => "64", "ko" => "64" }, width: fill, height: 22, variant: sharp_primary) => app.set_pen_size(64.0)
-                } else {
-                    Button(id: csp_sz_64_off, label: tr! { "zh-Hans" => "64", "zh-Hant" => "64", "en" => "64", "ja" => "64", "ko" => "64" }, width: fill, height: 22, variant: sharp_micro) => app.set_pen_size(64.0)
-                }
-            }
-
-            Row(gap: 6, align: center) {
-                Text(
-                    content: tr! { "zh-Hans" => "防抖", "zh-Hant" => "防手震", "en" => "Stabilization", "ja" => "手ブレ補正", "ko" => "손떨림 보정" },
-                    style: caption2,
-                    emphasis: secondary,
-                    lines: 1,
-                )
-                Spacer
-                Text(
-                    content: tr! {
-                        "zh-Hans" => "{v}%",
-                        "zh-Hant" => "{v}%",
-                        "en" => "{v}%",
-                        "ja" => "{v}%",
-                        "ko" => "{v}%";
-                        v: app.brush_options.stabilizer_pct
-                    },
-                    style: code,
-                    emphasis: secondary,
-                    lines: 1,
-                )
-            }
-
-            Slider(
-                id: csp_prop_stab,
-                label: tr! { "zh-Hans" => "防抖", "zh-Hant" => "防手震", "en" => "Stabilization", "ja" => "手ブレ補正", "ko" => "손떨림 보정" },
-                label_hidden: true,
-                current: app.brush_options.stabilizer_strength,
-                continuous: true,
-                min: 0,
-                max: 1,
-                step: 0.01,
-            ) => app.set_stabilizer_strength(app.brush_options.stabilizer_strength)
-
-            if app.features.streamline || app.features.virtual_pressure {
-                Row(gap: 8, align: center) {
-                    if app.features.streamline {
-                        Switch(
-                            id: csp_prop_streamline,
-                            label: tr! { "zh-Hans" => "流线", "zh-Hant" => "流線", "en" => "Streamline", "ja" => "流線", "ko" => "유선" },
-                            checked: app.brush_options.streamline_enabled,
-                            style: checkbox,
-                        ) => app.set_streamline_enabled(app.brush_options.streamline_enabled)
+        Column(gap: 0) {
+            Stack(variant: tab_strip, height: 26) {
+                Row(gap: 6, padding_x: 8, padding_y: 0, height: 26, align: center) {
+                    Column(gap: 1, align: center) {
+                        if draft.csp_color_tab == CspColorTab::Wheel || !app.features.palette_area {
+                            Button(
+                                id: csp_col_wheel_on,
+                                label: tr! { "zh-Hans" => "色轮", "zh-Hant" => "色輪", "en" => "Wheel", "ja" => "色環", "ko" => "색상환" },
+                                height: 22,
+                                prominence: plain,
+                                variant: bare_tab_active,
+                            ) => draft.csp_color_tab.set(CspColorTab::Wheel)
+                            Stack(variant: active_accent_line, width: 24, height: 2) {}
+                        } else {
+                            Button(
+                                id: csp_col_wheel_off,
+                                label: tr! { "zh-Hans" => "色轮", "zh-Hant" => "色輪", "en" => "Wheel", "ja" => "色環", "ko" => "색상환" },
+                                height: 22,
+                                prominence: plain,
+                                variant: bare_tab_idle,
+                            ) => draft.csp_color_tab.set(CspColorTab::Wheel)
+                        }
                     }
-                    if app.features.virtual_pressure {
-                        Switch(
-                            id: csp_prop_vpress,
-                            label: tr! { "zh-Hans" => "虚拟压感", "zh-Hant" => "虛擬筆壓", "en" => "Pressure", "ja" => "仮想筆圧", "ko" => "가상 필압" },
-                            checked: app.brush_options.simulate_pressure,
-                            style: checkbox,
-                        ) => app.set_simulate_pressure(app.brush_options.simulate_pressure)
+                    if app.features.palette_area {
+                        Column(gap: 1, align: center) {
+                            if draft.csp_color_tab == CspColorTab::Palette {
+                                Button(
+                                    id: csp_col_pal_on,
+                                    label: tr! { "zh-Hans" => "色板", "zh-Hant" => "色板", "en" => "Swatches", "ja" => "色見本", "ko" => "팔레트" },
+                                    height: 22,
+                                    prominence: plain,
+                                    variant: bare_tab_active,
+                                ) => draft.csp_color_tab.set(CspColorTab::Palette)
+                                Stack(variant: active_accent_line, width: 24, height: 2) {}
+                            } else {
+                                Button(
+                                    id: csp_col_pal_off,
+                                    label: tr! { "zh-Hans" => "色板", "zh-Hant" => "色板", "en" => "Swatches", "ja" => "色見本", "ko" => "팔레트" },
+                                    height: 22,
+                                    prominence: plain,
+                                    variant: bare_tab_idle,
+                                ) => draft.csp_color_tab.set(CspColorTab::Palette)
+                            }
+                        }
                     }
                     Spacer
+                    Text(
+                        content: app.color.primary_hex,
+                        style: code,
+                        emphasis: secondary,
+                        lines: 1,
+                    )
+                }
+            }
+            Divider
+
+            Column(gap: 4, padding_x: 8, padding_y: 4) {
+                if draft.csp_color_tab == CspColorTab::Wheel || !app.features.palette_area {
+                    color_wheel_native_view(app: app, wheel_height: 184.0)
+                } else {
+                    Stack(height: 184) {
+                        ScrollView(indicators: hidden) {
+                            color_palettes_and_recent_section(app: app)
+                        }
+                    }
+                }
+
+                if app.features.palette_area {
+                    color_quick_swatches_row(app: app)
+                }
+
+                Row(gap: 4, align: center) {
+                    if draft.color_sliders_open {
+                        Button(
+                            id: csp_cw_sliders_on,
+                            label: tr! { "zh-Hans" => "滑块", "zh-Hant" => "滑桿", "en" => "Sliders", "ja" => "スライダー", "ko" => "슬라이더" },
+                            icon: "assets/icons/sliders.svg",
+                            height: 24,
+                            prominence: plain,
+                            variant: sharp_toggle_on,
+                        ) => draft.color_sliders_open.toggle()
+                    } else {
+                        Button(
+                            id: csp_cw_sliders_off,
+                            label: tr! { "zh-Hans" => "滑块", "zh-Hant" => "滑桿", "en" => "Sliders", "ja" => "スライダー", "ko" => "슬라이더" },
+                            icon: "assets/icons/sliders.svg",
+                            height: 24,
+                            prominence: plain,
+                            variant: sharp_toggle_off,
+                        ) => draft.color_sliders_open.toggle()
+                    }
+                    if app.features.palette_area {
+                        Button(
+                            id: csp_cw_manage_pal,
+                            label: tr! { "zh-Hans" => "管理", "zh-Hant" => "管理", "en" => "Manage", "ja" => "管理", "ko" => "관리" },
+                            icon: "assets/icons/palette.svg",
+                            height: 24,
+                            prominence: plain,
+                            variant: sharp_toggle_off,
+                        ) => draft.palette_dialog_open.set(true)
+                        Spacer
+                        Tooltip(
+                            content: tr! {
+                                "zh-Hans" => "弹出浮动调色盘",
+                                "zh-Hant" => "彈出浮動調色盤",
+                                "en" => "Open Floating Palette",
+                                "ja" => "フローティングパレットを開く",
+                                "ko" => "플로팅 팔레트 열기"
+                            },
+                        ) {
+                            IconButton(
+                                id: csp_cw_pop_pal,
+                                icon: "assets/icons/palette.svg",
+                                font_size: 13,
+                                height: 24,
+                                prominence: plain,
+                                variant: sharp_tool,
+                                label: tr! { "zh-Hans" => "浮动色卡", "zh-Hant" => "浮動色卡", "en" => "Floating Palette", "ja" => "フローティングパレット", "ko" => "플로팅 팔레트" },
+                            ) => windows.palette_window.open()
+                        }
+                    } else {
+                        Spacer
+                    }
+                }
+
+                if draft.color_sliders_open {
+                    color_sliders_panel(app: app)
                 }
             }
         }
     }
 }
 
-/// CSP left inner column (`子工具·属性 | 动作`):
-/// Aligns with Clip Studio Paint's iconic Sub Tool + Tool Property (upper pane) and Color Wheel (lower pane).
+/// Shared CSP left studio body (used by both desktop `csp_left_dock_column` and tablet `csp_tablet_left_dock`):
+/// - Brush tools (`Pen` / `PerspectivePen` / `CurvePen`) with `favorite_brushes_area`:
+///   scrollable `brush_quick_panel` (top) -> shared 18-tool `docked_tool_options_panel` (middle) -> compact `csp_color_section` (bottom).
+/// - All other tools: scrollable `docked_tool_options_panel` (top) -> compact `csp_color_section` (bottom).
+#[component]
+pub fn csp_studio_body(app: misarin::Client, windows: AppWindows) -> impl View {
+    ui! {
+        if app.features.favorite_brushes_area
+            && (app.canvas_controls.active_tool == CanvasTool::Pen
+                || app.canvas_controls.active_tool == CanvasTool::PerspectivePen
+                || app.canvas_controls.active_tool == CanvasTool::CurvePen)
+        {
+            Column(gap: 0) {
+                ScrollView(indicators: hidden) {
+                    brush_quick_panel(app: app)
+                }
+                Divider
+                docked_tool_options_panel(app: app)
+                Divider
+                csp_color_section(app: app, windows: windows)
+            }
+        } else {
+            Column(gap: 0) {
+                ScrollView(indicators: hidden) {
+                    docked_tool_options_panel(app: app)
+                }
+                Divider
+                csp_color_section(app: app, windows: windows)
+            }
+        }
+    }
+}
+
+/// CSP left inner column (`工具·属性 | 动作`):
+/// Uses independent `draft.csp_left_tab` so it never collides with Floating layout's `desktop_inner_tab`.
 #[component]
 pub fn csp_left_dock_column(
     app: misarin::Client,
@@ -336,46 +342,46 @@ pub fn csp_left_dock_column(
                 Stack(variant: tab_strip, height: 30) {
                     Row(gap: 8, padding_x: 8, padding_y: 0, height: 30, align: center) {
                         Column(gap: 1, align: center) {
-                            if draft.desktop_inner_tab != DesktopInnerTab::Actions {
+                            if draft.csp_left_tab != CspLeftTab::Actions {
                                 Button(
                                     id: csp_left_tab_bc_on,
                                     label: tr! {
-                                        "zh-Hans" => "子工具·属性",
-                                        "zh-Hant" => "子工具·屬性",
-                                        "en" => "Sub Tool·Prop",
-                                        "ja" => "サブツール・属性",
-                                        "ko" => "보조도구·속성"
+                                        "zh-Hans" => "工具·属性",
+                                        "zh-Hant" => "工具·屬性",
+                                        "en" => "Tool·Prop",
+                                        "ja" => "ツール・属性",
+                                        "ko" => "도구·속성"
                                     },
                                     height: 24,
                                     prominence: plain,
                                     variant: bare_tab_active,
-                                ) => draft.desktop_inner_tab.set(DesktopInnerTab::Studio)
-                                Stack(variant: active_accent_line, width: 44, height: 2) {}
+                                ) => draft.csp_left_tab.set(CspLeftTab::Studio)
+                                Stack(variant: active_accent_line, width: 38, height: 2) {}
                             } else {
                                 Button(
                                     id: csp_left_tab_bc_off,
                                     label: tr! {
-                                        "zh-Hans" => "子工具·属性",
-                                        "zh-Hant" => "子工具·屬性",
-                                        "en" => "Sub Tool·Prop",
-                                        "ja" => "サブツール・属性",
-                                        "ko" => "보조도구·속성"
+                                        "zh-Hans" => "工具·属性",
+                                        "zh-Hant" => "工具·屬性",
+                                        "en" => "Tool·Prop",
+                                        "ja" => "ツール・属性",
+                                        "ko" => "도구·속성"
                                     },
                                     height: 24,
                                     prominence: plain,
                                     variant: bare_tab_idle,
-                                ) => draft.desktop_inner_tab.set(DesktopInnerTab::Studio)
+                                ) => draft.csp_left_tab.set(CspLeftTab::Studio)
                             }
                         }
                         Column(gap: 1, align: center) {
-                            if draft.desktop_inner_tab == DesktopInnerTab::Actions {
+                            if draft.csp_left_tab == CspLeftTab::Actions {
                                 Button(
                                     id: csp_left_tab_act_on,
                                     label: tr! { "zh-Hans" => "动作", "zh-Hant" => "動作", "en" => "Actions", "ja" => "アクション", "ko" => "액션" },
                                     height: 24,
                                     prominence: plain,
                                     variant: bare_tab_active,
-                                ) => draft.desktop_inner_tab.set(DesktopInnerTab::Actions)
+                                ) => draft.csp_left_tab.set(CspLeftTab::Actions)
                                 Stack(variant: active_accent_line, width: 28, height: 2) {}
                             } else {
                                 Button(
@@ -384,7 +390,7 @@ pub fn csp_left_dock_column(
                                     height: 24,
                                     prominence: plain,
                                     variant: bare_tab_idle,
-                                ) => draft.desktop_inner_tab.set(DesktopInnerTab::Actions)
+                                ) => draft.csp_left_tab.set(CspLeftTab::Actions)
                             }
                         }
                         Spacer
@@ -392,44 +398,19 @@ pub fn csp_left_dock_column(
                 }
                 Divider
 
-                if draft.desktop_inner_tab == DesktopInnerTab::Actions {
+                if draft.csp_left_tab == CspLeftTab::Actions {
                     actions_panel(app: app)
                 } else {
-                    if app.features.favorite_brushes_area {
-                        SplitPane(
-                            id: csp_left_vsplit,
-                            axis: vertical,
-                            ratio: draft.csp_left_vsplit_ratio,
-                            min_first: 220,
-                            min_second: 270,
-                        ) {
-                            Column(gap: 0) {
-                                ScrollView(indicators: hidden) {
-                                    brush_quick_panel(app: app)
-                                }
-                                Divider
-                                csp_tool_property_panel(app: app)
-                            }
-                            ScrollView(indicators: hidden) {
-                                color_wheel_section(app: app, windows: windows)
-                            }
-                        }
-                    } else {
-                        Column(gap: 0) {
-                            csp_tool_property_panel(app: app)
-                            Divider
-                            ScrollView(indicators: hidden) {
-                                color_wheel_section(app: app, windows: windows)
-                            }
-                        }
-                    }
+                    csp_studio_body(app: app, windows: windows)
                 }
             }
         }
     }
 }
 
-/// CSP right single column: compact top switcher (`导航器 | 参考`) above a large permanent Layers stack.
+/// CSP right single column: `图层 | 参考` switcher.
+/// - `图层`: Navigator (when open) directly above full Layers stack.
+/// - `参考`: full-height Reference & 3D panel.
 #[component]
 pub fn csp_right_dock_column(
     app: misarin::Client,
@@ -445,16 +426,16 @@ pub fn csp_right_dock_column(
                             if draft.csp_right_top_tab != DesktopInnerTab::Reference3d {
                                 Button(
                                     id: csp_right_tab_nav_on,
-                                    label: tr! { "zh-Hans" => "导航器", "zh-Hant" => "導覽器", "en" => "Navigator", "ja" => "ナビゲーター", "ko" => "내비게이터" },
+                                    label: tr! { "zh-Hans" => "图层", "zh-Hant" => "圖層", "en" => "Layers", "ja" => "レイヤー", "ko" => "레이어" },
                                     height: 24,
                                     prominence: plain,
                                     variant: bare_tab_active,
                                 ) => draft.csp_right_top_tab.set(DesktopInnerTab::Studio)
-                                Stack(variant: active_accent_line, width: 32, height: 2) {}
+                                Stack(variant: active_accent_line, width: 28, height: 2) {}
                             } else {
                                 Button(
                                     id: csp_right_tab_nav_off,
-                                    label: tr! { "zh-Hans" => "导航器", "zh-Hant" => "導覽器", "en" => "Navigator", "ja" => "ナビゲーター", "ko" => "내비게이터" },
+                                    label: tr! { "zh-Hans" => "图层", "zh-Hant" => "圖層", "en" => "Layers", "ja" => "レイヤー", "ko" => "레이어" },
                                     height: 24,
                                     prominence: plain,
                                     variant: bare_tab_idle,
@@ -487,22 +468,18 @@ pub fn csp_right_dock_column(
                 Divider
 
                 if draft.csp_right_top_tab == DesktopInnerTab::Reference3d {
-                    Stack(height: 210) {
-                        ScrollView(indicators: hidden) {
-                            Column(gap: 8, padding: 8) {
-                                reference_and_3d_panel(app: app, windows: windows)
-                            }
+                    ScrollView(indicators: hidden) {
+                        Column(gap: 8, padding: 8) {
+                            reference_and_3d_panel(app: app, windows: windows)
                         }
                     }
-                    Divider
                 } else {
                     if app.panels.navigator_open {
                         navigator_section(app: app)
                         Divider
                     }
+                    layers_panel_docked(app: app)
                 }
-
-                layers_panel_docked(app: app)
             }
         }
     }
@@ -546,16 +523,16 @@ pub fn right_inspector_dock(
                             if draft.inspector_tab == InspectorTab::ColorBrush {
                                 Button(
                                     id: ipad_tab_cb_on,
-                                    label: tr! { "zh-Hans" => "色·笔", "zh-Hant" => "色·筆", "en" => "Color", "ja" => "色・筆", "ko" => "색·붓" },
+                                    label: tr! { "zh-Hans" => "色轮", "zh-Hant" => "色輪", "en" => "Color", "ja" => "カラー", "ko" => "색상" },
                                     height: 24,
                                     prominence: plain,
                                     variant: bare_tab_active,
                                 ) => draft.inspector_tab.set(InspectorTab::ColorBrush)
-                                Stack(variant: active_accent_line, width: 32, height: 2) {}
+                                Stack(variant: active_accent_line, width: 28, height: 2) {}
                             } else {
                                 Button(
                                     id: ipad_tab_cb_off,
-                                    label: tr! { "zh-Hans" => "色·笔", "zh-Hant" => "色·筆", "en" => "Color", "ja" => "色・筆", "ko" => "색·붓" },
+                                    label: tr! { "zh-Hans" => "色轮", "zh-Hant" => "色輪", "en" => "Color", "ja" => "カラー", "ko" => "색상" },
                                     height: 24,
                                     prominence: plain,
                                     variant: bare_tab_idle,
@@ -619,13 +596,7 @@ pub fn right_inspector_dock(
                     }
                     InspectorTab::ColorBrush => {
                         ScrollView(indicators: hidden) {
-                            Column(gap: 0) {
-                                color_wheel_section(app: app, windows: windows)
-                                if app.features.favorite_brushes_area {
-                                    Divider
-                                    brush_quick_panel(app: app)
-                                }
-                            }
+                            color_wheel_section(app: app, windows: windows)
                         }
                     }
                     InspectorTab::Reference3d => {
@@ -745,17 +716,7 @@ pub fn csp_tablet_left_dock(
 
                 match draft.csp_tablet_tab {
                     CspTabletTab::SubTool => {
-                        ScrollView(indicators: hidden) {
-                            Column(gap: 0) {
-                                csp_tool_property_panel(app: app)
-                                if app.features.favorite_brushes_area {
-                                    Divider
-                                    brush_quick_panel(app: app)
-                                }
-                                Divider
-                                color_wheel_section(app: app, windows: windows)
-                            }
-                        }
+                        csp_studio_body(app: app, windows: windows)
                     }
                     CspTabletTab::Layers => {
                         Column(gap: 0) {
@@ -1063,58 +1024,7 @@ pub fn color_wheel_section(
 
                 // Compact studio quick swatches row (fits cleanly in 184px min width)
                 if app.features.palette_area {
-                    Flow(gap: 4) {
-                        Tooltip(
-                            content: tr! { "zh-Hans" => "墨黑线稿", "zh-Hant" => "墨黑線稿", "en" => "Line Ink", "ja" => "線画黒", "ko" => "선화 흑색" },
-                        ) {
-                            Button(
-                                id: sw_ink,
-                                label: tr! { "zh-Hans" => "墨黑", "zh-Hant" => "墨黑", "en" => "Ink", "ja" => "墨", "ko" => "먹색" },
-                            ) {
-                                Stack(variant: swatch_ink, width: 16, height: 16) {}
-                            } => app.set_primary_color_argb(4280032292)
-                        }
-                        Tooltip(
-                            content: tr! { "zh-Hans" => "暖肤色", "zh-Hant" => "暖膚色", "en" => "Warm Skin", "ja" => "暖色肌", "ko" => "따뜻한 피부색" },
-                        ) {
-                            Button(
-                                id: sw_skin,
-                                label: tr! { "zh-Hans" => "肤色", "zh-Hant" => "膚色", "en" => "Skin", "ja" => "肌", "ko" => "피부" },
-                            ) {
-                                Stack(variant: swatch_skin, width: 16, height: 16) {}
-                            } => app.set_primary_color_argb(4294169528)
-                        }
-                        Tooltip(
-                            content: tr! { "zh-Hans" => "阴影紫", "zh-Hant" => "陰影紫", "en" => "Shadow Violet", "ja" => "影紫", "ko" => "그림자 보라" },
-                        ) {
-                            Button(
-                                id: sw_violet,
-                                label: tr! { "zh-Hans" => "阴影紫", "zh-Hant" => "陰影紫", "en" => "Violet", "ja" => "紫", "ko" => "보라" },
-                            ) {
-                                Stack(variant: swatch_violet, width: 16, height: 16) {}
-                            } => app.set_primary_color_argb(4286343912)
-                        }
-                        Tooltip(
-                            content: tr! { "zh-Hans" => "炭灰", "zh-Hant" => "炭灰", "en" => "Charcoal", "ja" => "チャコール", "ko" => "차콜" },
-                        ) {
-                            Button(
-                                id: sw_charcoal,
-                                label: tr! { "zh-Hans" => "炭灰", "zh-Hant" => "炭灰", "en" => "Charcoal", "ja" => "灰", "ko" => "회색" },
-                            ) {
-                                Stack(variant: swatch_charcoal, width: 16, height: 16) {}
-                            } => app.set_primary_color_argb(4281348152)
-                        }
-                        Tooltip(
-                            content: tr! { "zh-Hans" => "高光白", "zh-Hant" => "高光白", "en" => "Paper White", "ja" => "ハイライト白", "ko" => "하이라이트 흰색" },
-                        ) {
-                            Button(
-                                id: sw_white,
-                                label: tr! { "zh-Hans" => "纯白", "zh-Hant" => "純白", "en" => "White", "ja" => "白", "ko" => "흰색" },
-                            ) {
-                                Stack(variant: swatch_white, width: 16, height: 16) {}
-                            } => app.set_primary_color_argb(4294243574)
-                        }
-                    }
+                    color_quick_swatches_row(app: app)
                 }
             }
 
@@ -1189,322 +1099,399 @@ pub fn color_wheel_section(
 
             // Expandable precise HSV/RGB/Hex & 4-mode controls
             if draft.color_sliders_open {
-                Column(gap: 5, padding_y: 2) {
-                    Picker(
-                        id: color_mode_pick,
-                        label: tr! { "zh-Hans" => "取色模式", "zh-Hant" => "取色模式", "en" => "Picker Mode", "ja" => "ピッカー形式", "ko" => "선택 모드" },
-                        selected: app.color.picker_mode,
-                        style: menu,
-                        label_hidden: true,
-                    ) => app.set_color_picker_mode(app.color.picker_mode)
-
-                    Row(gap: 6, align: center) {
-                        ColorPicker(
-                            id: primary_color_pick,
-                            label: tr! { "zh-Hans" => "前景", "zh-Hant" => "前景", "en" => "FG", "ja" => "描画", "ko" => "전경" },
-                            label_hidden: true,
-                            current: app.color.primary_argb,
-                        ) => app.set_primary_color_argb(app.color.primary_argb)
-                        ColorPicker(
-                            id: secondary_color_pick,
-                            label: tr! { "zh-Hans" => "背景", "zh-Hant" => "背景", "en" => "BG", "ja" => "背景", "ko" => "배경" },
-                            label_hidden: true,
-                            current: app.color.secondary_argb,
-                        ) => app.set_secondary_color_argb(app.color.secondary_argb)
-                        TextInput(
-                            id: color_hex_field,
-                            label: tr! { "zh-Hans" => "Hex", "zh-Hant" => "Hex", "en" => "Hex", "ja" => "Hex", "ko" => "Hex" },
-                            label_hidden: true,
-                            current: app.color.primary_hex,
-                            prompt: tr! { "zh-Hans" => "#RRGGBB", "zh-Hant" => "#RRGGBB", "en" => "#RRGGBB", "ja" => "#RRGGBB", "ko" => "#RRGGBB" },
-                        ) => app.set_primary_color_hex(app.color.primary_hex)
-                    }
-
-                    if !app.features.palette_area || app.color.picker_mode != ColorPickerMode::Swatches {
-                        Row(gap: 6, align: center) {
-                            Text(content: tr! { "zh-Hans" => "H", "zh-Hant" => "H", "en" => "H", "ja" => "H", "ko" => "H" }, style: code, emphasis: secondary)
-                            Slider(
-                                id: hsv_h,
-                                label: tr! { "zh-Hans" => "色相", "zh-Hant" => "色相", "en" => "Hue", "ja" => "色相", "ko" => "색조" },
-                                label_hidden: true,
-                                current: app.color.primary_h,
-                                continuous: true,
-                                min: 0,
-                                max: 360,
-                                step: 1,
-                            ) => app.set_primary_color_hsv(app.color.primary_h, app.color.primary_s, app.color.primary_v, app.color.primary_a)
-                        }
-                        Row(gap: 6, align: center) {
-                            Text(content: tr! { "zh-Hans" => "S", "zh-Hant" => "S", "en" => "S", "ja" => "S", "ko" => "S" }, style: code, emphasis: secondary)
-                            Slider(
-                                id: hsv_s,
-                                label: tr! { "zh-Hans" => "饱和度", "zh-Hant" => "飽和度", "en" => "Saturation", "ja" => "彩度", "ko" => "채도" },
-                                label_hidden: true,
-                                current: app.color.primary_s,
-                                continuous: true,
-                                min: 0,
-                                max: 1,
-                                step: 0.01,
-                            ) => app.set_primary_color_hsv(app.color.primary_h, app.color.primary_s, app.color.primary_v, app.color.primary_a)
-                        }
-                        Row(gap: 6, align: center) {
-                            Text(content: tr! { "zh-Hans" => "V", "zh-Hant" => "V", "en" => "V", "ja" => "V", "ko" => "V" }, style: code, emphasis: secondary)
-                            Slider(
-                                id: hsv_v,
-                                label: tr! { "zh-Hans" => "明度", "zh-Hant" => "明度", "en" => "Value", "ja" => "明度", "ko" => "명도" },
-                                label_hidden: true,
-                                current: app.color.primary_v,
-                                continuous: true,
-                                min: 0,
-                                max: 1,
-                                step: 0.01,
-                            ) => app.set_primary_color_hsv(app.color.primary_h, app.color.primary_s, app.color.primary_v, app.color.primary_a)
-                        }
-                        Text(
-                            content: tr! {
-                                "zh-Hans" => "RGB ({r}, {g}, {b}) · A {a}",
-                                "zh-Hant" => "RGB ({r}, {g}, {b}) · A {a}",
-                                "en" => "RGB ({r}, {g}, {b}) · A {a}",
-                                "ja" => "RGB ({r}, {g}, {b}) · A {a}",
-                                "ko" => "RGB ({r}, {g}, {b}) · A {a}";
-                                r: app.color.primary_r,
-                                g: app.color.primary_g,
-                                b: app.color.primary_b,
-                                a: app.color.primary_a
-                            },
-                            style: code,
-                            emphasis: secondary,
-                        )
-                    }
-                }
+                color_sliders_panel(app: app)
             }
 
             // Extra quick-create row, active palette selector strip + swatch grid, and recent colors
             if app.features.palette_area {
-                if app.color.picker_mode == ColorPickerMode::Swatches {
+                color_palettes_and_recent_section(app: app)
+            }
+        }
+    }
+}
+
+/// Reusable 5-swatch studio quick color row (`墨黑 / 肤色 / 阴影紫 / 炭灰 / 纯白`).
+#[component]
+pub fn color_quick_swatches_row(app: misarin::Client) -> impl View {
+    ui! {
+        Flow(gap: 4) {
+            Tooltip(
+                content: tr! { "zh-Hans" => "墨黑线稿", "zh-Hant" => "墨黑線稿", "en" => "Line Ink", "ja" => "線画黒", "ko" => "선화 흑색" },
+            ) {
+                Button(
+                    id: sw_ink,
+                    label: tr! { "zh-Hans" => "墨黑", "zh-Hant" => "墨黑", "en" => "Ink", "ja" => "墨", "ko" => "먹색" },
+                ) {
+                    Stack(variant: swatch_ink, width: 16, height: 16) {}
+                } => app.set_primary_color_argb(4280032292)
+            }
+            Tooltip(
+                content: tr! { "zh-Hans" => "暖肤色", "zh-Hant" => "暖膚色", "en" => "Warm Skin", "ja" => "暖色肌", "ko" => "따뜻한 피부색" },
+            ) {
+                Button(
+                    id: sw_skin,
+                    label: tr! { "zh-Hans" => "肤色", "zh-Hant" => "膚色", "en" => "Skin", "ja" => "肌", "ko" => "피부" },
+                ) {
+                    Stack(variant: swatch_skin, width: 16, height: 16) {}
+                } => app.set_primary_color_argb(4294169528)
+            }
+            Tooltip(
+                content: tr! { "zh-Hans" => "阴影紫", "zh-Hant" => "陰影紫", "en" => "Shadow Violet", "ja" => "影紫", "ko" => "그림자 보라" },
+            ) {
+                Button(
+                    id: sw_violet,
+                    label: tr! { "zh-Hans" => "阴影紫", "zh-Hant" => "陰影紫", "en" => "Violet", "ja" => "紫", "ko" => "보라" },
+                ) {
+                    Stack(variant: swatch_violet, width: 16, height: 16) {}
+                } => app.set_primary_color_argb(4286343912)
+            }
+            Tooltip(
+                content: tr! { "zh-Hans" => "炭灰", "zh-Hant" => "炭灰", "en" => "Charcoal", "ja" => "チャコール", "ko" => "차콜" },
+            ) {
+                Button(
+                    id: sw_charcoal,
+                    label: tr! { "zh-Hans" => "炭灰", "zh-Hant" => "炭灰", "en" => "Charcoal", "ja" => "灰", "ko" => "회색" },
+                ) {
+                    Stack(variant: swatch_charcoal, width: 16, height: 16) {}
+                } => app.set_primary_color_argb(4281348152)
+            }
+            Tooltip(
+                content: tr! { "zh-Hans" => "高光白", "zh-Hant" => "高光白", "en" => "Paper White", "ja" => "ハイライト白", "ko" => "하이라이트 흰색" },
+            ) {
+                Button(
+                    id: sw_white,
+                    label: tr! { "zh-Hans" => "纯白", "zh-Hant" => "純白", "en" => "White", "ja" => "白", "ko" => "흰색" },
+                ) {
+                    Stack(variant: swatch_white, width: 16, height: 16) {}
+                } => app.set_primary_color_argb(4294243574)
+            }
+        }
+    }
+}
+
+/// Reusable expandable precise HSV/RGB/Hex & picker-mode controls.
+#[component]
+pub fn color_sliders_panel(app: misarin::Client) -> impl View {
+    ui! {
+        Column(gap: 5, padding_y: 2) {
+            Picker(
+                id: color_mode_pick,
+                label: tr! { "zh-Hans" => "取色模式", "zh-Hant" => "取色模式", "en" => "Picker Mode", "ja" => "ピッカー形式", "ko" => "선택 모드" },
+                selected: app.color.picker_mode,
+                style: menu,
+                label_hidden: true,
+            ) => app.set_color_picker_mode(app.color.picker_mode)
+
+            Row(gap: 6, align: center) {
+                ColorPicker(
+                    id: primary_color_pick,
+                    label: tr! { "zh-Hans" => "前景", "zh-Hant" => "前景", "en" => "FG", "ja" => "描画", "ko" => "전경" },
+                    label_hidden: true,
+                    current: app.color.primary_argb,
+                ) => app.set_primary_color_argb(app.color.primary_argb)
+                ColorPicker(
+                    id: secondary_color_pick,
+                    label: tr! { "zh-Hans" => "背景", "zh-Hant" => "背景", "en" => "BG", "ja" => "背景", "ko" => "배경" },
+                    label_hidden: true,
+                    current: app.color.secondary_argb,
+                ) => app.set_secondary_color_argb(app.color.secondary_argb)
+                TextInput(
+                    id: color_hex_field,
+                    label: tr! { "zh-Hans" => "Hex", "zh-Hant" => "Hex", "en" => "Hex", "ja" => "Hex", "ko" => "Hex" },
+                    label_hidden: true,
+                    current: app.color.primary_hex,
+                    prompt: tr! { "zh-Hans" => "#RRGGBB", "zh-Hant" => "#RRGGBB", "en" => "#RRGGBB", "ja" => "#RRGGBB", "ko" => "#RRGGBB" },
+                ) => app.set_primary_color_hex(app.color.primary_hex)
+            }
+
+            if !app.features.palette_area || app.color.picker_mode != ColorPickerMode::Swatches {
+                Row(gap: 6, align: center) {
+                    Text(content: tr! { "zh-Hans" => "H", "zh-Hant" => "H", "en" => "H", "ja" => "H", "ko" => "H" }, style: code, emphasis: secondary)
+                    Slider(
+                        id: hsv_h,
+                        label: tr! { "zh-Hans" => "色相", "zh-Hant" => "色相", "en" => "Hue", "ja" => "色相", "ko" => "색조" },
+                        label_hidden: true,
+                        current: app.color.primary_h,
+                        continuous: true,
+                        min: 0,
+                        max: 360,
+                        step: 1,
+                    ) => app.set_primary_color_hsv(app.color.primary_h, app.color.primary_s, app.color.primary_v, app.color.primary_a)
+                }
+                Row(gap: 6, align: center) {
+                    Text(content: tr! { "zh-Hans" => "S", "zh-Hant" => "S", "en" => "S", "ja" => "S", "ko" => "S" }, style: code, emphasis: secondary)
+                    Slider(
+                        id: hsv_s,
+                        label: tr! { "zh-Hans" => "饱和度", "zh-Hant" => "飽和度", "en" => "Saturation", "ja" => "彩度", "ko" => "채도" },
+                        label_hidden: true,
+                        current: app.color.primary_s,
+                        continuous: true,
+                        min: 0,
+                        max: 1,
+                        step: 0.01,
+                    ) => app.set_primary_color_hsv(app.color.primary_h, app.color.primary_s, app.color.primary_v, app.color.primary_a)
+                }
+                Row(gap: 6, align: center) {
+                    Text(content: tr! { "zh-Hans" => "V", "zh-Hant" => "V", "en" => "V", "ja" => "V", "ko" => "V" }, style: code, emphasis: secondary)
+                    Slider(
+                        id: hsv_v,
+                        label: tr! { "zh-Hans" => "明度", "zh-Hant" => "明度", "en" => "Value", "ja" => "明度", "ko" => "명도" },
+                        label_hidden: true,
+                        current: app.color.primary_v,
+                        continuous: true,
+                        min: 0,
+                        max: 1,
+                        step: 0.01,
+                    ) => app.set_primary_color_hsv(app.color.primary_h, app.color.primary_s, app.color.primary_v, app.color.primary_a)
+                }
+                Text(
+                    content: tr! {
+                        "zh-Hans" => "RGB ({r}, {g}, {b}) · A {a}",
+                        "zh-Hant" => "RGB ({r}, {g}, {b}) · A {a}",
+                        "en" => "RGB ({r}, {g}, {b}) · A {a}",
+                        "ja" => "RGB ({r}, {g}, {b}) · A {a}",
+                        "ko" => "RGB ({r}, {g}, {b}) · A {a}";
+                        r: app.color.primary_r,
+                        g: app.color.primary_g,
+                        b: app.color.primary_b,
+                        a: app.color.primary_a
+                    },
+                    style: code,
+                    emphasis: secondary,
+                )
+            }
+        }
+    }
+}
+
+/// Reusable active palette selector strip + dynamic swatch grid (with ContextMenu) + recent colors strip.
+#[component]
+pub fn color_palettes_and_recent_section(app: misarin::Client) -> impl View {
+    ui! {
+        Column(gap: 4) {
+            if app.color.picker_mode == ColorPickerMode::Swatches {
+                Row(gap: 4, align: center) {
+                    Button(
+                        id: sw_mode_extract,
+                        label: tr! { "zh-Hans" => "提色", "zh-Hant" => "提色", "en" => "Extract", "ja" => "抽出", "ko" => "추출" },
+                        height: 22,
+                        variant: sharp_micro,
+                    ) => app.extract_palette_from_canvas(8)
+                    Button(
+                        id: sw_mode_gradient,
+                        label: tr! { "zh-Hans" => "渐变", "zh-Hant" => "漸層", "en" => "Gradient", "ja" => "グラデ", "ko" => "그라데" },
+                        height: 22,
+                        variant: sharp_micro,
+                    ) => app.generate_gradient_palette()
+                    Button(
+                        id: sw_mode_new,
+                        label: tr! { "zh-Hans" => "新建", "zh-Hant" => "新建", "en" => "New", "ja" => "新規", "ko" => "신규" },
+                        height: 22,
+                        variant: sharp_micro,
+                    ) => app.create_palette_card("")
+                    Spacer
+                    Button(
+                        id: cw_back_wheel,
+                        label: tr! { "zh-Hans" => "色轮", "zh-Hant" => "色輪", "en" => "Wheel", "ja" => "色環", "ko" => "색상환" },
+                        height: 22,
+                        prominence: plain,
+                        variant: sharp_toggle_off,
+                    ) => app.set_color_picker_mode(ColorPickerMode::Wheel)
+                }
+            }
+
+            // Active palette selector strip + real clickable dynamic swatch grid
+            Column(gap: 4, padding_y: 2) {
+                if app.color.active_palette_id != "" {
+                    ScrollView(axis: horizontal, indicators: hidden, wheel: cross, drag_scroll: true) {
+                        Row(gap: 2, align: center) {
+                            ForEach(items: app.color.palette_cards, key: id) |card| {
+                                if card.id == app.color.active_palette_id {
+                                    Stack(variant: doc_tab_active, height: 22) {
+                                        Button(
+                                            id: pal_dock_tab_on,
+                                            label: card.name,
+                                            height: 22,
+                                            variant: bare_tab_active,
+                                        ) {
+                                            Row(padding_x: 4, height: 22, align: center) {
+                                                Text(content: card.name, style: caption2, lines: 1)
+                                            }
+                                        } => app.select_palette_card(card.id)
+                                    }
+                                } else {
+                                    Stack(variant: doc_tab_idle, height: 22) {
+                                        Button(
+                                            id: pal_dock_tab_off,
+                                            label: card.name,
+                                            height: 22,
+                                            variant: bare_tab_idle,
+                                        ) {
+                                            Row(padding_x: 4, height: 22, align: center) {
+                                                Text(content: card.name, style: caption2, emphasis: secondary, lines: 1)
+                                            }
+                                        } => app.select_palette_card(card.id)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     Row(gap: 4, align: center) {
-                        Button(
-                            id: sw_mode_extract,
-                            label: tr! { "zh-Hans" => "提色", "zh-Hant" => "提色", "en" => "Extract", "ja" => "抽出", "ko" => "추출" },
-                            height: 22,
-                            variant: sharp_micro,
-                        ) => app.extract_palette_from_canvas(8)
-                        Button(
-                            id: sw_mode_gradient,
-                            label: tr! { "zh-Hans" => "渐变", "zh-Hant" => "漸層", "en" => "Gradient", "ja" => "グラデ", "ko" => "그라데" },
-                            height: 22,
-                            variant: sharp_micro,
-                        ) => app.generate_gradient_palette()
-                        Button(
-                            id: sw_mode_new,
-                            label: tr! { "zh-Hans" => "新建", "zh-Hant" => "新建", "en" => "New", "ja" => "新規", "ko" => "신규" },
-                            height: 22,
-                            variant: sharp_micro,
-                        ) => app.create_palette_card("")
+                        Text(
+                            content: app.color.active_palette_name,
+                            style: caption2,
+                            emphasis: secondary,
+                            lines: 1,
+                        )
+                        Text(
+                            content: tr! { "zh-Hans" => "{n}", "zh-Hant" => "{n}", "en" => "{n}", "ja" => "{n}", "ko" => "{n}"; n: app.color.active_palette_color_count },
+                            style: code,
+                            emphasis: secondary,
+                            lines: 1,
+                        )
                         Spacer
-                        Button(
-                            id: cw_back_wheel,
-                            label: tr! { "zh-Hans" => "色轮", "zh-Hant" => "色輪", "en" => "Wheel", "ja" => "色環", "ko" => "색상환" },
-                            height: 22,
-                            prominence: plain,
-                            variant: sharp_toggle_off,
-                        ) => app.set_color_picker_mode(ColorPickerMode::Wheel)
-                    }
-                }
-
-                // Active palette selector strip + real clickable dynamic swatch grid
-                Column(gap: 4, padding_y: 2) {
-                    if app.color.active_palette_id != "" {
-                        ScrollView(axis: horizontal, indicators: hidden, wheel: cross, drag_scroll: true) {
-                            Row(gap: 2, align: center) {
-                                ForEach(items: app.color.palette_cards, key: id) |card| {
-                                    if card.id == app.color.active_palette_id {
-                                        Stack(variant: doc_tab_active, height: 22) {
-                                            Button(
-                                                id: pal_dock_tab_on,
-                                                label: card.name,
-                                                height: 22,
-                                                variant: bare_tab_active,
-                                            ) {
-                                                Row(padding_x: 4, height: 22, align: center) {
-                                                    Text(content: card.name, style: caption2, lines: 1)
-                                                }
-                                            } => app.select_palette_card(card.id)
-                                        }
-                                    } else {
-                                        Stack(variant: doc_tab_idle, height: 22) {
-                                            Button(
-                                                id: pal_dock_tab_off,
-                                                label: card.name,
-                                                height: 22,
-                                                variant: bare_tab_idle,
-                                            ) {
-                                                Row(padding_x: 4, height: 22, align: center) {
-                                                    Text(content: card.name, style: caption2, emphasis: secondary, lines: 1)
-                                                }
-                                            } => app.select_palette_card(card.id)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        Row(gap: 4, align: center) {
-                            Text(
-                                content: app.color.active_palette_name,
-                                style: caption2,
-                                emphasis: secondary,
-                                lines: 1,
-                            )
-                            Text(
-                                content: tr! { "zh-Hans" => "{n}", "zh-Hant" => "{n}", "en" => "{n}", "ja" => "{n}", "ko" => "{n}"; n: app.color.active_palette_color_count },
-                                style: code,
-                                emphasis: secondary,
-                                lines: 1,
-                            )
-                            Spacer
-                            Tooltip(
-                                content: tr! { "zh-Hans" => "将前景色存入当前色板", "zh-Hant" => "將前景色存入目前色板", "en" => "Add Foreground to Palette", "ja" => "描画色をパレットに追加", "ko" => "전경색을 팔레트에 추가" },
-                            ) {
-                                IconButton(
-                                    id: pal_dock_add_fg,
-                                    icon: "plus",
-                                    font_size: 10,
-                                    height: 20,
-                                    prominence: plain,
-                                    variant: sharp_tool,
-                                    label: tr! { "zh-Hans" => "存入当前色", "zh-Hant" => "存入目前色", "en" => "Add Color", "ja" => "色を追加", "ko" => "색상 추가" },
-                                ) => app.add_primary_color_to_palette(app.color.active_palette_id)
-                            }
-                        }
-
-                        if app.color.picker_mode == ColorPickerMode::Swatches {
-                            Flow(gap: 4) {
-                                ForEach(items: app.color.active_palette_swatches, key: id) |swatch| {
-                                    Stack(variant: swatch_cell, width: 24, height: 24) {
-                                        Tooltip(
-                                            content: tr! { "zh-Hans" => "{t}", "zh-Hant" => "{t}", "en" => "{t}", "ja" => "{t}", "ko" => "{t}"; t: swatch.tooltip },
-                                        ) {
-                                            Button(
-                                                id: pal_dock_sw_lg,
-                                                label: swatch.hex,
-                                                variant: swatch_btn,
-                                            ) {
-                                                Image(
-                                                    source: swatch.image_url,
-                                                    width: 24,
-                                                    height: 24,
-                                                    fit: fill,
-                                                    label: swatch.hex,
-                                                )
-                                            } => app.set_primary_color_argb(swatch.argb)
-                                        }
-                                        ContextMenu {
-                                            MenuItem(
-                                                id: pal_dock_lg_fg,
-                                                label: tr! { "zh-Hans" => "设为前景色", "zh-Hant" => "設為前景色", "en" => "Set as Foreground", "ja" => "描画色に設定", "ko" => "전경색으로 설정" },
-                                            ) => app.set_primary_color_argb(swatch.argb)
-                                            MenuItem(
-                                                id: pal_dock_lg_bg,
-                                                label: tr! { "zh-Hans" => "设为背景色", "zh-Hant" => "設為背景色", "en" => "Set as Background", "ja" => "背景色に設定", "ko" => "배경색으로 설정" },
-                                            ) => app.set_secondary_color_argb(swatch.argb)
-                                            Divider
-                                            MenuItem(
-                                                id: pal_dock_lg_del,
-                                                label: tr! { "zh-Hans" => "从调色板移除", "zh-Hant" => "從調色盤移除", "en" => "Remove from Palette", "ja" => "パレットから削除", "ko" => "팔레트에서 제거" },
-                                                role: destructive,
-                                            ) => app.remove_color_from_palette(app.color.active_palette_id, swatch.index)
-                                        }
-                                    }
-                                }
-                            }
-                        } else {
-                            Flow(gap: 4) {
-                                ForEach(items: app.color.active_palette_swatches, key: id) |swatch| {
-                                    Stack(variant: swatch_cell, width: 20, height: 20) {
-                                        Tooltip(
-                                            content: tr! { "zh-Hans" => "{t}", "zh-Hant" => "{t}", "en" => "{t}", "ja" => "{t}", "ko" => "{t}"; t: swatch.tooltip },
-                                        ) {
-                                            Button(
-                                                id: pal_dock_sw,
-                                                label: swatch.hex,
-                                                variant: swatch_btn,
-                                            ) {
-                                                Image(
-                                                    source: swatch.image_url,
-                                                    width: 20,
-                                                    height: 20,
-                                                    fit: fill,
-                                                    label: swatch.hex,
-                                                )
-                                            } => app.set_primary_color_argb(swatch.argb)
-                                        }
-                                        ContextMenu {
-                                            MenuItem(
-                                                id: pal_dock_cm_fg,
-                                                label: tr! { "zh-Hans" => "设为前景色", "zh-Hant" => "設為前景色", "en" => "Set as Foreground", "ja" => "描画色に設定", "ko" => "전경색으로 설정" },
-                                            ) => app.set_primary_color_argb(swatch.argb)
-                                            MenuItem(
-                                                id: pal_dock_cm_bg,
-                                                label: tr! { "zh-Hans" => "设为背景色", "zh-Hant" => "設為背景色", "en" => "Set as Background", "ja" => "背景色に設定", "ko" => "배경색으로 설정" },
-                                            ) => app.set_secondary_color_argb(swatch.argb)
-                                            Divider
-                                            MenuItem(
-                                                id: pal_dock_cm_del,
-                                                label: tr! { "zh-Hans" => "从调色板移除", "zh-Hant" => "從調色盤移除", "en" => "Remove from Palette", "ja" => "パレットから削除", "ko" => "팔레트에서 제거" },
-                                                role: destructive,
-                                            ) => app.remove_color_from_palette(app.color.active_palette_id, swatch.index)
-                                        }
-                                    }
-                                }
-                            }
+                        Tooltip(
+                            content: tr! { "zh-Hans" => "将前景色存入当前色板", "zh-Hant" => "將前景色存入目前色板", "en" => "Add Foreground to Palette", "ja" => "描画色をパレットに追加", "ko" => "전경색을 팔레트에 추가" },
+                        ) {
+                            IconButton(
+                                id: pal_dock_add_fg,
+                                icon: "plus",
+                                font_size: 10,
+                                height: 20,
+                                prominence: plain,
+                                variant: sharp_tool,
+                                label: tr! { "zh-Hans" => "存入当前色", "zh-Hant" => "存入目前色", "en" => "Add Color", "ja" => "色を追加", "ko" => "색상 추가" },
+                            ) => app.add_primary_color_to_palette(app.color.active_palette_id)
                         }
                     }
-                }
 
-                // Recent colors real clickable swatch strip
-                Column(gap: 3, padding_y: 2) {
-                    Text(
-                        content: tr! { "zh-Hans" => "近期颜色", "zh-Hant" => "近期顏色", "en" => "Recent", "ja" => "最近使った色", "ko" => "최근 색상" },
-                        style: caption2,
-                        emphasis: secondary,
-                        lines: 1,
-                    )
-                    Flow(gap: 4) {
-                        ForEach(items: app.color.recent_swatches, key: id) |swatch| {
-                            Stack(variant: swatch_cell, width: 18, height: 18) {
-                                Tooltip(
-                                    content: tr! { "zh-Hans" => "{t}", "zh-Hant" => "{t}", "en" => "{t}", "ja" => "{t}", "ko" => "{t}"; t: swatch.tooltip },
-                                ) {
-                                    Button(
-                                        id: pal_dock_recent_sw,
-                                        label: swatch.hex,
-                                        variant: swatch_btn,
+                    if app.color.picker_mode == ColorPickerMode::Swatches {
+                        Flow(gap: 4) {
+                            ForEach(items: app.color.active_palette_swatches, key: id) |swatch| {
+                                Stack(variant: swatch_cell, width: 24, height: 24) {
+                                    Tooltip(
+                                        content: tr! { "zh-Hans" => "{t}", "zh-Hant" => "{t}", "en" => "{t}", "ja" => "{t}", "ko" => "{t}"; t: swatch.tooltip },
                                     ) {
-                                        Image(
-                                            source: swatch.image_url,
-                                            width: 18,
-                                            height: 18,
-                                            fit: fill,
+                                        Button(
+                                            id: pal_dock_sw_lg,
                                             label: swatch.hex,
-                                        )
-                                    } => app.set_primary_color_argb(swatch.argb)
+                                            variant: swatch_btn,
+                                        ) {
+                                            Image(
+                                                source: swatch.image_url,
+                                                width: 24,
+                                                height: 24,
+                                                fit: fill,
+                                                label: swatch.hex,
+                                            )
+                                        } => app.set_primary_color_argb(swatch.argb)
+                                    }
+                                    ContextMenu {
+                                        MenuItem(
+                                            id: pal_dock_lg_fg,
+                                            label: tr! { "zh-Hans" => "设为前景色", "zh-Hant" => "設為前景色", "en" => "Set as Foreground", "ja" => "描画色に設定", "ko" => "전경색으로 설정" },
+                                        ) => app.set_primary_color_argb(swatch.argb)
+                                        MenuItem(
+                                            id: pal_dock_lg_bg,
+                                            label: tr! { "zh-Hans" => "设为背景色", "zh-Hant" => "設為背景色", "en" => "Set as Background", "ja" => "背景色に設定", "ko" => "배경색으로 설정" },
+                                        ) => app.set_secondary_color_argb(swatch.argb)
+                                        Divider
+                                        MenuItem(
+                                            id: pal_dock_lg_del,
+                                            label: tr! { "zh-Hans" => "从调色板移除", "zh-Hant" => "從調色盤移除", "en" => "Remove from Palette", "ja" => "パレットから削除", "ko" => "팔레트에서 제거" },
+                                            role: destructive,
+                                        ) => app.remove_color_from_palette(app.color.active_palette_id, swatch.index)
+                                    }
                                 }
-                                ContextMenu {
-                                    MenuItem(
-                                        id: pal_dock_rec_fg,
-                                        label: tr! { "zh-Hans" => "设为前景色", "zh-Hant" => "設為前景色", "en" => "Set as Foreground", "ja" => "描画色に設定", "ko" => "전경색으로 설정" },
-                                    ) => app.set_primary_color_argb(swatch.argb)
-                                    MenuItem(
-                                        id: pal_dock_rec_bg,
-                                        label: tr! { "zh-Hans" => "设为背景色", "zh-Hant" => "設為背景色", "en" => "Set as Background", "ja" => "背景色に設定", "ko" => "배경색으로 설정" },
-                                    ) => app.set_secondary_color_argb(swatch.argb)
-                                    Divider
-                                    MenuItem(
-                                        id: pal_dock_rec_add,
-                                        label: tr! { "zh-Hans" => "加入当前调色板", "zh-Hant" => "加入目前調色盤", "en" => "Add to Active Palette", "ja" => "現在のパレットに追加", "ko" => "현재 팔레트에 추가" },
-                                    ) => app.add_color_to_palette(app.color.active_palette_id, swatch.argb)
+                            }
+                        }
+                    } else {
+                        Flow(gap: 4) {
+                            ForEach(items: app.color.active_palette_swatches, key: id) |swatch| {
+                                Stack(variant: swatch_cell, width: 20, height: 20) {
+                                    Tooltip(
+                                        content: tr! { "zh-Hans" => "{t}", "zh-Hant" => "{t}", "en" => "{t}", "ja" => "{t}", "ko" => "{t}"; t: swatch.tooltip },
+                                    ) {
+                                        Button(
+                                            id: pal_dock_sw,
+                                            label: swatch.hex,
+                                            variant: swatch_btn,
+                                        ) {
+                                            Image(
+                                                source: swatch.image_url,
+                                                width: 20,
+                                                height: 20,
+                                                fit: fill,
+                                                label: swatch.hex,
+                                            )
+                                        } => app.set_primary_color_argb(swatch.argb)
+                                    }
+                                    ContextMenu {
+                                        MenuItem(
+                                            id: pal_dock_cm_fg,
+                                            label: tr! { "zh-Hans" => "设为前景色", "zh-Hant" => "設為前景色", "en" => "Set as Foreground", "ja" => "描画色に設定", "ko" => "전경색으로 설정" },
+                                        ) => app.set_primary_color_argb(swatch.argb)
+                                        MenuItem(
+                                            id: pal_dock_cm_bg,
+                                            label: tr! { "zh-Hans" => "设为背景色", "zh-Hant" => "設為背景色", "en" => "Set as Background", "ja" => "背景色に設定", "ko" => "배경색으로 설정" },
+                                        ) => app.set_secondary_color_argb(swatch.argb)
+                                        Divider
+                                        MenuItem(
+                                            id: pal_dock_cm_del,
+                                            label: tr! { "zh-Hans" => "从调色板移除", "zh-Hant" => "從調色盤移除", "en" => "Remove from Palette", "ja" => "パレットから削除", "ko" => "팔레트에서 제거" },
+                                            role: destructive,
+                                        ) => app.remove_color_from_palette(app.color.active_palette_id, swatch.index)
+                                    }
                                 }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Recent colors real clickable swatch strip
+            Column(gap: 3, padding_y: 2) {
+                Text(
+                    content: tr! { "zh-Hans" => "近期颜色", "zh-Hant" => "近期顏色", "en" => "Recent", "ja" => "最近使った色", "ko" => "최근 색상" },
+                    style: caption2,
+                    emphasis: secondary,
+                    lines: 1,
+                )
+                Flow(gap: 4) {
+                    ForEach(items: app.color.recent_swatches, key: id) |swatch| {
+                        Stack(variant: swatch_cell, width: 18, height: 18) {
+                            Tooltip(
+                                content: tr! { "zh-Hans" => "{t}", "zh-Hant" => "{t}", "en" => "{t}", "ja" => "{t}", "ko" => "{t}"; t: swatch.tooltip },
+                            ) {
+                                Button(
+                                    id: pal_dock_recent_sw,
+                                    label: swatch.hex,
+                                    variant: swatch_btn,
+                                ) {
+                                    Image(
+                                        source: swatch.image_url,
+                                        width: 18,
+                                        height: 18,
+                                        fit: fill,
+                                        label: swatch.hex,
+                                    )
+                                } => app.set_primary_color_argb(swatch.argb)
+                            }
+                            ContextMenu {
+                                MenuItem(
+                                    id: pal_dock_rec_fg,
+                                    label: tr! { "zh-Hans" => "设为前景色", "zh-Hant" => "設為前景色", "en" => "Set as Foreground", "ja" => "描画色に設定", "ko" => "전경색으로 설정" },
+                                ) => app.set_primary_color_argb(swatch.argb)
+                                MenuItem(
+                                    id: pal_dock_rec_bg,
+                                    label: tr! { "zh-Hans" => "设为背景色", "zh-Hant" => "設為背景色", "en" => "Set as Background", "ja" => "背景色に設定", "ko" => "배경색으로 설정" },
+                                ) => app.set_secondary_color_argb(swatch.argb)
+                                Divider
+                                MenuItem(
+                                    id: pal_dock_rec_add,
+                                    label: tr! { "zh-Hans" => "加入当前调色板", "zh-Hant" => "加入目前調色盤", "en" => "Add to Active Palette", "ja" => "現在のパレットに追加", "ko" => "현재 팔레트에 추가" },
+                                ) => app.add_color_to_palette(app.color.active_palette_id, swatch.argb)
                             }
                         }
                     }

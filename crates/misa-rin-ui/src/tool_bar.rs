@@ -4,11 +4,12 @@
 //! crisp single-column left tool rail (52px, 32×32 cells) with foreground/background color controls,
 //! plus homologous iPad (50px) and iPhone (46px) tool rails.
 
+use crate::panels::{brush_quick_panel, brush_quick_panel_props};
 use crate::state::StudioDraft;
 use bern::prelude::*;
 use misa_rin_protocol::misarin::{
     self, CanvasTool, DialogKind, PerspectiveMode, SelectionShape, ShapeVariant, StrokeSliderRange,
-    SymmetryMode,
+    SymmetryMode, WorkspaceLayout,
 };
 
 /// Pure-Bern precision scale track (102×6) for normalized `f64` position (`0.0..=100.0`).
@@ -484,6 +485,10 @@ pub fn document_tab_bar_row(app: misarin::Client, bar_height: f64) -> impl View 
 
                 Spacer
 
+                if app.panels.layout != WorkspaceLayout::Floating {
+                    view_inspection_bay(app: app)
+                }
+
                 Divider
 
                 document_global_actions(app: app, bar_height: bar_height)
@@ -500,7 +505,12 @@ pub fn tablet_document_tab_bar(app: misarin::Client) -> impl View {
         Stack(variant: tab_strip, height: 32) {
             Row(gap: 0, padding_x: 0, padding_y: 0, height: 32, align: center) {
                 ScrollView(axis: horizontal, indicators: hidden) {
-                    document_tab_items(app: app, tab_height: 32.0)
+                    Row(gap: 6, height: 32, align: center) {
+                        document_tab_items(app: app, tab_height: 32.0)
+                        if app.panels.layout != WorkspaceLayout::Floating {
+                            view_inspection_bay(app: app)
+                        }
+                    }
                 }
 
                 Divider
@@ -779,7 +789,18 @@ pub fn tool_options_bar(app: misarin::Client, #[session] draft: StudioDraft) -> 
                 Divider
 
                 // Right zone: 1px hard-bordered View Inspection Bay
-                Stack(variant: view_group_frame, height: 28) {
+                view_inspection_bay(app: app)
+            }
+        }
+    }
+}
+
+/// Shared 1px hard-bordered View Inspection Bay (`透视尺 | 对称绘画 | 水平镜像 | 像素网格 | 黑白校色`),
+/// used on the right of `tool_options_bar` (Floating / CSP) and merged into `document_tab_bar` (SAI2).
+#[component]
+pub fn view_inspection_bay(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
+    ui! {
+        Stack(variant: view_group_frame, height: 28) {
                     Row(gap: 0, padding_x: 0, padding_y: 0, height: 26, align: center) {
                         // 1. Perspective Ruler Popover
                         Tooltip(
@@ -1107,90 +1128,17 @@ pub fn tool_options_bar(app: misarin::Client, #[session] draft: StudioDraft) -> 
                         }
                     }
                 }
-            }
-        }
     }
 }
 
-/// Brush preset quick-switcher popover.
+/// Brush preset quick-switcher popover: directly embeds the full `brush_quick_panel`
+/// (filters, pack badges, stroke previews, Library & Edit actions).
 #[component]
 pub fn brush_picker_popover(app: misarin::Client) -> impl View {
     ui! {
-        Column(gap: 4, padding: 8, width: 260) {
+        Stack(width: 280, height: 380) {
             ScrollView(indicators: hidden) {
-                Column(gap: 3) {
-                    ForEach(items: app.brushes, key: id) |item| {
-                        if item.id == app.selected_brush_id {
-                            Button(
-                                id: pop_brush_active,
-                                label: item.name,
-                                width: fill,
-                                height: 30,
-                                variant: popover_item_active,
-                            ) {
-                                Row(gap: 6, padding_x: 6, padding_y: 0, align: center) {
-                                    Text(content: item.name, style: caption, bold: true, lines: 1)
-                                    Spacer
-                                    Image(
-                                        source: item.active_preview_url,
-                                        width: 100,
-                                        height: 22,
-                                        fit: contain,
-                                        rendering: template,
-                                        label: item.name,
-                                    )
-                                }
-                            } => app.select_brush(item.id)
-                        } else {
-                            Button(
-                                id: pop_brush_idle,
-                                label: item.name,
-                                width: fill,
-                                height: 30,
-                                variant: popover_item_idle,
-                            ) {
-                                Row(gap: 6, padding_x: 6, padding_y: 0, align: center) {
-                                    Text(content: item.name, style: caption, lines: 1)
-                                    Spacer
-                                    Image(
-                                        source: item.preview_url,
-                                        width: 100,
-                                        height: 22,
-                                        fit: contain,
-                                        rendering: template,
-                                        label: item.name,
-                                    )
-                                }
-                            } => app.select_brush(item.id)
-                        }
-                    }
-                }
-            }
-            Divider
-            Tooltip(
-                content: tr! {
-                    "zh-Hans" => "笔刷库管理",
-                    "zh-Hant" => "筆刷庫管理",
-                    "en" => "Brush Library",
-                    "ja" => "ブラシライブラリ管理",
-                    "ko" => "브러시 라이브러리 관리",
-                },
-                detail: tr! {
-                    "zh-Hans" => "打开笔刷库对话框，编辑预设参数、笔尖形状或导入导出笔刷。",
-                    "zh-Hant" => "開啟筆刷庫對話框，編輯預設參數、筆尖形狀或匯入匯出筆刷。",
-                    "en" => "Open the brush library dialog to edit presets, tip shapes, or import and export brushes.",
-                    "ja" => "ブラシライブラリを開き、プリセット設定・形状の編集や入出力を行います。",
-                    "ko" => "브러시 라이브러리를 열어 프리셋 속성·모양을 편집하거나 브러시를 가져오고 내보냅니다.",
-                },
-            ) {
-                Button(
-                    id: pop_brush_lib,
-                    label: tr! { "zh-Hans" => "笔刷库管理…", "zh-Hant" => "筆刷庫管理…", "en" => "Brush Library…", "ja" => "ブラシライブラリ…", "ko" => "브러시 라이브러리…" },
-                    width: fill,
-                    height: 26,
-                    prominence: plain,
-                    variant: popover_item_idle,
-                ) => app.open_dialog(DialogKind::BrushLibrary)
+                brush_quick_panel(app: app)
             }
         }
     }
@@ -4444,7 +4392,18 @@ pub fn left_tool_rail(app: misarin::Client) -> impl View {
                 Divider
 
                 // Bottom-left classic overlapping FG/BG swatch pair + swap + reset + checkerboard transparent bar
-                Column(gap: 6, padding_y: 4, align: center) {
+                fg_bg_transparent_swatch_cluster(app: app)
+            }
+        }
+    }
+}
+
+/// Reusable classic overlapping FG/BG swatch pair + swap arrow + reset black/white + checkerboard transparent brush bar.
+/// Used at the bottom of `left_tool_rail` (Floating / CSP) and beneath the color wheel in SAI2 workspace.
+#[component]
+pub fn fg_bg_transparent_swatch_cluster(app: misarin::Client) -> impl View {
+    ui! {
+        Column(gap: 6, padding_y: 4, align: center) {
                     Stack(width: 40, height: 38) {
                         Positioned(x: 19, y: 18, width: 19, height: 19) {
                             Tooltip(
@@ -4622,8 +4581,6 @@ pub fn left_tool_rail(app: misarin::Client) -> impl View {
                         } => app.set_global_eraser_mode(!app.brush_options.global_eraser_mode)
                     }
                 }
-            }
-        }
     }
 }
 

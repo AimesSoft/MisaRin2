@@ -59,6 +59,24 @@ pub enum Sai2TabletTab {
     Actions,
 }
 
+/// Desktop left inner dock switcher for CSP workspace (`工具·属性 | 动作`).
+#[bern::value]
+pub enum CspLeftTab {
+    #[label(tr! { "zh-Hans" => "工具·属性", "zh-Hant" => "工具·屬性", "en" => "Tool·Prop", "ja" => "ツール・属性", "ko" => "도구·속성" })]
+    Studio,
+    #[label(tr! { "zh-Hans" => "动作", "zh-Hant" => "動作", "en" => "Actions", "ja" => "アクション", "ko" => "액션" })]
+    Actions,
+}
+
+/// Compact lower color switcher inside CSP left column (`色轮 | 色板`).
+#[bern::value]
+pub enum CspColorTab {
+    #[label(tr! { "zh-Hans" => "色轮", "zh-Hant" => "色輪", "en" => "Wheel", "ja" => "色環", "ko" => "색상환" })]
+    Wheel,
+    #[label(tr! { "zh-Hans" => "色板", "zh-Hant" => "色板", "en" => "Swatches", "ja" => "色見本", "ko" => "팔레트" })]
+    Palette,
+}
+
 /// Tablet (`medium`) left dock switcher for CSP workspace (defaults to Sub Tool · Property).
 #[bern::value]
 pub enum CspTabletTab {
@@ -271,6 +289,8 @@ pub struct StudioDraft {
     pub inspector_tab: InspectorTab,
     pub sai2_studio_tab: Sai2StudioTab,
     pub sai2_tablet_tab: Sai2TabletTab,
+    pub csp_left_tab: CspLeftTab,
+    pub csp_color_tab: CspColorTab,
     pub csp_tablet_tab: CspTabletTab,
     pub desktop_inner_tab: DesktopInnerTab,
     pub color_sliders_open: bool,
@@ -291,22 +311,18 @@ pub struct StudioDraft {
     pub ipad_csp_split_ratio: f64,
     #[initial(0.54)]
     pub right_split_ratio: f64,
-    #[initial(0.68)]
-    pub studio_vsplit_ratio: f64,
     #[initial(0.82)]
     pub sai2_right_split_ratio: f64,
-    #[initial(0.20)]
+    #[initial(0.10)]
     pub sai2_left_split_ratio: f64,
-    #[initial(0.37)]
+    #[initial(0.18)]
     pub sai2_outer_split_ratio: f64,
-    #[initial(0.44)]
+    #[initial(0.56)]
     pub sai2_cols_split_ratio: f64,
-    #[initial(0.79)]
+    #[initial(0.90)]
     pub csp_right_split_ratio: f64,
-    #[initial(0.23)]
+    #[initial(0.10)]
     pub csp_left_split_ratio: f64,
-    #[initial(0.45)]
-    pub csp_left_vsplit_ratio: f64,
     pub csp_right_top_tab: DesktopInnerTab,
     pub onboarding_step: i64,
     pub onboarding_stab_draft: i64,

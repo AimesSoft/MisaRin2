@@ -56,7 +56,7 @@ jobs:
       - name: Clippy (advisory)
         continue-on-error: true
         run: >
-          cargo clippy --workspace --all-targets --
+          cargo clippy --locked --workspace --all-targets --
           -A clippy::not_unsafe_ptr_arg_deref
           -A clippy::absurd_extreme_comparisons
           -A clippy::erasing_op
@@ -88,10 +88,10 @@ jobs:
           key: test
 
       - name: Type-check workspace
-        run: cargo check --workspace --all-targets
+        run: cargo check --locked --workspace --all-targets
 
       - name: Run workspace tests
-        run: cargo test --workspace
+        run: cargo test --locked --workspace
 
   build:
     name: GPUI Linux build (linux-md3e)

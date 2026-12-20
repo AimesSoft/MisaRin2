@@ -1,0 +1,125 @@
+# Pull-request and branch CI for the Cargo workspace + GPUI Linux app.
+#
+# The repository does not currently enforce a rustfmt/clippy-clean baseline
+# (rust-toolchain.toml installs both, but existing crates contain formatting and
+# deny-by-default clippy debt). Lint checks therefore run as advisory, while
+# workspace type-check/tests and the real GPUI build are required.
+
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: ["**"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+
+jobs:
+  lint:
+    name: Lint (advisory)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.1"
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: lint
+
+      - name: Format check (advisory)
+        continue-on-error: true
+        run: cargo fmt --all -- --check
+
+      - name: Clippy (advisory)
+        continue-on-error: true
+        run: >
+          cargo clippy --workspace --all-targets --
+          -A clippy::not_unsafe_ptr_arg_deref
+          -A clippy::absurd_extreme_comparisons
+          -A clippy::erasing_op
+
+  test:
+    name: Workspace check & tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.1"
+          components: rustfmt, clippy
+
+      - name: Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            pkg-config libdbus-1-dev libssl-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev \
+            libfontconfig1-dev libfreetype6-dev
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: test
+
+      - name: Type-check workspace
+        run: cargo check --workspace --all-targets
+
+      - name: Run workspace tests
+        run: cargo test --workspace
+
+  build:
+    name: GPUI Linux build (linux-md3e)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.1"
+          components: rustfmt, clippy
+
+      - name: Linux MD3E build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            pkg-config libdbus-1-dev libssl-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev \
+            libfontconfig1-dev libfreetype6-dev
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: build-linux-md3e
+
+      # Keep bern-cli on the exact Bern revision pinned in Cargo.toml.
+      - name: Install pinned Bern CLI
+        shell: bash
+        run: |
+          rev=$(sed -n '/^bern = /s/.*rev = "\([^"]*\)".*/\1/p' Cargo.toml)
+          url=$(sed -n '/^bern = /s/.*git = "\([^"]*\)".*/\1/p' Cargo.toml)
+          test -n "$rev" && test -n "$url"
+          cargo install --locked --force --git "$url" --rev "$rev" bern-cli
+
+      - name: Bern declaration check
+        run: bern check --target linux-md3e
+
+      - name: Build GPUI app
+        run: bern build --target linux-md3e --release

@@ -21,7 +21,8 @@ fn main() {
             println!("cargo:rerun-if-changed=native/timelapse_win32.cpp");
             println!("cargo:rerun-if-changed=native/wintab_win32.cpp");
             let mut build = cc::Build::new();
-            build.cpp(true)
+            build
+                .cpp(true)
                 .file("native/timelapse_win32.cpp")
                 .file("native/wintab_win32.cpp");
             if target_env == "msvc" {

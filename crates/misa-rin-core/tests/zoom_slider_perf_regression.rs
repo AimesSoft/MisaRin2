@@ -10,22 +10,21 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 use misa_rin_core::{
+    MisaRinEngine,
     core_state::{
-        log_pos_to_zoom, zoom_to_log_pos, DEVICE_MOUSE, GESTURE_PINCH_PAN_ROTATE, POINTER_DOWN,
-        POINTER_MOVE, POINTER_UP, VIEW_ZOOM_SLIDER_MAX, VIEW_ZOOM_SLIDER_MIN,
+        DEVICE_MOUSE, GESTURE_PINCH_PAN_ROTATE, POINTER_DOWN, POINTER_MOVE, POINTER_UP,
+        VIEW_ZOOM_SLIDER_MAX, VIEW_ZOOM_SLIDER_MIN, log_pos_to_zoom, zoom_to_log_pos,
     },
     document::apply_filter_pixels,
     native_bridge::{
-        dispatch_gesture_at, live_frame_time_us, misarin_bridge_frame_tick,
-        misarin_bridge_overlay_revision, misarin_bridge_pixel_revision, misarin_bridge_pointer_event,
-        misarin_bridge_read_viewport,
-        misarin_bridge_report_perf, misarin_bridge_revision, misarin_bridge_viewport_revision,
-        MisarinBridgeViewport, VIEWPORT_FLAG_BLACK_WHITE_PREVIEW,
-        VIEWPORT_FLAG_HAS_ACTIVE_OVERLAY, VIEWPORT_FLAG_IS_SPRAYING, VIEWPORT_FLAG_MIRROR_PREVIEW,
+        MisarinBridgeViewport, VIEWPORT_FLAG_BLACK_WHITE_PREVIEW, VIEWPORT_FLAG_HAS_ACTIVE_OVERLAY,
+        VIEWPORT_FLAG_IS_SPRAYING, VIEWPORT_FLAG_MIRROR_PREVIEW,
         VIEWPORT_FLAG_PERF_OVERLAY_ENABLED, VIEWPORT_FLAG_SHOW_PIXEL_GRID,
-        VIEWPORT_FLAG_SHOW_RULERS,
+        VIEWPORT_FLAG_SHOW_RULERS, dispatch_gesture_at, live_frame_time_us,
+        misarin_bridge_frame_tick, misarin_bridge_overlay_revision, misarin_bridge_pixel_revision,
+        misarin_bridge_pointer_event, misarin_bridge_read_viewport, misarin_bridge_report_perf,
+        misarin_bridge_revision, misarin_bridge_viewport_revision,
     },
-    MisaRinEngine,
 };
 use misa_rin_engine::api::cpu_filters::cpu_filters_apply_filter_rgba_bytes;
 use misa_rin_formats::blend::{argb_to_rgba, rgba_to_argb};
@@ -66,7 +65,10 @@ fn test_zoom_log_pos_roundtrip_and_comfort_zone() {
     // Round-trip precision across the full zoom range.
     for &z in &[0.05, 0.1, 0.25, 0.5, 1.0, 1.5, 2.0, 4.0, 8.0, 16.0, 32.0] {
         let pos = zoom_to_log_pos(z);
-        assert!((0.0..=1.0).contains(&pos), "pos out of range for z={z}: {pos}");
+        assert!(
+            (0.0..=1.0).contains(&pos),
+            "pos out of range for z={z}: {pos}"
+        );
         let back = log_pos_to_zoom(pos);
         let rel_err = ((back - z) / z).abs();
         assert!(
@@ -170,7 +172,9 @@ fn test_perspective_horizon_normalized_conversion() {
         .new_canvas_with_options("透视尺".into(), 800, 600, 0xFFFF_FFFFu32 as i64)
         .unwrap();
 
-    engine.set_perspective_mode(PerspectiveMode::TwoPoint).unwrap();
+    engine
+        .set_perspective_mode(PerspectiveMode::TwoPoint)
+        .unwrap();
     assert!(
         (engine.state().perspective.horizon_y - 0.5).abs() < 1e-6,
         "默认地平线应归一化为 0.5，实得 {}",
@@ -273,7 +277,8 @@ fn test_parallel_per_pixel_filters_bit_exact_parity() {
         let fast = apply_filter_pixels(&src, w, h, &session);
         let rgba = argb_to_rgba(&src);
         let reference = rgba_to_argb(
-            &cpu_filters_apply_filter_rgba_bytes(rgba, w, h, *filter_type, *p0, *p1, *p2, 0.0).pixels,
+            &cpu_filters_apply_filter_rgba_bytes(rgba, w, h, *filter_type, *p0, *p1, *p2, 0.0)
+                .pixels,
         );
         assert_eq!(
             fast, reference,
@@ -349,7 +354,11 @@ fn test_bridge_read_viewport_fields_and_flag_bits() {
     assert_eq!(vp.overlay_rev, misarin_bridge_overlay_revision());
     assert_eq!(vp.pixel_rev, misarin_bridge_pixel_revision());
     assert_ne!(vp.flags & VIEWPORT_FLAG_SHOW_RULERS, 0, "bit 0 show_rulers");
-    assert_eq!(vp.flags & VIEWPORT_FLAG_SHOW_PIXEL_GRID, 0, "bit 1 默认关闭");
+    assert_eq!(
+        vp.flags & VIEWPORT_FLAG_SHOW_PIXEL_GRID,
+        0,
+        "bit 1 默认关闭"
+    );
     assert_eq!(vp.flags & VIEWPORT_FLAG_MIRROR_PREVIEW, 0, "bit 2 默认关闭");
     assert_eq!(
         vp.flags & VIEWPORT_FLAG_BLACK_WHITE_PREVIEW,
@@ -402,7 +411,9 @@ fn test_bridge_read_viewport_fields_and_flag_bits() {
     assert_eq!(vp.flags & VIEWPORT_FLAG_HAS_ACTIVE_OVERLAY, 0);
 
     // Perspective guide visible -> bit 4 becomes 1 again.
-    engine.set_perspective_mode(PerspectiveMode::OnePoint).unwrap();
+    engine
+        .set_perspective_mode(PerspectiveMode::OnePoint)
+        .unwrap();
     assert_eq!(misarin_bridge_read_viewport(&mut vp), 1);
     assert_ne!(vp.flags & VIEWPORT_FLAG_HAS_ACTIVE_OVERLAY, 0);
     engine.set_perspective_mode(PerspectiveMode::Off).unwrap();
@@ -416,21 +427,49 @@ fn test_bridge_read_viewport_fields_and_flag_bits() {
         .unwrap();
     let rev_before_spray = misarin_bridge_viewport_revision();
     assert_eq!(
-        misarin_bridge_pointer_event(POINTER_DOWN, 120.0, 120.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 10.0),
+        misarin_bridge_pointer_event(
+            POINTER_DOWN,
+            120.0,
+            120.0,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            10.0
+        ),
         1
     );
     assert!(misarin_bridge_viewport_revision() > rev_before_spray);
     assert_eq!(misarin_bridge_read_viewport(&mut vp), 1);
-    assert_ne!(vp.flags & VIEWPORT_FLAG_IS_SPRAYING, 0, "喷枪按住时 bit 5 应为 1");
+    assert_ne!(
+        vp.flags & VIEWPORT_FLAG_IS_SPRAYING,
+        0,
+        "喷枪按住时 bit 5 应为 1"
+    );
 
     let rev_before_up = misarin_bridge_viewport_revision();
     assert_eq!(
-        misarin_bridge_pointer_event(POINTER_UP, 120.0, 120.0, 0.0, 0.0, 0.0, DEVICE_MOUSE, 0, 30.0),
+        misarin_bridge_pointer_event(
+            POINTER_UP,
+            120.0,
+            120.0,
+            0.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            30.0
+        ),
         1
     );
     assert!(misarin_bridge_viewport_revision() > rev_before_up);
     assert_eq!(misarin_bridge_read_viewport(&mut vp), 1);
-    assert_eq!(vp.flags & VIEWPORT_FLAG_IS_SPRAYING, 0, "松开喷枪后 bit 5 应恢复 0");
+    assert_eq!(
+        vp.flags & VIEWPORT_FLAG_IS_SPRAYING,
+        0,
+        "松开喷枪后 bit 5 应恢复 0"
+    );
 
     engine.set_perf_overlay(false).unwrap();
     let _ = fs::remove_dir_all(&dir);
@@ -489,8 +528,15 @@ fn test_gesture_pan_zoom_and_hand_only_bump_viewport_rev() {
     {
         let core = engine.shared_core();
         let g = core.lock().unwrap();
-        assert_eq!(g.active_doc().revision, doc_rev_before, "纯平移绝不得递增 doc.revision");
-        assert!(!g.bridge_mutated, "纯平移绝不得标记 bridge_mutated 触发 UI 重排");
+        assert_eq!(
+            g.active_doc().revision,
+            doc_rev_before,
+            "纯平移绝不得递增 doc.revision"
+        );
+        assert!(
+            !g.bridge_mutated,
+            "纯平移绝不得标记 bridge_mutated 触发 UI 重排"
+        );
         assert!((g.active_doc().view_pan_x - 80.0).abs() < 1e-6);
         assert!((g.active_doc().view_pan_y - -50.0).abs() < 1e-6);
     }
@@ -529,10 +575,17 @@ fn test_gesture_pan_zoom_and_hand_only_bump_viewport_rev() {
     {
         let core = engine.shared_core();
         let g = core.lock().unwrap();
-        assert_eq!(g.active_doc().revision, doc_rev_before, "缩放/旋转绝不得递增 doc.revision");
+        assert_eq!(
+            g.active_doc().revision,
+            doc_rev_before,
+            "缩放/旋转绝不得递增 doc.revision"
+        );
     }
     engine.wake();
-    assert!(!engine.quiet(), "缩放/旋转松手后 wake 应刷新状态栏缩放百分比");
+    assert!(
+        !engine.quiet(),
+        "缩放/旋转松手后 wake 应刷新状态栏缩放百分比"
+    );
     assert!(engine.state().view.zoom > 2.0);
 
     // 3. Hand tool POINTER_MOVE fallback path: ONLY bumps viewport_rev, NEVER overlay_rev or doc.revision.
@@ -545,14 +598,44 @@ fn test_gesture_pan_zoom_and_hand_only_bump_viewport_rev() {
     };
     let vp_before_hand = misarin_bridge_viewport_revision();
     assert_eq!(
-        misarin_bridge_pointer_event(POINTER_DOWN, 100.0, 100.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 10.0),
+        misarin_bridge_pointer_event(
+            POINTER_DOWN,
+            100.0,
+            100.0,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            10.0
+        ),
         1
     );
     assert_eq!(
-        misarin_bridge_pointer_event(POINTER_MOVE, 130.0, 120.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 26.0),
+        misarin_bridge_pointer_event(
+            POINTER_MOVE,
+            130.0,
+            120.0,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            26.0
+        ),
         1
     );
-    let _ = misarin_bridge_pointer_event(POINTER_UP, 130.0, 120.0, 0.0, 0.0, 0.0, DEVICE_MOUSE, 0, 42.0);
+    let _ = misarin_bridge_pointer_event(
+        POINTER_UP,
+        130.0,
+        120.0,
+        0.0,
+        0.0,
+        0.0,
+        DEVICE_MOUSE,
+        0,
+        42.0,
+    );
     assert!(
         misarin_bridge_viewport_revision() > vp_before_hand,
         "Hand POINTER_MOVE 必须递增 viewport_rev"
@@ -592,7 +675,10 @@ fn test_bridge_report_perf_updates_perf_state_fps() {
     engine.set_perf_overlay(true).unwrap();
     misarin_bridge_report_perf(2400, 4160);
     engine.wake();
-    assert!(!engine.quiet(), "开启性能浮层时 report_perf 应唤醒刷新 PerfState");
+    assert!(
+        !engine.quiet(),
+        "开启性能浮层时 report_perf 应唤醒刷新 PerfState"
+    );
     assert!(
         (engine.state().perf.fps - 240.0).abs() < 1e-6,
         "PerfState.fps 应为 240.0，实得 {}",
@@ -614,12 +700,14 @@ fn display_ticks_keep_status_live_without_dirtying_the_idle_canvas() {
     engine.set_perf_overlay(false).unwrap();
     assert!(engine.state().status_notice.is_empty());
     assert_eq!(engine.state().perf.stroke_latency_label, "—");
-    let revisions = || (
-        misarin_bridge_revision(),
-        misarin_bridge_pixel_revision(),
-        misarin_bridge_overlay_revision(),
-        misarin_bridge_viewport_revision(),
-    );
+    let revisions = || {
+        (
+            misarin_bridge_revision(),
+            misarin_bridge_pixel_revision(),
+            misarin_bridge_overlay_revision(),
+            misarin_bridge_viewport_revision(),
+        )
+    };
     let before = revisions();
     for i in 0..=30 {
         misarin_bridge_frame_tick(1000.0 * i as f64 / 60.0);
@@ -669,11 +757,25 @@ fn strokes_commit_before_the_frame_and_share_one_ui_snapshot_with_size_and_perf(
     let core = engine.shared_core();
     let stroke = |y: f64, start: f64| {
         let pixels = misarin_bridge_pixel_revision();
-        for (i, (kind, x)) in [(POINTER_DOWN, 24.0), (POINTER_MOVE, 80.0), (POINTER_UP, 130.0)]
-            .into_iter()
-            .enumerate()
+        for (i, (kind, x)) in [
+            (POINTER_DOWN, 24.0),
+            (POINTER_MOVE, 80.0),
+            (POINTER_UP, 130.0),
+        ]
+        .into_iter()
+        .enumerate()
         {
-            misarin_bridge_pointer_event(kind, x, y, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, start + i as f64);
+            misarin_bridge_pointer_event(
+                kind,
+                x,
+                y,
+                1.0,
+                0.0,
+                0.0,
+                DEVICE_MOUSE,
+                0,
+                start + i as f64,
+            );
         }
         assert!(misarin_bridge_pixel_revision() > pixels);
         let guard = core.lock().unwrap();
@@ -692,7 +794,9 @@ fn strokes_commit_before_the_frame_and_share_one_ui_snapshot_with_size_and_perf(
     assert_eq!(stroke(45.0, 486.0), 2);
     assert_eq!(stroke(70.0, 493.0), 3);
     assert_eq!(engine.state().undo_count, 1);
-    engine.preview_brush_size_pos(CanvasTool::Pen, 100.0).unwrap();
+    engine
+        .preview_brush_size_pos(CanvasTool::Pen, 100.0)
+        .unwrap();
     let pixels = misarin_bridge_pixel_revision();
     misarin_bridge_frame_tick(500.0);
     engine.wake();
@@ -754,7 +858,10 @@ fn brush_size_updates_only_visible_cursors_and_syncs_on_return() {
     engine.wake();
     assert_eq!(engine.state().brush_size_display.size, 23.0);
     assert_eq!(engine.state().brush_size_display.label, "23");
-    assert_eq!(engine.state().brush_size_display.pos, engine.state().tools.pen_size_pos);
+    assert_eq!(
+        engine.state().brush_size_display.pos,
+        engine.state().tools.pen_size_pos
+    );
     assert!(!engine.quiet());
     misarin_bridge_frame_tick(16.67);
     engine.wake();
@@ -804,7 +911,9 @@ fn diameter_drag_publishes_once_per_frame_and_release_wins() {
     let canvas = engine.state().canvas_revision;
     let layers = engine.state().layers.as_ptr();
     for pos in 1..=100 {
-        engine.preview_brush_size_pos(CanvasTool::Pen, f64::from(pos)).unwrap();
+        engine
+            .preview_brush_size_pos(CanvasTool::Pen, f64::from(pos))
+            .unwrap();
     }
     assert_eq!(engine.state().tools.pen_size, 12.0);
     let actual = engine.shared_core().lock().unwrap().prefs.pen_stroke_width;
@@ -820,11 +929,16 @@ fn diameter_drag_publishes_once_per_frame_and_release_wins() {
     assert!(engine.quiet());
 
     // A release between display callbacks must never be replaced by an earlier move.
-    engine.preview_brush_size_pos(CanvasTool::Pen, 90.0).unwrap();
+    engine
+        .preview_brush_size_pos(CanvasTool::Pen, 90.0)
+        .unwrap();
     engine.set_pen_size_pos(0.0).unwrap();
     let committed = engine.state().tools.pen_size;
     assert_eq!(engine.state().tools.pen_size_pos, 0.0);
-    assert_eq!(engine.shared_core().lock().unwrap().prefs.pen_stroke_width, committed);
+    assert_eq!(
+        engine.shared_core().lock().unwrap().prefs.pen_stroke_width,
+        committed
+    );
     assert_eq!(engine.state().brush_size_display.pos, 100.0);
     misarin_bridge_frame_tick(33.33);
     engine.wake();
@@ -860,7 +974,9 @@ fn every_diameter_track_matches_its_commit_even_with_a_perf_sample() {
     macro_rules! track {
         ($tool:ident, $commit:ident, $value:ident) => {{
             let before = engine.state().tools.$value;
-            engine.preview_brush_size_pos(CanvasTool::$tool, 71.0).unwrap();
+            engine
+                .preview_brush_size_pos(CanvasTool::$tool, 71.0)
+                .unwrap();
             t += 17.0;
             misarin_bridge_frame_tick(t);
             misarin_bridge_report_perf(580, 17241);

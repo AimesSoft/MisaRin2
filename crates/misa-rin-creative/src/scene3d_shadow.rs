@@ -48,7 +48,8 @@ impl Scene3dShadowMap {
         for sx in [-1.0f32, 1.0] {
             for sy in [-1.0f32, 1.0] {
                 for sz in [-1.0f32, 1.0] {
-                    let corner = center + Vec3::new(half_ext.x * sx, half_ext.y * sy, half_ext.z * sz);
+                    let corner =
+                        center + Vec3::new(half_ext.x * sx, half_ext.y * sy, half_ext.z * sz);
                     let lp = light_view.transform_point3(corner);
                     lmin = lmin.min(lp);
                     lmax = lmax.max(lp);
@@ -179,12 +180,7 @@ impl Scene3dShadowMap {
         let fx = u * sf;
         let fy = v * sf;
         let rad = (shadow_softness.clamp(0.0, 3.0) * 0.75).max(0.25);
-        let offsets = [
-            (-rad, -rad),
-            (rad, -rad),
-            (-rad, rad),
-            (rad, rad),
-        ];
+        let offsets = [(-rad, -rad), (rad, -rad), (-rad, rad), (rad, rad)];
 
         let mut lit = 0.0f32;
         let stride = self.size as usize;

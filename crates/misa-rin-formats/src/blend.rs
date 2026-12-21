@@ -238,11 +238,9 @@ pub(crate) fn blend_rgb_mode(
         CanvasLayerBlendMode::Normal | CanvasLayerBlendMode::Dissolve => (sr, sg, sb),
         CanvasLayerBlendMode::Darken => (sr.min(dr), sg.min(dg), sb.min(db)),
         CanvasLayerBlendMode::Multiply => (sr * dr, sg * dg, sb * db),
-        CanvasLayerBlendMode::ColorBurn => (
-            color_burn(sr, dr),
-            color_burn(sg, dg),
-            color_burn(sb, db),
-        ),
+        CanvasLayerBlendMode::ColorBurn => {
+            (color_burn(sr, dr), color_burn(sg, dg), color_burn(sb, db))
+        }
         CanvasLayerBlendMode::LinearBurn => (
             clamp01(dr + sr - 1.0),
             clamp01(dg + sg - 1.0),
@@ -266,9 +264,7 @@ pub(crate) fn blend_rgb_mode(
             color_dodge(sg, dg),
             color_dodge(sb, db),
         ),
-        CanvasLayerBlendMode::LinearDodge => {
-            (clamp01(dr + sr), clamp01(dg + sg), clamp01(db + sb))
-        }
+        CanvasLayerBlendMode::LinearDodge => (clamp01(dr + sr), clamp01(dg + sg), clamp01(db + sb)),
         CanvasLayerBlendMode::LighterColor => {
             if lum(sr, sg, sb) > lum(dr, dg, db) {
                 (sr, sg, sb)
@@ -293,9 +289,7 @@ pub(crate) fn blend_rgb_mode(
             clamp01(dg + 2.0 * sg - 1.0),
             clamp01(db + 2.0 * sb - 1.0),
         ),
-        CanvasLayerBlendMode::PinLight => {
-            (pin_light(sr, dr), pin_light(sg, dg), pin_light(sb, db))
-        }
+        CanvasLayerBlendMode::PinLight => (pin_light(sr, dr), pin_light(sg, dg), pin_light(sb, db)),
         CanvasLayerBlendMode::HardMix => (hard_mix(sr, dr), hard_mix(sg, dg), hard_mix(sb, db)),
         CanvasLayerBlendMode::Difference => ((dr - sr).abs(), (dg - sg).abs(), (db - sb).abs()),
         CanvasLayerBlendMode::Exclusion => (
@@ -710,11 +704,7 @@ pub fn build_layer_rgba(layer: &CanvasLayerData, width: usize, height: usize) ->
 }
 
 /// 合成所有可见图层（包含剪贴蒙版与 27 种混合模式），返回 ARGB (`u32`) 画布缓冲。
-pub fn composite_layers_argb(
-    width: usize,
-    height: usize,
-    layers: &[CanvasLayerData],
-) -> Vec<u32> {
+pub fn composite_layers_argb(width: usize, height: usize, layers: &[CanvasLayerData]) -> Vec<u32> {
     struct PreparedLayer {
         pixels: Vec<u32>,
         opacity: f64,
@@ -779,7 +769,8 @@ pub fn composite_layers_argb(
                     continue;
                 }
                 let effective_color = (effective_a << 24) | (src & 0x00FF_FFFF);
-                composite[index] = blend_argb(composite[index], effective_color, base.blend_mode, index);
+                composite[index] =
+                    blend_argb(composite[index], effective_color, base.blend_mode, index);
             }
         } else {
             let base = &group.base;
@@ -806,14 +797,8 @@ pub fn composite_layers_argb(
                     if (c_src >> 24) & 0xff == 0 {
                         continue;
                     }
-                    acc_rgb = blend_atop_rgb(
-                        acc_rgb,
-                        c_src,
-                        child.opacity,
-                        1.0,
-                        child.blend_mode,
-                        index,
-                    );
+                    acc_rgb =
+                        blend_atop_rgb(acc_rgb, c_src, child.opacity, 1.0, child.blend_mode, index);
                 }
                 let group_px = (base_eff_a << 24)
                     | (to_byte(acc_rgb.0) << 16)

@@ -145,6 +145,35 @@ impl LiveStreamline {
         }
     }
 
+    pub(super) fn may_touch_canvas(
+        &self,
+        core: &CoreState,
+        session: &ActiveStrokeSession,
+        params: BrushDrawParams,
+    ) -> bool {
+        if self.points.is_empty() {
+            return core.stroke_point_may_touch_canvas(
+                session,
+                params,
+                session.last_point,
+                session.last_radius,
+                0.0,
+            );
+        }
+        let mut max_seg = 0.0f64;
+        for pair in self.points.windows(2) {
+            let d = pair[0].pos.distance(pair[1].pos);
+            if d.is_finite() {
+                max_seg = max_seg.max(d);
+            }
+        }
+        // Cover local regression correction (<= 12/zoom), streamline prediction
+        // ahead (<= 20/zoom or 4/zoom), and Hermite cubic arm bulge (<= seg/3).
+        let ahead = if self.stabilize { 4.0 } else { 20.0 };
+        let extra_margin = (ahead + 12.0) / self.zoom + max_seg / 3.0;
+        core.stroke_samples_may_touch_canvas(session, params, &self.points, extra_margin)
+    }
+
     fn fit(&self, i: usize) -> CubicSmoothSample {
         let pts = &self.points;
         let p = pts[i];
@@ -365,9 +394,14 @@ impl CoreState {
             && !line.pixel
             && !params.smudge_enabled
             && !params.is_hollow_active(session.is_erase)
-            && session.brush_dynamics.size.sensors.iter().all(|s| {
-                s.sensor == misa_rin_engine::brush_math::DynamicsSensorId::Pressure
-            });
+            && session
+                .brush_dynamics
+                .size
+                .sensors
+                .iter()
+                .all(|s| s.sensor == misa_rin_engine::brush_math::DynamicsSensorId::Pressure);
+        let may_touch =
+            !self.active_doc().in_brush_preview() && line.may_touch_canvas(self, session, params);
         let end = if defer { line.fixed } else { line.stable_end() };
         if end > line.fixed {
             let sealed = line.draw(self, session, line.fixed..end, params);
@@ -389,7 +423,7 @@ impl CoreState {
         session.last_radius = sample.radius;
         session.has_curve_control = true;
         session.streamline = Some(line);
-        if !self.active_doc().in_brush_preview() {
+        if may_touch {
             crate::native_bridge::bump_pixel_revision();
         }
     }
@@ -400,12 +434,15 @@ impl CoreState {
         params: BrushDrawParams,
     ) {
         let line = session.streamline.take().unwrap();
+        let may_touch = line.may_touch_canvas(self, session, params);
         if let Some(p) = line.points.last() {
             line.draw(self, session, line.fixed..line.points.len() - 1, params);
             session.last_point = p.pos;
             session.last_radius = p.radius;
         }
-        crate::native_bridge::bump_pixel_revision();
+        if may_touch {
+            crate::native_bridge::bump_pixel_revision();
+        }
     }
 
     /// Pull the native presenter's dirty BGRA rectangle, including live streamline ink.

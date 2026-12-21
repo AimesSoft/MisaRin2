@@ -19,7 +19,7 @@
 //! - Live rubber-band preview of the upcoming cubic segment from the active end anchor to the cursor.
 
 use misa_rin_creative::Point2;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::core_state::{MOD_ALT, MOD_CTRL, MOD_META, MOD_SHIFT, MOD_SPACE};
 
@@ -173,7 +173,10 @@ pub fn snap_angle_45(origin: Point2, target: Point2) -> Point2 {
     let angle = dy.atan2(dx);
     let step = std::f64::consts::FRAC_PI_4;
     let snapped = (angle / step).round() * step;
-    Point2::new(origin.x + dist * snapped.cos(), origin.y + dist * snapped.sin())
+    Point2::new(
+        origin.x + dist * snapped.cos(),
+        origin.y + dist * snapped.sin(),
+    )
 }
 
 #[inline]
@@ -222,7 +225,13 @@ pub fn sample_cubic_segment(
 }
 
 /// Closest point and parameter `t` on a cubic Bézier segment (coarse + local refinement).
-fn closest_point_on_cubic(p0: Point2, c1: Point2, c2: Point2, p3: Point2, target: Point2) -> (f64, Point2, f64) {
+fn closest_point_on_cubic(
+    p0: Point2,
+    c1: Point2,
+    c2: Point2,
+    p3: Point2,
+    target: Point2,
+) -> (f64, Point2, f64) {
     const SAMPLES: usize = 32;
     let mut best_t = 0.5;
     let mut best_pt = eval_cubic(p0, c1, c2, p3, 0.5);
@@ -994,7 +1003,9 @@ impl VectorPenState {
             VectorPenHoverKind::AddAnchor { point, .. } => Some([point.x, point.y]),
             VectorPenHoverKind::DeleteAnchor(i)
             | VectorPenHoverKind::ConvertAnchor(i)
-            | VectorPenHoverKind::SelectAnchor(i) => self.anchors.get(*i).map(|a| [a.pos.x, a.pos.y]),
+            | VectorPenHoverKind::SelectAnchor(i) => {
+                self.anchors.get(*i).map(|a| [a.pos.x, a.pos.y])
+            }
             VectorPenHoverKind::SelectHandle(i, is_out) => self.anchors.get(*i).and_then(|a| {
                 let h = if *is_out { a.handle_out } else { a.handle_in };
                 h.map(|p| [p.x, p.y])

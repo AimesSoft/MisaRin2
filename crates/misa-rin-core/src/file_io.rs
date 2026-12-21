@@ -91,7 +91,10 @@ pub fn write_bytes(target: &str, bytes: &[u8]) -> Result<String, CommandError> {
 ///   则替换/追加为 `.<expected_ext>` 并重新 percent-encode 拼回 `download:...`；
 /// - 对 `save:` / `file:` / 本地路径原样返回，避免覆盖用户显式选择的路径。
 pub fn normalize_download_ext(target: &str, expected_ext: &str) -> String {
-    let ext = expected_ext.trim().trim_start_matches('.').to_ascii_lowercase();
+    let ext = expected_ext
+        .trim()
+        .trim_start_matches('.')
+        .to_ascii_lowercase();
     if ext.is_empty() {
         return target.to_string();
     }
@@ -137,7 +140,10 @@ pub fn normalize_download_ext(target: &str, expected_ext: &str) -> String {
 ///   则替换为 `.<expected_ext>`，防止把 `.ase` / `.aseprite` / `.json` 内容错误写入 `.gpl` 文件；
 /// - `save:` / `content:` 等不透明平台句柄 URL 原样返回。
 pub fn normalize_export_path_ext(target: &str, expected_ext: &str) -> String {
-    let ext = expected_ext.trim().trim_start_matches('.').to_ascii_lowercase();
+    let ext = expected_ext
+        .trim()
+        .trim_start_matches('.')
+        .to_ascii_lowercase();
     if ext.is_empty() {
         return target.to_string();
     }
@@ -152,10 +158,7 @@ pub fn normalize_export_path_ext(target: &str, expected_ext: &str) -> String {
         return target.to_string();
     }
     let path = Path::new(trimmed);
-    let current_ext = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("");
+    let current_ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
     if current_ext.eq_ignore_ascii_case(&ext) {
         return trimmed.to_string();
     }
@@ -177,9 +180,7 @@ pub fn download_target(stem: &str, ext: &str) -> String {
     let mut cleaned: String = stem
         .chars()
         .map(|c| {
-            if c.is_control()
-                || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
-            {
+            if c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
                 '_'
             } else {
                 c
@@ -300,10 +301,7 @@ mod tests {
             normalize_download_ext("download:%E6%9C%AA%E5%91%BD%E5%90%8D.png", "webp"),
             "download:%E6%9C%AA%E5%91%BD%E5%90%8D.webp"
         );
-        assert_eq!(
-            normalize_download_ext("save:page/1", "rin"),
-            "save:page/1"
-        );
+        assert_eq!(normalize_download_ext("save:page/1", "rin"), "save:page/1");
         assert_eq!(
             normalize_download_ext("/tmp/my_file.png", "webp"),
             "/tmp/my_file.png"
@@ -341,7 +339,10 @@ mod tests {
     #[test]
     fn download_target_sanitizes_and_encodes() {
         assert_eq!(download_target("my/art:1", "rin"), "download:my_art_1.rin");
-        assert_eq!(download_target("project.rin", "rin"), "download:project.rin");
+        assert_eq!(
+            download_target("project.rin", "rin"),
+            "download:project.rin"
+        );
         assert_eq!(download_target("   ", "rin"), "download:untitled.rin");
         assert_eq!(
             download_target("未命名画布 1", "rin"),

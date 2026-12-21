@@ -10,9 +10,9 @@
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use flate2::Compression;
 use flate2::read::ZlibDecoder;
 use flate2::write::ZlibEncoder;
-use flate2::Compression;
 use serde::{Deserialize, Serialize};
 
 use crate::{FormatError, Result};
@@ -183,9 +183,7 @@ impl CanvasLayerBlendMode {
     pub fn from_psd_key(key: &str) -> Self {
         let lower_trimmed = key.trim().to_ascii_lowercase();
         for mode in Self::ALL {
-            if mode.psd_key() == key
-                || mode.psd_key().trim().eq_ignore_ascii_case(&lower_trimmed)
-            {
+            if mode.psd_key() == key || mode.psd_key().trim().eq_ignore_ascii_case(&lower_trimmed) {
                 return mode;
             }
         }
@@ -880,7 +878,9 @@ pub fn decode(bytes: &[u8], path: Option<String>) -> Result<ProjectDocument> {
                 read_scene_3d_chunk(payload, &mut layers)?;
             }
             b"TLAP" => {
-                if let Ok(bundle) = crate::timelapse::TimelapseEmbeddedBundle::decode_tlv_payload(payload) {
+                if let Ok(bundle) =
+                    crate::timelapse::TimelapseEmbeddedBundle::decode_tlv_payload(payload)
+                {
                     timelapse_bundle = Some(bundle);
                 }
             }
@@ -1461,12 +1461,7 @@ fn write_scene_3d_chunk(writer: &mut BigEndianWriter, layers: &[CanvasLayerData]
     let entries: Vec<(u32, &CanvasScene3dData)> = layers
         .iter()
         .enumerate()
-        .filter_map(|(idx, layer)| {
-            layer
-                .scene_3d
-                .as_ref()
-                .map(|scene| (idx as u32, scene))
-        })
+        .filter_map(|(idx, layer)| layer.scene_3d.as_ref().map(|scene| (idx as u32, scene)))
         .collect();
     let count = u32::try_from(entries.len())
         .map_err(|_| FormatError::InvalidData("3D 图层数量超出 u32 范围".into()))?;
@@ -1728,7 +1723,9 @@ mod tests {
     #[test]
     fn rin_scene_3d_roundtrip_with_alck_and_unknown_tlv() {
         let mut doc = ProjectDocument::new_project(CanvasSettings::default(), "Scene3D Project");
-        doc.preview_bytes = Some(vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3]);
+        doc.preview_bytes = Some(vec![
+            0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3,
+        ]);
         // 在背景层之上开启 alpha_lock，确保 ALCK 与 SC3D 共存
         doc.layers[1].alpha_lock = true;
 
@@ -2001,7 +1998,10 @@ mod tests {
             .last()
             .and_then(|l| l.scene_3d.as_ref())
             .expect("decoded v1 scene_3d");
-        assert!(decoded_s3d.show_shading, "v1 SC3D 应默认 show_shading == true");
+        assert!(
+            decoded_s3d.show_shading,
+            "v1 SC3D 应默认 show_shading == true"
+        );
         assert!(!decoded_s3d.show_base_texture);
         assert_eq!(decoded, doc);
     }

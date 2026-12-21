@@ -13,12 +13,12 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 use misa_rin_core::{
-    core_state::{DEVICE_MOUSE, DEVICE_STYLUS, POINTER_DOWN, POINTER_MOVE, POINTER_UP},
     MisaRinEngine,
+    core_state::{DEVICE_MOUSE, DEVICE_STYLUS, POINTER_DOWN, POINTER_MOVE, POINTER_UP},
 };
 use misa_rin_creative::{Point2, VelocitySmoother};
 use misa_rin_engine::cpu_brush::{
-    cpu_brush_sample_segment_points, cpu_brush_sample_segment_points_with_residual, StampPoint,
+    StampPoint, cpu_brush_sample_segment_points, cpu_brush_sample_segment_points_with_residual,
 };
 use misa_rin_protocol::misarin::{CanvasTool, Commands};
 
@@ -121,7 +121,9 @@ fn test_windows_150dpi_mouse_stairstep_smooth_and_uniform_at_stabilizer_zero() {
         .unwrap();
 
     // Semi-transparent black brush (`alpha = 0x55`) makes 3-5x over-stamping immediately visible in pixel alpha!
-    engine.set_primary_color_argb(0x5500_0000u32 as i64).unwrap();
+    engine
+        .set_primary_color_argb(0x5500_0000u32 as i64)
+        .unwrap();
     engine.set_pen_size(12.0).unwrap();
     engine.set_pen_antialias_level(2).unwrap();
     engine.set_streamline_strength(0.0).unwrap();
@@ -224,7 +226,10 @@ fn test_windows_150dpi_mouse_stairstep_smooth_and_uniform_at_stabilizer_zero() {
         (alphas, heights, end_a)
     };
 
-    assert!(end_alpha > 40, "抬笔端点必须完整落墨不断尾, got alpha={end_alpha}");
+    assert!(
+        end_alpha > 40,
+        "抬笔端点必须完整落墨不断尾, got alpha={end_alpha}"
+    );
     assert!(!center_alphas.is_empty());
     let min_a = *center_alphas.iter().min().unwrap();
     let max_a = *center_alphas.iter().max().unwrap();
@@ -245,10 +250,50 @@ fn test_windows_150dpi_mouse_stairstep_smooth_and_uniform_at_stabilizer_zero() {
     {
         let core = engine.shared_core();
         let mut g = core.lock().unwrap();
-        let _ = g.handle_pointer_event(POINTER_DOWN, 180.0, 180.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 900.0);
-        let _ = g.handle_pointer_event(POINTER_MOVE, 180.67, 180.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 904.0);
-        let _ = g.handle_pointer_event(POINTER_MOVE, 181.33, 180.67, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 908.0);
-        let _ = g.handle_pointer_event(POINTER_UP, 181.33, 180.67, 0.0, 0.0, 0.0, DEVICE_MOUSE, 0, 912.0);
+        let _ = g.handle_pointer_event(
+            POINTER_DOWN,
+            180.0,
+            180.0,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            900.0,
+        );
+        let _ = g.handle_pointer_event(
+            POINTER_MOVE,
+            180.67,
+            180.0,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            904.0,
+        );
+        let _ = g.handle_pointer_event(
+            POINTER_MOVE,
+            181.33,
+            180.67,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            908.0,
+        );
+        let _ = g.handle_pointer_event(
+            POINTER_UP,
+            181.33,
+            180.67,
+            0.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            912.0,
+        );
 
         let doc = g.active_doc();
         let layer = doc.selected_layer().unwrap();
@@ -257,7 +302,9 @@ fn test_windows_150dpi_mouse_stairstep_smooth_and_uniform_at_stabilizer_zero() {
     }
 
     // Verify Eraser + stabilizer > 0 + streamline > 0 also remain regression-free.
-    engine.set_primary_color_argb(0xFF00_0000u32 as i64).unwrap();
+    engine
+        .set_primary_color_argb(0xFF00_0000u32 as i64)
+        .unwrap();
     engine.select_tool(CanvasTool::Eraser).unwrap();
     {
         let core = engine.shared_core();
@@ -265,7 +312,17 @@ fn test_windows_150dpi_mouse_stairstep_smooth_and_uniform_at_stabilizer_zero() {
         g.prefs.eraser_stroke_width = 16.0;
         g.prefs.stroke_stabilizer_strength = 0.4;
         g.prefs.streamline_strength = 0.3;
-        let _ = g.handle_pointer_event(POINTER_DOWN, 40.0, 30.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 1200.0);
+        let _ = g.handle_pointer_event(
+            POINTER_DOWN,
+            40.0,
+            30.0,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            1200.0,
+        );
         for i in 1..=12 {
             let x = 40.0 + i as f64 * 2.0;
             let y = 30.0 + i as f64 * 1.0;
@@ -281,12 +338,25 @@ fn test_windows_150dpi_mouse_stairstep_smooth_and_uniform_at_stabilizer_zero() {
                 1200.0 + i as f64 * 8.0,
             );
         }
-        let _ = g.handle_pointer_event(POINTER_UP, 64.0, 42.0, 0.0, 0.0, 0.0, DEVICE_MOUSE, 0, 1310.0);
+        let _ = g.handle_pointer_event(
+            POINTER_UP,
+            64.0,
+            42.0,
+            0.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            1310.0,
+        );
 
         let doc = g.active_doc();
         let layer = doc.selected_layer().unwrap();
         let erased_a = (layer.pixels[36 * doc.width as usize + 52] >> 24) & 0xff;
-        assert!(erased_a < 20, "橡皮擦应平滑擦除中心区域, got alpha={erased_a}");
+        assert!(
+            erased_a < 20,
+            "橡皮擦应平滑擦除中心区域, got alpha={erased_a}"
+        );
     }
 
     let _ = fs::remove_dir_all(&dir);
@@ -299,9 +369,13 @@ fn test_dt_zero_batch_velocity_smoother_and_radius_stability() {
     assert_eq!(smoother.add_sample(Point2::new(0.0, 0.0), 100.0), 0.0);
     let mut steady_speed = 0.0;
     for i in 1..=6 {
-        steady_speed = smoother.add_sample(Point2::new(i as f64 * 4.0, 0.0), 100.0 + i as f64 * 8.0);
+        steady_speed =
+            smoother.add_sample(Point2::new(i as f64 * 4.0, 0.0), 100.0 + i as f64 * 8.0);
     }
-    assert!(steady_speed > 0.05 && steady_speed < 0.6, "steady_speed={steady_speed}");
+    assert!(
+        steady_speed > 0.05 && steady_speed < 0.6,
+        "steady_speed={steady_speed}"
+    );
 
     let base_raw = smoother.last_raw_speed();
     let mut max_burst_raw = 0.0f64;
@@ -334,7 +408,9 @@ fn test_dt_zero_batch_velocity_smoother_and_radius_stability() {
     engine
         .new_canvas_with_options("同时间戳压感稳定".into(), 320, 128, 0xFFFF_FFFFu32 as i64)
         .unwrap();
-    engine.set_primary_color_argb(0xFF00_0000u32 as i64).unwrap();
+    engine
+        .set_primary_color_argb(0xFF00_0000u32 as i64)
+        .unwrap();
     engine.set_pen_size(14.0).unwrap();
     engine.set_pen_antialias_level(1).unwrap();
     engine.select_tool(CanvasTool::Pen).unwrap();
@@ -350,15 +426,27 @@ fn test_dt_zero_batch_velocity_smoother_and_radius_stability() {
         let core = engine.shared_core();
         let mut g = core.lock().unwrap();
         let mut ts = 1000.0;
-        let _ = g.handle_pointer_event(POINTER_DOWN, 30.0, 64.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, ts);
+        let _ =
+            g.handle_pointer_event(POINTER_DOWN, 30.0, 64.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, ts);
         for i in 1..=50 {
             if i % 4 == 1 {
                 ts += 4.0;
             }
             let x = 30.0 + i as f64 * 4.0;
-            let _ = g.handle_pointer_event(POINTER_MOVE, x, 64.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, ts);
+            let _ =
+                g.handle_pointer_event(POINTER_MOVE, x, 64.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, ts);
         }
-        let _ = g.handle_pointer_event(POINTER_UP, 230.0, 64.0, 0.0, 0.0, 0.0, DEVICE_MOUSE, 0, ts + 4.0);
+        let _ = g.handle_pointer_event(
+            POINTER_UP,
+            230.0,
+            64.0,
+            0.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            ts + 4.0,
+        );
     }
 
     // Measure vertical stroke height across the steady middle region [70..=190].
@@ -388,7 +476,10 @@ fn test_dt_zero_batch_velocity_smoother_and_radius_stability() {
             .collect()
     };
 
-    assert!(heights.iter().all(|&h| h >= 4), "中段线条不应断裂: {heights:?}");
+    assert!(
+        heights.iter().all(|&h| h >= 4),
+        "中段线条不应断裂: {heights:?}"
+    );
     let max_step_jump = heights
         .windows(2)
         .map(|w| (w[1] - w[0]).abs())
@@ -410,7 +501,9 @@ fn test_pixel_brush_snap_and_undo_redo_zero_regression() {
     engine
         .new_canvas_with_options("像素与撤销回归".into(), 64, 64, 0xFFFF_FFFFu32 as i64)
         .unwrap();
-    engine.set_primary_color_argb(0xFFCC_1122u32 as i64).unwrap();
+    engine
+        .set_primary_color_argb(0xFFCC_1122u32 as i64)
+        .unwrap();
     engine.select_tool(CanvasTool::Pen).unwrap();
 
     // Select built-in pixel brush preset (`snap_to_pixel == true`, crisp binary pixels).
@@ -438,7 +531,12 @@ fn test_pixel_brush_snap_and_undo_redo_zero_regression() {
     let snapshot_before = {
         let core = engine.shared_core();
         let g = core.lock().unwrap();
-        g.active_doc().selected_layer().unwrap().pixels.as_ref().clone()
+        g.active_doc()
+            .selected_layer()
+            .unwrap()
+            .pixels
+            .as_ref()
+            .clone()
     };
 
     // Draw exact 1px stair-step pixel stroke (10,10)->(11,10)->(11,11)->(12,11)->(12,12)->(13,12).
@@ -478,7 +576,17 @@ fn test_pixel_brush_snap_and_undo_redo_zero_regression() {
             );
         }
         let last = *pixel_path.last().unwrap();
-        let _ = g.handle_pointer_event(POINTER_UP, last.0, last.1, 0.0, 0.0, 0.0, DEVICE_MOUSE, 0, 80.0);
+        let _ = g.handle_pointer_event(
+            POINTER_UP,
+            last.0,
+            last.1,
+            0.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            80.0,
+        );
     }
 
     let snapshot_after = {
@@ -550,28 +658,79 @@ fn test_pixel_brush_snap_and_undo_redo_zero_regression() {
         let core = engine.shared_core();
         let mut g = core.lock().unwrap();
         g.prefs.pen_stroke_width = 6.0;
-        let _ = g.handle_pointer_event(POINTER_DOWN, 20.0, 40.0, 0.7, 0.0, 0.0, DEVICE_STYLUS, 0, 200.0);
-        let _ = g.handle_pointer_event(POINTER_MOVE, 32.0, 36.0, 0.85, 0.0, 0.0, DEVICE_STYLUS, 0, 208.0);
-        let _ = g.handle_pointer_event(POINTER_MOVE, 46.0, 42.0, 0.65, 0.0, 0.0, DEVICE_STYLUS, 0, 216.0);
-        let _ = g.handle_pointer_event(POINTER_UP, 46.0, 42.0, 0.0, 0.0, 0.0, DEVICE_STYLUS, 0, 224.0);
+        let _ = g.handle_pointer_event(
+            POINTER_DOWN,
+            20.0,
+            40.0,
+            0.7,
+            0.0,
+            0.0,
+            DEVICE_STYLUS,
+            0,
+            200.0,
+        );
+        let _ = g.handle_pointer_event(
+            POINTER_MOVE,
+            32.0,
+            36.0,
+            0.85,
+            0.0,
+            0.0,
+            DEVICE_STYLUS,
+            0,
+            208.0,
+        );
+        let _ = g.handle_pointer_event(
+            POINTER_MOVE,
+            46.0,
+            42.0,
+            0.65,
+            0.0,
+            0.0,
+            DEVICE_STYLUS,
+            0,
+            216.0,
+        );
+        let _ = g.handle_pointer_event(
+            POINTER_UP,
+            46.0,
+            42.0,
+            0.0,
+            0.0,
+            0.0,
+            DEVICE_STYLUS,
+            0,
+            224.0,
+        );
     }
     let after_stylus = {
         let core = engine.shared_core();
         let g = core.lock().unwrap();
-        g.active_doc().selected_layer().unwrap().pixels.as_ref().clone()
+        g.active_doc()
+            .selected_layer()
+            .unwrap()
+            .pixels
+            .as_ref()
+            .clone()
     };
     assert_ne!(after_stylus, snapshot_after);
     engine.undo().unwrap();
     {
         let core = engine.shared_core();
         let g = core.lock().unwrap();
-        assert_eq!(*g.active_doc().selected_layer().unwrap().pixels, snapshot_after);
+        assert_eq!(
+            *g.active_doc().selected_layer().unwrap().pixels,
+            snapshot_after
+        );
     }
     engine.redo().unwrap();
     {
         let core = engine.shared_core();
         let g = core.lock().unwrap();
-        assert_eq!(*g.active_doc().selected_layer().unwrap().pixels, after_stylus);
+        assert_eq!(
+            *g.active_doc().selected_layer().unwrap().pixels,
+            after_stylus
+        );
     }
 
     let _ = fs::remove_dir_all(&dir);
@@ -583,32 +742,35 @@ fn test_virtual_pressure_speed_and_acceleration() {
     let dir = temp_dir("virtual_pressure");
     let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
 
-    let measure_col_heights = |pixels: &[u32], w: usize, h: usize, xs: std::ops::RangeInclusive<usize>| -> Vec<i32> {
-        xs.step_by(2)
-            .map(|x| {
-                let mut min_y = usize::MAX;
-                let mut max_y = 0usize;
-                for y in 0..h {
-                    if ((pixels[y * w + x] >> 24) & 0xff) >= 96 {
-                        min_y = min_y.min(y);
-                        max_y = max_y.max(y);
+    let measure_col_heights =
+        |pixels: &[u32], w: usize, h: usize, xs: std::ops::RangeInclusive<usize>| -> Vec<i32> {
+            xs.step_by(2)
+                .map(|x| {
+                    let mut min_y = usize::MAX;
+                    let mut max_y = 0usize;
+                    for y in 0..h {
+                        if ((pixels[y * w + x] >> 24) & 0xff) >= 96 {
+                            min_y = min_y.min(y);
+                            max_y = max_y.max(y);
+                        }
                     }
-                }
-                if max_y >= min_y {
-                    (max_y - min_y + 1) as i32
-                } else {
-                    0
-                }
-            })
-            .collect()
-    };
+                    if max_y >= min_y {
+                        (max_y - min_y + 1) as i32
+                    } else {
+                        0
+                    }
+                })
+                .collect()
+        };
 
     let draw_bell_stroke = |engine: &mut MisaRinEngine| {
         engine
             .new_canvas_with_options("模拟压感轻重变化".into(), 640, 128, 0xFFFF_FFFFu32 as i64)
             .unwrap();
         engine.select_brush("pen".into()).unwrap();
-        engine.set_primary_color_argb(0xFF00_0000u32 as i64).unwrap();
+        engine
+            .set_primary_color_argb(0xFF00_0000u32 as i64)
+            .unwrap();
         engine.set_pen_size(14.0).unwrap();
         engine.set_pen_antialias_level(1).unwrap();
         engine.set_simulate_pressure(true).unwrap();
@@ -619,41 +781,84 @@ fn test_virtual_pressure_speed_and_acceleration() {
             g.prefs.stroke_stabilizer_strength = 0.0;
             let mut x = 40.0;
             let mut ts = 1000.0;
-            let _ = g.handle_pointer_event(POINTER_DOWN, x, 64.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, ts);
+            let _ =
+                g.handle_pointer_event(POINTER_DOWN, x, 64.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, ts);
             ts += 160.0; // Deliberate hold before moving.
             // Slow entry: 20 steps of 2px / 25ms (x: 40 -> 80)
             for _ in 0..20 {
                 x += 2.0;
                 ts += 25.0;
-                let _ = g.handle_pointer_event(POINTER_MOVE, x, 64.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, ts);
+                let _ = g.handle_pointer_event(
+                    POINTER_MOVE,
+                    x,
+                    64.0,
+                    1.0,
+                    0.0,
+                    0.0,
+                    DEVICE_MOUSE,
+                    0,
+                    ts,
+                );
             }
             // Fast middle: 10 steps of 40px / 10ms (x: 80 -> 480)
             for _ in 0..10 {
                 x += 40.0;
                 ts += 10.0;
-                let _ = g.handle_pointer_event(POINTER_MOVE, x, 64.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, ts);
+                let _ = g.handle_pointer_event(
+                    POINTER_MOVE,
+                    x,
+                    64.0,
+                    1.0,
+                    0.0,
+                    0.0,
+                    DEVICE_MOUSE,
+                    0,
+                    ts,
+                );
             }
             // Slow exit: 40 steps of 2px / 25ms (x: 480 -> 560)
             for _ in 0..40 {
                 x += 2.0;
                 ts += 25.0;
-                let _ = g.handle_pointer_event(POINTER_MOVE, x, 64.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, ts);
+                let _ = g.handle_pointer_event(
+                    POINTER_MOVE,
+                    x,
+                    64.0,
+                    1.0,
+                    0.0,
+                    0.0,
+                    DEVICE_MOUSE,
+                    0,
+                    ts,
+                );
             }
-            let _ = g.handle_pointer_event(POINTER_UP, x, 64.0, 0.0, 0.0, 0.0, DEVICE_MOUSE, 0, ts + 160.0);
+            let _ = g.handle_pointer_event(
+                POINTER_UP,
+                x,
+                64.0,
+                0.0,
+                0.0,
+                0.0,
+                DEVICE_MOUSE,
+                0,
+                ts + 160.0,
+            );
         }
     };
 
     let draw_constant = |engine: &mut MisaRinEngine,
-                               dx: f64,
-                               dt: f64,
-                               steps: usize,
-                               pause: f64|
+                         dx: f64,
+                         dt: f64,
+                         steps: usize,
+                         pause: f64|
      -> (f64, f64, f64) {
         engine
             .new_canvas_with_options("模拟压感速度对比".into(), 640, 128, 0xFFFF_FFFFu32 as i64)
             .unwrap();
         engine.select_brush("pen".into()).unwrap();
-        engine.set_primary_color_argb(0xFF00_0000u32 as i64).unwrap();
+        engine
+            .set_primary_color_argb(0xFF00_0000u32 as i64)
+            .unwrap();
         engine.set_pen_size(14.0).unwrap();
         engine.set_pen_antialias_level(1).unwrap();
         engine.set_simulate_pressure(true).unwrap();
@@ -667,9 +872,20 @@ fn test_virtual_pressure_speed_and_acceleration() {
         for _ in 0..steps {
             x += dx;
             ts += dt;
-            let _ = g.handle_pointer_event(POINTER_MOVE, x, 64.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, ts);
+            let _ =
+                g.handle_pointer_event(POINTER_MOVE, x, 64.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, ts);
         }
-        let _ = g.handle_pointer_event(POINTER_UP, x, 64.0, 0.0, 0.0, 0.0, DEVICE_MOUSE, 0, ts + pause);
+        let _ = g.handle_pointer_event(
+            POINTER_UP,
+            x,
+            64.0,
+            0.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            ts + pause,
+        );
         let doc = g.active_doc();
         let layer = doc.selected_layer().unwrap();
         let w = doc.width as usize;
@@ -687,10 +903,15 @@ fn test_virtual_pressure_speed_and_acceleration() {
     let (start, slow, end) = draw_constant(&mut engine, 2.0, 25.0, 120, 160.0);
     let (_, fast, _) = draw_constant(&mut engine, 35.0, 10.0, 12, 10.0);
     assert!(slow > fast + 6.0, "slow {slow}, fast {fast}");
-    assert!(slow > start && end >= slow - 1.5, "a deliberate hold should retain its load");
+    assert!(
+        slow > start && end >= slow - 1.5,
+        "a deliberate hold should retain its load"
+    );
     let (start, mid, end) = draw_constant(&mut engine, 2.0, 25.0, 120, 25.0);
-    assert!(start < mid * 0.25 && end < mid * 0.25,
-        "slow movement alone should allow two fine tips: {start}, {mid}, {end}");
+    assert!(
+        start < mid * 0.25 && end < mid * 0.25,
+        "slow movement alone should allow two fine tips: {start}, {mid}, {end}"
+    );
 
     draw_bell_stroke(&mut engine);
     {
@@ -741,7 +962,11 @@ fn test_variable_radius_residual_sampling_no_gap_at_fine_tip() {
         None,
         &mut residual,
     );
-    assert!(grow_pts.len() >= 10, "变径渐粗段应产生足够密集的过渡点: {}", grow_pts.len());
+    assert!(
+        grow_pts.len() >= 10,
+        "变径渐粗段应产生足够密集的过渡点: {}",
+        grow_pts.len()
+    );
     let first_gap = grow_pts[1].x - grow_pts[0].x;
     assert!(
         first_gap <= 0.6,
@@ -772,7 +997,11 @@ fn test_variable_radius_residual_sampling_no_gap_at_fine_tip() {
         None,
         &mut shrink_res,
     );
-    assert!(shrink_pts.len() >= 10, "变径渐细段应平滑收尖: {}", shrink_pts.len());
+    assert!(
+        shrink_pts.len() >= 10,
+        "变径渐细段应平滑收尖: {}",
+        shrink_pts.len()
+    );
     let last_x = shrink_pts.last().unwrap().x;
     assert!(
         last_x >= 29.0,
@@ -812,7 +1041,9 @@ fn test_stylus_deferred_start_eliminates_entry_blob_and_tapers_exit() {
             .new_canvas_with_options("数位板起收笔测试".into(), 360, 200, 0xFFFF_FFFFu32 as i64)
             .unwrap();
         engine.select_brush(brush_id.into()).unwrap();
-        engine.set_primary_color_argb(0xFF00_0000u32 as i64).unwrap();
+        engine
+            .set_primary_color_argb(0xFF00_0000u32 as i64)
+            .unwrap();
         engine.set_pen_size(66.0).unwrap();
         engine.set_pen_antialias_level(1).unwrap();
         engine.set_streamline_strength(0.0).unwrap();
@@ -921,11 +1152,61 @@ fn test_stylus_deferred_start_eliminates_entry_blob_and_tapers_exit() {
     {
         let core = engine.shared_core();
         let mut g = core.lock().unwrap();
-        let _ = g.handle_pointer_event(POINTER_DOWN, 40.0, 100.0, 0.5, 0.0, 0.0, DEVICE_STYLUS, 0, 2000.0);
-        let _ = g.handle_pointer_event(POINTER_MOVE, 50.0, 100.0, 0.04, 0.0, 0.0, DEVICE_STYLUS, 0, 2008.0);
-        let _ = g.handle_pointer_event(POINTER_MOVE, 90.0, 100.0, 0.20, 0.0, 0.0, DEVICE_STYLUS, 0, 2016.0);
-        let _ = g.handle_pointer_event(POINTER_MOVE, 160.0, 100.0, 0.75, 0.0, 0.0, DEVICE_STYLUS, 0, 2024.0);
-        let _ = g.handle_pointer_event(POINTER_UP, 175.0, 100.0, 0.0, 0.0, 0.0, DEVICE_STYLUS, 0, 2032.0);
+        let _ = g.handle_pointer_event(
+            POINTER_DOWN,
+            40.0,
+            100.0,
+            0.5,
+            0.0,
+            0.0,
+            DEVICE_STYLUS,
+            0,
+            2000.0,
+        );
+        let _ = g.handle_pointer_event(
+            POINTER_MOVE,
+            50.0,
+            100.0,
+            0.04,
+            0.0,
+            0.0,
+            DEVICE_STYLUS,
+            0,
+            2008.0,
+        );
+        let _ = g.handle_pointer_event(
+            POINTER_MOVE,
+            90.0,
+            100.0,
+            0.20,
+            0.0,
+            0.0,
+            DEVICE_STYLUS,
+            0,
+            2016.0,
+        );
+        let _ = g.handle_pointer_event(
+            POINTER_MOVE,
+            160.0,
+            100.0,
+            0.75,
+            0.0,
+            0.0,
+            DEVICE_STYLUS,
+            0,
+            2024.0,
+        );
+        let _ = g.handle_pointer_event(
+            POINTER_UP,
+            175.0,
+            100.0,
+            0.0,
+            0.0,
+            0.0,
+            DEVICE_STYLUS,
+            0,
+            2032.0,
+        );
 
         let doc = g.active_doc();
         let layer = doc.selected_layer().unwrap();
@@ -946,11 +1227,61 @@ fn test_stylus_deferred_start_eliminates_entry_blob_and_tapers_exit() {
     {
         let core = engine.shared_core();
         let mut g = core.lock().unwrap();
-        let _ = g.handle_pointer_event(POINTER_DOWN, 40.0, 100.0, 0.5, 0.0, 0.0, DEVICE_STYLUS, 0, 2500.0);
-        let _ = g.handle_pointer_event(POINTER_MOVE, 40.0, 100.0, 0.03, 0.0, 0.0, DEVICE_STYLUS, 0, 2502.0);
-        let _ = g.handle_pointer_event(POINTER_MOVE, 55.0, 100.0, 0.08, 0.0, 0.0, DEVICE_STYLUS, 0, 2510.0);
-        let _ = g.handle_pointer_event(POINTER_MOVE, 130.0, 100.0, 0.70, 0.0, 0.0, DEVICE_STYLUS, 0, 2518.0);
-        let _ = g.handle_pointer_event(POINTER_UP, 145.0, 100.0, 0.0, 0.0, 0.0, DEVICE_STYLUS, 0, 2526.0);
+        let _ = g.handle_pointer_event(
+            POINTER_DOWN,
+            40.0,
+            100.0,
+            0.5,
+            0.0,
+            0.0,
+            DEVICE_STYLUS,
+            0,
+            2500.0,
+        );
+        let _ = g.handle_pointer_event(
+            POINTER_MOVE,
+            40.0,
+            100.0,
+            0.03,
+            0.0,
+            0.0,
+            DEVICE_STYLUS,
+            0,
+            2502.0,
+        );
+        let _ = g.handle_pointer_event(
+            POINTER_MOVE,
+            55.0,
+            100.0,
+            0.08,
+            0.0,
+            0.0,
+            DEVICE_STYLUS,
+            0,
+            2510.0,
+        );
+        let _ = g.handle_pointer_event(
+            POINTER_MOVE,
+            130.0,
+            100.0,
+            0.70,
+            0.0,
+            0.0,
+            DEVICE_STYLUS,
+            0,
+            2518.0,
+        );
+        let _ = g.handle_pointer_event(
+            POINTER_UP,
+            145.0,
+            100.0,
+            0.0,
+            0.0,
+            0.0,
+            DEVICE_STYLUS,
+            0,
+            2526.0,
+        );
 
         let doc = g.active_doc();
         let layer = doc.selected_layer().unwrap();
@@ -968,11 +1299,51 @@ fn test_stylus_deferred_start_eliminates_entry_blob_and_tapers_exit() {
     {
         let core = engine.shared_core();
         let mut g = core.lock().unwrap();
-        let _ = g.handle_pointer_event(POINTER_DOWN, 80.0, 100.0, 0.0, 0.0, 0.0, DEVICE_STYLUS, 0, 3000.0);
-        let _ = g.handle_pointer_event(POINTER_UP, 80.0, 100.0, 0.0, 0.0, 0.0, DEVICE_STYLUS, 0, 3020.0);
+        let _ = g.handle_pointer_event(
+            POINTER_DOWN,
+            80.0,
+            100.0,
+            0.0,
+            0.0,
+            0.0,
+            DEVICE_STYLUS,
+            0,
+            3000.0,
+        );
+        let _ = g.handle_pointer_event(
+            POINTER_UP,
+            80.0,
+            100.0,
+            0.0,
+            0.0,
+            0.0,
+            DEVICE_STYLUS,
+            0,
+            3020.0,
+        );
 
-        let _ = g.handle_pointer_event(POINTER_DOWN, 180.0, 100.0, 0.7, 0.0, 0.0, DEVICE_STYLUS, 0, 3100.0);
-        let _ = g.handle_pointer_event(POINTER_UP, 180.0, 100.0, 0.0, 0.0, 0.0, DEVICE_STYLUS, 0, 3120.0);
+        let _ = g.handle_pointer_event(
+            POINTER_DOWN,
+            180.0,
+            100.0,
+            0.7,
+            0.0,
+            0.0,
+            DEVICE_STYLUS,
+            0,
+            3100.0,
+        );
+        let _ = g.handle_pointer_event(
+            POINTER_UP,
+            180.0,
+            100.0,
+            0.0,
+            0.0,
+            0.0,
+            DEVICE_STYLUS,
+            0,
+            3120.0,
+        );
 
         let doc = g.active_doc();
         let layer = doc.selected_layer().unwrap();
@@ -980,7 +1351,10 @@ fn test_stylus_deferred_start_eliminates_entry_blob_and_tapers_exit() {
         let h = doc.height as usize;
         let light_dot_h = measure_col_height(&layer.pixels, w, h, 80);
         let heavy_dot_h = measure_col_height(&layer.pixels, w, h, 180);
-        assert!(light_dot_h >= 4, "0压感原地轻点抬笔时仍应落点可见: light_dot_h={light_dot_h}");
+        assert!(
+            light_dot_h >= 4,
+            "0压感原地轻点抬笔时仍应落点可见: light_dot_h={light_dot_h}"
+        );
         assert!(
             heavy_dot_h > light_dot_h + 15,
             "重压原地轻点应比轻点更大: light={light_dot_h}, heavy={heavy_dot_h}"
@@ -996,10 +1370,17 @@ fn test_stylus_no_fake_sharp_taper_and_subpixel_taper_no_black_wire() {
     let dir = temp_dir("stylus_no_fake_taper_subpixel");
     let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
     engine
-        .new_canvas_with_options("真压感禁假出锋与亚像素尖端".into(), 480, 200, 0xFFFF_FFFFu32 as i64)
+        .new_canvas_with_options(
+            "真压感禁假出锋与亚像素尖端".into(),
+            480,
+            200,
+            0xFFFF_FFFFu32 as i64,
+        )
         .unwrap();
     engine.select_brush("pen".into()).unwrap();
-    engine.set_primary_color_argb(0xFF00_0000u32 as i64).unwrap();
+    engine
+        .set_primary_color_argb(0xFF00_0000u32 as i64)
+        .unwrap();
     engine.set_pen_size(40.0).unwrap();
     engine.set_pen_antialias_level(1).unwrap();
     engine.set_streamline_strength(0.0).unwrap();
@@ -1014,7 +1395,17 @@ fn test_stylus_no_fake_sharp_taper_and_subpixel_taper_no_black_wire() {
 
         // 1. High-pressure stroke lifting off at x=300: must NOT synthesize a 6.5x fake exit tail
         //    or backwards lead-in spike beyond the actual pointer endpoints.
-        let _ = g.handle_pointer_event(POINTER_DOWN, 80.0, 60.0, 0.35, 0.0, 0.0, DEVICE_STYLUS, 0, 100.0);
+        let _ = g.handle_pointer_event(
+            POINTER_DOWN,
+            80.0,
+            60.0,
+            0.35,
+            0.0,
+            0.0,
+            DEVICE_STYLUS,
+            0,
+            100.0,
+        );
         for i in 1..=22 {
             let x = 80.0 + i as f64 * 10.0;
             let _ = g.handle_pointer_event(
@@ -1029,7 +1420,17 @@ fn test_stylus_no_fake_sharp_taper_and_subpixel_taper_no_black_wire() {
                 100.0 + i as f64 * 5.0,
             );
         }
-        let _ = g.handle_pointer_event(POINTER_UP, 300.0, 60.0, 0.65, 0.0, 0.0, DEVICE_STYLUS, 0, 220.0);
+        let _ = g.handle_pointer_event(
+            POINTER_UP,
+            300.0,
+            60.0,
+            0.65,
+            0.0,
+            0.0,
+            DEVICE_STYLUS,
+            0,
+            220.0,
+        );
 
         let doc = g.active_doc();
         let w = doc.width as usize;
@@ -1052,14 +1453,26 @@ fn test_stylus_no_fake_sharp_taper_and_subpixel_taper_no_black_wire() {
         .new_canvas_with_options("亚像素轻压测试".into(), 300, 120, 0xFFFF_FFFFu32 as i64)
         .unwrap();
     engine.select_brush("pen".into()).unwrap();
-    engine.set_primary_color_argb(0xFF00_0000u32 as i64).unwrap();
+    engine
+        .set_primary_color_argb(0xFF00_0000u32 as i64)
+        .unwrap();
     engine.set_pen_size(40.0).unwrap();
     engine.set_pen_antialias_level(1).unwrap();
     engine.select_tool(CanvasTool::Pen).unwrap();
     {
         let core = engine.shared_core();
         let mut g = core.lock().unwrap();
-        let _ = g.handle_pointer_event(POINTER_DOWN, 40.0, 60.0, 0.004, 0.0, 0.0, DEVICE_STYLUS, 0, 500.0);
+        let _ = g.handle_pointer_event(
+            POINTER_DOWN,
+            40.0,
+            60.0,
+            0.004,
+            0.0,
+            0.0,
+            DEVICE_STYLUS,
+            0,
+            500.0,
+        );
         for i in 1..=20 {
             let _ = g.handle_pointer_event(
                 POINTER_MOVE,
@@ -1073,7 +1486,17 @@ fn test_stylus_no_fake_sharp_taper_and_subpixel_taper_no_black_wire() {
                 500.0 + i as f64 * 5.0,
             );
         }
-        let _ = g.handle_pointer_event(POINTER_UP, 120.0, 60.0, 0.0, 0.0, 0.0, DEVICE_STYLUS, 0, 610.0);
+        let _ = g.handle_pointer_event(
+            POINTER_UP,
+            120.0,
+            60.0,
+            0.0,
+            0.0,
+            0.0,
+            DEVICE_STYLUS,
+            0,
+            610.0,
+        );
 
         let doc = g.active_doc();
         let w = doc.width as usize;
@@ -1097,7 +1520,9 @@ fn test_stylus_dynamic_promotion_and_stabilizer_pressure_sync() {
         .new_canvas_with_options("动态压感升级测试".into(), 320, 160, 0xFFFF_FFFFu32 as i64)
         .unwrap();
     engine.select_brush("pen".into()).unwrap();
-    engine.set_primary_color_argb(0xFF00_0000u32 as i64).unwrap();
+    engine
+        .set_primary_color_argb(0xFF00_0000u32 as i64)
+        .unwrap();
     engine.set_pen_size(40.0).unwrap();
     engine.set_pen_antialias_level(1).unwrap();
     engine.select_tool(CanvasTool::Pen).unwrap();
@@ -1109,7 +1534,17 @@ fn test_stylus_dynamic_promotion_and_stabilizer_pressure_sync() {
         g.prefs.stylus_pressure_enabled = true;
         g.prefs.stroke_stabilizer_strength = 0.35;
 
-        let _ = g.handle_pointer_event(POINTER_DOWN, 40.0, 80.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 100.0);
+        let _ = g.handle_pointer_event(
+            POINTER_DOWN,
+            40.0,
+            80.0,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            100.0,
+        );
         for i in 1..=25 {
             let t = i as f64 / 25.0;
             let p = (std::f64::consts::PI * t).sin() * 0.55;
@@ -1125,7 +1560,17 @@ fn test_stylus_dynamic_promotion_and_stabilizer_pressure_sync() {
                 100.0 + i as f64 * 6.0,
             );
         }
-        let _ = g.handle_pointer_event(POINTER_UP, 260.0, 80.0, 0.0, 0.0, 0.0, DEVICE_STYLUS, 0, 260.0);
+        let _ = g.handle_pointer_event(
+            POINTER_UP,
+            260.0,
+            80.0,
+            0.0,
+            0.0,
+            0.0,
+            DEVICE_STYLUS,
+            0,
+            260.0,
+        );
 
         let doc = g.active_doc();
         let w = doc.width as usize;
@@ -1175,7 +1620,9 @@ fn test_streamline_live_tail_dirty_rect_zero_pixel_mismatch() {
         .new_canvas_with_options("脏区Tile对齐校验".into(), 512, 384, 0xFFFF_FFFFu32 as i64)
         .unwrap();
     engine.select_brush("pen".into()).unwrap();
-    engine.set_primary_color_argb(0xFF00_0000u32 as i64).unwrap();
+    engine
+        .set_primary_color_argb(0xFF00_0000u32 as i64)
+        .unwrap();
     engine.set_pen_size(40.0).unwrap();
     engine.set_pen_antialias_level(1).unwrap();
     engine.set_streamline_strength(0.75).unwrap();
@@ -1235,7 +1682,17 @@ fn test_streamline_live_tail_dirty_rect_zero_pixel_mismatch() {
         let changed = {
             let core = engine.shared_core();
             let mut g = core.lock().unwrap();
-            g.handle_pointer_event(kind, x, y, p, 0.0, 0.0, DEVICE_STYLUS, 0, 100.0 + i as f64 * 12.0)
+            g.handle_pointer_event(
+                kind,
+                x,
+                y,
+                p,
+                0.0,
+                0.0,
+                DEVICE_STYLUS,
+                0,
+                100.0 + i as f64 * 12.0,
+            )
         };
         if changed {
             sync_dirty(&mut engine, &mut presented, &mut scratch, false);
@@ -1268,7 +1725,9 @@ fn test_stylus_cliff_pressure_drop_smooth_taper_no_shoulder_kink() {
         .new_canvas_with_options("断崖减压防折角鼠尾".into(), 640, 200, 0xFFFF_FFFFu32 as i64)
         .unwrap();
     engine.select_brush("pencil".into()).unwrap();
-    engine.set_primary_color_argb(0xFF00_0000u32 as i64).unwrap();
+    engine
+        .set_primary_color_argb(0xFF00_0000u32 as i64)
+        .unwrap();
     engine.set_pen_size(40.0).unwrap();
     engine.set_pen_antialias_level(1).unwrap();
     engine.set_streamline_strength(0.0).unwrap();
@@ -1339,10 +1798,7 @@ fn test_stylus_cliff_pressure_drop_smooth_taper_no_shoulder_kink() {
             h_drop2 >= 1 && h_drop2 < h_drop1,
             "后续收笔段应继续单调平滑收细: h_drop2={h_drop2}, h_drop1={h_drop1}"
         );
-        assert!(
-            h_tip <= 3,
-            "收笔末端应自然收尖: h_tip={h_tip}"
-        );
+        assert!(h_tip <= 3, "收笔末端应自然收尖: h_tip={h_tip}");
     }
 
     let _ = fs::remove_dir_all(&dir);
@@ -1357,7 +1813,9 @@ fn test_stylus_light_pressure_handwriting_thin_not_bloated() {
         .new_canvas_with_options("轻压细线验收".into(), 512, 256, 0xFFFF_FFFFu32 as i64)
         .unwrap();
     engine.select_brush("pen".into()).unwrap();
-    engine.set_primary_color_argb(0xFF00_0000u32 as i64).unwrap();
+    engine
+        .set_primary_color_argb(0xFF00_0000u32 as i64)
+        .unwrap();
     engine.set_pen_size(48.0).unwrap();
     engine.set_pen_antialias_level(1).unwrap();
     engine.set_streamline_strength(0.0).unwrap();
@@ -1371,24 +1829,94 @@ fn test_stylus_light_pressure_handwriting_thin_not_bloated() {
 
         // 1. Very light touch (p = 0.06..0.10) on a 48px brush — must produce a clean fine line
         //    (<= 6px under linear 1.0), NOT a bloated 16–24px stroke.
-        let _ = g.handle_pointer_event(POINTER_DOWN, 40.0, 80.0, 0.05, 0.0, 0.0, DEVICE_STYLUS, 0, 100.0);
+        let _ = g.handle_pointer_event(
+            POINTER_DOWN,
+            40.0,
+            80.0,
+            0.05,
+            0.0,
+            0.0,
+            DEVICE_STYLUS,
+            0,
+            100.0,
+        );
         for i in 1..=20 {
             let t = i as f64 / 20.0;
             let x = 40.0 + t * 240.0;
             let p = 0.06 + 0.04 * (std::f64::consts::PI * t).sin();
-            let _ = g.handle_pointer_event(POINTER_MOVE, x, 80.0, p, 0.0, 0.0, DEVICE_STYLUS, 0, 100.0 + i as f64 * 8.0);
+            let _ = g.handle_pointer_event(
+                POINTER_MOVE,
+                x,
+                80.0,
+                p,
+                0.0,
+                0.0,
+                DEVICE_STYLUS,
+                0,
+                100.0 + i as f64 * 8.0,
+            );
         }
-        let _ = g.handle_pointer_event(POINTER_UP, 280.0, 80.0, 0.0, 0.0, 0.0, DEVICE_STYLUS, 0, 270.0);
+        let _ = g.handle_pointer_event(
+            POINTER_UP,
+            280.0,
+            80.0,
+            0.0,
+            0.0,
+            0.0,
+            DEVICE_STYLUS,
+            0,
+            270.0,
+        );
 
         // 2. Firefox W3C double-0.5 placeholder (pointerdown=0.5, tiny move1=0.5, then real light 0.08):
         //    must NOT bake a fat 18–24px blob at the start!
-        let _ = g.handle_pointer_event(POINTER_DOWN, 40.0, 170.0, 0.5, 0.0, 0.0, DEVICE_STYLUS, 0, 400.0);
-        let _ = g.handle_pointer_event(POINTER_MOVE, 42.0, 170.0, 0.5, 0.0, 0.0, DEVICE_STYLUS, 0, 408.0);
+        let _ = g.handle_pointer_event(
+            POINTER_DOWN,
+            40.0,
+            170.0,
+            0.5,
+            0.0,
+            0.0,
+            DEVICE_STYLUS,
+            0,
+            400.0,
+        );
+        let _ = g.handle_pointer_event(
+            POINTER_MOVE,
+            42.0,
+            170.0,
+            0.5,
+            0.0,
+            0.0,
+            DEVICE_STYLUS,
+            0,
+            408.0,
+        );
         for i in 1..=16 {
             let x = 45.0 + i as f64 * 12.0;
-            let _ = g.handle_pointer_event(POINTER_MOVE, x, 170.0, 0.08, 0.0, 0.0, DEVICE_STYLUS, 0, 416.0 + i as f64 * 8.0);
+            let _ = g.handle_pointer_event(
+                POINTER_MOVE,
+                x,
+                170.0,
+                0.08,
+                0.0,
+                0.0,
+                DEVICE_STYLUS,
+                0,
+                416.0 + i as f64 * 8.0,
+            );
         }
-        let _ = g.handle_pointer_event(POINTER_UP, 240.0, 170.0, 0.0, 0.0, 0.0, DEVICE_STYLUS, 0, 560.0);
+        let _ = g.handle_pointer_event(
+            POINTER_UP,
+            240.0,
+            170.0,
+            0.0,
+            0.0,
+            0.0,
+            DEVICE_STYLUS,
+            0,
+            560.0,
+        );
 
         let doc = g.active_doc();
         let w = doc.width as usize;
@@ -1402,7 +1930,11 @@ fn test_stylus_light_pressure_handwriting_thin_not_bloated() {
                     max_y = max_y.max(y);
                 }
             }
-            if max_y >= min_y { (max_y - min_y + 1) as i32 } else { 0 }
+            if max_y >= min_y {
+                (max_y - min_y + 1) as i32
+            } else {
+                0
+            }
         };
 
         let light_mid = col_height(160, 40, 120);
@@ -1423,7 +1955,9 @@ fn test_stylus_light_pressure_handwriting_thin_not_bloated() {
         .new_canvas_with_options("亚像素连续性校验".into(), 320, 120, 0xFFFF_FFFFu32 as i64)
         .unwrap();
     engine.select_brush("pencil".into()).unwrap();
-    engine.set_primary_color_argb(0xFF00_0000u32 as i64).unwrap();
+    engine
+        .set_primary_color_argb(0xFF00_0000u32 as i64)
+        .unwrap();
     engine.set_pen_size(3.0).unwrap();
     engine.set_pen_antialias_level(1).unwrap();
     engine.set_streamline_strength(0.0).unwrap();
@@ -1433,14 +1967,44 @@ fn test_stylus_light_pressure_handwriting_thin_not_bloated() {
         let mut g = core.lock().unwrap();
         g.prefs.stroke_stabilizer_strength = 0.0;
         g.prefs.stylus_pressure_enabled = true;
-        let _ = g.handle_pointer_event(POINTER_DOWN, 30.0, 40.0, 0.22, 0.0, 0.0, DEVICE_STYLUS, 0, 100.0);
+        let _ = g.handle_pointer_event(
+            POINTER_DOWN,
+            30.0,
+            40.0,
+            0.22,
+            0.0,
+            0.0,
+            DEVICE_STYLUS,
+            0,
+            100.0,
+        );
         for i in 1..=30 {
             let t = i as f64 / 30.0;
             let x = 30.0 + t * 240.0;
             let y = 40.0 + t * 40.0; // shallow angle crossing pixel boundaries continuously
-            let _ = g.handle_pointer_event(POINTER_MOVE, x, y, 0.22, 0.0, 0.0, DEVICE_STYLUS, 0, 100.0 + i as f64 * 8.0);
+            let _ = g.handle_pointer_event(
+                POINTER_MOVE,
+                x,
+                y,
+                0.22,
+                0.0,
+                0.0,
+                DEVICE_STYLUS,
+                0,
+                100.0 + i as f64 * 8.0,
+            );
         }
-        let _ = g.handle_pointer_event(POINTER_UP, 270.0, 80.0, 0.0, 0.0, 0.0, DEVICE_STYLUS, 0, 360.0);
+        let _ = g.handle_pointer_event(
+            POINTER_UP,
+            270.0,
+            80.0,
+            0.0,
+            0.0,
+            0.0,
+            DEVICE_STYLUS,
+            0,
+            360.0,
+        );
 
         let doc = g.active_doc();
         let w = doc.width as usize;
@@ -1473,7 +2037,9 @@ fn test_wash_mode_brush_antialias_preserves_smooth_edge_and_light_hairline() {
         .new_canvas_with_options("Wash抗锯齿校验".into(), 400, 400, 0xFFFF_FFFFu32 as i64)
         .unwrap();
     engine.select_brush("pen".into()).unwrap();
-    engine.set_primary_color_argb(0xFF00_0000u32 as i64).unwrap();
+    engine
+        .set_primary_color_argb(0xFF00_0000u32 as i64)
+        .unwrap();
     engine.set_pen_size(48.0).unwrap();
     engine.set_pen_antialias_level(1).unwrap();
     engine.set_streamline_strength(0.0).unwrap();
@@ -1489,7 +2055,17 @@ fn test_wash_mode_brush_antialias_preserves_smooth_edge_and_light_hairline() {
         g.prefs.stylus_pressure_enabled = true;
 
         let steps = 40;
-        let _ = g.handle_pointer_event(POINTER_DOWN, 60.0, 60.0, 0.55, 0.0, 0.0, DEVICE_STYLUS, 0, 100.0);
+        let _ = g.handle_pointer_event(
+            POINTER_DOWN,
+            60.0,
+            60.0,
+            0.55,
+            0.0,
+            0.0,
+            DEVICE_STYLUS,
+            0,
+            100.0,
+        );
         for i in 1..=steps {
             let t = i as f64 / steps as f64;
             let xy = 60.0 + t * 240.0;
@@ -1505,12 +2081,32 @@ fn test_wash_mode_brush_antialias_preserves_smooth_edge_and_light_hairline() {
                 100.0 + i as f64 * 8.0,
             );
         }
-        let _ = g.handle_pointer_event(POINTER_UP, 300.0, 300.0, 0.0, 0.0, 0.0, DEVICE_STYLUS, 0, 500.0);
+        let _ = g.handle_pointer_event(
+            POINTER_UP,
+            300.0,
+            300.0,
+            0.0,
+            0.0,
+            0.0,
+            DEVICE_STYLUS,
+            0,
+            500.0,
+        );
 
         // 2. Very light subpixel hairline stroke on default `pen` cubic taper (p=0.10 -> d≈0.52px on 48px brush):
         //    Wash mode must preserve delicate gray subpixel coverage (continuous, not crushed
         //    to solid 255 black AND not faint dashed dots).
-        let _ = g.handle_pointer_event(POINTER_DOWN, 60.0, 350.0, 0.10, 0.0, 0.0, DEVICE_STYLUS, 0, 700.0);
+        let _ = g.handle_pointer_event(
+            POINTER_DOWN,
+            60.0,
+            350.0,
+            0.10,
+            0.0,
+            0.0,
+            DEVICE_STYLUS,
+            0,
+            700.0,
+        );
         for i in 1..=30 {
             let t = i as f64 / 30.0;
             let x = 60.0 + t * 240.0;
@@ -1526,7 +2122,17 @@ fn test_wash_mode_brush_antialias_preserves_smooth_edge_and_light_hairline() {
                 700.0 + i as f64 * 8.0,
             );
         }
-        let _ = g.handle_pointer_event(POINTER_UP, 300.0, 350.0, 0.0, 0.0, 0.0, DEVICE_STYLUS, 0, 960.0);
+        let _ = g.handle_pointer_event(
+            POINTER_UP,
+            300.0,
+            350.0,
+            0.0,
+            0.0,
+            0.0,
+            DEVICE_STYLUS,
+            0,
+            960.0,
+        );
 
         let doc = g.active_doc();
         let w = doc.width as usize;
@@ -1572,7 +2178,9 @@ fn test_wash_mode_brush_antialias_preserves_smooth_edge_and_light_hairline() {
         .new_canvas_with_options("AA关闭校验".into(), 200, 200, 0xFFFF_FFFFu32 as i64)
         .unwrap();
     engine.select_brush("cel".into()).unwrap();
-    engine.set_primary_color_argb(0xFF00_0000u32 as i64).unwrap();
+    engine
+        .set_primary_color_argb(0xFF00_0000u32 as i64)
+        .unwrap();
     engine.set_pen_size(20.0).unwrap();
     engine.set_pen_antialias_level(0).unwrap();
     engine.select_tool(CanvasTool::Pen).unwrap();
@@ -1580,9 +2188,39 @@ fn test_wash_mode_brush_antialias_preserves_smooth_edge_and_light_hairline() {
         let core = engine.shared_core();
         let mut g = core.lock().unwrap();
         g.prefs.stroke_stabilizer_strength = 0.0;
-        let _ = g.handle_pointer_event(POINTER_DOWN, 30.0, 30.0, 1.0, 0.0, 0.0, DEVICE_STYLUS, 0, 100.0);
-        let _ = g.handle_pointer_event(POINTER_MOVE, 150.0, 150.0, 1.0, 0.0, 0.0, DEVICE_STYLUS, 0, 120.0);
-        let _ = g.handle_pointer_event(POINTER_UP, 150.0, 150.0, 0.0, 0.0, 0.0, DEVICE_STYLUS, 0, 140.0);
+        let _ = g.handle_pointer_event(
+            POINTER_DOWN,
+            30.0,
+            30.0,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_STYLUS,
+            0,
+            100.0,
+        );
+        let _ = g.handle_pointer_event(
+            POINTER_MOVE,
+            150.0,
+            150.0,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_STYLUS,
+            0,
+            120.0,
+        );
+        let _ = g.handle_pointer_event(
+            POINTER_UP,
+            150.0,
+            150.0,
+            0.0,
+            0.0,
+            0.0,
+            DEVICE_STYLUS,
+            0,
+            140.0,
+        );
         let doc = g.active_doc();
         let layer = doc.selected_layer().unwrap();
         let partial = layer
@@ -1611,7 +2249,9 @@ fn test_pixel_brush_dynamics_and_wash_buildup_parity() {
         .new_canvas_with_options("曲线精度".into(), 320, 240, 0xFFFF_FFFFu32 as i64)
         .unwrap();
     engine.select_brush("pen".into()).unwrap();
-    engine.set_primary_color_argb(0xFF00_0000u32 as i64).unwrap();
+    engine
+        .set_primary_color_argb(0xFF00_0000u32 as i64)
+        .unwrap();
     engine.set_pen_size(40.0).unwrap();
     engine.set_pen_antialias_level(1).unwrap();
     engine.set_streamline_strength(0.0).unwrap();
@@ -1621,8 +2261,13 @@ fn test_pixel_brush_dynamics_and_wash_buildup_parity() {
         let mut g = core.lock().unwrap();
         g.prefs.stroke_stabilizer_strength = 0.0;
         g.prefs.stylus_pressure_enabled = true;
-        for (y, p, ts0) in [(40.0, 0.35, 100.0), (110.0, 0.55, 500.0), (190.0, 1.0, 900.0)] {
-            let _ = g.handle_pointer_event(POINTER_DOWN, 40.0, y, p, 0.0, 0.0, DEVICE_STYLUS, 0, ts0);
+        for (y, p, ts0) in [
+            (40.0, 0.35, 100.0),
+            (110.0, 0.55, 500.0),
+            (190.0, 1.0, 900.0),
+        ] {
+            let _ =
+                g.handle_pointer_event(POINTER_DOWN, 40.0, y, p, 0.0, 0.0, DEVICE_STYLUS, 0, ts0);
             for i in 1..=20 {
                 let x = 40.0 + (i as f64) * 10.0;
                 let _ = g.handle_pointer_event(
@@ -1637,7 +2282,17 @@ fn test_pixel_brush_dynamics_and_wash_buildup_parity() {
                     ts0 + i as f64 * 8.0,
                 );
             }
-            let _ = g.handle_pointer_event(POINTER_UP, 240.0, y, 0.0, 0.0, 0.0, DEVICE_STYLUS, 0, ts0 + 200.0);
+            let _ = g.handle_pointer_event(
+                POINTER_UP,
+                240.0,
+                y,
+                0.0,
+                0.0,
+                0.0,
+                DEVICE_STYLUS,
+                0,
+                ts0 + 200.0,
+            );
         }
         let doc = g.active_doc();
         let w = doc.width as usize;
@@ -1651,14 +2306,27 @@ fn test_pixel_brush_dynamics_and_wash_buildup_parity() {
                     bot = bot.max(y);
                 }
             }
-            if bot >= top { (bot - top + 1) as i32 } else { 0 }
+            if bot >= top {
+                (bot - top + 1) as i32
+            } else {
+                0
+            }
         };
         let h_035 = band_height(20, 60);
         let h_055 = band_height(80, 140);
         let h_100 = band_height(155, 225);
-        assert!((2..=6).contains(&h_035), "Basic-5 Size p=0.35 应约 4px: h_035={h_035}");
-        assert!((9..=14).contains(&h_055), "Basic-5 Size p=0.55 应约 11.7px: h_055={h_055}");
-        assert!((37..=42).contains(&h_100), "Basic-5 Size p=1.00 应约 40px: h_100={h_100}");
+        assert!(
+            (2..=6).contains(&h_035),
+            "Basic-5 Size p=0.35 应约 4px: h_035={h_035}"
+        );
+        assert!(
+            (9..=14).contains(&h_055),
+            "Basic-5 Size p=0.55 应约 11.7px: h_055={h_055}"
+        );
+        assert!(
+            (37..=42).contains(&h_100),
+            "Basic-5 Size p=1.00 应约 40px: h_100={h_100}"
+        );
     }
 
     // 2. Wash mode (paint_mode=0) opacity=0.5 cap vs BuildUp mode (paint_mode=1) accumulation.
@@ -1666,7 +2334,9 @@ fn test_pixel_brush_dynamics_and_wash_buildup_parity() {
         .new_canvas_with_options("Wash与BuildUp校验".into(), 260, 160, 0xFFFF_FFFFu32 as i64)
         .unwrap();
     engine.select_brush("pen".into()).unwrap();
-    engine.set_primary_color_argb(0xFF00_0000u32 as i64).unwrap();
+    engine
+        .set_primary_color_argb(0xFF00_0000u32 as i64)
+        .unwrap();
     engine.set_pen_size(24.0).unwrap();
     engine.set_pen_antialias_level(1).unwrap();
     engine.select_tool(CanvasTool::Pen).unwrap();
@@ -1684,9 +2354,23 @@ fn test_pixel_brush_dynamics_and_wash_buildup_parity() {
         p.size_dynamics_enabled = false;
         let _ = g.brush_library.save_preset(p.clone()).unwrap();
         // Scrub back and forth 6 times in a single Wash stroke
-        let _ = g.handle_pointer_event(POINTER_DOWN, 40.0, 50.0, 1.0, 0.0, 0.0, DEVICE_STYLUS, 0, 100.0);
+        let _ = g.handle_pointer_event(
+            POINTER_DOWN,
+            40.0,
+            50.0,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_STYLUS,
+            0,
+            100.0,
+        );
         for pass in 0..6 {
-            let (x0, x1) = if pass % 2 == 0 { (40.0, 200.0) } else { (200.0, 40.0) };
+            let (x0, x1) = if pass % 2 == 0 {
+                (40.0, 200.0)
+            } else {
+                (200.0, 40.0)
+            };
             for i in 1..=20 {
                 let x = x0 + (x1 - x0) * (i as f64 / 20.0);
                 let _ = g.handle_pointer_event(
@@ -1702,14 +2386,38 @@ fn test_pixel_brush_dynamics_and_wash_buildup_parity() {
                 );
             }
         }
-        let _ = g.handle_pointer_event(POINTER_UP, 40.0, 50.0, 0.0, 0.0, 0.0, DEVICE_STYLUS, 0, 900.0);
+        let _ = g.handle_pointer_event(
+            POINTER_UP,
+            40.0,
+            50.0,
+            0.0,
+            0.0,
+            0.0,
+            DEVICE_STYLUS,
+            0,
+            900.0,
+        );
 
         // Now switch to BuildUp mode (paint_mode=1) with opacity=0.5, flow=0.35
         p.paint_mode = 1;
         let _ = g.brush_library.save_preset(p).unwrap();
-        let _ = g.handle_pointer_event(POINTER_DOWN, 40.0, 115.0, 1.0, 0.0, 0.0, DEVICE_STYLUS, 0, 1000.0);
+        let _ = g.handle_pointer_event(
+            POINTER_DOWN,
+            40.0,
+            115.0,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_STYLUS,
+            0,
+            1000.0,
+        );
         for pass in 0..6 {
-            let (x0, x1) = if pass % 2 == 0 { (40.0, 200.0) } else { (200.0, 40.0) };
+            let (x0, x1) = if pass % 2 == 0 {
+                (40.0, 200.0)
+            } else {
+                (200.0, 40.0)
+            };
             for i in 1..=20 {
                 let x = x0 + (x1 - x0) * (i as f64 / 20.0);
                 let _ = g.handle_pointer_event(
@@ -1725,7 +2433,17 @@ fn test_pixel_brush_dynamics_and_wash_buildup_parity() {
                 );
             }
         }
-        let _ = g.handle_pointer_event(POINTER_UP, 40.0, 115.0, 0.0, 0.0, 0.0, DEVICE_STYLUS, 0, 1900.0);
+        let _ = g.handle_pointer_event(
+            POINTER_UP,
+            40.0,
+            115.0,
+            0.0,
+            0.0,
+            0.0,
+            DEVICE_STYLUS,
+            0,
+            1900.0,
+        );
 
         let doc = g.active_doc();
         let w = doc.width as usize;
@@ -1748,7 +2466,9 @@ fn test_pixel_brush_dynamics_and_wash_buildup_parity() {
         .new_canvas_with_options("椭圆与方向旋转校验".into(), 260, 260, 0xFFFF_FFFFu32 as i64)
         .unwrap();
     engine.select_brush("pen".into()).unwrap();
-    engine.set_primary_color_argb(0xFF00_0000u32 as i64).unwrap();
+    engine
+        .set_primary_color_argb(0xFF00_0000u32 as i64)
+        .unwrap();
     engine.set_pen_size(32.0).unwrap();
     engine.set_pen_antialias_level(1).unwrap();
     engine.select_tool(CanvasTool::Pen).unwrap();
@@ -1769,18 +2489,78 @@ fn test_pixel_brush_dynamics_and_wash_buildup_parity() {
         let _ = g.brush_library.save_preset(p).unwrap();
 
         // Horizontal stroke at y=60
-        let _ = g.handle_pointer_event(POINTER_DOWN, 40.0, 60.0, 1.0, 0.0, 0.0, DEVICE_STYLUS, 0, 100.0);
+        let _ = g.handle_pointer_event(
+            POINTER_DOWN,
+            40.0,
+            60.0,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_STYLUS,
+            0,
+            100.0,
+        );
         for i in 1..=20 {
-            let _ = g.handle_pointer_event(POINTER_MOVE, 40.0 + i as f64 * 8.0, 60.0, 1.0, 0.0, 0.0, DEVICE_STYLUS, 0, 100.0 + i as f64 * 8.0);
+            let _ = g.handle_pointer_event(
+                POINTER_MOVE,
+                40.0 + i as f64 * 8.0,
+                60.0,
+                1.0,
+                0.0,
+                0.0,
+                DEVICE_STYLUS,
+                0,
+                100.0 + i as f64 * 8.0,
+            );
         }
-        let _ = g.handle_pointer_event(POINTER_UP, 200.0, 60.0, 0.0, 0.0, 0.0, DEVICE_STYLUS, 0, 300.0);
+        let _ = g.handle_pointer_event(
+            POINTER_UP,
+            200.0,
+            60.0,
+            0.0,
+            0.0,
+            0.0,
+            DEVICE_STYLUS,
+            0,
+            300.0,
+        );
 
         // Vertical stroke at x=210
-        let _ = g.handle_pointer_event(POINTER_DOWN, 210.0, 90.0, 1.0, 0.0, 0.0, DEVICE_STYLUS, 0, 400.0);
+        let _ = g.handle_pointer_event(
+            POINTER_DOWN,
+            210.0,
+            90.0,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_STYLUS,
+            0,
+            400.0,
+        );
         for i in 1..=20 {
-            let _ = g.handle_pointer_event(POINTER_MOVE, 210.0, 90.0 + i as f64 * 7.0, 1.0, 0.0, 0.0, DEVICE_STYLUS, 0, 400.0 + i as f64 * 8.0);
+            let _ = g.handle_pointer_event(
+                POINTER_MOVE,
+                210.0,
+                90.0 + i as f64 * 7.0,
+                1.0,
+                0.0,
+                0.0,
+                DEVICE_STYLUS,
+                0,
+                400.0 + i as f64 * 8.0,
+            );
         }
-        let _ = g.handle_pointer_event(POINTER_UP, 210.0, 230.0, 0.0, 0.0, 0.0, DEVICE_STYLUS, 0, 600.0);
+        let _ = g.handle_pointer_event(
+            POINTER_UP,
+            210.0,
+            230.0,
+            0.0,
+            0.0,
+            0.0,
+            DEVICE_STYLUS,
+            0,
+            600.0,
+        );
 
         let doc = g.active_doc();
         let w = doc.width as usize;
@@ -1816,10 +2596,17 @@ fn test_light_pressure_pencil_and_custom_mask_never_dash() {
     let dir = temp_dir("light_pressure_no_dash");
     let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
     engine
-        .new_canvas_with_options("轻压铅笔与自定义蒙版防虚线".into(), 200, 140, 0xFFFF_FFFFu32 as i64)
+        .new_canvas_with_options(
+            "轻压铅笔与自定义蒙版防虚线".into(),
+            200,
+            140,
+            0xFFFF_FFFFu32 as i64,
+        )
         .unwrap();
     engine.select_brush("pencil".into()).unwrap();
-    engine.set_primary_color_argb(0xFF00_0000u32 as i64).unwrap();
+    engine
+        .set_primary_color_argb(0xFF00_0000u32 as i64)
+        .unwrap();
     engine.set_pen_size(30.5).unwrap();
     engine.set_pen_antialias_level(1).unwrap();
     engine.select_tool(CanvasTool::Pen).unwrap();
@@ -1833,7 +2620,17 @@ fn test_light_pressure_pencil_and_custom_mask_never_dash() {
         g.prefs.stylus_pressure_enabled = true;
         g.prefs.stylus_pressure_curve = 1.0;
 
-        let _ = g.handle_pointer_event(POINTER_DOWN, 20.0, 20.0, 0.04, 0.0, 0.0, DEVICE_STYLUS, 0, 100.0);
+        let _ = g.handle_pointer_event(
+            POINTER_DOWN,
+            20.0,
+            20.0,
+            0.04,
+            0.0,
+            0.0,
+            DEVICE_STYLUS,
+            0,
+            100.0,
+        );
         for i in 1..=60 {
             let t = i as f64 / 60.0;
             let _ = g.handle_pointer_event(
@@ -1848,7 +2645,17 @@ fn test_light_pressure_pencil_and_custom_mask_never_dash() {
                 100.0 + i as f64 * 8.0,
             );
         }
-        let _ = g.handle_pointer_event(POINTER_UP, 160.0, 100.0, 0.0, 0.0, 0.0, DEVICE_STYLUS, 0, 600.0);
+        let _ = g.handle_pointer_event(
+            POINTER_UP,
+            160.0,
+            100.0,
+            0.0,
+            0.0,
+            0.0,
+            DEVICE_STYLUS,
+            0,
+            600.0,
+        );
 
         let doc = g.active_doc();
         let w = doc.width as usize;
@@ -1888,7 +2695,11 @@ fn test_light_pressure_pencil_and_custom_mask_never_dash() {
         for x in 0..mask_dim {
             let dx = x as f32 + 0.5 - 64.0;
             let dy = y as f32 + 0.5 - 64.0;
-            let inside = if (dx * dx + dy * dy).sqrt() <= 57.6 { 255u8 } else { 0u8 };
+            let inside = if (dx * dx + dy * dy).sqrt() <= 57.6 {
+                255u8
+            } else {
+                0u8
+            };
             let idx = ((y * mask_dim + x) * 2) as usize;
             packed_mask[idx] = inside;
             packed_mask[idx + 1] = inside;
@@ -2010,7 +2821,9 @@ fn test_ipad_calibrated_pressure_and_legacy_185_curve_migration() {
         .new_canvas_with_options("iPad压感校准回归".into(), 220, 160, 0xFFFF_FFFFu32 as i64)
         .unwrap();
     engine.select_brush("pen".into()).unwrap();
-    engine.set_primary_color_argb(0xFF00_0000u32 as i64).unwrap();
+    engine
+        .set_primary_color_argb(0xFF00_0000u32 as i64)
+        .unwrap();
     engine.set_pen_size(24.0).unwrap();
     engine.set_pen_antialias_level(1).unwrap();
     engine.select_tool(CanvasTool::Pen).unwrap();
@@ -2027,21 +2840,81 @@ fn test_ipad_calibrated_pressure_and_legacy_185_curve_migration() {
 
         // Very light stroke (y=40, raw=0.04)
         let p_light = norm_ipad(0.04);
-        let _ = g.handle_pointer_event(POINTER_DOWN, 20.0, 40.0, p_light, 0.0, 0.0, DEVICE_STYLUS, 0, 100.0);
+        let _ = g.handle_pointer_event(
+            POINTER_DOWN,
+            20.0,
+            40.0,
+            p_light,
+            0.0,
+            0.0,
+            DEVICE_STYLUS,
+            0,
+            100.0,
+        );
         for i in 1..=40 {
             let t = i as f64 / 40.0;
-            let _ = g.handle_pointer_event(POINTER_MOVE, 20.0 + t * 160.0, 40.0, p_light, 0.0, 0.0, DEVICE_STYLUS, 0, 100.0 + i as f64 * 8.0);
+            let _ = g.handle_pointer_event(
+                POINTER_MOVE,
+                20.0 + t * 160.0,
+                40.0,
+                p_light,
+                0.0,
+                0.0,
+                DEVICE_STYLUS,
+                0,
+                100.0 + i as f64 * 8.0,
+            );
         }
-        let _ = g.handle_pointer_event(POINTER_UP, 180.0, 40.0, 0.0, 0.0, 0.0, DEVICE_STYLUS, 0, 440.0);
+        let _ = g.handle_pointer_event(
+            POINTER_UP,
+            180.0,
+            40.0,
+            0.0,
+            0.0,
+            0.0,
+            DEVICE_STYLUS,
+            0,
+            440.0,
+        );
 
         // Normal stroke (y=100, raw=0.18)
         let p_normal = norm_ipad(0.18);
-        let _ = g.handle_pointer_event(POINTER_DOWN, 20.0, 100.0, p_normal, 0.0, 0.0, DEVICE_STYLUS, 0, 600.0);
+        let _ = g.handle_pointer_event(
+            POINTER_DOWN,
+            20.0,
+            100.0,
+            p_normal,
+            0.0,
+            0.0,
+            DEVICE_STYLUS,
+            0,
+            600.0,
+        );
         for i in 1..=40 {
             let t = i as f64 / 40.0;
-            let _ = g.handle_pointer_event(POINTER_MOVE, 20.0 + t * 160.0, 100.0, p_normal, 0.0, 0.0, DEVICE_STYLUS, 0, 600.0 + i as f64 * 8.0);
+            let _ = g.handle_pointer_event(
+                POINTER_MOVE,
+                20.0 + t * 160.0,
+                100.0,
+                p_normal,
+                0.0,
+                0.0,
+                DEVICE_STYLUS,
+                0,
+                600.0 + i as f64 * 8.0,
+            );
         }
-        let _ = g.handle_pointer_event(POINTER_UP, 180.0, 100.0, 0.0, 0.0, 0.0, DEVICE_STYLUS, 0, 940.0);
+        let _ = g.handle_pointer_event(
+            POINTER_UP,
+            180.0,
+            100.0,
+            0.0,
+            0.0,
+            0.0,
+            DEVICE_STYLUS,
+            0,
+            940.0,
+        );
 
         let doc = g.active_doc();
         let w = doc.width as usize;

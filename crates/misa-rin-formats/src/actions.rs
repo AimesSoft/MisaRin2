@@ -10,7 +10,7 @@ use std::path::Path;
 use serde::de::{self, MapAccess, SeqAccess, Visitor};
 use serde::ser::SerializeSeq;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::{FormatError, Result};
 
@@ -170,10 +170,15 @@ impl<'de> Deserialize<'de> for RecordedStrokePoint {
             type Value = RecordedStrokePoint;
 
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("a compact [x, y, pressure?, dt_ms?, tilt_x?, tilt_y?] array or a point object")
+                f.write_str(
+                    "a compact [x, y, pressure?, dt_ms?, tilt_x?, tilt_y?] array or a point object",
+                )
             }
 
-            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> std::result::Result<Self::Value, A::Error> {
+            fn visit_seq<A: SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
                 let mut pt = RecordedStrokePoint::default();
                 if let Some(x) = seq.next_element::<f64>()? {
                     pt.x = x;
@@ -197,7 +202,10 @@ impl<'de> Deserialize<'de> for RecordedStrokePoint {
                 Ok(pt)
             }
 
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> std::result::Result<Self::Value, A::Error> {
+            fn visit_map<A: MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
                 let mut pt = RecordedStrokePoint::default();
                 while let Some(key) = map.next_key::<String>()? {
                     match key.as_str() {
@@ -1080,7 +1088,8 @@ mod tests {
         let parsed_legacy = parse_action_library_json(legacy_json).expect("parse legacy points");
 
         // 2. Re-serializing uses compact array encoding ([x,y,p,dt] when tilt is zero).
-        let compact_bytes = serialize_action_library_json(&parsed_legacy).expect("serialize compact");
+        let compact_bytes =
+            serialize_action_library_json(&parsed_legacy).expect("serialize compact");
         let compact_str = String::from_utf8(compact_bytes.clone()).unwrap();
         assert!(compact_str.contains("[1.5,2.5,0.75,0.0]"));
         assert!(compact_str.contains("[10.0,20.0,0.9,16.0,0.2,-0.1]"));

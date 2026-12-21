@@ -11,9 +11,7 @@
 
 use crate::state::StudioDraft;
 use bern::prelude::*;
-use misa_rin_protocol::misarin::{
-    self, ActionPlaybackMode, BatchDestinationKind, BatchSourceKind,
-};
+use misa_rin_protocol::misarin::{self, ActionPlaybackMode, BatchDestinationKind, BatchSourceKind};
 
 /// 1. New Action Set modal.
 #[component]

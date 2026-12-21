@@ -12,9 +12,9 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
+use swash::FontRef;
 use swash::scale::{Render, ScaleContext, Source};
 use swash::zeno::{Format, Transform};
-use swash::FontRef;
 use thiserror::Error;
 
 pub const TEXT_FONT_SIZE_MIN: f32 = 6.0;
@@ -332,9 +332,15 @@ impl TextLayoutGeometry {
         if self.lines.is_empty() {
             let len = (self.ascent + self.descent).max(1.0);
             return if self.vertical {
-                (self.local_to_canvas(0.0, 0.0), self.local_to_canvas(len, 0.0))
+                (
+                    self.local_to_canvas(0.0, 0.0),
+                    self.local_to_canvas(len, 0.0),
+                )
             } else {
-                (self.local_to_canvas(0.0, 0.0), self.local_to_canvas(0.0, len))
+                (
+                    self.local_to_canvas(0.0, 0.0),
+                    self.local_to_canvas(0.0, len),
+                )
             };
         }
         let clamped = byte_offset.min(self.text_len_bytes);
@@ -344,20 +350,22 @@ impl TextLayoutGeometry {
         if self.vertical {
             let x0 = line.rect[0];
             let x1 = line.rect[0] + line.rect[2].max(1.0);
-            (self.local_to_canvas(x0, axis), self.local_to_canvas(x1, axis))
+            (
+                self.local_to_canvas(x0, axis),
+                self.local_to_canvas(x1, axis),
+            )
         } else {
             let y0 = line.rect[1];
             let y1 = line.rect[1] + line.rect[3].max((self.ascent + self.descent).max(1.0));
-            (self.local_to_canvas(axis, y0), self.local_to_canvas(axis, y1))
+            (
+                self.local_to_canvas(axis, y0),
+                self.local_to_canvas(axis, y1),
+            )
         }
     }
 
     /// 计算字节区间 `[start_byte, end_byte)` 的跨行/跨列选区四边形列表（画布空间，TL/TR/BR/BL）。
-    pub fn selection_quads_canvas(
-        &self,
-        start_byte: usize,
-        end_byte: usize,
-    ) -> Vec<[[f32; 2]; 4]> {
+    pub fn selection_quads_canvas(&self, start_byte: usize, end_byte: usize) -> Vec<[[f32; 2]; 4]> {
         let (s, e) = normalize_byte_range(start_byte, end_byte, self.text_len_bytes);
         if s == e {
             return Vec::new();
@@ -478,9 +486,7 @@ impl TextLayoutGeometry {
         let clamped = byte_offset.min(self.text_len_bytes);
         let cur_idx = self.find_line_index_for_offset(clamped);
         let cur_axis = self.caret_axis_in_line_local(&self.lines[cur_idx], clamped);
-        let target_axis = preferred_axis
-            .filter(|v| v.is_finite())
-            .unwrap_or(cur_axis);
+        let target_axis = preferred_axis.filter(|v| v.is_finite()).unwrap_or(cur_axis);
 
         let target_idx_i = cur_idx as isize + delta_lines as isize;
         if target_idx_i < 0 {
@@ -685,7 +691,11 @@ pub fn next_char_offset(text: &str, byte_offset: usize) -> usize {
     if idx >= text.len() {
         return text.len();
     }
-    idx + text[idx..].chars().next().map(|c| c.len_utf8()).unwrap_or(0)
+    idx + text[idx..]
+        .chars()
+        .next()
+        .map(|c| c.len_utf8())
+        .unwrap_or(0)
 }
 
 /// 返回 `byte_offset` 所在词的 `(byte_start, byte_end)`（用于双击选词）。
@@ -1186,10 +1196,8 @@ pub fn list_system_outline_fonts() -> Vec<SystemOutlineFontInfo> {
         }
     }
 
-    let mut list: Vec<SystemOutlineFontInfo> = best_by_key
-        .into_values()
-        .map(|(_, info)| info)
-        .collect();
+    let mut list: Vec<SystemOutlineFontInfo> =
+        best_by_key.into_values().map(|(_, info)| info).collect();
 
     list.sort_by(|a, b| {
         let rank = |info: &SystemOutlineFontInfo| -> (u8, usize, String) {
@@ -1389,7 +1397,8 @@ impl TextEngine {
     }
 
     fn query_family(&self, family: &str) -> Option<fontdb::ID> {
-        self.query_family_styled(family, false, false).map(|(id, _, _)| id)
+        self.query_family_styled(family, false, false)
+            .map(|(id, _, _)| id)
     }
 
     /// 优先匹配带有真实粗体/斜体的字体面，返回 `(face_id, has_bold, has_italic)`。
@@ -1437,7 +1446,9 @@ impl TextEngine {
                 if let Some(ob_id) = self.db.query(&oblique_query) {
                     let (ob_bold, ob_italic) = self.face_style_flags(ob_id);
                     if ob_italic {
-                        let cur_bold = matched.map(|id| self.face_style_flags(id).0).unwrap_or(false);
+                        let cur_bold = matched
+                            .map(|id| self.face_style_flags(id).0)
+                            .unwrap_or(false);
                         if !bold || ob_bold || !cur_bold {
                             matched = Some(ob_id);
                         }
@@ -1539,7 +1550,12 @@ impl TextEngine {
         requested: Option<(fontdb::ID, bool, bool)>,
         bold: bool,
         italic: bool,
-    ) -> Option<(fontdb::ID, u16, bool /*synth_bold*/, bool /*synth_italic*/)> {
+    ) -> Option<(
+        fontdb::ID,
+        u16,
+        bool, /*synth_bold*/
+        bool, /*synth_italic*/
+    )> {
         let requested_id = requested.map(|(id, _, _)| id);
         if let Some((req_id, has_bold, has_italic)) = requested {
             if let Some((fid, gid)) = self.try_face_glyph(req_id, ch) {
@@ -1621,7 +1637,10 @@ impl TextEngine {
     ) -> Option<RasterizedGlyph> {
         let cached = self.load_face_data(face_id)?;
         let font = FontRef::from_index(&cached.data, cached.index as usize)?;
-        let mut advance = font.glyph_metrics(&[]).scale(font_size).advance_width(glyph_id);
+        let mut advance = font
+            .glyph_metrics(&[])
+            .scale(font_size)
+            .advance_width(glyph_id);
         let bold_radius = synth_bold_radius(font_size);
         if synth_bold {
             advance += bold_radius * 0.5;
@@ -1840,13 +1859,7 @@ impl TextEngine {
                 data.stroke_color,
             );
         } else {
-            composite_fill_and_stroke(
-                &mut pixels,
-                &fill_mask,
-                None,
-                data.color,
-                data.stroke_color,
-            );
+            composite_fill_and_stroke(&mut pixels, &fill_mask, None, data.color, data.stroke_color);
         }
 
         let base_left = data.origin_x.floor() as i32 + box_left;
@@ -2145,43 +2158,43 @@ impl TextEngine {
                 let mut cur_line: Vec<MeasuredChar> = Vec::new();
                 let mut cur_w = 0.0_f32;
 
-                let flush_line = |buf: &mut Vec<MeasuredChar>,
-                                  w: &mut f32,
-                                  out: &mut Vec<WrappedLine>| {
-                    if buf.is_empty() {
-                        return;
-                    }
-                    let bs = buf.first().unwrap().byte_start;
-                    let be = buf.last().unwrap().byte_end;
-                    out.push(WrappedLine {
-                        chars: std::mem::take(buf),
-                        width: w.max(0.0),
-                        byte_start: bs,
-                        byte_end: be,
-                    });
-                    *w = 0.0;
-                };
+                let flush_line =
+                    |buf: &mut Vec<MeasuredChar>, w: &mut f32, out: &mut Vec<WrappedLine>| {
+                        if buf.is_empty() {
+                            return;
+                        }
+                        let bs = buf.first().unwrap().byte_start;
+                        let be = buf.last().unwrap().byte_end;
+                        out.push(WrappedLine {
+                            chars: std::mem::take(buf),
+                            width: w.max(0.0),
+                            byte_start: bs,
+                            byte_end: be,
+                        });
+                        *w = 0.0;
+                    };
 
-                let push_char_breaking = |chunk: Vec<MeasuredChar>,
-                                          cur_line: &mut Vec<MeasuredChar>,
-                                          cur_w: &mut f32,
-                                          out: &mut Vec<WrappedLine>| {
-                    for mc in chunk {
-                        let step = if cur_line.is_empty() {
-                            mc.advance
-                        } else {
-                            mc.advance + letter_spacing
-                        };
-                        if !cur_line.is_empty() && *cur_w + step > limit {
-                            flush_line(cur_line, cur_w, out);
+                let push_char_breaking =
+                    |chunk: Vec<MeasuredChar>,
+                     cur_line: &mut Vec<MeasuredChar>,
+                     cur_w: &mut f32,
+                     out: &mut Vec<WrappedLine>| {
+                        for mc in chunk {
+                            let step = if cur_line.is_empty() {
+                                mc.advance
+                            } else {
+                                mc.advance + letter_spacing
+                            };
+                            if !cur_line.is_empty() && *cur_w + step > limit {
+                                flush_line(cur_line, cur_w, out);
+                            }
+                            if !cur_line.is_empty() {
+                                *cur_w += letter_spacing;
+                            }
+                            *cur_w += mc.advance;
+                            cur_line.push(mc);
                         }
-                        if !cur_line.is_empty() {
-                            *cur_w += letter_spacing;
-                        }
-                        *cur_w += mc.advance;
-                        cur_line.push(mc);
-                    }
-                };
+                    };
 
                 for (chunk, is_space) in chunks {
                     let chunk_len = chunk.len();
@@ -2198,7 +2211,12 @@ impl TextEngine {
                             cur_w = projected_w;
                             cur_line.extend(chunk);
                         } else {
-                            push_char_breaking(chunk, &mut cur_line, &mut cur_w, &mut wrapped_lines);
+                            push_char_breaking(
+                                chunk,
+                                &mut cur_line,
+                                &mut cur_w,
+                                &mut wrapped_lines,
+                            );
                         }
                     } else if projected_w <= limit {
                         cur_w = projected_w;
@@ -2209,13 +2227,18 @@ impl TextEngine {
                         cur_line.extend(chunk);
                     } else {
                         flush_line(&mut cur_line, &mut cur_w, &mut wrapped_lines);
-                        let fresh_w = chunk_adv_sum
-                            + (chunk_len.saturating_sub(1) as f32) * letter_spacing;
+                        let fresh_w =
+                            chunk_adv_sum + (chunk_len.saturating_sub(1) as f32) * letter_spacing;
                         if fresh_w <= limit || chunk_len == 1 {
                             cur_w = fresh_w;
                             cur_line.extend(chunk);
                         } else {
-                            push_char_breaking(chunk, &mut cur_line, &mut cur_w, &mut wrapped_lines);
+                            push_char_breaking(
+                                chunk,
+                                &mut cur_line,
+                                &mut cur_w,
+                                &mut wrapped_lines,
+                            );
                         }
                     }
                 }
@@ -2514,10 +2537,7 @@ impl TextEngine {
         }
 
         let num_cols = columns.len().max(1);
-        let max_col_h = columns
-            .iter()
-            .map(|c| c.visual_h)
-            .fold(font_size, f32::max);
+        let max_col_h = columns.iter().map(|c| c.visual_h).fold(font_size, f32::max);
         let content_w = font_size + (num_cols.saturating_sub(1) as f32) * col_advance;
         let container_w = max_width
             .map(|w| w.max(content_w))
@@ -3061,7 +3081,9 @@ mod tests {
             ..Default::default()
         };
 
-        let bmp = engine.rasterize(&data).expect("horizontal rasterize failed");
+        let bmp = engine
+            .rasterize(&data)
+            .expect("horizontal rasterize failed");
         assert!(bmp.width > 40 && bmp.height > 40);
         assert_eq!(bmp.pixels.len(), (bmp.width * bmp.height * 4) as usize);
         let filled = count_nonzero_alpha(&bmp);
@@ -3331,7 +3353,10 @@ mod tests {
             .unwrap()
             .pos;
         let dist = ((rot[0] - north[0]).powi(2) + (rot[1] - north[1]).powi(2)).sqrt();
-        assert!((dist - 28.0).abs() < 1e-3, "rotate handle distance was {dist}");
+        assert!(
+            (dist - 28.0).abs() < 1e-3,
+            "rotate handle distance was {dist}"
+        );
         assert_eq!(geom0.box_corners_canvas().len(), 4);
     }
 
@@ -3354,8 +3379,10 @@ mod tests {
 
         // 命中测试：点击首字左半格 -> 0，右半格 -> 1（含旋转！）
         let c0 = &geom.lines[0].cells[0];
-        let left_pt = geom.local_to_canvas(c0.rect[0] + c0.rect[2] * 0.2, c0.rect[1] + c0.rect[3] * 0.5);
-        let right_pt = geom.local_to_canvas(c0.rect[0] + c0.rect[2] * 0.8, c0.rect[1] + c0.rect[3] * 0.5);
+        let left_pt =
+            geom.local_to_canvas(c0.rect[0] + c0.rect[2] * 0.2, c0.rect[1] + c0.rect[3] * 0.5);
+        let right_pt =
+            geom.local_to_canvas(c0.rect[0] + c0.rect[2] * 0.8, c0.rect[1] + c0.rect[3] * 0.5);
         assert_eq!(geom.hit_test_canvas(left_pt[0], left_pt[1]), 0);
         assert_eq!(geom.hit_test_canvas(right_pt[0], right_pt[1]), 1);
 
@@ -3414,8 +3441,10 @@ mod tests {
 
         // 竖排上半格 / 下半格命中测试
         let c0 = &geom.lines[0].cells[0]; // '甲' (0..3)
-        let top_pt = geom.local_to_canvas(c0.rect[0] + c0.rect[2] * 0.5, c0.rect[1] + c0.rect[3] * 0.2);
-        let bot_pt = geom.local_to_canvas(c0.rect[0] + c0.rect[2] * 0.5, c0.rect[1] + c0.rect[3] * 0.8);
+        let top_pt =
+            geom.local_to_canvas(c0.rect[0] + c0.rect[2] * 0.5, c0.rect[1] + c0.rect[3] * 0.2);
+        let bot_pt =
+            geom.local_to_canvas(c0.rect[0] + c0.rect[2] * 0.5, c0.rect[1] + c0.rect[3] * 0.8);
         assert_eq!(geom.hit_test_canvas(top_pt[0], top_pt[1]), 0);
         assert_eq!(geom.hit_test_canvas(bot_pt[0], bot_pt[1]), "甲".len());
 
@@ -3454,7 +3483,10 @@ mod tests {
 
         // word bounds
         assert_eq!(word_bounds_at(s, 2), (0, 5)); // "Hello"
-        assert_eq!(word_bounds_at(s, p_world), (p_world, p_world + "世界".len()));
+        assert_eq!(
+            word_bounds_at(s, p_world),
+            (p_world, p_world + "世界".len())
+        );
         let foo_pos = s.find("foo_bar").unwrap();
         assert_eq!(word_bounds_at(s, foo_pos + 3), (foo_pos, foo_pos + 7));
 

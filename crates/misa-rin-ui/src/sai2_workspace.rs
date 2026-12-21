@@ -8,6 +8,7 @@
 //!     unified 18-tool compact `tool_rail_cell` grid -> active tool options directly beneath tools.
 //!   - Lower scrollable pane: original `brush_quick_panel` with independent vertical scrolling.
 
+use crate::AppWindows;
 use crate::actions_panel::*;
 use crate::panels::{
     brush_quick_panel, brush_quick_panel_props, color_palettes_and_recent_section,
@@ -29,7 +30,6 @@ use crate::tool_bar::{
     text_size_popover_props, text_typography_popover, text_typography_popover_props,
     tool_rail_cell, tool_rail_cell_props, wand_options_inline, wand_options_inline_props,
 };
-use crate::AppWindows;
 use bern::prelude::*;
 use misa_rin_protocol::misarin::{self, CanvasTool, DialogKind};
 
@@ -1078,7 +1078,10 @@ pub fn sai2_smudge_options_panel(app: misarin::Client, #[session] draft: StudioD
 
 /// Liquify precision scale tracks (106×28 Size / Strength / Softness / Mix) in a crisp 2×2 grid.
 #[component]
-pub fn sai2_liquify_options_panel(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
+pub fn sai2_liquify_options_panel(
+    app: misarin::Client,
+    #[session] draft: StudioDraft,
+) -> impl View {
     ui! {
         Stack {
             if !draft.scrub_liquify_str_active {

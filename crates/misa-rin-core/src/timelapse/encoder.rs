@@ -9,7 +9,7 @@ use std::path::Path;
 
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 mod apple_ffi {
-    use std::ffi::{c_char, c_void, CString};
+    use std::ffi::{CString, c_char, c_void};
 
     unsafe extern "C" {
         fn misarin_apple_mp4_create(
@@ -50,7 +50,13 @@ mod apple_ffi {
     }
 
     impl AppleMp4Writer {
-        pub fn create(path: &str, width: u32, height: u32, fps: u32, bitrate: u32) -> Result<Self, String> {
+        pub fn create(
+            path: &str,
+            width: u32,
+            height: u32,
+            fps: u32,
+            bitrate: u32,
+        ) -> Result<Self, String> {
             let c_path = CString::new(path).map_err(|_| "输出路径包含非法空字符".to_string())?;
             let mut err_buf = [0 as c_char; 512];
             let handle = unsafe {
@@ -65,7 +71,10 @@ mod apple_ffi {
                 )
             };
             if handle.is_null() {
-                return Err(format!("Apple VideoToolbox 初始化失败: {}", read_err(&err_buf)));
+                return Err(format!(
+                    "Apple VideoToolbox 初始化失败: {}",
+                    read_err(&err_buf)
+                ));
             }
             Ok(Self { handle })
         }
@@ -82,13 +91,16 @@ mod apple_ffi {
                 )
             };
             if rc != 0 {
-                return Err(format!("Apple VideoToolbox 写入帧失败: {}", read_err(&err_buf)));
+                return Err(format!(
+                    "Apple VideoToolbox 写入帧失败: {}",
+                    read_err(&err_buf)
+                ));
             }
             Ok(())
         }
 
         #[allow(unused_mut)]
-    pub fn finish(mut self) -> Result<(), String> {
+        pub fn finish(mut self) -> Result<(), String> {
             let mut err_buf = [0 as c_char; 512];
             let h = std::mem::replace(&mut self.handle, std::ptr::null_mut());
             if h.is_null() {
@@ -96,7 +108,10 @@ mod apple_ffi {
             }
             let rc = unsafe { misarin_apple_mp4_finish(h, err_buf.as_mut_ptr(), err_buf.len()) };
             if rc != 0 {
-                return Err(format!("Apple VideoToolbox 封包失败: {}", read_err(&err_buf)));
+                return Err(format!(
+                    "Apple VideoToolbox 封包失败: {}",
+                    read_err(&err_buf)
+                ));
             }
             Ok(())
         }
@@ -114,7 +129,7 @@ mod apple_ffi {
 
 #[cfg(target_os = "windows")]
 mod win32_ffi {
-    use std::ffi::{c_char, c_void, CString};
+    use std::ffi::{CString, c_char, c_void};
 
     unsafe extern "C" {
         fn misarin_win32_mp4_create(
@@ -155,7 +170,13 @@ mod win32_ffi {
     }
 
     impl Win32Mp4Writer {
-        pub fn create(path: &str, width: u32, height: u32, fps: u32, bitrate: u32) -> Result<Self, String> {
+        pub fn create(
+            path: &str,
+            width: u32,
+            height: u32,
+            fps: u32,
+            bitrate: u32,
+        ) -> Result<Self, String> {
             let c_path = CString::new(path).map_err(|_| "输出路径包含非法空字符".to_string())?;
             let mut err_buf = [0 as c_char; 512];
             let handle = unsafe {
@@ -170,7 +191,10 @@ mod win32_ffi {
                 )
             };
             if handle.is_null() {
-                return Err(format!("Windows Media Foundation 初始化失败: {}", read_err(&err_buf)));
+                return Err(format!(
+                    "Windows Media Foundation 初始化失败: {}",
+                    read_err(&err_buf)
+                ));
             }
             Ok(Self { handle })
         }
@@ -187,13 +211,16 @@ mod win32_ffi {
                 )
             };
             if rc != 0 {
-                return Err(format!("Windows Media Foundation 写入帧失败: {}", read_err(&err_buf)));
+                return Err(format!(
+                    "Windows Media Foundation 写入帧失败: {}",
+                    read_err(&err_buf)
+                ));
             }
             Ok(())
         }
 
         #[allow(unused_mut)]
-    pub fn finish(mut self) -> Result<(), String> {
+        pub fn finish(mut self) -> Result<(), String> {
             let mut err_buf = [0 as c_char; 512];
             let h = std::mem::replace(&mut self.handle, std::ptr::null_mut());
             if h.is_null() {
@@ -201,7 +228,10 @@ mod win32_ffi {
             }
             let rc = unsafe { misarin_win32_mp4_finish(h, err_buf.as_mut_ptr(), err_buf.len()) };
             if rc != 0 {
-                return Err(format!("Windows Media Foundation 封包失败: {}", read_err(&err_buf)));
+                return Err(format!(
+                    "Windows Media Foundation 封包失败: {}",
+                    read_err(&err_buf)
+                ));
             }
             Ok(())
         }
@@ -228,7 +258,13 @@ mod linux_pipe {
     }
 
     impl LinuxPipeMp4Writer {
-        pub fn create(path: &str, width: u32, height: u32, fps: u32, _bitrate: u32) -> Result<Self, String> {
+        pub fn create(
+            path: &str,
+            width: u32,
+            height: u32,
+            fps: u32,
+            _bitrate: u32,
+        ) -> Result<Self, String> {
             let size_arg = format!("{width}x{height}");
             let fps_arg = fps.to_string();
 
@@ -236,15 +272,24 @@ mod linux_pipe {
             if let Ok(mut child) = Command::new("ffmpeg")
                 .args([
                     "-y",
-                    "-f", "rawvideo",
-                    "-pix_fmt", "rgba",
-                    "-s", &size_arg,
-                    "-r", &fps_arg,
-                    "-i", "-",
-                    "-c:v", "libx264",
-                    "-pix_fmt", "yuv420p",
-                    "-preset", "veryfast",
-                    "-movflags", "+faststart",
+                    "-f",
+                    "rawvideo",
+                    "-pix_fmt",
+                    "rgba",
+                    "-s",
+                    &size_arg,
+                    "-r",
+                    &fps_arg,
+                    "-i",
+                    "-",
+                    "-c:v",
+                    "libx264",
+                    "-pix_fmt",
+                    "yuv420p",
+                    "-preset",
+                    "veryfast",
+                    "-movflags",
+                    "+faststart",
                     path,
                 ])
                 .stdin(Stdio::piped())
@@ -260,23 +305,30 @@ mod linux_pipe {
             }
 
             // 2. 尝试 GStreamer (gst-launch-1.0)
-            let caps = format!(
-                "video/x-raw,format=RGBA,width={width},height={height},framerate={fps}/1"
-            );
+            let caps =
+                format!("video/x-raw,format=RGBA,width={width},height={height},framerate={fps}/1");
             if let Ok(mut child) = Command::new("gst-launch-1.0")
                 .args([
                     "-q",
                     "fdsrc",
-                    "!", "rawvideoparse", "format=rgba",
+                    "!",
+                    "rawvideoparse",
+                    "format=rgba",
                     &format!("width={width}"),
                     &format!("height={height}"),
                     &format!("framerate={fps}/1"),
-                    "!", "videoconvert",
-                    "!", &caps,
-                    "!", "videoconvert",
-                    "!", "x264enc",
-                    "!", "mp4mux",
-                    "!", "filesink",
+                    "!",
+                    "videoconvert",
+                    "!",
+                    &caps,
+                    "!",
+                    "videoconvert",
+                    "!",
+                    "x264enc",
+                    "!",
+                    "mp4mux",
+                    "!",
+                    "filesink",
                     &format!("location={path}"),
                 ])
                 .stdin(Stdio::piped())
@@ -291,7 +343,10 @@ mod linux_pipe {
                 });
             }
 
-            Err("Linux 导出 MP4 需要系统安装 ffmpeg 或 GStreamer（如 sudo apt install ffmpeg）".to_string())
+            Err(
+                "Linux 导出 MP4 需要系统安装 ffmpeg 或 GStreamer（如 sudo apt install ffmpeg）"
+                    .to_string(),
+            )
         }
 
         pub fn push_rgba(&mut self, rgba: &[u8]) -> Result<(), String> {
@@ -304,7 +359,7 @@ mod linux_pipe {
         }
 
         #[allow(unused_mut)]
-    pub fn finish(mut self) -> Result<(), String> {
+        pub fn finish(mut self) -> Result<(), String> {
             drop(self.stdin.take());
             if let Some(mut child) = self.child.take() {
                 let status = child
@@ -334,7 +389,8 @@ mod android_bridge {
     use std::sync::{Mutex, OnceLock};
 
     /// Android Kotlin 宿主通过 JNI 注册的编码回调槽，对接 `MediaCodec` + `MediaMuxer`。
-    pub type AndroidBeginFn = Box<dyn Fn(&str, u32, u32, u32, u32) -> Result<i64, String> + Send + Sync>;
+    pub type AndroidBeginFn =
+        Box<dyn Fn(&str, u32, u32, u32, u32) -> Result<i64, String> + Send + Sync>;
     pub type AndroidPushFn = Box<dyn Fn(i64, &[u8]) -> Result<(), String> + Send + Sync>;
     pub type AndroidFinishFn = Box<dyn Fn(i64) -> Result<(), String> + Send + Sync>;
     pub type AndroidAbortFn = Box<dyn Fn(i64) + Send + Sync>;
@@ -358,7 +414,13 @@ mod android_bridge {
     }
 
     impl AndroidMp4Writer {
-        pub fn create(path: &str, width: u32, height: u32, fps: u32, bitrate: u32) -> Result<Self, String> {
+        pub fn create(
+            path: &str,
+            width: u32,
+            height: u32,
+            fps: u32,
+            bitrate: u32,
+        ) -> Result<Self, String> {
             let cell = CALLBACKS.get_or_init(|| Mutex::new(None));
             let guard = cell.lock().unwrap_or_else(|e| e.into_inner());
             let Some(cb) = guard.as_ref() else {
@@ -378,7 +440,7 @@ mod android_bridge {
         }
 
         #[allow(unused_mut)]
-    pub fn finish(mut self) -> Result<(), String> {
+        pub fn finish(mut self) -> Result<(), String> {
             let h = std::mem::replace(&mut self.handle, 0);
             if h == 0 {
                 return Ok(());
@@ -421,12 +483,7 @@ pub struct PlatformMp4Writer {
 }
 
 impl PlatformMp4Writer {
-    pub fn create(
-        output_path: &Path,
-        width: u32,
-        height: u32,
-        fps: u32,
-    ) -> Result<Self, String> {
+    pub fn create(output_path: &Path, width: u32, height: u32, fps: u32) -> Result<Self, String> {
         let bitrate = ((width as u64) * (height as u64) * 5).clamp(2_000_000, 18_000_000) as u32;
         #[allow(unused_variables)]
         let path_str = output_path.to_string_lossy().into_owned();
@@ -452,13 +509,17 @@ impl PlatformMp4Writer {
         #[cfg(target_os = "linux")]
         {
             Ok(Self {
-                inner: linux_pipe::LinuxPipeMp4Writer::create(&path_str, width, height, fps, bitrate)?,
+                inner: linux_pipe::LinuxPipeMp4Writer::create(
+                    &path_str, width, height, fps, bitrate,
+                )?,
             })
         }
         #[cfg(target_os = "android")]
         {
             Ok(Self {
-                inner: android_bridge::AndroidMp4Writer::create(&path_str, width, height, fps, bitrate)?,
+                inner: android_bridge::AndroidMp4Writer::create(
+                    &path_str, width, height, fps, bitrate,
+                )?,
             })
         }
         #[cfg(target_family = "wasm")]

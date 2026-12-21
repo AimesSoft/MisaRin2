@@ -12,11 +12,11 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use base64::Engine as _;
 use image::ImageEncoder;
-use serde::{Deserialize, Serialize};
 use misa_rin_engine::brush_math::{
     CubicCurve, CurveCombineMode, DynamicsCurveOption, DynamicsSensorId, SensorCurveConfig,
     StrokeSampleInfo,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::rin::CanvasLayerBlendMode;
@@ -386,7 +386,8 @@ impl BrushDynamics {
             return 0.0;
         }
         let raw = if self.saturation.enabled {
-            self.saturation.compute_size_like_value(info, 0.0, 1.0, false)
+            self.saturation
+                .compute_size_like_value(info, 0.0, 1.0, false)
         } else {
             info.fuzzy_dab.clamp(0.0, 1.0)
         };
@@ -1102,11 +1103,20 @@ impl BrushPreset {
                 .unwrap_or(0.0),
             screentone_shape: BrushShape::from_u8(screentone_shape_index),
             ratio: json.get("ratio").and_then(Value::as_f64).unwrap_or(1.0),
-            hfade: json.get("hfade").and_then(Value::as_f64).unwrap_or(hardness),
-            vfade: json.get("vfade").and_then(Value::as_f64).unwrap_or(hardness),
+            hfade: json
+                .get("hfade")
+                .and_then(Value::as_f64)
+                .unwrap_or(hardness),
+            vfade: json
+                .get("vfade")
+                .and_then(Value::as_f64)
+                .unwrap_or(hardness),
             spikes: json.get("spikes").and_then(Value::as_u64).unwrap_or(2) as u32,
             density: json.get("density").and_then(Value::as_f64).unwrap_or(1.0),
-            randomness: json.get("randomness").and_then(Value::as_f64).unwrap_or(0.0),
+            randomness: json
+                .get("randomness")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0),
             use_auto_spacing: json
                 .get("useAutoSpacing")
                 .and_then(Value::as_bool)
@@ -1284,10 +1294,7 @@ impl BrushPreset {
                 .get("patternStrength")
                 .and_then(Value::as_f64)
                 .unwrap_or(0.5),
-            pattern_mode: json
-                .get("patternMode")
-                .and_then(Value::as_u64)
-                .unwrap_or(0) as u32,
+            pattern_mode: json.get("patternMode").and_then(Value::as_u64).unwrap_or(0) as u32,
             pattern_invert: json
                 .get("patternInvert")
                 .and_then(Value::as_bool)
@@ -1324,10 +1331,7 @@ impl BrushPreset {
                 .get("colorDynamicsEnabled")
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
-            hue_jitter: json
-                .get("hueJitter")
-                .and_then(Value::as_f64)
-                .unwrap_or(0.0),
+            hue_jitter: json.get("hueJitter").and_then(Value::as_f64).unwrap_or(0.0),
             saturation_jitter: json
                 .get("saturationJitter")
                 .and_then(Value::as_f64)
@@ -1390,10 +1394,7 @@ impl BrushPreset {
                 .get("smudgeRate")
                 .and_then(Value::as_f64)
                 .unwrap_or(0.5),
-            color_rate: json
-                .get("colorRate")
-                .and_then(Value::as_f64)
-                .unwrap_or(0.5),
+            color_rate: json.get("colorRate").and_then(Value::as_f64).unwrap_or(0.5),
             smudge_dulling: json
                 .get("smudgeDulling")
                 .and_then(Value::as_bool)
@@ -1787,7 +1788,10 @@ impl BrushPreset {
             && approx(a.masked_brush_hardness, b.masked_brush_hardness)
             && approx(a.masked_brush_ratio, b.masked_brush_ratio)
             && approx(a.masked_brush_rotation, b.masked_brush_rotation)
-            && approx(a.masked_brush_rotation_jitter, b.masked_brush_rotation_jitter)
+            && approx(
+                a.masked_brush_rotation_jitter,
+                b.masked_brush_rotation_jitter,
+            )
             && approx(a.masked_brush_scatter, b.masked_brush_scatter)
             && a.masked_brush_blend_mode == b.masked_brush_blend_mode
             && approx(a.masked_brush_opacity, b.masked_brush_opacity)
@@ -1993,12 +1997,12 @@ fn strip_brush_extension(mut s: String) -> String {
 fn strip_krita_sort_prefix(s: &str) -> &str {
     // 1. Standard Krita sorting prefix: `a)_`, `j)_`, `m)_`, `01)_`, `1)_`, `a) `, `01) `, etc.
     if let Some(paren_idx) = s.find(')') {
-        if (1..=3).contains(&paren_idx)
-            && s[..paren_idx].bytes().all(|b| b.is_ascii_alphanumeric())
+        if (1..=3).contains(&paren_idx) && s[..paren_idx].bytes().all(|b| b.is_ascii_alphanumeric())
         {
             let rest = &s[paren_idx + 1..];
             if rest.starts_with('_') || rest.starts_with(' ') || rest.starts_with('-') {
-                let after = rest.trim_start_matches(|c: char| c == '_' || c.is_whitespace() || c == '-');
+                let after =
+                    rest.trim_start_matches(|c: char| c == '_' || c.is_whitespace() || c == '-');
                 if !after.is_empty() {
                     return after;
                 }
@@ -2009,8 +2013,7 @@ fn strip_krita_sort_prefix(s: &str) -> &str {
     // 2. Sanitized Krita sorting prefix where `)_` became `__`: e.g. `a__`, `j__`, `1__`, `01__`.
     if let Some(dbl_idx) = s.find("__") {
         let prefix = &s[..dbl_idx];
-        let is_single_alpha =
-            prefix.len() == 1 && prefix.bytes().all(|b| b.is_ascii_alphabetic());
+        let is_single_alpha = prefix.len() == 1 && prefix.bytes().all(|b| b.is_ascii_alphabetic());
         let is_short_digits =
             (1..=2).contains(&prefix.len()) && prefix.bytes().all(|b| b.is_ascii_digit());
         if is_single_alpha || is_short_digits {
@@ -2670,7 +2673,8 @@ fn decode_text_shape_section(
         // Packages written by the editor use a single base64 run, often
         // several MiB long. Only older, wrapped exports need normalization.
         let codec = base64::engine::general_purpose::STANDARD;
-        codec.decode(section_bytes)
+        codec
+            .decode(section_bytes)
             .or_else(|error| {
                 let text = String::from_utf8_lossy(section_bytes);
                 if !text.contains(char::is_whitespace) {
@@ -2832,21 +2836,17 @@ fn decode_text_package(bytes: &[u8], normalize_crlf: bool) -> Result<BrushPackag
         }
     }
 
-    let resolved_shape_type = shape_type
-        .or(config_shape_type)
-        .or_else(|| {
-            config_shape_file
-                .as_deref()
-                .and_then(BrushShapeFileType::from_path)
-        });
+    let resolved_shape_type = shape_type.or(config_shape_type).or_else(|| {
+        config_shape_file
+            .as_deref()
+            .and_then(BrushShapeFileType::from_path)
+    });
     let resolved_shape_file = shape_file_name.or(config_shape_file);
-    let resolved_masked_shape_type = masked_shape_type
-        .or(config_masked_shape_type)
-        .or_else(|| {
-            config_masked_shape_file
-                .as_deref()
-                .and_then(BrushShapeFileType::from_path)
-        });
+    let resolved_masked_shape_type = masked_shape_type.or(config_masked_shape_type).or_else(|| {
+        config_masked_shape_file
+            .as_deref()
+            .and_then(BrushShapeFileType::from_path)
+    });
     let resolved_masked_shape_file = masked_shape_file_name.or(config_masked_shape_file);
     let resolved_loc_file = localization_file_name.or_else(|| {
         config
@@ -2993,9 +2993,8 @@ fn encode_text_package(
     let mut config = preset.to_json_map();
     config.insert("formatVersion".into(), Value::from(1));
 
-    let resolved_shape_type = shape_type.or_else(|| {
-        shape_file_name.and_then(BrushShapeFileType::from_path)
-    });
+    let resolved_shape_type =
+        shape_type.or_else(|| shape_file_name.and_then(BrushShapeFileType::from_path));
     let resolved_shape_name = if shape_bytes.is_some() {
         Some(
             shape_file_name
@@ -3012,9 +3011,8 @@ fn encode_text_package(
         config.insert("shapeType".into(), Value::String(st.as_str().to_string()));
     }
 
-    let resolved_masked_type = masked_shape_type.or_else(|| {
-        masked_shape_file_name.and_then(BrushShapeFileType::from_path)
-    });
+    let resolved_masked_type = masked_shape_type
+        .or_else(|| masked_shape_file_name.and_then(BrushShapeFileType::from_path));
     let mut resolved_masked_name = if masked_shape_bytes.is_some() {
         Some(
             masked_shape_file_name
@@ -3042,17 +3040,18 @@ fn encode_text_package(
     let mut resolved_loc_file = localization_file_name.map(ToString::to_string);
     if let Some(table) = localizations {
         if !table.entries.is_empty() {
-            let loc_name = resolved_loc_file
-                .get_or_insert_with(|| DEFAULT_LOCALIZATION_FILE_NAME.to_string());
-            config.insert(LOCALIZATION_FILE_KEY.into(), Value::String(loc_name.clone()));
+            let loc_name =
+                resolved_loc_file.get_or_insert_with(|| DEFAULT_LOCALIZATION_FILE_NAME.to_string());
+            config.insert(
+                LOCALIZATION_FILE_KEY.into(),
+                Value::String(loc_name.clone()),
+            );
         }
     }
 
     let json_text = serde_json::to_string_pretty(&Value::Object(config))?;
-    let mut sections: Vec<(String, Vec<u8>)> = vec![(
-        BRUSH_CONFIG_FILE_NAME.to_string(),
-        json_text.into_bytes(),
-    )];
+    let mut sections: Vec<(String, Vec<u8>)> =
+        vec![(BRUSH_CONFIG_FILE_NAME.to_string(), json_text.into_bytes())];
 
     if let (Some(table), Some(loc_file)) = (localizations, resolved_loc_file) {
         if !table.entries.is_empty() {
@@ -3115,9 +3114,8 @@ fn encode_zip_package(
     let mut config = preset.to_json_map();
     config.insert("formatVersion".into(), Value::from(1));
 
-    let resolved_shape_type = shape_type.or_else(|| {
-        shape_file_name.and_then(BrushShapeFileType::from_path)
-    });
+    let resolved_shape_type =
+        shape_type.or_else(|| shape_file_name.and_then(BrushShapeFileType::from_path));
     let resolved_shape_name = if shape_bytes.is_some() {
         Some(
             shape_file_name
@@ -3134,9 +3132,8 @@ fn encode_zip_package(
         config.insert("shapeType".into(), Value::String(st.as_str().to_string()));
     }
 
-    let resolved_masked_type = masked_shape_type.or_else(|| {
-        masked_shape_file_name.and_then(BrushShapeFileType::from_path)
-    });
+    let resolved_masked_type = masked_shape_type
+        .or_else(|| masked_shape_file_name.and_then(BrushShapeFileType::from_path));
     let mut resolved_masked_name = if masked_shape_bytes.is_some() {
         Some(
             masked_shape_file_name
@@ -3164,9 +3161,12 @@ fn encode_zip_package(
     let mut resolved_loc_file = localization_file_name.map(ToString::to_string);
     if let Some(table) = localizations {
         if !table.entries.is_empty() {
-            let loc_name = resolved_loc_file
-                .get_or_insert_with(|| DEFAULT_LOCALIZATION_FILE_NAME.to_string());
-            config.insert(LOCALIZATION_FILE_KEY.into(), Value::String(loc_name.clone()));
+            let loc_name =
+                resolved_loc_file.get_or_insert_with(|| DEFAULT_LOCALIZATION_FILE_NAME.to_string());
+            config.insert(
+                LOCALIZATION_FILE_KEY.into(),
+                Value::String(loc_name.clone()),
+            );
         }
     }
 
@@ -3264,7 +3264,8 @@ fn resize_alpha_if_needed(
     let Some(t) = target.filter(|&s| s > 0 && (s != width || s != height)) else {
         return (width, height, alpha, rgba);
     };
-    let resized_alpha = if let Some(img) = image::GrayImage::from_raw(width, height, alpha.clone()) {
+    let resized_alpha = if let Some(img) = image::GrayImage::from_raw(width, height, alpha.clone())
+    {
         image::imageops::resize(&img, t, t, image::imageops::FilterType::Triangle).into_raw()
     } else {
         return (width, height, alpha, rgba);
@@ -3344,10 +3345,7 @@ pub fn rasterize_brush_shape(
                 }
                 if let Some(ref mut buf) = rgba_out {
                     buf.push(
-                        ((a as u32) << 24)
-                            | ((r as u32) << 16)
-                            | ((g as u32) << 8)
-                            | (b as u32),
+                        ((a as u32) << 24) | ((r as u32) << 16) | ((g as u32) << 8) | (b as u32),
                     );
                 }
             }
@@ -3372,8 +3370,8 @@ pub fn rasterize_brush_shape(
             let mut pixmap = resvg::tiny_skia::Pixmap::new(raster_size, raster_size)
                 .ok_or_else(|| FormatError::InvalidData("无法创建 SVG 笔尖栅格缓冲".into()))?;
             let transform = if src.width() > 0.0 && src.height() > 0.0 {
-                let scale = (raster_size as f32 / src.width())
-                    .min(raster_size as f32 / src.height());
+                let scale =
+                    (raster_size as f32 / src.width()).min(raster_size as f32 / src.height());
                 let dx = (raster_size as f32 - src.width() * scale) * 0.5;
                 let dy = (raster_size as f32 - src.height() * scale) * 0.5;
                 resvg::tiny_skia::Transform::from_scale(scale, scale).post_translate(dx, dy)
@@ -3463,7 +3461,8 @@ fn blur_alpha_3x3(src: &[u8], width: usize, height: usize) -> Vec<u8> {
                     count += 1;
                 }
             }
-            out[y * width + x] = ((sum as f64 / count.max(1) as f64).round()).clamp(0.0, 255.0) as u8;
+            out[y * width + x] =
+                ((sum as f64 / count.max(1) as f64).round()).clamp(0.0, 255.0) as u8;
         }
     }
     out
@@ -3498,7 +3497,10 @@ impl BrushTipAsset {
             file = fs::read(path)?;
             &file
         } else {
-            return Err(FormatError::NotFound(format!("笔尖缺少数据来源: {}", self.shape.id)));
+            return Err(FormatError::NotFound(format!(
+                "笔尖缺少数据来源: {}",
+                self.shape.id
+            )));
         };
         let raster = rasterize_brush_shape(&self.shape.id, bytes, self.shape.file_type, self.size)?;
         Ok(self.raster.get_or_init(|| raster))
@@ -3516,10 +3518,7 @@ pub struct BrushShapeLibrary {
 
 impl BrushShapeLibrary {
     /// 从指定内置笔尖目录（如 `assets/brush_shapes`）与可选用户笔尖目录加载。
-    pub fn load(
-        builtin_shapes_dir: Option<&Path>,
-        user_shapes_dir: Option<&Path>,
-    ) -> Result<Self> {
+    pub fn load(builtin_shapes_dir: Option<&Path>, user_shapes_dir: Option<&Path>) -> Result<Self> {
         #[cfg(not(target_family = "wasm"))]
         let shape_directory = user_shapes_dir.map(Path::to_path_buf);
         #[cfg(target_family = "wasm")]
@@ -3548,10 +3547,22 @@ impl BrushShapeLibrary {
         {
             let _ = (builtin_shapes_dir, user_shapes_dir);
             const EMBEDDED_SHAPES: &[(&str, &[u8])] = &[
-                ("circle", include_bytes!("../../../assets/brush_shapes/circle.svg")),
-                ("square", include_bytes!("../../../assets/brush_shapes/square.svg")),
-                ("star", include_bytes!("../../../assets/brush_shapes/star.svg")),
-                ("triangle", include_bytes!("../../../assets/brush_shapes/triangle.svg")),
+                (
+                    "circle",
+                    include_bytes!("../../../assets/brush_shapes/circle.svg"),
+                ),
+                (
+                    "square",
+                    include_bytes!("../../../assets/brush_shapes/square.svg"),
+                ),
+                (
+                    "star",
+                    include_bytes!("../../../assets/brush_shapes/star.svg"),
+                ),
+                (
+                    "triangle",
+                    include_bytes!("../../../assets/brush_shapes/triangle.svg"),
+                ),
             ];
             for &(id, bytes) in EMBEDDED_SHAPES {
                 lib.shapes.push(BrushShapeDefinition {
@@ -3562,7 +3573,8 @@ impl BrushShapeLibrary {
                     file_path: None,
                     built_in_shape: BrushShape::from_id(id),
                 });
-                lib.embedded_bytes.insert(id.to_string(), Arc::new(bytes.to_vec()));
+                lib.embedded_bytes
+                    .insert(id.to_string(), Arc::new(bytes.to_vec()));
             }
         }
         lib.shapes.sort_by(|a, b| a.name.cmp(&b.name));
@@ -3647,7 +3659,8 @@ impl BrushShapeLibrary {
             }
             final_id = format!("{sanitized}_{suffix}");
         }
-        self.embedded_bytes.insert(final_id.clone(), Arc::new(bytes));
+        self.embedded_bytes
+            .insert(final_id.clone(), Arc::new(bytes));
         self.shapes.push(BrushShapeDefinition {
             id: final_id.clone(),
             name: title_case_id(&final_id),
@@ -3723,7 +3736,11 @@ impl BrushShapeLibrary {
 
     /// 取得可按需解码的笔尖，不读取文件或分配像素。
     pub fn tip_asset(&mut self, id: &str, size: Option<u32>) -> Result<&Arc<BrushTipAsset>> {
-        if self.raster_cache.get(id).is_none_or(|entry| entry.size != size) {
+        if self
+            .raster_cache
+            .get(id)
+            .is_none_or(|entry| entry.size != size)
+        {
             let shape = self
                 .resolve(id)
                 .ok_or_else(|| FormatError::NotFound(format!("未找到笔尖: {id}")))?;
@@ -3836,17 +3853,44 @@ impl BrushLibrary {
         {
             let _ = builtin_brushes_dir;
             const EMBEDDED_BRUSHES: &[(&str, &[u8])] = &[
-                ("pencil.mrb", include_bytes!("../../../assets/brushes/pencil.mrb")),
+                (
+                    "pencil.mrb",
+                    include_bytes!("../../../assets/brushes/pencil.mrb"),
+                ),
                 ("cel.mrb", include_bytes!("../../../assets/brushes/cel.mrb")),
                 ("pen.mrb", include_bytes!("../../../assets/brushes/pen.mrb")),
-                ("sumi_e.mrb", include_bytes!("../../../assets/brushes/sumi_e.mrb")),
-                ("chalk.mrb", include_bytes!("../../../assets/brushes/chalk.mrb")),
-                ("screentone.mrb", include_bytes!("../../../assets/brushes/screentone.mrb")),
-                ("pixel.mrb", include_bytes!("../../../assets/brushes/pixel.mrb")),
-                ("triangle.mrb", include_bytes!("../../../assets/brushes/triangle.mrb")),
-                ("square.mrb", include_bytes!("../../../assets/brushes/square.mrb")),
-                ("star.mrb", include_bytes!("../../../assets/brushes/star.mrb")),
-                ("foam.mrb", include_bytes!("../../../assets/brushes/foam.mrb")),
+                (
+                    "sumi_e.mrb",
+                    include_bytes!("../../../assets/brushes/sumi_e.mrb"),
+                ),
+                (
+                    "chalk.mrb",
+                    include_bytes!("../../../assets/brushes/chalk.mrb"),
+                ),
+                (
+                    "screentone.mrb",
+                    include_bytes!("../../../assets/brushes/screentone.mrb"),
+                ),
+                (
+                    "pixel.mrb",
+                    include_bytes!("../../../assets/brushes/pixel.mrb"),
+                ),
+                (
+                    "triangle.mrb",
+                    include_bytes!("../../../assets/brushes/triangle.mrb"),
+                ),
+                (
+                    "square.mrb",
+                    include_bytes!("../../../assets/brushes/square.mrb"),
+                ),
+                (
+                    "star.mrb",
+                    include_bytes!("../../../assets/brushes/star.mrb"),
+                ),
+                (
+                    "foam.mrb",
+                    include_bytes!("../../../assets/brushes/foam.mrb"),
+                ),
             ];
             for &(file_name, bytes) in EMBEDDED_BRUSHES {
                 if let Ok(pkg) = BrushPackageCodec::decode(bytes) {
@@ -3886,9 +3930,10 @@ impl BrushLibrary {
             let mut used_ids: HashSet<_> = base_presets.keys().cloned().collect();
             let mut used_names: HashSet<_> = presets.iter().map(|p| p.name.clone()).collect();
             for batch in user_files.chunks(8) {
-                let decoded: Vec<_> = batch.par_iter().map(|path| {
-                    BrushPackageCodec::decode(&fs::read(path).ok()?).ok()
-                }).collect();
+                let decoded: Vec<_> = batch
+                    .par_iter()
+                    .map(|path| BrushPackageCodec::decode(&fs::read(path).ok()?).ok())
+                    .collect();
                 for (path, package) in batch.iter().zip(decoded) {
                     let Some(pkg) = package else { continue };
                     let mut preset = pkg.preset.sanitized();
@@ -3953,7 +3998,9 @@ impl BrushLibrary {
     pub fn apply_state_json(&mut self, bytes: &[u8]) -> Result<()> {
         let root: Value = serde_json::from_slice(bytes)?;
         let Some(obj) = root.as_object() else {
-            return Err(FormatError::InvalidData("brush_library.json 根节点必须为对象".into()));
+            return Err(FormatError::InvalidData(
+                "brush_library.json 根节点必须为对象".into(),
+            ));
         };
         if let Some(overrides_obj) = obj.get("overrides").and_then(Value::as_object) {
             for (id, val) in overrides_obj {
@@ -3992,7 +4039,11 @@ impl BrushLibrary {
                 }
                 if let Some(idx) = self.presets.iter().position(|p| p.id == *id) {
                     self.presets[idx] = preset.clone();
-                    if self.base_presets.get(id).is_some_and(|b| b.is_same_as(&preset)) {
+                    if self
+                        .base_presets
+                        .get(id)
+                        .is_some_and(|b| b.is_same_as(&preset))
+                    {
                         self.overrides.remove(id);
                     } else {
                         self.overrides.insert(id.clone(), preset);
@@ -4234,8 +4285,7 @@ impl BrushLibrary {
     /// 直接从内存 `.abr` 字节转换并导入全部笔刷到笔刷库（WASM 与桌面端通用）。
     pub fn import_abr_bytes(&mut self, bytes: &[u8], file_name: &str) -> Result<Vec<BrushPreset>> {
         let mut used_ids: HashSet<String> = self.base_presets.keys().cloned().collect();
-        let mut used_names: HashSet<String> =
-            self.presets.iter().map(|p| p.name.clone()).collect();
+        let mut used_names: HashSet<String> = self.presets.iter().map(|p| p.name.clone()).collect();
         let file_name_opt = (!file_name.trim().is_empty()).then_some(file_name);
         let converted =
             convert_abr_bytes_to_mrb(bytes, file_name_opt, &mut used_ids, &mut used_names)?;
@@ -4263,7 +4313,8 @@ impl BrushLibrary {
                 {
                     self.overrides.remove(&sanitized.id);
                 } else {
-                    self.overrides.insert(sanitized.id.clone(), sanitized.clone());
+                    self.overrides
+                        .insert(sanitized.id.clone(), sanitized.clone());
                 }
                 self.save_state_best_effort();
                 return Ok(sanitized);
@@ -4506,11 +4557,8 @@ pub fn convert_abr_bytes_to_mrb(
     used_ids: &mut HashSet<String>,
     used_names: &mut HashSet<String>,
 ) -> Result<AbrNativeConversionResult> {
-    let abr_data = crate::abr::abr_decode(
-        abr_bytes.to_vec(),
-        file_name.map(ToString::to_string),
-    )
-    .map_err(FormatError::InvalidData)?;
+    let abr_data = crate::abr::abr_decode(abr_bytes.to_vec(), file_name.map(ToString::to_string))
+        .map_err(FormatError::InvalidData)?;
 
     if abr_data.tips.is_empty() {
         return Err(FormatError::InvalidData("ABR 中没有可导入的笔刷".into()));
@@ -4634,8 +4682,9 @@ fn encode_alpha_mask_png(mask: &[u8], width: u32, height: u32) -> Result<Vec<u8>
 }
 
 fn shape_bytes_equal(a: &[u8], b: &[u8], file_type: BrushShapeFileType) -> bool {
-    a == b || (file_type == BrushShapeFileType::Svg
-        && normalize_line_endings(a).trim_ascii() == normalize_line_endings(b).trim_ascii())
+    a == b
+        || (file_type == BrushShapeFileType::Svg
+            && normalize_line_endings(a).trim_ascii() == normalize_line_endings(b).trim_ascii())
 }
 
 fn normalize_line_endings(bytes: &[u8]) -> Vec<u8> {
@@ -4982,15 +5031,15 @@ mod tests {
             rasterize_brush_shape("color_png", &color_png, BrushShapeFileType::Png, None)
                 .expect("rasterize color png");
         assert_eq!(png_color_raster.alpha, vec![200, 100]);
-        assert_eq!(
-            png_color_raster.rgba,
-            Some(vec![0xC8FF_0000, 0x6400_00FF])
-        );
+        assert_eq!(png_color_raster.rgba, Some(vec![0xC8FF_0000, 0x6400_00FF]));
     }
 
     #[test]
     fn clean_imported_brush_name_handles_krita_mypaint_and_sanitized_ids() {
-        assert_eq!(clean_imported_brush_name("a)_Eraser_Circle"), "Eraser Circle");
+        assert_eq!(
+            clean_imported_brush_name("a)_Eraser_Circle"),
+            "Eraser Circle"
+        );
         assert_eq!(
             clean_imported_brush_name("j)_WaterC_Basic_Lines-Dry"),
             "Watercolor Basic Lines-Dry"
@@ -5003,7 +5052,10 @@ mod tests {
             clean_imported_brush_name("c)_Pencil_1_Sketch_(mypaint)"),
             "Pencil 1 Sketch"
         );
-        assert_eq!(clean_imported_brush_name("a__Eraser_Circle"), "Eraser Circle");
+        assert_eq!(
+            clean_imported_brush_name("a__Eraser_Circle"),
+            "Eraser Circle"
+        );
         assert_eq!(
             clean_imported_brush_name("c__Pencil_1_Sketch__mypaint_"),
             "Pencil 1 Sketch"
@@ -5046,15 +5098,33 @@ mod tests {
         assert_eq!(table.len(), 3);
 
         // 5-locale exact match on raw key
-        assert_eq!(table.resolve("a)_Eraser_Circle", "zh-Hans"), Some("圆形橡皮擦"));
-        assert_eq!(table.resolve("a)_Eraser_Circle", "zh-Hant"), Some("圓形橡皮擦"));
-        assert_eq!(table.resolve("a)_Eraser_Circle", "en"), Some("Circle Eraser"));
-        assert_eq!(table.resolve("a)_Eraser_Circle", "ja"), Some("円形消しゴム"));
+        assert_eq!(
+            table.resolve("a)_Eraser_Circle", "zh-Hans"),
+            Some("圆形橡皮擦")
+        );
+        assert_eq!(
+            table.resolve("a)_Eraser_Circle", "zh-Hant"),
+            Some("圓形橡皮擦")
+        );
+        assert_eq!(
+            table.resolve("a)_Eraser_Circle", "en"),
+            Some("Circle Eraser")
+        );
+        assert_eq!(
+            table.resolve("a)_Eraser_Circle", "ja"),
+            Some("円形消しゴム")
+        );
         assert_eq!(table.resolve("a)_Eraser_Circle", "ko"), Some("원형 지우개"));
 
         // Sanitized ID match (legacy installed .mrb on disk)
-        assert_eq!(table.resolve("a__Eraser_Circle", "zh-Hans"), Some("圆形橡皮擦"));
-        assert_eq!(table.resolve("a__Eraser_Circle", "en"), Some("Circle Eraser"));
+        assert_eq!(
+            table.resolve("a__Eraser_Circle", "zh-Hans"),
+            Some("圆形橡皮擦")
+        );
+        assert_eq!(
+            table.resolve("a__Eraser_Circle", "en"),
+            Some("Circle Eraser")
+        );
         assert_eq!(
             table.resolve("c__Pencil_1_Sketch__mypaint_", "zh-Hans"),
             Some("素描铅笔 1")
@@ -5085,10 +5155,8 @@ mod tests {
         assert_eq!(table.resolve("Eraser Circle", "ko"), Some("원형 지우개"));
 
         // Integration with BrushLibrary::display_name_for + live locale switching
-        let temp_dir = std::env::temp_dir().join(format!(
-            "misarin_pack_loc_test_{}",
-            std::process::id()
-        ));
+        let temp_dir =
+            std::env::temp_dir().join(format!("misarin_pack_loc_test_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&temp_dir);
         let mut lib = BrushLibrary::load(
             Path::new("/nonexistent_builtin_brushes"),
@@ -5105,8 +5173,14 @@ mod tests {
             pack_id: Some("classic-collection-brushes".to_string()),
             ..BrushPreset::default()
         };
-        assert_eq!(lib.display_name_for(&legacy_preset, "zh-Hans"), "圆形橡皮擦");
-        assert_eq!(lib.display_name_for(&legacy_preset, "zh-Hant"), "圓形橡皮擦");
+        assert_eq!(
+            lib.display_name_for(&legacy_preset, "zh-Hans"),
+            "圆形橡皮擦"
+        );
+        assert_eq!(
+            lib.display_name_for(&legacy_preset, "zh-Hant"),
+            "圓形橡皮擦"
+        );
         assert_eq!(lib.display_name_for(&legacy_preset, "en"), "Circle Eraser");
         assert_eq!(lib.display_name_for(&legacy_preset, "ja"), "円形消しゴム");
         assert_eq!(lib.display_name_for(&legacy_preset, "ko"), "원형 지우개");
@@ -5131,7 +5205,10 @@ mod tests {
             pack_id: None,
             ..BrushPreset::default()
         };
-        assert_eq!(lib.display_name_for(&standalone_raw, "en"), "Pencil 1 Sketch");
+        assert_eq!(
+            lib.display_name_for(&standalone_raw, "en"),
+            "Pencil 1 Sketch"
+        );
 
         // Builtin preset whose name was previously saved as localized default name still switches language
         let mut builtin_saved_zh = BrushPreset {

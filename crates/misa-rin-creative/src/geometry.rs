@@ -147,7 +147,11 @@ impl PerspectiveGuide {
     }
 
     /// 命中检测灭点手柄。
-    pub fn hit_test_handle(&self, board_local: Point2, hit_radius: f64) -> Option<PerspectiveHandle> {
+    pub fn hit_test_handle(
+        &self,
+        board_local: Point2,
+        hit_radius: f64,
+    ) -> Option<PerspectiveHandle> {
         if !self.visible || self.mode == PerspectiveGuideMode::Off {
             return None;
         }
@@ -173,7 +177,11 @@ impl PerspectiveGuide {
     }
 
     /// 开始拖拽灭点手柄。
-    pub fn pointer_down(&mut self, board_local: Point2, hit_radius: f64) -> Option<PerspectiveHandle> {
+    pub fn pointer_down(
+        &mut self,
+        board_local: Point2,
+        hit_radius: f64,
+    ) -> Option<PerspectiveHandle> {
         let hit = self.hit_test_handle(board_local, hit_radius)?;
         self.active_handle = Some(hit);
         Some(hit)
@@ -282,7 +290,11 @@ impl PerspectiveGuide {
     }
 
     /// 生成透视辅助线渲染线段列表（含地平线与各灭点向画布四角及中心发散的射线）。
-    pub fn generate_guide_lines(&self, canvas_width: f64, canvas_height: f64) -> Vec<GuideLineSegment> {
+    pub fn generate_guide_lines(
+        &self,
+        canvas_width: f64,
+        canvas_height: f64,
+    ) -> Vec<GuideLineSegment> {
         if !self.visible || self.mode == PerspectiveGuideMode::Off {
             return Vec::new();
         }
@@ -536,7 +548,11 @@ impl CurvePenPath {
     }
 
     /// 根据起止点与拖拽偏移计算二次贝塞尔控制点（1:1 对应 `_computeCurveControlPoint`）。
-    pub fn compute_quadratic_control_point(start: Point2, end: Point2, drag_delta: Point2) -> Point2 {
+    pub fn compute_quadratic_control_point(
+        start: Point2,
+        end: Point2,
+        drag_delta: Point2,
+    ) -> Point2 {
         if drag_delta.length_squared() < 1e-6 {
             Point2::new((start.x + end.x) * 0.5, (start.y + end.y) * 0.5)
         } else {
@@ -704,12 +720,12 @@ impl CurvePenPath {
                     }
                 }
                 CurveInterpolationMode::CubicBezier => {
-                    let c1 = p1.handle_out.unwrap_or_else(|| {
-                        p1.position.lerp(p2.position, 1.0 / 3.0)
-                    });
-                    let c2 = p2.handle_in.unwrap_or_else(|| {
-                        p1.position.lerp(p2.position, 2.0 / 3.0)
-                    });
+                    let c1 = p1
+                        .handle_out
+                        .unwrap_or_else(|| p1.position.lerp(p2.position, 1.0 / 3.0));
+                    let c2 = p2
+                        .handle_in
+                        .unwrap_or_else(|| p1.position.lerp(p2.position, 2.0 / 3.0));
                     for k in start_k..=SUB_STEPS {
                         let t = k as f64 / SUB_STEPS as f64;
                         let pos = eval_cubic(p1.position, c1, c2, p2.position, t);
@@ -929,7 +945,10 @@ impl Rect2D {
 
     #[inline]
     pub fn center(&self) -> Point2 {
-        Point2::new((self.left + self.right) * 0.5, (self.top + self.bottom) * 0.5)
+        Point2::new(
+            (self.left + self.right) * 0.5,
+            (self.top + self.bottom) * 0.5,
+        )
     }
 
     #[inline]
@@ -1012,7 +1031,10 @@ impl ShapeGenerator {
                 let ry = bounds.height() * 0.5;
                 for i in 0..=Self::ELLIPSE_SEGMENTS {
                     let t = (i as f64 / Self::ELLIPSE_SEGMENTS as f64) * 2.0 * PI;
-                    points.push(Point2::new(center.x + rx * t.cos(), center.y + ry * t.sin()));
+                    points.push(Point2::new(
+                        center.x + rx * t.cos(),
+                        center.y + ry * t.sin(),
+                    ));
                 }
                 points
             }
@@ -1401,10 +1423,16 @@ impl FreeTransformState {
     /// `T(translation) * T(pivot) * R(rotation) * S(scale) * T(-pivot)`。
     pub fn matrix(&self) -> Affine2D {
         Affine2D::translation(self.translation.x, self.translation.y)
-            .mul(Affine2D::translation(self.pivot_local.x, self.pivot_local.y))
+            .mul(Affine2D::translation(
+                self.pivot_local.x,
+                self.pivot_local.y,
+            ))
             .mul(Affine2D::rotation(self.rotation))
             .mul(Affine2D::scale(self.scale_x, self.scale_y))
-            .mul(Affine2D::translation(-self.pivot_local.x, -self.pivot_local.y))
+            .mul(Affine2D::translation(
+                -self.pivot_local.x,
+                -self.pivot_local.y,
+            ))
     }
 
     pub fn inverse_matrix(&self) -> Option<Affine2D> {
@@ -1414,8 +1442,7 @@ impl FreeTransformState {
     /// 供画布渲染后端采样的 `board -> source` 4x4 列主序矩阵。
     pub fn board_to_source_mat4(&self) -> Option<[f32; 16]> {
         let inv = self.inverse_matrix()?;
-        let board_to_source =
-            Affine2D::translation(self.bounds.left, self.bounds.top).mul(inv);
+        let board_to_source = Affine2D::translation(self.bounds.left, self.bounds.top).mul(inv);
         Some(board_to_source.to_mat4_col_major_f32())
     }
 
@@ -1668,7 +1695,10 @@ impl FreeTransformState {
                     Affine2D::translation(self.pivot_local.x, self.pivot_local.y)
                         .mul(Affine2D::rotation(session.initial_rotation))
                         .mul(Affine2D::scale(next_sx, next_sy))
-                        .mul(Affine2D::translation(-self.pivot_local.x, -self.pivot_local.y));
+                        .mul(Affine2D::translation(
+                            -self.pivot_local.x,
+                            -self.pivot_local.y,
+                        ));
                 let fixed_transformed = without_translation.transform_point(fixed_local);
                 self.translation = fixed_board.sub(fixed_transformed);
                 self.scale_x = next_sx;
@@ -1816,23 +1846,30 @@ mod tests {
         let start = Point2::new(10.0, 10.0);
         let end = Point2::new(110.0, 60.0);
 
-        let rect_stroke = ShapeGenerator::build_stroke_points(start, end, ShapeToolVariant::Rectangle, false);
+        let rect_stroke =
+            ShapeGenerator::build_stroke_points(start, end, ShapeToolVariant::Rectangle, false);
         assert_eq!(rect_stroke.len(), 5);
-        let rect_fill = ShapeGenerator::build_fill_polygon(start, end, ShapeToolVariant::Rectangle, true);
+        let rect_fill =
+            ShapeGenerator::build_fill_polygon(start, end, ShapeToolVariant::Rectangle, true);
         assert_eq!(rect_fill.len(), 4);
         assert!((rect_fill[2].x - rect_fill[0].x - (rect_fill[2].y - rect_fill[0].y)).abs() < 1e-6);
 
-        let ellipse_stroke = ShapeGenerator::build_stroke_points(start, end, ShapeToolVariant::Ellipse, false);
+        let ellipse_stroke =
+            ShapeGenerator::build_stroke_points(start, end, ShapeToolVariant::Ellipse, false);
         assert_eq!(ellipse_stroke.len(), ShapeGenerator::ELLIPSE_SEGMENTS + 1);
-        let ellipse_fill = ShapeGenerator::build_fill_polygon(start, end, ShapeToolVariant::Ellipse, false);
+        let ellipse_fill =
+            ShapeGenerator::build_fill_polygon(start, end, ShapeToolVariant::Ellipse, false);
         assert_eq!(ellipse_fill.len(), ShapeGenerator::ELLIPSE_SEGMENTS);
 
-        let tri_stroke = ShapeGenerator::build_stroke_points(start, end, ShapeToolVariant::Triangle, true);
+        let tri_stroke =
+            ShapeGenerator::build_stroke_points(start, end, ShapeToolVariant::Triangle, true);
         assert_eq!(tri_stroke.len(), 4);
-        let tri_fill = ShapeGenerator::build_fill_polygon(start, end, ShapeToolVariant::Triangle, true);
+        let tri_fill =
+            ShapeGenerator::build_fill_polygon(start, end, ShapeToolVariant::Triangle, true);
         assert_eq!(tri_fill.len(), 3);
 
-        let line_stroke = ShapeGenerator::build_stroke_points(start, end, ShapeToolVariant::Line, true);
+        let line_stroke =
+            ShapeGenerator::build_stroke_points(start, end, ShapeToolVariant::Line, true);
         assert_eq!(line_stroke.len(), 2);
         let line_quad = ShapeGenerator::build_line_quad(line_stroke[0], line_stroke[1], 4.0);
         assert_eq!(line_quad.len(), 4);

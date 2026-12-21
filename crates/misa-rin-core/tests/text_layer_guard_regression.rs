@@ -11,9 +11,9 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 use misa_rin_core::{
+    MisaRinEngine,
     core_state::{DEVICE_MOUSE, POINTER_DOWN, POINTER_HOVER, POINTER_MOVE, POINTER_UP},
     native_bridge::{misarin_bridge_pointer_event_ext, misarin_bridge_set_canvas_viewport},
-    MisaRinEngine,
 };
 use misa_rin_protocol::misarin::{CanvasTool, Commands, Engine, FilterKind};
 
@@ -42,14 +42,19 @@ fn create_committed_text_layer(engine: &mut MisaRinEngine) -> String {
     send_ptr(POINTER_DOWN, 200.0, 200.0, 100.0);
     send_ptr(POINTER_UP, 200.0, 200.0, 116.0);
     engine.wake();
-    engine.set_text_tool_content("MisaRin2".to_string(), String::new()).unwrap();
+    engine
+        .set_text_tool_content("MisaRin2".to_string(), String::new())
+        .unwrap();
     engine.commit_text_session().unwrap();
     let tid = engine.state().selected_layer_id.clone();
     {
         let core = engine.shared_core();
         let g = core.lock().unwrap();
         let layer = g.active_doc().selected_layer().unwrap();
-        assert!(layer.text.is_some(), "Committed text layer must carry editable text data");
+        assert!(
+            layer.text.is_some(),
+            "Committed text layer must carry editable text data"
+        );
     }
     tid
 }
@@ -100,21 +105,34 @@ fn test_text_layer_guard_spawn_freeze_flip_hover_and_rasterize() {
 
     let g1 = engine.state().text_layer_guard.clone();
     assert!(g1.visible, "Painting on text layer must spawn guard HUD");
-    assert!(!g1.flipped_left, "Center click should spawn on right side of cursor");
+    assert!(
+        !g1.flipped_left,
+        "Center click should spawn on right side of cursor"
+    );
     assert_eq!(g1.height, 32.0);
     assert_eq!(g1.notch_x, 0.0);
     assert_eq!(g1.layer_id, text_layer_id);
     assert!(g1.progress_width > 0.0 && g1.progress_width <= g1.width);
     // View center x is 18 + (800 - 18) * 0.5 = 409; widget x should be around 409 + 16 = 425
-    assert!((g1.x - 425.0).abs() <= 1.5, "Expected spawn right of cursor ~425, got {}", g1.x);
+    assert!(
+        (g1.x - 425.0).abs() <= 1.5,
+        "Expected spawn right of cursor ~425, got {}",
+        g1.x
+    );
 
     // 2. Moving pointer elsewhere must NOT move the frozen HUD
     send_ptr(POINTER_HOVER, 100.0, 100.0, 260.0);
     engine.wake();
     let g_after_move = engine.state().text_layer_guard.clone();
     assert!(g_after_move.visible);
-    assert_eq!(g_after_move.x, g1.x, "Guard HUD must stay frozen in place after spawn");
-    assert_eq!(g_after_move.y, g1.y, "Guard HUD must stay frozen in place after spawn");
+    assert_eq!(
+        g_after_move.x, g1.x,
+        "Guard HUD must stay frozen in place after spawn"
+    );
+    assert_eq!(
+        g_after_move.y, g1.y,
+        "Guard HUD must stay frozen in place after spawn"
+    );
 
     // 3. Clicking near right edge of viewport (vx ~ 760) must flip to LEFT side of cursor
     let right_edge_canvas_x = doc_w * 0.5 + 350.0; // vx = 409 + 350 = 759
@@ -124,7 +142,10 @@ fn test_text_layer_guard_spawn_freeze_flip_hover_and_rasterize() {
 
     let g2 = engine.state().text_layer_guard.clone();
     assert!(g2.visible);
-    assert!(g2.flipped_left, "Click near right edge must auto-flip HUD to left of cursor");
+    assert!(
+        g2.flipped_left,
+        "Click near right edge must auto-flip HUD to left of cursor"
+    );
     assert_eq!(g2.notch_x, g2.width - 3.0);
     assert!(
         g2.x + g2.width < 759.0,
@@ -154,15 +175,24 @@ fn test_text_layer_guard_spawn_freeze_flip_hover_and_rasterize() {
     assert!(!engine.state().text_layer_guard.visible);
 
     engine.fill_layer(text_layer_id.clone()).unwrap();
-    assert!(engine.state().text_layer_guard.visible, "fill_layer on text layer must trigger guard");
+    assert!(
+        engine.state().text_layer_guard.visible,
+        "fill_layer on text layer must trigger guard"
+    );
 
     engine.dismiss_text_layer_guard().unwrap();
     engine.clear_layer(text_layer_id.clone()).unwrap();
-    assert!(engine.state().text_layer_guard.visible, "clear_layer on text layer must trigger guard");
+    assert!(
+        engine.state().text_layer_guard.visible,
+        "clear_layer on text layer must trigger guard"
+    );
 
     engine.dismiss_text_layer_guard().unwrap();
     engine.begin_filter(FilterKind::GaussianBlur).unwrap();
-    assert!(engine.state().text_layer_guard.visible, "begin_filter on text layer must trigger guard");
+    assert!(
+        engine.state().text_layer_guard.visible,
+        "begin_filter on text layer must trigger guard"
+    );
     assert!(!engine.state().filter_session.active);
 
     engine.dismiss_text_layer_guard().unwrap();
@@ -185,7 +215,10 @@ fn test_text_layer_guard_spawn_freeze_flip_hover_and_rasterize() {
     // 6. One-click Rasterize from guard converts layer, dismisses HUD, and unlocks painting
     let px_before = count_opaque_pixels(&engine);
     engine.rasterize_text_layer_from_guard().unwrap();
-    assert!(!engine.state().text_layer_guard.visible, "Rasterizing must dismiss guard HUD");
+    assert!(
+        !engine.state().text_layer_guard.visible,
+        "Rasterizing must dismiss guard HUD"
+    );
     {
         let core = engine.shared_core();
         let g = core.lock().unwrap();

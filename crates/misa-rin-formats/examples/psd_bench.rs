@@ -26,7 +26,7 @@ mod native {
     use std::time::Instant;
 
     use chrono::Utc;
-    use image::imageops::{resize, FilterType};
+    use image::imageops::{FilterType, resize};
     use image::{Rgba, RgbaImage};
     use misa_rin_formats::blend::{argb_to_rgba, composite_layers_argb};
     use misa_rin_formats::psd_export::{export_psd_bytes, import_psd_bytes};
@@ -136,9 +136,7 @@ mod native {
                     }
                     "--ids" => {
                         i += 1;
-                        let val = args
-                            .get(i)
-                            .ok_or_else(|| "缺少 --ids 参数值".to_string())?;
+                        let val = args.get(i).ok_or_else(|| "缺少 --ids 参数值".to_string())?;
                         let list: Vec<String> = val
                             .split(',')
                             .map(|s| s.trim().to_string())
@@ -514,9 +512,8 @@ mod native {
         entries.sort_by(|a, b| a.id.cmp(&b.id));
 
         if let Some(export_dir) = &cfg.export_rt_dir {
-            fs::create_dir_all(export_dir).map_err(|e| {
-                format!("无法创建 --export-rt-dir ({}): {e}", export_dir.display())
-            })?;
+            fs::create_dir_all(export_dir)
+                .map_err(|e| format!("无法创建 --export-rt-dir ({}): {e}", export_dir.display()))?;
         }
 
         eprintln!(
@@ -744,7 +741,8 @@ mod native {
                     }
                 }
                 Err(e) => {
-                    result.gt_error = Some(format!("读取 GT PNG 失败 ({}): {e}", gt_path.display()));
+                    result.gt_error =
+                        Some(format!("读取 GT PNG 失败 ({}): {e}", gt_path.display()));
                 }
             }
         }
@@ -807,7 +805,7 @@ mod native {
                     false,
                     None,
                     Some(format!("export panic: {}", panic_payload_to_string(p))),
-                )
+                );
             }
         };
 
@@ -848,19 +846,18 @@ mod native {
             return (true, None, None);
         }
 
-        let reimported = match panic::catch_unwind(AssertUnwindSafe(|| {
-            import_psd_bytes(&exported, Some(id))
-        })) {
-            Ok(Ok(d)) => d,
-            Ok(Err(e)) => return (false, None, Some(format!("re-import err: {e}"))),
-            Err(p) => {
-                return (
-                    false,
-                    None,
-                    Some(format!("re-import panic: {}", panic_payload_to_string(p))),
-                )
-            }
-        };
+        let reimported =
+            match panic::catch_unwind(AssertUnwindSafe(|| import_psd_bytes(&exported, Some(id)))) {
+                Ok(Ok(d)) => d,
+                Ok(Err(e)) => return (false, None, Some(format!("re-import err: {e}"))),
+                Err(p) => {
+                    return (
+                        false,
+                        None,
+                        Some(format!("re-import panic: {}", panic_payload_to_string(p))),
+                    );
+                }
+            };
         drop(exported);
 
         let rt_w = reimported.settings.width.round().max(1.0) as u32;
@@ -883,8 +880,11 @@ mod native {
                 return (
                     false,
                     None,
-                    Some(format!("re-composite panic: {}", panic_payload_to_string(p))),
-                )
+                    Some(format!(
+                        "re-composite panic: {}",
+                        panic_payload_to_string(p)
+                    )),
+                );
             }
         };
 
@@ -1126,7 +1126,12 @@ mod native {
 
                 let g_px: [u8; 4] = if x < gt_w && y < gt_h {
                     let off = ((y * gt_w + x) as usize) * 4;
-                    [gt_raw[off], gt_raw[off + 1], gt_raw[off + 2], gt_raw[off + 3]]
+                    [
+                        gt_raw[off],
+                        gt_raw[off + 1],
+                        gt_raw[off + 2],
+                        gt_raw[off + 3],
+                    ]
                 } else {
                     [0, 0, 0, 0]
                 };
@@ -1313,10 +1318,8 @@ mod native {
 
         let error_clusters = cluster_errors(&samples);
 
-        let rgb8_core_samples: Vec<&SampleResult> = samples
-            .iter()
-            .filter(|s| s.bucket == "rgb8_core")
-            .collect();
+        let rgb8_core_samples: Vec<&SampleResult> =
+            samples.iter().filter(|s| s.bucket == "rgb8_core").collect();
         let rgb8_core_top25_mae = top_mae_rows(&rgb8_core_samples, TOP_N_WORST);
         let rgb8_core_failures = top_failure_rows(&rgb8_core_samples, TOP_N_WORST);
         let all_top25_mae = top_mae_rows(&all_refs, TOP_N_WORST);
@@ -1364,10 +1367,7 @@ mod native {
             .collect();
         let gt_evaluated = eval_items.len();
 
-        let mut match_scores: Vec<f64> = eval_items
-            .iter()
-            .filter_map(|s| s.match_score)
-            .collect();
+        let mut match_scores: Vec<f64> = eval_items.iter().filter_map(|s| s.match_score).collect();
         match_scores.sort_by(|a, b| a.total_cmp(b));
 
         let avg_match_score = if match_scores.is_empty() {
@@ -1496,7 +1496,8 @@ mod native {
                     return "<hex>".to_string();
                 }
                 // 替换大数字（>= 3 位数字或带标点的数字，如 slice 索引/字节长度），保留 1~2 位格式码（如 8/16/32 位深或版本 1/2）
-                let trimmed = tok.trim_matches(|c: char| matches!(c, ',' | ';' | ':' | '(' | ')' | '.'));
+                let trimmed =
+                    tok.trim_matches(|c: char| matches!(c, ',' | ';' | ':' | '(' | ')' | '.'));
                 if trimmed.len() >= 3 && trimmed.chars().all(|c| c.is_ascii_digit()) {
                     return tok.replace(trimmed, "<N>");
                 }
@@ -1531,10 +1532,7 @@ mod native {
         while let Some(pos) = rest.find(prefix) {
             result.push_str(&rest[..pos + prefix.len()]);
             let after = &rest[pos + prefix.len()..];
-            let digit_len = after
-                .bytes()
-                .take_while(|b| b.is_ascii_digit())
-                .count();
+            let digit_len = after.bytes().take_while(|b| b.is_ascii_digit()).count();
             if digit_len > 0 {
                 result.push_str("<N>");
                 rest = &after[digit_len..];
@@ -1612,14 +1610,16 @@ mod native {
                     .map_err(|e| format!("创建输出目录失败 ({}): {e}", parent.display()))?;
             }
         }
-        fs::write(path, content)
-            .map_err(|e| format!("写入文件失败 ({}): {e}", path.display()))
+        fs::write(path, content).map_err(|e| format!("写入文件失败 ({}): {e}", path.display()))
     }
 
     fn render_markdown_report(report: &BenchReport) -> String {
         let mut md = String::new();
         md.push_str("# MisaRin2 PSD 兼容性与自渲染跑分报告\n\n");
-        md.push_str(&format!("- 生成时间（UTC）: `{}`\n", report.generated_at_utc));
+        md.push_str(&format!(
+            "- 生成时间（UTC）: `{}`\n",
+            report.generated_at_utc
+        ));
         md.push_str(&format!("- 语料清单: `{}`\n", report.manifest_path));
         if let Some(b) = &report.bucket_filter {
             md.push_str(&format!("- 分桶过滤: `{b}`\n"));
@@ -1837,9 +1837,7 @@ mod native {
     }
 
     fn append_failure_table(md: &mut String, rows: &[TopSampleRow]) {
-        md.push_str(
-            "| 排名 | 样本 ID | 分桶 | 状态 | 尺寸 | 深度/色彩 | 特性标签 | 错误信息 |\n",
-        );
+        md.push_str("| 排名 | 样本 ID | 分桶 | 状态 | 尺寸 | 深度/色彩 | 特性标签 | 错误信息 |\n");
         md.push_str("| ---: | --- | --- | --- | --- | --- | --- | --- |\n");
         for (idx, r) in rows.iter().enumerate() {
             let tags = if r.feature_tags.is_empty() {

@@ -7,8 +7,9 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 use misa_rin_core::{
+    MisaRinEngine,
     core_state::{DEVICE_STYLUS, POINTER_DOWN, POINTER_MOVE, POINTER_UP},
-    misarin_bridge_pointer_event, misarin_bridge_render_composite_rgba, MisaRinEngine,
+    misarin_bridge_pointer_event, misarin_bridge_render_composite_rgba,
 };
 use misa_rin_protocol::misarin::{
     ActionLabelColor, AppLocale, AppThemeMode, CanvasTool, Commands, DialogKind, Engine,
@@ -80,20 +81,56 @@ fn test_scan_paper_drawing_three_params_clamp_reset_and_action_playback() {
         eng.fill_layer(active_id).unwrap();
         // Black ink patch at (8..18, 8..18)
         eng.set_primary_color_argb(0xFF18_1818u32 as i64).unwrap();
-        eng.canvas_draw_shape(ShapeVariant::Rectangle, true, 8.0, 8.0, 18.0, 18.0, 1.0, false)
-            .unwrap();
+        eng.canvas_draw_shape(
+            ShapeVariant::Rectangle,
+            true,
+            8.0,
+            8.0,
+            18.0,
+            18.0,
+            1.0,
+            false,
+        )
+        .unwrap();
         // Pure red cel line at (24..34, 8..18)
         eng.set_primary_color_argb(0xFFFF_0000u32 as i64).unwrap();
-        eng.canvas_draw_shape(ShapeVariant::Rectangle, true, 24.0, 8.0, 34.0, 18.0, 1.0, false)
-            .unwrap();
+        eng.canvas_draw_shape(
+            ShapeVariant::Rectangle,
+            true,
+            24.0,
+            8.0,
+            34.0,
+            18.0,
+            1.0,
+            false,
+        )
+        .unwrap();
         // Pure green cel line at (40..50, 8..18)
         eng.set_primary_color_argb(0xFF00_FF00u32 as i64).unwrap();
-        eng.canvas_draw_shape(ShapeVariant::Rectangle, true, 40.0, 8.0, 50.0, 18.0, 1.0, false)
-            .unwrap();
+        eng.canvas_draw_shape(
+            ShapeVariant::Rectangle,
+            true,
+            40.0,
+            8.0,
+            50.0,
+            18.0,
+            1.0,
+            false,
+        )
+        .unwrap();
         // Pure blue cel line at (8..18, 28..38)
         eng.set_primary_color_argb(0xFF00_00FFu32 as i64).unwrap();
-        eng.canvas_draw_shape(ShapeVariant::Rectangle, true, 8.0, 28.0, 18.0, 38.0, 1.0, false)
-            .unwrap();
+        eng.canvas_draw_shape(
+            ShapeVariant::Rectangle,
+            true,
+            8.0,
+            28.0,
+            18.0,
+            38.0,
+            1.0,
+            false,
+        )
+        .unwrap();
     };
     paint_test_lines(&mut engine);
 
@@ -116,7 +153,10 @@ fn test_scan_paper_drawing_three_params_clamp_reset_and_action_playback() {
     wait_filter_settled(&mut engine);
     let rgba = read_canvas_rgba(64, 64);
     let paper_px = px_at(&rgba, 64, 56, 56);
-    assert_eq!(paper_px[3], 0, "white paper background should be transparent");
+    assert_eq!(
+        paper_px[3], 0,
+        "white paper background should be transparent"
+    );
     let black_px = px_at(&rgba, 64, 13, 13);
     assert_eq!(black_px[3], 255, "dark ink should remain opaque");
     assert!(black_px[0] < 40 && black_px[1] < 40 && black_px[2] < 40);
@@ -139,7 +179,13 @@ fn test_scan_paper_drawing_three_params_clamp_reset_and_action_playback() {
     engine.create_action_set("LineArtActions".into()).unwrap();
     let set_id = engine.state().actions.sets.last().unwrap().id.clone();
     engine
-        .create_action(set_id, "ExtractLineArt".into(), String::new(), ActionLabelColor::None, true)
+        .create_action(
+            set_id,
+            "ExtractLineArt".into(),
+            String::new(),
+            ActionLabelColor::None,
+            true,
+        )
         .unwrap();
     engine.begin_filter(FilterKind::ScanPaperDrawing).unwrap();
     engine.set_filter_params(12.0, 88.0, 15.0, 0).unwrap();
@@ -192,10 +238,17 @@ fn test_brush_localization_stroke_previews_and_studio_workflow() {
     assert_eq!(st_zh.brushes.len(), 11);
     assert!(st_zh.brush_shapes.len() >= 4);
     assert!(!st_zh.selected_brush_name.is_empty());
-    assert!(st_zh.selected_brush_preview_url.url.starts_with("misarin-mem:/"));
-    assert!(bern::files::read_served(&st_zh.selected_brush_preview_url.url)
-        .unwrap()
-        .starts_with(b"\x89PNG"));
+    assert!(
+        st_zh
+            .selected_brush_preview_url
+            .url
+            .starts_with("misarin-mem:/")
+    );
+    assert!(
+        bern::files::read_served(&st_zh.selected_brush_preview_url.url)
+            .unwrap()
+            .starts_with(b"\x89PNG")
+    );
 
     for brush in &st_zh.brushes {
         assert!(
@@ -260,7 +313,8 @@ fn test_brush_localization_stroke_previews_and_studio_workflow() {
         .find(|b| b.id == "pencil")
         .expect("pencil brush in light mode");
     let light_normal_bytes = bern::files::read_served(&light_pencil.preview_url.url).unwrap();
-    let light_active_bytes = bern::files::read_served(&light_pencil.active_preview_url.url).unwrap();
+    let light_active_bytes =
+        bern::files::read_served(&light_pencil.active_preview_url.url).unwrap();
     assert!(
         mean_opaque_luma(&light_normal_bytes) < 80.0,
         "light normal preview should be dark"
@@ -340,19 +394,35 @@ fn test_brush_localization_stroke_previews_and_studio_workflow() {
     let draft_after = engine.state().brush_editor_draft.clone();
     assert!(draft_after.is_modified);
     assert_ne!(draft_after.preview_url.url, preview_before);
-    assert!(bern::files::read_served(&draft_after.preview_url.url)
-        .unwrap()
-        .starts_with(b"\x89PNG"));
+    assert!(
+        bern::files::read_served(&draft_after.preview_url.url)
+            .unwrap()
+            .starts_with(b"\x89PNG")
+    );
 
     // Save modifies built-in in-place; Reset restores factory defaults
     engine.save_brush_draft().unwrap();
     let s_saved = engine.state();
     assert_eq!(s_saved.brushes.len(), 11);
-    assert!(s_saved.brushes.iter().find(|b| b.id == "pencil").unwrap().is_modified);
+    assert!(
+        s_saved
+            .brushes
+            .iter()
+            .find(|b| b.id == "pencil")
+            .unwrap()
+            .is_modified
+    );
 
     engine.reset_brush_preset("pencil".into()).unwrap();
     let s_reset = engine.state();
-    assert!(!s_reset.brushes.iter().find(|b| b.id == "pencil").unwrap().is_modified);
+    assert!(
+        !s_reset
+            .brushes
+            .iter()
+            .find(|b| b.id == "pencil")
+            .unwrap()
+            .is_modified
+    );
     assert!(!s_reset.brush_editor_draft.hollow_enabled);
 
     // Create new brush -> select star shape -> save -> delete
@@ -380,9 +450,20 @@ fn test_real_hollow_stroke_rendering_both_occluded_modes() {
             .new_canvas_with_options("Hollow".into(), 128, 128, 0x0000_0000)
             .unwrap();
         // Pre-paint solid blue band in middle (y = 56..72, x = 16..112)
-        engine.set_primary_color_argb(0xFF00_00FFu32 as i64).unwrap();
         engine
-            .canvas_draw_shape(ShapeVariant::Rectangle, true, 16.0, 56.0, 112.0, 72.0, 1.0, false)
+            .set_primary_color_argb(0xFF00_00FFu32 as i64)
+            .unwrap();
+        engine
+            .canvas_draw_shape(
+                ShapeVariant::Rectangle,
+                true,
+                16.0,
+                56.0,
+                112.0,
+                72.0,
+                1.0,
+                false,
+            )
             .unwrap();
 
         engine.select_tool(CanvasTool::Pen).unwrap();
@@ -393,23 +474,65 @@ fn test_real_hollow_stroke_rendering_both_occluded_modes() {
             .unwrap();
         engine.save_brush_draft().unwrap();
         engine.set_pen_size(36.0).unwrap();
-        engine.set_primary_color_argb(0xFFFF_0000u32 as i64).unwrap();
+        engine
+            .set_primary_color_argb(0xFFFF_0000u32 as i64)
+            .unwrap();
 
         // Draw vertical hollow stroke along x = 64 from y = 20 to y = 108
         assert_eq!(
-            misarin_bridge_pointer_event(POINTER_DOWN, 64.0, 20.0, 1.0, 0.0, 0.0, DEVICE_STYLUS, 0, 10.0),
+            misarin_bridge_pointer_event(
+                POINTER_DOWN,
+                64.0,
+                20.0,
+                1.0,
+                0.0,
+                0.0,
+                DEVICE_STYLUS,
+                0,
+                10.0
+            ),
             1
         );
         assert_eq!(
-            misarin_bridge_pointer_event(POINTER_MOVE, 64.0, 64.0, 1.0, 0.0, 0.0, DEVICE_STYLUS, 0, 20.0),
+            misarin_bridge_pointer_event(
+                POINTER_MOVE,
+                64.0,
+                64.0,
+                1.0,
+                0.0,
+                0.0,
+                DEVICE_STYLUS,
+                0,
+                20.0
+            ),
             1
         );
         assert_eq!(
-            misarin_bridge_pointer_event(POINTER_MOVE, 64.0, 108.0, 1.0, 0.0, 0.0, DEVICE_STYLUS, 0, 30.0),
+            misarin_bridge_pointer_event(
+                POINTER_MOVE,
+                64.0,
+                108.0,
+                1.0,
+                0.0,
+                0.0,
+                DEVICE_STYLUS,
+                0,
+                30.0
+            ),
             1
         );
         assert_eq!(
-            misarin_bridge_pointer_event(POINTER_UP, 64.0, 108.0, 0.0, 0.0, 0.0, DEVICE_STYLUS, 0, 40.0),
+            misarin_bridge_pointer_event(
+                POINTER_UP,
+                64.0,
+                108.0,
+                0.0,
+                0.0,
+                0.0,
+                DEVICE_STYLUS,
+                0,
+                40.0
+            ),
             1
         );
         engine.wake();

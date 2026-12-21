@@ -3090,7 +3090,11 @@ pub mod misarin {
         fn open_onboarding(&mut self) -> Result<(), CommandError>;
         /// Enable or disable an optional feature module (`streamline`, `virtual_pressure`, `palette_area`, `favorite_brushes_area`, `plugins`).
         #[idempotent]
-        fn set_optional_feature(&mut self, feature: String, enabled: bool) -> Result<(), CommandError>;
+        fn set_optional_feature(
+            &mut self,
+            feature: String,
+            enabled: bool,
+        ) -> Result<(), CommandError>;
         /// Apply an optional features preset (`minimal`, `standard`, `all`).
         #[idempotent]
         fn apply_optional_features_preset(&mut self, preset: String) -> Result<(), CommandError>;
@@ -3116,7 +3120,11 @@ pub mod misarin {
         fn set_pen_size_pos(&mut self, pos: f64) -> Result<(), CommandError>;
 
         /// Continuous diameter track input. The corresponding size command commits on release.
-        fn preview_brush_size_pos(&mut self, tool: CanvasTool, pos: f64) -> Result<(), CommandError>;
+        fn preview_brush_size_pos(
+            &mut self,
+            tool: CanvasTool,
+            pos: f64,
+        ) -> Result<(), CommandError>;
         /// Increment or decrement pen diameter by `delta` px within the active slider range.
         fn step_brush_preset(&mut self, larger: bool) -> Result<(), CommandError>;
         fn set_shortcut_query(&mut self, query: String) -> Result<(), CommandError>;
@@ -3145,7 +3153,8 @@ pub mod misarin {
         fn step_eraser_size(&mut self, delta: f64) -> Result<(), CommandError>;
         /// Set eraser stroke slider range.
         #[idempotent]
-        fn set_eraser_slider_range(&mut self, range: StrokeSliderRange) -> Result<(), CommandError>;
+        fn set_eraser_slider_range(&mut self, range: StrokeSliderRange)
+        -> Result<(), CommandError>;
         /// Toggle global brush-as-eraser mode.
         #[idempotent]
         fn set_global_eraser_mode(&mut self, enabled: bool) -> Result<(), CommandError>;
@@ -3283,8 +3292,12 @@ pub mod misarin {
         #[idempotent]
         fn set_layer_adjust_crop_outside(&mut self, crop: bool) -> Result<(), CommandError>;
         /// Append a control point to the active curve brush path.
-        fn curve_pen_add_point(&mut self, x: f64, y: f64, pressure: f64)
-            -> Result<(), CommandError>;
+        fn curve_pen_add_point(
+            &mut self,
+            x: f64,
+            y: f64,
+            pressure: f64,
+        ) -> Result<(), CommandError>;
         /// Stroke the active curve brush path onto the selected layer with the active brush.
         fn curve_pen_commit(&mut self) -> Result<(), CommandError>;
         /// Clear the active curve brush path without stroking.
@@ -3464,7 +3477,8 @@ pub mod misarin {
         /// Import a `.mrb`, `.abr`, or `.kpp` brush file from disk.
         fn import_brush_file(&mut self, path: String) -> Result<(), CommandError>;
         /// Export a brush preset to a `.mrb` file on disk.
-        fn export_brush_file(&mut self, brush_id: String, path: String) -> Result<(), CommandError>;
+        fn export_brush_file(&mut self, brush_id: String, path: String)
+        -> Result<(), CommandError>;
         /// Import a custom `.svg` or `.png` brush tip shape.
         fn import_brush_shape_file(&mut self, path: String) -> Result<(), CommandError>;
         /// Import a custom grayscale paper pattern texture image from disk.
@@ -3509,18 +3523,12 @@ pub mod misarin {
         ) -> Result<(), CommandError>;
         /// Set layer opacity (0.0–1.0).
         #[idempotent]
-        fn set_layer_opacity(
-            &mut self,
-            layer_id: String,
-            opacity: f64,
-        ) -> Result<(), CommandError>;
+        fn set_layer_opacity(&mut self, layer_id: String, opacity: f64)
+        -> Result<(), CommandError>;
         /// Set layer opacity from percentage (`0.0..=100.0`).
         #[idempotent]
-        fn set_layer_opacity_pct(
-            &mut self,
-            layer_id: String,
-            pct: f64,
-        ) -> Result<(), CommandError>;
+        fn set_layer_opacity_pct(&mut self, layer_id: String, pct: f64)
+        -> Result<(), CommandError>;
         /// Preview layer opacity percentage (`0.0..=100.0`) during continuous slider drag without pushing undo yet.
         #[idempotent]
         fn preview_layer_opacity_pct(
@@ -3630,7 +3638,8 @@ pub mod misarin {
         fn begin_filter(&mut self, kind: FilterKind) -> Result<(), CommandError>;
         /// Update filter parameters and immediately re-render live preview on the layer.
         #[idempotent]
-        fn update_filter_params(&mut self, session: FilterSessionState) -> Result<(), CommandError>;
+        fn update_filter_params(&mut self, session: FilterSessionState)
+        -> Result<(), CommandError>;
         /// Set scalar filter parameters (`p1`, `p2`, `p3`, `int_param`) for the active filter kind and immediately re-render live preview.
         #[idempotent]
         fn set_filter_params(
@@ -3715,8 +3724,11 @@ pub mod misarin {
         /// Create a new custom palette card, select it, persist, and reveal the floating palette window.
         fn create_palette_card(&mut self, name: String) -> Result<(), CommandError>;
         /// Rename an existing palette card and persist.
-        fn rename_palette_card(&mut self, card_id: String, name: String)
-            -> Result<(), CommandError>;
+        fn rename_palette_card(
+            &mut self,
+            card_id: String,
+            name: String,
+        ) -> Result<(), CommandError>;
         /// Select an existing palette card as the active palette.
         #[idempotent]
         fn select_palette_card(&mut self, card_id: String) -> Result<(), CommandError>;
@@ -3751,8 +3763,12 @@ pub mod misarin {
         ) -> Result<(), CommandError>;
         fn remove_palette_card(&mut self, card_id: String) -> Result<(), CommandError>;
         #[idempotent]
-        fn move_palette_card(&mut self, card_id: String, x: f64, y: f64)
-            -> Result<(), CommandError>;
+        fn move_palette_card(
+            &mut self,
+            card_id: String,
+            x: f64,
+            y: f64,
+        ) -> Result<(), CommandError>;
 
         // --- Manga Horizontal / Vertical Text Tool ---
         #[idempotent]
@@ -3850,7 +3866,7 @@ pub mod misarin {
         /// Multiply a reference card's zoom by `factor` (clamped to `0.35..=8.0`).
         #[idempotent]
         fn zoom_reference_card(&mut self, card_id: String, factor: f64)
-            -> Result<(), CommandError>;
+        -> Result<(), CommandError>;
         /// Reset a reference card's viewport transform (`zoom = 1.0, pan_x = 0.0, pan_y = 0.0`).
         #[idempotent]
         fn reset_reference_card_view(&mut self, card_id: String) -> Result<(), CommandError>;
@@ -3891,8 +3907,11 @@ pub mod misarin {
         fn import_bedrock_model_json(&mut self, path: String) -> Result<(), CommandError>;
         fn select_bedrock_animation(&mut self, animation_name: String) -> Result<(), CommandError>;
         #[idempotent]
-        fn set_bedrock_playback(&mut self, playing: bool, time_sec: f64)
-            -> Result<(), CommandError>;
+        fn set_bedrock_playback(
+            &mut self,
+            playing: bool,
+            time_sec: f64,
+        ) -> Result<(), CommandError>;
         fn step_bedrock_animation(&mut self, delta_sec: f64) -> Result<(), CommandError>;
         #[idempotent]
         fn set_bedrock_camera(
@@ -3904,8 +3923,10 @@ pub mod misarin {
         #[idempotent]
         fn set_bedrock_view_mode(&mut self, mode: BedrockViewMode) -> Result<(), CommandError>;
         #[idempotent]
-        fn update_bedrock_bake_options(&mut self, bake: BedrockBakeState)
-            -> Result<(), CommandError>;
+        fn update_bedrock_bake_options(
+            &mut self,
+            bake: BedrockBakeState,
+        ) -> Result<(), CommandError>;
         /// Set scalar Bedrock 3D offline bake options (preset, 24h time, clouds/sky/ground/transparent, brightness/contrast, resolution).
         #[idempotent]
         fn set_bedrock_bake_params(
@@ -3958,7 +3979,7 @@ pub mod misarin {
         fn cube3d_select_object(&mut self, object_id: String) -> Result<(), CommandError>;
         #[idempotent]
         fn cube3d_update_object(&mut self, object: CubeTextObjectState)
-            -> Result<(), CommandError>;
+        -> Result<(), CommandError>;
         #[idempotent]
         fn cube3d_update_material_face(
             &mut self,
@@ -3997,8 +4018,10 @@ pub mod misarin {
         ) -> Result<(), CommandError>;
         /// Select which of the 7 material faces is currently being edited in the UI.
         #[idempotent]
-        fn cube3d_select_material_face(&mut self, face: CubeMaterialFace)
-            -> Result<(), CommandError>;
+        fn cube3d_select_material_face(
+            &mut self,
+            face: CubeMaterialFace,
+        ) -> Result<(), CommandError>;
         /// Update the active material face's fill mode, color, gradient stops, texture repeat & offset.
         #[idempotent]
         fn cube3d_set_active_face_material(
@@ -4021,7 +4044,7 @@ pub mod misarin {
             offset_y: f64,
         ) -> Result<(), CommandError>;
         fn cube3d_apply_material_preset(&mut self, preset_name: String)
-            -> Result<(), CommandError>;
+        -> Result<(), CommandError>;
         #[idempotent]
         fn cube3d_set_camera(
             &mut self,
@@ -4049,7 +4072,7 @@ pub mod misarin {
             output_path: String,
         ) -> Result<(), CommandError>;
         fn cube3d_export_workspace_json(&mut self, output_path: String)
-            -> Result<(), CommandError>;
+        -> Result<(), CommandError>;
         fn cube3d_import_workspace_json(&mut self, input_path: String) -> Result<(), CommandError>;
         fn cube3d_export_material_json(&mut self, output_path: String) -> Result<(), CommandError>;
         fn cube3d_import_material_json(&mut self, input_path: String) -> Result<(), CommandError>;
@@ -4068,7 +4091,7 @@ pub mod misarin {
         /// Update export dialog options.
         #[idempotent]
         fn update_export_options(&mut self, options: ExportDialogState)
-            -> Result<(), CommandError>;
+        -> Result<(), CommandError>;
         /// Set scalar artwork export options (bitmap/vector mode, format, scale, resample, WebP quality/lossless, edge softening 0–9, SVG colors & simplify ε).
         #[idempotent]
         fn set_export_params(
@@ -4122,7 +4145,7 @@ pub mod misarin {
         fn set_history_limit(&mut self, limit: i64) -> Result<(), CommandError>;
         #[idempotent]
         fn set_autosave_cleanup_threshold(&mut self, threshold_mb: i64)
-            -> Result<(), CommandError>;
+        -> Result<(), CommandError>;
         #[idempotent]
         fn set_default_new_canvas(
             &mut self,
@@ -4360,11 +4383,8 @@ pub mod misarin {
             label: String,
         ) -> Result<(), CommandError>;
         /// Insert an in-process JavaScript (`bern.cli`) script step into the active action.
-        fn insert_action_script(
-            &mut self,
-            title: String,
-            code: String,
-        ) -> Result<(), CommandError>;
+        fn insert_action_script(&mut self, title: String, code: String)
+        -> Result<(), CommandError>;
         /// Update message and allow-continue flag on an existing Stop step.
         fn update_action_step_stop(
             &mut self,
@@ -4420,8 +4440,11 @@ pub mod misarin {
         fn install_store_plugin(&mut self, plugin_id: String) -> Result<(), CommandError>;
         /// Enable or disable an external plugin by id (persists to `plugins_state.json`).
         #[idempotent]
-        fn set_plugin_enabled(&mut self, plugin_id: String, enabled: bool)
-            -> Result<(), CommandError>;
+        fn set_plugin_enabled(
+            &mut self,
+            plugin_id: String,
+            enabled: bool,
+        ) -> Result<(), CommandError>;
         /// Install a third-party external plugin from a `.msr`/`.zip`/`.mrplugin` archive or a directory containing `pack.json`/`plugin.json`.
         fn install_plugin_from_path(&mut self, path: String) -> Result<(), CommandError>;
         /// Uninstall a user-installed external plugin by id (bundled plugins cannot be uninstalled).
@@ -4550,17 +4573,21 @@ pub mod misarin {
             import_json_path: String,
         ) -> Result<(), CommandError>;
         /// Force-refresh the active canvas skin texture onto a Bedrock 3D floating card.
-        fn host3d_bedrock_card_refresh_texture(&mut self, card_id: String)
-            -> Result<(), CommandError>;
+        fn host3d_bedrock_card_refresh_texture(
+            &mut self,
+            card_id: String,
+        ) -> Result<(), CommandError>;
         /// Reset a Bedrock 3D floating card's camera (yaw, pitch, zoom).
         fn host3d_bedrock_card_reset_camera(&mut self, card_id: String)
-            -> Result<(), CommandError>;
+        -> Result<(), CommandError>;
         /// Toggle Single <-> SixView mode on a Bedrock 3D floating card.
-        fn host3d_bedrock_card_toggle_six_view(&mut self, card_id: String)
-            -> Result<(), CommandError>;
+        fn host3d_bedrock_card_toggle_six_view(
+            &mut self,
+            card_id: String,
+        ) -> Result<(), CommandError>;
         /// Open the Bedrock pose/animation picker modal (`DialogKind::BedrockActions`) bound to `card_id`.
         fn host3d_bedrock_card_open_actions(&mut self, card_id: String)
-            -> Result<(), CommandError>;
+        -> Result<(), CommandError>;
         /// Filter Bedrock animations by search query and category (`"all"` | `"static"` | `"dynamic"`).
         #[idempotent]
         fn host3d_bedrock_actions_set_filter(
@@ -4606,11 +4633,13 @@ pub mod misarin {
         fn cube3d_set_fov(&mut self, fov_deg: f64) -> Result<(), CommandError>;
         /// Set preferred export format and update `suggested_export_name` extension accordingly.
         #[idempotent]
-        fn cube3d_set_export_format(&mut self, format: CubeExportFormat)
-            -> Result<(), CommandError>;
+        fn cube3d_set_export_format(
+            &mut self,
+            format: CubeExportFormat,
+        ) -> Result<(), CommandError>;
         /// Set custom image texture file path on the currently active Cube 3D material face and switch mode to `Texture`.
         fn cube3d_set_active_face_texture_path(&mut self, path: String)
-            -> Result<(), CommandError>;
+        -> Result<(), CommandError>;
 
         // --- Anime Pose & Lighting 3D Reference Plugin Host Primitives ---
         /// Open a floating 3D preview card for the Anime Pose reference model.
@@ -4618,11 +4647,18 @@ pub mod misarin {
         /// Open the Anime Pose & Lighting reference studio modal (`DialogKind::AnimePoseStudio`).
         fn host3d_open_anime_pose_studio(&mut self) -> Result<(), CommandError>;
         /// Open the Anime Pose studio modal synchronized from a floating card.
-        fn host3d_anime_pose_card_open_studio(&mut self, card_id: String) -> Result<(), CommandError>;
+        fn host3d_anime_pose_card_open_studio(
+            &mut self,
+            card_id: String,
+        ) -> Result<(), CommandError>;
         /// Cycle to the next built-in pose on an Anime Pose floating card.
-        fn host3d_anime_pose_card_next_pose(&mut self, card_id: String) -> Result<(), CommandError>;
+        fn host3d_anime_pose_card_next_pose(&mut self, card_id: String)
+        -> Result<(), CommandError>;
         /// Reset camera of an Anime Pose floating card.
-        fn host3d_anime_pose_card_reset_camera(&mut self, card_id: String) -> Result<(), CommandError>;
+        fn host3d_anime_pose_card_reset_camera(
+            &mut self,
+            card_id: String,
+        ) -> Result<(), CommandError>;
         /// Switch active built-in fixed pose (`stand_natural`, `hands_on_hips`, `look_back`, etc.).
         fn host3d_anime_pose_set_pose(&mut self, pose_id: String) -> Result<(), CommandError>;
         /// Apply a built-in hand gesture preset to `"left"`, `"right"`, or `"both"` hands.
@@ -4647,7 +4683,10 @@ pub mod misarin {
         ) -> Result<(), CommandError>;
         /// Apply a built-in bust preset (`flat`, `petite`, `standard`, `full`, `voluptuous`).
         #[idempotent]
-        fn host3d_anime_pose_set_bust_preset(&mut self, preset_id: String) -> Result<(), CommandError>;
+        fn host3d_anime_pose_set_bust_preset(
+            &mut self,
+            preset_id: String,
+        ) -> Result<(), CommandError>;
         /// Adjust bust size (-1..1), gravity/support feel (0..1), and cleavage gather/spread (-1..1).
         #[idempotent]
         fn host3d_anime_pose_set_bust_params(
@@ -4863,7 +4902,10 @@ pub mod misarin {
         /// Add a new empty UV paint sublayer to the active 3D layer.
         fn scene3d_add_paint_sublayer(&mut self, name: String) -> Result<(), CommandError>;
         /// Select an existing UV paint sublayer on the active 3D layer.
-        fn scene3d_select_paint_sublayer(&mut self, sublayer_id: String) -> Result<(), CommandError>;
+        fn scene3d_select_paint_sublayer(
+            &mut self,
+            sublayer_id: String,
+        ) -> Result<(), CommandError>;
         /// Toggle visibility of a UV paint sublayer on the active 3D layer.
         fn scene3d_toggle_paint_sublayer_visible(
             &mut self,
@@ -4882,9 +4924,13 @@ pub mod misarin {
             name: String,
         ) -> Result<(), CommandError>;
         /// Clear all pixels in a UV paint sublayer on the active 3D layer.
-        fn scene3d_clear_paint_sublayer(&mut self, sublayer_id: String) -> Result<(), CommandError>;
+        fn scene3d_clear_paint_sublayer(&mut self, sublayer_id: String)
+        -> Result<(), CommandError>;
         /// Delete a UV paint sublayer (keeping at least one sublayer).
-        fn scene3d_delete_paint_sublayer(&mut self, sublayer_id: String) -> Result<(), CommandError>;
+        fn scene3d_delete_paint_sublayer(
+            &mut self,
+            sublayer_id: String,
+        ) -> Result<(), CommandError>;
         /// Export a UV paint sublayer as a transparent PNG file.
         fn scene3d_export_paint_sublayer_png(
             &mut self,

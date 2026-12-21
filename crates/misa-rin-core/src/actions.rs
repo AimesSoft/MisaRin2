@@ -21,18 +21,20 @@ use bern::CommandError;
 use misa_rin_creative::Point2;
 use misa_rin_formats::{
     actions::{
-        default_action_library, export_action_set_json, import_action_sets_from_json,
-        parse_action_library_json, serialize_action_library_json, ActionDef,
-        ActionLabelColor as FormatActionLabelColor, ActionLibrary,
+        ActionDef, ActionLabelColor as FormatActionLabelColor, ActionLibrary,
         ActionPlaybackMode as FormatActionPlaybackMode, ActionSet, ActionStep, ActionStepKind,
-        LayerTargetRef, RecordedStrokePoint,
+        LayerTargetRef, RecordedStrokePoint, default_action_library, export_action_set_json,
+        import_action_sets_from_json, parse_action_library_json, serialize_action_library_json,
     },
     atn::parse_atn_bytes,
     blend::blend_argb,
-    export::{export_document, import_image_as_document, BitmapFormat, ExportMode, ExportOptions, ResampleFilter},
-    preferences::{round_stroke_width, round_stroke_width_clamped, SprayMode as PrefSprayMode},
+    export::{
+        BitmapFormat, ExportMode, ExportOptions, ResampleFilter, export_document,
+        import_image_as_document,
+    },
+    preferences::{SprayMode as PrefSprayMode, round_stroke_width, round_stroke_width_clamped},
     psd_export::export_psd_bytes,
-    rin::{self, now_micros, CanvasTextData as RinTextData},
+    rin::{self, CanvasTextData as RinTextData, now_micros},
 };
 use misa_rin_protocol::misarin::{
     ActionExecutionStatus, ActionItemSummary, ActionLabelColor, ActionModalPrefill,
@@ -42,17 +44,15 @@ use misa_rin_protocol::misarin::{
     FilterKind, FilterSessionState, ResampleMode, SelectionPenMode, ShapeVariant, TextAlign,
     TextOrientation,
 };
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 
 use crate::{
     clock::MonotonicInstant,
     core_state::{
-        normalize_opaque_color_argb, parse_hex_argb, swallow_mode_from_pref, CoreState,
-        DEVICE_MOUSE, DEVICE_STYLUS, POINTER_DOWN, POINTER_MOVE, POINTER_UP,
+        CoreState, DEVICE_MOUSE, DEVICE_STYLUS, POINTER_DOWN, POINTER_MOVE, POINTER_UP,
+        normalize_opaque_color_argb, parse_hex_argb, swallow_mode_from_pref,
     },
-    document::{
-        blend_to_rin, text_align_to_rin, text_orientation_to_rin, LiveDocument, LiveLayer,
-    },
+    document::{LiveDocument, LiveLayer, blend_to_rin, text_align_to_rin, text_orientation_to_rin},
     file_io, mem_images, native_bridge,
 };
 
@@ -191,7 +191,12 @@ pub fn blend_mode_name(mode: &BlendMode) -> &'static str {
 }
 
 pub fn parse_blend_mode(raw: &str) -> Option<BlendMode> {
-    match raw.trim().to_ascii_lowercase().replace(['_', '-', ' '], "").as_str() {
+    match raw
+        .trim()
+        .to_ascii_lowercase()
+        .replace(['_', '-', ' '], "")
+        .as_str()
+    {
         "normal" => Some(BlendMode::Normal),
         "multiply" => Some(BlendMode::Multiply),
         "dissolve" => Some(BlendMode::Dissolve),
@@ -238,7 +243,12 @@ pub fn canvas_anchor_name(anchor: &CanvasAnchor) -> &'static str {
 }
 
 pub fn parse_canvas_anchor(raw: &str) -> CanvasAnchor {
-    match raw.trim().to_ascii_lowercase().replace(['_', '-', ' '], "").as_str() {
+    match raw
+        .trim()
+        .to_ascii_lowercase()
+        .replace(['_', '-', ' '], "")
+        .as_str()
+    {
         "topleft" => CanvasAnchor::TopLeft,
         "topcenter" | "top" => CanvasAnchor::TopCenter,
         "topright" => CanvasAnchor::TopRight,
@@ -289,7 +299,12 @@ pub fn canvas_tool_name(tool: &CanvasTool) -> &'static str {
 }
 
 pub fn parse_canvas_tool(raw: &str) -> Option<CanvasTool> {
-    match raw.trim().to_ascii_lowercase().replace(['_', '-', ' '], "").as_str() {
+    match raw
+        .trim()
+        .to_ascii_lowercase()
+        .replace(['_', '-', ' '], "")
+        .as_str()
+    {
         "layeradjust" => Some(CanvasTool::LayerAdjust),
         "pen" | "brush" => Some(CanvasTool::Pen),
         "perspectivepen" => Some(CanvasTool::PerspectivePen),
@@ -508,7 +523,11 @@ pub fn resolve_layer_id_for_playback(
             .layers
             .iter()
             .find(|l| l.name == *name)
-            .or_else(|| doc.layers.iter().find(|l| l.name.eq_ignore_ascii_case(name)))
+            .or_else(|| {
+                doc.layers
+                    .iter()
+                    .find(|l| l.name.eq_ignore_ascii_case(name))
+            })
             .map(|l| l.id.clone()),
         LayerTargetRef::Forward => {
             let idx = doc.selected_layer_index().unwrap_or(0);
@@ -556,9 +575,17 @@ pub fn parse_stroke_points_json(points_json: &str) -> Result<Vec<RecordedStrokeP
     for item in arr {
         match item {
             Value::Array(pair) if pair.len() >= 2 => {
-                let x = pair[0].as_f64().ok_or_else(|| "轨迹点 x 坐标无效".to_string())?;
-                let y = pair[1].as_f64().ok_or_else(|| "轨迹点 y 坐标无效".to_string())?;
-                let pressure = pair.get(2).and_then(Value::as_f64).unwrap_or(1.0).clamp(0.05, 1.0);
+                let x = pair[0]
+                    .as_f64()
+                    .ok_or_else(|| "轨迹点 x 坐标无效".to_string())?;
+                let y = pair[1]
+                    .as_f64()
+                    .ok_or_else(|| "轨迹点 y 坐标无效".to_string())?;
+                let pressure = pair
+                    .get(2)
+                    .and_then(Value::as_f64)
+                    .unwrap_or(1.0)
+                    .clamp(0.05, 1.0);
                 let tilt_x = pair.get(3).and_then(Value::as_f64).unwrap_or(0.0);
                 let tilt_y = pair.get(4).and_then(Value::as_f64).unwrap_or(0.0);
                 let dt_ms = pair.get(5).and_then(Value::as_f64).unwrap_or(8.0).max(0.0);
@@ -592,7 +619,10 @@ pub fn parse_polygon_points_json(points_json: &str) -> Result<Vec<Point2>, Strin
 
 /// Lightweight Douglas-Peucker simplification to keep recorded tool strokes compact
 /// while preserving cumulative `dt_ms` across thinned points.
-fn simplify_stroke_points(points: Vec<RecordedStrokePoint>, max_points: usize) -> Vec<RecordedStrokePoint> {
+fn simplify_stroke_points(
+    points: Vec<RecordedStrokePoint>,
+    max_points: usize,
+) -> Vec<RecordedStrokePoint> {
     if points.len() <= max_points || points.len() <= 2 {
         return points;
     }
@@ -638,13 +668,7 @@ fn simplify_stroke_points(points: Vec<RecordedStrokePoint>, max_points: usize) -
     capped
 }
 
-fn dp_mark(
-    pts: &[RecordedStrokePoint],
-    start: usize,
-    end: usize,
-    epsilon: f64,
-    keep: &mut [bool],
-) {
+fn dp_mark(pts: &[RecordedStrokePoint], start: usize, end: usize, epsilon: f64, keep: &mut [bool]) {
     if end <= start + 1 {
         return;
     }
@@ -967,7 +991,12 @@ impl ActionsRuntime {
             self.selected_step_id.clear();
             return;
         }
-        if !self.library.sets.iter().any(|s| s.id == self.selected_set_id) {
+        if !self
+            .library
+            .sets
+            .iter()
+            .any(|s| s.id == self.selected_set_id)
+        {
             self.selected_set_id = self.library.sets[0].id.clone();
         }
         let action_exists = self.find_action(&self.selected_action_id).is_some();
@@ -978,12 +1007,7 @@ impl ActionsRuntime {
                 .iter()
                 .find(|s| s.id == self.selected_set_id)
                 .and_then(|s| s.actions.first())
-                .or_else(|| {
-                    self.library
-                        .sets
-                        .iter()
-                        .find_map(|s| s.actions.first())
-                })
+                .or_else(|| self.library.sets.iter().find_map(|s| s.actions.first()))
                 .map(|a| a.id.clone())
                 .unwrap_or_default();
             self.selected_step_id.clear();
@@ -1078,13 +1102,19 @@ impl ActionsRuntime {
                         continue;
                     }
                     let (kind_tag, stop_message, stop_allow_continue) = match &step.kind {
-                        ActionStepKind::Command { .. } => ("command".to_string(), String::new(), true),
+                        ActionStepKind::Command { .. } => {
+                            ("command".to_string(), String::new(), true)
+                        }
                         ActionStepKind::Stop {
                             message,
                             allow_continue,
                         } => ("stop".to_string(), message.clone(), *allow_continue),
-                        ActionStepKind::MenuItem { .. } => ("menu_item".to_string(), String::new(), true),
-                        ActionStepKind::Script { .. } => ("script".to_string(), String::new(), true),
+                        ActionStepKind::MenuItem { .. } => {
+                            ("menu_item".to_string(), String::new(), true)
+                        }
+                        ActionStepKind::Script { .. } => {
+                            ("script".to_string(), String::new(), true)
+                        }
                         ActionStepKind::BrushStroke { .. } => {
                             ("brush_stroke".to_string(), String::new(), true)
                         }
@@ -1262,7 +1292,11 @@ impl ActionsRuntime {
         self.library.button_mode.hash(&mut h);
         self.library.allow_tool_recording.hash(&mut h);
         (self.library.playback_options.mode as u8).hash(&mut h);
-        self.library.playback_options.pause_seconds.to_bits().hash(&mut h);
+        self.library
+            .playback_options
+            .pause_seconds
+            .to_bits()
+            .hash(&mut h);
         if let Some(pb) = &self.active_playback {
             1u8.hash(&mut h);
             pb.action_id.hash(&mut h);
@@ -1321,7 +1355,11 @@ impl ActionsRuntime {
         let set = self
             .find_set(set_id)
             .ok_or_else(|| format!("未找到动作组: {set_id}"))?;
-        let first_action = set.actions.first().map(|a| a.id.clone()).unwrap_or_default();
+        let first_action = set
+            .actions
+            .first()
+            .map(|a| a.id.clone())
+            .unwrap_or_default();
         self.selected_set_id = set_id.to_string();
         if !self
             .find_set(set_id)
@@ -1470,7 +1508,11 @@ impl ActionsRuntime {
             }
         }
         let new_id = copy.id.clone();
-        let first_action = copy.actions.first().map(|a| a.id.clone()).unwrap_or_default();
+        let first_action = copy
+            .actions
+            .first()
+            .map(|a| a.id.clone())
+            .unwrap_or_default();
         self.library.sets.insert(pos + 1, copy);
         self.selected_set_id = new_id.clone();
         self.selected_action_id = first_action;
@@ -1709,10 +1751,7 @@ impl ActionsRuntime {
             .find_action_mut(action_id)
             .ok_or_else(|| format!("未找到动作: {action_id}"))?;
         let len = act.steps.len();
-        if from_index < 0
-            || to_index < 0
-            || from_index as usize >= len
-            || to_index as usize >= len
+        if from_index < 0 || to_index < 0 || from_index as usize >= len || to_index as usize >= len
         {
             return Err("步骤索引越界".to_string());
         }
@@ -1854,10 +1893,7 @@ impl ActionsRuntime {
             id: next_action_uid("stp"),
             name: format!("菜单项目: {display_label}"),
             summary: cmd.to_string(),
-            detail_lines: vec![
-                format!("命令 ID: {cmd}"),
-                format!("标签: {display_label}"),
-            ],
+            detail_lines: vec![format!("命令 ID: {cmd}"), format!("标签: {display_label}")],
             enabled: true,
             modal_control: false,
             has_dialog: false,
@@ -1888,7 +1924,10 @@ impl ActionsRuntime {
             id: next_action_uid("stp"),
             name: display_title.clone(),
             summary: format!("JavaScript ({line_count} 行)"),
-            detail_lines: vec![format!("脚本标题: {display_title}"), format!("代码行数: {line_count}")],
+            detail_lines: vec![
+                format!("脚本标题: {display_title}"),
+                format!("代码行数: {line_count}"),
+            ],
             enabled: true,
             modal_control: false,
             has_dialog: false,
@@ -2106,7 +2145,8 @@ impl ActionsRuntime {
         if self.is_recording && !self.recording_action_id.is_empty() {
             return Ok(self.recording_action_id.clone());
         }
-        if !self.selected_action_id.is_empty() && self.find_action(&self.selected_action_id).is_some()
+        if !self.selected_action_id.is_empty()
+            && self.find_action(&self.selected_action_id).is_some()
         {
             return Ok(self.selected_action_id.clone());
         }
@@ -2321,8 +2361,11 @@ impl ActionsRuntime {
             // Preserve subpixel movement and pressure-only changes for the
             // freehand fit. An unchanged lift need not add a duplicate move.
             let redundant = if matches!(cap.tool, CanvasTool::Pen | CanvasTool::Eraser) {
-                dx == 0.0 && dy == 0.0 && pressure == last.pressure
-                    && tilt_x == last.tilt_x && tilt_y == last.tilt_y
+                dx == 0.0
+                    && dy == 0.0
+                    && pressure == last.pressure
+                    && tilt_x == last.tilt_x
+                    && tilt_y == last.tilt_y
             } else {
                 dx * dx + dy * dy < 0.25 && (pressure - last.pressure).abs() < 0.001
             };
@@ -2344,13 +2387,7 @@ impl ActionsRuntime {
 
     /// Accumulate stationary spray dwell time during `handle_spray_tick` without bloating
     /// the recorded point list.
-    pub fn push_spray_dwell_point(
-        &mut self,
-        x: f64,
-        y: f64,
-        pressure: f64,
-        timestamp_ms: f64,
-    ) {
+    pub fn push_spray_dwell_point(&mut self, x: f64, y: f64, pressure: f64, timestamp_ms: f64) {
         let Some(cap) = self.stroke_capture.as_mut() else {
             return;
         };
@@ -2479,10 +2516,7 @@ impl ActionsRuntime {
 
     /// Check if playback is waiting on a modal dialog / filter / transform and abort when user cancels.
     pub fn on_dialog_cancelled(&mut self, expected: Option<WaitingDialogTarget>) -> bool {
-        let should_abort = match (
-            self.active_playback.as_ref().map(|p| &p.phase),
-            expected,
-        ) {
+        let should_abort = match (self.active_playback.as_ref().map(|p| &p.phase), expected) {
             (Some(PlaybackPhase::WaitingDialog { target }), Some(exp)) => *target == exp,
             (Some(PlaybackPhase::WaitingDialog { .. }), None) => true,
             (Some(PlaybackPhase::WaitingStop), None) => true,
@@ -2598,7 +2632,10 @@ pub fn continue_action_after_stop(core: &mut CoreState) -> Result<(), CommandErr
         Some(PlaybackPhase::WaitingStop)
     );
     if !is_waiting {
-        return Err(CommandError::new("invalid_state", "当前未处于动作停止暂停状态"));
+        return Err(CommandError::new(
+            "invalid_state",
+            "当前未处于动作停止暂停状态",
+        ));
     }
     let allow = core.actions.stop_prompt.allow_continue;
     if core.active_dialog == DialogKind::ActionStopPrompt {
@@ -2721,8 +2758,8 @@ pub fn start_batch_action(
         }
         #[cfg(not(target_family = "wasm"))]
         {
-            let local_dest = bern::files::file_path(trimmed_dest)
-                .unwrap_or_else(|| PathBuf::from(trimmed_dest));
+            let local_dest =
+                bern::files::file_path(trimmed_dest).unwrap_or_else(|| PathBuf::from(trimmed_dest));
             std::fs::create_dir_all(&local_dest)
                 .map_err(|e| CommandError::new("io_error", format!("无法创建目标文件夹: {e}")))?;
         }
@@ -2874,7 +2911,8 @@ pub fn advance_actions(core: &mut CoreState) -> bool {
             match poll_action {
                 PollAction::ContinueLoop => continue,
                 PollAction::PostStepPacing => {
-                    if apply_post_step_pacing(core, has_runtime_waker, slice_start, steps_in_slice) {
+                    if apply_post_step_pacing(core, has_runtime_waker, slice_start, steps_in_slice)
+                    {
                         return true;
                     }
                     continue;
@@ -3037,15 +3075,11 @@ fn apply_post_step_pacing(
     slice_start: MonotonicInstant,
     steps_in_slice: usize,
 ) -> bool {
-    let has_more_steps = core
-        .actions
-        .active_playback
-        .as_ref()
-        .is_some_and(|pb| {
-            pb.steps[pb.next_index.min(pb.steps.len())..]
-                .iter()
-                .any(|s| s.enabled)
-        });
+    let has_more_steps = core.actions.active_playback.as_ref().is_some_and(|pb| {
+        pb.steps[pb.next_index.min(pb.steps.len())..]
+            .iter()
+            .any(|s| s.enabled)
+    });
     if !has_more_steps {
         return false;
     }
@@ -3305,7 +3339,8 @@ fn finalize_current_batch_item(core: &mut CoreState, play_res: Result<(), String
         item_result = match batch_info.dest_kind {
             BatchDestinationKind::None => Ok(()),
             BatchDestinationKind::SaveAndClose => {
-                let save_res = save_batch_current_doc(core, batch_info.current_source_url.as_deref());
+                let save_res =
+                    save_batch_current_doc(core, batch_info.current_source_url.as_deref());
                 close_batch_tab_if_needed(core, batch_info.opened_temp_tab_id.as_deref(), true);
                 save_res
             }
@@ -3365,10 +3400,7 @@ fn finalize_current_batch_item(core: &mut CoreState, play_res: Result<(), String
     }
 }
 
-fn save_batch_current_doc(
-    core: &mut CoreState,
-    source_url: Option<&str>,
-) -> Result<(), String> {
+fn save_batch_current_doc(core: &mut CoreState, source_url: Option<&str>) -> Result<(), String> {
     let target = source_url
         .map(ToString::to_string)
         .or_else(|| core.active_doc().path.clone());
@@ -3510,11 +3542,7 @@ fn close_batch_tab_if_needed(
 // Single Step Execution
 // =============================================================================
 
-fn execute_single_step(
-    core: &mut CoreState,
-    action_name: &str,
-    step: &ActionStep,
-) -> StepOutcome {
+fn execute_single_step(core: &mut CoreState, action_name: &str, step: &ActionStep) -> StepOutcome {
     match &step.kind {
         ActionStepKind::Stop {
             message,
@@ -3536,12 +3564,9 @@ fn execute_single_step(
             layer_target,
         } => {
             if step.modal_control && step.has_dialog {
-                if let Some(suspended) = try_enter_modal_dialog(
-                    core,
-                    target,
-                    params,
-                    layer_target.as_ref(),
-                ) {
+                if let Some(suspended) =
+                    try_enter_modal_dialog(core, target, params, layer_target.as_ref())
+                {
                     return suspended;
                 }
             }
@@ -3688,11 +3713,20 @@ fn try_enter_modal_dialog(
             if let Err(err) = core.active_doc_mut().begin_free_transform() {
                 return Some(StepOutcome::Failed(err));
             }
-            let tx = params.get("translate_x").and_then(Value::as_f64).unwrap_or(0.0);
-            let ty = params.get("translate_y").and_then(Value::as_f64).unwrap_or(0.0);
+            let tx = params
+                .get("translate_x")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0);
+            let ty = params
+                .get("translate_y")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0);
             let sx = params.get("scale_x").and_then(Value::as_f64).unwrap_or(1.0);
             let sy = params.get("scale_y").and_then(Value::as_f64).unwrap_or(1.0);
-            let rot = params.get("rotation_deg").and_then(Value::as_f64).unwrap_or(0.0);
+            let rot = params
+                .get("rotation_deg")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0);
             if let Err(err) = core
                 .active_doc_mut()
                 .update_free_transform(tx, ty, sx, sy, rot)
@@ -3744,7 +3778,10 @@ fn try_enter_modal_dialog(
             }))
         }
         "misarin.resize_canvas" => {
-            let (cur_w, cur_h) = (core.active_doc().width as i64, core.active_doc().height as i64);
+            let (cur_w, cur_h) = (
+                core.active_doc().width as i64,
+                core.active_doc().height as i64,
+            );
             let (width, height) = resolve_canvas_resize_dims(cur_w, cur_h, params);
             let anchor = params
                 .get("anchor")
@@ -3766,7 +3803,10 @@ fn try_enter_modal_dialog(
             }))
         }
         "misarin.resize_image" => {
-            let (cur_w, cur_h) = (core.active_doc().width as i64, core.active_doc().height as i64);
+            let (cur_w, cur_h) = (
+                core.active_doc().width as i64,
+                core.active_doc().height as i64,
+            );
             let (width, height) = resolve_image_resize_dims(cur_w, cur_h, params);
             let resample = params
                 .get("resample")
@@ -3872,7 +3912,12 @@ fn extract_filter_params_from_json(kind: &FilterKind, params: &Value) -> (f64, f
         }
         FilterKind::BlackWhite => {
             if p1.is_none() {
-                p1 = Some(params.get("bw_black").and_then(Value::as_f64).unwrap_or(0.0));
+                p1 = Some(
+                    params
+                        .get("bw_black")
+                        .and_then(Value::as_f64)
+                        .unwrap_or(0.0),
+                );
             }
             if p2.is_none() {
                 p2 = Some(
@@ -3908,10 +3953,8 @@ fn resolve_image_resize_dims(cur_w: i64, cur_h: i64, params: &Value) -> (i64, i6
     let pct_w = params.get("width_percent").and_then(Value::as_f64);
     let pct_h = params.get("height_percent").and_then(Value::as_f64);
 
-    let w_opt = explicit_w
-        .or_else(|| pct_w.map(|p| ((cur_w as f64) * p / 100.0).round() as i64));
-    let h_opt = explicit_h
-        .or_else(|| pct_h.map(|p| ((cur_h as f64) * p / 100.0).round() as i64));
+    let w_opt = explicit_w.or_else(|| pct_w.map(|p| ((cur_w as f64) * p / 100.0).round() as i64));
+    let h_opt = explicit_h.or_else(|| pct_h.map(|p| ((cur_h as f64) * p / 100.0).round() as i64));
 
     let (w, h) = match (w_opt, h_opt) {
         (Some(w), Some(h)) => (w, h),
@@ -4023,8 +4066,8 @@ pub fn execute_action_command(
             doc.push_undo(limit);
             let mut copy = doc.layers[idx].clone();
             copy.id = misa_rin_formats::rin::generate_layer_id();
-            copy.name = custom_name
-                .unwrap_or_else(|| crate::i18n::layer_copy_name(locale, &copy.name));
+            copy.name =
+                custom_name.unwrap_or_else(|| crate::i18n::layer_copy_name(locale, &copy.name));
             copy.thumb_dirty = true;
             let new_id = copy.id.clone();
             doc.layers.insert(idx + 1, copy);
@@ -4129,7 +4172,9 @@ pub fn execute_action_command(
             core.schedule_thumbnail_refresh();
             CommandExecOutcome::Completed
         }
-        "misarin.set_layer_opacity" | "misarin.set_layer_opacity_pct" | "misarin.commit_layer_opacity_pct" => {
+        "misarin.set_layer_opacity"
+        | "misarin.set_layer_opacity_pct"
+        | "misarin.commit_layer_opacity_pct" => {
             let Some(layer_id) = resolve_step_layer_id(core, params, layer_target) else {
                 return CommandExecOutcome::Failed("未找到目标图层".to_string());
             };
@@ -4185,7 +4230,10 @@ pub fn execute_action_command(
             let Some(layer_id) = resolve_step_layer_id(core, params, layer_target) else {
                 return CommandExecOutcome::Failed("未找到目标图层".to_string());
             };
-            let visible = params.get("visible").and_then(Value::as_bool).unwrap_or(true);
+            let visible = params
+                .get("visible")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
             let doc = core.active_doc_mut();
             let Some(idx) = doc.layer_index(&layer_id) else {
                 return CommandExecOutcome::Failed("未找到目标图层".to_string());
@@ -4226,7 +4274,10 @@ pub fn execute_action_command(
             let Some(layer_id) = resolve_step_layer_id(core, params, layer_target) else {
                 return CommandExecOutcome::Failed("未找到目标图层".to_string());
             };
-            let locked = params.get("locked").and_then(Value::as_bool).unwrap_or(false);
+            let locked = params
+                .get("locked")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             let doc = core.active_doc_mut();
             let Some(idx) = doc.layer_index(&layer_id) else {
                 return CommandExecOutcome::Failed("未找到目标图层".to_string());
@@ -4299,9 +4350,10 @@ pub fn execute_action_command(
         }
         "misarin.select_layer_by_name" => {
             let name = params.get("name").and_then(Value::as_str).unwrap_or("");
-            let Some(lid) =
-                resolve_layer_id_for_playback(core.active_doc(), &LayerTargetRef::ByName(name.to_string()))
-            else {
+            let Some(lid) = resolve_layer_id_for_playback(
+                core.active_doc(),
+                &LayerTargetRef::ByName(name.to_string()),
+            ) else {
                 return CommandExecOutcome::Failed(format!("未找到名为 \"{name}\" 的图层"));
             };
             let doc = core.active_doc_mut();
@@ -4312,7 +4364,10 @@ pub fn execute_action_command(
             CommandExecOutcome::Completed
         }
         "misarin.reorder_layer" => {
-            let from_index = params.get("from_index").and_then(Value::as_i64).unwrap_or(-1);
+            let from_index = params
+                .get("from_index")
+                .and_then(Value::as_i64)
+                .unwrap_or(-1);
             let to_index = params.get("to_index").and_then(Value::as_i64).unwrap_or(-1);
             let doc = core.active_doc_mut();
             let len = doc.layers.len();
@@ -4334,7 +4389,9 @@ pub fn execute_action_command(
             }
             CommandExecOutcome::Completed
         }
-        "misarin.clear_layer" | "misarin.delete_selection_pixels" | "misarin.clear_selection_pixels" => {
+        "misarin.clear_layer"
+        | "misarin.delete_selection_pixels"
+        | "misarin.clear_selection_pixels" => {
             let Some(layer_id) = resolve_step_layer_id(core, params, layer_target) else {
                 return CommandExecOutcome::Failed("未找到目标图层".to_string());
             };
@@ -4444,7 +4501,9 @@ pub fn execute_action_command(
                 let mono = params
                     .get("monochromatic")
                     .and_then(Value::as_bool)
-                    .unwrap_or_else(|| params.get("int_param").and_then(Value::as_i64).unwrap_or(0) != 0);
+                    .unwrap_or_else(|| {
+                        params.get("int_param").and_then(Value::as_i64).unwrap_or(0) != 0
+                    });
                 match apply_inline_noise(core, amount, mono, limit) {
                     Ok(()) => CommandExecOutcome::Completed,
                     Err(e) => CommandExecOutcome::Failed(e),
@@ -4468,18 +4527,30 @@ pub fn execute_action_command(
                     core.active_doc_mut().invalidate_tier_cache();
                 }
             }
-            let tx = params.get("translate_x").and_then(Value::as_f64).unwrap_or(0.0);
-            let ty = params.get("translate_y").and_then(Value::as_f64).unwrap_or(0.0);
+            let tx = params
+                .get("translate_x")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0);
+            let ty = params
+                .get("translate_y")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0);
             let sx = params.get("scale_x").and_then(Value::as_f64).unwrap_or(1.0);
             let sy = params.get("scale_y").and_then(Value::as_f64).unwrap_or(1.0);
-            let rot = params.get("rotation_deg").and_then(Value::as_f64).unwrap_or(0.0);
+            let rot = params
+                .get("rotation_deg")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0);
             match core.apply_free_transform_direct_sync(tx, ty, sx, sy, rot) {
                 Ok(()) => CommandExecOutcome::Completed,
                 Err(e) => CommandExecOutcome::Failed(e),
             }
         }
         "misarin.resize_image" => {
-            let (cur_w, cur_h) = (core.active_doc().width as i64, core.active_doc().height as i64);
+            let (cur_w, cur_h) = (
+                core.active_doc().width as i64,
+                core.active_doc().height as i64,
+            );
             let (width, height) = resolve_image_resize_dims(cur_w, cur_h, params);
             let resample = params
                 .get("resample")
@@ -4501,7 +4572,10 @@ pub fn execute_action_command(
             }
         }
         "misarin.resize_canvas" => {
-            let (cur_w, cur_h) = (core.active_doc().width as i64, core.active_doc().height as i64);
+            let (cur_w, cur_h) = (
+                core.active_doc().width as i64,
+                core.active_doc().height as i64,
+            );
             let (width, height) = resolve_canvas_resize_dims(cur_w, cur_h, params);
             let anchor = params
                 .get("anchor")
@@ -4519,7 +4593,10 @@ pub fn execute_action_command(
         "misarin.rotate_canvas_90_cw" => {
             core.cancel_incompatible_canvas_previews();
             core.active_doc_mut().rotate_90(true, limit);
-            let (w, h) = (core.active_doc().width as i64, core.active_doc().height as i64);
+            let (w, h) = (
+                core.active_doc().width as i64,
+                core.active_doc().height as i64,
+            );
             core.export_options.width = w;
             core.export_options.height = h;
             core.schedule_thumbnail_refresh();
@@ -4528,7 +4605,10 @@ pub fn execute_action_command(
         "misarin.rotate_canvas_90_ccw" => {
             core.cancel_incompatible_canvas_previews();
             core.active_doc_mut().rotate_90(false, limit);
-            let (w, h) = (core.active_doc().width as i64, core.active_doc().height as i64);
+            let (w, h) = (
+                core.active_doc().width as i64,
+                core.active_doc().height as i64,
+            );
             core.export_options.width = w;
             core.export_options.height = h;
             core.schedule_thumbnail_refresh();
@@ -4577,13 +4657,8 @@ pub fn execute_action_command(
                 .unwrap_or_else(|| {
                     crate::i18n::untitled_canvas_title(locale, core.documents.len() + 1)
                 });
-            let doc = LiveDocument::new_localized(
-                title,
-                width as u32,
-                height as u32,
-                bg as u32,
-                locale,
-            );
+            let doc =
+                LiveDocument::new_localized(title, width as u32, height as u32, bg as u32, locale);
             core.documents.push(doc);
             core.active_doc_index = core.documents.len() - 1;
             core.export_options.width = width;
@@ -4669,9 +4744,12 @@ pub fn execute_action_command(
         }
         "misarin.cut_selection" => {
             match execute_action_command(core, "misarin.copy_selection", params, layer_target) {
-                CommandExecOutcome::Completed => {
-                    execute_action_command(core, "misarin.delete_selection_pixels", params, layer_target)
-                }
+                CommandExecOutcome::Completed => execute_action_command(
+                    core,
+                    "misarin.delete_selection_pixels",
+                    params,
+                    layer_target,
+                ),
                 other => other,
             }
         }
@@ -4717,7 +4795,12 @@ pub fn execute_action_command(
                 .get("argb")
                 .and_then(Value::as_i64)
                 .map(normalize_opaque_color_argb)
-                .or_else(|| params.get("hex").and_then(Value::as_str).and_then(parse_hex_argb))
+                .or_else(|| {
+                    params
+                        .get("hex")
+                        .and_then(Value::as_str)
+                        .and_then(parse_hex_argb)
+                })
                 .unwrap_or(0xFF00_0000);
             core.set_primary_color(argb);
             CommandExecOutcome::Completed
@@ -4727,13 +4810,21 @@ pub fn execute_action_command(
                 .get("argb")
                 .and_then(Value::as_i64)
                 .map(normalize_opaque_color_argb)
-                .or_else(|| params.get("hex").and_then(Value::as_str).and_then(parse_hex_argb))
+                .or_else(|| {
+                    params
+                        .get("hex")
+                        .and_then(Value::as_str)
+                        .and_then(parse_hex_argb)
+                })
                 .unwrap_or(0xFFFF_FFFF);
             core.secondary_color_argb = argb;
             CommandExecOutcome::Completed
         }
         "misarin.set_primary_color_hex" => {
-            let hex = params.get("hex").and_then(Value::as_str).unwrap_or("#000000");
+            let hex = params
+                .get("hex")
+                .and_then(Value::as_str)
+                .unwrap_or("#000000");
             if let Some(argb) = parse_hex_argb(hex) {
                 core.set_primary_color(argb);
                 CommandExecOutcome::Completed
@@ -4808,7 +4899,8 @@ pub fn execute_action_command(
             let antialias_level = params
                 .get("antialias_level")
                 .and_then(Value::as_i64)
-                .unwrap_or(core.prefs.bucket_antialias_level as i64) as i32;
+                .unwrap_or(core.prefs.bucket_antialias_level as i64)
+                as i32;
             let sample_all_layers = params
                 .get("sample_all_layers")
                 .and_then(Value::as_bool)
@@ -4851,7 +4943,8 @@ pub fn execute_action_command(
             let tolerance = params
                 .get("tolerance")
                 .and_then(Value::as_i64)
-                .unwrap_or(core.prefs.magic_wand_tolerance as i64) as i32;
+                .unwrap_or(core.prefs.magic_wand_tolerance as i64)
+                as i32;
             let additive = params
                 .get("additive")
                 .and_then(Value::as_bool)
@@ -4913,7 +5006,10 @@ pub fn execute_action_command(
                 .and_then(Value::as_str)
                 .map(parse_shape_variant)
                 .unwrap_or(ShapeVariant::Rectangle);
-            let filled = params.get("filled").and_then(Value::as_bool).unwrap_or(false);
+            let filled = params
+                .get("filled")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             let x1 = params.get("x1").and_then(Value::as_f64).unwrap_or(0.0);
             let y1 = params.get("y1").and_then(Value::as_f64).unwrap_or(0.0);
             let x2 = params.get("x2").and_then(Value::as_f64).unwrap_or(0.0);
@@ -4931,7 +5027,10 @@ pub fn execute_action_command(
                 .and_then(Value::as_i64)
                 .map(normalize_opaque_color_argb)
                 .unwrap_or(core.prefs.primary_color);
-            let erase = params.get("erase").and_then(Value::as_bool).unwrap_or(false);
+            let erase = params
+                .get("erase")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             let preset = core.effective_brush_preset();
             let ok = core.active_doc_mut().apply_shape(
                 variant,
@@ -4963,10 +5062,17 @@ pub fn execute_action_command(
             let Some(lid) = resolve_step_layer_id(core, params, layer_target) else {
                 return CommandExecOutcome::Failed("未找到目标图层".to_string());
             };
-            if core.active_doc().layer_index(&lid).is_some_and(|i| core.active_doc().layers[i].locked) {
+            if core
+                .active_doc()
+                .layer_index(&lid)
+                .is_some_and(|i| core.active_doc().layers[i].locked)
+            {
                 return CommandExecOutcome::Failed("当前图层已锁定，无法移动".to_string());
             }
-            if core.active_doc_mut().begin_layer_adjust_preview(&lid, crop_outside) {
+            if core
+                .active_doc_mut()
+                .begin_layer_adjust_preview(&lid, crop_outside)
+            {
                 core.active_doc_mut().update_layer_adjust_preview(dx, dy);
                 if core.active_doc_mut().commit_layer_adjust_preview(limit) {
                     core.schedule_thumbnail_refresh();
@@ -4988,10 +5094,14 @@ pub fn execute_action_command(
                 .and_then(Value::as_i64)
                 .map(|c| c as u32)
                 .unwrap_or(core.prefs.primary_color);
-            let erase = params.get("erase").and_then(Value::as_bool).unwrap_or(false);
+            let erase = params
+                .get("erase")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             let brush_id = params.get("brush_id").and_then(Value::as_str);
             let prev_brush = core.brush_library.selected_id().to_string();
-            let switched = brush_id.is_some_and(|bid| core.brush_library.select_preset_transient(bid));
+            let switched =
+                brush_id.is_some_and(|bid| core.brush_library.select_preset_transient(bid));
             let preset = core.effective_brush_preset();
             if switched {
                 core.brush_library.select_preset_transient(&prev_brush);
@@ -5027,10 +5137,14 @@ pub fn execute_action_command(
                 .and_then(Value::as_i64)
                 .map(|c| c as u32)
                 .unwrap_or(core.prefs.primary_color);
-            let erase = params.get("erase").and_then(Value::as_bool).unwrap_or(false);
+            let erase = params
+                .get("erase")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             let brush_id = params.get("brush_id").and_then(Value::as_str);
             let prev_brush = core.brush_library.selected_id().to_string();
-            let switched = brush_id.is_some_and(|bid| core.brush_library.select_preset_transient(bid));
+            let switched =
+                brush_id.is_some_and(|bid| core.brush_library.select_preset_transient(bid));
             let preset = core.effective_brush_preset();
             if switched {
                 core.brush_library.select_preset_transient(&prev_brush);
@@ -5067,16 +5181,21 @@ pub fn execute_action_command(
                 .and_then(Value::as_f64)
                 .unwrap_or(core.prefs.pen_stroke_width);
             let opacity = params.get("opacity").and_then(Value::as_f64).unwrap_or(1.0);
-            let erase = params.get("erase").and_then(Value::as_bool).unwrap_or(false);
+            let erase = params
+                .get("erase")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             let color = params
                 .get("color_argb")
                 .and_then(Value::as_i64)
                 .map(|c| c as u32);
             match parse_stroke_points_json(points_json) {
-                Ok(pts) => match core.replay_brush_stroke(tool, &pts, color, brush_size, opacity, erase) {
-                    Ok(()) => CommandExecOutcome::Completed,
-                    Err(e) => CommandExecOutcome::Failed(e),
-                },
+                Ok(pts) => {
+                    match core.replay_brush_stroke(tool, &pts, color, brush_size, opacity, erase) {
+                        Ok(()) => CommandExecOutcome::Completed,
+                        Err(e) => CommandExecOutcome::Failed(e),
+                    }
+                }
                 Err(e) => CommandExecOutcome::Failed(e),
             }
         }
@@ -5193,7 +5312,9 @@ pub fn execute_action_command(
                 box_height: box_height.map(|v| v as f32),
             };
 
-            let active_idx = core.active_doc_index.min(core.documents.len().saturating_sub(1));
+            let active_idx = core
+                .active_doc_index
+                .min(core.documents.len().saturating_sub(1));
             let title_preview: String = text.chars().take(12).collect();
             let layer_name = format!("文本: {title_preview}");
             let target_id = {
@@ -5366,7 +5487,10 @@ fn apply_inline_sharpen(core: &mut CoreState, amount_pct: f64, limit: usize) -> 
     for y in 0..h {
         for x in 0..w {
             let i = y * w + x;
-            if mask.as_deref().is_some_and(|m| m.get(i).copied().unwrap_or(0) == 0) {
+            if mask
+                .as_deref()
+                .is_some_and(|m| m.get(i).copied().unwrap_or(0) == 0)
+            {
                 continue;
             }
             let c = src[i];
@@ -5392,9 +5516,15 @@ fn apply_inline_sharpen(core: &mut CoreState, amount_pct: f64, limit: usize) -> 
             let cr = ((c >> 16) & 0xff) as f32;
             let cg = ((c >> 8) & 0xff) as f32;
             let cb = (c & 0xff) as f32;
-            let nr = (cr + (cr - sum_r / count) * strength).round().clamp(0.0, 255.0) as u32;
-            let ng = (cg + (cg - sum_g / count) * strength).round().clamp(0.0, 255.0) as u32;
-            let nb = (cb + (cb - sum_b / count) * strength).round().clamp(0.0, 255.0) as u32;
+            let nr = (cr + (cr - sum_r / count) * strength)
+                .round()
+                .clamp(0.0, 255.0) as u32;
+            let ng = (cg + (cg - sum_g / count) * strength)
+                .round()
+                .clamp(0.0, 255.0) as u32;
+            let nb = (cb + (cb - sum_b / count) * strength)
+                .round()
+                .clamp(0.0, 255.0) as u32;
             dst[i] = a | (nr << 16) | (ng << 8) | nb;
         }
     }
@@ -5430,7 +5560,10 @@ fn apply_inline_noise(
         v
     };
     for (i, px) in dst.iter_mut().enumerate() {
-        if mask.as_deref().is_some_and(|m| m.get(i).copied().unwrap_or(0) == 0) {
+        if mask
+            .as_deref()
+            .is_some_and(|m| m.get(i).copied().unwrap_or(0) == 0)
+        {
             continue;
         }
         let a = *px & 0xFF00_0000;
@@ -5600,14 +5733,9 @@ impl CoreState {
         } else {
             erase
         };
-        self.prefs.stroke_stabilizer_strength = meta
-            .stabilizer_strength
-            .unwrap_or(0.0)
-            .clamp(0.0, 1.0);
-        self.prefs.streamline_strength = meta
-            .streamline_strength
-            .unwrap_or(0.0)
-            .clamp(0.0, 1.0);
+        self.prefs.stroke_stabilizer_strength =
+            meta.stabilizer_strength.unwrap_or(0.0).clamp(0.0, 1.0);
+        self.prefs.streamline_strength = meta.streamline_strength.unwrap_or(0.0).clamp(0.0, 1.0);
         self.prefs.stylus_pressure_enabled = true;
         self.prefs.simulate_pen_pressure = false;
 
@@ -5702,7 +5830,9 @@ impl CoreState {
         // Match live stabilization at high report rates, including coalesced
         // timestamps. Untimed legacy strokes and other tools retain the 4 ms floor.
         let timed_brush = matches!(tool, CanvasTool::Pen | CanvasTool::Eraser)
-            && points[1..].iter().any(|p| p.dt_ms.is_finite() && p.dt_ms > 0.0);
+            && points[1..]
+                .iter()
+                .any(|p| p.dt_ms.is_finite() && p.dt_ms > 0.0);
         let min_dt = if timed_brush { 0.0 } else { 4.0 };
         for pt in points.iter().skip(1) {
             let step_dt = pt.dt_ms.max(min_dt);
@@ -5969,7 +6099,10 @@ mod tests {
                 .unwrap();
             created_action_id = engine.state().actions.selected_action_id.clone();
             assert_eq!(engine.state().actions.shortcut_slots.len(), 1);
-            assert_eq!(engine.state().actions.shortcut_slots[0].shortcut, "Shift+F4");
+            assert_eq!(
+                engine.state().actions.shortcut_slots[0].shortcut,
+                "Shift+F4"
+            );
 
             engine
                 .insert_action_menu_item("misarin.add_layer".to_string(), "新建图层".to_string())
@@ -5992,7 +6125,9 @@ mod tests {
             );
 
             // Duplicate and delete step
-            let step0_id = engine.state().actions.sets[1].actions[0].steps[0].id.clone();
+            let step0_id = engine.state().actions.sets[1].actions[0].steps[0]
+                .id
+                .clone();
             engine
                 .duplicate_action_step(created_action_id.clone(), step0_id.clone())
                 .unwrap();
@@ -6032,15 +6167,18 @@ mod tests {
             )
             .unwrap();
         let action_id = engine.state().actions.selected_action_id.clone();
-        assert_eq!(engine.state().actions.status, ActionExecutionStatus::Recording);
+        assert_eq!(
+            engine.state().actions.status,
+            ActionExecutionStatus::Recording
+        );
 
         // 1. Standard layer + Track B commands
         engine.add_layer().unwrap();
         let active_layer_id = engine.state().selected_layer_id.clone();
+        engine.set_layer_opacity(active_layer_id, 0.5).unwrap();
         engine
-            .set_layer_opacity(active_layer_id, 0.5)
+            .set_primary_color_argb(0xFFFF_0000u32 as i64)
             .unwrap();
-        engine.set_primary_color_argb(0xFFFF_0000u32 as i64).unwrap();
         engine
             .canvas_select_rect(4.0, 4.0, 24.0, 24.0, false, false)
             .unwrap();
@@ -6066,9 +6204,39 @@ mod tests {
         {
             let shared = engine.shared_core();
             let mut g = shared.lock().unwrap();
-            g.handle_pointer_event(POINTER_DOWN, 8.0, 8.0, 0.8, 0.0, 0.0, DEVICE_STYLUS, 0, 100.0);
-            g.handle_pointer_event(POINTER_MOVE, 30.0, 30.0, 0.9, 0.0, 0.0, DEVICE_STYLUS, 0, 120.0);
-            g.handle_pointer_event(POINTER_UP, 40.0, 40.0, 0.5, 0.0, 0.0, DEVICE_STYLUS, 0, 140.0);
+            g.handle_pointer_event(
+                POINTER_DOWN,
+                8.0,
+                8.0,
+                0.8,
+                0.0,
+                0.0,
+                DEVICE_STYLUS,
+                0,
+                100.0,
+            );
+            g.handle_pointer_event(
+                POINTER_MOVE,
+                30.0,
+                30.0,
+                0.9,
+                0.0,
+                0.0,
+                DEVICE_STYLUS,
+                0,
+                120.0,
+            );
+            g.handle_pointer_event(
+                POINTER_UP,
+                40.0,
+                40.0,
+                0.5,
+                0.0,
+                0.0,
+                DEVICE_STYLUS,
+                0,
+                140.0,
+            );
         }
         let steps_after_default_brush = {
             let shared = engine.shared_core();
@@ -6082,9 +6250,39 @@ mod tests {
         {
             let shared = engine.shared_core();
             let mut g = shared.lock().unwrap();
-            g.handle_pointer_event(POINTER_DOWN, 5.0, 5.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 200.0);
-            g.handle_pointer_event(POINTER_MOVE, 20.0, 20.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 216.0);
-            g.handle_pointer_event(POINTER_UP, 25.0, 25.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 232.0);
+            g.handle_pointer_event(
+                POINTER_DOWN,
+                5.0,
+                5.0,
+                1.0,
+                0.0,
+                0.0,
+                DEVICE_MOUSE,
+                0,
+                200.0,
+            );
+            g.handle_pointer_event(
+                POINTER_MOVE,
+                20.0,
+                20.0,
+                1.0,
+                0.0,
+                0.0,
+                DEVICE_MOUSE,
+                0,
+                216.0,
+            );
+            g.handle_pointer_event(
+                POINTER_UP,
+                25.0,
+                25.0,
+                1.0,
+                0.0,
+                0.0,
+                DEVICE_MOUSE,
+                0,
+                232.0,
+            );
         }
         engine.stop_action_recording().unwrap();
         assert_eq!(engine.state().actions.status, ActionExecutionStatus::Idle);
@@ -6315,7 +6513,10 @@ mod tests {
             .play_action("builtin_bw_contrast".to_string())
             .unwrap();
         // Executed step 1 only, paused for wake() before step 2
-        assert_eq!(engine.state().actions.status, ActionExecutionStatus::Playing);
+        assert_eq!(
+            engine.state().actions.status,
+            ActionExecutionStatus::Playing
+        );
         assert_eq!(engine.state().undo_count, before_step + 1);
         engine.wake();
         assert_eq!(engine.state().actions.status, ActionExecutionStatus::Idle);
@@ -6408,7 +6609,9 @@ mod tests {
             let blank = |engine: &mut MisaRinEngine| {
                 engine.new_canvas(192, 80).unwrap();
                 if tool == CanvasTool::Eraser {
-                    engine.fill_layer(engine.state().selected_layer_id.clone()).unwrap();
+                    engine
+                        .fill_layer(engine.state().selected_layer_id.clone())
+                        .unwrap();
                 }
                 let mut core = shared.lock().unwrap();
                 core.active_doc_mut().view_zoom = 1.0;
@@ -6427,7 +6630,13 @@ mod tests {
             let before = pixels();
             let set = engine.state().actions.sets[0].id.clone();
             engine
-                .create_action(set, "fast ink".into(), String::new(), ActionLabelColor::None, true)
+                .create_action(
+                    set,
+                    "fast ink".into(),
+                    String::new(),
+                    ActionLabelColor::None,
+                    true,
+                )
                 .unwrap();
             let id = engine.state().actions.selected_action_id.clone();
             {
@@ -6454,9 +6663,7 @@ mod tests {
                     } else {
                         [1.0, 2.0, 0.0, 1.0][(i % 4) as usize]
                     };
-                    core.handle_pointer_event(
-                        phase, x, y, pressure, 0.0, 0.0, DEVICE_STYLUS, 0, t,
-                    );
+                    core.handle_pointer_event(phase, x, y, pressure, 0.0, 0.0, DEVICE_STYLUS, 0, t);
                 }
             }
             engine.stop_action_recording().unwrap();
@@ -6483,7 +6690,10 @@ mod tests {
             assert!(engine.state().actions.last_error.is_empty());
             assert_eq!(engine.state().tools.stabilizer_pct, 17);
             let replay = pixels();
-            assert!(direct == replay, "{tool:?} at {strength} / {flow} changed during replay");
+            assert!(
+                direct == replay,
+                "{tool:?} at {strength} / {flow} changed during replay"
+            );
         }
         drop(shared);
         drop(engine);
@@ -6504,7 +6714,9 @@ mod tests {
         // Set painting color BEFORE starting recording so the action contains no explicit
         // `set_primary_color_argb` step, allowing us to verify that BrushStroke replay
         // paints with the recorded color while restoring the user's current primary color.
-        engine.set_primary_color_argb(0xFFFF_1122u32 as i64).unwrap();
+        engine
+            .set_primary_color_argb(0xFFFF_1122u32 as i64)
+            .unwrap();
 
         let set_id = engine.state().actions.sets[0].id.clone();
         engine
@@ -6529,8 +6741,28 @@ mod tests {
             g.prefs.pen_stroke_width = 6.0;
             g.prefs.stroke_stabilizer_strength = 0.4;
             g.prefs.streamline_strength = 0.2;
-            g.handle_pointer_event(POINTER_DOWN, 10.0, 10.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 10.0);
-            g.handle_pointer_event(POINTER_MOVE, 24.0, 10.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 26.0);
+            g.handle_pointer_event(
+                POINTER_DOWN,
+                10.0,
+                10.0,
+                1.0,
+                0.0,
+                0.0,
+                DEVICE_MOUSE,
+                0,
+                10.0,
+            );
+            g.handle_pointer_event(
+                POINTER_MOVE,
+                24.0,
+                10.0,
+                1.0,
+                0.0,
+                0.0,
+                DEVICE_MOUSE,
+                0,
+                26.0,
+            );
             g.handle_pointer_event(POINTER_UP, 30.0, 10.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 42.0);
 
             // Shift + click straight line from (30, 10) -> (30, 40)
@@ -6550,7 +6782,17 @@ mod tests {
                 should_wake_ui,
                 "Shift-line recorded on POINTER_DOWN must wake UI immediately"
             );
-            g.handle_pointer_event(POINTER_UP, 30.0, 40.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, MOD_SHIFT, 76.0);
+            g.handle_pointer_event(
+                POINTER_UP,
+                30.0,
+                40.0,
+                1.0,
+                0.0,
+                0.0,
+                DEVICE_MOUSE,
+                MOD_SHIFT,
+                76.0,
+            );
         }
 
         // 2. CurvePen: 1st click anchor dot + 2nd drag-bend commit
@@ -6558,11 +6800,61 @@ mod tests {
             let shared = engine.shared_core();
             let mut g = shared.lock().unwrap();
             g.active_tool = CanvasTool::CurvePen;
-            g.handle_pointer_event(POINTER_DOWN, 12.0, 50.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 100.0);
-            g.handle_pointer_event(POINTER_UP, 12.0, 50.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 116.0);
-            g.handle_pointer_event(POINTER_DOWN, 52.0, 50.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 132.0);
-            g.handle_pointer_event(POINTER_MOVE, 52.0, 62.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 148.0);
-            g.handle_pointer_event(POINTER_UP, 52.0, 62.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 164.0);
+            g.handle_pointer_event(
+                POINTER_DOWN,
+                12.0,
+                50.0,
+                1.0,
+                0.0,
+                0.0,
+                DEVICE_MOUSE,
+                0,
+                100.0,
+            );
+            g.handle_pointer_event(
+                POINTER_UP,
+                12.0,
+                50.0,
+                1.0,
+                0.0,
+                0.0,
+                DEVICE_MOUSE,
+                0,
+                116.0,
+            );
+            g.handle_pointer_event(
+                POINTER_DOWN,
+                52.0,
+                50.0,
+                1.0,
+                0.0,
+                0.0,
+                DEVICE_MOUSE,
+                0,
+                132.0,
+            );
+            g.handle_pointer_event(
+                POINTER_MOVE,
+                52.0,
+                62.0,
+                1.0,
+                0.0,
+                0.0,
+                DEVICE_MOUSE,
+                0,
+                148.0,
+            );
+            g.handle_pointer_event(
+                POINTER_UP,
+                52.0,
+                62.0,
+                1.0,
+                0.0,
+                0.0,
+                DEVICE_MOUSE,
+                0,
+                164.0,
+            );
         }
 
         // 2b. PerspectivePen: 1st click anchor + 2nd click aligned horizontal line
@@ -6574,8 +6866,28 @@ mod tests {
             doc.perspective.visible = true;
             doc.perspective.mode = misa_rin_creative::PerspectiveGuideMode::OnePoint;
             g.active_tool = CanvasTool::PerspectivePen;
-            g.handle_pointer_event(POINTER_DOWN, 10.0, 28.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 180.0);
-            g.handle_pointer_event(POINTER_UP, 10.0, 28.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 184.0);
+            g.handle_pointer_event(
+                POINTER_DOWN,
+                10.0,
+                28.0,
+                1.0,
+                0.0,
+                0.0,
+                DEVICE_MOUSE,
+                0,
+                180.0,
+            );
+            g.handle_pointer_event(
+                POINTER_UP,
+                10.0,
+                28.0,
+                1.0,
+                0.0,
+                0.0,
+                DEVICE_MOUSE,
+                0,
+                184.0,
+            );
             let (changed, should_wake_ui, _) = g.handle_pointer_event_detailed(
                 POINTER_DOWN,
                 46.0,
@@ -6592,7 +6904,17 @@ mod tests {
                 should_wake_ui,
                 "PerspectivePen line recorded on POINTER_DOWN must wake UI immediately"
             );
-            g.handle_pointer_event(POINTER_UP, 46.0, 28.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 194.0);
+            g.handle_pointer_event(
+                POINTER_UP,
+                46.0,
+                28.0,
+                1.0,
+                0.0,
+                0.0,
+                DEVICE_MOUSE,
+                0,
+                194.0,
+            );
             let doc = g.active_doc_mut();
             doc.perspective.enabled = false;
             doc.perspective.visible = false;
@@ -6605,11 +6927,31 @@ mod tests {
             g.active_tool = CanvasTool::Spray;
             g.prefs.spray_mode = PrefSprayMode::Splatter;
             g.prefs.spray_stroke_width = 16.0;
-            g.handle_pointer_event(POINTER_DOWN, 72.0, 22.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 200.0);
+            g.handle_pointer_event(
+                POINTER_DOWN,
+                72.0,
+                22.0,
+                1.0,
+                0.0,
+                0.0,
+                DEVICE_MOUSE,
+                0,
+                200.0,
+            );
             let _ = g.handle_spray_tick(232.0);
             let _ = g.handle_spray_tick(264.0);
             let _ = g.handle_spray_tick(296.0);
-            g.handle_pointer_event(POINTER_UP, 72.0, 22.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 312.0);
+            g.handle_pointer_event(
+                POINTER_UP,
+                72.0,
+                22.0,
+                1.0,
+                0.0,
+                0.0,
+                DEVICE_MOUSE,
+                0,
+                312.0,
+            );
         }
 
         // 4. LayerAdjust drag -> misarin.canvas_translate_layer
@@ -6617,9 +6959,39 @@ mod tests {
             let shared = engine.shared_core();
             let mut g = shared.lock().unwrap();
             g.active_tool = CanvasTool::LayerAdjust;
-            g.handle_pointer_event(POINTER_DOWN, 20.0, 20.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 400.0);
-            g.handle_pointer_event(POINTER_MOVE, 24.0, 22.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 416.0);
-            g.handle_pointer_event(POINTER_UP, 24.0, 22.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 432.0);
+            g.handle_pointer_event(
+                POINTER_DOWN,
+                20.0,
+                20.0,
+                1.0,
+                0.0,
+                0.0,
+                DEVICE_MOUSE,
+                0,
+                400.0,
+            );
+            g.handle_pointer_event(
+                POINTER_MOVE,
+                24.0,
+                22.0,
+                1.0,
+                0.0,
+                0.0,
+                DEVICE_MOUSE,
+                0,
+                416.0,
+            );
+            g.handle_pointer_event(
+                POINTER_UP,
+                24.0,
+                22.0,
+                1.0,
+                0.0,
+                0.0,
+                DEVICE_MOUSE,
+                0,
+                432.0,
+            );
         }
 
         // 5. SelectionPen add + Alt-erase strokes
@@ -6629,13 +7001,63 @@ mod tests {
             g.active_tool = CanvasTool::SelectionPen;
             g.selection_pen_mode = SelectionPenMode::Add;
             g.selection_pen_size = 14.0;
-            g.handle_pointer_event(POINTER_DOWN, 60.0, 70.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 500.0);
-            g.handle_pointer_event(POINTER_MOVE, 76.0, 70.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 516.0);
-            g.handle_pointer_event(POINTER_UP, 76.0, 70.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 532.0);
+            g.handle_pointer_event(
+                POINTER_DOWN,
+                60.0,
+                70.0,
+                1.0,
+                0.0,
+                0.0,
+                DEVICE_MOUSE,
+                0,
+                500.0,
+            );
+            g.handle_pointer_event(
+                POINTER_MOVE,
+                76.0,
+                70.0,
+                1.0,
+                0.0,
+                0.0,
+                DEVICE_MOUSE,
+                0,
+                516.0,
+            );
+            g.handle_pointer_event(
+                POINTER_UP,
+                76.0,
+                70.0,
+                1.0,
+                0.0,
+                0.0,
+                DEVICE_MOUSE,
+                0,
+                532.0,
+            );
 
             // Alt-drag erases part of the selection
-            g.handle_pointer_event(POINTER_DOWN, 76.0, 70.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, MOD_ALT, 550.0);
-            g.handle_pointer_event(POINTER_UP, 76.0, 70.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, MOD_ALT, 566.0);
+            g.handle_pointer_event(
+                POINTER_DOWN,
+                76.0,
+                70.0,
+                1.0,
+                0.0,
+                0.0,
+                DEVICE_MOUSE,
+                MOD_ALT,
+                550.0,
+            );
+            g.handle_pointer_event(
+                POINTER_UP,
+                76.0,
+                70.0,
+                1.0,
+                0.0,
+                0.0,
+                DEVICE_MOUSE,
+                MOD_ALT,
+                566.0,
+            );
         }
 
         // Clear selection before VectorPen drawing so VectorPen isn't clipped by selection
@@ -6646,12 +7068,62 @@ mod tests {
             let shared = engine.shared_core();
             let mut g = shared.lock().unwrap();
             g.active_tool = CanvasTool::VectorPen;
-            g.handle_pointer_event(POINTER_DOWN, 8.0, 72.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 600.0);
+            g.handle_pointer_event(
+                POINTER_DOWN,
+                8.0,
+                72.0,
+                1.0,
+                0.0,
+                0.0,
+                DEVICE_MOUSE,
+                0,
+                600.0,
+            );
             g.handle_pointer_event(POINTER_UP, 8.0, 72.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 608.0);
-            g.handle_pointer_event(POINTER_DOWN, 28.0, 72.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 616.0);
-            g.handle_pointer_event(POINTER_UP, 28.0, 72.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 624.0);
-            g.handle_pointer_event(POINTER_DOWN, 18.0, 88.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 632.0);
-            g.handle_pointer_event(POINTER_UP, 18.0, 88.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 640.0);
+            g.handle_pointer_event(
+                POINTER_DOWN,
+                28.0,
+                72.0,
+                1.0,
+                0.0,
+                0.0,
+                DEVICE_MOUSE,
+                0,
+                616.0,
+            );
+            g.handle_pointer_event(
+                POINTER_UP,
+                28.0,
+                72.0,
+                1.0,
+                0.0,
+                0.0,
+                DEVICE_MOUSE,
+                0,
+                624.0,
+            );
+            g.handle_pointer_event(
+                POINTER_DOWN,
+                18.0,
+                88.0,
+                1.0,
+                0.0,
+                0.0,
+                DEVICE_MOUSE,
+                0,
+                632.0,
+            );
+            g.handle_pointer_event(
+                POINTER_UP,
+                18.0,
+                88.0,
+                1.0,
+                0.0,
+                0.0,
+                DEVICE_MOUSE,
+                0,
+                640.0,
+            );
         }
         engine.vector_pen_stroke_path().unwrap();
         engine.vector_pen_fill_path().unwrap();
@@ -6670,9 +7142,39 @@ mod tests {
             let idx = g.active_doc().layer_index(&cur_lid).unwrap();
             g.active_doc_mut().layers[idx].locked = true;
             g.active_tool = CanvasTool::Pen;
-            g.handle_pointer_event(POINTER_DOWN, 40.0, 40.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 700.0);
-            g.handle_pointer_event(POINTER_MOVE, 50.0, 50.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 716.0);
-            g.handle_pointer_event(POINTER_UP, 50.0, 50.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 732.0);
+            g.handle_pointer_event(
+                POINTER_DOWN,
+                40.0,
+                40.0,
+                1.0,
+                0.0,
+                0.0,
+                DEVICE_MOUSE,
+                0,
+                700.0,
+            );
+            g.handle_pointer_event(
+                POINTER_MOVE,
+                50.0,
+                50.0,
+                1.0,
+                0.0,
+                0.0,
+                DEVICE_MOUSE,
+                0,
+                716.0,
+            );
+            g.handle_pointer_event(
+                POINTER_UP,
+                50.0,
+                50.0,
+                1.0,
+                0.0,
+                0.0,
+                DEVICE_MOUSE,
+                0,
+                732.0,
+            );
             g.active_doc_mut().layers[idx].locked = false;
         }
         let step_count_after_locked = {
@@ -6772,7 +7274,9 @@ mod tests {
             let red_pixels = layer
                 .pixels
                 .iter()
-                .filter(|&&px| (px >> 24) > 128 && ((px >> 16) & 0xff) > 200 && ((px >> 8) & 0xff) < 80)
+                .filter(|&&px| {
+                    (px >> 24) > 128 && ((px >> 16) & 0xff) > 200 && ((px >> 8) & 0xff) < 80
+                })
                 .count();
             assert!(
                 red_pixels > 100,
@@ -6817,8 +7321,28 @@ mod tests {
                     let y = 4.0 + (i as f64) * 3.0;
                     let t = (i as f64) * 50.0;
                     g.handle_pointer_event(POINTER_DOWN, 6.0, y, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, t);
-                    g.handle_pointer_event(POINTER_MOVE, 30.0, y, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, t + 16.0);
-                    g.handle_pointer_event(POINTER_UP, 50.0, y, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, t + 32.0);
+                    g.handle_pointer_event(
+                        POINTER_MOVE,
+                        30.0,
+                        y,
+                        1.0,
+                        0.0,
+                        0.0,
+                        DEVICE_MOUSE,
+                        0,
+                        t + 16.0,
+                    );
+                    g.handle_pointer_event(
+                        POINTER_UP,
+                        50.0,
+                        y,
+                        1.0,
+                        0.0,
+                        0.0,
+                        DEVICE_MOUSE,
+                        0,
+                        t + 32.0,
+                    );
                 }
                 assert_eq!(
                     g.actions.save_write_count.load(Ordering::Relaxed),
@@ -6842,8 +7366,28 @@ mod tests {
             {
                 let shared = engine.shared_core();
                 let mut g = shared.lock().unwrap();
-                g.handle_pointer_event(POINTER_DOWN, 10.0, 58.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 900.0);
-                g.handle_pointer_event(POINTER_UP, 40.0, 58.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 920.0);
+                g.handle_pointer_event(
+                    POINTER_DOWN,
+                    10.0,
+                    58.0,
+                    1.0,
+                    0.0,
+                    0.0,
+                    DEVICE_MOUSE,
+                    0,
+                    900.0,
+                );
+                g.handle_pointer_event(
+                    POINTER_UP,
+                    40.0,
+                    58.0,
+                    1.0,
+                    0.0,
+                    0.0,
+                    DEVICE_MOUSE,
+                    0,
+                    920.0,
+                );
                 assert_eq!(
                     g.actions.save_write_count.load(Ordering::Relaxed),
                     writes_after_stop
@@ -6857,7 +7401,8 @@ mod tests {
         let g = shared.lock().unwrap();
         let act = g.actions.find_action(&action_id).unwrap();
         assert_eq!(act.steps.len(), 16);
-        let raw_file = std::fs::read_to_string(dir.join("actions").join("actions_library.json")).unwrap();
+        let raw_file =
+            std::fs::read_to_string(dir.join("actions").join("actions_library.json")).unwrap();
         assert!(
             !raw_file.contains("\"tilt_x\""),
             "Persisted brush strokes should use compact array encoding"

@@ -3,63 +3,61 @@
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 #[cfg(not(target_family = "wasm"))]
 use std::sync::Condvar;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
-use bern::resources::Resources;
 use bern::CommandError;
+use bern::resources::Resources;
 
 use misa_rin_creative::{
-    apply_stylus_pressure_curve, next_char_offset,
-    next_word_offset, prev_char_offset, prev_word_offset, utf16_offset_to_utf8,
-    utf8_offset_to_utf16, word_bounds_at, CanvasBounds, CurvePenPath,
-    PerspectiveGuide, PerspectiveGuideMode as CreativePerspectiveMode, Point2, Rect2D,
-    RenderedTextBitmap, Scene3dProxyMode, ShapeGenerator, ShapeToolVariant, SplatterSprayEngine,
-    StrokeStabilizer, TextEngine, TextHandleKind, TextLayoutGeometry, VirtualPressure,
+    CanvasBounds, CurvePenPath, PerspectiveGuide, PerspectiveGuideMode as CreativePerspectiveMode,
+    Point2, Rect2D, RenderedTextBitmap, Scene3dProxyMode, ShapeGenerator, ShapeToolVariant,
+    SplatterSprayEngine, StrokeStabilizer, TextEngine, TextHandleKind, TextLayoutGeometry,
+    VirtualPressure, apply_stylus_pressure_curve, next_char_offset, next_word_offset,
+    prev_char_offset, prev_word_offset, utf8_offset_to_utf16, utf16_offset_to_utf8, word_bounds_at,
 };
-#[cfg(not(target_family = "wasm"))]
-use misa_rin_creative::{gpu_pathtracer::gpu_safe_batch_spp, GpuPathTracerContext};
 #[cfg(target_family = "wasm")]
 use misa_rin_creative::{GpuPathTraceScenePacket, ProgressiveBakeSession};
+#[cfg(not(target_family = "wasm"))]
+use misa_rin_creative::{GpuPathTracerContext, gpu_pathtracer::gpu_safe_batch_spp};
 use misa_rin_engine::{
     brush_math::{
-        apply_hsv_jitter, directional_spacing, normalize_barrel_rotation_deg, pixel_rand01,
-        MIN_DISTANCE_SPACING,
-        StrokeSampleInfo, StrokeSpeedSmoother,
+        MIN_DISTANCE_SPACING, StrokeSampleInfo, StrokeSpeedSmoother, apply_hsv_jitter,
+        directional_spacing, normalize_barrel_rotation_deg, pixel_rand01,
     },
     cpu_brush::{
-        cpu_brush_sample_segment_points_with_residual, cpu_brush_single_stamp_point, BrushDab,
-        SmudgeStrokeState, StampPoint,
+        BrushDab, SmudgeStrokeState, StampPoint, cpu_brush_sample_segment_points_with_residual,
+        cpu_brush_single_stamp_point,
     },
 };
+#[cfg(not(target_family = "wasm"))]
+use misa_rin_formats::rin::ProjectSummary;
 use misa_rin_formats::{
+    PresetExternalResources,
     blend::{argb_to_rgba, rgba_to_argb},
     brush_library::{BrushLibrary, BrushPackageCodec, BrushPreset, BrushShape},
     convert_kpp_bytes_to_mrb_with_resources, convert_myb_bytes_to_mrb,
     export::encode_png_rgba,
-    import_kpp_bundle_bytes, PresetExternalResources,
+    import_kpp_bundle_bytes,
     palette::{
-        default_builtin_palette_library, parse_palette_library_json,
-        serialize_palette_library_json, PaletteColor, PaletteLibrary, StoredPaletteCard,
-        StoredPaletteSwatch, PALETTE_LIBRARY_VERSION,
+        PALETTE_LIBRARY_VERSION, PaletteColor, PaletteLibrary, StoredPaletteCard,
+        StoredPaletteSwatch, default_builtin_palette_library, parse_palette_library_json,
+        serialize_palette_library_json,
     },
     pattern_library::BrushPatternLibrary,
     preferences::{
-        round_ratio, round_stroke_width, round_stroke_width_clamped, AppPreferences,
-        AppearanceTuning, BucketSwallowColorLineMode, CanvasFilterMode as PrefCanvasFilterMode,
-        DarkThemeTone as PrefDarkThemeTone,
+        AppPreferences, AppearanceTuning, BucketSwallowColorLineMode,
+        CanvasFilterMode as PrefCanvasFilterMode, DarkThemeTone as PrefDarkThemeTone,
         LocaleOverride, PenStrokeSliderRange, SprayMode as PrefSprayMode,
-        ThemeMode as PrefThemeMode,
-        WorkspaceLayoutPreference,
+        ThemeMode as PrefThemeMode, WorkspaceLayoutPreference, round_ratio, round_stroke_width,
+        round_stroke_width_clamped,
     },
     project_store::ProjectStore,
-    rin::{generate_layer_id, generate_project_id, CanvasTextData as RinTextData},
+    rin::{CanvasTextData as RinTextData, generate_layer_id, generate_project_id},
 };
-#[cfg(not(target_family = "wasm"))]
-use misa_rin_formats::rin::ProjectSummary;
 use misa_rin_protocol::misarin::{
     AnimePoseBakeResolution, AnimePoseCameraPreset, AnimePoseLightingPreset, AnimePoseState,
     AppLocale, AppThemeMode, BakeAtmosphere, BakeGroundMaterial, BakePreset, BakeQuality,
@@ -68,65 +66,66 @@ use misa_rin_protocol::misarin::{
     BrushShapeKind, CanvasFilterMode, CanvasTool, ColorPickerMode, ColorState, Cube3dTextState,
     CubeExportFormat, CubeMaterialFace, DarkThemeTone, DialogKind, ExportDialogState,
     ExportModeKind, FilterKind, FilterSessionState, FloatingCardActionState, FloatingCardState,
-    NamedOption, OptionalFeaturesState, PaletteCardInfo, PaletteSwatchInfo, PencilAction, PerfMetrics,
-    PluginModalFieldKind, PluginModalFieldState, PluginModalState, PreferenceItemId,
-    PreferencesState, PreferencesTab, ProjectRecordInfo, ReferenceCardInfo, RenderDiag, ResampleMode,
-    SelectionPenMode, SelectionShape, ShapeVariant, SprayMode, State, StrokeSliderRange,
-    StylusTelemetry, SwallowColorLineMode, SymmetryMode, SymmetryState, TextAlign,
-    TextLayerGuardState, TextOrientation, TextToolState, ToolSettings, VectorPenMode,
+    NamedOption, OptionalFeaturesState, PaletteCardInfo, PaletteSwatchInfo, PencilAction,
+    PerfMetrics, PluginModalFieldKind, PluginModalFieldState, PluginModalState, PreferenceItemId,
+    PreferencesState, PreferencesTab, ProjectRecordInfo, ReferenceCardInfo, RenderDiag,
+    ResampleMode, SelectionPenMode, SelectionShape, ShapeVariant, SprayMode, State,
+    StrokeSliderRange, StylusTelemetry, SwallowColorLineMode, SymmetryMode, SymmetryState,
+    TextAlign, TextLayerGuardState, TextOrientation, TextToolState, ToolSettings, VectorPenMode,
     ViewTransformState, WorkspaceLayout, WorkspacePanelsState, WorkspaceTabSummary,
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
+#[cfg(not(target_family = "wasm"))]
+use crate::document::{compute_filter_fast_preview, filter_fast_preview_dimensions};
 use crate::{
     anime_pose_host::{
-        format_sun_time_label, render_params_for_card,
-        render_params_from_state, to_creative_camera_preset, AnimePoseCardScene, AnimePoseHost,
-        ANIME_POSE_PLUGIN_ID, ANIME_POSE_STUDIO_VIEWPORT_ID,
+        ANIME_POSE_PLUGIN_ID, ANIME_POSE_STUDIO_VIEWPORT_ID, AnimePoseCardScene, AnimePoseHost,
+        format_sun_time_label, render_params_for_card, render_params_from_state,
+        to_creative_camera_preset,
     },
-    bedrock_host::{default_bedrock_bake_state, resolve_bake_dimensions, BedrockHost},
+    bedrock_host::{BedrockHost, default_bedrock_bake_state, resolve_bake_dimensions},
     clock::MonotonicInstant,
-    cube3d_host::{default_cube_object, get_face_slot, Cube3dHost},
+    cube3d_host::{Cube3dHost, default_cube_object, get_face_slot},
     document::{
-        blend_from_rin, blend_to_rin, compute_filter_full_preview, default_spray_settings,
-        expand_brush_dabs_with_symmetry, expand_spray_particles_with_symmetry,
-        expand_stamp_points_with_symmetry, filter_is_identity, perspective_guide_eq,
-        render_fallback_thumbnail_from_raw, sample_argb_raw_nearest,
-        sample_rgba_raw_nearest, sanitize_perspective_guide, symmetry_guide_lines,
-        symmetry_transform_points, text_align_from_rin, text_align_to_rin,
-        text_orientation_from_rin, text_orientation_to_rin, ActiveStrokeSession, PressureSource,
-        ActiveTextPreview, BrushDrawParams, BrushRenderAssets, CurvePenInteractiveState,
+        ActiveStrokeSession, ActiveTextPreview, BrushDrawParams, BrushRenderAssets,
+        CurvePenInteractiveState, LAYER_THUMB_CHECKER_CELL, LAYER_THUMB_MAX_SIDE,
         LayerMetaSnapshot, LayerOverflowBuffer, LiveDocument, LiveLayer, LiveReferenceCard,
-        PerspectivePenPreview, SelectionPreviewOverlay, ShapePreviewOverlay,
-        LAYER_THUMB_CHECKER_CELL, LAYER_THUMB_MAX_SIDE, NAV_THUMB_CHECKER_CELL, NAV_THUMB_MAX_SIDE,
+        NAV_THUMB_CHECKER_CELL, NAV_THUMB_MAX_SIDE, PerspectivePenPreview, PressureSource,
+        SelectionPreviewOverlay, ShapePreviewOverlay, blend_from_rin, blend_to_rin,
+        compute_filter_full_preview, default_spray_settings, expand_brush_dabs_with_symmetry,
+        expand_spray_particles_with_symmetry, expand_stamp_points_with_symmetry,
+        filter_is_identity, perspective_guide_eq, render_fallback_thumbnail_from_raw,
+        sample_argb_raw_nearest, sample_rgba_raw_nearest, sanitize_perspective_guide,
+        symmetry_guide_lines, symmetry_transform_points, text_align_from_rin, text_align_to_rin,
+        text_orientation_from_rin, text_orientation_to_rin,
     },
     file_io, mem_images,
     plugin_manager::{
-        count_brushes_in_bundle_zip, default_plugin_modal_state, extract_first_kpp_from_bundle_zip,
-        is_valid_plugin_id, sanitize_brush_pack_id, PendingBrushPackageImport, PluginManager,
+        PendingBrushPackageImport, PluginManager, count_brushes_in_bundle_zip,
+        default_plugin_modal_state, extract_first_kpp_from_bundle_zip, is_valid_plugin_id,
+        sanitize_brush_pack_id,
     },
     plugin_store::sha256_hex,
     scene3d_layer::{
+        Scene3dCameraDragSession, Scene3dGizmoDragSession, Scene3dMetaSnapshot,
         compute_scene3d_gizmo_overlay, empty_active_scene3d_state, gizmo_mode_to_str,
-        hit_test_scene3d_gizmo, scan_scene3d_templates, Scene3dCameraDragSession,
-        Scene3dGizmoDragSession, Scene3dMetaSnapshot,
+        hit_test_scene3d_gizmo, scan_scene3d_templates,
     },
     text_editor::{
-        handle_kind_str, is_corner_handle, normalize_rotation_deg, resize_anchor_local,
-        solve_origin_for_fixed_anchor, TextBoxHit, TextDraftSnapshot, TextEditorState,
-        TextPointerMode, TEXT_ACTION_BACKSPACE, TEXT_ACTION_CANCEL, TEXT_ACTION_COMMIT,
+        TEXT_ACTION_BACKSPACE, TEXT_ACTION_CANCEL, TEXT_ACTION_COMMIT,
         TEXT_ACTION_DECREASE_FONT_SIZE, TEXT_ACTION_DECREASE_LETTER_SPACING,
         TEXT_ACTION_DECREASE_LINE_HEIGHT, TEXT_ACTION_DELETE, TEXT_ACTION_DOC_END,
         TEXT_ACTION_DOC_START, TEXT_ACTION_DOWN, TEXT_ACTION_END, TEXT_ACTION_HOME,
         TEXT_ACTION_INCREASE_FONT_SIZE, TEXT_ACTION_INCREASE_LETTER_SPACING,
-        TEXT_ACTION_INCREASE_LINE_HEIGHT, TEXT_ACTION_LEFT, TEXT_ACTION_NEWLINE,
-        TEXT_ACTION_REDO, TEXT_ACTION_RIGHT, TEXT_ACTION_SELECT_ALL, TEXT_ACTION_TAB,
-        TEXT_ACTION_TOGGLE_BOLD, TEXT_ACTION_TOGGLE_ITALIC, TEXT_ACTION_TOGGLE_STRIKETHROUGH,
-        TEXT_ACTION_TOGGLE_UNDERLINE, TEXT_ACTION_UNDO, TEXT_ACTION_UP,
+        TEXT_ACTION_INCREASE_LINE_HEIGHT, TEXT_ACTION_LEFT, TEXT_ACTION_NEWLINE, TEXT_ACTION_REDO,
+        TEXT_ACTION_RIGHT, TEXT_ACTION_SELECT_ALL, TEXT_ACTION_TAB, TEXT_ACTION_TOGGLE_BOLD,
+        TEXT_ACTION_TOGGLE_ITALIC, TEXT_ACTION_TOGGLE_STRIKETHROUGH, TEXT_ACTION_TOGGLE_UNDERLINE,
+        TEXT_ACTION_UNDO, TEXT_ACTION_UP, TextBoxHit, TextDraftSnapshot, TextEditorState,
+        TextPointerMode, handle_kind_str, is_corner_handle, normalize_rotation_deg,
+        resize_anchor_local, solve_origin_for_fixed_anchor,
     },
 };
-#[cfg(not(target_family = "wasm"))]
-use crate::document::{compute_filter_fast_preview, filter_fast_preview_dimensions};
 
 /// Opens or activates the desktop multi-instance borderless OS utility window for a floating card.
 /// On mobile / Web targets, floating cards fall back to the canvas-embedded overlay.
@@ -307,52 +306,54 @@ fn pref_debouncer() -> &'static Arc<PrefDebouncer> {
         let worker = Arc::clone(&debouncer);
         let _ = std::thread::Builder::new()
             .name("misarin-pref-saver".into())
-            .spawn(move || loop {
-                let ready: Vec<(PathBuf, AppPreferences, AppearanceTuning)> = {
-                    let mut guard = worker
-                        .pending
-                        .lock()
-                        .unwrap_or_else(|poison| poison.into_inner());
-                    loop {
-                        if guard.is_empty() {
-                            guard = worker
-                                .cv
-                                .wait(guard)
-                                .unwrap_or_else(|poison| poison.into_inner());
-                            continue;
-                        }
-                        let now = MonotonicInstant::now();
-                        let next_deadline = guard
-                            .values()
-                            .map(|item| item.deadline)
-                            .min()
-                            .unwrap_or(now);
-                        if next_deadline > now {
-                            let wait_dur = next_deadline.saturating_duration_since(now);
-                            let (g, _) = worker
-                                .cv
-                                .wait_timeout(guard, wait_dur)
-                                .unwrap_or_else(|poison| poison.into_inner());
-                            guard = g;
-                            continue;
-                        }
-                        let due_keys: Vec<PathBuf> = guard
-                            .iter()
-                            .filter(|(_, item)| item.deadline <= now)
-                            .map(|(k, _)| k.clone())
-                            .collect();
-                        let mut out = Vec::with_capacity(due_keys.len());
-                        for k in due_keys {
-                            if let Some(entry) = guard.remove(&k) {
-                                out.push((k, entry.prefs, entry.tuning));
+            .spawn(move || {
+                loop {
+                    let ready: Vec<(PathBuf, AppPreferences, AppearanceTuning)> = {
+                        let mut guard = worker
+                            .pending
+                            .lock()
+                            .unwrap_or_else(|poison| poison.into_inner());
+                        loop {
+                            if guard.is_empty() {
+                                guard = worker
+                                    .cv
+                                    .wait(guard)
+                                    .unwrap_or_else(|poison| poison.into_inner());
+                                continue;
                             }
+                            let now = MonotonicInstant::now();
+                            let next_deadline = guard
+                                .values()
+                                .map(|item| item.deadline)
+                                .min()
+                                .unwrap_or(now);
+                            if next_deadline > now {
+                                let wait_dur = next_deadline.saturating_duration_since(now);
+                                let (g, _) = worker
+                                    .cv
+                                    .wait_timeout(guard, wait_dur)
+                                    .unwrap_or_else(|poison| poison.into_inner());
+                                guard = g;
+                                continue;
+                            }
+                            let due_keys: Vec<PathBuf> = guard
+                                .iter()
+                                .filter(|(_, item)| item.deadline <= now)
+                                .map(|(k, _)| k.clone())
+                                .collect();
+                            let mut out = Vec::with_capacity(due_keys.len());
+                            for k in due_keys {
+                                if let Some(entry) = guard.remove(&k) {
+                                    out.push((k, entry.prefs, entry.tuning));
+                                }
+                            }
+                            break out;
                         }
-                        break out;
+                    };
+                    for (path, prefs, tuning) in ready {
+                        let _ = prefs.save_to_path(&path);
+                        tuning.save_companion_best_effort(&path);
                     }
-                };
-                for (path, prefs, tuning) in ready {
-                    let _ = prefs.save_to_path(&path);
-                    tuning.save_companion_best_effort(&path);
                 }
             });
         debouncer
@@ -360,11 +361,7 @@ fn pref_debouncer() -> &'static Arc<PrefDebouncer> {
 }
 
 #[cfg(not(target_family = "wasm"))]
-pub fn enqueue_preferences_save(
-    path: PathBuf,
-    prefs: AppPreferences,
-    tuning: AppearanceTuning,
-) {
+pub fn enqueue_preferences_save(path: PathBuf, prefs: AppPreferences, tuning: AppearanceTuning) {
     let d = pref_debouncer();
     {
         let mut guard = d
@@ -520,9 +517,7 @@ impl ThumbDebouncer {
                     // - Navigator thumbnail: NEVER call `ensure_composite_cache_rgba()` or clone
                     //   the 8–32MB full buffer under lock!
                     let snapshot = {
-                        let guard = core_arc
-                            .lock()
-                            .unwrap_or_else(|poison| poison.into_inner());
+                        let guard = core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
                         let doc = guard.active_doc();
                         if worker.stroke_active.load(Ordering::Acquire)
                             || doc.active_stroke.is_some()
@@ -626,14 +621,15 @@ impl ThumbDebouncer {
                     let mut should_wake = false;
                     let mut deferred_for_stroke = false;
                     if !rendered_layers.is_empty() || nav_url.is_some() {
-                        let mut guard = core_arc
-                            .lock()
-                            .unwrap_or_else(|poison| poison.into_inner());
+                        let mut guard =
+                            core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
                         let stroke_busy = worker.stroke_active.load(Ordering::Acquire)
                             || guard.active_doc().active_stroke.is_some();
                         if let Some(doc) = guard.documents.iter_mut().find(|d| d.id == doc_id) {
                             for (layer_id, orig_pixel_gen, url) in rendered_layers {
-                                if let Some(layer) = doc.layers.iter_mut().find(|l| l.id == layer_id) {
+                                if let Some(layer) =
+                                    doc.layers.iter_mut().find(|l| l.id == layer_id)
+                                {
                                     layer.thumbnail_url = url;
                                     if layer.pixel_gen == orig_pixel_gen {
                                         layer.thumb_dirty = false;
@@ -656,9 +652,8 @@ impl ThumbDebouncer {
                             guard.schedule_live_bedrock_texture_sync_if_needed();
                         }
                     } else {
-                        let mut guard = core_arc
-                            .lock()
-                            .unwrap_or_else(|poison| poison.into_inner());
+                        let mut guard =
+                            core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
                         let stroke_busy = worker.stroke_active.load(Ordering::Acquire)
                             || guard.active_doc().active_stroke.is_some();
                         if !stroke_busy {
@@ -868,10 +863,8 @@ impl BedrockAsyncWorker {
                 let mut anim_was_active = false;
                 loop {
                     let (job, core_arc) = {
-                        let mut guard = bg
-                            .state
-                            .lock()
-                            .unwrap_or_else(|poison| poison.into_inner());
+                        let mut guard =
+                            bg.state.lock().unwrap_or_else(|poison| poison.into_inner());
                         loop {
                             if guard.shutdown {
                                 return;
@@ -890,9 +883,8 @@ impl BedrockAsyncWorker {
                             let mut anim_jobs: Vec<BedrockRenderJob> = Vec::new();
                             let mut has_active_anim = false;
                             if let Some(ref core_arc) = core_opt {
-                                let mut cguard = core_arc
-                                    .lock()
-                                    .unwrap_or_else(|poison| poison.into_inner());
+                                let mut cguard =
+                                    core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
                                 let actions_dynamic = cguard.active_dialog
                                     == DialogKind::BedrockActions
                                     && !cguard
@@ -1018,10 +1010,7 @@ impl BedrockAsyncWorker {
                                 anim_was_active = false;
                             }
 
-                            guard = bg
-                                .state
-                                .lock()
-                                .unwrap_or_else(|poison| poison.into_inner());
+                            guard = bg.state.lock().unwrap_or_else(|poison| poison.into_inner());
                             if guard.shutdown {
                                 return;
                             }
@@ -1086,21 +1075,19 @@ impl BedrockAsyncWorker {
                     match &job.target {
                         BedrockRenderTarget::LegacyPreview => {
                             let is_current = {
-                                let guard = core_arc
-                                    .lock()
-                                    .unwrap_or_else(|poison| poison.into_inner());
+                                let guard =
+                                    core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
                                 guard.bedrock_preview_gen == job.generation
                             };
                             if is_current {
-                                let png = crate::native_bridge::read_viewport3d_frame(
-                                    &job.viewport_id,
-                                )
-                                .and_then(|frame| {
-                                    encode_png_rgba(&frame.rgba, frame.width, frame.height).ok()
-                                });
-                                let mut guard = core_arc
-                                    .lock()
-                                    .unwrap_or_else(|poison| poison.into_inner());
+                                let png =
+                                    crate::native_bridge::read_viewport3d_frame(&job.viewport_id)
+                                        .and_then(|frame| {
+                                            encode_png_rgba(&frame.rgba, frame.width, frame.height)
+                                                .ok()
+                                        });
+                                let mut guard =
+                                    core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
                                 if guard.bedrock_preview_gen == job.generation {
                                     if let Some(png) = png {
                                         guard.bedrock_state.preview_url =
@@ -1117,9 +1104,8 @@ impl BedrockAsyncWorker {
                             // Only encode fallback PNG and wake the Bern UI tree on the very first
                             // frame; all subsequent orbit/zoom/animation frames bypass PNG & wake_ui.
                             let need_init_ui = {
-                                let guard = core_arc
-                                    .lock()
-                                    .unwrap_or_else(|poison| poison.into_inner());
+                                let guard =
+                                    core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
                                 let is_current = guard
                                     .bedrock_scenes
                                     .get(card_id)
@@ -1135,15 +1121,14 @@ impl BedrockAsyncWorker {
                                         })
                             };
                             if need_init_ui {
-                                let png = crate::native_bridge::read_viewport3d_frame(
-                                    &job.viewport_id,
-                                )
-                                .and_then(|frame| {
-                                    encode_png_rgba(&frame.rgba, frame.width, frame.height).ok()
-                                });
-                                let mut guard = core_arc
-                                    .lock()
-                                    .unwrap_or_else(|poison| poison.into_inner());
+                                let png =
+                                    crate::native_bridge::read_viewport3d_frame(&job.viewport_id)
+                                        .and_then(|frame| {
+                                            encode_png_rgba(&frame.rgba, frame.width, frame.height)
+                                                .ok()
+                                        });
+                                let mut guard =
+                                    core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
                                 let is_current = guard
                                     .bedrock_scenes
                                     .get(card_id)
@@ -1170,9 +1155,8 @@ impl BedrockAsyncWorker {
                         }
                         BedrockRenderTarget::ActionsModal => {
                             let need_init_ui = {
-                                let guard = core_arc
-                                    .lock()
-                                    .unwrap_or_else(|poison| poison.into_inner());
+                                let guard =
+                                    core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
                                 guard.bedrock_actions_gen == job.generation
                                     && (guard.bedrock_actions_state.viewport_revision == 0
                                         || mem_images::is_blank_placeholder(
@@ -1180,15 +1164,14 @@ impl BedrockAsyncWorker {
                                         ))
                             };
                             if need_init_ui {
-                                let png = crate::native_bridge::read_viewport3d_frame(
-                                    &job.viewport_id,
-                                )
-                                .and_then(|frame| {
-                                    encode_png_rgba(&frame.rgba, frame.width, frame.height).ok()
-                                });
-                                let mut guard = core_arc
-                                    .lock()
-                                    .unwrap_or_else(|poison| poison.into_inner());
+                                let png =
+                                    crate::native_bridge::read_viewport3d_frame(&job.viewport_id)
+                                        .and_then(|frame| {
+                                            encode_png_rgba(&frame.rgba, frame.width, frame.height)
+                                                .ok()
+                                        });
+                                let mut guard =
+                                    core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
                                 if guard.bedrock_actions_gen == job.generation {
                                     guard.bedrock_actions_state.viewport_revision = vp_rev as i64;
                                     if let Some(bytes) = png {
@@ -1295,66 +1278,70 @@ impl Cube3dAsyncWorker {
         let bg = Arc::clone(&worker);
         let _ = std::thread::Builder::new()
             .name("misarin-cube3d".into())
-            .spawn(move || loop {
-                let (mut job, core_arc) = {
-                    let mut guard = bg
-                        .state
-                        .lock()
-                        .unwrap_or_else(|poison| poison.into_inner());
-                    loop {
-                        if guard.shutdown {
-                            return;
-                        }
-                        if let Some(job) = guard.latest.take() {
-                            break (job, guard.core.upgrade());
-                        }
-                        guard = bg
-                            .cv
-                            .wait(guard)
-                            .unwrap_or_else(|poison| poison.into_inner());
-                    }
-                };
-                let Some(core_arc) = core_arc else {
-                    continue;
-                };
-                let Ok((rw, rh, rgba)) =
-                    job.host.render_preview_rgba(&job.state, job.width, job.height)
-                else {
-                    continue;
-                };
-                // Publish immediately to the zero-copy native 3D viewport store before any fallback PNG work.
-                let vp_rev =
-                    crate::native_bridge::publish_viewport3d_rgba("cube3d:preview", rw, rh, rgba);
-                let need_init_ui = {
-                    let guard = core_arc
-                        .lock()
-                        .unwrap_or_else(|poison| poison.into_inner());
-                    guard.cube3d_preview_gen == job.generation
-                        && (guard.cube3d_state.viewport_revision == 0
-                            || mem_images::is_blank_placeholder(&guard.cube3d_state.preview_url))
-                };
-                if need_init_ui {
-                    let png = crate::native_bridge::read_viewport3d_frame("cube3d:preview")
-                        .and_then(|frame| {
-                            encode_png_rgba(&frame.rgba, frame.width, frame.height).ok()
-                        });
-                    let mut should_wake = false;
-                    {
-                        let mut guard = core_arc
-                            .lock()
-                            .unwrap_or_else(|poison| poison.into_inner());
-                        if guard.cube3d_preview_gen == job.generation {
-                            guard.cube3d_state.viewport_revision = vp_rev as i64;
-                            if let Some(png) = png {
-                                guard.cube3d_state.preview_url =
-                                    mem_images::put_png("cube3d/preview", png);
+            .spawn(move || {
+                loop {
+                    let (mut job, core_arc) = {
+                        let mut guard =
+                            bg.state.lock().unwrap_or_else(|poison| poison.into_inner());
+                        loop {
+                            if guard.shutdown {
+                                return;
                             }
-                            guard.bridge_mutated = true;
-                            should_wake = true;
+                            if let Some(job) = guard.latest.take() {
+                                break (job, guard.core.upgrade());
+                            }
+                            guard = bg
+                                .cv
+                                .wait(guard)
+                                .unwrap_or_else(|poison| poison.into_inner());
                         }
-                    }
-                    if should_wake {
-                        crate::native_bridge::wake_ui();
+                    };
+                    let Some(core_arc) = core_arc else {
+                        continue;
+                    };
+                    let Ok((rw, rh, rgba)) = job
+                        .host
+                        .render_preview_rgba(&job.state, job.width, job.height)
+                    else {
+                        continue;
+                    };
+                    // Publish immediately to the zero-copy native 3D viewport store before any fallback PNG work.
+                    let vp_rev = crate::native_bridge::publish_viewport3d_rgba(
+                        "cube3d:preview",
+                        rw,
+                        rh,
+                        rgba,
+                    );
+                    let need_init_ui = {
+                        let guard = core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
+                        guard.cube3d_preview_gen == job.generation
+                            && (guard.cube3d_state.viewport_revision == 0
+                                || mem_images::is_blank_placeholder(
+                                    &guard.cube3d_state.preview_url,
+                                ))
+                    };
+                    if need_init_ui {
+                        let png = crate::native_bridge::read_viewport3d_frame("cube3d:preview")
+                            .and_then(|frame| {
+                                encode_png_rgba(&frame.rgba, frame.width, frame.height).ok()
+                            });
+                        let mut should_wake = false;
+                        {
+                            let mut guard =
+                                core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
+                            if guard.cube3d_preview_gen == job.generation {
+                                guard.cube3d_state.viewport_revision = vp_rev as i64;
+                                if let Some(png) = png {
+                                    guard.cube3d_state.preview_url =
+                                        mem_images::put_png("cube3d/preview", png);
+                                }
+                                guard.bridge_mutated = true;
+                                should_wake = true;
+                            }
+                        }
+                        if should_wake {
+                            crate::native_bridge::wake_ui();
+                        }
                     }
                 }
             });
@@ -1446,124 +1433,121 @@ impl AnimePoseAsyncWorker {
         let bg = Arc::clone(&worker);
         let _ = std::thread::Builder::new()
             .name("misarin-anime-pose".into())
-            .spawn(move || loop {
-                let (job, core_arc) = {
-                    let mut guard = bg
-                        .state
-                        .lock()
-                        .unwrap_or_else(|poison| poison.into_inner());
-                    loop {
-                        if guard.shutdown {
-                            return;
-                        }
-                        if let Some(job) = guard.latest_studio.take() {
-                            break (job, guard.core.upgrade());
-                        }
-                        if let Some(first_key) = guard.latest_cards.keys().next().cloned() {
-                            if let Some(job) = guard.latest_cards.remove(&first_key) {
+            .spawn(move || {
+                loop {
+                    let (job, core_arc) = {
+                        let mut guard =
+                            bg.state.lock().unwrap_or_else(|poison| poison.into_inner());
+                        loop {
+                            if guard.shutdown {
+                                return;
+                            }
+                            if let Some(job) = guard.latest_studio.take() {
                                 break (job, guard.core.upgrade());
                             }
-                        }
-                        guard = bg
-                            .cv
-                            .wait(guard)
-                            .unwrap_or_else(|poison| poison.into_inner());
-                    }
-                };
-                let Some(core_arc) = core_arc else {
-                    continue;
-                };
-                let rgba = misa_rin_creative::render_anime_pose_rgba(
-                    &job.asset,
-                    &job.params,
-                    job.width,
-                    job.height,
-                );
-                // 立即写入零拷贝原生 3D 视口缓冲区，不阻塞命令线程、也无需在每次拖拽帧做 PNG 编码。
-                let vp_rev = crate::native_bridge::publish_viewport3d_rgba(
-                    &job.viewport_id,
-                    job.width,
-                    job.height,
-                    rgba,
-                );
-                if let Some(card_id) = job.card_id {
-                    let need_init_ui = {
-                        let guard = core_arc
-                            .lock()
-                            .unwrap_or_else(|poison| poison.into_inner());
-                        guard.anime_pose_card_gens.get(&card_id).copied() == Some(job.generation)
-                            && guard
-                                .floating_cards
-                                .iter()
-                                .find(|c| c.id == card_id)
-                                .is_some_and(|c| {
-                                    c.viewport_revision == 0
-                                        || mem_images::is_blank_placeholder(&c.viewport_url)
-                                })
-                    };
-                    if need_init_ui {
-                        let png = crate::native_bridge::read_viewport3d_frame(&job.viewport_id)
-                            .and_then(|frame| {
-                                encode_png_rgba(&frame.rgba, frame.width, frame.height).ok()
-                            });
-                        let mut should_wake = false;
-                        {
-                            let mut guard = core_arc
-                                .lock()
+                            if let Some(first_key) = guard.latest_cards.keys().next().cloned() {
+                                if let Some(job) = guard.latest_cards.remove(&first_key) {
+                                    break (job, guard.core.upgrade());
+                                }
+                            }
+                            guard = bg
+                                .cv
+                                .wait(guard)
                                 .unwrap_or_else(|poison| poison.into_inner());
-                            if guard.anime_pose_card_gens.get(&card_id).copied()
+                        }
+                    };
+                    let Some(core_arc) = core_arc else {
+                        continue;
+                    };
+                    let rgba = misa_rin_creative::render_anime_pose_rgba(
+                        &job.asset,
+                        &job.params,
+                        job.width,
+                        job.height,
+                    );
+                    // 立即写入零拷贝原生 3D 视口缓冲区，不阻塞命令线程、也无需在每次拖拽帧做 PNG 编码。
+                    let vp_rev = crate::native_bridge::publish_viewport3d_rgba(
+                        &job.viewport_id,
+                        job.width,
+                        job.height,
+                        rgba,
+                    );
+                    if let Some(card_id) = job.card_id {
+                        let need_init_ui = {
+                            let guard =
+                                core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
+                            guard.anime_pose_card_gens.get(&card_id).copied()
                                 == Some(job.generation)
+                                && guard
+                                    .floating_cards
+                                    .iter()
+                                    .find(|c| c.id == card_id)
+                                    .is_some_and(|c| {
+                                        c.viewport_revision == 0
+                                            || mem_images::is_blank_placeholder(&c.viewport_url)
+                                    })
+                        };
+                        if need_init_ui {
+                            let png = crate::native_bridge::read_viewport3d_frame(&job.viewport_id)
+                                .and_then(|frame| {
+                                    encode_png_rgba(&frame.rgba, frame.width, frame.height).ok()
+                                });
+                            let mut should_wake = false;
                             {
-                                if let Some(card) =
-                                    guard.floating_cards.iter_mut().find(|c| c.id == card_id)
+                                let mut guard =
+                                    core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
+                                if guard.anime_pose_card_gens.get(&card_id).copied()
+                                    == Some(job.generation)
                                 {
-                                    card.viewport_revision = vp_rev as i64;
+                                    if let Some(card) =
+                                        guard.floating_cards.iter_mut().find(|c| c.id == card_id)
+                                    {
+                                        card.viewport_revision = vp_rev as i64;
+                                        if let Some(png) = png {
+                                            let slot = format!("vp3d/{}", job.viewport_id);
+                                            card.viewport_url = mem_images::put_png(&slot, png);
+                                        }
+                                        guard.bridge_mutated = true;
+                                        should_wake = true;
+                                    }
+                                }
+                            }
+                            if should_wake {
+                                crate::native_bridge::wake_ui();
+                            }
+                        }
+                    } else {
+                        let need_init_ui = {
+                            let guard =
+                                core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
+                            guard.anime_pose_studio_gen == job.generation
+                                && (guard.anime_pose_state.studio_viewport_revision == 0
+                                    || mem_images::is_blank_placeholder(
+                                        &guard.anime_pose_state.studio_viewport_url,
+                                    ))
+                        };
+                        if need_init_ui {
+                            let png = crate::native_bridge::read_viewport3d_frame(&job.viewport_id)
+                                .and_then(|frame| {
+                                    encode_png_rgba(&frame.rgba, frame.width, frame.height).ok()
+                                });
+                            let mut should_wake = false;
+                            {
+                                let mut guard =
+                                    core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
+                                if guard.anime_pose_studio_gen == job.generation {
+                                    guard.anime_pose_state.studio_viewport_revision = vp_rev as i64;
                                     if let Some(png) = png {
-                                        let slot = format!("vp3d/{}", job.viewport_id);
-                                        card.viewport_url = mem_images::put_png(&slot, png);
+                                        guard.anime_pose_state.studio_viewport_url =
+                                            mem_images::put_png("vp3d/anime_pose_studio", png);
                                     }
                                     guard.bridge_mutated = true;
                                     should_wake = true;
                                 }
                             }
-                        }
-                        if should_wake {
-                            crate::native_bridge::wake_ui();
-                        }
-                    }
-                } else {
-                    let need_init_ui = {
-                        let guard = core_arc
-                            .lock()
-                            .unwrap_or_else(|poison| poison.into_inner());
-                        guard.anime_pose_studio_gen == job.generation
-                            && (guard.anime_pose_state.studio_viewport_revision == 0
-                                || mem_images::is_blank_placeholder(
-                                    &guard.anime_pose_state.studio_viewport_url,
-                                ))
-                    };
-                    if need_init_ui {
-                        let png = crate::native_bridge::read_viewport3d_frame(&job.viewport_id)
-                            .and_then(|frame| {
-                                encode_png_rgba(&frame.rgba, frame.width, frame.height).ok()
-                            });
-                        let mut should_wake = false;
-                        {
-                            let mut guard = core_arc
-                                .lock()
-                                .unwrap_or_else(|poison| poison.into_inner());
-                            if guard.anime_pose_studio_gen == job.generation {
-                                guard.anime_pose_state.studio_viewport_revision = vp_rev as i64;
-                                if let Some(png) = png {
-                                    guard.anime_pose_state.studio_viewport_url =
-                                        mem_images::put_png("vp3d/anime_pose_studio", png);
-                                }
-                                guard.bridge_mutated = true;
-                                should_wake = true;
+                            if should_wake {
+                                crate::native_bridge::wake_ui();
                             }
-                        }
-                        if should_wake {
-                            crate::native_bridge::wake_ui();
                         }
                     }
                 }
@@ -1902,459 +1886,476 @@ impl BedrockBakeAsyncWorker {
                 let mut gpu_ctx: Option<GpuPathTracerContext> = None;
                 let mut gpu_ctx_init_attempted = false;
                 loop {
-                let (job, core_arc, cancel_flag) = {
-                    let mut guard = bg
-                        .state
-                        .lock()
-                        .unwrap_or_else(|poison| poison.into_inner());
-                    guard.preview_cancel = None;
-                    loop {
-                        if guard.shutdown {
-                            return;
+                    let (job, core_arc, cancel_flag) = {
+                        let mut guard =
+                            bg.state.lock().unwrap_or_else(|poison| poison.into_inner());
+                        guard.preview_cancel = None;
+                        loop {
+                            if guard.shutdown {
+                                return;
+                            }
+                            if let Some(job) = guard.actions_queue.pop_front() {
+                                break (job, guard.core.upgrade(), None);
+                            }
+                            if let Some(job) = guard.latest_preview.take() {
+                                let cancel = Arc::new(AtomicBool::new(false));
+                                guard.preview_cancel = Some(Arc::clone(&cancel));
+                                break (job, guard.core.upgrade(), Some(cancel));
+                            }
+                            guard = bg
+                                .cv
+                                .wait(guard)
+                                .unwrap_or_else(|poison| poison.into_inner());
                         }
-                        if let Some(job) = guard.actions_queue.pop_front() {
-                            break (job, guard.core.upgrade(), None);
-                        }
-                        if let Some(job) = guard.latest_preview.take() {
-                            let cancel = Arc::new(AtomicBool::new(false));
-                            guard.preview_cancel = Some(Arc::clone(&cancel));
-                            break (job, guard.core.upgrade(), Some(cancel));
-                        }
-                        guard = bg
-                            .cv
-                            .wait(guard)
-                            .unwrap_or_else(|poison| poison.into_inner());
-                    }
-                };
-                let Some(core_arc) = core_arc else {
-                    continue;
-                };
+                    };
+                    let Some(core_arc) = core_arc else {
+                        continue;
+                    };
 
-                match job.kind {
-                    BedrockBakeJobKind::Preview { max_side } => {
-                        let cancel = cancel_flag.unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
-                        if job.bake.preset == BakePreset::Cycles {
-                            ensure_worker_gpu_ctx(&mut gpu_ctx, &mut gpu_ctx_init_attempted);
-                            let use_gpu = gpu_ctx.is_some();
-                            let preview_cap = if use_gpu { 1280 } else { 960 };
-                            let (full_w, full_h) = resolve_bake_dimensions(
-                                &job.bake,
-                                Some(max_side.clamp(320, preview_cap)),
-                            );
-                            let target_spp = if use_gpu {
-                                gpu_preview_target_samples_for_quality(&job.bake.quality)
-                            } else {
-                                preview_target_samples_for_quality(&job.bake.quality)
-                            };
+                    match job.kind {
+                        BedrockBakeJobKind::Preview { max_side } => {
+                            let cancel =
+                                cancel_flag.unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
+                            if job.bake.preset == BakePreset::Cycles {
+                                ensure_worker_gpu_ctx(&mut gpu_ctx, &mut gpu_ctx_init_attempted);
+                                let use_gpu = gpu_ctx.is_some();
+                                let preview_cap = if use_gpu { 1280 } else { 960 };
+                                let (full_w, full_h) = resolve_bake_dimensions(
+                                    &job.bake,
+                                    Some(max_side.clamp(320, preview_cap)),
+                                );
+                                let target_spp = if use_gpu {
+                                    gpu_preview_target_samples_for_quality(&job.bake.quality)
+                                } else {
+                                    preview_target_samples_for_quality(&job.bake.quality)
+                                };
 
-                            // 无 GPU 时保留半分辨率 1 spp 降噪快预草图；有原生 GPU 时直接全预览分辨率极速出图
-                            if !use_gpu && full_w.max(full_h) >= 560 && !cancel.load(Ordering::Relaxed) {
-                                let fast_w = (full_w / 2).max(64);
-                                let fast_h = (full_h / 2).max(64);
-                                if let Ok(mut fast_session) =
-                                    job.host.create_progressive_bake_session(
-                                        job.model_kind.clone(),
-                                        job.custom_mesh.as_deref(),
-                                        &job.active_animation,
-                                        job.anim_time_sec,
-                                        job.yaw_deg,
-                                        job.pitch_deg,
-                                        job.zoom,
-                                        job.view_mode.clone(),
-                                        &job.bake,
-                                        &job.skin_rgba,
-                                        job.skin_w,
-                                        job.skin_h,
-                                        fast_w,
-                                        fast_h,
-                                        true,
-                                    )
+                                // 无 GPU 时保留半分辨率 1 spp 降噪快预草图；有原生 GPU 时直接全预览分辨率极速出图
+                                if !use_gpu
+                                    && full_w.max(full_h) >= 560
+                                    && !cancel.load(Ordering::Relaxed)
                                 {
-                                    if fast_session.render_samples(1, Some(&cancel))
-                                        && !cancel.load(Ordering::Relaxed)
+                                    let fast_w = (full_w / 2).max(64);
+                                    let fast_h = (full_h / 2).max(64);
+                                    if let Ok(mut fast_session) =
+                                        job.host.create_progressive_bake_session(
+                                            job.model_kind.clone(),
+                                            job.custom_mesh.as_deref(),
+                                            &job.active_animation,
+                                            job.anim_time_sec,
+                                            job.yaw_deg,
+                                            job.pitch_deg,
+                                            job.zoom,
+                                            job.view_mode.clone(),
+                                            &job.bake,
+                                            &job.skin_rgba,
+                                            job.skin_w,
+                                            job.skin_h,
+                                            fast_w,
+                                            fast_h,
+                                            true,
+                                        )
                                     {
-                                        let (fw, fh, frgba) = fast_session.resolve_rgba();
-                                        if !cancel.load(Ordering::Relaxed) {
-                                            let need_init_png = {
-                                                let guard = core_arc
-                                                    .lock()
-                                                    .unwrap_or_else(|poison| poison.into_inner());
-                                                guard.bedrock_bake_preview_gen == job.generation
-                                                    && (guard.bedrock_state.bake.viewport_revision
-                                                        == 0
-                                                        || mem_images::is_blank_placeholder(
-                                                            &guard
+                                        if fast_session.render_samples(1, Some(&cancel))
+                                            && !cancel.load(Ordering::Relaxed)
+                                        {
+                                            let (fw, fh, frgba) = fast_session.resolve_rgba();
+                                            if !cancel.load(Ordering::Relaxed) {
+                                                let need_init_png = {
+                                                    let guard =
+                                                        core_arc.lock().unwrap_or_else(|poison| {
+                                                            poison.into_inner()
+                                                        });
+                                                    guard.bedrock_bake_preview_gen == job.generation
+                                                        && (guard
+                                                            .bedrock_state
+                                                            .bake
+                                                            .viewport_revision
+                                                            == 0
+                                                            || mem_images::is_blank_placeholder(
+                                                                &guard
+                                                                    .bedrock_state
+                                                                    .bake
+                                                                    .last_baked_url,
+                                                            ))
+                                                };
+                                                let init_png = if need_init_png {
+                                                    encode_png_rgba(&frgba, fw, fh).ok()
+                                                } else {
+                                                    None
+                                                };
+                                                let vp_rev =
+                                                    crate::native_bridge::publish_viewport3d_rgba(
+                                                        "bedrock:bake",
+                                                        fw,
+                                                        fh,
+                                                        frgba,
+                                                    );
+                                                let mut should_wake = false;
+                                                {
+                                                    let mut guard =
+                                                        core_arc.lock().unwrap_or_else(|poison| {
+                                                            poison.into_inner()
+                                                        });
+                                                    if guard.bedrock_bake_preview_gen
+                                                        == job.generation
+                                                    {
+                                                        guard
+                                                            .bedrock_state
+                                                            .bake
+                                                            .viewport_revision = vp_rev as i64;
+                                                        guard.bedrock_state.bake.current_samples =
+                                                            1;
+                                                        guard.bedrock_state.bake.target_samples =
+                                                            target_spp as i64;
+                                                        guard.bedrock_state.bake.progressive_done =
+                                                            false;
+                                                        if let Some(png) = init_png {
+                                                            guard
                                                                 .bedrock_state
                                                                 .bake
-                                                                .last_baked_url,
-                                                        ))
-                                            };
-                                            let init_png = if need_init_png {
-                                                encode_png_rgba(&frgba, fw, fh).ok()
-                                            } else {
-                                                None
-                                            };
-                                            let vp_rev =
-                                                crate::native_bridge::publish_viewport3d_rgba(
-                                                    "bedrock:bake",
-                                                    fw,
-                                                    fh,
-                                                    frgba,
-                                                );
-                                            let mut should_wake = false;
-                                            {
-                                                let mut guard = core_arc
-                                                    .lock()
-                                                    .unwrap_or_else(|poison| poison.into_inner());
-                                                if guard.bedrock_bake_preview_gen == job.generation
-                                                {
-                                                    guard.bedrock_state.bake.viewport_revision =
-                                                        vp_rev as i64;
-                                                    guard.bedrock_state.bake.current_samples = 1;
-                                                    guard.bedrock_state.bake.target_samples =
-                                                        target_spp as i64;
-                                                    guard.bedrock_state.bake.progressive_done =
-                                                        false;
-                                                    if let Some(png) = init_png {
-                                                        guard.bedrock_state.bake.last_baked_url =
-                                                            mem_images::put_png(
-                                                                "bedrock/bake_preview",
-                                                                png,
-                                                            );
+                                                                .last_baked_url =
+                                                                mem_images::put_png(
+                                                                    "bedrock/bake_preview",
+                                                                    png,
+                                                                );
+                                                        }
+                                                        guard.bridge_mutated = true;
+                                                        should_wake = true;
                                                     }
-                                                    guard.bridge_mutated = true;
-                                                    should_wake = true;
                                                 }
-                                            }
-                                            if should_wake {
-                                                crate::native_bridge::wake_ui();
+                                                if should_wake {
+                                                    crate::native_bridge::wake_ui();
+                                                }
                                             }
                                         }
                                     }
                                 }
-                            }
 
-                            if cancel.load(Ordering::Relaxed) {
+                                if cancel.load(Ordering::Relaxed) {
+                                    continue;
+                                }
+
+                                // 渐进收敛阶段：全预览分辨率按递增批次采样并实时刷新视口与顶部进度徽章
+                                let mut session = match job.host.create_progressive_bake_session(
+                                    job.model_kind.clone(),
+                                    job.custom_mesh.as_deref(),
+                                    &job.active_animation,
+                                    job.anim_time_sec,
+                                    job.yaw_deg,
+                                    job.pitch_deg,
+                                    job.zoom,
+                                    job.view_mode.clone(),
+                                    &job.bake,
+                                    &job.skin_rgba,
+                                    job.skin_w,
+                                    job.skin_h,
+                                    full_w,
+                                    full_h,
+                                    true,
+                                ) {
+                                    Ok(s) => s,
+                                    Err(err) => {
+                                        let mut guard = core_arc
+                                            .lock()
+                                            .unwrap_or_else(|poison| poison.into_inner());
+                                        guard.status_notice = format!("Bedrock 烘焙失败: {err}");
+                                        guard.bridge_mutated = true;
+                                        crate::native_bridge::wake_ui();
+                                        continue;
+                                    }
+                                };
+
+                                let gpu_batches = [2u32, 6, 16, 24, 32, 48];
+                                let cpu_batches = [2u32, 6, 16, 24, 32, 32];
+                                let batches = if use_gpu { &gpu_batches } else { &cpu_batches };
+                                let tail_cap = if use_gpu { 48u32 } else { 32u32 };
+                                let mut remaining = target_spp;
+                                let mut batch_idx = 0usize;
+                                while remaining > 0 {
+                                    if cancel.load(Ordering::Relaxed) {
+                                        break;
+                                    }
+                                    let batch_cap =
+                                        batches.get(batch_idx).copied().unwrap_or(tail_cap);
+                                    batch_idx += 1;
+                                    let step = batch_cap.min(remaining);
+                                    let step_ok = if use_gpu {
+                                        session.render_samples_with_gpu(
+                                            &mut gpu_ctx,
+                                            step,
+                                            Some(&cancel),
+                                        )
+                                    } else {
+                                        session.render_samples(step, Some(&cancel))
+                                    };
+                                    if !step_ok || cancel.load(Ordering::Relaxed) {
+                                        break;
+                                    }
+                                    remaining = remaining.saturating_sub(step);
+                                    let acc = session.accumulated_samples();
+                                    let done = remaining == 0 || acc >= target_spp;
+                                    let (bw, bh, rgba) = session.resolve_rgba();
+                                    if cancel.load(Ordering::Relaxed) {
+                                        break;
+                                    }
+
+                                    let need_png = {
+                                        let guard = core_arc
+                                            .lock()
+                                            .unwrap_or_else(|poison| poison.into_inner());
+                                        guard.bedrock_bake_preview_gen == job.generation
+                                            && (done
+                                                || guard.bedrock_state.bake.viewport_revision == 0
+                                                || mem_images::is_blank_placeholder(
+                                                    &guard.bedrock_state.bake.last_baked_url,
+                                                ))
+                                    };
+                                    let png = if need_png {
+                                        encode_png_rgba(&rgba, bw, bh).ok()
+                                    } else {
+                                        None
+                                    };
+                                    let vp_rev = crate::native_bridge::publish_viewport3d_rgba(
+                                        "bedrock:bake",
+                                        bw,
+                                        bh,
+                                        rgba,
+                                    );
+                                    let mut should_wake = false;
+                                    {
+                                        let mut guard = core_arc
+                                            .lock()
+                                            .unwrap_or_else(|poison| poison.into_inner());
+                                        if guard.bedrock_bake_preview_gen == job.generation {
+                                            guard.bedrock_state.bake.viewport_revision =
+                                                vp_rev as i64;
+                                            guard.bedrock_state.bake.current_samples = acc as i64;
+                                            guard.bedrock_state.bake.target_samples =
+                                                target_spp as i64;
+                                            guard.bedrock_state.bake.progressive_done = done;
+                                            if let Some(png) = png {
+                                                guard.bedrock_state.bake.last_baked_url =
+                                                    mem_images::put_png(
+                                                        "bedrock/bake_preview",
+                                                        png,
+                                                    );
+                                            }
+                                            guard.bridge_mutated = true;
+                                            should_wake = true;
+                                        }
+                                    }
+                                    if should_wake {
+                                        crate::native_bridge::wake_ui();
+                                    }
+                                }
                                 continue;
                             }
 
-                            // 渐进收敛阶段：全预览分辨率按递增批次采样并实时刷新视口与顶部进度徽章
-                            let mut session = match job.host.create_progressive_bake_session(
-                                job.model_kind.clone(),
+                            // Normal / Cinematic：单帧极速光栅化输出
+                            let rendered = job.host.render_bake_rgba_with_mesh(
+                                job.model_kind,
                                 job.custom_mesh.as_deref(),
                                 &job.active_animation,
                                 job.anim_time_sec,
                                 job.yaw_deg,
                                 job.pitch_deg,
                                 job.zoom,
-                                job.view_mode.clone(),
+                                job.view_mode,
                                 &job.bake,
                                 &job.skin_rgba,
                                 job.skin_w,
                                 job.skin_h,
-                                full_w,
-                                full_h,
-                                true,
-                            ) {
-                                Ok(s) => s,
-                                Err(err) => {
+                                Some(max_side),
+                            );
+                            let Ok((bw, bh, rgba)) = rendered else {
+                                if let Err(err) = rendered {
                                     let mut guard = core_arc
                                         .lock()
                                         .unwrap_or_else(|poison| poison.into_inner());
                                     guard.status_notice = format!("Bedrock 烘焙失败: {err}");
                                     guard.bridge_mutated = true;
-                                    crate::native_bridge::wake_ui();
-                                    continue;
                                 }
+                                crate::native_bridge::wake_ui();
+                                continue;
                             };
-
-                            let gpu_batches = [2u32, 6, 16, 24, 32, 48];
-                            let cpu_batches = [2u32, 6, 16, 24, 32, 32];
-                            let batches = if use_gpu { &gpu_batches } else { &cpu_batches };
-                            let tail_cap = if use_gpu { 48u32 } else { 32u32 };
-                            let mut remaining = target_spp;
-                            let mut batch_idx = 0usize;
-                            while remaining > 0 {
-                                if cancel.load(Ordering::Relaxed) {
-                                    break;
+                            if cancel.load(Ordering::Relaxed) {
+                                continue;
+                            }
+                            let is_latest_gen = {
+                                let guard =
+                                    core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
+                                guard.bedrock_bake_preview_gen == job.generation
+                            };
+                            let png = if is_latest_gen {
+                                encode_png_rgba(&rgba, bw, bh).ok()
+                            } else {
+                                None
+                            };
+                            let vp_rev = crate::native_bridge::publish_viewport3d_rgba(
+                                "bedrock:bake",
+                                bw,
+                                bh,
+                                rgba,
+                            );
+                            let mut should_wake = false;
+                            {
+                                let mut guard =
+                                    core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
+                                if guard.bedrock_bake_preview_gen == job.generation {
+                                    guard.bedrock_state.bake.viewport_revision = vp_rev as i64;
+                                    guard.bedrock_state.bake.current_samples = 1;
+                                    guard.bedrock_state.bake.target_samples = 1;
+                                    guard.bedrock_state.bake.progressive_done = true;
+                                    if let Some(png) = png {
+                                        guard.bedrock_state.bake.last_baked_url =
+                                            mem_images::put_png("bedrock/bake_preview", png);
+                                    }
+                                    guard.bridge_mutated = true;
+                                    should_wake = true;
                                 }
-                                let batch_cap = batches.get(batch_idx).copied().unwrap_or(tail_cap);
-                                batch_idx += 1;
-                                let step = batch_cap.min(remaining);
-                                let step_ok = if use_gpu {
-                                    session.render_samples_with_gpu(
-                                        &mut gpu_ctx,
-                                        step,
-                                        Some(&cancel),
-                                    )
-                                } else {
-                                    session.render_samples(step, Some(&cancel))
-                                };
-                                if !step_ok || cancel.load(Ordering::Relaxed) {
-                                    break;
-                                }
-                                remaining = remaining.saturating_sub(step);
-                                let acc = session.accumulated_samples();
-                                let done = remaining == 0 || acc >= target_spp;
-                                let (bw, bh, rgba) = session.resolve_rgba();
-                                if cancel.load(Ordering::Relaxed) {
-                                    break;
-                                }
-
-                                let need_png = {
-                                    let guard = core_arc
-                                        .lock()
-                                        .unwrap_or_else(|poison| poison.into_inner());
-                                    guard.bedrock_bake_preview_gen == job.generation
-                                        && (done
-                                            || guard.bedrock_state.bake.viewport_revision == 0
-                                            || mem_images::is_blank_placeholder(
-                                                &guard.bedrock_state.bake.last_baked_url,
-                                            ))
-                                };
-                                let png = if need_png {
-                                    encode_png_rgba(&rgba, bw, bh).ok()
-                                } else {
-                                    None
-                                };
-                                let vp_rev = crate::native_bridge::publish_viewport3d_rgba(
-                                    "bedrock:bake",
-                                    bw,
-                                    bh,
-                                    rgba,
-                                );
-                                let mut should_wake = false;
-                                {
+                            }
+                            if should_wake {
+                                crate::native_bridge::wake_ui();
+                            }
+                        }
+                        BedrockBakeJobKind::ExportPng { ref output_path } => {
+                            let rendered = render_bedrock_bake_job_rgba(
+                                &job,
+                                &mut gpu_ctx,
+                                &mut gpu_ctx_init_attempted,
+                                None,
+                            );
+                            let Ok((bw, bh, rgba)) = rendered else {
+                                if let Err(err) = rendered {
                                     let mut guard = core_arc
                                         .lock()
                                         .unwrap_or_else(|poison| poison.into_inner());
-                                    if guard.bedrock_bake_preview_gen == job.generation {
+                                    guard.status_notice = format!("Bedrock 烘焙失败: {err}");
+                                    guard.bridge_mutated = true;
+                                }
+                                crate::native_bridge::wake_ui();
+                                continue;
+                            };
+                            let Ok(png) = encode_png_rgba(&rgba, bw, bh) else {
+                                continue;
+                            };
+                            let export_spp = if job.bake.preset == BakePreset::Cycles {
+                                export_samples_for_quality(&job.bake.quality) as i64
+                            } else {
+                                1
+                            };
+                            let vp_rev = crate::native_bridge::publish_viewport3d_rgba(
+                                "bedrock:bake",
+                                bw,
+                                bh,
+                                rgba,
+                            );
+                            let target = file_io::normalize_download_ext(output_path, "png");
+                            let write_res = file_io::write_bytes(&target, &png);
+                            {
+                                let mut guard =
+                                    core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
+                                match write_res {
+                                    Ok(display) => {
                                         guard.bedrock_state.bake.viewport_revision = vp_rev as i64;
-                                        guard.bedrock_state.bake.current_samples = acc as i64;
-                                        guard.bedrock_state.bake.target_samples = target_spp as i64;
-                                        guard.bedrock_state.bake.progressive_done = done;
-                                        if let Some(png) = png {
-                                            guard.bedrock_state.bake.last_baked_url =
-                                                mem_images::put_png("bedrock/bake_preview", png);
-                                        }
-                                        guard.bridge_mutated = true;
-                                        should_wake = true;
+                                        guard.bedrock_state.bake.current_samples = export_spp;
+                                        guard.bedrock_state.bake.target_samples = export_spp;
+                                        guard.bedrock_state.bake.progressive_done = true;
+                                        guard.bedrock_state.bake.last_baked_url =
+                                            mem_images::put_png("bedrock/bake_export", png);
+                                        guard.bedrock_state.bake.last_export_path =
+                                            Some(if file_io::is_url_target(&target) {
+                                                display.clone()
+                                            } else {
+                                                target
+                                            });
+                                        guard.status_notice =
+                                            format!("已导出 Bedrock 烘焙图: {display}");
+                                    }
+                                    Err(err) => {
+                                        guard.status_notice =
+                                            format!("导出 Bedrock 烘焙图失败: {}", err.message);
                                     }
                                 }
-                                if should_wake {
-                                    crate::native_bridge::wake_ui();
-                                }
-                            }
-                            continue;
-                        }
-
-                        // Normal / Cinematic：单帧极速光栅化输出
-                        let rendered = job.host.render_bake_rgba_with_mesh(
-                            job.model_kind,
-                            job.custom_mesh.as_deref(),
-                            &job.active_animation,
-                            job.anim_time_sec,
-                            job.yaw_deg,
-                            job.pitch_deg,
-                            job.zoom,
-                            job.view_mode,
-                            &job.bake,
-                            &job.skin_rgba,
-                            job.skin_w,
-                            job.skin_h,
-                            Some(max_side),
-                        );
-                        let Ok((bw, bh, rgba)) = rendered else {
-                            if let Err(err) = rendered {
-                                let mut guard = core_arc
-                                    .lock()
-                                    .unwrap_or_else(|poison| poison.into_inner());
-                                guard.status_notice = format!("Bedrock 烘焙失败: {err}");
                                 guard.bridge_mutated = true;
                             }
                             crate::native_bridge::wake_ui();
-                            continue;
-                        };
-                        if cancel.load(Ordering::Relaxed) {
-                            continue;
                         }
-                        let is_latest_gen = {
-                            let guard = core_arc
-                                .lock()
-                                .unwrap_or_else(|poison| poison.into_inner());
-                            guard.bedrock_bake_preview_gen == job.generation
-                        };
-                        let png = if is_latest_gen {
-                            encode_png_rgba(&rgba, bw, bh).ok()
-                        } else {
-                            None
-                        };
-                        let vp_rev = crate::native_bridge::publish_viewport3d_rgba(
-                            "bedrock:bake",
-                            bw,
-                            bh,
-                            rgba,
-                        );
-                        let mut should_wake = false;
-                        {
-                            let mut guard = core_arc
-                                .lock()
-                                .unwrap_or_else(|poison| poison.into_inner());
-                            if guard.bedrock_bake_preview_gen == job.generation {
+                        BedrockBakeJobKind::InsertToCanvas => {
+                            let rendered = render_bedrock_bake_job_rgba(
+                                &job,
+                                &mut gpu_ctx,
+                                &mut gpu_ctx_init_attempted,
+                                None,
+                            );
+                            let Ok((bw, bh, rgba)) = rendered else {
+                                if let Err(err) = rendered {
+                                    let mut guard = core_arc
+                                        .lock()
+                                        .unwrap_or_else(|poison| poison.into_inner());
+                                    guard.status_notice = format!("Bedrock 烘焙失败: {err}");
+                                    guard.bridge_mutated = true;
+                                }
+                                crate::native_bridge::wake_ui();
+                                continue;
+                            };
+                            let export_spp = if job.bake.preset == BakePreset::Cycles {
+                                export_samples_for_quality(&job.bake.quality) as i64
+                            } else {
+                                1
+                            };
+                            let png = encode_png_rgba(&rgba, bw, bh).ok();
+                            let vp_rev = crate::native_bridge::publish_viewport3d_rgba(
+                                "bedrock:bake",
+                                bw,
+                                bh,
+                                rgba.clone(),
+                            );
+                            {
+                                let mut guard =
+                                    core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
+                                let limit = guard.prefs.history_limit as usize;
+                                let bake_layer_name = crate::i18n::bedrock_bake_layer_name(
+                                    guard.effective_locale_tag(),
+                                );
+                                let bake_notice = crate::i18n::notice_inserted_to_layer(
+                                    guard.effective_locale_tag(),
+                                    bake_layer_name,
+                                );
+                                {
+                                    let doc = guard.active_doc_mut();
+                                    doc.push_undo(limit);
+                                    let layer = make_layer_from_rgba(
+                                        bake_layer_name,
+                                        &rgba,
+                                        bw,
+                                        bh,
+                                        doc.width,
+                                        doc.height,
+                                    );
+                                    let id = layer.id.clone();
+                                    doc.layers.push(layer);
+                                    doc.selected_layer_id = id;
+                                    doc.mark_changed(true);
+                                }
                                 guard.bedrock_state.bake.viewport_revision = vp_rev as i64;
-                                guard.bedrock_state.bake.current_samples = 1;
-                                guard.bedrock_state.bake.target_samples = 1;
+                                guard.bedrock_state.bake.current_samples = export_spp;
+                                guard.bedrock_state.bake.target_samples = export_spp;
                                 guard.bedrock_state.bake.progressive_done = true;
                                 if let Some(png) = png {
                                     guard.bedrock_state.bake.last_baked_url =
                                         mem_images::put_png("bedrock/bake_preview", png);
                                 }
+                                guard.schedule_thumbnail_refresh();
+                                guard.status_notice = bake_notice;
                                 guard.bridge_mutated = true;
-                                should_wake = true;
                             }
-                        }
-                        if should_wake {
+                            crate::native_bridge::bump_pixel_revision();
+                            crate::native_bridge::bump_revision();
                             crate::native_bridge::wake_ui();
                         }
                     }
-                    BedrockBakeJobKind::ExportPng { ref output_path } => {
-                        let rendered = render_bedrock_bake_job_rgba(
-                            &job,
-                            &mut gpu_ctx,
-                            &mut gpu_ctx_init_attempted,
-                            None,
-                        );
-                        let Ok((bw, bh, rgba)) = rendered else {
-                            if let Err(err) = rendered {
-                                let mut guard = core_arc
-                                    .lock()
-                                    .unwrap_or_else(|poison| poison.into_inner());
-                                guard.status_notice = format!("Bedrock 烘焙失败: {err}");
-                                guard.bridge_mutated = true;
-                            }
-                            crate::native_bridge::wake_ui();
-                            continue;
-                        };
-                        let Ok(png) = encode_png_rgba(&rgba, bw, bh) else {
-                            continue;
-                        };
-                        let export_spp = if job.bake.preset == BakePreset::Cycles {
-                            export_samples_for_quality(&job.bake.quality) as i64
-                        } else {
-                            1
-                        };
-                        let vp_rev = crate::native_bridge::publish_viewport3d_rgba(
-                            "bedrock:bake",
-                            bw,
-                            bh,
-                            rgba,
-                        );
-                        let target = file_io::normalize_download_ext(output_path, "png");
-                        let write_res = file_io::write_bytes(&target, &png);
-                        {
-                            let mut guard = core_arc
-                                .lock()
-                                .unwrap_or_else(|poison| poison.into_inner());
-                            match write_res {
-                                Ok(display) => {
-                                    guard.bedrock_state.bake.viewport_revision = vp_rev as i64;
-                                    guard.bedrock_state.bake.current_samples = export_spp;
-                                    guard.bedrock_state.bake.target_samples = export_spp;
-                                    guard.bedrock_state.bake.progressive_done = true;
-                                    guard.bedrock_state.bake.last_baked_url =
-                                        mem_images::put_png("bedrock/bake_export", png);
-                                    guard.bedrock_state.bake.last_export_path =
-                                        Some(if file_io::is_url_target(&target) {
-                                            display.clone()
-                                        } else {
-                                            target
-                                        });
-                                    guard.status_notice =
-                                        format!("已导出 Bedrock 烘焙图: {display}");
-                                }
-                                Err(err) => {
-                                    guard.status_notice =
-                                        format!("导出 Bedrock 烘焙图失败: {}", err.message);
-                                }
-                            }
-                            guard.bridge_mutated = true;
-                        }
-                        crate::native_bridge::wake_ui();
-                    }
-                    BedrockBakeJobKind::InsertToCanvas => {
-                        let rendered = render_bedrock_bake_job_rgba(
-                            &job,
-                            &mut gpu_ctx,
-                            &mut gpu_ctx_init_attempted,
-                            None,
-                        );
-                        let Ok((bw, bh, rgba)) = rendered else {
-                            if let Err(err) = rendered {
-                                let mut guard = core_arc
-                                    .lock()
-                                    .unwrap_or_else(|poison| poison.into_inner());
-                                guard.status_notice = format!("Bedrock 烘焙失败: {err}");
-                                guard.bridge_mutated = true;
-                            }
-                            crate::native_bridge::wake_ui();
-                            continue;
-                        };
-                        let export_spp = if job.bake.preset == BakePreset::Cycles {
-                            export_samples_for_quality(&job.bake.quality) as i64
-                        } else {
-                            1
-                        };
-                        let png = encode_png_rgba(&rgba, bw, bh).ok();
-                        let vp_rev = crate::native_bridge::publish_viewport3d_rgba(
-                            "bedrock:bake",
-                            bw,
-                            bh,
-                            rgba.clone(),
-                        );
-                        {
-                            let mut guard = core_arc
-                                .lock()
-                                .unwrap_or_else(|poison| poison.into_inner());
-                            let limit = guard.prefs.history_limit as usize;
-                            let bake_layer_name =
-                                crate::i18n::bedrock_bake_layer_name(guard.effective_locale_tag());
-                            let bake_notice = crate::i18n::notice_inserted_to_layer(
-                                guard.effective_locale_tag(),
-                                bake_layer_name,
-                            );
-                            {
-                                let doc = guard.active_doc_mut();
-                                doc.push_undo(limit);
-                                let layer = make_layer_from_rgba(
-                                    bake_layer_name,
-                                    &rgba,
-                                    bw,
-                                    bh,
-                                    doc.width,
-                                    doc.height,
-                                );
-                                let id = layer.id.clone();
-                                doc.layers.push(layer);
-                                doc.selected_layer_id = id;
-                                doc.mark_changed(true);
-                            }
-                            guard.bedrock_state.bake.viewport_revision = vp_rev as i64;
-                            guard.bedrock_state.bake.current_samples = export_spp;
-                            guard.bedrock_state.bake.target_samples = export_spp;
-                            guard.bedrock_state.bake.progressive_done = true;
-                            if let Some(png) = png {
-                                guard.bedrock_state.bake.last_baked_url =
-                                    mem_images::put_png("bedrock/bake_preview", png);
-                            }
-                            guard.schedule_thumbnail_refresh();
-                            guard.status_notice = bake_notice;
-                            guard.bridge_mutated = true;
-                        }
-                        crate::native_bridge::bump_pixel_revision();
-                        crate::native_bridge::bump_revision();
-                        crate::native_bridge::wake_ui();
-                    }
-                }
                 }
             });
         worker
@@ -2475,44 +2476,118 @@ impl FilterAsyncWorker {
         let bg = Arc::clone(&worker);
         let _ = std::thread::Builder::new()
             .name("misarin-filter-worker".into())
-            .spawn(move || loop {
-                let (job, core_arc) = {
-                    let mut guard = bg
-                        .state
-                        .lock()
-                        .unwrap_or_else(|poison| poison.into_inner());
-                    loop {
-                        if guard.shutdown {
-                            return;
+            .spawn(move || {
+                loop {
+                    let (job, core_arc) = {
+                        let mut guard =
+                            bg.state.lock().unwrap_or_else(|poison| poison.into_inner());
+                        loop {
+                            if guard.shutdown {
+                                return;
+                            }
+                            if let Some(job) = guard.latest.take() {
+                                break (job, guard.core.upgrade());
+                            }
+                            guard = bg
+                                .cv
+                                .wait(guard)
+                                .unwrap_or_else(|poison| poison.into_inner());
                         }
-                        if let Some(job) = guard.latest.take() {
-                            break (job, guard.core.upgrade());
-                        }
-                        guard = bg
-                            .cv
-                            .wait(guard)
-                            .unwrap_or_else(|poison| poison.into_inner());
+                    };
+                    let Some(core_arc) = core_arc else {
+                        continue;
+                    };
+                    if bg.generation.load(Ordering::Acquire) != job.generation {
+                        continue;
                     }
-                };
-                let Some(core_arc) = core_arc else {
-                    continue;
-                };
-                if bg.generation.load(Ordering::Acquire) != job.generation {
-                    continue;
-                }
 
-                // Stage 1 (heavy spatial/quantization filters on large canvases):
-                // fast downsampled preview written back immediately for Photoshop-grade responsiveness.
-                if let Some((pw, ph)) =
-                    filter_fast_preview_dimensions(job.width, job.height, &job.session)
-                {
-                    let (fast_pixels, fast_colors) = compute_filter_fast_preview(
+                    // Stage 1 (heavy spatial/quantization filters on large canvases):
+                    // fast downsampled preview written back immediately for Photoshop-grade responsiveness.
+                    if let Some((pw, ph)) =
+                        filter_fast_preview_dimensions(job.width, job.height, &job.session)
+                    {
+                        let (fast_pixels, fast_colors) = compute_filter_fast_preview(
+                            &job.original_pixels,
+                            job.width,
+                            job.height,
+                            pw,
+                            ph,
+                            &job.session,
+                            job.selection_mask.as_deref().map(Vec::as_slice),
+                        );
+                        if bg.generation.load(Ordering::Acquire) != job.generation {
+                            continue;
+                        }
+                        let mut applied = false;
+                        {
+                            let mut guard =
+                                core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
+                            if bg.generation.load(Ordering::Acquire) == job.generation {
+                                if let Some(doc) =
+                                    guard.documents.iter_mut().find(|d| d.id == job.doc_id)
+                                {
+                                    if doc.apply_async_filter_preview(
+                                        &job.layer_id,
+                                        fast_pixels,
+                                        fast_colors,
+                                        job.generation,
+                                        false,
+                                    ) {
+                                        guard.bridge_mutated = true;
+                                        applied = true;
+                                    }
+                                }
+                            }
+                        }
+                        if applied {
+                            crate::native_bridge::bump_revision();
+                            crate::native_bridge::wake_ui();
+                        }
+
+                        // Brief settle delay before running the 100% full-resolution refinement pass.
+                        // Any newer drag event or cancel/commit wakes this wait immediately.
+                        let deadline = MonotonicInstant::now()
+                            + Duration::from_millis(Self::TWO_STAGE_SETTLE_MS);
+                        let superseded = {
+                            let mut guard =
+                                bg.state.lock().unwrap_or_else(|poison| poison.into_inner());
+                            loop {
+                                if guard.shutdown {
+                                    return;
+                                }
+                                if guard.latest.is_some()
+                                    || bg.generation.load(Ordering::Acquire) != job.generation
+                                {
+                                    break true;
+                                }
+                                let now = MonotonicInstant::now();
+                                if now >= deadline {
+                                    break false;
+                                }
+                                let (g, _) = bg
+                                    .cv
+                                    .wait_timeout(guard, deadline.saturating_duration_since(now))
+                                    .unwrap_or_else(|poison| poison.into_inner());
+                                guard = g;
+                            }
+                        };
+                        if superseded {
+                            continue;
+                        }
+                    }
+
+                    if bg.generation.load(Ordering::Acquire) != job.generation {
+                        continue;
+                    }
+
+                    // Stage 2 (or single-stage for per-pixel / small canvas filters):
+                    // 100% full-resolution exact computation.
+                    let (full_pixels, full_colors) = compute_filter_full_preview(
                         &job.original_pixels,
                         job.width,
                         job.height,
-                        pw,
-                        ph,
                         &job.session,
+                        job.content_bbox,
                         job.selection_mask.as_deref().map(Vec::as_slice),
                     );
                     if bg.generation.load(Ordering::Acquire) != job.generation {
@@ -2520,19 +2595,18 @@ impl FilterAsyncWorker {
                     }
                     let mut applied = false;
                     {
-                        let mut guard = core_arc
-                            .lock()
-                            .unwrap_or_else(|poison| poison.into_inner());
+                        let mut guard =
+                            core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
                         if bg.generation.load(Ordering::Acquire) == job.generation {
                             if let Some(doc) =
                                 guard.documents.iter_mut().find(|d| d.id == job.doc_id)
                             {
                                 if doc.apply_async_filter_preview(
                                     &job.layer_id,
-                                    fast_pixels,
-                                    fast_colors,
+                                    full_pixels,
+                                    full_colors,
                                     job.generation,
-                                    false,
+                                    true,
                                 ) {
                                     guard.bridge_mutated = true;
                                     applied = true;
@@ -2544,81 +2618,6 @@ impl FilterAsyncWorker {
                         crate::native_bridge::bump_revision();
                         crate::native_bridge::wake_ui();
                     }
-
-                    // Brief settle delay before running the 100% full-resolution refinement pass.
-                    // Any newer drag event or cancel/commit wakes this wait immediately.
-                    let deadline =
-                        MonotonicInstant::now() + Duration::from_millis(Self::TWO_STAGE_SETTLE_MS);
-                    let superseded = {
-                        let mut guard = bg
-                            .state
-                            .lock()
-                            .unwrap_or_else(|poison| poison.into_inner());
-                        loop {
-                            if guard.shutdown {
-                                return;
-                            }
-                            if guard.latest.is_some()
-                                || bg.generation.load(Ordering::Acquire) != job.generation
-                            {
-                                break true;
-                            }
-                            let now = MonotonicInstant::now();
-                            if now >= deadline {
-                                break false;
-                            }
-                            let (g, _) = bg
-                                .cv
-                                .wait_timeout(guard, deadline.saturating_duration_since(now))
-                                .unwrap_or_else(|poison| poison.into_inner());
-                            guard = g;
-                        }
-                    };
-                    if superseded {
-                        continue;
-                    }
-                }
-
-                if bg.generation.load(Ordering::Acquire) != job.generation {
-                    continue;
-                }
-
-                // Stage 2 (or single-stage for per-pixel / small canvas filters):
-                // 100% full-resolution exact computation.
-                let (full_pixels, full_colors) = compute_filter_full_preview(
-                    &job.original_pixels,
-                    job.width,
-                    job.height,
-                    &job.session,
-                    job.content_bbox,
-                    job.selection_mask.as_deref().map(Vec::as_slice),
-                );
-                if bg.generation.load(Ordering::Acquire) != job.generation {
-                    continue;
-                }
-                let mut applied = false;
-                {
-                    let mut guard = core_arc
-                        .lock()
-                        .unwrap_or_else(|poison| poison.into_inner());
-                    if bg.generation.load(Ordering::Acquire) == job.generation {
-                        if let Some(doc) = guard.documents.iter_mut().find(|d| d.id == job.doc_id) {
-                            if doc.apply_async_filter_preview(
-                                &job.layer_id,
-                                full_pixels,
-                                full_colors,
-                                job.generation,
-                                true,
-                            ) {
-                                guard.bridge_mutated = true;
-                                applied = true;
-                            }
-                        }
-                    }
-                }
-                if applied {
-                    crate::native_bridge::bump_revision();
-                    crate::native_bridge::wake_ui();
                 }
             });
         worker
@@ -2757,13 +2756,7 @@ pub(crate) struct ActiveStrokeSmootherState {
 }
 
 impl ActiveStrokeSmootherState {
-    fn begin(
-        &mut self,
-        pos: Point2,
-        radius: f32,
-        cubic_enabled: bool,
-        is_mouse: bool,
-    ) {
+    fn begin(&mut self, pos: Point2, radius: f32, cubic_enabled: bool, is_mouse: bool) {
         self.last_valid_dt_ms = 0.0;
         // Sub-tick interpolation produces fractional milliseconds. Keep the
         // fitting clock relative to pen-down: adding these to a system uptime
@@ -3062,7 +3055,11 @@ pub(crate) struct PreferencesSnapshot {
 #[inline]
 fn monotonic_now_ms() -> f64 {
     static EPOCH: OnceLock<MonotonicInstant> = OnceLock::new();
-    EPOCH.get_or_init(MonotonicInstant::now).elapsed().as_secs_f64() * 1000.0
+    EPOCH
+        .get_or_init(MonotonicInstant::now)
+        .elapsed()
+        .as_secs_f64()
+        * 1000.0
 }
 
 /// Cursor-adjacent frozen HUD runtime state for editable text layer rasterization guard.
@@ -3427,12 +3424,18 @@ impl CoreState {
                 Some(&user_data_dir),
             )
             .unwrap_or_else(|_| {
-                BrushLibrary::load(&assets_dir.join("brushes"), &assets_dir.join("brush_shapes"), None)
-                    .expect("builtin brush library")
+                BrushLibrary::load(
+                    &assets_dir.join("brushes"),
+                    &assets_dir.join("brush_shapes"),
+                    None,
+                )
+                .expect("builtin brush library")
             });
             #[cfg(target_family = "wasm")]
             {
-                if let Ok(Some(bytes)) = bern::storage::Store::host().read(WASM_BRUSH_LIBRARY_STORAGE_KEY) {
+                if let Ok(Some(bytes)) =
+                    bern::storage::Store::host().read(WASM_BRUSH_LIBRARY_STORAGE_KEY)
+                {
                     let _ = brush_library.apply_state_json(&bytes);
                 }
             }
@@ -3520,7 +3523,13 @@ impl CoreState {
         let (assets, (doc, timelapse), plugins, models, fonts) = {
             let plugins = PluginManager::initialize(&user_data_dir);
             let models = prepare_models(&plugins)();
-            ((load_brushes(), load_patterns()), new_document(), plugins, models, load_fonts())
+            (
+                (load_brushes(), load_patterns()),
+                new_document(),
+                plugins,
+                models,
+                load_fonts(),
+            )
         };
         let (brush_library, (pattern_library, brush_pattern_preview_urls)) = assets;
         let (bedrock_host, cube3d_host) = models;
@@ -3743,7 +3752,13 @@ impl CoreState {
             secondary_color_argb: 0xFFFF_FFFF,
             primary_hue_deg: init_ph,
             color_picker_mode: ColorPickerMode::Square,
-            recent_colors_argb: vec![0xFF00_0000, 0xFFFF_FFFF, 0xFFFF_0000, 0xFF00_00FF, 0xFF00_FF00],
+            recent_colors_argb: vec![
+                0xFF00_0000,
+                0xFFFF_FFFF,
+                0xFFFF_0000,
+                0xFF00_00FF,
+                0xFF00_FF00,
+            ],
             last_recent_drag_push: None,
             palette_cards,
             active_palette_id,
@@ -3966,14 +3981,8 @@ impl CoreState {
         self.ensure_active_doc_timelapse();
         let doc = &mut self.documents[self.active_doc_index];
         let ts = (misa_rin_formats::rin::now_micros() / 1000).max(0) as u64;
-        self.timelapse.capture_commit_frame(
-            doc,
-            flags,
-            dirty_rect_hint,
-            action,
-            include_thumb,
-            ts,
-        );
+        self.timelapse
+            .capture_commit_frame(doc, flags, dirty_rect_hint, action, include_thumb, ts);
     }
 
     /// Build a `.rin` `ProjectDocument` for saving, optionally embedding the timelapse bundle
@@ -4164,18 +4173,24 @@ impl CoreState {
                 (active_color, "brush_preview_active", &mut next_active_urls),
             ] {
                 let h = crate::brush_preview::brush_preview_hash(preset, LIST_W, LIST_H, tint);
-                let url = if let Some(cached) = self.brush_preview_cache.get(&h)
+                let url = if let Some(cached) = self
+                    .brush_preview_cache
+                    .get(&h)
                     .filter(|m| mem_images::has_url(&m.url))
                 {
                     cached.clone()
                 } else {
                     let preview = Arc::clone(stroke.get_or_insert_with(|| {
                         Arc::new(crate::brush_preview::prepare_stroke(
-                            preset, self.brush_library.shape_library_mut(), &self.pattern_library,
+                            preset,
+                            self.brush_library.shape_library_mut(),
+                            &self.pattern_library,
                         ))
                     }));
                     let media = mem_images::put_preview(
-                        &format!("{slot}/{}", preset.id), LIST_W, LIST_H,
+                        &format!("{slot}/{}", preset.id),
+                        LIST_W,
+                        LIST_H,
                         move || crate::brush_preview::render_stroke(&preview, LIST_W, LIST_H, tint),
                     );
                     self.brush_preview_cache.insert(h, media.clone());
@@ -4212,8 +4227,12 @@ impl CoreState {
             {
                 cached.clone()
             } else {
-                let asset = self.brush_library.shape_library_mut()
-                    .tip_asset(sid, Some(128)).ok().cloned();
+                let asset = self
+                    .brush_library
+                    .shape_library_mut()
+                    .tip_asset(sid, Some(128))
+                    .ok()
+                    .cloned();
                 let slot = format!("brush_tip/{sid}");
                 let id = sid.clone();
                 let media = mem_images::put_preview(&slot, TIP_SIZE, TIP_SIZE, move || {
@@ -4237,16 +4256,22 @@ impl CoreState {
             cached.clone()
         } else {
             let preview = crate::brush_preview::prepare_stroke(
-                &draft_preset, self.brush_library.shape_library_mut(), &self.pattern_library,
+                &draft_preset,
+                self.brush_library.shape_library_mut(),
+                &self.pattern_library,
             );
-            let media = mem_images::put_preview("brush_draft_preview", DRAFT_W, DRAFT_H, move || {
-                crate::brush_preview::render_stroke(&preview, DRAFT_W, DRAFT_H, color)
-            });
+            let media =
+                mem_images::put_preview("brush_draft_preview", DRAFT_W, DRAFT_H, move || {
+                    crate::brush_preview::render_stroke(&preview, DRAFT_W, DRAFT_H, color)
+                });
             self.brush_preview_cache.insert(dh, media.clone());
             media
         };
         self.brush_editor_draft.preview_url = draft_url;
-        if let Some(active) = self.brush_active_preview_urls.get(&self.brush_editor_draft.id) {
+        if let Some(active) = self
+            .brush_active_preview_urls
+            .get(&self.brush_editor_draft.id)
+        {
             self.brush_editor_draft.active_preview_url = active.clone();
         }
         self.brush_editor_draft.is_modified =
@@ -4255,7 +4280,10 @@ impl CoreState {
     }
 
     pub fn refresh_brush_pattern_previews(&mut self) {
-        Self::register_pattern_previews(&self.pattern_library, &mut self.brush_pattern_preview_urls);
+        Self::register_pattern_previews(
+            &self.pattern_library,
+            &mut self.brush_pattern_preview_urls,
+        );
     }
 
     fn register_pattern_previews(
@@ -4269,7 +4297,9 @@ impl CoreState {
                     use misa_rin_formats::pattern_library::PATTERN_PREVIEW_SIZE as SIZE;
                     if let Some(asset) = library.asset(&def.id) {
                         let media = mem_images::put_preview(
-                            &format!("pattern/{}", def.id), SIZE, SIZE,
+                            &format!("pattern/{}", def.id),
+                            SIZE,
+                            SIZE,
                             move || asset.raster().map(|r| r.preview_rgba()).unwrap_or_default(),
                         );
                         urls.insert(def.id.clone(), media);
@@ -4337,10 +4367,7 @@ impl CoreState {
         {
             draft_preset.name = saved.name.clone();
         }
-        let base_or_saved = self
-            .brush_library
-            .base_preset(&draft.id)
-            .unwrap_or(saved);
+        let base_or_saved = self.brush_library.base_preset(&draft.id).unwrap_or(saved);
         !draft_preset.is_same_as(base_or_saved) || !draft_preset.is_same_as(saved)
     }
 
@@ -4462,18 +4489,14 @@ impl CoreState {
                     return card.clone();
                 }
                 let mut cloned = card.clone();
-                cloned.name =
-                    crate::i18n::builtin_palette_card_name(&card.id, &card.name, locale);
+                cloned.name = crate::i18n::builtin_palette_card_name(&card.id, &card.name, locale);
                 if matches!(
                     card.id.as_str(),
                     "builtin_basic" | "builtin_skin" | "builtin_cel_rgb"
                 ) {
                     for (idx, sw) in cloned.swatches.iter_mut().enumerate() {
                         let s_name = crate::i18n::builtin_palette_swatch_name(
-                            &card.id,
-                            idx,
-                            &sw.name,
-                            locale,
+                            &card.id, idx, &sw.name, locale,
                         );
                         sw.name = s_name.clone();
                         sw.tooltip = format!("{s_name} · {}", sw.hex);
@@ -4485,7 +4508,9 @@ impl CoreState {
     }
 
     pub fn active_doc(&self) -> &LiveDocument {
-        &self.documents[self.active_doc_index.min(self.documents.len().saturating_sub(1))]
+        &self.documents[self
+            .active_doc_index
+            .min(self.documents.len().saturating_sub(1))]
     }
 
     pub fn active_doc_mut(&mut self) -> &mut LiveDocument {
@@ -4530,7 +4555,10 @@ impl CoreState {
     ) -> crate::actions::StrokeRecordMeta {
         let mut meta = crate::actions::StrokeRecordMeta::default();
         match tool {
-            CanvasTool::Pen | CanvasTool::Eraser | CanvasTool::CurvePen | CanvasTool::PerspectivePen => {
+            CanvasTool::Pen
+            | CanvasTool::Eraser
+            | CanvasTool::CurvePen
+            | CanvasTool::PerspectivePen => {
                 meta.brush_id = Some(self.brush_library.selected_id().to_string());
                 if override_smoothing_zero {
                     meta.stabilizer_strength = Some(0.0);
@@ -5077,7 +5105,10 @@ impl CoreState {
         if target_id.is_empty() {
             return None;
         }
-        let card_idx = self.reference_cards.iter().position(|c| c.id == target_id)?;
+        let card_idx = self
+            .reference_cards
+            .iter()
+            .position(|c| c.id == target_id)?;
         let live_doc_idx = self.reference_cards[card_idx]
             .source_doc_id
             .as_deref()
@@ -5157,7 +5188,10 @@ impl CoreState {
         if target_id.is_empty() {
             return None;
         }
-        let card_idx = self.reference_cards.iter().position(|c| c.id == target_id)?;
+        let card_idx = self
+            .reference_cards
+            .iter()
+            .position(|c| c.id == target_id)?;
         let live_doc_idx = self.reference_cards[card_idx]
             .source_doc_id
             .as_deref()
@@ -5240,8 +5274,16 @@ impl CoreState {
         } else {
             self.primary_hue_deg
         };
-        let s_clamped = if s.is_finite() { s.clamp(0.0, 1.0) } else { 0.0 };
-        let v_clamped = if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 };
+        let s_clamped = if s.is_finite() {
+            s.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let v_clamped = if v.is_finite() {
+            v.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
         let a_u8 = alpha.clamp(0, 255) as u8;
         let argb = hsv_to_argb(h_norm, s_clamped, v_clamped, a_u8);
         self.primary_hue_deg = h_norm;
@@ -5795,7 +5837,9 @@ impl CoreState {
         self.text_editor.sync_bounds(&self.text_tool.text);
         let td = self.current_display_text_data();
         let editing_layer_id = self.text_tool.editing_layer_id.clone();
-        let active_idx = self.active_doc_index.min(self.documents.len().saturating_sub(1));
+        let active_idx = self
+            .active_doc_index
+            .min(self.documents.len().saturating_sub(1));
 
         let original_data = self.documents[active_idx]
             .active_text_preview
@@ -6006,7 +6050,9 @@ impl CoreState {
 
         let td = self.current_text_data();
         let limit = self.prefs.history_limit as usize;
-        let active_idx = self.active_doc_index.min(self.documents.len().saturating_sub(1));
+        let active_idx = self
+            .active_doc_index
+            .min(self.documents.len().saturating_sub(1));
 
         // Take preview BEFORE pushing undo so the underlying layer pixels are 100% clean pre-edit state!
         let taken_preview = self.documents[active_idx].active_text_preview.take();
@@ -6206,8 +6252,13 @@ impl CoreState {
 
         match action_code {
             // Navigation actions
-            TEXT_ACTION_LEFT | TEXT_ACTION_RIGHT | TEXT_ACTION_UP | TEXT_ACTION_DOWN
-            | TEXT_ACTION_HOME | TEXT_ACTION_END | TEXT_ACTION_DOC_START
+            TEXT_ACTION_LEFT
+            | TEXT_ACTION_RIGHT
+            | TEXT_ACTION_UP
+            | TEXT_ACTION_DOWN
+            | TEXT_ACTION_HOME
+            | TEXT_ACTION_END
+            | TEXT_ACTION_DOC_START
             | TEXT_ACTION_DOC_END => {
                 if self.text_editor.has_preedit() {
                     self.commit_preedit_into_text();
@@ -6353,7 +6404,8 @@ impl CoreState {
                     _ => cur,
                 };
 
-                let clamped = TextEditorState::clamp_char_boundary(&self.text_tool.text, new_cursor);
+                let clamped =
+                    TextEditorState::clamp_char_boundary(&self.text_tool.text, new_cursor);
                 self.text_editor.cursor_byte = clamped;
                 if !shift {
                     self.text_editor.anchor_byte = clamped;
@@ -6686,9 +6738,7 @@ impl CoreState {
 
     /// Query IME anchor segment (canvas space) and UTF-16 selected/marked ranges:
     /// `(x0, y0, x1, y1, sel_loc, sel_len, marked_loc, marked_len)`.
-    pub fn text_get_ime_state(
-        &mut self,
-    ) -> Option<(f32, f32, f32, f32, u32, u32, u32, u32)> {
+    pub fn text_get_ime_state(&mut self) -> Option<(f32, f32, f32, f32, u32, u32, u32, u32)> {
         if !self.is_text_editing_active() {
             return None;
         }
@@ -6937,12 +6987,8 @@ impl CoreState {
         let (w, h, rgba_arc) = {
             let doc = self.active_doc_mut();
             doc.ensure_composite_cache_rgba();
-            let (dw, dh, down) = downsample_rgba_max_side(
-                &doc.composite_cache_rgba,
-                doc.width,
-                doc.height,
-                2048,
-            );
+            let (dw, dh, down) =
+                downsample_rgba_max_side(&doc.composite_cache_rgba, doc.width, doc.height, 2048);
             (dw, dh, Arc::new(down))
         };
         self.bedrock_cached_skin = Some((
@@ -7349,7 +7395,8 @@ impl CoreState {
             self.bedrock_state.bake.progressive_done = effective_done;
             changed = true;
         }
-        if (effective_done || cur > 0) && self.status_notice == "正在后台刷新 Bedrock 烘焙预览…" {
+        if (effective_done || cur > 0) && self.status_notice == "正在后台刷新 Bedrock 烘焙预览…"
+        {
             self.status_notice.clear();
             changed = true;
         }
@@ -7366,7 +7413,11 @@ impl CoreState {
         }
         let (skin_w, skin_h, skin_rgba) = {
             let doc = self.active_doc_mut();
-            (doc.width, doc.height, Arc::new(doc.ensure_composite_rgba(false)))
+            (
+                doc.width,
+                doc.height,
+                Arc::new(doc.ensure_composite_rgba(false)),
+            )
         };
         self.bedrock_bake_preview_gen = self.bedrock_bake_preview_gen.wrapping_add(1);
         #[cfg(target_family = "wasm")]
@@ -7389,9 +7440,11 @@ impl CoreState {
             let png = encode_png_rgba(&rgba, bw, bh).map_err(|e| e.to_string())?;
             let target = file_io::normalize_download_ext(&output_path, "png");
             let display = file_io::write_bytes(&target, &png).map_err(|e| e.message)?;
-            let vp_rev = crate::native_bridge::publish_viewport3d_rgba("bedrock:bake", bw, bh, rgba);
+            let vp_rev =
+                crate::native_bridge::publish_viewport3d_rgba("bedrock:bake", bw, bh, rgba);
             self.bedrock_state.bake.viewport_revision = vp_rev as i64;
-            self.bedrock_state.bake.last_baked_url = mem_images::put_png("bedrock/bake_export", png);
+            self.bedrock_state.bake.last_baked_url =
+                mem_images::put_png("bedrock/bake_export", png);
             self.bedrock_state.bake.last_export_path = Some(if file_io::is_url_target(&target) {
                 display.clone()
             } else {
@@ -7429,7 +7482,11 @@ impl CoreState {
     pub fn schedule_bedrock_bake_insert_to_canvas(&mut self) -> Result<(), String> {
         let (skin_w, skin_h, skin_rgba) = {
             let doc = self.active_doc_mut();
-            (doc.width, doc.height, Arc::new(doc.ensure_composite_rgba(false)))
+            (
+                doc.width,
+                doc.height,
+                Arc::new(doc.ensure_composite_rgba(false)),
+            )
         };
         self.bedrock_bake_preview_gen = self.bedrock_bake_preview_gen.wrapping_add(1);
         #[cfg(target_family = "wasm")]
@@ -7453,17 +7510,20 @@ impl CoreState {
             {
                 let doc = self.active_doc_mut();
                 doc.push_undo(limit);
-                let layer = make_layer_from_rgba("Bedrock 3D 烘焙", &rgba, bw, bh, doc.width, doc.height);
+                let layer =
+                    make_layer_from_rgba("Bedrock 3D 烘焙", &rgba, bw, bh, doc.width, doc.height);
                 let id = layer.id.clone();
                 doc.layers.push(layer);
                 doc.selected_layer_id = id;
                 doc.mark_changed(true);
             }
             let png = encode_png_rgba(&rgba, bw, bh).ok();
-            let vp_rev = crate::native_bridge::publish_viewport3d_rgba("bedrock:bake", bw, bh, rgba);
+            let vp_rev =
+                crate::native_bridge::publish_viewport3d_rgba("bedrock:bake", bw, bh, rgba);
             self.bedrock_state.bake.viewport_revision = vp_rev as i64;
             if let Some(png) = png {
-                self.bedrock_state.bake.last_baked_url = mem_images::put_png("bedrock/bake_preview", png);
+                self.bedrock_state.bake.last_baked_url =
+                    mem_images::put_png("bedrock/bake_preview", png);
             }
             self.schedule_thumbnail_refresh();
             self.status_notice = "已将 Bedrock 烘焙图插入画布图层".to_string();
@@ -7497,7 +7557,9 @@ impl CoreState {
     pub fn refresh_cube3d_preview(&mut self) -> Result<(), String> {
         let w = self.cube3d_viewport_w.clamp(64, 1600);
         let h = self.cube3d_viewport_h.clamp(64, 1600);
-        let (rw, rh, rgba) = self.cube3d_host.render_preview_rgba(&self.cube3d_state, w, h)?;
+        let (rw, rh, rgba) = self
+            .cube3d_host
+            .render_preview_rgba(&self.cube3d_state, w, h)?;
         let png = encode_png_rgba(&rgba, rw, rh).map_err(|e| e.to_string())?;
         let vp_rev = crate::native_bridge::publish_viewport3d_rgba("cube3d:preview", rw, rh, rgba);
         self.cube3d_state.viewport_revision = vp_rev as i64;
@@ -7514,7 +7576,10 @@ impl CoreState {
         let h = self.cube3d_viewport_h.clamp(64, 1600);
         #[cfg(target_family = "wasm")]
         {
-            if let Ok((rw, rh, rgba)) = self.cube3d_host.render_preview_rgba(&self.cube3d_state, w, h) {
+            if let Ok((rw, rh, rgba)) =
+                self.cube3d_host
+                    .render_preview_rgba(&self.cube3d_state, w, h)
+            {
                 let png = encode_png_rgba(&rgba, rw, rh).ok();
                 let vp_rev =
                     crate::native_bridge::publish_viewport3d_rgba("cube3d:preview", rw, rh, rgba);
@@ -7622,8 +7687,10 @@ impl CoreState {
                 if let Some(card) = self.floating_cards.iter_mut().find(|c| c.id == card_id) {
                     card.viewport_revision = vp_rev as i64;
                     if let Some(bytes) = png {
-                        card.viewport_url =
-                            mem_images::put_png(&format!("vp3d/{}", scene_snapshot.viewport_id), bytes);
+                        card.viewport_url = mem_images::put_png(
+                            &format!("vp3d/{}", scene_snapshot.viewport_id),
+                            bytes,
+                        );
                     }
                     self.bridge_mutated = true;
                 }
@@ -7775,7 +7842,9 @@ impl CoreState {
         let view_mode = BedrockViewMode::Single;
         let actions = build_bedrock_card_actions_localized(&effective_kind, &view_mode, locale);
         let title = match effective_kind {
-            BedrockModelKind::Steve => crate::i18n::bedrock_model_title("steve", locale).to_string(),
+            BedrockModelKind::Steve => {
+                crate::i18n::bedrock_model_title("steve", locale).to_string()
+            }
             BedrockModelKind::Alex => crate::i18n::bedrock_model_title("alex", locale).to_string(),
             BedrockModelKind::Cube => crate::i18n::bedrock_model_title("cube", locale).to_string(),
             BedrockModelKind::Custom => model_name.clone(),
@@ -7970,7 +8039,11 @@ impl CoreState {
 
     pub fn rebuild_filtered_bedrock_animations(&mut self) {
         let needle = self.bedrock_actions_state.search.trim().to_lowercase();
-        let cat = self.bedrock_actions_state.category.trim().to_ascii_lowercase();
+        let cat = self
+            .bedrock_actions_state
+            .category
+            .trim()
+            .to_ascii_lowercase();
         self.bedrock_actions_state.filtered_animations = self
             .bedrock_state
             .animations
@@ -8102,7 +8175,8 @@ impl CoreState {
         }
         let vp = viewport_id.trim();
         if vp == "cube3d:preview" {
-            self.cube3d_state.camera_zoom = (self.cube3d_state.camera_zoom * factor).clamp(0.25, 6.0);
+            self.cube3d_state.camera_zoom =
+                (self.cube3d_state.camera_zoom * factor).clamp(0.25, 6.0);
             self.schedule_cube3d_render();
             return true;
         }
@@ -8314,7 +8388,10 @@ impl CoreState {
 
     /// Update live-filter parameters inside the main lock in O(1) and dispatch a latest-wins
     /// background render job without blocking the UI thread.
-    pub fn schedule_filter_preview(&mut self, mut session: FilterSessionState) -> Result<(), String> {
+    pub fn schedule_filter_preview(
+        &mut self,
+        mut session: FilterSessionState,
+    ) -> Result<(), String> {
         if self.active_doc().filter_backup.is_none() {
             return Err("未处于滤镜预览状态".to_string());
         }
@@ -8798,8 +8875,12 @@ impl CoreState {
         };
         self.stylus_sample_count = self.stylus_sample_count.saturating_add(1);
 
-        if let Some(result) = self.handle_brush_resize(kind, Point2::new(x, y), device_type, modifiers) {
-            crate::native_bridge::sync_freehand_stroke_active_flag(self.is_freehand_stroke_active());
+        if let Some(result) =
+            self.handle_brush_resize(kind, Point2::new(x, y), device_type, modifiers)
+        {
+            crate::native_bridge::sync_freehand_stroke_active_flag(
+                self.is_freehand_stroke_active(),
+            );
             return result;
         }
 
@@ -8825,15 +8906,21 @@ impl CoreState {
             self.last_hover_canvas_pos = Some(pos);
             #[cfg(not(target_family = "wasm"))]
             {
-                self.hover_copy = if matches!(self.active_tool, CanvasTool::Pen | CanvasTool::Eraser)
-                    && matches!(device_type, DEVICE_MOUSE | DEVICE_STYLUS | DEVICE_STYLUS_ERASER)
-                    && x >= 0.0 && y >= 0.0
-                    && x < self.active_doc().width as f64 && y < self.active_doc().height as f64
-                {
-                    self.active_doc_mut().hover_brush_copy()
-                } else {
-                    None
-                };
+                self.hover_copy =
+                    if matches!(self.active_tool, CanvasTool::Pen | CanvasTool::Eraser)
+                        && matches!(
+                            device_type,
+                            DEVICE_MOUSE | DEVICE_STYLUS | DEVICE_STYLUS_ERASER
+                        )
+                        && x >= 0.0
+                        && y >= 0.0
+                        && x < self.active_doc().width as f64
+                        && y < self.active_doc().height as f64
+                    {
+                        self.active_doc_mut().hover_brush_copy()
+                    } else {
+                        None
+                    };
             }
             let mut guard_unhovered = false;
             if let Some(g) = self.text_layer_guard.as_ref() {
@@ -8875,7 +8962,12 @@ impl CoreState {
             }
             // Update 2-click PerspectivePen alignment preview while hovering.
             if self.active_tool == CanvasTool::PerspectivePen {
-                if let Some(anchor) = self.active_doc().perspective_pen_preview.as_ref().map(|p| p.anchor) {
+                if let Some(anchor) = self
+                    .active_doc()
+                    .perspective_pen_preview
+                    .as_ref()
+                    .map(|p| p.anchor)
+                {
                     let snap = self.active_doc().perspective.preview_snap(anchor, pos);
                     let (snapped, valid) = match snap {
                         Some(res) => (res.snapped, res.within_tolerance),
@@ -8896,10 +8988,12 @@ impl CoreState {
             if self.active_tool == CanvasTool::VectorPen {
                 let zoom = self.active_doc().view_zoom.max(0.05);
                 let auto_add_delete = self.vector_pen_auto_add_delete;
-                let changed = self
-                    .active_doc_mut()
-                    .vector_pen
-                    .update_hover(pos, zoom, modifiers, auto_add_delete);
+                let changed = self.active_doc_mut().vector_pen.update_hover(
+                    pos,
+                    zoom,
+                    modifiers,
+                    auto_add_delete,
+                );
                 if changed {
                     self.active_doc_mut().mark_overlay_changed();
                     return (true, guard_unhovered, true);
@@ -8914,9 +9008,9 @@ impl CoreState {
             if self.active_tool == CanvasTool::Text && self.text_tool.session_active {
                 let zoom = self.active_doc().view_zoom.max(0.05);
                 let (dx, dy) = self.active_text_drag_offset();
-                let new_cursor =
-                    self.text_editor
-                        .resolve_hover_cursor(pos, zoom, modifiers, dx, dy);
+                let new_cursor = self
+                    .text_editor
+                    .resolve_hover_cursor(pos, zoom, modifiers, dx, dy);
                 if new_cursor != self.text_editor.hover_cursor {
                     self.text_editor.hover_cursor = new_cursor;
                     self.active_doc_mut().mark_overlay_changed();
@@ -9037,7 +9131,9 @@ impl CoreState {
                         // Don't move that later pressure back to the anchor.
                         promoted_start = match stroke.pressure_source {
                             PressureSource::Stylus(_) => None,
-                            PressureSource::Constant if stroke.start_raw_pressure == 0.0 => Some(0.0),
+                            PressureSource::Constant if stroke.start_raw_pressure == 0.0 => {
+                                Some(0.0)
+                            }
                             _ => Some(raw_p),
                         };
                     }
@@ -9045,7 +9141,8 @@ impl CoreState {
                 } else {
                     match &mut stroke.pressure_source {
                         PressureSource::Virtual(pen) => {
-                            (contacts, raw_p) = pen.sample(position, timestamp_ms, kind == POINTER_UP);
+                            (contacts, raw_p) =
+                                pen.sample(position, timestamp_ms, kind == POINTER_UP);
                             virtual_move = kind == POINTER_MOVE;
                         }
                         PressureSource::Stylus(last) => {
@@ -9057,14 +9154,14 @@ impl CoreState {
                 uses_pressure = stroke.pressure_source.enabled();
             }
         }
-        let mapped_pressure = if uses_pressure { self.map_pressure(raw_p) } else { 1.0 };
+        let mapped_pressure = if uses_pressure {
+            self.map_pressure(raw_p)
+        } else {
+            1.0
+        };
         self.stylus_last_raw_pressure = raw_p;
         self.stylus_last_mapped_pressure = if matches!(kind, POINTER_UP | POINTER_CANCEL) {
-            if uses_pressure {
-                mapped_pressure
-            } else {
-                0.0
-            }
+            if uses_pressure { mapped_pressure } else { 0.0 }
         } else {
             mapped_pressure
         };
@@ -9139,11 +9236,12 @@ impl CoreState {
                 0.0,
                 sample.timestamp_ms,
             );
-            contact_changed |= self.apply_virtual_contact(
-                effective_tool.clone(), sample, brush_params,
-            );
+            contact_changed |=
+                self.apply_virtual_contact(effective_tool.clone(), sample, brush_params);
         }
-        if hollow.is_some() && let Some(mut session) = self.active_doc_mut().active_stroke.take() {
+        if hollow.is_some()
+            && let Some(mut session) = self.active_doc_mut().active_stroke.take()
+        {
             self.finish_hollow_batch(&mut session, brush_params, hollow);
             self.active_doc_mut().active_stroke = Some(session);
         }
@@ -9157,7 +9255,11 @@ impl CoreState {
                 | CanvasTool::SelectionPen
         );
         // Recorded points re-enter as raw stylus samples on playback.
-        let capture_pressure = if uses_pressure { raw_p } else { mapped_pressure };
+        let capture_pressure = if uses_pressure {
+            raw_p
+        } else {
+            mapped_pressure
+        };
         if self.actions.stroke_capture.is_some()
             && !virtual_move
             && (kind == POINTER_MOVE || (kind == POINTER_UP && uses_pressure))
@@ -9348,7 +9450,8 @@ impl CoreState {
             self.thumb_debouncer.set_stroke_active(active_now);
         }
 
-        if is_pure_paint_tool && changed && matches!(kind, POINTER_DOWN | POINTER_MOVE | POINTER_UP) {
+        if is_pure_paint_tool && changed && matches!(kind, POINTER_DOWN | POINTER_MOVE | POINTER_UP)
+        {
             #[cfg(not(target_family = "wasm"))]
             let ms = t0.elapsed().as_secs_f64() * 1000.0;
             #[cfg(target_family = "wasm")]
@@ -9745,7 +9848,15 @@ impl CoreState {
             params.snap_to_pixel,
             custom_mask.is_some(),
         );
-        self.draw_brush_points_sym(layer_id, &[pt], color_argb, params, erase, custom_mask, assets)
+        self.draw_brush_points_sym(
+            layer_id,
+            &[pt],
+            color_argb,
+            params,
+            erase,
+            custom_mask,
+            assets,
+        )
     }
 
     fn draw_spray_particles_sym(
@@ -9840,9 +9951,11 @@ impl CoreState {
         session.spray_last_tick_ms = timestamp_ms;
         // Clamp dt_sec to 50ms to prevent hitch-induced particle burst snowballs.
         let dt_sec = (dt_ms / 1000.0).clamp(0.0, 0.05);
-        let rate = (self.prefs.spray_stroke_width.clamp(1.0, 5000.0) * 0.25 + 40.0).clamp(60.0, 600.0);
+        let rate =
+            (self.prefs.spray_stroke_width.clamp(1.0, 5000.0) * 0.25 + 40.0).clamp(60.0, 600.0);
         let pressure = session.spray_last_pressure.clamp(0.05, 1.0);
-        session.spray_emission_accum = (session.spray_emission_accum + rate * pressure * dt_sec).min(48.0);
+        session.spray_emission_accum =
+            (session.spray_emission_accum + rate * pressure * dt_sec).min(48.0);
         let count = (session.spray_emission_accum.floor() as usize).min(48);
         let mut drew = false;
         if count > 0 {
@@ -9979,7 +10092,12 @@ impl CoreState {
             let hit_r = 16.0 / self.active_doc().view_zoom.max(0.1);
             let before_guide = sanitize_perspective_guide(&self.active_doc().perspective);
             let doc_id = self.active_doc().id.clone();
-            if self.active_doc_mut().perspective.pointer_down(pos, hit_r).is_some() {
+            if self
+                .active_doc_mut()
+                .perspective
+                .pointer_down(pos, hit_r)
+                .is_some()
+            {
                 self.pending_perspective_undo = Some(PendingPerspectiveTransaction {
                     doc_id,
                     initial_guide: before_guide,
@@ -9991,31 +10109,32 @@ impl CoreState {
 
         // 3D 图层画布操纵器（Gizmo）手柄命中检测：支持 X/Y/Z 三轴非均匀缩放、单轴旋转与平移
         if self.scene3d_gizmo_mode != misa_rin_creative::Scene3dGizmoMode::None
-            && !matches!(tool, CanvasTool::Hand | CanvasTool::Rotate | CanvasTool::Eyedropper)
+            && !matches!(
+                tool,
+                CanvasTool::Hand | CanvasTool::Rotate | CanvasTool::Eyedropper
+            )
         {
             let gizmo_hit = {
                 let doc = self.active_doc();
-                doc.selected_layer()
-                    .filter(|l| !l.locked)
-                    .and_then(|l| {
-                        let s3d = l.scene_3d.as_deref()?;
-                        let ov = compute_scene3d_gizmo_overlay(
-                            s3d,
-                            doc.width,
-                            doc.height,
-                            self.scene3d_gizmo_mode,
-                            self.scene3d_gizmo_active_axis,
-                        )?;
-                        let (axis, dir) = hit_test_scene3d_gizmo(&ov, pos, doc.view_zoom)?;
-                        Some((
-                            l.id.clone(),
-                            axis,
-                            dir,
-                            s3d.params.camera,
-                            s3d.params.facial_features.head.scale_xyz,
-                            s3d.meta_snapshot(),
-                        ))
-                    })
+                doc.selected_layer().filter(|l| !l.locked).and_then(|l| {
+                    let s3d = l.scene_3d.as_deref()?;
+                    let ov = compute_scene3d_gizmo_overlay(
+                        s3d,
+                        doc.width,
+                        doc.height,
+                        self.scene3d_gizmo_mode,
+                        self.scene3d_gizmo_active_axis,
+                    )?;
+                    let (axis, dir) = hit_test_scene3d_gizmo(&ov, pos, doc.view_zoom)?;
+                    Some((
+                        l.id.clone(),
+                        axis,
+                        dir,
+                        s3d.params.camera,
+                        s3d.params.facial_features.head.scale_xyz,
+                        s3d.meta_snapshot(),
+                    ))
+                })
             };
             if let Some((layer_id, axis, dir, initial_camera, initial_scale_xyz, initial_meta)) =
                 gizmo_hit
@@ -10113,7 +10232,10 @@ impl CoreState {
                 true
             }
             CanvasTool::Rotate => {
-                let (w, h) = (self.active_doc().width as f64, self.active_doc().height as f64);
+                let (w, h) = (
+                    self.active_doc().width as f64,
+                    self.active_doc().height as f64,
+                );
                 let center = Point2::new(w * 0.5, h * 0.5);
                 let mut session = self.build_new_stroke_session(
                     String::new(),
@@ -10170,7 +10292,9 @@ impl CoreState {
                     self.trigger_text_layer_guard(Some(pos));
                     return true;
                 }
-                if self.guard_active_scene3d_missing() || self.guard_active_scene3d_sublayer_locked() {
+                if self.guard_active_scene3d_missing()
+                    || self.guard_active_scene3d_sublayer_locked()
+                {
                     return true;
                 }
                 if !self.active_doc().is_point_inside_selection(pos) {
@@ -10182,7 +10306,8 @@ impl CoreState {
                 let all_layers = self.prefs.bucket_sample_all_layers;
                 let contiguous = self.prefs.bucket_contiguous;
                 let swallow = self.prefs.bucket_swallow_color_line;
-                let swallow_mode = swallow_mode_from_pref(self.prefs.bucket_swallow_color_line_mode);
+                let swallow_mode =
+                    swallow_mode_from_pref(self.prefs.bucket_swallow_color_line_mode);
                 let fx = pos.x.round() as i32;
                 let fy = pos.y.round() as i32;
                 let filled = self.active_doc_mut().apply_bucket_fill(
@@ -10229,13 +10354,9 @@ impl CoreState {
                 let additive = self.selection_additive || (modifiers & MOD_SHIFT) != 0;
                 let wx = pos.x.round() as i32;
                 let wy = pos.y.round() as i32;
-                let ok = self.active_doc_mut().apply_magic_wand(
-                    wx,
-                    wy,
-                    tol,
-                    additive,
-                    history_limit,
-                );
+                let ok =
+                    self.active_doc_mut()
+                        .apply_magic_wand(wx, wy, tol, additive, history_limit);
                 if ok && self.actions.is_recording_active() {
                     self.actions.record_command(
                         "misarin.canvas_magic_wand",
@@ -10283,7 +10404,9 @@ impl CoreState {
                     self.trigger_text_layer_guard(Some(pos));
                     return true;
                 }
-                if self.guard_active_scene3d_missing() || self.guard_active_scene3d_sublayer_locked() {
+                if self.guard_active_scene3d_missing()
+                    || self.guard_active_scene3d_sublayer_locked()
+                {
                     return true;
                 }
                 if !self.active_doc().is_point_inside_selection(pos) {
@@ -10327,8 +10450,9 @@ impl CoreState {
                             return true;
                         }
                         // 2nd click valid: commit full perspective-aligned line and clear anchor.
-                        let base_r = ((self.prefs.pen_stroke_width * 0.5) * pressure.clamp(0.05, 1.0))
-                            .max(0.5) as f32;
+                        let base_r = ((self.prefs.pen_stroke_width * 0.5)
+                            * pressure.clamp(0.05, 1.0))
+                        .max(0.5) as f32;
                         let brush_tip = self.resolve_active_brush_tip();
                         let custom_mask = brush_tip.as_ref().map(|t| t.custom_mask.clone());
                         let masked_custom_mask = self.resolve_active_masked_brush_mask();
@@ -10367,7 +10491,8 @@ impl CoreState {
                             };
                             self.active_doc_mut().begin_3d_stroke_proxy(&layer_id, mode);
                         }
-                        self.active_doc_mut().begin_tile_undo(&layer_id, history_limit);
+                        self.active_doc_mut()
+                            .begin_tile_undo(&layer_id, history_limit);
                         if pts.len() < 2 {
                             self.draw_brush_stamp_sym(
                                 &layer_id,
@@ -10407,10 +10532,9 @@ impl CoreState {
                                     &mut residual,
                                 );
                             }
-                            let end_step = (base_r.abs().max(0.5)
-                                * 2.0
-                                * params.spacing.clamp(0.02, 2.5))
-                            .max(0.35);
+                            let end_step =
+                                (base_r.abs().max(0.5) * 2.0 * params.spacing.clamp(0.02, 2.5))
+                                    .max(0.35);
                             if params.is_hollow_active(is_erase) {
                                 if residual >= (end_step * 0.25).min(0.5) {
                                     batch.push(StampPoint {
@@ -10552,7 +10676,9 @@ impl CoreState {
                     self.trigger_text_layer_guard(Some(pos));
                     return true;
                 }
-                if self.guard_active_scene3d_missing() || self.guard_active_scene3d_sublayer_locked() {
+                if self.guard_active_scene3d_missing()
+                    || self.guard_active_scene3d_sublayer_locked()
+                {
                     return true;
                 }
                 let current_anchor = self.active_doc().curve_pen_state.anchor;
@@ -10643,7 +10769,8 @@ impl CoreState {
                 }
                 // 2nd+ press: begin bending quadratic Bézier segment from anchor -> snapped.
                 let start = current_anchor.unwrap();
-                let ctrl = CurvePenPath::compute_quadratic_control_point(start, snapped, Point2::ZERO);
+                let ctrl =
+                    CurvePenPath::compute_quadratic_control_point(start, snapped, Point2::ZERO);
                 let bounds = CanvasBounds::new(
                     self.active_doc().width as f64,
                     self.active_doc().height as f64,
@@ -10683,10 +10810,12 @@ impl CoreState {
             CanvasTool::VectorPen => {
                 let zoom = self.active_doc().view_zoom.max(0.05);
                 let auto_add_delete = self.vector_pen_auto_add_delete;
-                let changed = self
-                    .active_doc_mut()
-                    .vector_pen
-                    .pointer_down(pos, zoom, modifiers, auto_add_delete);
+                let changed = self.active_doc_mut().vector_pen.pointer_down(
+                    pos,
+                    zoom,
+                    modifiers,
+                    auto_add_delete,
+                );
                 if changed {
                     self.active_doc_mut().mark_overlay_changed();
                 }
@@ -10766,7 +10895,8 @@ impl CoreState {
                         doc.mark_overlay_changed();
                         if self.actions.is_recording_active() {
                             let coords: Vec<[f64; 2]> = pts.iter().map(|p| [p.x, p.y]).collect();
-                            let points_json = serde_json::to_string(&coords).unwrap_or_else(|_| "[]".to_string());
+                            let points_json =
+                                serde_json::to_string(&coords).unwrap_or_else(|_| "[]".to_string());
                             self.actions.record_command(
                                 "misarin.canvas_select_polygon",
                                 json!({
@@ -10884,10 +11014,8 @@ impl CoreState {
                             if handle == TextHandleKind::Rotate {
                                 self.text_editor.pointer_drag_initial_snapshot =
                                     Some(self.capture_text_draft_snapshot());
-                                let c = geom.local_to_canvas(
-                                    geom.box_width * 0.5,
-                                    geom.box_height * 0.5,
-                                );
+                                let c = geom
+                                    .local_to_canvas(geom.box_width * 0.5, geom.box_height * 0.5);
                                 let center = [(c[0] + dx) as f64, (c[1] + dy) as f64];
                                 let start_angle = (pos.y - center[1]).atan2(pos.x - center[0]);
                                 self.text_editor.pointer_mode = TextPointerMode::Rotating {
@@ -10977,10 +11105,8 @@ impl CoreState {
                             TextBoxHit::Border => {
                                 self.text_editor.pointer_drag_initial_snapshot =
                                     Some(self.capture_text_draft_snapshot());
-                                let start_origin = Point2::new(
-                                    self.text_tool.origin_x,
-                                    self.text_tool.origin_y,
-                                );
+                                let start_origin =
+                                    Point2::new(self.text_tool.origin_x, self.text_tool.origin_y);
                                 self.text_drag_start_origin = start_origin;
                                 self.text_editor.pointer_mode = TextPointerMode::Moving {
                                     start_pointer: pos,
@@ -11011,10 +11137,8 @@ impl CoreState {
                             TextBoxHit::Interior if cmd_or_ctrl => {
                                 self.text_editor.pointer_drag_initial_snapshot =
                                     Some(self.capture_text_draft_snapshot());
-                                let start_origin = Point2::new(
-                                    self.text_tool.origin_x,
-                                    self.text_tool.origin_y,
-                                );
+                                let start_origin =
+                                    Point2::new(self.text_tool.origin_x, self.text_tool.origin_y);
                                 self.text_drag_start_origin = start_origin;
                                 self.text_editor.pointer_mode = TextPointerMode::Moving {
                                     start_pointer: pos,
@@ -11047,11 +11171,7 @@ impl CoreState {
                                     self.commit_preedit_into_text();
                                     self.rebuild_active_text_preview();
                                 }
-                                let hit_geom = self
-                                    .text_editor
-                                    .geometry
-                                    .as_ref()
-                                    .unwrap_or(&geom);
+                                let hit_geom = self.text_editor.geometry.as_ref().unwrap_or(&geom);
                                 let raw_off =
                                     hit_geom.hit_test_canvas(pos.x as f32 - dx, pos.y as f32 - dy);
                                 let offset = TextEditorState::clamp_char_boundary(
@@ -11227,7 +11347,9 @@ impl CoreState {
                     self.trigger_text_layer_guard(Some(pos));
                     return true;
                 }
-                if self.guard_active_scene3d_missing() || self.guard_active_scene3d_sublayer_locked() {
+                if self.guard_active_scene3d_missing()
+                    || self.guard_active_scene3d_sublayer_locked()
+                {
                     return true;
                 }
                 if !self.active_doc().is_point_inside_selection(pos) {
@@ -11287,7 +11409,9 @@ impl CoreState {
                     self.trigger_text_layer_guard(Some(pos));
                     return true;
                 }
-                if self.guard_active_scene3d_missing() || self.guard_active_scene3d_sublayer_locked() {
+                if self.guard_active_scene3d_missing()
+                    || self.guard_active_scene3d_sublayer_locked()
+                {
                     return true;
                 }
                 let is_3d_layer = self
@@ -11343,7 +11467,8 @@ impl CoreState {
                             );
                             self.active_doc_mut().begin_3d_stroke_proxy(&layer_id, mode);
                         }
-                        self.active_doc_mut().begin_tile_undo(&layer_id, history_limit);
+                        self.active_doc_mut()
+                            .begin_tile_undo(&layer_id, history_limit);
                         if pts.len() < 2 {
                             self.draw_brush_stamp_sym(
                                 &layer_id,
@@ -11383,10 +11508,9 @@ impl CoreState {
                                     &mut residual,
                                 );
                             }
-                            let end_step = (r.abs().max(0.5)
-                                * 2.0
-                                * params.spacing.clamp(0.02, 2.5))
-                            .max(0.35);
+                            let end_step =
+                                (r.abs().max(0.5) * 2.0 * params.spacing.clamp(0.02, 2.5))
+                                    .max(0.35);
                             if params.is_hollow_active(is_erase) {
                                 if residual >= (end_step * 0.25).min(0.5) {
                                     batch.push(StampPoint {
@@ -11510,7 +11634,9 @@ impl CoreState {
                     self.active_doc_mut().begin_3d_stroke_proxy(&layer_id, mode);
                 }
                 // Start incremental 64×64 tile-delta undo instead of cloning the full 8–33MB layer!
-                let tile_undo_started = self.active_doc_mut().begin_tile_undo(&layer_id, history_limit);
+                let tile_undo_started = self
+                    .active_doc_mut()
+                    .begin_tile_undo(&layer_id, history_limit);
                 if tile_undo_started
                     && !is_3d_layer
                     && matches!(tool, CanvasTool::Pen | CanvasTool::Eraser)
@@ -11548,12 +11674,12 @@ impl CoreState {
                     } else {
                         None
                     };
-                let cached_pattern_raster =
-                    if matches!(tool, CanvasTool::Pen | CanvasTool::Eraser) {
-                        self.resolve_active_pattern_raster()
-                    } else {
-                        None
-                    };
+                let cached_pattern_raster = if matches!(tool, CanvasTool::Pen | CanvasTool::Eraser)
+                {
+                    self.resolve_active_pattern_raster()
+                } else {
+                    None
+                };
 
                 let mut session = self.build_new_stroke_session(
                     layer_id.clone(),
@@ -11576,8 +11702,8 @@ impl CoreState {
                 session.masked_custom_mask = cached_masked_custom_mask;
                 session.pattern_raster = cached_pattern_raster;
                 session.tile_undo_active = tile_undo_started;
-                let streamline =
-                    self.appearance_tuning.feature_streamline && self.prefs.streamline_strength > 0.0;
+                let streamline = self.appearance_tuning.feature_streamline
+                    && self.prefs.streamline_strength > 0.0;
                 let stabilizer = self.prefs.stroke_stabilizer_strength;
                 if matches!(tool, CanvasTool::Pen | CanvasTool::Eraser)
                     && (streamline || stabilizer > 0.0001)
@@ -11594,11 +11720,10 @@ impl CoreState {
                 session.last_barrel_rotation_deg = barrel_rotation_deg;
                 session.last_mapped_pressure = pressure;
                 let init_zoom = self.active_doc().view_zoom;
-                session.last_drawing_speed = session.speed_smoother.next_speed(
-                    pos.x * init_zoom,
-                    pos.y * init_zoom,
-                    0.0,
-                );
+                session.last_drawing_speed =
+                    session
+                        .speed_smoother
+                        .next_speed(pos.x * init_zoom, pos.y * init_zoom, 0.0);
 
                 match tool {
                     CanvasTool::Pen | CanvasTool::Eraser => {
@@ -11637,7 +11762,8 @@ impl CoreState {
                             SprayMode::Smudge => {
                                 // Original MisaRin airbrush mode: soft circular stamps with softness=1.0.
                                 let r = (self.prefs.spray_stroke_width * 0.5).max(0.5) as f32;
-                                let opacity = (0.35 + pressure.clamp(0.0, 1.0) * 0.65).clamp(0.0, 1.0) as f32;
+                                let opacity =
+                                    (0.35 + pressure.clamp(0.0, 1.0) * 0.65).clamp(0.0, 1.0) as f32;
                                 self.draw_spray_particles_sym(
                                     &layer_id,
                                     vec![pos.x as f32, pos.y as f32, r, opacity],
@@ -11648,13 +11774,9 @@ impl CoreState {
                             }
                             SprayMode::Splatter => {
                                 let base_rgba = crate::document::argb_to_rgba_arr(primary_color);
-                                let particles = session.spray_engine.generate_particles(
-                                    pos,
-                                    24,
-                                    pressure,
-                                    base_rgba,
-                                    None,
-                                );
+                                let particles = session
+                                    .spray_engine
+                                    .generate_particles(pos, 24, pressure, base_rgba, None);
                                 let mut pts = Vec::with_capacity(particles.len() * 4);
                                 for p in particles {
                                     pts.push(p.position.x as f32);
@@ -11763,7 +11885,8 @@ impl CoreState {
             let mut changed = false;
             if step_dx.abs() > 1e-4 || step_dy.abs() > 1e-4 {
                 let view_zoom = self.active_doc().view_zoom.clamp(0.05, 16.0);
-                let proj_total = (total_dx * drag.axis_dir_2d[0] + total_dy * drag.axis_dir_2d[1]) * view_zoom;
+                let proj_total =
+                    (total_dx * drag.axis_dir_2d[0] + total_dy * drag.axis_dir_2d[1]) * view_zoom;
                 let axis_idx = match drag.axis {
                     'x' => 0,
                     'y' => 1,
@@ -11774,7 +11897,8 @@ impl CoreState {
                         match drag.mode {
                             misa_rin_creative::Scene3dGizmoMode::Scale => {
                                 let factor = (1.0 + proj_total * 0.005).clamp(0.4, 2.2) as f32;
-                                let next_s = (drag.initial_scale_xyz[axis_idx] * factor).clamp(0.4, 2.2);
+                                let next_s =
+                                    (drag.initial_scale_xyz[axis_idx] * factor).clamp(0.4, 2.2);
                                 s3d.params.facial_features.head.scale_xyz[axis_idx] = next_s;
                             }
                             misa_rin_creative::Scene3dGizmoMode::Rotate => {
@@ -11782,7 +11906,8 @@ impl CoreState {
                                 match drag.axis {
                                     'x' => {
                                         s3d.params.camera.pitch_deg =
-                                            (drag.initial_camera.pitch_deg - delta_deg).clamp(-84.0, 84.0);
+                                            (drag.initial_camera.pitch_deg - delta_deg)
+                                                .clamp(-84.0, 84.0);
                                     }
                                     'y' => {
                                         let mut yaw = drag.initial_camera.yaw_deg + delta_deg;
@@ -11795,25 +11920,26 @@ impl CoreState {
                                         s3d.params.camera.yaw_deg = yaw;
                                     }
                                     _ => {
-                                        s3d.params.camera.roll_deg = drag.initial_camera.roll_deg + delta_deg;
+                                        s3d.params.camera.roll_deg =
+                                            drag.initial_camera.roll_deg + delta_deg;
                                     }
                                 }
                             }
-                            misa_rin_creative::Scene3dGizmoMode::Translate => {
-                                match drag.axis {
-                                    'x' => {
-                                        s3d.params.camera.pan_x = drag.initial_camera.pan_x + total_dx as f32;
-                                    }
-                                    'y' => {
-                                        s3d.params.camera.pan_y = drag.initial_camera.pan_y + total_dy as f32;
-                                    }
-                                    _ => {
-                                        let factor = (1.0 - proj_total * 0.004).clamp(0.4, 2.5) as f32;
-                                        s3d.params.camera.distance =
-                                            (drag.initial_camera.distance * factor).clamp(0.45, 20.0);
-                                    }
+                            misa_rin_creative::Scene3dGizmoMode::Translate => match drag.axis {
+                                'x' => {
+                                    s3d.params.camera.pan_x =
+                                        drag.initial_camera.pan_x + total_dx as f32;
                                 }
-                            }
+                                'y' => {
+                                    s3d.params.camera.pan_y =
+                                        drag.initial_camera.pan_y + total_dy as f32;
+                                }
+                                _ => {
+                                    let factor = (1.0 - proj_total * 0.004).clamp(0.4, 2.5) as f32;
+                                    s3d.params.camera.distance =
+                                        (drag.initial_camera.distance * factor).clamp(0.45, 20.0);
+                                }
+                            },
                             misa_rin_creative::Scene3dGizmoMode::None => {}
                         }
                         drag.moved = true;
@@ -11862,8 +11988,7 @@ impl CoreState {
                             }
                             s3d.params.camera.yaw_deg = yaw;
                             s3d.params.camera.pitch_deg =
-                                (s3d.params.camera.pitch_deg - screen_dy * 0.22)
-                                    .clamp(-84.0, 84.0);
+                                (s3d.params.camera.pitch_deg - screen_dy * 0.22).clamp(-84.0, 84.0);
                         }
                         drag.moved = true;
                         changed = true;
@@ -11971,8 +12096,8 @@ impl CoreState {
                             delta_rad += std::f64::consts::TAU;
                         }
                         if delta_rad.is_finite() {
-                            let mut deg = (doc.view_rotation_deg + delta_rad.to_degrees())
-                                .rem_euclid(360.0);
+                            let mut deg =
+                                (doc.view_rotation_deg + delta_rad.to_degrees()).rem_euclid(360.0);
                             if deg > 180.0 {
                                 deg -= 360.0;
                             }
@@ -11990,11 +12115,16 @@ impl CoreState {
                 // Wayland/AppKit missed initial proximity) and pointermove now delivers real
                 // stylus pressure, upgrade the active stroke cleanly instead of staying locked
                 // at constant full-width mouse radius.
-                if let Some(start_raw) = promoted_start && !session.has_curve_control {
+                if let Some(start_raw) = promoted_start
+                    && !session.has_curve_control
+                {
                     self.stroke_smoother.is_mouse = false;
                     self.stroke_smoother.pending_mouse_pos = None;
                     let init_p = self.map_pressure(start_raw);
-                    if let Some(first) = self.actions.stroke_capture.as_mut()
+                    if let Some(first) = self
+                        .actions
+                        .stroke_capture
+                        .as_mut()
                         .and_then(|capture| capture.points.first_mut())
                     {
                         first.pressure = start_raw;
@@ -12129,7 +12259,8 @@ impl CoreState {
                                 // dragging a bogus 0.0 / 0.5 pointerdown placeholder.
                                 cur_p
                             } else {
-                                let step_dist = session.prev_control_point.distance(target).max(0.0);
+                                let step_dist =
+                                    session.prev_control_point.distance(target).max(0.0);
                                 // Engage shock unfolding only on abrupt single-frame descending cliff
                                 // drops (e.g. rapid flick / nib-switch rat-tail drops) so rising
                                 // pressure and delicate light-pressure handwriting stay crisp.
@@ -12194,10 +12325,19 @@ impl CoreState {
                         && dist_from_start < 4.0;
                     if dist_from_start < 0.05 || still_placeholder_half {
                         let contact_changed = raw_pressure > 0.001
-                            && (raw_pressure > session.start_raw_pressure || is_w3c_placeholder_half);
+                            && (raw_pressure > session.start_raw_pressure
+                                || is_w3c_placeholder_half);
                         if contact_changed {
                             session.start_raw_pressure = raw_pressure;
-                            if !self.active_doc().in_brush_preview() {
+                            if !self.active_doc().in_brush_preview()
+                                && self.stroke_point_may_touch_canvas(
+                                    &session,
+                                    params,
+                                    session.last_point,
+                                    target_r.max(session.last_radius),
+                                    0.0,
+                                )
+                            {
                                 crate::native_bridge::bump_pixel_revision();
                             }
                             session.smoothed_stylus_pressure = Some(pressure.clamp(0.0, 1.0));
@@ -12399,7 +12539,8 @@ impl CoreState {
                         session.spray_last_tick_ms = timestamp_ms;
                         let mut ok = false;
                         if session.stroke_residual >= step_dist {
-                            let bursts = ((session.stroke_residual / step_dist).floor() as usize).clamp(1, 3);
+                            let bursts = ((session.stroke_residual / step_dist).floor() as usize)
+                                .clamp(1, 3);
                             session.stroke_residual -= (bursts as f64) * step_dist;
                             if session.stroke_residual > step_dist {
                                 session.stroke_residual = 0.0;
@@ -12526,8 +12667,12 @@ impl CoreState {
                 let pen_r = (self.selection_pen_size * 0.5).max(0.5);
                 let changed = !erase || self.active_doc().selection_mask.is_some();
                 if changed {
-                    self.active_doc_mut()
-                        .paint_selection_segment(session.last_point, pos, pen_r, erase);
+                    self.active_doc_mut().paint_selection_segment(
+                        session.last_point,
+                        pos,
+                        pen_r,
+                        erase,
+                    );
                 }
                 session.last_point = pos;
                 changed
@@ -12539,8 +12684,7 @@ impl CoreState {
                     && matches!(
                         self.selection_shape,
                         SelectionShape::Rectangle | SelectionShape::Ellipse
-                    )
-                {
+                    ) {
                     Self::constrain_square(session.drag_origin, pos)
                 } else {
                     pos
@@ -12650,10 +12794,8 @@ impl CoreState {
                         if let Some(geom) = self.text_editor.geometry.as_ref() {
                             let raw_off =
                                 geom.hit_test_canvas(pos.x as f32 - dx, pos.y as f32 - dy);
-                            let offset = TextEditorState::clamp_char_boundary(
-                                &self.text_tool.text,
-                                raw_off,
-                            );
+                            let offset =
+                                TextEditorState::clamp_char_boundary(&self.text_tool.text, raw_off);
                             if offset != self.text_editor.cursor_byte {
                                 self.text_editor.cursor_byte = offset;
                                 self.text_editor.preferred_axis = None;
@@ -13041,8 +13183,8 @@ impl CoreState {
                         canvas_rotation_deg: self.active_doc().view_rotation_deg,
                         ..StrokeSampleInfo::default()
                     };
-                    (session.base_radius * session.brush_dynamics.eval_size(&end_info))
-                        .max(0.02) as f32
+                    (session.base_radius * session.brush_dynamics.eval_size(&end_info)).max(0.02)
+                        as f32
                 } else {
                     session.prev_control_radius.max(0.5)
                 };
@@ -13083,7 +13225,11 @@ impl CoreState {
                         }
                         session.pending_start_stamp = false;
                         if resolved_start_r > 0.05 {
-                            self.commit_start_stamp_for_session(&mut session, resolved_start_r, params);
+                            self.commit_start_stamp_for_session(
+                                &mut session,
+                                resolved_start_r,
+                                params,
+                            );
                         }
                     }
                 }
@@ -13154,9 +13300,11 @@ impl CoreState {
                     // Include pressure-only contacts, even if the last move
                     // and lift share a position.
                     let previous = self.stroke_smoother.smooth_previous;
-                    let moved = end_pt.distance(previous.map_or(session.last_point, |p| p.pos)) > 0.05;
-                    if moved || (session.pressure_source.enabled()
-                        && previous.is_some_and(|p| end_pressure > p.pressure))
+                    let moved =
+                        end_pt.distance(previous.map_or(session.last_point, |p| p.pos)) > 0.05;
+                    if moved
+                        || (session.pressure_source.enabled()
+                            && previous.is_some_and(|p| end_pressure > p.pressure))
                     {
                         self.stroke_smoother.effective_ts_ms += dt_fallback;
                         let sample = CubicSmoothSample {
@@ -13271,7 +13419,8 @@ impl CoreState {
                     self.active_doc_mut().begin_3d_stroke_proxy(&layer_id, mode);
                 }
 
-                self.active_doc_mut().begin_tile_undo(&layer_id, history_limit);
+                self.active_doc_mut()
+                    .begin_tile_undo(&layer_id, history_limit);
                 if sampled.len() >= 2 {
                     let mut batch = Vec::new();
                     let mut residual = 0.0f32;
@@ -13310,10 +13459,8 @@ impl CoreState {
                             &mut residual,
                         );
                     }
-                    let end_step = (last_r.abs().max(0.5)
-                        * 2.0
-                        * params.spacing.clamp(0.02, 2.5))
-                    .max(0.35);
+                    let end_step =
+                        (last_r.abs().max(0.5) * 2.0 * params.spacing.clamp(0.02, 2.5)).max(0.35);
                     if params.is_hollow_active(is_erase) {
                         if residual >= (end_step * 0.25).min(0.5) {
                             if let Some(last_pt) = sampled.last() {
@@ -13485,8 +13632,7 @@ impl CoreState {
                     && matches!(
                         self.selection_shape,
                         SelectionShape::Rectangle | SelectionShape::Ellipse
-                    )
-                {
+                    ) {
                     Self::constrain_square(session.drag_origin, pos)
                 } else {
                     preview.map(|p| p.end).unwrap_or(pos)
@@ -13532,7 +13678,11 @@ impl CoreState {
                             "additive": additive,
                         }),
                         None,
-                        if ellipse { "椭圆选区" } else { "矩形选区" },
+                        if ellipse {
+                            "椭圆选区"
+                        } else {
+                            "矩形选区"
+                        },
                         format!(
                             "({:.0}, {:.0}) → ({:.0}, {:.0})",
                             session.drag_origin.x, session.drag_origin.y, end.x, end.y
@@ -13542,7 +13692,10 @@ impl CoreState {
                                 "起点: ({:.1}, {:.1}), 终点: ({:.1}, {:.1})",
                                 session.drag_origin.x, session.drag_origin.y, end.x, end.y
                             ),
-                            format!("形状: {}, 累加: {additive}", if ellipse { "椭圆" } else { "矩形" }),
+                            format!(
+                                "形状: {}, 累加: {additive}",
+                                if ellipse { "椭圆" } else { "矩形" }
+                            ),
                         ],
                         false,
                     );
@@ -13621,7 +13774,9 @@ impl CoreState {
                     .layer_adjust_preview
                     .as_ref()
                     .map(|p| (p.dx, p.dy, p.crop_outside));
-                let committed = self.active_doc_mut().commit_layer_adjust_preview(history_limit);
+                let committed = self
+                    .active_doc_mut()
+                    .commit_layer_adjust_preview(history_limit);
                 if committed {
                     self.schedule_thumbnail_refresh();
                     if let Some((dx, dy, crop_outside)) = adjust_info {
@@ -13857,7 +14012,11 @@ impl CoreState {
         } else {
             1usize
         };
-        let min_r = if session.pressure_source.enabled() { 0.02 } else { 0.25 };
+        let min_r = if session.pressure_source.enabled() {
+            0.02
+        } else {
+            0.25
+        };
         if !params.is_hollow_active(session.is_erase) && !params.snap_to_pixel {
             let canvas_rot = self.active_doc().view_rotation_deg;
             session.scratch_dabs.clear();
@@ -14015,7 +14174,11 @@ impl CoreState {
         let (r_slope0, r_slope1) = radius_slopes.unwrap_or((linear_slope, linear_slope));
         let (m0, m1) =
             clamp_monotone_hermite_slopes(p0.radius, p1.radius, seg_len_f32, r_slope0, r_slope1);
-        let min_r = if session.pressure_source.enabled() { 0.02 } else { 0.25 };
+        let min_r = if session.pressure_source.enabled() {
+            0.02
+        } else {
+            0.25
+        };
 
         if !params.is_hollow_active(session.is_erase) && !params.snap_to_pixel {
             let canvas_rot = self.active_doc().view_rotation_deg;
@@ -14028,15 +14191,9 @@ impl CoreState {
             for i in 1..=subdivs {
                 let t = i as f64 / subdivs as f64;
                 let next_pt = cubic_bezier_point(p0.pos, c1, c2, p1.pos, t);
-                let next_r = eval_cubic_hermite_radius(
-                    p0.radius,
-                    p1.radius,
-                    m0,
-                    m1,
-                    seg_len_f32,
-                    t as f32,
-                )
-                .max(min_r);
+                let next_r =
+                    eval_cubic_hermite_radius(p0.radius, p1.radius, m0, m1, seg_len_f32, t as f32)
+                        .max(min_r);
                 let pr0 = p0.pressure + (p1.pressure - p0.pressure) * prev_t;
                 let pr1 = p0.pressure + (p1.pressure - p0.pressure) * t;
                 let sp0 = p0.speed + (p1.speed - p0.speed) * prev_t;
@@ -14088,15 +14245,9 @@ impl CoreState {
         for i in 1..=subdivs {
             let t = i as f64 / subdivs as f64;
             let next_pt = cubic_bezier_point(p0.pos, c1, c2, p1.pos, t);
-            let next_r = eval_cubic_hermite_radius(
-                p0.radius,
-                p1.radius,
-                m0,
-                m1,
-                seg_len_f32,
-                t as f32,
-            )
-            .max(min_r);
+            let next_r =
+                eval_cubic_hermite_radius(p0.radius, p1.radius, m0, m1, seg_len_f32, t as f32)
+                    .max(min_r);
             session.seed = session.seed.wrapping_add(1);
             cpu_brush_sample_segment_points_with_residual(
                 &mut session.scratch_stamp_points,
@@ -14128,6 +14279,78 @@ impl CoreState {
         self.commit_or_append_stroke_stamps(session, params)
     }
 
+    /// Conservative check whether any point in `samples` (expanded by brush radius, feather,
+    /// scatter, and caller margin such as Bezier control bulge or streamline prediction) can
+    /// intersect the active document canvas `[0, w) × [0, h)`.
+    fn stroke_samples_may_touch_canvas(
+        &self,
+        session: &ActiveStrokeSession,
+        params: BrushDrawParams,
+        samples: &[CubicSmoothSample],
+        extra_margin: f64,
+    ) -> bool {
+        let doc = self.active_doc();
+        if doc.width == 0 || doc.height == 0 {
+            return false;
+        }
+        // Symmetry can mirror an off-canvas stroke back inside the canvas.
+        if self.symmetry.enabled && self.symmetry.mode != SymmetryMode::Off {
+            return true;
+        }
+        let w = doc.width as f64;
+        let h = doc.height as f64;
+        let scatter_mult = if session.brush_dynamics.scatter.enabled {
+            (params.scatter.max(1.0) as f64) * 2.0
+        } else {
+            (params.scatter.max(0.0) as f64) * 2.0
+        };
+        let mut min_x = f64::INFINITY;
+        let mut min_y = f64::INFINITY;
+        let mut max_x = f64::NEG_INFINITY;
+        let mut max_y = f64::NEG_INFINITY;
+        let mut max_r = session.last_radius.max(0.5) as f64;
+        let mut any_finite = false;
+        for s in samples {
+            if !s.pos.is_finite() {
+                continue;
+            }
+            any_finite = true;
+            min_x = min_x.min(s.pos.x);
+            min_y = min_y.min(s.pos.y);
+            max_x = max_x.max(s.pos.x);
+            max_y = max_y.max(s.pos.y);
+            if s.radius.is_finite() {
+                max_r = max_r.max(s.radius as f64);
+            }
+        }
+        if !any_finite {
+            return false;
+        }
+        let pad = max_r * (2.0 + scatter_mult) + 6.0 + extra_margin.max(0.0);
+        max_x + pad >= 0.0 && max_y + pad >= 0.0 && min_x - pad < w && min_y - pad < h
+    }
+
+    pub(super) fn stroke_point_may_touch_canvas(
+        &self,
+        session: &ActiveStrokeSession,
+        params: BrushDrawParams,
+        pos: Point2,
+        radius: f32,
+        extra_margin: f64,
+    ) -> bool {
+        let sample = CubicSmoothSample {
+            pos,
+            radius,
+            timestamp_ms: 0.0,
+            pressure: 0.0,
+            speed: 0.0,
+            tilt_x: 0.0,
+            tilt_y: 0.0,
+            barrel_rotation_deg: 0.0,
+        };
+        self.stroke_samples_may_touch_canvas(session, params, &[sample], extra_margin)
+    }
+
     fn feed_stroke_sample(
         &mut self,
         session: &mut ActiveStrokeSession,
@@ -14143,11 +14366,26 @@ impl CoreState {
             if current.pressure > last.pressure {
                 last.pressure = current.pressure;
                 last.radius = current.radius;
+                let updated = *last;
                 if let Some(line) = session.streamline.as_mut() {
-                    line.update_contact(*last);
+                    line.update_contact(updated);
                 }
                 if !self.active_doc().in_brush_preview() {
-                    crate::native_bridge::bump_pixel_revision();
+                    let may_touch = if let Some(line) = session.streamline.as_ref() {
+                        line.may_touch_canvas(self, session, params)
+                    } else if let Some(older) = self.stroke_smoother.smooth_older {
+                        self.stroke_samples_may_touch_canvas(
+                            session,
+                            params,
+                            &[older, updated],
+                            older.pos.distance(updated.pos) / 3.0,
+                        )
+                    } else {
+                        self.stroke_samples_may_touch_canvas(session, params, &[updated], 0.0)
+                    };
+                    if may_touch {
+                        crate::native_bridge::bump_pixel_revision();
+                    }
                 }
                 return true;
             }
@@ -14173,12 +14411,19 @@ impl CoreState {
                 0.0
             };
             self.stroke_smoother.smooth_have_tangent = true;
-            if !self.active_doc().in_brush_preview() {
-                crate::native_bridge::bump_pixel_revision();
-            }
             self.stroke_smoother.smooth_older = Some(prev);
             self.stroke_smoother.smooth_previous = Some(current);
             session.has_curve_control = true;
+            if !self.active_doc().in_brush_preview()
+                && self.stroke_samples_may_touch_canvas(
+                    session,
+                    params,
+                    &[prev, current],
+                    (h0 as f64) / 3.0,
+                )
+            {
+                crate::native_bridge::bump_pixel_revision();
+            }
             return true;
         }
         let Some(older) = self.stroke_smoother.smooth_older else {
@@ -14220,7 +14465,15 @@ impl CoreState {
         self.stroke_smoother.smooth_previous = Some(current);
         // The committed span can be shorter than the remaining dab spacing.
         // The pending cubic still has a new endpoint for this frame.
-        if !ok && !self.active_doc().in_brush_preview() {
+        if !ok
+            && !self.active_doc().in_brush_preview()
+            && self.stroke_samples_may_touch_canvas(
+                session,
+                params,
+                &[older, prev, current],
+                (h0.max(h1) as f64) / 3.0,
+            )
+        {
             crate::native_bridge::bump_pixel_revision();
         }
         true
@@ -14282,7 +14535,11 @@ impl CoreState {
         params: BrushDrawParams,
         force: bool,
     ) {
-        let min_r = if session.pressure_source.enabled() { 0.02 } else { 0.5 };
+        let min_r = if session.pressure_source.enabled() {
+            0.02
+        } else {
+            0.5
+        };
         let r = session.last_radius.abs().max(min_r);
         let step = directional_spacing(
             r * 2.0,
@@ -14756,8 +15013,7 @@ impl CoreState {
                 self.hover_tilt_y = ty;
             }
             if barrel_rotation_deg.is_finite() {
-                self.hover_barrel_rotation_deg =
-                    normalize_barrel_rotation_deg(barrel_rotation_deg);
+                self.hover_barrel_rotation_deg = normalize_barrel_rotation_deg(barrel_rotation_deg);
             }
         }
 
@@ -14905,29 +15161,29 @@ impl CoreState {
         let doc = self.active_doc();
         let ants = doc.selection_ant_polygons();
 
-        let perspective_lines: Vec<serde_json::Value> = if doc.perspective.visible
-            && doc.perspective.mode != CreativePerspectiveMode::Off
-        {
-            doc.perspective
-                .generate_guide_lines(doc.width as f64, doc.height as f64)
-                .into_iter()
-                .map(|seg| {
-                    json!({
-                        "x0": seg.start.x,
-                        "y0": seg.start.y,
-                        "x1": seg.end.x,
-                        "y1": seg.end.y,
-                        "is_horizon": seg.is_horizon,
+        let perspective_lines: Vec<serde_json::Value> =
+            if doc.perspective.visible && doc.perspective.mode != CreativePerspectiveMode::Off {
+                doc.perspective
+                    .generate_guide_lines(doc.width as f64, doc.height as f64)
+                    .into_iter()
+                    .map(|seg| {
+                        json!({
+                            "x0": seg.start.x,
+                            "y0": seg.start.y,
+                            "x1": seg.end.x,
+                            "y1": seg.end.y,
+                            "is_horizon": seg.is_horizon,
+                        })
                     })
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
+                    .collect()
+            } else {
+                Vec::new()
+            };
 
         let mut perspective_handles = Vec::new();
         if doc.perspective.visible && doc.perspective.mode != CreativePerspectiveMode::Off {
-            perspective_handles.push(json!({"id": "vp1", "x": doc.perspective.vp1.x, "y": doc.perspective.vp1.y}));
+            perspective_handles
+                .push(json!({"id": "vp1", "x": doc.perspective.vp1.x, "y": doc.perspective.vp1.y}));
             if doc.perspective.mode != CreativePerspectiveMode::OnePoint {
                 if let Some(vp2) = doc.perspective.vp2 {
                     perspective_handles.push(json!({"id": "vp2", "x": vp2.x, "y": vp2.y}));
@@ -15111,7 +15367,10 @@ impl CoreState {
                         [bounds.left as f32, bounds.bottom as f32],
                     ];
                     let caret = [
-                        [self.text_tool.origin_x as f32, self.text_tool.origin_y as f32],
+                        [
+                            self.text_tool.origin_x as f32,
+                            self.text_tool.origin_y as f32,
+                        ],
                         [
                             self.text_tool.origin_x as f32,
                             (self.text_tool.origin_y + self.text_tool.font_size) as f32,
@@ -15185,7 +15444,9 @@ impl CoreState {
 
         let active_tool_str = Self::active_tool_id(&self.active_tool);
         let (cursor_center, cursor_diameter, resizing) = self.brush_cursor();
-        let cursor_kind_str = if resizing { "brush" } else {
+        let cursor_kind_str = if resizing {
+            "brush"
+        } else {
             Self::cursor_kind_id(&self.active_tool, doc.free_transform.is_some())
         };
 
@@ -15340,7 +15601,10 @@ impl CoreState {
                 extra_masks.push((*fw, *fh, packed));
             }
         }
-        let rgba_tip = raster.rgba.as_ref().map(|px| (raster.width, raster.height, px.clone()));
+        let rgba_tip = raster
+            .rgba
+            .as_ref()
+            .map(|px| (raster.width, raster.height, px.clone()));
         Some(ResolvedBrushTip {
             custom_mask: (raster.width, raster.height, packed0),
             rgba_tip,
@@ -15632,7 +15896,11 @@ impl CoreState {
             }
             for (name, data) in &pkg.external_patterns {
                 resources.insert_pattern(name, data.clone());
-                if self.pattern_library.import_pattern_bytes(name, data).is_ok() {
+                if self
+                    .pattern_library
+                    .import_pattern_bytes(name, data)
+                    .is_ok()
+                {
                     any_patterns = true;
                 }
             }
@@ -15678,11 +15946,9 @@ impl CoreState {
                         total_imported += presets.len();
                     }
                 } else if lower.ends_with(".myb") {
-                    if let Ok(preset) = self.import_myb_bytes_into_library_with_pack(
-                        data,
-                        Some(fname),
-                        pack_tag,
-                    ) {
+                    if let Ok(preset) =
+                        self.import_myb_bytes_into_library_with_pack(data, Some(fname), pack_tag)
+                    {
                         last_imported_id = Some(preset.id);
                         total_imported += 1;
                     }
@@ -15906,7 +16172,11 @@ impl CoreState {
             let shape_id = selected_preset.resolved_shape_id();
             let (shape_bytes, shape_file_name, shape_type) =
                 if let Some(def) = self.brush_library.shape_library().resolve(&shape_id) {
-                    let bytes = self.brush_library.shape_library().load_shape_bytes(&def.id).ok();
+                    let bytes = self
+                        .brush_library
+                        .shape_library()
+                        .load_shape_bytes(&def.id)
+                        .ok();
                     let file_name = def
                         .file_path
                         .as_ref()
@@ -16029,8 +16299,8 @@ impl CoreState {
                             pack_files.insert(rel, bytes);
                         } else if lower.ends_with(".bundle") {
                             has_kpp = true;
-                            brush_count =
-                                brush_count.saturating_add(count_brushes_in_bundle_zip(&bytes).max(1));
+                            brush_count = brush_count
+                                .saturating_add(count_brushes_in_bundle_zip(&bytes).max(1));
                             if first_kpp_bytes.is_none() {
                                 first_kpp_bytes = extract_first_kpp_from_bundle_zip(&bytes);
                             }
@@ -16094,7 +16364,10 @@ impl CoreState {
         }
 
         if brush_count == 0 {
-            return Err("未提供可打包的笔刷（请勾选当前笔刷或选择 .mrb/.kpp/.bundle/.myb 路径）".to_string());
+            return Err(
+                "未提供可打包的笔刷（请勾选当前笔刷或选择 .mrb/.kpp/.bundle/.myb 路径）"
+                    .to_string(),
+            );
         }
 
         let brush_format = match (has_mrb, has_kpp) {
@@ -16116,8 +16389,7 @@ impl CoreState {
                 128,
                 0xFF2B_59C3,
             );
-            encode_png_rgba(&rgba, 128, 128)
-                .map_err(|e| format!("编码笔刷图标 PNG 失败: {e}"))?
+            encode_png_rgba(&rgba, 128, 128).map_err(|e| format!("编码笔刷图标 PNG 失败: {e}"))?
         };
 
         let pack_json_val = json!({
@@ -16255,8 +16527,8 @@ impl CoreState {
                 PathBuf::from(target_raw)
             };
 
-            let is_plugin_repo =
-                target_dir.join("plugins.json").is_file() || target_dir.join("tools/pack.py").is_file();
+            let is_plugin_repo = target_dir.join("plugins.json").is_file()
+                || target_dir.join("tools/pack.py").is_file();
 
             if is_plugin_repo {
                 let brush_dir = target_dir.join("brushes").join(&clean_id);
@@ -16299,10 +16571,9 @@ impl CoreState {
                     }
                 }
                 if let Some(arr) = root_val.get_mut("plugins").and_then(|v| v.as_array_mut()) {
-                    if let Some(existing) = arr
-                        .iter_mut()
-                        .find(|item| item.get("id").and_then(|v| v.as_str()) == Some(clean_id.as_str()))
-                    {
+                    if let Some(existing) = arr.iter_mut().find(|item| {
+                        item.get("id").and_then(|v| v.as_str()) == Some(clean_id.as_str())
+                    }) {
                         *existing = plugins_entry;
                     } else {
                         arr.push(plugins_entry);
@@ -16365,7 +16636,9 @@ impl CoreState {
     // Snapshot Builder for Bern Protocol `State`
     // -------------------------------------------------------------------------
 
-    pub(crate) fn brush_size_display(tools: &ToolSettings) -> misa_rin_protocol::misarin::BrushSizeDisplay {
+    pub(crate) fn brush_size_display(
+        tools: &ToolSettings,
+    ) -> misa_rin_protocol::misarin::BrushSizeDisplay {
         let (size, pos) = match tools.active_tool {
             CanvasTool::Eraser => (tools.eraser_size, tools.eraser_size_pos),
             CanvasTool::Spray => (tools.spray_size, tools.spray_size_pos),
@@ -16395,17 +16668,14 @@ impl CoreState {
         } else {
             0.0
         };
-        let smudge_size =
-            round_stroke_width_clamped(self.prefs.smudge_stroke_width, 8.0, 500.0);
+        let smudge_size = round_stroke_width_clamped(self.prefs.smudge_stroke_width, 8.0, 500.0);
         let smudge_strength = round_ratio(self.prefs.smudge_strength);
         let smudge_softness = round_ratio(self.prefs.smudge_softness);
-        let liquify_size =
-            round_stroke_width_clamped(self.prefs.liquify_stroke_width, 8.0, 500.0);
+        let liquify_size = round_stroke_width_clamped(self.prefs.liquify_stroke_width, 8.0, 500.0);
         let liquify_strength = round_ratio(self.prefs.liquify_strength);
         let liquify_softness = round_ratio(self.prefs.liquify_softness);
         let liquify_mix = round_ratio(self.prefs.liquify_mix);
-        let selection_pen_size =
-            round_stroke_width_clamped(self.selection_pen_size, 1.0, 500.0);
+        let selection_pen_size = round_stroke_width_clamped(self.selection_pen_size, 1.0, 500.0);
 
         ToolSettings {
             active_tool: self.active_tool.clone(),
@@ -16416,9 +16686,7 @@ impl CoreState {
             eraser_size,
             eraser_size_label: format_stroke_size_label(eraser_size),
             eraser_size_pos: size_to_log_pos(eraser_size, eraser_min, eraser_max),
-            eraser_slider_range: slider_range_from_pref(
-                self.prefs.eraser_stroke_slider_range,
-            ),
+            eraser_slider_range: slider_range_from_pref(self.prefs.eraser_stroke_slider_range),
             global_eraser_mode: self.prefs.brush_tools_eraser_mode,
             stabilizer_strength,
             stabilizer_pct: ratio_to_pct(stabilizer_strength),
@@ -16436,9 +16704,7 @@ impl CoreState {
             spray_size,
             spray_size_label: format_stroke_size_label(spray_size),
             spray_size_pos: size_to_log_pos(spray_size, spray_min, spray_max),
-            spray_slider_range: slider_range_from_pref(
-                self.prefs.spray_stroke_slider_range,
-            ),
+            spray_slider_range: slider_range_from_pref(self.prefs.spray_stroke_slider_range),
             spray_mode: spray_mode_from_pref(self.prefs.spray_mode),
             smudge_size,
             smudge_size_pos: size_to_log_pos(smudge_size, 8.0, 500.0),
@@ -16464,9 +16730,7 @@ impl CoreState {
             bucket_sample_all_layers: self.prefs.bucket_sample_all_layers,
             bucket_contiguous: self.prefs.bucket_contiguous,
             bucket_swallow_color_line: self.prefs.bucket_swallow_color_line,
-            bucket_swallow_mode: swallow_mode_from_pref(
-                self.prefs.bucket_swallow_color_line_mode,
-            ),
+            bucket_swallow_mode: swallow_mode_from_pref(self.prefs.bucket_swallow_color_line_mode),
             color_line_argb: self.prefs.color_line_color as i64,
             magic_wand_tolerance: self.prefs.magic_wand_tolerance as i64,
             wand_tolerance_pos: int_to_linear_pos(self.prefs.magic_wand_tolerance, 255),
@@ -16601,7 +16865,9 @@ impl CoreState {
         PerfMetrics {
             enabled: self.prefs.show_fps_overlay,
             fps: f64::from(fps_x10) / 10.0,
-            frame_interval_ms: f64::from(crate::native_bridge::frame_interval_tenths_ms(interval_us)) / 10.0,
+            frame_interval_ms: f64::from(crate::native_bridge::frame_interval_tenths_ms(
+                interval_us,
+            )) / 10.0,
             cpu_percent,
             stroke_latency_ms: self.last_stroke_latency_ms.unwrap_or_default(),
             stroke_latency_label: match self.last_stroke_latency_ms {
@@ -17190,9 +17456,7 @@ impl CoreState {
                     .map(|(idx, &c)| build_palette_swatch("recent", idx, c, String::new()))
                     .collect(),
                 palette_cards: localized_cards.clone(),
-                active_palette_id: active_palette
-                    .map(|c| c.id.clone())
-                    .unwrap_or_default(),
+                active_palette_id: active_palette.map(|c| c.id.clone()).unwrap_or_default(),
                 active_palette_name: active_palette
                     .map(|c| {
                         let count = c.color_count;
@@ -17208,9 +17472,7 @@ impl CoreState {
                     })
                     .unwrap_or_default(),
                 active_palette_is_builtin: active_palette.map(|c| c.is_builtin).unwrap_or(false),
-                active_palette_color_count: active_palette
-                    .map(|c| c.color_count)
-                    .unwrap_or(0),
+                active_palette_color_count: active_palette.map(|c| c.color_count).unwrap_or(0),
                 active_palette_swatches: active_palette
                     .map(|c| c.swatches.clone())
                     .unwrap_or_default(),
@@ -17279,69 +17541,70 @@ impl CoreState {
                     } else {
                         Vec::new()
                     },
-                can_reassign_shortcut: self.shortcut_offer.is_some(),
-                shortcut_conflict: self.shortcut_conflict.clone(),
-                shortcut_query: self.shortcut_query.clone(),
-                brush_drag: self.shortcut_profile.drag.clone(),
-                brush_drag_primary_label: if cfg!(target_vendor = "apple") {
-                    "⌘ + ⌥".to_string()
-                } else {
-                    "Ctrl + Alt".to_string()
-                },
-                brush_drag_shift_label: if cfg!(target_vendor = "apple") {
-                    "⇧ + ⌥".to_string()
-                } else {
-                    "Shift + Alt".to_string()
-                },
-                active_tab: self.preferences_tab.clone(),
-                locale: locale_from_pref(self.prefs.locale_override),
-                theme: theme_from_pref(self.prefs.theme_mode),
-                dark_tone: dark_tone_from_pref(self.appearance_tuning.dark_tone),
-                dark_brightness: (self.appearance_tuning.dark_brightness * 100.0).round() / 100.0,
-                canvas_filter_mode: canvas_filter_mode_from_pref(
-                    self.appearance_tuning.canvas_filter_mode,
-                ),
-                canvas_filter_mode_code: self.appearance_tuning.canvas_filter_mode.as_code(),
-                runtime_palette_json: if (self.cached_runtime_palette_brightness
-                    - self.appearance_tuning.dark_brightness)
-                    .abs()
-                    <= 1e-9
-                    && !self.cached_runtime_palette_json.is_empty()
-                {
-                    self.cached_runtime_palette_json.clone()
-                } else {
-                    build_runtime_palette_json(self.appearance_tuning.dark_brightness)
-                },
-                history_limit: self.prefs.history_limit as i64,
-                autosave_cleanup_threshold_mb: self.prefs.auto_save_cleanup_threshold_mb as i64,
-                autosave_total_bytes,
-                autosave_usage_label: if autosave_total_bytes >= 1024 * 1024 {
-                    format!("{:.1} MB", autosave_total_bytes as f64 / (1024.0 * 1024.0))
-                } else if autosave_total_bytes >= 1024 {
-                    format!("{:.1} KB", autosave_total_bytes as f64 / 1024.0)
-                } else {
-                    format!("{autosave_total_bytes} B")
-                },
-                default_new_width: self.prefs.new_canvas_width as i64,
-                default_new_height: self.prefs.new_canvas_height as i64,
-                default_new_bg_argb: self.prefs.new_canvas_background_color as i64,
-                stylus_diagnostics_log: self.stylus_diagnostics_log.clone(),
-                stylus_diagnostics_rows: self
-                    .stylus_diagnostics_log
-                    .iter()
-                    .enumerate()
-                    .rev()
-                    .map(|(idx, line)| misa_rin_protocol::misarin::StylusDiagRow {
-                        id: format!("diag_{idx}_{}", line.len()),
-                        text: line.clone(),
-                    })
-                    .collect(),
-                stylus_diagnostics_count: self.stylus_diagnostics_log.len() as i64,
-                timelapse_auto_record: self.appearance_tuning.timelapse_auto_record,
-                timelapse_default_resolution: crate::timelapse::resolution_from_u8(
-                    self.appearance_tuning.timelapse_default_resolution,
-                ),
-                timelapse_embed_in_rin: self.appearance_tuning.timelapse_embed_in_rin,
+                    can_reassign_shortcut: self.shortcut_offer.is_some(),
+                    shortcut_conflict: self.shortcut_conflict.clone(),
+                    shortcut_query: self.shortcut_query.clone(),
+                    brush_drag: self.shortcut_profile.drag.clone(),
+                    brush_drag_primary_label: if cfg!(target_vendor = "apple") {
+                        "⌘ + ⌥".to_string()
+                    } else {
+                        "Ctrl + Alt".to_string()
+                    },
+                    brush_drag_shift_label: if cfg!(target_vendor = "apple") {
+                        "⇧ + ⌥".to_string()
+                    } else {
+                        "Shift + Alt".to_string()
+                    },
+                    active_tab: self.preferences_tab.clone(),
+                    locale: locale_from_pref(self.prefs.locale_override),
+                    theme: theme_from_pref(self.prefs.theme_mode),
+                    dark_tone: dark_tone_from_pref(self.appearance_tuning.dark_tone),
+                    dark_brightness: (self.appearance_tuning.dark_brightness * 100.0).round()
+                        / 100.0,
+                    canvas_filter_mode: canvas_filter_mode_from_pref(
+                        self.appearance_tuning.canvas_filter_mode,
+                    ),
+                    canvas_filter_mode_code: self.appearance_tuning.canvas_filter_mode.as_code(),
+                    runtime_palette_json: if (self.cached_runtime_palette_brightness
+                        - self.appearance_tuning.dark_brightness)
+                        .abs()
+                        <= 1e-9
+                        && !self.cached_runtime_palette_json.is_empty()
+                    {
+                        self.cached_runtime_palette_json.clone()
+                    } else {
+                        build_runtime_palette_json(self.appearance_tuning.dark_brightness)
+                    },
+                    history_limit: self.prefs.history_limit as i64,
+                    autosave_cleanup_threshold_mb: self.prefs.auto_save_cleanup_threshold_mb as i64,
+                    autosave_total_bytes,
+                    autosave_usage_label: if autosave_total_bytes >= 1024 * 1024 {
+                        format!("{:.1} MB", autosave_total_bytes as f64 / (1024.0 * 1024.0))
+                    } else if autosave_total_bytes >= 1024 {
+                        format!("{:.1} KB", autosave_total_bytes as f64 / 1024.0)
+                    } else {
+                        format!("{autosave_total_bytes} B")
+                    },
+                    default_new_width: self.prefs.new_canvas_width as i64,
+                    default_new_height: self.prefs.new_canvas_height as i64,
+                    default_new_bg_argb: self.prefs.new_canvas_background_color as i64,
+                    stylus_diagnostics_log: self.stylus_diagnostics_log.clone(),
+                    stylus_diagnostics_rows: self
+                        .stylus_diagnostics_log
+                        .iter()
+                        .enumerate()
+                        .rev()
+                        .map(|(idx, line)| misa_rin_protocol::misarin::StylusDiagRow {
+                            id: format!("diag_{idx}_{}", line.len()),
+                            text: line.clone(),
+                        })
+                        .collect(),
+                    stylus_diagnostics_count: self.stylus_diagnostics_log.len() as i64,
+                    timelapse_auto_record: self.appearance_tuning.timelapse_auto_record,
+                    timelapse_default_resolution: crate::timelapse::resolution_from_u8(
+                        self.appearance_tuning.timelapse_default_resolution,
+                    ),
+                    timelapse_embed_in_rin: self.appearance_tuning.timelapse_embed_in_rin,
                 }
             },
             actions: reused_actions.unwrap_or_else(|| self.actions.build_protocol_state()),
@@ -17485,7 +17748,11 @@ impl CoreState {
             },
             FloatingCardActionState {
                 id: "reset_camera".to_string(),
-                label: crate::i18n::floating_card_action_label("reset_camera", "Reset Camera", locale),
+                label: crate::i18n::floating_card_action_label(
+                    "reset_camera",
+                    "Reset Camera",
+                    locale,
+                ),
                 icon: "refresh".to_string(),
                 active: false,
                 enabled: true,
@@ -17539,9 +17806,10 @@ impl CoreState {
             if let Some(scene) = self.anime_pose_scenes.get(cid).cloned() {
                 self.anime_pose_state.active_card_id = cid.to_string();
                 self.anime_pose_state.pose_id = scene.pose_id.clone();
-                self.anime_pose_state.pose_label = misa_rin_creative::find_builtin_pose(&scene.pose_id)
-                    .label_zh
-                    .to_string();
+                self.anime_pose_state.pose_label =
+                    misa_rin_creative::find_builtin_pose(&scene.pose_id)
+                        .label_zh
+                        .to_string();
                 self.anime_pose_state.camera_preset = scene.camera_preset;
                 self.anime_pose_state.yaw_deg = scene.yaw_deg;
                 self.anime_pose_state.pitch_deg = scene.pitch_deg;
@@ -17662,8 +17930,7 @@ impl CoreState {
             .iter_mut()
             .find(|m| m.id == key)
         {
-            slot.value =
-                crate::anime_pose_host::round_slider_2dp(value.clamp(slot.min, slot.max));
+            slot.value = crate::anime_pose_host::round_slider_2dp(value.clamp(slot.min, slot.max));
         } else {
             // 允许插件/CLI 直接驱动 GLB 中任意已加载的自定义体型 Morph 键
             self.anime_pose_state.body_morphs.push(
@@ -17953,7 +18220,8 @@ impl CoreState {
         {
             let doc = self.active_doc_mut();
             doc.push_undo(limit as usize);
-            let layer = make_layer_from_rgba(layer_name.clone(), &rgba, bw, bh, doc.width, doc.height);
+            let layer =
+                make_layer_from_rgba(layer_name.clone(), &rgba, bw, bh, doc.width, doc.height);
             let new_id = layer.id.clone();
             doc.layers.push(layer);
             doc.selected_layer_id = new_id;
@@ -18352,10 +18620,9 @@ fn scan_external_brush_dir_resources(dir: &Path, resources: &mut PresetExternalR
         for entry in entries.flatten() {
             let p = entry.path();
             if p.is_file() {
-                if let (Some(name), Ok(bytes)) = (
-                    p.file_name().and_then(|n| n.to_str()),
-                    std::fs::read(&p),
-                ) {
+                if let (Some(name), Ok(bytes)) =
+                    (p.file_name().and_then(|n| n.to_str()), std::fs::read(&p))
+                {
                     let lower = name.to_ascii_lowercase();
                     if lower.ends_with(".gbr")
                         || lower.ends_with(".gih")
@@ -18373,10 +18640,9 @@ fn scan_external_brush_dir_resources(dir: &Path, resources: &mut PresetExternalR
         for entry in entries.flatten() {
             let p = entry.path();
             if p.is_file() {
-                if let (Some(name), Ok(bytes)) = (
-                    p.file_name().and_then(|n| n.to_str()),
-                    std::fs::read(&p),
-                ) {
+                if let (Some(name), Ok(bytes)) =
+                    (p.file_name().and_then(|n| n.to_str()), std::fs::read(&p))
+                {
                     let lower = name.to_ascii_lowercase();
                     if lower.ends_with(".pat")
                         || lower.ends_with(".png")
@@ -18481,7 +18747,11 @@ pub fn collect_external_brush_resources_for_path(
     #[cfg(not(target_family = "wasm"))]
     {
         if let Some(p) = source_path {
-            let base_dir = if p.is_dir() { p } else { p.parent().unwrap_or(p) };
+            let base_dir = if p.is_dir() {
+                p
+            } else {
+                p.parent().unwrap_or(p)
+            };
             scan_external_brush_dir_resources(base_dir, &mut res);
             if let Some(parent) = base_dir.parent() {
                 scan_external_brush_dir_resources(parent, &mut res);
@@ -18526,7 +18796,10 @@ fn collect_companion_brush_resources(
     for base in dirs_to_check {
         for (sub, exts) in [
             ("brushes", &[".gbr", ".gih", ".png", ".svg"][..]),
-            ("patterns", &[".pat", ".png", ".jpg", ".jpeg", ".bmp", ".webp"][..]),
+            (
+                "patterns",
+                &[".pat", ".png", ".jpg", ".jpeg", ".bmp", ".webp"][..],
+            ),
         ] {
             let dir = base.join(sub);
             let Ok(entries) = std::fs::read_dir(&dir) else {
@@ -18547,7 +18820,10 @@ fn collect_companion_brush_resources(
                     continue;
                 }
                 let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-                if !include_all && !kpp_text.contains(name) && (stem.is_empty() || !kpp_text.contains(stem)) {
+                if !include_all
+                    && !kpp_text.contains(name)
+                    && (stem.is_empty() || !kpp_text.contains(stem))
+                {
                     continue;
                 }
                 let key = format!("{sub}/{name}");
@@ -18933,7 +19209,9 @@ fn make_brush_dab_for_session(
     let dab_opacity = session.brush_dynamics.eval_opacity(&info, 1.0) as f32;
     let dab_flow = session.brush_dynamics.eval_flow(&info, params.flow) as f32;
     let dab_softness = session.brush_dynamics.eval_softness(&info) as f32;
-    let dab_ratio = session.brush_dynamics.eval_ratio(&info, params.ratio as f64) as f32;
+    let dab_ratio = session
+        .brush_dynamics
+        .eval_ratio(&info, params.ratio as f64) as f32;
     let mut rot_rad = if session.brush_dynamics.rotation.enabled {
         session.brush_dynamics.eval_rotation_rad(&info) as f32
     } else if params.smooth_rotation {
@@ -18955,10 +19233,9 @@ fn make_brush_dab_for_session(
     };
     if eff_scatter > 0.0001 {
         let scatter_r = (diameter * 0.5) * eff_scatter * 2.0;
-        let a_rand = pixel_rand01(session.seed, session.dab_index, 0x3C6E_F372)
-            * std::f32::consts::TAU;
-        let d_rand = pixel_rand01(session.seed, session.dab_index, 0xBB67_AE85).sqrt()
-            * scatter_r;
+        let a_rand =
+            pixel_rand01(session.seed, session.dab_index, 0x3C6E_F372) * std::f32::consts::TAU;
+        let d_rand = pixel_rand01(session.seed, session.dab_index, 0xBB67_AE85).sqrt() * scatter_r;
         sx += a_rand.cos() * d_rand;
         sy += a_rand.sin() * d_rand;
     }
@@ -19417,10 +19694,7 @@ pub fn build_runtime_palette_json(brightness: f64) -> String {
         DARK_DISABLED_SURFACE_ANCHORS,
     ));
     let dark_accent = gray_to_hex(interpolate_neutral_gray(brightness, DARK_ACCENT_ANCHORS));
-    let dark_on_accent = gray_to_hex(interpolate_neutral_gray(
-        brightness,
-        DARK_ON_ACCENT_ANCHORS,
-    ));
+    let dark_on_accent = gray_to_hex(interpolate_neutral_gray(brightness, DARK_ON_ACCENT_ANCHORS));
     let dark_sel_bg = gray_to_hex(interpolate_neutral_gray(
         brightness,
         DARK_SELECTION_BG_ANCHORS,
@@ -19468,8 +19742,8 @@ pub fn normalize_opaque_color_argb(raw: i64) -> u32 {
 
 #[cfg(test)]
 mod view_color_bridge_tests {
-    use crate::native_bridge::misarin_bridge_set_hsv;
     use crate::MisaRinEngine;
+    use crate::native_bridge::misarin_bridge_set_hsv;
     use misa_rin_protocol::misarin::{Commands, Engine};
     use std::sync::Mutex;
 
@@ -19479,10 +19753,8 @@ mod view_color_bridge_tests {
     #[test]
     fn view_rounding_24bit_color_picker_and_bridge_set_hsv() {
         let _bridge_guard = BRIDGE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let dir = std::env::temp_dir().join(format!(
-            "misarin2-view-color-test-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("misarin2-view-color-test-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
         engine.bind_native_bridge();
@@ -19533,7 +19805,9 @@ mod view_color_bridge_tests {
     #[test]
     fn runtime_palette_schemes_neutrality_and_bridge_sync() {
         let _bridge_guard = BRIDGE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        use crate::core_state::{build_runtime_palette_json, dark_canvas_bg_rgb, dark_ruler_bg_rgb};
+        use crate::core_state::{
+            build_runtime_palette_json, dark_canvas_bg_rgb, dark_ruler_bg_rgb,
+        };
         use crate::native_bridge::{
             misarin_bridge_dark_canvas_bg_rgb, misarin_bridge_dark_ruler_bg_rgb,
             misarin_bridge_overlay_revision,
@@ -19707,27 +19981,41 @@ mod view_color_bridge_tests {
 
         let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
         engine.bind_native_bridge();
-        assert_eq!(engine.state().preferences.dark_tone, DarkThemeTone::BalancedGray);
+        assert_eq!(
+            engine.state().preferences.dark_tone,
+            DarkThemeTone::BalancedGray
+        );
         assert!((engine.state().preferences.dark_brightness - 0.50).abs() < 1e-9);
         assert_eq!(misarin_bridge_dark_canvas_bg_rgb(), 0x282828);
         assert_eq!(misarin_bridge_dark_ruler_bg_rgb(), 0x323232);
 
         let rev_before = misarin_bridge_overlay_revision();
-        engine.set_dark_theme_tone(DarkThemeTone::SoftNeutral).unwrap();
+        engine
+            .set_dark_theme_tone(DarkThemeTone::SoftNeutral)
+            .unwrap();
         assert!(misarin_bridge_overlay_revision() > rev_before);
-        assert_eq!(engine.state().preferences.dark_tone, DarkThemeTone::SoftNeutral);
+        assert_eq!(
+            engine.state().preferences.dark_tone,
+            DarkThemeTone::SoftNeutral
+        );
         assert!((engine.state().preferences.dark_brightness - 0.80).abs() < 1e-9);
         assert_eq!(misarin_bridge_dark_canvas_bg_rgb(), 0x343434);
         assert_eq!(misarin_bridge_dark_ruler_bg_rgb(), 0x3F3F3F);
 
         engine.set_dark_brightness(0.25).unwrap();
-        assert_eq!(engine.state().preferences.dark_tone, DarkThemeTone::DeepGraphite);
+        assert_eq!(
+            engine.state().preferences.dark_tone,
+            DarkThemeTone::DeepGraphite
+        );
         assert_eq!(misarin_bridge_dark_canvas_bg_rgb(), 0x1E1E1E);
         assert_eq!(misarin_bridge_dark_ruler_bg_rgb(), 0x272727);
 
         // Reload engine from same directory: appearance_tuning.json restores 0.25 / DeepGraphite
         let reloaded = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
-        assert_eq!(reloaded.state().preferences.dark_tone, DarkThemeTone::DeepGraphite);
+        assert_eq!(
+            reloaded.state().preferences.dark_tone,
+            DarkThemeTone::DeepGraphite
+        );
         assert!((reloaded.state().preferences.dark_brightness - 0.25).abs() < 1e-9);
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -19800,7 +20088,11 @@ pub fn hsv_to_argb(h: f64, s: f64, v: f64, alpha: u8) -> u32 {
 /// Scan recent projects, stored autosave projects, and total autosave byte size off-lock.
 pub fn scan_project_lists(
     store: &ProjectStore,
-) -> (Option<Vec<ProjectRecordInfo>>, Option<Vec<ProjectRecordInfo>>, u64) {
+) -> (
+    Option<Vec<ProjectRecordInfo>>,
+    Option<Vec<ProjectRecordInfo>>,
+    u64,
+) {
     #[cfg(target_family = "wasm")]
     {
         let _ = store;
@@ -19906,7 +20198,14 @@ fn summary_to_record(summary: ProjectSummary, file_size: u64, bucket: &str) -> P
     }
 }
 
-pub fn make_layer_from_rgba(name: impl Into<String>, rgba: &[u8], img_w: u32, img_h: u32, canvas_w: u32, canvas_h: u32) -> LiveLayer {
+pub fn make_layer_from_rgba(
+    name: impl Into<String>,
+    rgba: &[u8],
+    img_w: u32,
+    img_h: u32,
+    canvas_w: u32,
+    canvas_h: u32,
+) -> LiveLayer {
     let mut layer = LiveLayer::blank(name, canvas_w, canvas_h);
     let src_argb = rgba_to_argb(rgba);
     let off_x = ((canvas_w as i32 - img_w as i32) / 2).max(0) as usize;
@@ -20235,8 +20534,8 @@ pub fn zoom_to_log_pos(zoom: f64) -> f64 {
         return 0.0;
     }
     let clamped = zoom.clamp(VIEW_ZOOM_SLIDER_MIN, VIEW_ZOOM_SLIDER_MAX);
-    let t = (clamped / VIEW_ZOOM_SLIDER_MIN).ln()
-        / (VIEW_ZOOM_SLIDER_MAX / VIEW_ZOOM_SLIDER_MIN).ln();
+    let t =
+        (clamped / VIEW_ZOOM_SLIDER_MIN).ln() / (VIEW_ZOOM_SLIDER_MAX / VIEW_ZOOM_SLIDER_MIN).ln();
     let pos = (t.clamp(0.0, 1.0) * 10_000.0).round() / 10_000.0;
     if pos == 0.0 { 0.0 } else { pos }
 }

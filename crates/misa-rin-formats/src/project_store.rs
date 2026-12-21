@@ -14,10 +14,10 @@ use std::time::UNIX_EPOCH;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::rin::{self, ProjectDocument, ProjectSummary};
 #[cfg(not(target_family = "wasm"))]
 use crate::FormatError;
 use crate::Result;
+use crate::rin::{self, ProjectDocument, ProjectSummary};
 
 /// 默认应用目录名。
 pub const APP_FOLDER_NAME: &str = "MisaRin";

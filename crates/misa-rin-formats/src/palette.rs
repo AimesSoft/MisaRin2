@@ -44,10 +44,7 @@ impl PaletteColor {
     }
 
     pub const fn to_argb32(self) -> u32 {
-        ((self.a as u32) << 24)
-            | ((self.r as u32) << 16)
-            | ((self.g as u32) << 8)
-            | (self.b as u32)
+        ((self.a as u32) << 24) | ((self.r as u32) << 16) | ((self.g as u32) << 8) | (self.b as u32)
     }
 
     pub const fn with_alpha(self, a: u8) -> Self {
@@ -298,7 +295,10 @@ pub fn export_palette_by_extension(
     palette_name: &str,
     colors: &[PaletteColor],
 ) -> Result<(Vec<u8>, &'static str)> {
-    let ext = extension.trim().trim_start_matches('.').to_ascii_lowercase();
+    let ext = extension
+        .trim()
+        .trim_start_matches('.')
+        .to_ascii_lowercase();
     let (format, canonical_ext) = match ext.as_str() {
         "gpl" => (PaletteFormat::Gimp, "gpl"),
         "ase" => (PaletteFormat::Aseprite, "ase"),
@@ -320,7 +320,10 @@ pub fn import_palette(
     extension: &str,
     file_name: Option<&str>,
 ) -> Result<PaletteData> {
-    let ext = extension.trim().trim_start_matches('.').to_ascii_lowercase();
+    let ext = extension
+        .trim()
+        .trim_start_matches('.')
+        .to_ascii_lowercase();
     match ext.as_str() {
         "gpl" => parse_gimp_palette(data, file_name),
         "ase" | "aseprite" => parse_aseprite_palette(data, file_name),
@@ -357,7 +360,11 @@ fn parse_gimp_palette(data: &[u8], file_name: Option<&str>) -> Result<PaletteDat
     let Some(first) = lines.next() else {
         return Err(FormatError::InvalidData("GIMP 调色盘为空。".into()));
     };
-    if !first.trim().to_ascii_lowercase().starts_with("gimp palette") {
+    if !first
+        .trim()
+        .to_ascii_lowercase()
+        .starts_with("gimp palette")
+    {
         return Err(FormatError::InvalidData(
             "不是有效的 GIMP Palette 文件。".into(),
         ));

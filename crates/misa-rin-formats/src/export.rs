@@ -10,9 +10,11 @@ use std::fmt::Write as _;
 use image::ImageEncoder;
 use serde::{Deserialize, Serialize};
 
-use crate::blend::{argb_to_rgba, composite_layers_argb, rgba_to_argb, unpremultiply_rgba_in_place};
+use crate::blend::{
+    argb_to_rgba, composite_layers_argb, rgba_to_argb, unpremultiply_rgba_in_place,
+};
 use crate::rin::{
-    generate_layer_id, CanvasCreationLogic, CanvasLayerData, CanvasSettings, ProjectDocument,
+    CanvasCreationLogic, CanvasLayerData, CanvasSettings, ProjectDocument, generate_layer_id,
 };
 use crate::{FormatError, Result};
 
@@ -163,7 +165,9 @@ pub fn resize_rgba(
     }
     let expected = (src_width as usize) * (src_height as usize) * 4;
     if src.len() != expected {
-        return Err(FormatError::InvalidData("源 RGBA 字节长度与尺寸不匹配".into()));
+        return Err(FormatError::InvalidData(
+            "源 RGBA 字节长度与尺寸不匹配".into(),
+        ));
     }
     if src_width == dst_width && src_height == dst_height {
         return Ok(src.to_vec());
@@ -911,11 +915,7 @@ pub fn decode_media_for_preview(
 
         let cap = max_gif_frames.max(1);
         let total = raw_frames.len();
-        let stride = if total > cap {
-            total.div_ceil(cap)
-        } else {
-            1
-        };
+        let stride = if total > cap { total.div_ceil(cap) } else { 1 };
 
         let mut out_frames: Vec<DecodedMediaFrame> = Vec::with_capacity(total.min(cap));
         let mut out_w = 0u32;
@@ -925,7 +925,11 @@ pub fn decode_media_for_preview(
         for (idx, frame) in raw_frames.into_iter().enumerate() {
             let (numer, denom) = frame.delay().numer_denom_ms();
             let raw_ms = if denom == 0 { 100 } else { numer / denom };
-            let frame_ms = if raw_ms == 0 { 100 } else { raw_ms.clamp(40, 10_000) };
+            let frame_ms = if raw_ms == 0 {
+                100
+            } else {
+                raw_ms.clamp(40, 10_000)
+            };
 
             if idx % stride == 0 {
                 let buf = frame.into_buffer();

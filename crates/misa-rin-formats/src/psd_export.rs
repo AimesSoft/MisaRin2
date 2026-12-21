@@ -10,8 +10,8 @@ use std::path::Path;
 
 use crate::blend::{argb_to_rgba, build_layer_rgba, composite_layers_argb};
 use crate::rin::{
-    generate_layer_id, now_micros, CanvasCreationLogic, CanvasLayerBlendMode, CanvasLayerData,
-    CanvasSettings, ProjectDocument,
+    CanvasCreationLogic, CanvasLayerBlendMode, CanvasLayerData, CanvasSettings, ProjectDocument,
+    generate_layer_id, now_micros,
 };
 use crate::{FormatError, Result};
 
@@ -20,7 +20,9 @@ pub fn export_psd_bytes(document: &ProjectDocument) -> Result<Vec<u8>> {
     let width = document.settings.width.round();
     let height = document.settings.height.round();
     if width <= 0.0 || height <= 0.0 {
-        return Err(FormatError::InvalidData("PSD 导出画布尺寸必须大于 0".into()));
+        return Err(FormatError::InvalidData(
+            "PSD 导出画布尺寸必须大于 0".into(),
+        ));
     }
     let width = width as u32;
     let height = height as u32;
@@ -74,8 +76,8 @@ pub fn import_psd_bytes(bytes: &[u8], display_name: Option<&str>) -> Result<Proj
         .unwrap_or("PSD 项目")
         .to_string();
 
-    let psd_doc = crate::psd_import::import_psd(bytes.to_vec())
-        .map_err(FormatError::InvalidData)?;
+    let psd_doc =
+        crate::psd_import::import_psd(bytes.to_vec()).map_err(FormatError::InvalidData)?;
 
     let width = psd_doc.width.max(1) as u32;
     let height = psd_doc.height.max(1) as u32;

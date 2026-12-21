@@ -869,7 +869,8 @@ impl BodySurface {
         if !active.contains(&true) {
             return Self::default();
         }
-        let faces = indices.chunks_exact(3)
+        let faces = indices
+            .chunks_exact(3)
             .map(|t| [t[0] as usize, t[1] as usize, t[2] as usize])
             .filter(|t| t.iter().all(|&i| i < positions.len()));
         // 多取两环，让细分区边界和原网格共享平滑法线。
@@ -894,7 +895,10 @@ impl BodySurface {
             }
         }
         let triangles = faces.filter(|t| t.iter().any(|&i| active[i])).collect();
-        Self { triangles, vertices }
+        Self {
+            triangles,
+            vertices,
+        }
     }
 
     fn update(&self, verts: &mut [TransformedVert], outline: &mut [Vec3]) {
@@ -1230,7 +1234,11 @@ fn populate_hand_finger_rotations(
     out.insert(thumb_names[1], [0.0, th2_ry, th2_rz]);
     out.insert(thumb_names[2], [0.0, 0.0, th3_rz]);
 
-    let fnames = if is_left { &finger_names_l } else { &finger_names_r };
+    let fnames = if is_left {
+        &finger_names_l
+    } else {
+        &finger_names_r
+    };
     let idx_curl = h.finger_curls[1];
     let mid_curl = h.finger_curls[2];
     let ring_curl = h.finger_curls[3];
@@ -1286,10 +1294,7 @@ pub struct AnimePoseAsset {
 }
 
 impl AnimePoseAsset {
-    pub fn from_glb_bytes(
-        glb: &[u8],
-        meta_json: Option<&[u8]>,
-    ) -> Result<Self, AnimePoseError> {
+    pub fn from_glb_bytes(glb: &[u8], meta_json: Option<&[u8]>) -> Result<Self, AnimePoseError> {
         if glb.len() < 20 {
             return Err(AnimePoseError::InvalidGlbHeader);
         }
@@ -1303,7 +1308,8 @@ impl AnimePoseAsset {
         let mut json_bytes: Option<&[u8]> = None;
         let mut bin_bytes: Option<&[u8]> = None;
         while offset + 8 <= glb.len() {
-            let chunk_len = u32::from_le_bytes(glb[offset..offset + 4].try_into().unwrap()) as usize;
+            let chunk_len =
+                u32::from_le_bytes(glb[offset..offset + 4].try_into().unwrap()) as usize;
             let chunk_type = u32::from_le_bytes(glb[offset + 4..offset + 8].try_into().unwrap());
             offset += 8;
             if offset + chunk_len > glb.len() {
@@ -1426,7 +1432,12 @@ impl AnimePoseAsset {
         // 拓扑排序（父在子前）
         let mut node_order = Vec::with_capacity(nodes.len());
         let mut visited = vec![false; nodes.len()];
-        fn dfs_node(idx: usize, nodes: &[SkeletonNode], visited: &mut [bool], order: &mut Vec<usize>) {
+        fn dfs_node(
+            idx: usize,
+            nodes: &[SkeletonNode],
+            visited: &mut [bool],
+            order: &mut Vec<usize>,
+        ) {
             if visited[idx] {
                 return;
             }
@@ -1485,7 +1496,8 @@ impl AnimePoseAsset {
                 }
             }
             if let Some(ibm_idx) = skin0.get("inverseBindMatrices").and_then(|v| v.as_u64()) {
-                inverse_bind_matrices = read_mat4_accessor(bin, buffer_views, accessors, ibm_idx as usize)?;
+                inverse_bind_matrices =
+                    read_mat4_accessor(bin, buffer_views, accessors, ibm_idx as usize)?;
             }
         }
         if inverse_bind_matrices.len() < skin_joints.len() {
@@ -1544,7 +1556,9 @@ impl AnimePoseAsset {
                 let attrs = pr
                     .get("attributes")
                     .and_then(|v| v.as_object())
-                    .ok_or_else(|| AnimePoseError::InvalidAccessor("missing primitive attributes".into()))?;
+                    .ok_or_else(|| {
+                        AnimePoseError::InvalidAccessor("missing primitive attributes".into())
+                    })?;
                 let pos_acc = attrs
                     .get("POSITION")
                     .and_then(|v| v.as_u64())
@@ -1598,7 +1612,10 @@ impl AnimePoseAsset {
                     (0..vcount as u32).collect()
                 };
 
-                let mat_idx = pr.get("material").and_then(|v| v.as_u64()).map(|v| v as usize);
+                let mat_idx = pr
+                    .get("material")
+                    .and_then(|v| v.as_u64())
+                    .map(|v| v as usize);
                 let (mat_name, texture_index) = mat_idx
                     .and_then(|mi| materials_info.get(mi).cloned())
                     .unwrap_or_default();
@@ -1750,10 +1767,7 @@ impl AnimePoseAsset {
     }
 
     pub fn morph_count(&self) -> usize {
-        self.primitives
-            .first()
-            .map(|p| p.morphs.len())
-            .unwrap_or(0)
+        self.primitives.first().map(|p| p.morphs.len()).unwrap_or(0)
     }
 
     pub fn vertex_count(&self) -> usize {
@@ -1868,188 +1882,207 @@ pub fn resolve_anime_lighting(
     camera_dir_from_target: Vec3,
 ) -> ResolvedAnimeLighting {
     let amb = params.ambient_strength.clamp(0.0, 1.0);
-    let cam_yaw = camera_dir_from_target.x.atan2(camera_dir_from_target.z).to_degrees();
+    let cam_yaw = camera_dir_from_target
+        .x
+        .atan2(camera_dir_from_target.z)
+        .to_degrees();
 
-    let (az_deg, el_deg, key_col, shadow_col, rim_col, rim_mul, sec_dir, sec_col, sec_str, thr, bg_t, bg_b) =
-        match params.lighting_preset {
-            AnimeLightingPreset::Sun => {
-                // 太阳时间 5.0..=20.0 -> 日照弧线（正午 12.5 最高 ~74°，日出/日落低至 ~6°）
-                let h = params.sun_time_hours.clamp(5.0, 20.0);
-                let day_t = ((h - 5.5) / 14.0).clamp(0.0, 1.0); // 0=日出, 0.5=正午, 1=日落
-                let sun_arc = (day_t * PI).sin().max(0.0);
-                let el = -4.0 + sun_arc.powf(0.85) * 76.0;
-                // 上午偏东 (+X)，下午偏西 (-X) + 用户偏移角
-                let az = (95.0 - day_t * 190.0) + params.sun_azimuth_offset_deg;
+    let (
+        az_deg,
+        el_deg,
+        key_col,
+        shadow_col,
+        rim_col,
+        rim_mul,
+        sec_dir,
+        sec_col,
+        sec_str,
+        thr,
+        bg_t,
+        bg_b,
+    ) = match params.lighting_preset {
+        AnimeLightingPreset::Sun => {
+            // 太阳时间 5.0..=20.0 -> 日照弧线（正午 12.5 最高 ~74°，日出/日落低至 ~6°）
+            let h = params.sun_time_hours.clamp(5.0, 20.0);
+            let day_t = ((h - 5.5) / 14.0).clamp(0.0, 1.0); // 0=日出, 0.5=正午, 1=日落
+            let sun_arc = (day_t * PI).sin().max(0.0);
+            let el = -4.0 + sun_arc.powf(0.85) * 76.0;
+            // 上午偏东 (+X)，下午偏西 (-X) + 用户偏移角
+            let az = (95.0 - day_t * 190.0) + params.sun_azimuth_offset_deg;
 
-                // 按时间段平滑插值冷暖光色、阴影色与背景氛围
-                let (k_col, s_col, r_col, bt, bb) = if h < 7.5 {
-                    // 晨曦：柔暖粉金光 + 清冷蓝紫影
-                    let t = ((h - 5.0) / 2.5).clamp(0.0, 1.0);
-                    (
-                        Vec3::new(1.06, 0.84, 0.72).lerp(Vec3::new(1.04, 0.96, 0.90), t),
-                        Vec3::new(0.60, 0.64, 0.82).lerp(Vec3::new(0.70, 0.70, 0.82), t),
-                        Vec3::new(1.00, 0.85, 0.74),
-                        Vec3::new(0.14, 0.16, 0.25),
-                        Vec3::new(0.22, 0.19, 0.26),
-                    )
-                } else if h < 15.5 {
-                    // 上午至正午：干净明快日光
-                    let noon = 1.0 - ((h - 12.5).abs() / 4.0).clamp(0.0, 1.0);
-                    (
-                        Vec3::new(1.02, 0.99, 0.96).lerp(Vec3::new(1.04, 1.03, 1.01), noon),
-                        Vec3::new(0.72, 0.70, 0.80).lerp(Vec3::new(0.66, 0.69, 0.80), noon),
-                        Vec3::new(1.00, 0.97, 0.91),
-                        Vec3::new(0.13, 0.16, 0.22),
-                        Vec3::new(0.17, 0.19, 0.25),
-                    )
-                } else if h < 18.8 {
-                    // 黄金时刻 / 日落晚霞：暖金橘光 + 暮紫蓝暗部
-                    let t = ((h - 15.5) / 3.3).clamp(0.0, 1.0);
-                    (
-                        Vec3::new(1.02, 0.98, 0.93).lerp(Vec3::new(1.12, 0.76, 0.56), t),
-                        Vec3::new(0.70, 0.69, 0.80).lerp(Vec3::new(0.56, 0.52, 0.74), t),
-                        Vec3::new(1.05, 0.80, 0.58),
-                        Vec3::new(0.16, 0.14, 0.23),
-                        Vec3::new(0.26, 0.17, 0.21),
-                    )
-                } else {
-                    // 暮光蓝调：深蓝紫柔光
-                    let t = ((h - 18.8) / 1.2).clamp(0.0, 1.0);
-                    (
-                        Vec3::new(1.02, 0.74, 0.62).lerp(Vec3::new(0.72, 0.80, 1.02), t),
-                        Vec3::new(0.54, 0.52, 0.74).lerp(Vec3::new(0.42, 0.48, 0.68), t),
-                        Vec3::new(0.78, 0.85, 1.05),
-                        Vec3::new(0.09, 0.11, 0.18),
-                        Vec3::new(0.14, 0.14, 0.22),
-                    )
-                };
-                // 环境光亮度提升暗部明度
-                let s_lifted = s_col.lerp(Vec3::new(0.86, 0.85, 0.90), amb * 0.45);
-                let rim_boost = if h < 7.5 || (h >= 16.5 && h <= 19.0) { 1.35 } else { 1.0 };
+            // 按时间段平滑插值冷暖光色、阴影色与背景氛围
+            let (k_col, s_col, r_col, bt, bb) = if h < 7.5 {
+                // 晨曦：柔暖粉金光 + 清冷蓝紫影
+                let t = ((h - 5.0) / 2.5).clamp(0.0, 1.0);
                 (
-                    az,
-                    el,
-                    k_col,
-                    s_lifted,
-                    r_col,
-                    rim_boost,
-                    Vec3::Y,
-                    Vec3::ZERO,
-                    0.0,
-                    params.cel_threshold,
-                    bt,
-                    bb,
+                    Vec3::new(1.06, 0.84, 0.72).lerp(Vec3::new(1.04, 0.96, 0.90), t),
+                    Vec3::new(0.60, 0.64, 0.82).lerp(Vec3::new(0.70, 0.70, 0.82), t),
+                    Vec3::new(1.00, 0.85, 0.74),
+                    Vec3::new(0.14, 0.16, 0.25),
+                    Vec3::new(0.22, 0.19, 0.26),
                 )
-            }
-            AnimeLightingPreset::Studio => {
-                let az = if params.follow_camera_light {
-                    cam_yaw + params.light_azimuth_deg
-                } else {
-                    params.light_azimuth_deg
-                };
-                let s_col = Vec3::new(0.69, 0.67, 0.77).lerp(Vec3::new(0.85, 0.84, 0.89), amb * 0.5);
+            } else if h < 15.5 {
+                // 上午至正午：干净明快日光
+                let noon = 1.0 - ((h - 12.5).abs() / 4.0).clamp(0.0, 1.0);
                 (
-                    az,
-                    params.light_elevation_deg,
-                    Vec3::new(1.01, 1.00, 0.99),
-                    s_col,
-                    Vec3::new(1.0, 0.96, 0.90),
-                    1.0,
-                    light_dir_from_angles(az - 130.0, 18.0),
-                    Vec3::new(0.86, 0.91, 1.0),
-                    0.22 * amb,
-                    params.cel_threshold,
-                    Vec3::new(0.12, 0.13, 0.17),
-                    Vec3::new(0.17, 0.18, 0.23),
+                    Vec3::new(1.02, 0.99, 0.96).lerp(Vec3::new(1.04, 1.03, 1.01), noon),
+                    Vec3::new(0.72, 0.70, 0.80).lerp(Vec3::new(0.66, 0.69, 0.80), noon),
+                    Vec3::new(1.00, 0.97, 0.91),
+                    Vec3::new(0.13, 0.16, 0.22),
+                    Vec3::new(0.17, 0.19, 0.25),
                 )
-            }
-            AnimeLightingPreset::Backlight => {
-                let az = cam_yaw + 155.0 + params.light_azimuth_deg * 0.35;
-                let el = params.light_elevation_deg.clamp(5.0, 70.0);
-                let s_col = Vec3::new(0.58, 0.60, 0.74).lerp(Vec3::new(0.76, 0.77, 0.86), amb * 0.55);
+            } else if h < 18.8 {
+                // 黄金时刻 / 日落晚霞：暖金橘光 + 暮紫蓝暗部
+                let t = ((h - 15.5) / 3.3).clamp(0.0, 1.0);
                 (
-                    az,
-                    el,
-                    Vec3::new(1.08, 1.01, 0.92),
-                    s_col,
-                    Vec3::new(1.12, 0.96, 0.78),
-                    1.85,
-                    light_dir_from_angles(cam_yaw, 12.0),
-                    Vec3::new(0.78, 0.84, 0.96),
-                    0.18 * amb,
-                    params.cel_threshold + 0.08,
-                    Vec3::new(0.10, 0.12, 0.18),
-                    Vec3::new(0.20, 0.18, 0.22),
+                    Vec3::new(1.02, 0.98, 0.93).lerp(Vec3::new(1.12, 0.76, 0.56), t),
+                    Vec3::new(0.70, 0.69, 0.80).lerp(Vec3::new(0.56, 0.52, 0.74), t),
+                    Vec3::new(1.05, 0.80, 0.58),
+                    Vec3::new(0.16, 0.14, 0.23),
+                    Vec3::new(0.26, 0.17, 0.21),
                 )
-            }
-            AnimeLightingPreset::TopDrama => {
-                let az = if params.follow_camera_light {
-                    cam_yaw + params.light_azimuth_deg * 0.4
-                } else {
-                    params.light_azimuth_deg
-                };
-                let el = params.light_elevation_deg.clamp(48.0, 86.0);
-                let s_col = Vec3::new(0.52, 0.53, 0.66).lerp(Vec3::new(0.72, 0.73, 0.82), amb * 0.45);
+            } else {
+                // 暮光蓝调：深蓝紫柔光
+                let t = ((h - 18.8) / 1.2).clamp(0.0, 1.0);
                 (
-                    az,
-                    el,
-                    Vec3::new(1.05, 1.02, 0.97),
-                    s_col,
-                    Vec3::new(0.95, 0.96, 1.02),
-                    1.1,
-                    Vec3::Y,
-                    Vec3::ZERO,
-                    0.0,
-                    params.cel_threshold + 0.06,
-                    Vec3::new(0.08, 0.09, 0.13),
-                    Vec3::new(0.13, 0.14, 0.19),
+                    Vec3::new(1.02, 0.74, 0.62).lerp(Vec3::new(0.72, 0.80, 1.02), t),
+                    Vec3::new(0.54, 0.52, 0.74).lerp(Vec3::new(0.42, 0.48, 0.68), t),
+                    Vec3::new(0.78, 0.85, 1.05),
+                    Vec3::new(0.09, 0.11, 0.18),
+                    Vec3::new(0.14, 0.14, 0.22),
                 )
-            }
-            AnimeLightingPreset::Moonlight => {
-                let az = if params.follow_camera_light {
-                    cam_yaw + params.light_azimuth_deg
-                } else {
-                    params.light_azimuth_deg
-                };
-                let s_col = Vec3::new(0.40, 0.46, 0.68).lerp(Vec3::new(0.58, 0.64, 0.82), amb * 0.5);
-                (
-                    az,
-                    params.light_elevation_deg.clamp(12.0, 75.0),
-                    Vec3::new(0.84, 0.92, 1.12),
-                    s_col,
-                    Vec3::new(0.78, 0.92, 1.18),
-                    1.45,
-                    Vec3::Y,
-                    Vec3::ZERO,
-                    0.0,
-                    params.cel_threshold + 0.02,
-                    Vec3::new(0.06, 0.08, 0.15),
-                    Vec3::new(0.11, 0.14, 0.24),
-                )
-            }
-            AnimeLightingPreset::NeonDual => {
-                let az = if params.follow_camera_light {
-                    cam_yaw + params.light_azimuth_deg
-                } else {
-                    params.light_azimuth_deg
-                };
-                let s_col = Vec3::new(0.54, 0.48, 0.72).lerp(Vec3::new(0.70, 0.64, 0.84), amb * 0.45);
-                (
-                    az,
-                    params.light_elevation_deg.clamp(-10.0, 55.0),
-                    Vec3::new(0.78, 1.02, 1.14), // 青蓝主光
-                    s_col,
-                    Vec3::new(0.62, 1.04, 1.18),
-                    1.35,
-                    light_dir_from_angles(az + 165.0, 14.0),
-                    Vec3::new(1.16, 0.52, 0.88), // 玫红对向霓虹轮廓光
-                    0.78 * (0.45 + 0.55 * params.rim_strength.clamp(0.0, 1.5)),
-                    params.cel_threshold,
-                    Vec3::new(0.08, 0.09, 0.17),
-                    Vec3::new(0.18, 0.10, 0.20),
-                )
-            }
-        };
+            };
+            // 环境光亮度提升暗部明度
+            let s_lifted = s_col.lerp(Vec3::new(0.86, 0.85, 0.90), amb * 0.45);
+            let rim_boost = if h < 7.5 || (h >= 16.5 && h <= 19.0) {
+                1.35
+            } else {
+                1.0
+            };
+            (
+                az,
+                el,
+                k_col,
+                s_lifted,
+                r_col,
+                rim_boost,
+                Vec3::Y,
+                Vec3::ZERO,
+                0.0,
+                params.cel_threshold,
+                bt,
+                bb,
+            )
+        }
+        AnimeLightingPreset::Studio => {
+            let az = if params.follow_camera_light {
+                cam_yaw + params.light_azimuth_deg
+            } else {
+                params.light_azimuth_deg
+            };
+            let s_col = Vec3::new(0.69, 0.67, 0.77).lerp(Vec3::new(0.85, 0.84, 0.89), amb * 0.5);
+            (
+                az,
+                params.light_elevation_deg,
+                Vec3::new(1.01, 1.00, 0.99),
+                s_col,
+                Vec3::new(1.0, 0.96, 0.90),
+                1.0,
+                light_dir_from_angles(az - 130.0, 18.0),
+                Vec3::new(0.86, 0.91, 1.0),
+                0.22 * amb,
+                params.cel_threshold,
+                Vec3::new(0.12, 0.13, 0.17),
+                Vec3::new(0.17, 0.18, 0.23),
+            )
+        }
+        AnimeLightingPreset::Backlight => {
+            let az = cam_yaw + 155.0 + params.light_azimuth_deg * 0.35;
+            let el = params.light_elevation_deg.clamp(5.0, 70.0);
+            let s_col = Vec3::new(0.58, 0.60, 0.74).lerp(Vec3::new(0.76, 0.77, 0.86), amb * 0.55);
+            (
+                az,
+                el,
+                Vec3::new(1.08, 1.01, 0.92),
+                s_col,
+                Vec3::new(1.12, 0.96, 0.78),
+                1.85,
+                light_dir_from_angles(cam_yaw, 12.0),
+                Vec3::new(0.78, 0.84, 0.96),
+                0.18 * amb,
+                params.cel_threshold + 0.08,
+                Vec3::new(0.10, 0.12, 0.18),
+                Vec3::new(0.20, 0.18, 0.22),
+            )
+        }
+        AnimeLightingPreset::TopDrama => {
+            let az = if params.follow_camera_light {
+                cam_yaw + params.light_azimuth_deg * 0.4
+            } else {
+                params.light_azimuth_deg
+            };
+            let el = params.light_elevation_deg.clamp(48.0, 86.0);
+            let s_col = Vec3::new(0.52, 0.53, 0.66).lerp(Vec3::new(0.72, 0.73, 0.82), amb * 0.45);
+            (
+                az,
+                el,
+                Vec3::new(1.05, 1.02, 0.97),
+                s_col,
+                Vec3::new(0.95, 0.96, 1.02),
+                1.1,
+                Vec3::Y,
+                Vec3::ZERO,
+                0.0,
+                params.cel_threshold + 0.06,
+                Vec3::new(0.08, 0.09, 0.13),
+                Vec3::new(0.13, 0.14, 0.19),
+            )
+        }
+        AnimeLightingPreset::Moonlight => {
+            let az = if params.follow_camera_light {
+                cam_yaw + params.light_azimuth_deg
+            } else {
+                params.light_azimuth_deg
+            };
+            let s_col = Vec3::new(0.40, 0.46, 0.68).lerp(Vec3::new(0.58, 0.64, 0.82), amb * 0.5);
+            (
+                az,
+                params.light_elevation_deg.clamp(12.0, 75.0),
+                Vec3::new(0.84, 0.92, 1.12),
+                s_col,
+                Vec3::new(0.78, 0.92, 1.18),
+                1.45,
+                Vec3::Y,
+                Vec3::ZERO,
+                0.0,
+                params.cel_threshold + 0.02,
+                Vec3::new(0.06, 0.08, 0.15),
+                Vec3::new(0.11, 0.14, 0.24),
+            )
+        }
+        AnimeLightingPreset::NeonDual => {
+            let az = if params.follow_camera_light {
+                cam_yaw + params.light_azimuth_deg
+            } else {
+                params.light_azimuth_deg
+            };
+            let s_col = Vec3::new(0.54, 0.48, 0.72).lerp(Vec3::new(0.70, 0.64, 0.84), amb * 0.45);
+            (
+                az,
+                params.light_elevation_deg.clamp(-10.0, 55.0),
+                Vec3::new(0.78, 1.02, 1.14), // 青蓝主光
+                s_col,
+                Vec3::new(0.62, 1.04, 1.18),
+                1.35,
+                light_dir_from_angles(az + 165.0, 14.0),
+                Vec3::new(1.16, 0.52, 0.88), // 玫红对向霓虹轮廓光
+                0.78 * (0.45 + 0.55 * params.rim_strength.clamp(0.0, 1.5)),
+                params.cel_threshold,
+                Vec3::new(0.08, 0.09, 0.17),
+                Vec3::new(0.18, 0.10, 0.20),
+            )
+        }
+    };
 
     ResolvedAnimeLighting {
         key_dir: light_dir_from_angles(az_deg, el_deg),
@@ -2209,7 +2242,11 @@ fn render_anime_pose_rgba_internal(
         skin_mats.push(sm);
     }
     let skin_dqs: Vec<DualQuat> = if use_dqs {
-        skin_mats.iter().copied().map(DualQuat::from_rigid_mat4).collect()
+        skin_mats
+            .iter()
+            .copied()
+            .map(DualQuat::from_rigid_mat4)
+            .collect()
     } else {
         Vec::new()
     };
@@ -2250,10 +2287,27 @@ fn render_anime_pose_rgba_internal(
     let mut morph_weights: HashMap<String, f32> = HashMap::new();
     if eff_strength > 1e-4 {
         if asset.use_grid_6x7 {
-            evaluate_grid_6x7_weights(head_yaw_deg, head_pitch_deg, eff_strength, &mut morph_weights);
+            evaluate_grid_6x7_weights(
+                head_yaw_deg,
+                head_pitch_deg,
+                eff_strength,
+                &mut morph_weights,
+            );
         } else {
-            evaluate_classic_rbf_weights(head_yaw_deg, head_pitch_deg, 32.0, eff_strength, &mut morph_weights);
-            evaluate_anime_feature_weights(head_yaw_deg, eff_strength, 0.25, 0.85, &mut morph_weights);
+            evaluate_classic_rbf_weights(
+                head_yaw_deg,
+                head_pitch_deg,
+                32.0,
+                eff_strength,
+                &mut morph_weights,
+            );
+            evaluate_anime_feature_weights(
+                head_yaw_deg,
+                eff_strength,
+                0.25,
+                0.85,
+                &mut morph_weights,
+            );
         }
     }
 
@@ -2384,19 +2438,25 @@ fn render_anime_pose_rgba_internal(
 
             let mut view_pos = view.transform_point3(world_pos);
             if eff_strength > 1e-3 && head_mask > 1e-3 {
-                let flatten = 1.0 - (head_z_flatten * eff_strength.min(1.0) * head_mask).clamp(0.0, 0.55);
+                let flatten =
+                    1.0 - (head_z_flatten * eff_strength.min(1.0) * head_mask).clamp(0.0, 0.55);
                 view_pos.z = head_center_view.z + (view_pos.z - head_center_view.z) * flatten;
             }
             if eff_strength > 1e-3 && manga_persp > 1e-3 {
                 let rel_near = ((view_pos.z - pivot_view.z) / pivot_view.z.abs().max(0.5)).max(0.0);
                 let limb_mask = 1.0 - head_mask * 0.88;
-                let boost = 1.0 + manga_persp * eff_strength.min(1.0) * limb_mask * rel_near.powf(1.25) * 1.25;
+                let boost = 1.0
+                    + manga_persp * eff_strength.min(1.0) * limb_mask * rel_near.powf(1.25) * 1.25;
                 view_pos.x = pivot_view.x + (view_pos.x - pivot_view.x) * boost;
                 view_pos.y = pivot_view.y + (view_pos.y - pivot_view.y) * boost;
             }
 
             let clip = proj * Vec4::new(view_pos.x, view_pos.y, view_pos.z, 1.0);
-            let inv_w = if clip.w.abs() > 1e-6 { 1.0 / clip.w } else { 0.0 };
+            let inv_w = if clip.w.abs() > 1e-6 {
+                1.0 / clip.w
+            } else {
+                0.0
+            };
             let ndc_x = clip.x * inv_w;
             let ndc_y = clip.y * inv_w;
             let depth = clip.z * inv_w;
@@ -2436,11 +2496,21 @@ fn render_anime_pose_rgba_internal(
                 let view_pos = verts[i].view_pos;
                 let sn_view = (Mat3::from_mat4(view) * sn_world).normalize_or_zero();
                 // 透视补偿屏幕等宽描边挤出
-                let world_per_px = (2.0 * (-view_pos.z).max(0.15) * (fov_rad * 0.5).tan()) / (h as f32).max(1.0);
+                let world_per_px =
+                    (2.0 * (-view_pos.z).max(0.15) * (fov_rad * 0.5).tan()) / (h as f32).max(1.0);
                 let extrude = outline_px * world_per_px * omask;
-                let out_view = view_pos + Vec3::new(sn_view.x * extrude, sn_view.y * extrude, sn_view.z * extrude * 0.25);
+                let out_view = view_pos
+                    + Vec3::new(
+                        sn_view.x * extrude,
+                        sn_view.y * extrude,
+                        sn_view.z * extrude * 0.25,
+                    );
                 let out_clip = proj * Vec4::new(out_view.x, out_view.y, out_view.z, 1.0);
-                let o_inv_w = if out_clip.w.abs() > 1e-6 { 1.0 / out_clip.w } else { 0.0 };
+                let o_inv_w = if out_clip.w.abs() > 1e-6 {
+                    1.0 / out_clip.w
+                } else {
+                    0.0
+                };
                 outline_verts.push(OutlineVert {
                     ndc_xy: Vec2::new(out_clip.x * o_inv_w, out_clip.y * o_inv_w),
                     depth: out_clip.z * o_inv_w + 0.00018,
@@ -2465,7 +2535,8 @@ fn render_anime_pose_rgba_internal(
 
     let head_fwd_xz = Vec3::new(head_forward.x, 0.0, head_forward.z + 1e-4).normalize_or_zero();
     let head_right_xz = Vec3::new(head_right.x + 1e-4, 0.0, head_right.z).normalize_or_zero();
-    let light_xz = Vec3::new(lighting.key_dir.x, 0.0, lighting.key_dir.z + 1e-4).normalize_or_zero();
+    let light_xz =
+        Vec3::new(lighting.key_dir.x, 0.0, lighting.key_dir.z + 1e-4).normalize_or_zero();
     let f_dot_l = head_fwd_xz.dot(light_xz).clamp(-1.0, 1.0);
     let r_dot_l = head_right_xz.dot(light_xz);
     let light_angle01 = f_dot_l.acos() / PI;
@@ -2556,7 +2627,12 @@ fn render_anime_pose_rgba_internal(
 
         // Pass 2: 主角色着色（赛璐珞 + Face SDF + 法线球面化 + 多光预设 + 辅助线）
         let base_skin = Vec3::new(0.965, 0.945, 0.933);
-        let sphere_strength = 0.72 * if params.anime_correct_enabled { eff_strength.min(1.0) } else { 0.0 };
+        let sphere_strength = 0.72
+            * if params.anime_correct_enabled {
+                eff_strength.min(1.0)
+            } else {
+                0.0
+            };
 
         for (p_idx, pdata) in draw_prims.iter().enumerate() {
             let indices = &asset.primitives[p_idx].indices;
@@ -2629,10 +2705,12 @@ fn render_anime_pose_rgba_internal(
                         let b2 = pw2 * inv_pw;
 
                         let wpos = v0.world_pos * b0 + v1.world_pos * b1 + v2.world_pos * b2;
-                        let n_raw = (v0.world_normal * b0 + v1.world_normal * b1 + v2.world_normal * b2)
-                            .normalize_or_zero();
+                        let n_raw =
+                            (v0.world_normal * b0 + v1.world_normal * b1 + v2.world_normal * b2)
+                                .normalize_or_zero();
                         let uv = v0.uv * b0 + v1.uv * b1 + v2.uv * b2;
-                        let hnp = v0.head_norm_pos * b0 + v1.head_norm_pos * b1 + v2.head_norm_pos * b2;
+                        let hnp =
+                            v0.head_norm_pos * b0 + v1.head_norm_pos * b1 + v2.head_norm_pos * b2;
                         let hmask = v0.head_mask * b0 + v1.head_mask * b1 + v2.head_mask * b2;
 
                         let mut albedo = base_skin;
@@ -2672,10 +2750,13 @@ fn render_anime_pose_rgba_internal(
                         let combined_lit = body_lit + (face_lit - body_lit) * face_front;
 
                         let fresnel = (1.0 - n_shade.dot(view_v).clamp(0.0, 1.0)).powf(3.4);
-                        let rim_mask = fresnel * smoothstep(-0.15, 0.45, ndl) * lighting.rim_strength;
+                        let rim_mask =
+                            fresnel * smoothstep(-0.15, 0.45, ndl) * lighting.rim_strength;
                         let sec_rim = if lighting.secondary_rim_strength > 1e-3 {
                             let ndl2 = n_shade.dot(lighting.secondary_rim_dir);
-                            fresnel * smoothstep(-0.15, 0.45, ndl2) * lighting.secondary_rim_strength
+                            fresnel
+                                * smoothstep(-0.15, 0.45, ndl2)
+                                * lighting.secondary_rim_strength
                         } else {
                             0.0
                         };
@@ -2687,19 +2768,24 @@ fn render_anime_pose_rgba_internal(
                                 dark_c *= 0.90 + 0.16 * (n_raw.y * 0.5 + 0.5);
                                 let base = dark_c.lerp(lit_c, combined_lit);
                                 base + lighting.rim_color * rim_mask * (1.0 - face_front * 0.52)
-                                    + lighting.secondary_rim_color * sec_rim * (1.0 - face_front * 0.45)
+                                    + lighting.secondary_rim_color
+                                        * sec_rim
+                                        * (1.0 - face_front * 0.45)
                             }
                             AnimeRenderMode::Sketch => {
                                 let soft = smoothstep(-0.7, 0.85, ndl) * 0.14 + 0.86;
                                 let edge = (1.0 - n_raw.dot(view_v).clamp(0.0, 1.0)).powf(2.5);
-                                Vec3::new(0.95, 0.955, 0.97) * soft - Vec3::new(0.06, 0.07, 0.09) * edge
+                                Vec3::new(0.95, 0.955, 0.97) * soft
+                                    - Vec3::new(0.06, 0.07, 0.09) * edge
                             }
                             AnimeRenderMode::Sculpt => {
                                 let half_l = ndl * 0.5 + 0.5;
                                 let term = smoothstep(0.32, 0.68, half_l);
                                 let warm = albedo * lighting.key_color;
-                                let cool = albedo * lighting.shadow_color.lerp(Vec3::new(0.55, 0.58, 0.68), 0.4);
-                                let bounce = Vec3::new(0.10, 0.09, 0.11) * (-n_raw.y).clamp(0.0, 1.0);
+                                let cool = albedo
+                                    * lighting.shadow_color.lerp(Vec3::new(0.55, 0.58, 0.68), 0.4);
+                                let bounce =
+                                    Vec3::new(0.10, 0.09, 0.11) * (-n_raw.y).clamp(0.0, 1.0);
                                 cool.lerp(warm, term)
                                     + bounce
                                     + lighting.rim_color * rim_mask * 0.45
@@ -2710,10 +2796,14 @@ fn render_anime_pose_rgba_internal(
                         // 可选：脸部五官十字参考线
                         if params.show_face_guides && face_front > 0.04 {
                             let c_line = 1.0 - smoothstep(0.011, 0.022, hnp.x.abs());
-                            let b_line = 1.0 - smoothstep(0.008, 0.018, (hnp.y - guide_ys[0]).abs());
-                            let e_line = 1.0 - smoothstep(0.011, 0.022, (hnp.y - guide_ys[1]).abs());
-                            let n_line = 1.0 - smoothstep(0.007, 0.017, (hnp.y - guide_ys[2]).abs());
-                            let m_line = 1.0 - smoothstep(0.007, 0.017, (hnp.y - guide_ys[3]).abs());
+                            let b_line =
+                                1.0 - smoothstep(0.008, 0.018, (hnp.y - guide_ys[0]).abs());
+                            let e_line =
+                                1.0 - smoothstep(0.011, 0.022, (hnp.y - guide_ys[1]).abs());
+                            let n_line =
+                                1.0 - smoothstep(0.007, 0.017, (hnp.y - guide_ys[2]).abs());
+                            let m_line =
+                                1.0 - smoothstep(0.007, 0.017, (hnp.y - guide_ys[3]).abs());
                             let sec_g = b_line.max(n_line).max(m_line);
                             let pri_g = c_line.max(e_line);
                             col = col.lerp(Vec3::new(0.28, 0.55, 0.85), sec_g * face_front * 0.55);
@@ -2726,9 +2816,24 @@ fn render_anime_pose_rgba_internal(
                             let torso_c = (1.0 - smoothstep(0.0035, 0.007, rx))
                                 * smoothstep(0.15, 0.55, n_raw.z.abs())
                                 * (1.0 - smoothstep(0.22, 0.30, rx));
-                            let r1 = 1.0 - smoothstep(0.003, 0.006, (wpos.y - (body_pivot_world.y + 0.23)).abs());
-                            let r2 = 1.0 - smoothstep(0.003, 0.006, (wpos.y - (body_pivot_world.y + 0.04)).abs());
-                            let r3 = 1.0 - smoothstep(0.003, 0.006, (wpos.y - (body_pivot_world.y - 0.12)).abs());
+                            let r1 = 1.0
+                                - smoothstep(
+                                    0.003,
+                                    0.006,
+                                    (wpos.y - (body_pivot_world.y + 0.23)).abs(),
+                                );
+                            let r2 = 1.0
+                                - smoothstep(
+                                    0.003,
+                                    0.006,
+                                    (wpos.y - (body_pivot_world.y + 0.04)).abs(),
+                                );
+                            let r3 = 1.0
+                                - smoothstep(
+                                    0.003,
+                                    0.006,
+                                    (wpos.y - (body_pivot_world.y - 0.12)).abs(),
+                                );
                             let rings = r1.max(r2).max(r3) * (1.0 - smoothstep(0.19, 0.26, rx));
                             let bl = (torso_c * 0.65).max(rings * 0.42);
                             col = col.lerp(Vec3::new(0.24, 0.50, 0.78), bl * 0.55);
@@ -2804,7 +2909,11 @@ fn locate_desc_interval(axis: &[f32], value: f32) -> (usize, usize, f32) {
         let lo = axis[i + 1];
         if value <= hi && value >= lo {
             let span = hi - lo;
-            let t = if span > 1e-6 { (hi - value) / span } else { 0.0 };
+            let t = if span > 1e-6 {
+                (hi - value) / span
+            } else {
+                0.0
+            };
             return (i, i + 1, t);
         }
     }
@@ -2903,8 +3012,10 @@ pub(crate) fn evaluate_anime_feature_weights(
         return;
     }
     let eff = strength * back_fade;
-    let eye_bell = (smoothstep(14.0, 44.0, abs_yaw) * (1.0 - smoothstep(66.0, 90.0, abs_yaw))).clamp(0.0, 1.0);
-    let mouth_bell = (smoothstep(24.0, 62.0, abs_yaw) * (1.0 - smoothstep(82.0, 108.0, abs_yaw))).clamp(0.0, 1.0);
+    let eye_bell =
+        (smoothstep(14.0, 44.0, abs_yaw) * (1.0 - smoothstep(66.0, 90.0, abs_yaw))).clamp(0.0, 1.0);
+    let mouth_bell = (smoothstep(24.0, 62.0, abs_yaw) * (1.0 - smoothstep(82.0, 108.0, abs_yaw)))
+        .clamp(0.0, 1.0);
     if yaw_deg > 0.0 {
         out.insert("vd_eye_far_r".into(), eye_bell * eye_counter_persp * eff);
         out.insert("vd_mouth_shift_r".into(), mouth_bell * mouth_shift * eff);
@@ -2923,19 +3034,19 @@ pub(crate) fn build_procedural_face_sdf(size: u32) -> Vec<f32> {
         for ix in 0..size {
             let u = ix as f32 / (size - 1) as f32;
             let mut thr = 1.0 - u;
-            let nose_w = (-( (ny + 0.14) / 0.22 ).powi(2)).exp();
-            let nose_x = (-( (u - 0.52) / 0.14 ).powi(2)).exp();
+            let nose_w = (-((ny + 0.14) / 0.22).powi(2)).exp();
+            let nose_x = (-((u - 0.52) / 0.14).powi(2)).exp();
             thr += 0.14 * nose_w * nose_x;
 
-            let brow_w = (-( (ny - 0.24) / 0.16 ).powi(2)).exp();
+            let brow_w = (-((ny - 0.24) / 0.16).powi(2)).exp();
             thr += 0.07 * brow_w * (1.0 - (u - 0.5).abs() * 1.4).max(0.0);
 
-            let cheek_w = (-( (ny + 0.24) / 0.28 ).powi(2)).exp();
-            let cheek_x = (-( (u - 0.72) / 0.20 ).powi(2)).exp();
+            let cheek_w = (-((ny + 0.24) / 0.28).powi(2)).exp();
+            let cheek_x = (-((u - 0.72) / 0.20).powi(2)).exp();
             thr += 0.09 * cheek_w * cheek_x;
 
-            let chin_w = (-( (ny + 0.72) / 0.18 ).powi(2)).exp();
-            let chin_x = (-( (u - 0.5) / 0.25 ).powi(2)).exp();
+            let chin_w = (-((ny + 0.72) / 0.18).powi(2)).exp();
+            let chin_x = (-((u - 0.5) / 0.25).powi(2)).exp();
             thr -= 0.05 * chin_w * chin_x;
 
             let forehead_w = ((ny - 0.35) / 0.65).clamp(0.0, 1.0);
@@ -2965,15 +3076,16 @@ fn read_buffer_view<'a>(
     bvs: &[serde_json::Value],
     bv_idx: usize,
 ) -> Result<&'a [u8], AnimePoseError> {
-    let bv = bvs
-        .get(bv_idx)
-        .ok_or_else(|| AnimePoseError::InvalidAccessor(format!("bufferView {bv_idx} out of range")))?;
+    let bv = bvs.get(bv_idx).ok_or_else(|| {
+        AnimePoseError::InvalidAccessor(format!("bufferView {bv_idx} out of range"))
+    })?;
     let offset = bv.get("byteOffset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
     let len = bv
         .get("byteLength")
         .and_then(|v| v.as_u64())
-        .ok_or_else(|| AnimePoseError::InvalidAccessor(format!("bufferView {bv_idx} missing byteLength")))?
-        as usize;
+        .ok_or_else(|| {
+            AnimePoseError::InvalidAccessor(format!("bufferView {bv_idx} missing byteLength"))
+        })? as usize;
     bin.get(offset..offset + len)
         .ok_or_else(|| AnimePoseError::InvalidAccessor(format!("bufferView {bv_idx} slice OOB")))
 }
@@ -2984,23 +3096,24 @@ fn accessor_slice<'a>(
     accs: &[serde_json::Value],
     acc_idx: usize,
 ) -> Result<(&'a [u8], usize, u64, usize), AnimePoseError> {
-    let acc = accs
-        .get(acc_idx)
-        .ok_or_else(|| AnimePoseError::InvalidAccessor(format!("accessor {acc_idx} out of range")))?;
+    let acc = accs.get(acc_idx).ok_or_else(|| {
+        AnimePoseError::InvalidAccessor(format!("accessor {acc_idx} out of range"))
+    })?;
     let bv_idx = acc
         .get("bufferView")
         .and_then(|v| v.as_u64())
-        .ok_or_else(|| AnimePoseError::InvalidAccessor(format!("accessor {acc_idx} missing bufferView")))?
-        as usize;
-    let count = acc
-        .get("count")
-        .and_then(|v| v.as_u64())
-        .ok_or_else(|| AnimePoseError::InvalidAccessor(format!("accessor {acc_idx} missing count")))?
-        as usize;
+        .ok_or_else(|| {
+            AnimePoseError::InvalidAccessor(format!("accessor {acc_idx} missing bufferView"))
+        })? as usize;
+    let count = acc.get("count").and_then(|v| v.as_u64()).ok_or_else(|| {
+        AnimePoseError::InvalidAccessor(format!("accessor {acc_idx} missing count"))
+    })? as usize;
     let comp_type = acc
         .get("componentType")
         .and_then(|v| v.as_u64())
-        .ok_or_else(|| AnimePoseError::InvalidAccessor(format!("accessor {acc_idx} missing componentType")))?;
+        .ok_or_else(|| {
+            AnimePoseError::InvalidAccessor(format!("accessor {acc_idx} missing componentType"))
+        })?;
     let acc_off = acc.get("byteOffset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
     let bv = &bvs[bv_idx];
     let stride = bv.get("byteStride").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
@@ -3019,7 +3132,9 @@ fn read_vec2_accessor(
 ) -> Result<Vec<Vec2>, AnimePoseError> {
     let (data, count, comp, stride) = accessor_slice(bin, bvs, accs, acc_idx)?;
     if comp != 5126 {
-        return Err(AnimePoseError::InvalidAccessor(format!("expected f32 VEC2, got {comp}")));
+        return Err(AnimePoseError::InvalidAccessor(format!(
+            "expected f32 VEC2, got {comp}"
+        )));
     }
     let step = if stride > 0 { stride } else { 8 };
     let mut out = Vec::with_capacity(count);
@@ -3038,18 +3153,18 @@ fn read_vec3_accessor(
     accs: &[serde_json::Value],
     acc_idx: usize,
 ) -> Result<Vec<Vec3>, AnimePoseError> {
-    let acc = accs
-        .get(acc_idx)
-        .ok_or_else(|| AnimePoseError::InvalidAccessor(format!("accessor {acc_idx} out of range")))?;
-    let count = acc
-        .get("count")
-        .and_then(|v| v.as_u64())
-        .ok_or_else(|| AnimePoseError::InvalidAccessor(format!("accessor {acc_idx} missing count")))?
-        as usize;
+    let acc = accs.get(acc_idx).ok_or_else(|| {
+        AnimePoseError::InvalidAccessor(format!("accessor {acc_idx} out of range"))
+    })?;
+    let count = acc.get("count").and_then(|v| v.as_u64()).ok_or_else(|| {
+        AnimePoseError::InvalidAccessor(format!("accessor {acc_idx} missing count"))
+    })? as usize;
     let comp = acc
         .get("componentType")
         .and_then(|v| v.as_u64())
-        .ok_or_else(|| AnimePoseError::InvalidAccessor(format!("accessor {acc_idx} missing componentType")))?;
+        .ok_or_else(|| {
+            AnimePoseError::InvalidAccessor(format!("accessor {acc_idx} missing componentType"))
+        })?;
     if comp != 5126 {
         return Err(AnimePoseError::InvalidAccessor(format!(
             "expected f32 VEC3, got {comp}"
@@ -3080,13 +3195,12 @@ fn read_vec3_accessor(
 
     // glTF 2.0 Sparse Accessor 覆盖层
     if let Some(sparse) = acc.get("sparse") {
-        let s_count = sparse
-            .get("count")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(0) as usize;
+        let s_count = sparse.get("count").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
         if s_count > 0 {
             let idx_obj = sparse.get("indices").ok_or_else(|| {
-                AnimePoseError::InvalidAccessor(format!("sparse accessor {acc_idx} missing indices"))
+                AnimePoseError::InvalidAccessor(format!(
+                    "sparse accessor {acc_idx} missing indices"
+                ))
             })?;
             let val_obj = sparse.get("values").ok_or_else(|| {
                 AnimePoseError::InvalidAccessor(format!("sparse accessor {acc_idx} missing values"))
@@ -3324,7 +3438,9 @@ fn read_mat4_accessor(
 ) -> Result<Vec<Mat4>, AnimePoseError> {
     let (data, count, comp, stride) = accessor_slice(bin, bvs, accs, acc_idx)?;
     if comp != 5126 {
-        return Err(AnimePoseError::InvalidAccessor(format!("expected f32 MAT4, got {comp}")));
+        return Err(AnimePoseError::InvalidAccessor(format!(
+            "expected f32 MAT4, got {comp}"
+        )));
     }
     let step = if stride > 0 { stride } else { 64 };
     let mut out = Vec::with_capacity(count);
@@ -3386,11 +3502,7 @@ fn compute_upper_arm_lift_factor(
             count += 1;
         }
     }
-    if count > 0 {
-        sum / (count as f32)
-    } else {
-        0.0
-    }
+    if count > 0 { sum / (count as f32) } else { 0.0 }
 }
 
 /// 根据胸围三滑块、胸腔实时世界重力方向与通用体型扩展表，计算各体型 Morph 权重
@@ -3414,7 +3526,10 @@ pub(crate) fn populate_body_shape_morph_weights(
 
     // 1. 胸围基础尺寸（双端非对称形态键：负半区收平，正半区水滴饱满扩张）
     if s.bust_size < -1e-4 {
-        out.insert("body_bust_small".to_string(), (-s.bust_size).clamp(0.0, 1.0));
+        out.insert(
+            "body_bust_small".to_string(),
+            (-s.bust_size).clamp(0.0, 1.0),
+        );
     } else if s.bust_size > 1e-4 {
         out.insert("body_bust_large".to_string(), s.bust_size.clamp(0.0, 1.0));
     }
@@ -3569,7 +3684,12 @@ mod tests {
             let mut map = HashMap::new();
             populate_hand_finger_rotations(true, hp.pose, &mut map);
             populate_hand_finger_rotations(false, hp.pose, &mut map);
-            assert_eq!(map.len(), 30, "hand preset {} must drive all 30 finger bones", hp.id);
+            assert_eq!(
+                map.len(),
+                30,
+                "hand preset {} must drive all 30 finger bones",
+                hp.id
+            );
         }
         // 验证左右手弯曲轴严格对称反向（左手 rz < 0，右手 rz > 0）
         let mut fist_map = HashMap::new();
@@ -3585,8 +3705,7 @@ mod tests {
         if let Ok(p) = std::env::var("MISARIN_PLUGIN_REPO") {
             return std::path::PathBuf::from(p);
         }
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../../misarin2_plugin")
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../misarin2_plugin")
     }
 
     #[test]
@@ -3762,7 +3881,11 @@ mod tests {
         };
         assert_eq!(asset.morph_count(), 56);
         assert_eq!(
-            asset.primitives.iter().find(|p| p.is_head).unwrap()
+            asset
+                .primitives
+                .iter()
+                .find(|p| p.is_head)
+                .unwrap()
                 .morphs
                 .keys()
                 .filter(|k| k.starts_with("vd_"))
@@ -3981,8 +4104,8 @@ mod tests {
         let ch = 360u32;
         let mut sheet1 = image::RgbaImage::new(cw * 5, ch * 3);
         let row_cfgs: Vec<(f32, f32, Option<f32>)> = vec![
-            (0.0, 2.0, None),   // 行0：正面
-            (52.0, 2.0, None),  // 行1：侧面 3/4（最直观展示前凸与水滴轮廓）
+            (0.0, 2.0, None),  // 行0：正面
+            (52.0, 2.0, None), // 行1：侧面 3/4（最直观展示前凸与水滴轮廓）
         ];
         for (row_idx, (yaw, pitch, _)) in row_cfgs.iter().enumerate() {
             for (col_idx, preset) in BUILTIN_ANIME_BUST_PRESETS.iter().enumerate() {
@@ -4164,7 +4287,12 @@ mod tests {
             let view = image::RgbaImage::from_raw(tile, tile, rgba).unwrap();
             let col = i as u32 % 4;
             let row = i as u32 / 4;
-            image::imageops::replace(&mut profiles, &view, (tile * col).into(), (tile * row).into());
+            image::imageops::replace(
+                &mut profiles,
+                &view,
+                (tile * col).into(),
+                (tile * row).into(),
+            );
         }
         let p3 = format!("{out_dir}/bust_closeup_profiles.png");
         profiles.save(&p3).expect("save profiles");

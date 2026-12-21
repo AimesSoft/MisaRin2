@@ -25,14 +25,14 @@ use thiserror::Error;
 use rayon::prelude::*;
 
 use crate::anime_pose::{
-    blend_dual_quats, build_procedural_face_sdf, evaluate_anime_feature_weights,
-    evaluate_classic_rbf_weights, evaluate_grid_6x7_weights, is_rigid_mat4, resolve_anime_lighting,
-    sample_face_sdf, smoothstep, AnimeLightingPreset, AnimePoseRenderParams, DecodedTexture,
-    DualQuat, MorphTargetData, ResolvedAnimeLighting,
+    AnimeLightingPreset, AnimePoseRenderParams, DecodedTexture, DualQuat, MorphTargetData,
+    ResolvedAnimeLighting, blend_dual_quats, build_procedural_face_sdf,
+    evaluate_anime_feature_weights, evaluate_classic_rbf_weights, evaluate_grid_6x7_weights,
+    is_rigid_mat4, resolve_anime_lighting, sample_face_sdf, smoothstep,
 };
 use crate::scene3d_morph::{
-    collect_face_and_feature_morph_weights, is_supported_scene3d_morph_name,
     ParametricHeadDeformContext, Scene3dFaceMixer, Scene3dFacialFeatures,
+    collect_face_and_feature_morph_weights, is_supported_scene3d_morph_name,
 };
 use crate::scene3d_shadow::Scene3dShadowMap;
 
@@ -376,7 +376,8 @@ impl Scene3dAsset {
         let mut json_bytes: Option<&[u8]> = None;
         let mut bin_bytes: Option<&[u8]> = None;
         while offset + 8 <= glb.len() {
-            let chunk_len = u32::from_le_bytes(glb[offset..offset + 4].try_into().unwrap()) as usize;
+            let chunk_len =
+                u32::from_le_bytes(glb[offset..offset + 4].try_into().unwrap()) as usize;
             let chunk_type = u32::from_le_bytes(glb[offset + 4..offset + 8].try_into().unwrap());
             offset += 8;
             if offset + chunk_len > glb.len() {
@@ -399,7 +400,9 @@ impl Scene3dAsset {
             Some(b) => match serde_json::from_slice::<Scene3dMeta>(b) {
                 Ok(m) => m,
                 Err(err) => {
-                    log::warn!("scene3d: failed to parse meta_json, falling back to default: {err}");
+                    log::warn!(
+                        "scene3d: failed to parse meta_json, falling back to default: {err}"
+                    );
                     Scene3dMeta::default()
                 }
             },
@@ -602,13 +605,12 @@ impl Scene3dAsset {
                         }
                     }
                 }
-                let mut ibms = if let Some(ibm_idx) =
-                    s.get("inverseBindMatrices").and_then(|v| v.as_u64())
-                {
-                    read_mat4_accessor(bin, buffer_views, accessors, ibm_idx as usize)?
-                } else {
-                    Vec::new()
-                };
+                let mut ibms =
+                    if let Some(ibm_idx) = s.get("inverseBindMatrices").and_then(|v| v.as_u64()) {
+                        read_mat4_accessor(bin, buffer_views, accessors, ibm_idx as usize)?
+                    } else {
+                        Vec::new()
+                    };
                 if ibms.len() < joints.len() {
                     ibms.resize(joints.len(), Mat4::IDENTITY);
                 }
@@ -698,8 +700,7 @@ impl Scene3dAsset {
                     } else {
                         compute_vertex_normals(&positions, &indices)
                     };
-                    let uvs = if let Some(uv_acc) =
-                        attrs.get("TEXCOORD_0").and_then(|v| v.as_u64())
+                    let uvs = if let Some(uv_acc) = attrs.get("TEXCOORD_0").and_then(|v| v.as_u64())
                     {
                         read_vec2_accessor(bin, buffer_views, accessors, uv_acc as usize)?
                     } else {
@@ -734,7 +735,10 @@ impl Scene3dAsset {
                         }
                         (sn, om)
                     } else {
-                        (compute_welded_smooth_normals(&positions, &normals), vec![1.0; vcount])
+                        (
+                            compute_welded_smooth_normals(&positions, &normals),
+                            vec![1.0; vcount],
+                        )
                     };
 
                     let mat = pr
@@ -789,13 +793,17 @@ impl Scene3dAsset {
                             let m_pos = t_val
                                 .get("POSITION")
                                 .and_then(|v| v.as_u64())
-                                .map(|a| read_vec3_accessor(bin, buffer_views, accessors, a as usize))
+                                .map(|a| {
+                                    read_vec3_accessor(bin, buffer_views, accessors, a as usize)
+                                })
                                 .transpose()?
                                 .unwrap_or_else(|| vec![Vec3::ZERO; vcount]);
                             let m_norm = t_val
                                 .get("NORMAL")
                                 .and_then(|v| v.as_u64())
-                                .map(|a| read_vec3_accessor(bin, buffer_views, accessors, a as usize))
+                                .map(|a| {
+                                    read_vec3_accessor(bin, buffer_views, accessors, a as usize)
+                                })
                                 .transpose()?
                                 .unwrap_or_else(|| vec![Vec3::ZERO; vcount]);
                             morphs.insert(
@@ -856,7 +864,8 @@ impl Scene3dAsset {
                         continue;
                     }
                     reachable[ni] = true;
-                    if let Some(children) = node_arr[ni].get("children").and_then(|v| v.as_array()) {
+                    if let Some(children) = node_arr[ni].get("children").and_then(|v| v.as_array())
+                    {
                         for c in children {
                             if let Some(ci) = c.as_u64() {
                                 stack.push(ci as usize);
@@ -921,7 +930,10 @@ impl Scene3dAsset {
                     mats.push(sm);
                 }
                 let dqs = if use_dqs {
-                    mats.iter().copied().map(DualQuat::from_rigid_mat4).collect()
+                    mats.iter()
+                        .copied()
+                        .map(DualQuat::from_rigid_mat4)
+                        .collect()
                 } else {
                     Vec::new()
                 };
@@ -1120,10 +1132,8 @@ impl Scene3dAsset {
             let (raw_center, forward, right, up, raw_radius) = if use_skeleton_head_bone {
                 let hi = head_node_idx.unwrap();
                 let hm = node_world_mats[hi];
-                let local_off = Vec3::from_array(
-                    meta.head_local_offset_gltf
-                        .unwrap_or([0.0, 0.1117, 0.0154]),
-                );
+                let local_off =
+                    Vec3::from_array(meta.head_local_offset_gltf.unwrap_or([0.0, 0.1117, 0.0154]));
                 let hm3 = Mat3::from_mat4(hm);
                 let c = hm.transform_point3(local_off);
                 let f = hm3.col(2).normalize_or_zero();
@@ -1200,7 +1210,8 @@ impl Scene3dAsset {
             let wm = node_world_mats[ni];
             let (_, rot, trans) = wm.to_scale_rotation_translation();
             let norm_t = (trans - normalize_center) * normalize_scale;
-            let norm_mat = Mat4::from_scale_rotation_translation(Vec3::ONE, rot.normalize(), norm_t);
+            let norm_mat =
+                Mat4::from_scale_rotation_translation(Vec3::ONE, rot.normalize(), norm_t);
             bone_transforms.insert(n.name.to_ascii_lowercase(), norm_mat);
         }
 
@@ -1297,8 +1308,8 @@ impl Scene3dAsset {
 }
 
 fn decode_png_to_texture(bytes: &[u8]) -> Result<DecodedTexture, Scene3dError> {
-    let dyn_img = image::load_from_memory(bytes)
-        .map_err(|e| Scene3dError::TextureDecode(e.to_string()))?;
+    let dyn_img =
+        image::load_from_memory(bytes).map_err(|e| Scene3dError::TextureDecode(e.to_string()))?;
     let rgba = dyn_img.to_rgba8();
     Ok(DecodedTexture {
         width: rgba.width(),
@@ -1330,11 +1341,7 @@ fn sample_skin_mat(skin_mats: &[Mat4], joints: [u16; 4], weights: [f32; 4]) -> M
             w_sum += w;
         }
     }
-    if w_sum > 1e-6 {
-        sum
-    } else {
-        Mat4::IDENTITY
-    }
+    if w_sum > 1e-6 { sum } else { Mat4::IDENTITY }
 }
 
 fn compute_vertex_normals(positions: &[Vec3], indices: &[u32]) -> Vec<Vec3> {
@@ -1992,7 +1999,10 @@ pub(crate) fn resolve_scene3d_dual_lights(
     let fill_enabled = params.fill_light_enabled && params.fill_light_intensity > 1e-4;
     let fill_dir = if fill_enabled {
         let az = params.fill_light_azimuth_deg.to_radians();
-        let el = params.fill_light_elevation_deg.clamp(-85.0, 85.0).to_radians();
+        let el = params
+            .fill_light_elevation_deg
+            .clamp(-85.0, 85.0)
+            .to_radians();
         let ce = el.cos();
         let local_d = Vec3::new(ce * az.sin(), el.sin(), ce * az.cos()).normalize_or_zero();
         if params.follow_camera_light {
@@ -2474,8 +2484,7 @@ pub(crate) fn transform_asset_primitives_into(
     );
 
     let has_head = asset.head_info.has_head;
-    let is_gouraud =
-        params.show_shading && params.shading_mode == Scene3dShadingMode::Gouraud;
+    let is_gouraud = params.show_shading && params.shading_mode == Scene3dShadingMode::Gouraud;
     let track_world_bbox = params.cast_shadows && params.show_shading && dual_lights.key_enabled;
 
     let mut min_sx = f32::INFINITY;
@@ -2511,141 +2520,146 @@ pub(crate) fn transform_asset_primitives_into(
         let vcount = prim.positions.len();
         let prim_is_head = prim.is_head;
         let prim_deform_active = deform_ctx.active;
-        let transform_one =
-            |i: usize| -> (RasterVert, OutlineRasterVert, (f32, f32, f32, f32), Vec3, Vec3) {
-                let mut lp = prim.positions[i];
-                let mut ln = prim.normals[i];
-                for &(_, md, wt) in &active_morphs {
-                    lp += md.positions[i] * wt;
-                    ln += md.normals[i] * wt;
-                }
-                ln = ln.normalize_or_zero();
+        let transform_one = |i: usize| -> (
+            RasterVert,
+            OutlineRasterVert,
+            (f32, f32, f32, f32),
+            Vec3,
+            Vec3,
+        ) {
+            let mut lp = prim.positions[i];
+            let mut ln = prim.normals[i];
+            for &(_, md, wt) in &active_morphs {
+                lp += md.positions[i] * wt;
+                ln += md.normals[i] * wt;
+            }
+            ln = ln.normalize_or_zero();
 
-                // 参数化风格兜底 + 7 部位五官精细变形 + 独立头颈转向（默认零值时跳过零开销）
-                let mut sn_local = prim.smooth_normals[i];
-                if prim_deform_active {
-                    let (dlp, dln) = deform_ctx.deform_vertex(lp, ln);
-                    if deform_ctx.has_direction {
-                        // 描边平滑法线同步施加头部转向，避免转头时轮廓方向漂移
-                        let h0 = (lp - asset.head_info.center) / asset.head_info.radius.max(0.05);
-                        let rot_w = smoothstep(-1.38, -0.68, h0.y);
-                        if rot_w > 1e-4 {
-                            let q = if rot_w >= 0.9999 {
-                                deform_ctx.dir_quat
-                            } else {
-                                Quat::IDENTITY.slerp(deform_ctx.dir_quat, rot_w)
-                            };
-                            sn_local = q.mul_vec3(sn_local).normalize_or_zero();
-                        }
+            // 参数化风格兜底 + 7 部位五官精细变形 + 独立头颈转向（默认零值时跳过零开销）
+            let mut sn_local = prim.smooth_normals[i];
+            if prim_deform_active {
+                let (dlp, dln) = deform_ctx.deform_vertex(lp, ln);
+                if deform_ctx.has_direction {
+                    // 描边平滑法线同步施加头部转向，避免转头时轮廓方向漂移
+                    let h0 = (lp - asset.head_info.center) / asset.head_info.radius.max(0.05);
+                    let rot_w = smoothstep(-1.38, -0.68, h0.y);
+                    if rot_w > 1e-4 {
+                        let q = if rot_w >= 0.9999 {
+                            deform_ctx.dir_quat
+                        } else {
+                            Quat::IDENTITY.slerp(deform_ctx.dir_quat, rot_w)
+                        };
+                        sn_local = q.mul_vec3(sn_local).normalize_or_zero();
                     }
-                    lp = dlp;
-                    ln = dln;
                 }
+                lp = dlp;
+                ln = dln;
+            }
 
-                let (wp, wn) = if let Some(s) = uniform_scale_fast {
-                    (lp * s, ln)
-                } else {
-                    (
-                        node_world_mat.transform_point3(lp),
-                        (normal_mat * ln).normalize_or_zero(),
-                    )
-                };
-
-                let head_local = {
-                    let d = wp - head_center_world;
-                    Vec3::new(d.dot(head_right), d.dot(head_up), d.dot(head_forward))
-                };
-                let head_norm_pos = head_local * inv_head_radius;
-                let head_mask = if !has_head {
-                    0.0
-                } else if prim_is_head {
-                    1.0
-                } else {
-                    1.0 - smoothstep(1.05, 1.55, head_norm_pos.length())
-                };
-
-                let view_pos = cam.view.transform_point3(wp);
-                let clip = cam.proj * Vec4::new(view_pos.x, view_pos.y, view_pos.z, 1.0);
-                let inv_w = if clip.w.abs() > 1e-6 {
-                    1.0 / clip.w
-                } else {
-                    0.0
-                };
-                let ndc_x = clip.x * inv_w;
-                let ndc_y = clip.y * inv_w;
-                let depth = clip.z * inv_w;
-                let sx = (ndc_x * 0.5 + 0.5) * wf;
-                let sy = (0.5 - ndc_y * 0.5) * hf;
-
-                let mut bmin_x = f32::INFINITY;
-                let mut bmin_y = f32::INFINITY;
-                let mut bmax_x = f32::NEG_INFINITY;
-                let mut bmax_y = f32::NEG_INFINITY;
-                if view_pos.z < -0.02 && sx.is_finite() && sy.is_finite() {
-                    bmin_x = sx;
-                    bmin_y = sy;
-                    bmax_x = sx;
-                    bmax_y = sy;
-                }
-
-                let rv = RasterVert {
-                    view_pos,
-                    screen_xy: Vec2::new(sx, sy),
-                    inv_w,
-                    depth,
-                    local_pos: lp,
-                    world_pos: wp,
-                    world_normal: wn,
-                    uv: prim.uvs[i],
-                    head_norm_pos,
-                    head_mask,
-                };
-
-                let ov = if outline_enabled {
-                    let omask = prim.outline_masks[i];
-                    let sn_world = if uniform_scale_fast.is_some() {
-                        sn_local
-                    } else {
-                        (normal_mat * sn_local).normalize_or_zero()
-                    };
-                    let sn_view = (view_rot * sn_world).normalize_or_zero();
-                    let extrude = (-view_pos.z).max(0.15) * outline_world_scale * omask;
-                    let out_view = view_pos
-                        + Vec3::new(
-                            sn_view.x * extrude,
-                            sn_view.y * extrude,
-                            sn_view.z * extrude * 0.25,
-                        );
-                    let out_clip = cam.proj * Vec4::new(out_view.x, out_view.y, out_view.z, 1.0);
-                    let o_inv_w = if out_clip.w.abs() > 1e-6 {
-                        1.0 / out_clip.w
-                    } else {
-                        0.0
-                    };
-                    let osx = (out_clip.x * o_inv_w * 0.5 + 0.5) * wf;
-                    let osy = (0.5 - out_clip.y * o_inv_w * 0.5) * hf;
-                    if out_view.z < -0.02 && osx.is_finite() && osy.is_finite() {
-                        bmin_x = bmin_x.min(osx);
-                        bmin_y = bmin_y.min(osy);
-                        bmax_x = bmax_x.max(osx);
-                        bmax_y = bmax_y.max(osy);
-                    }
-                    OutlineRasterVert {
-                        screen_xy: Vec2::new(osx, osy),
-                        depth: out_clip.z * o_inv_w + 0.00018,
-                        mask: omask,
-                    }
-                } else {
-                    OutlineRasterVert::default()
-                };
-
-                let (pw_min, pw_max) = if track_world_bbox {
-                    (wp, wp)
-                } else {
-                    (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY))
-                };
-                (rv, ov, (bmin_x, bmin_y, bmax_x, bmax_y), pw_min, pw_max)
+            let (wp, wn) = if let Some(s) = uniform_scale_fast {
+                (lp * s, ln)
+            } else {
+                (
+                    node_world_mat.transform_point3(lp),
+                    (normal_mat * ln).normalize_or_zero(),
+                )
             };
+
+            let head_local = {
+                let d = wp - head_center_world;
+                Vec3::new(d.dot(head_right), d.dot(head_up), d.dot(head_forward))
+            };
+            let head_norm_pos = head_local * inv_head_radius;
+            let head_mask = if !has_head {
+                0.0
+            } else if prim_is_head {
+                1.0
+            } else {
+                1.0 - smoothstep(1.05, 1.55, head_norm_pos.length())
+            };
+
+            let view_pos = cam.view.transform_point3(wp);
+            let clip = cam.proj * Vec4::new(view_pos.x, view_pos.y, view_pos.z, 1.0);
+            let inv_w = if clip.w.abs() > 1e-6 {
+                1.0 / clip.w
+            } else {
+                0.0
+            };
+            let ndc_x = clip.x * inv_w;
+            let ndc_y = clip.y * inv_w;
+            let depth = clip.z * inv_w;
+            let sx = (ndc_x * 0.5 + 0.5) * wf;
+            let sy = (0.5 - ndc_y * 0.5) * hf;
+
+            let mut bmin_x = f32::INFINITY;
+            let mut bmin_y = f32::INFINITY;
+            let mut bmax_x = f32::NEG_INFINITY;
+            let mut bmax_y = f32::NEG_INFINITY;
+            if view_pos.z < -0.02 && sx.is_finite() && sy.is_finite() {
+                bmin_x = sx;
+                bmin_y = sy;
+                bmax_x = sx;
+                bmax_y = sy;
+            }
+
+            let rv = RasterVert {
+                view_pos,
+                screen_xy: Vec2::new(sx, sy),
+                inv_w,
+                depth,
+                local_pos: lp,
+                world_pos: wp,
+                world_normal: wn,
+                uv: prim.uvs[i],
+                head_norm_pos,
+                head_mask,
+            };
+
+            let ov = if outline_enabled {
+                let omask = prim.outline_masks[i];
+                let sn_world = if uniform_scale_fast.is_some() {
+                    sn_local
+                } else {
+                    (normal_mat * sn_local).normalize_or_zero()
+                };
+                let sn_view = (view_rot * sn_world).normalize_or_zero();
+                let extrude = (-view_pos.z).max(0.15) * outline_world_scale * omask;
+                let out_view = view_pos
+                    + Vec3::new(
+                        sn_view.x * extrude,
+                        sn_view.y * extrude,
+                        sn_view.z * extrude * 0.25,
+                    );
+                let out_clip = cam.proj * Vec4::new(out_view.x, out_view.y, out_view.z, 1.0);
+                let o_inv_w = if out_clip.w.abs() > 1e-6 {
+                    1.0 / out_clip.w
+                } else {
+                    0.0
+                };
+                let osx = (out_clip.x * o_inv_w * 0.5 + 0.5) * wf;
+                let osy = (0.5 - out_clip.y * o_inv_w * 0.5) * hf;
+                if out_view.z < -0.02 && osx.is_finite() && osy.is_finite() {
+                    bmin_x = bmin_x.min(osx);
+                    bmin_y = bmin_y.min(osy);
+                    bmax_x = bmax_x.max(osx);
+                    bmax_y = bmax_y.max(osy);
+                }
+                OutlineRasterVert {
+                    screen_xy: Vec2::new(osx, osy),
+                    depth: out_clip.z * o_inv_w + 0.00018,
+                    mask: omask,
+                }
+            } else {
+                OutlineRasterVert::default()
+            };
+
+            let (pw_min, pw_max) = if track_world_bbox {
+                (wp, wp)
+            } else {
+                (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY))
+            };
+            (rv, ov, (bmin_x, bmin_y, bmax_x, bmax_y), pw_min, pw_max)
+        };
 
         let mut verts = vec![RasterVert::default(); vcount];
         let mut outline_verts = if outline_enabled {
@@ -2850,7 +2864,13 @@ pub(crate) fn transform_asset_primitives_into(
         let gouraud_lights = if is_gouraud {
             verts
                 .iter()
-                .map(|rv| compute_gouraud_vertex_light(rv.world_normal, dual_lights, params.ambient_strength))
+                .map(|rv| {
+                    compute_gouraud_vertex_light(
+                        rv.world_normal,
+                        dual_lights,
+                        params.ambient_strength,
+                    )
+                })
                 .collect()
         } else {
             Vec::new()
@@ -2869,7 +2889,15 @@ pub(crate) fn transform_asset_primitives_into(
         });
     }
 
-    (min_sx, min_sy, max_sx, max_sy, w_min, w_max, eff_morph_strength)
+    (
+        min_sx,
+        min_sy,
+        max_sx,
+        max_sy,
+        w_min,
+        w_max,
+        eff_morph_strength,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3254,7 +3282,9 @@ fn build_binned_triangles(
     asset: &Scene3dAsset,
     prepared: &PreparedScene3dFrame,
 ) -> BinnedSceneTriangles {
-    build_binned_triangles_with(prepared, |pdata| &asset.primitives[pdata.prim_index].indices)
+    build_binned_triangles_with(prepared, |pdata| {
+        &asset.primitives[pdata.prim_index].indices
+    })
 }
 
 #[inline(always)]
@@ -3354,8 +3384,8 @@ fn eval_phong_shading_cold(
         .lerp(Vec3::new(0.90, 0.92, 0.96), hemi * 0.48)
         * (0.30 + 0.48 * params.ambient_strength.clamp(0.0, 1.0));
     let mut m = amb_c;
-    let mut a = lighting.rim_color * rim_mask * 0.28
-        + lighting.secondary_rim_color * sec_rim * 0.24;
+    let mut a =
+        lighting.rim_color * rim_mask * 0.28 + lighting.secondary_rim_color * sec_rim * 0.24;
     if dual.key_enabled {
         let d = n_raw.dot(dual.key_dir).max(0.0) * shadow_factor;
         m += dual.key_color * (d * 0.92);
@@ -3412,8 +3442,10 @@ fn eval_realistic_pbr_shading_cold(
 
     let refl_dir = (-view_v + n_raw * (2.0 * n_raw.dot(view_v))).normalize_or_zero();
     let refl_hemi = refl_dir.y * 0.5 + 0.5;
-    let env_spec_col = Vec3::new(0.18, 0.20, 0.24)
-        .lerp(Vec3::new(0.82, 0.87, 0.95), smoothstep(0.15, 0.85, refl_hemi));
+    let env_spec_col = Vec3::new(0.18, 0.20, 0.24).lerp(
+        Vec3::new(0.82, 0.87, 0.95),
+        smoothstep(0.15, 0.85, refl_hemi),
+    );
     let om_nv = 1.0 - ndotv;
     let f_env = f0
         + (Vec3::splat((1.0 - rough).max(0.04)).max(f0) - f0)
@@ -3534,17 +3566,15 @@ pub(crate) fn evaluate_surface_pixel(
     }
 
     // 前脸区域遮罩与 Face SDF
-    let face_front = if asset.head_info.has_head
-        && hmask > 0.01
-        && (params.show_shading || want_guide)
-    {
-        smoothstep(0.45, 0.82, hmask)
-            * smoothstep(0.05, 0.38, hnp.z)
-            * (1.0 - smoothstep(0.78, 1.02, hnp.x.abs()))
-            * (1.0 - smoothstep(0.88, 1.12, hnp.y.abs()))
-    } else {
-        0.0
-    };
+    let face_front =
+        if asset.head_info.has_head && hmask > 0.01 && (params.show_shading || want_guide) {
+            smoothstep(0.45, 0.82, hmask)
+                * smoothstep(0.05, 0.38, hnp.z)
+                * (1.0 - smoothstep(0.78, 1.02, hnp.x.abs()))
+                * (1.0 - smoothstep(0.88, 1.12, hnp.y.abs()))
+        } else {
+            0.0
+        };
 
     let view_v = (prepared.cam.cam_pos - wpos).normalize_or_zero();
     // 可选法线强度调节（默认 1.0 跳过零开销，冷分支不内联）
@@ -3600,7 +3630,11 @@ pub(crate) fn evaluate_surface_pixel(
 
         let (mut mul, mut add) = match params.shading_mode {
             Scene3dShadingMode::Sketch => {
-                let eff_ndl = if dual.key_enabled { ndl * shadow_factor } else { -0.5 };
+                let eff_ndl = if dual.key_enabled {
+                    ndl * shadow_factor
+                } else {
+                    -0.5
+                };
                 let soft = smoothstep(-0.7, 0.85, eff_ndl) * 0.14 + 0.86;
                 let edge = (1.0 - ndotv).powf(2.5);
                 let mut m = Vec3::splat(soft);
@@ -3677,8 +3711,7 @@ pub(crate) fn evaluate_surface_pixel(
                         } else {
                             body_lit
                         };
-                        let dark_l =
-                            lighting.shadow_color * (0.90 + 0.16 * (n_raw.y * 0.5 + 0.5));
+                        let dark_l = lighting.shadow_color * (0.90 + 0.16 * (n_raw.y * 0.5 + 0.5));
                         let mut m = dark_l.lerp(dual.key_color, combined_lit);
                         if dual.fill_enabled {
                             let fill_lit = smoothstep(
@@ -3699,16 +3732,14 @@ pub(crate) fn evaluate_surface_pixel(
                         } else {
                             0.0
                         };
-                        let cool = lighting
-                            .shadow_color
-                            .lerp(Vec3::new(0.55, 0.58, 0.68), 0.4);
+                        let cool = lighting.shadow_color.lerp(Vec3::new(0.55, 0.58, 0.68), 0.4);
                         let mut m = cool.lerp(dual.key_color, term);
                         if dual.fill_enabled {
-                            let fill_t = smoothstep(0.28, 0.72, n_shade.dot(dual.fill_dir) * 0.5 + 0.5);
+                            let fill_t =
+                                smoothstep(0.28, 0.72, n_shade.dot(dual.fill_dir) * 0.5 + 0.5);
                             m += dual.fill_color * (fill_t * 0.42);
                         }
-                        let bounce =
-                            Vec3::new(0.10, 0.09, 0.11) * (-n_raw.y).clamp(0.0, 1.0);
+                        let bounce = Vec3::new(0.10, 0.09, 0.11) * (-n_raw.y).clamp(0.0, 1.0);
                         let a = bounce
                             + lighting.rim_color * rim_mask * 0.45
                             + lighting.secondary_rim_color * sec_rim * 0.40;
@@ -4529,7 +4560,8 @@ pub fn project_paint_sublayer_unlit_to_canvas(
             if g.hit == 0 || g.is_outline != 0 {
                 continue;
             }
-            let [r, g_c, b, a] = sample_argb_bilinear_premul(sublayer_pixels, tex_w, tex_h, g.u, g.v);
+            let [r, g_c, b, a] =
+                sample_argb_bilinear_premul(sublayer_pixels, tex_w, tex_h, g.u, g.v);
             if a > 1e-4 {
                 out_canvas_argb[out_row + (bx + lx) as usize] = pack_argb_f32(r, g_c, b, a);
             }
@@ -4692,12 +4724,7 @@ pub fn bake_screen_proxy_to_paint_sublayer(
     if sx_min >= sx_max || sy_min >= sy_max {
         return None;
     }
-    let dirty_f = (
-        sx_min as f32,
-        sy_min as f32,
-        sx_max as f32,
-        sy_max as f32,
-    );
+    let dirty_f = (sx_min as f32, sy_min as f32, sx_max as f32, sy_max as f32);
 
     let proxy_base_valid = proxy_base_argb.filter(|b| b.len() >= canvas_len);
     let surface = &gbuffer.surface;
@@ -4734,105 +4761,106 @@ pub fn bake_screen_proxy_to_paint_sublayer(
     };
 
     // 尝试将局部点/法线（原始或 X 镜像）投影到屏幕并采样代理画布
-    let try_sample_proxy = |lp: Vec3, ln: Vec3, double_sided: bool, mirror: bool| -> Option<([f32; 4], f32)> {
-        let (p_loc, n_loc) = if mirror {
-            (Vec3::new(-lp.x, lp.y, lp.z), Vec3::new(-ln.x, ln.y, ln.z))
-        } else {
-            (lp, ln)
-        };
-        let wp = model_mat.transform_point3(p_loc);
-        let wn = (model_rot * n_loc).normalize_or_zero();
-        let view_dir = (cam_pos - wp).normalize_or_zero();
-        let raw_ndotv = wn.dot(view_dir);
-        let ndotv = if double_sided {
-            raw_ndotv.abs()
-        } else {
-            raw_ndotv
-        };
-        if ndotv <= 0.08 {
-            return None;
-        }
-
-        let clip = view_proj * wp.extend(1.0);
-        if clip.w <= 1e-5 {
-            return None;
-        }
-        let inv_w = 1.0 / clip.w;
-        let ndc_x = clip.x * inv_w;
-        let ndc_y = clip.y * inv_w;
-        let ndc_z = clip.z * inv_w;
-        if ndc_z < -1.0 || ndc_z > 1.0 {
-            return None;
-        }
-
-        let sx = (ndc_x * 0.5 + 0.5) * wf - 0.5;
-        let sy = (0.5 - ndc_y * 0.5) * hf - 0.5;
-        if sx < dirty_f.0 - 0.5
-            || sx > dirty_f.2 + 0.5
-            || sy < dirty_f.1 - 0.5
-            || sy > dirty_f.3 + 0.5
-        {
-            return None;
-        }
-        if sx < 0.0 || sx >= wf || sy < 0.0 || sy >= hf {
-            return None;
-        }
-
-        // 深度遮挡检查（取中心及紧邻有效 G-Buffer 最小深度，防自遮挡且严格挡住背面遮挡物）
-        let cx = sx.round().clamp(0.0, wf - 1.0) as u32;
-        let cy = sy.round().clamp(0.0, hf - 1.0) as u32;
-        let mut min_gb_depth = f32::INFINITY;
-        let mut any_surface_hit = false;
-        for oy in -1i32..=1 {
-            let ny = cy as i32 + oy;
-            if ny < 0 || ny >= ch as i32 {
-                continue;
+    let try_sample_proxy =
+        |lp: Vec3, ln: Vec3, double_sided: bool, mirror: bool| -> Option<([f32; 4], f32)> {
+            let (p_loc, n_loc) = if mirror {
+                (Vec3::new(-lp.x, lp.y, lp.z), Vec3::new(-ln.x, ln.y, ln.z))
+            } else {
+                (lp, ln)
+            };
+            let wp = model_mat.transform_point3(p_loc);
+            let wn = (model_rot * n_loc).normalize_or_zero();
+            let view_dir = (cam_pos - wp).normalize_or_zero();
+            let raw_ndotv = wn.dot(view_dir);
+            let ndotv = if double_sided {
+                raw_ndotv.abs()
+            } else {
+                raw_ndotv
+            };
+            if ndotv <= 0.08 {
+                return None;
             }
-            for ox in -1i32..=1 {
-                let nx = cx as i32 + ox;
-                if nx < 0 || nx >= cw as i32 {
+
+            let clip = view_proj * wp.extend(1.0);
+            if clip.w <= 1e-5 {
+                return None;
+            }
+            let inv_w = 1.0 / clip.w;
+            let ndc_x = clip.x * inv_w;
+            let ndc_y = clip.y * inv_w;
+            let ndc_z = clip.z * inv_w;
+            if ndc_z < -1.0 || ndc_z > 1.0 {
+                return None;
+            }
+
+            let sx = (ndc_x * 0.5 + 0.5) * wf - 0.5;
+            let sy = (0.5 - ndc_y * 0.5) * hf - 0.5;
+            if sx < dirty_f.0 - 0.5
+                || sx > dirty_f.2 + 0.5
+                || sy < dirty_f.1 - 0.5
+                || sy > dirty_f.3 + 0.5
+            {
+                return None;
+            }
+            if sx < 0.0 || sx >= wf || sy < 0.0 || sy >= hf {
+                return None;
+            }
+
+            // 深度遮挡检查（取中心及紧邻有效 G-Buffer 最小深度，防自遮挡且严格挡住背面遮挡物）
+            let cx = sx.round().clamp(0.0, wf - 1.0) as u32;
+            let cy = sy.round().clamp(0.0, hf - 1.0) as u32;
+            let mut min_gb_depth = f32::INFINITY;
+            let mut any_surface_hit = false;
+            for oy in -1i32..=1 {
+                let ny = cy as i32 + oy;
+                if ny < 0 || ny >= ch as i32 {
                     continue;
                 }
-                if let Some(gp) = gbuffer.get(nx as u32, ny as u32) {
-                    if gp.hit != 0 && gp.is_outline == 0 {
-                        any_surface_hit = true;
-                        min_gb_depth = min_gb_depth.min(gp.depth);
+                for ox in -1i32..=1 {
+                    let nx = cx as i32 + ox;
+                    if nx < 0 || nx >= cw as i32 {
+                        continue;
+                    }
+                    if let Some(gp) = gbuffer.get(nx as u32, ny as u32) {
+                        if gp.hit != 0 && gp.is_outline == 0 {
+                            any_surface_hit = true;
+                            min_gb_depth = min_gb_depth.min(gp.depth);
+                        }
                     }
                 }
             }
-        }
-        if !any_surface_hit {
-            return None;
-        }
-        // 深度容差：允许平面内微小斜率差异，但可靠拦住前方器官/肢体遮挡
-        if ndc_z > min_gb_depth + 0.0045 {
-            return None;
-        }
-
-        let grazing = smoothstep(0.08, 0.28, ndotv);
-        if grazing <= 1e-4 {
-            return None;
-        }
-
-        match proxy_mode {
-            Scene3dProxyMode::Overlay => {
-                let rgba = sample_screen_argb_bilinear_premul(proxy_argb, cw, ch, sx, sy);
-                if rgba[3] <= 1e-4 {
-                    return None;
-                }
-                Some((rgba, grazing))
+            if !any_surface_hit {
+                return None;
             }
-            Scene3dProxyMode::Replace => {
-                if let Some(base) = proxy_base_valid {
-                    if !screen_neighborhood_changed(proxy_argb, base, cw, ch, sx, sy) {
+            // 深度容差：允许平面内微小斜率差异，但可靠拦住前方器官/肢体遮挡
+            if ndc_z > min_gb_depth + 0.0045 {
+                return None;
+            }
+
+            let grazing = smoothstep(0.08, 0.28, ndotv);
+            if grazing <= 1e-4 {
+                return None;
+            }
+
+            match proxy_mode {
+                Scene3dProxyMode::Overlay => {
+                    let rgba = sample_screen_argb_bilinear_premul(proxy_argb, cw, ch, sx, sy);
+                    if rgba[3] <= 1e-4 {
                         return None;
                     }
+                    Some((rgba, grazing))
                 }
-                let rgba = sample_screen_argb_bilinear_premul(proxy_argb, cw, ch, sx, sy);
-                Some((rgba, grazing))
+                Scene3dProxyMode::Replace => {
+                    if let Some(base) = proxy_base_valid {
+                        if !screen_neighborhood_changed(proxy_argb, base, cw, ch, sx, sy) {
+                            return None;
+                        }
+                    }
+                    let rgba = sample_screen_argb_bilinear_premul(proxy_argb, cw, ch, sx, sy);
+                    Some((rgba, grazing))
+                }
             }
-        }
-    };
+        };
 
     for prim in &surface.primitives {
         for tri in prim.indices.chunks_exact(3) {
@@ -5092,7 +5120,8 @@ pub fn bake_screen_proxy_to_paint_sublayer(
                             }
                             let ntx = dx0_uv + nlx as u32;
                             let nty = dy0_uv + nly as u32;
-                            let npx = target_pixels[(nty as usize) * (tex_w as usize) + ntx as usize];
+                            let npx =
+                                target_pixels[(nty as usize) * (tex_w as usize) + ntx as usize];
                             let na = ((npx >> 24) & 0xFF) as f32;
                             if na <= 0.0 {
                                 continue;
@@ -5294,8 +5323,14 @@ pub fn compute_perspective_guide_from_camera(
                     // 相机正对坐标轴且抬头/低头时，取对称水平灭点保证 3 点尺完整可用
                     let span = wf * 1.6;
                     (
-                        ((primary_horiz.0 - span).clamp(-max_coord, wf + max_coord), horizon_y),
-                        ((primary_horiz.0 + span).clamp(-max_coord, wf + max_coord), horizon_y),
+                        (
+                            (primary_horiz.0 - span).clamp(-max_coord, wf + max_coord),
+                            horizon_y,
+                        ),
+                        (
+                            (primary_horiz.0 + span).clamp(-max_coord, wf + max_coord),
+                            horizon_y,
+                        ),
                     )
                 }
             };
@@ -5338,11 +5373,7 @@ pub fn compute_perspective_guide_from_camera(
 // ============================================================================
 
 #[inline]
-fn clamp_rect_bounds(
-    rect: Option<(u32, u32, u32, u32)>,
-    w: u32,
-    h: u32,
-) -> (u32, u32, u32, u32) {
+fn clamp_rect_bounds(rect: Option<(u32, u32, u32, u32)>, w: u32, h: u32) -> (u32, u32, u32, u32) {
     match rect {
         Some((x, y, rw, rh)) => {
             let x0 = x.min(w);
@@ -5612,11 +5643,10 @@ fn accessor_slice<'a>(
         .ok_or_else(|| {
             Scene3dError::InvalidAccessor(format!("accessor {acc_idx} missing bufferView"))
         })? as usize;
-    let count = acc
-        .get("count")
-        .and_then(|v| v.as_u64())
-        .ok_or_else(|| Scene3dError::InvalidAccessor(format!("accessor {acc_idx} missing count")))?
-        as usize;
+    let count =
+        acc.get("count").and_then(|v| v.as_u64()).ok_or_else(|| {
+            Scene3dError::InvalidAccessor(format!("accessor {acc_idx} missing count"))
+        })? as usize;
     let comp_type = acc
         .get("componentType")
         .and_then(|v| v.as_u64())
@@ -5705,11 +5735,10 @@ fn read_vec3_accessor(
     let acc = accs
         .get(acc_idx)
         .ok_or_else(|| Scene3dError::InvalidAccessor(format!("accessor {acc_idx} out of range")))?;
-    let count = acc
-        .get("count")
-        .and_then(|v| v.as_u64())
-        .ok_or_else(|| Scene3dError::InvalidAccessor(format!("accessor {acc_idx} missing count")))?
-        as usize;
+    let count =
+        acc.get("count").and_then(|v| v.as_u64()).ok_or_else(|| {
+            Scene3dError::InvalidAccessor(format!("accessor {acc_idx} missing count"))
+        })? as usize;
     let comp = acc
         .get("componentType")
         .and_then(|v| v.as_u64())
@@ -6257,12 +6286,18 @@ mod tests {
         let frame = render_scene3d_frame(&asset, None, 128, 128, &params, 256, 256);
 
         assert!(frame.bbox.2 > 40 && frame.bbox.3 > 40);
-        assert!(frame.bbox.2 < 256 && frame.bbox.3 < 256, "bbox should be compact");
+        assert!(
+            frame.bbox.2 < 256 && frame.bbox.3 < 256,
+            "bbox should be compact"
+        );
         let hit_cnt = frame.gbuffer.hit_pixel_count();
         assert!(hit_cnt > 1000, "expected substantial hits, got {hit_cnt}");
 
         // 中心像素应当命中且 UV 位于 (0.5, 0.5)
-        let center_gb = frame.gbuffer.get(128, 128).expect("center should be in bbox");
+        let center_gb = frame
+            .gbuffer
+            .get(128, 128)
+            .expect("center should be in bbox");
         assert_eq!(center_gb.hit, 1);
         assert!((center_gb.u - 0.5).abs() < 0.03);
         assert!((center_gb.v - 0.5).abs() < 0.03);
@@ -6272,8 +6307,10 @@ mod tests {
     #[test]
     fn optional_anime_female_6head_glb_loads_and_renders() {
         let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let glb_path = manifest_dir.join("../../design-demos/anime-pose-lab/assets/anime_female_6head.glb");
-        let meta_path = manifest_dir.join("../../design-demos/anime-pose-lab/assets/anime_female_6head_meta.json");
+        let glb_path =
+            manifest_dir.join("../../design-demos/anime-pose-lab/assets/anime_female_6head.glb");
+        let meta_path = manifest_dir
+            .join("../../design-demos/anime-pose-lab/assets/anime_female_6head_meta.json");
         if !glb_path.exists() {
             return;
         }
@@ -6359,7 +6396,10 @@ mod tests {
             tex_w,
             tex_h,
         );
-        assert!(dirty_uv.is_some(), "Overlay bake should return dirty UV rect");
+        assert!(
+            dirty_uv.is_some(),
+            "Overlay bake should return dirty UV rect"
+        );
 
         // 检查左侧 UV (u ≈ 0.30, v ≈ 0.50) 和对称右侧 UV (u ≈ 0.70, v ≈ 0.50) 都被准确涂红
         let left_tx = (0.30 * (tex_w - 1) as f32).round() as usize;
@@ -6367,7 +6407,10 @@ mod tests {
         let mid_ty = (0.50 * (tex_h - 1) as f32).round() as usize;
         let left_px = paint_tex[mid_ty * tex_w as usize + left_tx];
         let right_px = paint_tex[mid_ty * tex_w as usize + right_tx];
-        assert!((left_px >> 24) > 200 && ((left_px >> 16) & 0xFF) > 220, "left UV should be red: 0x{left_px:08X}");
+        assert!(
+            (left_px >> 24) > 200 && ((left_px >> 16) & 0xFF) > 220,
+            "left UV should be red: 0x{left_px:08X}"
+        );
         assert!(
             (right_px >> 24) > 200 && ((right_px >> 16) & 0xFF) > 220,
             "right symmetric UV should also be red under oblique 32deg camera: 0x{right_px:08X}"
@@ -6379,7 +6422,13 @@ mod tests {
 
         // 2. 测试 Replace 模式（橡皮擦）：仅擦除左侧红点，验证未碰区域（右侧对称红点）零变化
         let mut base_unlit = vec![0u32; (cw * ch) as usize];
-        project_paint_sublayer_unlit_to_canvas(&frame.gbuffer, &paint_tex, tex_w, tex_h, &mut base_unlit);
+        project_paint_sublayer_unlit_to_canvas(
+            &frame.gbuffer,
+            &paint_tex,
+            tex_w,
+            tex_h,
+            &mut base_unlit,
+        );
         assert_ne!(base_unlit[(sy * cw + sx) as usize] >> 24, 0);
 
         let mut modified_proxy = base_unlit.clone();
@@ -6403,7 +6452,11 @@ mod tests {
         assert!(dirty_erase.is_some());
         let left_after = paint_tex[mid_ty * tex_w as usize + left_tx];
         let right_after = paint_tex[mid_ty * tex_w as usize + right_tx];
-        assert_eq!(left_after >> 24, 0, "erased center should become transparent");
+        assert_eq!(
+            left_after >> 24,
+            0,
+            "erased center should become transparent"
+        );
         assert_eq!(
             right_after, right_before,
             "untouched right side must have zero resampling drift"
@@ -6457,7 +6510,10 @@ mod tests {
         );
         let recomp_dt = t1.elapsed();
 
-        assert_eq!(full.canvas_argb, recomposited, "G-Buffer recomposite must match full render pixel-for-pixel");
+        assert_eq!(
+            full.canvas_argb, recomposited,
+            "G-Buffer recomposite must match full render pixel-for-pixel"
+        );
         // 验证至少能快速执行（在 debug 构建下也远快于完整渲染或极短）
         assert!(
             recomp_dt <= full_dt * 2 + std::time::Duration::from_millis(5),
@@ -6505,7 +6561,10 @@ mod tests {
         let g3_up = compute_perspective_guide_from_camera(&cam3_up, w, h);
         assert_eq!(g3_up.mode, 3);
         let vp3_up = g3_up.vp3.expect("3-point up guide must have vp3");
-        assert!(vp3_up.1 < g3_up.horizon_y, "low-angle vp3 should be above horizon");
+        assert!(
+            vp3_up.1 < g3_up.horizon_y,
+            "low-angle vp3 should be above horizon"
+        );
         assert!(vp3_up.0.is_finite() && vp3_up.1.is_finite());
 
         // 3 点透视（俯视 pitch = -30°）：垂直灭点 vp3 位于地平线下方（y > horizon_y）
@@ -6517,7 +6576,10 @@ mod tests {
         let g3_down = compute_perspective_guide_from_camera(&cam3_down, w, h);
         assert_eq!(g3_down.mode, 3);
         let vp3_down = g3_down.vp3.expect("3-point down guide must have vp3");
-        assert!(vp3_down.1 > g3_down.horizon_y, "high-angle vp3 should be below horizon");
+        assert!(
+            vp3_down.1 > g3_down.horizon_y,
+            "high-angle vp3 should be below horizon"
+        );
         assert!(vp3_down.0.is_finite() && vp3_down.1.is_finite());
     }
 
@@ -6552,10 +6614,26 @@ mod tests {
 
         // UV 岛左边界大约在 u = 0.15 * 127 = 19.05 -> tx = 19；岛外 1px(tx=18) 与 2px(tx=17) 应被外扩填充
         let mid_y = 64usize;
-        assert_ne!(paint_tex[mid_y * tex_w as usize + 19] >> 24, 0, "inside island should be painted");
-        assert_ne!(paint_tex[mid_y * tex_w as usize + 18] >> 24, 0, "1px outside UV seam should be dilated");
-        assert_ne!(paint_tex[mid_y * tex_w as usize + 17] >> 24, 0, "2px outside UV seam should be dilated");
-        assert_eq!(paint_tex[mid_y * tex_w as usize + 12] >> 24, 0, "far outside UV island must stay transparent");
+        assert_ne!(
+            paint_tex[mid_y * tex_w as usize + 19] >> 24,
+            0,
+            "inside island should be painted"
+        );
+        assert_ne!(
+            paint_tex[mid_y * tex_w as usize + 18] >> 24,
+            0,
+            "1px outside UV seam should be dilated"
+        );
+        assert_ne!(
+            paint_tex[mid_y * tex_w as usize + 17] >> 24,
+            0,
+            "2px outside UV seam should be dilated"
+        );
+        assert_eq!(
+            paint_tex[mid_y * tex_w as usize + 12] >> 24,
+            0,
+            "far outside UV island must stay transparent"
+        );
 
         // 2. 验证前后深度遮挡防穿模：构造两块前后叠放的平面（前板 UV u∈[0.05,0.45]，后板 UV u∈[0.55,0.95]）
         let positions: [[f32; 3]; 8] = [
@@ -6572,25 +6650,47 @@ mod tests {
         ];
         let normals: [[f32; 3]; 8] = [[0.0, 0.0, 1.0]; 8];
         let uvs: [[f32; 2]; 8] = [
-            [0.05, 0.90], [0.45, 0.90], [0.45, 0.10], [0.05, 0.10],
-            [0.55, 0.90], [0.95, 0.90], [0.95, 0.10], [0.55, 0.10],
+            [0.05, 0.90],
+            [0.45, 0.90],
+            [0.45, 0.10],
+            [0.05, 0.10],
+            [0.55, 0.90],
+            [0.95, 0.90],
+            [0.95, 0.10],
+            [0.55, 0.10],
         ];
         let indices: [u16; 12] = [0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7];
 
         let mut bin = Vec::new();
         let pos_off = bin.len();
-        for p in &positions { for c in p { bin.extend_from_slice(&c.to_le_bytes()); } }
+        for p in &positions {
+            for c in p {
+                bin.extend_from_slice(&c.to_le_bytes());
+            }
+        }
         let pos_len = bin.len() - pos_off;
         let norm_off = bin.len();
-        for n in &normals { for c in n { bin.extend_from_slice(&c.to_le_bytes()); } }
+        for n in &normals {
+            for c in n {
+                bin.extend_from_slice(&c.to_le_bytes());
+            }
+        }
         let norm_len = bin.len() - norm_off;
         let uv_off = bin.len();
-        for uv in &uvs { for c in uv { bin.extend_from_slice(&c.to_le_bytes()); } }
+        for uv in &uvs {
+            for c in uv {
+                bin.extend_from_slice(&c.to_le_bytes());
+            }
+        }
         let uv_len = bin.len() - uv_off;
         let idx_off = bin.len();
-        for &idx in &indices { bin.extend_from_slice(&idx.to_le_bytes()); }
+        for &idx in &indices {
+            bin.extend_from_slice(&idx.to_le_bytes());
+        }
         let idx_len = bin.len() - idx_off;
-        while bin.len() % 4 != 0 { bin.push(0); }
+        while bin.len() % 4 != 0 {
+            bin.push(0);
+        }
 
         let json_val = serde_json::json!({
             "asset": { "version": "2.0" },
@@ -6615,7 +6715,9 @@ mod tests {
             "buffers": [{ "byteLength": bin.len() }]
         });
         let mut json_bytes = serde_json::to_vec(&json_val).unwrap();
-        while json_bytes.len() % 4 != 0 { json_bytes.push(b' '); }
+        while json_bytes.len() % 4 != 0 {
+            json_bytes.push(b' ');
+        }
         let total_len = 12 + 8 + json_bytes.len() + 8 + bin.len();
         let mut stacked_glb = Vec::with_capacity(total_len);
         stacked_glb.extend_from_slice(&0x4654_6C67u32.to_le_bytes());
@@ -6652,8 +6754,16 @@ mod tests {
         // 前板中心 UV (u=0.25, v=0.5) 必须上色，被遮挡的后板中心 UV (u=0.75, v=0.5) 必须严格保持透明（零穿模）
         let front_tx = (0.25 * (tex_w - 1) as f32).round() as usize;
         let back_tx = (0.75 * (tex_w - 1) as f32).round() as usize;
-        assert_ne!(stacked_tex[mid_y * tex_w as usize + front_tx] >> 24, 0, "front quad should receive stroke");
-        assert_eq!(stacked_tex[mid_y * tex_w as usize + back_tx] >> 24, 0, "occluded back quad must not bleed through");
+        assert_ne!(
+            stacked_tex[mid_y * tex_w as usize + front_tx] >> 24,
+            0,
+            "front quad should receive stroke"
+        );
+        assert_eq!(
+            stacked_tex[mid_y * tex_w as usize + back_tx] >> 24,
+            0,
+            "occluded back quad must not bleed through"
+        );
     }
 
     #[test]
@@ -6692,7 +6802,10 @@ mod tests {
         assert_eq!(c >> 24, 255);
         let g = (c >> 8) & 0xFF;
         let b = c & 0xFF;
-        assert!(b > g + 60, "above_paint blue should dominate green proxy: 0x{c:08X}");
+        assert!(
+            b > g + 60,
+            "above_paint blue should dominate green proxy: 0x{c:08X}"
+        );
     }
 
     #[test]
@@ -6774,11 +6887,46 @@ mod tests {
         let mut prev_bbox: Option<(u32, u32, u32, u32)> = None;
 
         let configs = [
-            (0.0f32, 0.0f32, Scene3dShadingMode::Cel, Scene3dGuideMode::Off, true, false),
-            (35.0, -12.0, Scene3dShadingMode::Cel, Scene3dGuideMode::Both, true, true),
-            (-42.0, 18.0, Scene3dShadingMode::Sculpt, Scene3dGuideMode::StructureLines, true, true),
-            (15.0, 5.0, Scene3dShadingMode::Sketch, Scene3dGuideMode::ColorPlanes, false, false),
-            (-70.0, -20.0, Scene3dShadingMode::Shaded, Scene3dGuideMode::Off, true, true),
+            (
+                0.0f32,
+                0.0f32,
+                Scene3dShadingMode::Cel,
+                Scene3dGuideMode::Off,
+                true,
+                false,
+            ),
+            (
+                35.0,
+                -12.0,
+                Scene3dShadingMode::Cel,
+                Scene3dGuideMode::Both,
+                true,
+                true,
+            ),
+            (
+                -42.0,
+                18.0,
+                Scene3dShadingMode::Sculpt,
+                Scene3dGuideMode::StructureLines,
+                true,
+                true,
+            ),
+            (
+                15.0,
+                5.0,
+                Scene3dShadingMode::Sketch,
+                Scene3dGuideMode::ColorPlanes,
+                false,
+                false,
+            ),
+            (
+                -70.0,
+                -20.0,
+                Scene3dShadingMode::Shaded,
+                Scene3dGuideMode::Off,
+                true,
+                true,
+            ),
         ];
 
         for (yaw, pitch, shading, guide, outline, use_paint) in configs {
@@ -6790,7 +6938,11 @@ mod tests {
             params.show_outline = outline;
             params.show_base_texture = false;
 
-            let paint_opt = if use_paint { Some(paint.as_slice()) } else { None };
+            let paint_opt = if use_paint {
+                Some(paint.as_slice())
+            } else {
+                None
+            };
             let full = render_scene3d_frame(&asset, paint_opt, tex_w, tex_h, &params, cw, ch);
             let inter_bbox = render_scene3d_frame_interactive_into(
                 &asset,
@@ -6806,7 +6958,10 @@ mod tests {
             );
             prev_bbox = Some(inter_bbox);
 
-            assert_eq!(inter_bbox, full.bbox, "bbox mismatch for yaw={yaw}, mode={shading:?}");
+            assert_eq!(
+                inter_bbox, full.bbox,
+                "bbox mismatch for yaw={yaw}, mode={shading:?}"
+            );
             assert_eq!(
                 canvas_reuse, full.canvas_argb,
                 "pixel mismatch for yaw={yaw}, mode={shading:?}, guide={guide:?}, outline={outline}, paint={use_paint}"

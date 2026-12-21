@@ -86,7 +86,13 @@ const SETTING_CATALOG: &[SettingCatalogEntry] = &[
         id: "general.theme_mode",
         item: PreferenceItemId::ThemeMode,
         tab: PreferencesTab::General,
-        titles: ["主题模式", "主題模式", "Theme Mode", "テーマモード", "테마 모드"],
+        titles: [
+            "主题模式",
+            "主題模式",
+            "Theme Mode",
+            "テーマモード",
+            "테마 모드",
+        ],
         keywords: "语言与外观 語言與外觀 跟随系统 跟隨系統 浅色 淺色 深色 暗色 亮色 夜间 日间 配色 外观 theme appearance system light dark mode システム ライト ダーク 시스템 라이트 다크",
     },
     SettingCatalogEntry {
@@ -153,14 +159,26 @@ const SETTING_CATALOG: &[SettingCatalogEntry] = &[
         id: "canvas.default_width",
         item: PreferenceItemId::DefaultCanvasWidth,
         tab: PreferencesTab::Canvas,
-        titles: ["默认宽度", "預設寬度", "Default Width", "既定幅", "기본 너비"],
+        titles: [
+            "默认宽度",
+            "預設寬度",
+            "Default Width",
+            "既定幅",
+            "기본 너비",
+        ],
         keywords: "默认新建画布 尺寸 像素 宽 px width size default new canvas",
     },
     SettingCatalogEntry {
         id: "canvas.default_height",
         item: PreferenceItemId::DefaultCanvasHeight,
         tab: PreferencesTab::Canvas,
-        titles: ["默认高度", "預設高度", "Default Height", "既定高さ", "기본 높이"],
+        titles: [
+            "默认高度",
+            "預設高度",
+            "Default Height",
+            "既定高さ",
+            "기본 높이",
+        ],
         keywords: "默认新建画布 尺寸 像素 高 px height size default new canvas",
     },
     SettingCatalogEntry {
@@ -545,8 +563,12 @@ pub(crate) fn search_preferences(
     // Group right-pane setting hits by tab (ordered by each tab's best relevance score,
     // then tab order; within each tab ordered by item relevance score) so consecutive hits
     // in the same category share a single section header instead of repeating it per row.
-    let mut tab_groups: Vec<(i32, usize, PreferencesTab, Vec<(i32, usize, PreferenceSearchHit)>)> =
-        Vec::new();
+    let mut tab_groups: Vec<(
+        i32,
+        usize,
+        PreferencesTab,
+        Vec<(i32, usize, PreferenceSearchHit)>,
+    )> = Vec::new();
     for (score, idx, hit) in &scored_settings {
         if let Some(group) = tab_groups.iter_mut().find(|g| g.2 == hit.tab) {
             if *score > group.0 {
@@ -581,9 +603,8 @@ pub(crate) fn search_preferences(
         .collect();
 
     // Merge setting hits and shortcut hits by score for the left sidebar quick-reveal list.
-    let mut merged: Vec<(i32, usize, PreferenceSearchHit)> = Vec::with_capacity(
-        scored_settings.len() + scored_shortcuts.len(),
-    );
+    let mut merged: Vec<(i32, usize, PreferenceSearchHit)> =
+        Vec::with_capacity(scored_settings.len() + scored_shortcuts.len());
     for (score, idx, hit) in scored_settings {
         merged.push((score, idx, hit));
     }
@@ -592,7 +613,10 @@ pub(crate) fn search_preferences(
         let cat_label = if entry.keys.is_empty() {
             shortcut_tab_name.to_string()
         } else {
-            format!("{shortcut_tab_name} · {}", format_shortcut_display(&entry.keys))
+            format!(
+                "{shortcut_tab_name} · {}",
+                format_shortcut_display(&entry.keys)
+            )
         };
         merged.push((
             score,
@@ -696,14 +720,30 @@ mod tests {
         let profile = ShortcutProfile::default();
 
         let res = search_preferences("zh-Hans", "自由变换", &profile);
-        assert!(res.shortcut_entries.iter().any(|e| e.id == "mb_free_transform"));
-        assert!(res.all_hits.iter().any(|h| h.id == "shortcut:mb_free_transform"));
+        assert!(
+            res.shortcut_entries
+                .iter()
+                .any(|e| e.id == "mb_free_transform")
+        );
+        assert!(
+            res.all_hits
+                .iter()
+                .any(|h| h.id == "shortcut:mb_free_transform")
+        );
 
         let res = search_preferences("zh-Hans", "cmd+t", &profile);
-        assert!(res.shortcut_entries.iter().any(|e| e.id == "mb_free_transform"));
+        assert!(
+            res.shortcut_entries
+                .iter()
+                .any(|e| e.id == "mb_free_transform")
+        );
 
         let res = search_preferences("zh-Hans", "ctrl+t", &profile);
-        assert!(res.shortcut_entries.iter().any(|e| e.id == "mb_free_transform"));
+        assert!(
+            res.shortcut_entries
+                .iter()
+                .any(|e| e.id == "mb_free_transform")
+        );
 
         let res = search_preferences("zh-Hans", "油漆桶", &profile);
         assert!(res.shortcut_entries.iter().any(|e| e.id == "tool_bucket"));

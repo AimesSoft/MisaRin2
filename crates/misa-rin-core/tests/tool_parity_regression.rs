@@ -13,6 +13,7 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 use misa_rin_core::{
+    MisaRinEngine,
     core_state::{
         DEVICE_MOUSE, DEVICE_STYLUS, GESTURE_PINCH_PAN_ROTATE, MOD_CTRL, MOD_SHIFT, POINTER_DOWN,
         POINTER_HOVER, POINTER_MOVE, POINTER_UP,
@@ -21,7 +22,6 @@ use misa_rin_core::{
         misarin_bridge_gesture_at, misarin_bridge_overlay_json, misarin_bridge_overlay_revision,
         misarin_bridge_pointer_event, misarin_bridge_spray_tick, misarin_bridge_viewport_revision,
     },
-    MisaRinEngine,
 };
 use misa_rin_protocol::misarin::{
     CanvasTool, Commands, Engine, PerspectiveMode, SelectionShape, ShapeVariant, SprayMode,
@@ -45,7 +45,10 @@ fn temp_dir(tag: &str) -> PathBuf {
 
 fn read_overlay_json() -> serde_json::Value {
     let need = misarin_bridge_overlay_json(std::ptr::null_mut(), 0);
-    assert!(need < 0, "overlay_json should return negative required size");
+    assert!(
+        need < 0,
+        "overlay_json should return negative required size"
+    );
     let mut buf = vec![0u8; (-need) as usize];
     let got = misarin_bridge_overlay_json(buf.as_mut_ptr(), buf.len());
     assert_eq!(got as usize, buf.len());
@@ -127,8 +130,16 @@ fn test_focal_zoom_and_set_view_zoom_formula() {
         let g = core.lock().unwrap();
         let doc = g.active_doc();
         assert!((doc.view_zoom - 2.0).abs() < 1e-9);
-        assert!((doc.view_pan_x - -30.0).abs() < 1e-6, "pan_x={}", doc.view_pan_x);
-        assert!((doc.view_pan_y - -155.0).abs() < 1e-6, "pan_y={}", doc.view_pan_y);
+        assert!(
+            (doc.view_pan_x - -30.0).abs() < 1e-6,
+            "pan_x={}",
+            doc.view_pan_x
+        );
+        assert!(
+            (doc.view_pan_y - -155.0).abs() < 1e-6,
+            "pan_y={}",
+            doc.view_pan_y
+        );
         assert!((doc.view_rotation_deg - 90.0).abs() < 1e-6);
     }
 
@@ -210,7 +221,8 @@ fn test_hand_and_rotate_no_feedback_explosion_and_cursor_metadata() {
             1
         );
     }
-    let _ = misarin_bridge_pointer_event(POINTER_UP, 0.0, 0.0, 0.0, 0.0, 0.0, DEVICE_MOUSE, 0, 1000.0);
+    let _ =
+        misarin_bridge_pointer_event(POINTER_UP, 0.0, 0.0, 0.0, 0.0, 0.0, DEVICE_MOUSE, 0, 1000.0);
 
     // Exact screen displacement: +120, -90! Zero explosion!
     {
@@ -218,8 +230,16 @@ fn test_hand_and_rotate_no_feedback_explosion_and_cursor_metadata() {
         let g = core.lock().unwrap();
         let doc = g.active_doc();
         assert!(doc.view_pan_x.is_finite() && doc.view_pan_y.is_finite());
-        assert!((doc.view_pan_x - 120.0).abs() < 1e-4, "pan_x={}", doc.view_pan_x);
-        assert!((doc.view_pan_y - -90.0).abs() < 1e-4, "pan_y={}", doc.view_pan_y);
+        assert!(
+            (doc.view_pan_x - 120.0).abs() < 1e-4,
+            "pan_x={}",
+            doc.view_pan_x
+        );
+        assert!(
+            (doc.view_pan_y - -90.0).abs() < 1e-4,
+            "pan_y={}",
+            doc.view_pan_y
+        );
     }
 
     // Rotate tool live feedback loop across 30 frames rotating +45 deg around canvas center.
@@ -252,7 +272,8 @@ fn test_hand_and_rotate_no_feedback_explosion_and_cursor_metadata() {
             1
         );
     }
-    let _ = misarin_bridge_pointer_event(POINTER_UP, 0.0, 0.0, 0.0, 0.0, 0.0, DEVICE_MOUSE, 0, 500.0);
+    let _ =
+        misarin_bridge_pointer_event(POINTER_UP, 0.0, 0.0, 0.0, 0.0, 0.0, DEVICE_MOUSE, 0, 500.0);
     {
         let core = engine.shared_core();
         let g = core.lock().unwrap();
@@ -308,7 +329,9 @@ fn test_pen_streamline_virtual_pressure_shift_line_and_guards() {
     engine
         .new_canvas_with_options("画笔手感".into(), 128, 128, 0xFFFF_FFFFu32 as i64)
         .unwrap();
-    engine.set_primary_color_argb(0xFF10_20F0u32 as i64).unwrap();
+    engine
+        .set_primary_color_argb(0xFF10_20F0u32 as i64)
+        .unwrap();
     engine.set_pen_size(10.0).unwrap();
     engine.set_pen_antialias_level(4).unwrap();
     engine.set_streamline_strength(0.6).unwrap();
@@ -317,7 +340,17 @@ fn test_pen_streamline_virtual_pressure_shift_line_and_guards() {
 
     // 1. Stroke with streamline + virtual pressure + real monotonic timestamps.
     assert_eq!(
-        misarin_bridge_pointer_event(POINTER_DOWN, 16.0, 20.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 100.0),
+        misarin_bridge_pointer_event(
+            POINTER_DOWN,
+            16.0,
+            20.0,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            100.0
+        ),
         1
     );
     for i in 1..=6 {
@@ -336,11 +369,24 @@ fn test_pen_streamline_virtual_pressure_shift_line_and_guards() {
         );
     }
     assert_eq!(
-        misarin_bridge_pointer_event(POINTER_UP, 76.0, 20.0, 0.0, 0.0, 0.0, DEVICE_MOUSE, 0, 185.0),
+        misarin_bridge_pointer_event(
+            POINTER_UP,
+            76.0,
+            20.0,
+            0.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            185.0
+        ),
         1
     );
     let px_after_stroke1 = count_opaque_pixels(&engine);
-    assert!(px_after_stroke1 > 40, "画笔落笔应产生足够像素: {px_after_stroke1}");
+    assert!(
+        px_after_stroke1 > 40,
+        "画笔落笔应产生足够像素: {px_after_stroke1}"
+    );
 
     // 2. Shift + click connects a straight line from previous anchor (76, 20) to (76, 100).
     assert_eq!(
@@ -366,34 +412,88 @@ fn test_pen_streamline_virtual_pressure_shift_line_and_guards() {
     // 3. Clicking outside active selection must be blocked with ZERO empty undo pushed.
     engine.select_tool(CanvasTool::Selection).unwrap();
     assert_eq!(
-        misarin_bridge_pointer_event(POINTER_DOWN, 0.0, 0.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 300.0),
+        misarin_bridge_pointer_event(
+            POINTER_DOWN,
+            0.0,
+            0.0,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            300.0
+        ),
         1
     );
     assert_eq!(
-        misarin_bridge_pointer_event(POINTER_MOVE, 20.0, 20.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 316.0),
+        misarin_bridge_pointer_event(
+            POINTER_MOVE,
+            20.0,
+            20.0,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            316.0
+        ),
         1
     );
     assert_eq!(
-        misarin_bridge_pointer_event(POINTER_UP, 20.0, 20.0, 0.0, 0.0, 0.0, DEVICE_MOUSE, 0, 332.0),
+        misarin_bridge_pointer_event(
+            POINTER_UP,
+            20.0,
+            20.0,
+            0.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            332.0
+        ),
         1
     );
     engine.select_tool(CanvasTool::Pen).unwrap();
     engine.wake();
     let undo_before = engine.state().undo_count;
     assert_eq!(
-        misarin_bridge_pointer_event(POINTER_DOWN, 100.0, 100.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 360.0),
+        misarin_bridge_pointer_event(
+            POINTER_DOWN,
+            100.0,
+            100.0,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            360.0
+        ),
         0,
         "选区外起笔必须被拦截"
     );
     engine.wake();
-    assert_eq!(engine.state().undo_count, undo_before, "选区外拦截不得压空 Undo");
+    assert_eq!(
+        engine.state().undo_count,
+        undo_before,
+        "选区外拦截不得压空 Undo"
+    );
     engine.deselect().unwrap();
 
     // 4. Drawing on a text layer must be blocked and prompt to rasterize.
     engine.create_or_update_text_layer().unwrap();
     engine.select_tool(CanvasTool::Pen).unwrap();
     let undo_before_text = engine.state().undo_count;
-    let _ = misarin_bridge_pointer_event(POINTER_DOWN, 64.0, 64.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 400.0);
+    let _ = misarin_bridge_pointer_event(
+        POINTER_DOWN,
+        64.0,
+        64.0,
+        1.0,
+        0.0,
+        0.0,
+        DEVICE_MOUSE,
+        0,
+        400.0,
+    );
     engine.wake();
     assert_eq!(engine.state().undo_count, undo_before_text);
     assert!(
@@ -414,7 +514,9 @@ fn test_smudge_liquify_selection_pen_and_spray_modes() {
     engine
         .new_canvas_with_options("涂抹喷枪".into(), 128, 128, 0xFFFF_FFFFu32 as i64)
         .unwrap();
-    engine.set_primary_color_argb(0xFFFF_0000u32 as i64).unwrap();
+    engine
+        .set_primary_color_argb(0xFFFF_0000u32 as i64)
+        .unwrap();
 
     // 1. SprayMode::Smudge paints smooth soft airbrush along fast drag.
     engine
@@ -422,19 +524,52 @@ fn test_smudge_liquify_selection_pen_and_spray_modes() {
         .unwrap();
     engine.select_tool(CanvasTool::Spray).unwrap();
     assert_eq!(
-        misarin_bridge_pointer_event(POINTER_DOWN, 20.0, 64.0, 0.9, 0.0, 0.0, DEVICE_STYLUS, 0, 10.0),
+        misarin_bridge_pointer_event(
+            POINTER_DOWN,
+            20.0,
+            64.0,
+            0.9,
+            0.0,
+            0.0,
+            DEVICE_STYLUS,
+            0,
+            10.0
+        ),
         1
     );
     assert_eq!(
-        misarin_bridge_pointer_event(POINTER_MOVE, 90.0, 64.0, 0.9, 0.0, 0.0, DEVICE_STYLUS, 0, 26.0),
+        misarin_bridge_pointer_event(
+            POINTER_MOVE,
+            90.0,
+            64.0,
+            0.9,
+            0.0,
+            0.0,
+            DEVICE_STYLUS,
+            0,
+            26.0
+        ),
         1
     );
     assert_eq!(
-        misarin_bridge_pointer_event(POINTER_UP, 90.0, 64.0, 0.0, 0.0, 0.0, DEVICE_STYLUS, 0, 42.0),
+        misarin_bridge_pointer_event(
+            POINTER_UP,
+            90.0,
+            64.0,
+            0.0,
+            0.0,
+            0.0,
+            DEVICE_STYLUS,
+            0,
+            42.0
+        ),
         1
     );
     let smudge_spray_px = count_opaque_pixels(&engine);
-    assert!(smudge_spray_px > 400, "柔和喷涂沿轨迹应盖印连续柔和气笔: {smudge_spray_px}");
+    assert!(
+        smudge_spray_px > 400,
+        "柔和喷涂沿轨迹应盖印连续柔和气笔: {smudge_spray_px}"
+    );
 
     // 2. SprayMode::Splatter emits continuously via misarin_bridge_spray_tick while stationary.
     engine.add_layer().unwrap();
@@ -442,7 +577,17 @@ fn test_smudge_liquify_selection_pen_and_spray_modes() {
         .set_spray_params(40.0, StrokeSliderRange::Medium, SprayMode::Splatter)
         .unwrap();
     assert_eq!(
-        misarin_bridge_pointer_event(POINTER_DOWN, 64.0, 64.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 100.0),
+        misarin_bridge_pointer_event(
+            POINTER_DOWN,
+            64.0,
+            64.0,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            100.0
+        ),
         1
     );
     let px_before_ticks = count_opaque_pixels(&engine);
@@ -452,7 +597,17 @@ fn test_smudge_liquify_selection_pen_and_spray_modes() {
             tick_drew = true;
         }
     }
-    let _ = misarin_bridge_pointer_event(POINTER_UP, 64.0, 64.0, 0.0, 0.0, 0.0, DEVICE_MOUSE, 0, 450.0);
+    let _ = misarin_bridge_pointer_event(
+        POINTER_UP,
+        64.0,
+        64.0,
+        0.0,
+        0.0,
+        0.0,
+        DEVICE_MOUSE,
+        0,
+        450.0,
+    );
     assert!(tick_drew, "Splatter 按住静止调用 spray_tick 应持续发射粒子");
     assert!(
         count_opaque_pixels(&engine) > px_before_ticks,
@@ -461,29 +616,69 @@ fn test_smudge_liquify_selection_pen_and_spray_modes() {
 
     // 3. SelectionPen interpolates fast drag without gaps AND records undo.
     engine.select_tool(CanvasTool::SelectionPen).unwrap();
-    engine.set_selection_params(SelectionShape::Rectangle, false, 16.0).unwrap();
+    engine
+        .set_selection_params(SelectionShape::Rectangle, false, 16.0)
+        .unwrap();
     engine.wake();
     let undo_before = engine.state().undo_count;
     assert_eq!(
-        misarin_bridge_pointer_event(POINTER_DOWN, 10.0, 10.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 500.0),
+        misarin_bridge_pointer_event(
+            POINTER_DOWN,
+            10.0,
+            10.0,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            500.0
+        ),
         1
     );
     assert_eq!(
-        misarin_bridge_pointer_event(POINTER_MOVE, 100.0, 10.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 516.0),
+        misarin_bridge_pointer_event(
+            POINTER_MOVE,
+            100.0,
+            10.0,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            516.0
+        ),
         1
     );
     assert_eq!(
-        misarin_bridge_pointer_event(POINTER_UP, 100.0, 10.0, 0.0, 0.0, 0.0, DEVICE_MOUSE, 0, 532.0),
+        misarin_bridge_pointer_event(
+            POINTER_UP,
+            100.0,
+            10.0,
+            0.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            532.0
+        ),
         1
     );
     engine.wake();
-    assert_eq!(engine.state().undo_count, undo_before + 1, "选区笔应记录 Undo");
+    assert_eq!(
+        engine.state().undo_count,
+        undo_before + 1,
+        "选区笔应记录 Undo"
+    );
     {
         let core = engine.shared_core();
         let g = core.lock().unwrap();
         let mask = g.active_doc().selection_mask.as_ref().unwrap();
         // Midpoint (55, 10) must be covered by sub-step interpolation!
-        assert_eq!(mask[10 * 128 + 55], 1, "选区笔快拖中点必须插值闭合，不能断圆");
+        assert_eq!(
+            mask[10 * 128 + 55],
+            1,
+            "选区笔快拖中点必须插值闭合，不能断圆"
+        );
     }
 
     let _ = fs::remove_dir_all(&dir);
@@ -526,10 +721,21 @@ fn test_eyedropper_layer_adjust_and_free_transform_parity() {
         "吸取透明像素应自动开启画笔透明擦除模式"
     );
     assert_eq!(
-        misarin_bridge_pointer_event(POINTER_MOVE, 50.0, 40.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 26.0),
+        misarin_bridge_pointer_event(
+            POINTER_MOVE,
+            50.0,
+            40.0,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            26.0
+        ),
         1
     );
-    let _ = misarin_bridge_pointer_event(POINTER_UP, 50.0, 40.0, 0.0, 0.0, 0.0, DEVICE_MOUSE, 0, 40.0);
+    let _ =
+        misarin_bridge_pointer_event(POINTER_UP, 50.0, 40.0, 0.0, 0.0, 0.0, DEVICE_MOUSE, 0, 40.0);
     engine.wake();
     assert!(
         !engine.state().tools.global_eraser_mode,
@@ -542,7 +748,17 @@ fn test_eyedropper_layer_adjust_and_free_transform_parity() {
     engine.select_tool(CanvasTool::LayerAdjust).unwrap();
     let undo_before_click = engine.state().undo_count;
     assert_eq!(
-        misarin_bridge_pointer_event(POINTER_DOWN, 50.0, 40.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 60.0),
+        misarin_bridge_pointer_event(
+            POINTER_DOWN,
+            50.0,
+            40.0,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            60.0
+        ),
         1
     );
     assert_eq!(
@@ -550,33 +766,101 @@ fn test_eyedropper_layer_adjust_and_free_transform_parity() {
         0
     );
     engine.wake();
-    assert_eq!(engine.state().undo_count, undo_before_click, "未发生位移不得压空 Undo");
+    assert_eq!(
+        engine.state().undo_count,
+        undo_before_click,
+        "未发生位移不得压空 Undo"
+    );
 
     // Move +55px right (partial off-canvas: x=95..115 -> only 95..100 visible), then release, then move -55px left back!
     assert_eq!(
-        misarin_bridge_pointer_event(POINTER_DOWN, 10.0, 10.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 100.0),
+        misarin_bridge_pointer_event(
+            POINTER_DOWN,
+            10.0,
+            10.0,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            100.0
+        ),
         1
     );
     assert_eq!(
-        misarin_bridge_pointer_event(POINTER_MOVE, 65.0, 10.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 116.0),
+        misarin_bridge_pointer_event(
+            POINTER_MOVE,
+            65.0,
+            10.0,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            116.0
+        ),
         1
     );
     assert_eq!(
-        misarin_bridge_pointer_event(POINTER_UP, 65.0, 10.0, 0.0, 0.0, 0.0, DEVICE_MOUSE, 0, 132.0),
+        misarin_bridge_pointer_event(
+            POINTER_UP,
+            65.0,
+            10.0,
+            0.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            132.0
+        ),
         1
     );
-    assert_eq!(count_opaque_pixels(&engine), 5 * 20, "移出画布后仅 5x20 可见");
+    assert_eq!(
+        count_opaque_pixels(&engine),
+        5 * 20,
+        "移出画布后仅 5x20 可见"
+    );
 
     assert_eq!(
-        misarin_bridge_pointer_event(POINTER_DOWN, 65.0, 10.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 160.0),
+        misarin_bridge_pointer_event(
+            POINTER_DOWN,
+            65.0,
+            10.0,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            160.0
+        ),
         1
     );
     assert_eq!(
-        misarin_bridge_pointer_event(POINTER_MOVE, 10.0, 10.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 176.0),
+        misarin_bridge_pointer_event(
+            POINTER_MOVE,
+            10.0,
+            10.0,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            176.0
+        ),
         1
     );
     assert_eq!(
-        misarin_bridge_pointer_event(POINTER_UP, 10.0, 10.0, 0.0, 0.0, 0.0, DEVICE_MOUSE, 0, 192.0),
+        misarin_bridge_pointer_event(
+            POINTER_UP,
+            10.0,
+            10.0,
+            0.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            192.0
+        ),
         1
     );
     assert_eq!(
@@ -608,7 +892,17 @@ fn test_eyedropper_layer_adjust_and_free_transform_parity() {
     // Pen click outside handles while free transform active must be blocked!
     engine.select_tool(CanvasTool::Pen).unwrap();
     assert_eq!(
-        misarin_bridge_pointer_event(POINTER_DOWN, 5.0, 5.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 220.0),
+        misarin_bridge_pointer_event(
+            POINTER_DOWN,
+            5.0,
+            5.0,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            220.0
+        ),
         0,
         "自由变换期间应阻止其他画笔穿透绘制"
     );
@@ -635,7 +929,9 @@ fn test_selection_preview_separation_shift_polygon_and_delete() {
         .unwrap();
 
     // Fill active layer with solid blue.
-    engine.set_primary_color_argb(0xFF00_44FFu32 as i64).unwrap();
+    engine
+        .set_primary_color_argb(0xFF00_44FFu32 as i64)
+        .unwrap();
     let active_id = engine.state().selected_layer_id.clone();
     engine.fill_layer(active_id).unwrap();
 
@@ -645,7 +941,17 @@ fn test_selection_preview_separation_shift_polygon_and_delete() {
         .set_selection_params(SelectionShape::Rectangle, true, 16.0)
         .unwrap();
     assert_eq!(
-        misarin_bridge_pointer_event(POINTER_DOWN, 10.0, 10.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 10.0),
+        misarin_bridge_pointer_event(
+            POINTER_DOWN,
+            10.0,
+            10.0,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            10.0
+        ),
         1
     );
     assert_eq!(
@@ -675,7 +981,10 @@ fn test_selection_preview_separation_shift_polygon_and_delete() {
     let b = ov["selection_preview"]["bounds"].as_array().unwrap();
     let pw = b[2].as_f64().unwrap() - b[0].as_f64().unwrap();
     let ph = b[3].as_f64().unwrap() - b[1].as_f64().unwrap();
-    assert!((pw - 40.0).abs() < 1e-6 && (ph - 40.0).abs() < 1e-6, "Shift 矩形应约束为 40x40 正方形");
+    assert!(
+        (pw - 40.0).abs() < 1e-6 && (ph - 40.0).abs() < 1e-6,
+        "Shift 矩形应约束为 40x40 正方形"
+    );
 
     assert_eq!(
         misarin_bridge_pointer_event(
@@ -693,7 +1002,10 @@ fn test_selection_preview_separation_shift_polygon_and_delete() {
     );
     engine.wake();
     assert!(engine.state().selection.has_selection);
-    assert_eq!(engine.state().selection.bounds_w, engine.state().selection.bounds_h);
+    assert_eq!(
+        engine.state().selection.bounds_w,
+        engine.state().selection.bounds_h
+    );
 
     // 2. delete_selection_pixels clears only pixels inside selection and records Undo.
     let before_del = count_opaque_pixels(&engine);
@@ -709,33 +1021,92 @@ fn test_selection_preview_separation_shift_polygon_and_delete() {
         .set_selection_params(SelectionShape::Polygon, false, 16.0)
         .unwrap();
     assert_eq!(
-        misarin_bridge_pointer_event(POINTER_DOWN, 20.0, 20.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 100.0),
+        misarin_bridge_pointer_event(
+            POINTER_DOWN,
+            20.0,
+            20.0,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            100.0
+        ),
         1
     );
     assert_eq!(
-        misarin_bridge_pointer_event(POINTER_DOWN, 80.0, 20.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 500.0),
+        misarin_bridge_pointer_event(
+            POINTER_DOWN,
+            80.0,
+            20.0,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            500.0
+        ),
         1
     );
     assert_eq!(
-        misarin_bridge_pointer_event(POINTER_DOWN, 50.0, 80.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 900.0),
+        misarin_bridge_pointer_event(
+            POINTER_DOWN,
+            50.0,
+            80.0,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            900.0
+        ),
         1
     );
     // Hover updates rubber-band preview.
     assert_eq!(
-        misarin_bridge_pointer_event(POINTER_HOVER, 30.0, 50.0, 0.0, 0.0, 0.0, DEVICE_MOUSE, 0, 950.0),
+        misarin_bridge_pointer_event(
+            POINTER_HOVER,
+            30.0,
+            50.0,
+            0.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            950.0
+        ),
         1
     );
     let ov_poly = read_overlay_json();
     assert_eq!(ov_poly["selection_preview"]["shape"], "polygon");
-    assert_eq!(ov_poly["selection_preview"]["points"].as_array().unwrap().len(), 4);
+    assert_eq!(
+        ov_poly["selection_preview"]["points"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4
+    );
 
     // Click within 8px of first vertex (20, 20) -> closes and commits polygon mask!
     assert_eq!(
-        misarin_bridge_pointer_event(POINTER_DOWN, 22.0, 21.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 1300.0),
+        misarin_bridge_pointer_event(
+            POINTER_DOWN,
+            22.0,
+            21.0,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            1300.0
+        ),
         1
     );
     engine.wake();
-    assert!(engine.state().selection.has_selection, "多边形闭合后应提交选区");
+    assert!(
+        engine.state().selection.has_selection,
+        "多边形闭合后应提交选区"
+    );
     {
         let core = engine.shared_core();
         let g = core.lock().unwrap();
@@ -756,14 +1127,28 @@ fn test_shape_perspective_pen_curve_pen_and_text_parity() {
     engine
         .new_canvas_with_options("五大工具".into(), 160, 160, 0xFFFF_FFFFu32 as i64)
         .unwrap();
-    engine.set_primary_color_argb(0xFFDD_2222u32 as i64).unwrap();
+    engine
+        .set_primary_color_argb(0xFFDD_2222u32 as i64)
+        .unwrap();
     engine.set_pen_size(6.0).unwrap();
 
     // 1. Shape tool: live preview in overlay_json + Shift square constraint.
-    engine.set_shape_params(ShapeVariant::Rectangle, true).unwrap();
+    engine
+        .set_shape_params(ShapeVariant::Rectangle, true)
+        .unwrap();
     engine.select_tool(CanvasTool::Shape).unwrap();
     assert_eq!(
-        misarin_bridge_pointer_event(POINTER_DOWN, 20.0, 20.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 10.0),
+        misarin_bridge_pointer_event(
+            POINTER_DOWN,
+            20.0,
+            20.0,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            10.0
+        ),
         1
     );
     assert_eq!(
@@ -784,7 +1169,10 @@ fn test_shape_perspective_pen_curve_pen_and_text_parity() {
     assert_eq!(ov_shape["shape_preview"]["variant"], "rectangle");
     let end = ov_shape["shape_preview"]["end"].as_array().unwrap();
     assert!((end[0].as_f64().unwrap() - 60.0).abs() < 1e-6);
-    assert!((end[1].as_f64().unwrap() - 60.0).abs() < 1e-6, "Shift 形状应约束为正方形 (60, 60)");
+    assert!(
+        (end[1].as_f64().unwrap() - 60.0).abs() < 1e-6,
+        "Shift 形状应约束为正方形 (60, 60)"
+    );
     assert_eq!(
         misarin_bridge_pointer_event(
             POINTER_UP,
@@ -799,46 +1187,126 @@ fn test_shape_perspective_pen_curve_pen_and_text_parity() {
         ),
         1
     );
-    assert!(count_opaque_pixels(&engine) > 1000, "填充正方形应写入约 40x40 像素");
+    assert!(
+        count_opaque_pixels(&engine) > 1000,
+        "填充正方形应写入约 40x40 像素"
+    );
 
     // 2. PerspectivePen: off -> warns & no stroke; on -> 1st click anchor, hover preview, 2nd click stroke!
     engine.add_layer().unwrap();
     engine.select_tool(CanvasTool::PerspectivePen).unwrap();
-    let _ = misarin_bridge_pointer_event(POINTER_DOWN, 20.0, 80.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 100.0);
+    let _ = misarin_bridge_pointer_event(
+        POINTER_DOWN,
+        20.0,
+        80.0,
+        1.0,
+        0.0,
+        0.0,
+        DEVICE_MOUSE,
+        0,
+        100.0,
+    );
     engine.wake();
-    assert_eq!(count_opaque_pixels(&engine), 0, "未开透视尺时透视笔不得静默落笔");
+    assert_eq!(
+        count_opaque_pixels(&engine),
+        0,
+        "未开透视尺时透视笔不得静默落笔"
+    );
     assert!(engine.state().status_notice.contains("透视"));
 
-    engine.set_perspective_mode(PerspectiveMode::OnePoint).unwrap();
+    engine
+        .set_perspective_mode(PerspectiveMode::OnePoint)
+        .unwrap();
     // 1st click places anchor only.
     assert_eq!(
-        misarin_bridge_pointer_event(POINTER_DOWN, 20.0, 80.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 120.0),
+        misarin_bridge_pointer_event(
+            POINTER_DOWN,
+            20.0,
+            80.0,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            120.0
+        ),
         1
     );
-    assert_eq!(count_opaque_pixels(&engine), 0, "透视笔第 1 次点击仅设锚点，不落笔");
+    assert_eq!(
+        count_opaque_pixels(&engine),
+        0,
+        "透视笔第 1 次点击仅设锚点，不落笔"
+    );
     // Hover horizontally (aligned with horizon direction -> valid: true).
     assert_eq!(
-        misarin_bridge_pointer_event(POINTER_HOVER, 120.0, 81.0, 0.0, 0.0, 0.0, DEVICE_MOUSE, 0, 136.0),
+        misarin_bridge_pointer_event(
+            POINTER_HOVER,
+            120.0,
+            81.0,
+            0.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            136.0
+        ),
         1
     );
     let ov_pp_ok = read_overlay_json();
     assert_eq!(ov_pp_ok["perspective_pen_preview"]["valid"], true);
     // Hover at ~45 deg off VP/axes -> invalid (valid: false).
     assert_eq!(
-        misarin_bridge_pointer_event(POINTER_HOVER, 60.0, 120.0, 0.0, 0.0, 0.0, DEVICE_MOUSE, 0, 152.0),
+        misarin_bridge_pointer_event(
+            POINTER_HOVER,
+            60.0,
+            120.0,
+            0.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            152.0
+        ),
         1
     );
     let ov_pp_bad = read_overlay_json();
     assert_eq!(ov_pp_bad["perspective_pen_preview"]["valid"], false);
     // Clicking at invalid angle warns without drawing!
-    let _ = misarin_bridge_pointer_event(POINTER_DOWN, 60.0, 120.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 168.0);
-    assert_eq!(count_opaque_pixels(&engine), 0, "未对齐透视方向时点击不得落笔");
+    let _ = misarin_bridge_pointer_event(
+        POINTER_DOWN,
+        60.0,
+        120.0,
+        1.0,
+        0.0,
+        0.0,
+        DEVICE_MOUSE,
+        0,
+        168.0,
+    );
+    assert_eq!(
+        count_opaque_pixels(&engine),
+        0,
+        "未对齐透视方向时点击不得落笔"
+    );
     // 2nd click aligned horizontally commits full line and clears anchor!
     assert_eq!(
-        misarin_bridge_pointer_event(POINTER_DOWN, 120.0, 81.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 190.0),
+        misarin_bridge_pointer_event(
+            POINTER_DOWN,
+            120.0,
+            81.0,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            190.0
+        ),
         1
     );
-    assert!(count_opaque_pixels(&engine) > 200, "有效透视点击应一次性落笔整条透视线");
+    assert!(
+        count_opaque_pixels(&engine) > 200,
+        "有效透视点击应一次性落笔整条透视线"
+    );
     let ov_pp_done = read_overlay_json();
     assert!(ov_pp_done["perspective_pen_preview"].is_null());
 
@@ -847,7 +1315,17 @@ fn test_shape_perspective_pen_curve_pen_and_text_parity() {
     engine.add_layer().unwrap();
     engine.select_tool(CanvasTool::CurvePen).unwrap();
     assert_eq!(
-        misarin_bridge_pointer_event(POINTER_DOWN, 20.0, 80.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 200.0),
+        misarin_bridge_pointer_event(
+            POINTER_DOWN,
+            20.0,
+            80.0,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            200.0
+        ),
         1
     );
     let px_after_dot = count_opaque_pixels(&engine);
@@ -855,25 +1333,62 @@ fn test_shape_perspective_pen_curve_pen_and_text_parity() {
 
     // 2nd press at (120, 80) and drag down to (120, 130) -> ctrl = end - drag_delta = (120, 30)!
     assert_eq!(
-        misarin_bridge_pointer_event(POINTER_DOWN, 120.0, 80.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 230.0),
+        misarin_bridge_pointer_event(
+            POINTER_DOWN,
+            120.0,
+            80.0,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            230.0
+        ),
         1
     );
     assert_eq!(
-        misarin_bridge_pointer_event(POINTER_MOVE, 120.0, 130.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 250.0),
+        misarin_bridge_pointer_event(
+            POINTER_MOVE,
+            120.0,
+            130.0,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            250.0
+        ),
         1
     );
     let ov_curve = read_overlay_json();
     assert_eq!(ov_curve["curve_pen"]["placing"], true);
     let ctrl = ov_curve["curve_pen"]["control"].as_array().unwrap();
     assert!((ctrl[0].as_f64().unwrap() - 120.0).abs() < 1e-6);
-    assert!((ctrl[1].as_f64().unwrap() - 30.0).abs() < 1e-6, "ctrl = end - drag_delta 应为 (120, 30)");
     assert!(
-        ov_curve["curve_pen"]["preview_points"].as_array().unwrap().len() >= 10,
+        (ctrl[1].as_f64().unwrap() - 30.0).abs() < 1e-6,
+        "ctrl = end - drag_delta 应为 (120, 30)"
+    );
+    assert!(
+        ov_curve["curve_pen"]["preview_points"]
+            .as_array()
+            .unwrap()
+            .len()
+            >= 10,
         "curve_pen 应下发采样后的平滑曲线预览点集"
     );
 
     assert_eq!(
-        misarin_bridge_pointer_event(POINTER_UP, 120.0, 130.0, 0.0, 0.0, 0.0, DEVICE_MOUSE, 0, 270.0),
+        misarin_bridge_pointer_event(
+            POINTER_UP,
+            120.0,
+            130.0,
+            0.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            270.0
+        ),
         1
     );
     let px_after_seg1 = count_opaque_pixels(&engine);
@@ -884,7 +1399,10 @@ fn test_shape_perspective_pen_curve_pen_and_text_parity() {
     let ov_chained = read_overlay_json();
     let chained_anchor = ov_chained["curve_pen"]["anchor"].as_array().unwrap();
     assert!((chained_anchor[0].as_f64().unwrap() - 120.0).abs() < 1e-6);
-    assert!((chained_anchor[1].as_f64().unwrap() - 80.0).abs() < 1e-6, "锚点应自动推进至终点支持连续续画");
+    assert!(
+        (chained_anchor[1].as_f64().unwrap() - 80.0).abs() < 1e-6,
+        "锚点应自动推进至终点支持连续续画"
+    );
     assert!(
         ov_chained["curve_points"].as_array().unwrap().is_empty(),
         "交互式曲线钢笔落笔后不应向旧 curve_points 追加直线折线顶点（防止叠加橙色三角折线）"
@@ -899,27 +1417,87 @@ fn test_shape_perspective_pen_curve_pen_and_text_parity() {
     // 2nd & 3rd drags forming a closed curved loop back to (20, 80) must never populate legacy curve_points
     // nor stamp an unbent Catmull-Rom triangle if curve_pen_commit() is invoked.
     assert_eq!(
-        misarin_bridge_pointer_event(POINTER_DOWN, 70.0, 160.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 280.0),
+        misarin_bridge_pointer_event(
+            POINTER_DOWN,
+            70.0,
+            160.0,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            280.0
+        ),
         1
     );
     assert_eq!(
-        misarin_bridge_pointer_event(POINTER_MOVE, 110.0, 190.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 285.0),
+        misarin_bridge_pointer_event(
+            POINTER_MOVE,
+            110.0,
+            190.0,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            285.0
+        ),
         1
     );
     assert_eq!(
-        misarin_bridge_pointer_event(POINTER_UP, 110.0, 190.0, 0.0, 0.0, 0.0, DEVICE_MOUSE, 0, 290.0),
+        misarin_bridge_pointer_event(
+            POINTER_UP,
+            110.0,
+            190.0,
+            0.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            290.0
+        ),
         1
     );
     assert_eq!(
-        misarin_bridge_pointer_event(POINTER_DOWN, 20.0, 80.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 292.0),
+        misarin_bridge_pointer_event(
+            POINTER_DOWN,
+            20.0,
+            80.0,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            292.0
+        ),
         1
     );
     assert_eq!(
-        misarin_bridge_pointer_event(POINTER_MOVE, -10.0, 50.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 295.0),
+        misarin_bridge_pointer_event(
+            POINTER_MOVE,
+            -10.0,
+            50.0,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            295.0
+        ),
         1
     );
     assert_eq!(
-        misarin_bridge_pointer_event(POINTER_UP, -10.0, 50.0, 0.0, 0.0, 0.0, DEVICE_MOUSE, 0, 298.0),
+        misarin_bridge_pointer_event(
+            POINTER_UP,
+            -10.0,
+            50.0,
+            0.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            298.0
+        ),
         1
     );
     let ov_loop = read_overlay_json();
@@ -939,12 +1517,32 @@ fn test_shape_perspective_pen_curve_pen_and_text_parity() {
 
     // Start a new anchor and verify Ctrl + click disconnects anchor cleanly.
     assert_eq!(
-        misarin_bridge_pointer_event(POINTER_DOWN, 40.0, 40.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 299.0),
+        misarin_bridge_pointer_event(
+            POINTER_DOWN,
+            40.0,
+            40.0,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            299.0
+        ),
         1
     );
     assert_eq!(read_overlay_json()["curve_pen"]["active"], true);
     assert_eq!(
-        misarin_bridge_pointer_event(POINTER_DOWN, 50.0, 50.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, MOD_CTRL, 300.0),
+        misarin_bridge_pointer_event(
+            POINTER_DOWN,
+            50.0,
+            50.0,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            MOD_CTRL,
+            300.0
+        ),
         1
     );
     let ov_disc = read_overlay_json();
@@ -953,7 +1551,9 @@ fn test_shape_perspective_pen_curve_pen_and_text_parity() {
     assert_eq!(engine.state().canvas_controls.curve_point_count, 0);
 
     // 4. Text tool: click existing text layer enters re-edit; click blank clears editing_layer_id & sets new origin + text_preview.
-    engine.set_text_tool_content("Hi".into(), String::new()).unwrap();
+    engine
+        .set_text_tool_content("Hi".into(), String::new())
+        .unwrap();
     {
         let core = engine.shared_core();
         let mut g = core.lock().unwrap();
@@ -966,10 +1566,30 @@ fn test_shape_perspective_pen_curve_pen_and_text_parity() {
     engine.select_tool(CanvasTool::Text).unwrap();
     // Click blank far corner -> clears editing_layer_id and moves origin.
     assert_eq!(
-        misarin_bridge_pointer_event(POINTER_DOWN, 140.0, 140.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 350.0),
+        misarin_bridge_pointer_event(
+            POINTER_DOWN,
+            140.0,
+            140.0,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            350.0
+        ),
         1
     );
-    let _ = misarin_bridge_pointer_event(POINTER_UP, 140.0, 140.0, 0.0, 0.0, 0.0, DEVICE_MOUSE, 0, 366.0);
+    let _ = misarin_bridge_pointer_event(
+        POINTER_UP,
+        140.0,
+        140.0,
+        0.0,
+        0.0,
+        0.0,
+        DEVICE_MOUSE,
+        0,
+        366.0,
+    );
     engine.wake();
     assert!(engine.state().text_tool.editing_layer_id.is_none());
     let ov_txt = read_overlay_json();
@@ -986,10 +1606,30 @@ fn test_shape_perspective_pen_curve_pen_and_text_parity() {
         b.center()
     };
     assert_eq!(
-        misarin_bridge_pointer_event(POINTER_DOWN, hit_pt.x, hit_pt.y, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 400.0),
+        misarin_bridge_pointer_event(
+            POINTER_DOWN,
+            hit_pt.x,
+            hit_pt.y,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            400.0
+        ),
         1
     );
-    let _ = misarin_bridge_pointer_event(POINTER_UP, hit_pt.x, hit_pt.y, 0.0, 0.0, 0.0, DEVICE_MOUSE, 0, 416.0);
+    let _ = misarin_bridge_pointer_event(
+        POINTER_UP,
+        hit_pt.x,
+        hit_pt.y,
+        0.0,
+        0.0,
+        0.0,
+        DEVICE_MOUSE,
+        0,
+        416.0,
+    );
     engine.wake();
     assert_eq!(
         engine.state().text_tool.editing_layer_id.as_deref(),

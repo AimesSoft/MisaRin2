@@ -11,7 +11,7 @@
 use std::fs;
 use std::path::PathBuf;
 
-use misa_rin_core::{mem_images, MisaRinEngine};
+use misa_rin_core::{MisaRinEngine, mem_images};
 use misa_rin_protocol::misarin::{Commands, Engine, PaletteExportFormat, ShapeVariant};
 
 fn temp_test_dir(tag: &str) -> PathBuf {
@@ -76,7 +76,9 @@ fn test_builtin_palettes_and_deterministic_swatch_cache() {
     assert_eq!(repeated.url, first.image_url.url);
 
     let png_bytes = bern::files::read_served(&first.image_url.url).expect("served swatch png");
-    let decoded = image::load_from_memory(&png_bytes).expect("decode swatch png").to_rgba8();
+    let decoded = image::load_from_memory(&png_bytes)
+        .expect("decode swatch png")
+        .to_rgba8();
     assert_eq!(decoded.dimensions(), (16, 16));
     assert_eq!(decoded.get_pixel(8, 8).0, [0x14, 0x14, 0x16, 0xFF]);
 
@@ -117,9 +119,11 @@ fn test_palette_crud_swatch_edits_recent_colors_and_persistence() {
         assert_eq!(s1.panels.palette_open_revision, 1);
 
         // Rename palette (reject empty, accept valid)
-        assert!(engine
-            .rename_palette_card(created_id.clone(), "   ".into())
-            .is_err());
+        assert!(
+            engine
+                .rename_palette_card(created_id.clone(), "   ".into())
+                .is_err()
+        );
         engine
             .rename_palette_card(created_id.clone(), "女主配色".into())
             .expect("rename palette");
@@ -160,7 +164,10 @@ fn test_palette_crud_swatch_edits_recent_colors_and_persistence() {
             assert_eq!(s.color.active_palette_swatches.len(), 3);
             assert_eq!(s.color.active_palette_swatches[0].hex, "#E84C6F");
             assert_eq!(s.color.active_palette_swatches[1].hex, "#4EA8DE");
-            assert_eq!(s.color.active_palette_swatches[2].argb, 0x80FF_AA00u32 as i64);
+            assert_eq!(
+                s.color.active_palette_swatches[2].argb,
+                0x80FF_AA00u32 as i64
+            );
             assert_eq!(
                 s.color.active_palette_swatches[2].image_url.url,
                 "misarin-mem:/swatch/80FFAA00.png"
@@ -173,9 +180,11 @@ fn test_palette_crud_swatch_edits_recent_colors_and_persistence() {
         }
 
         // Remove middle swatch -> remaining swatches re-indexed 0, 1
-        assert!(engine
-            .remove_color_from_palette(created_id.clone(), 99)
-            .is_err());
+        assert!(
+            engine
+                .remove_color_from_palette(created_id.clone(), 99)
+                .is_err()
+        );
         engine
             .remove_color_from_palette(created_id.clone(), 1)
             .expect("remove middle swatch");
@@ -185,7 +194,10 @@ fn test_palette_crud_swatch_edits_recent_colors_and_persistence() {
             assert_eq!(s.color.active_palette_swatches[0].index, 0);
             assert_eq!(s.color.active_palette_swatches[0].hex, "#E84C6F");
             assert_eq!(s.color.active_palette_swatches[1].index, 1);
-            assert_eq!(s.color.active_palette_swatches[1].argb, 0x80FF_AA00u32 as i64);
+            assert_eq!(
+                s.color.active_palette_swatches[1].argb,
+                0x80FF_AA00u32 as i64
+            );
         }
 
         // Select built-in card silently (does not bump revision); open_palette_card bumps revision
@@ -204,7 +216,10 @@ fn test_palette_crud_swatch_edits_recent_colors_and_persistence() {
 
         // Verify disk file was written
         let lib_file = dir.join("palettes").join("palettes_library.json");
-        assert!(lib_file.is_file(), "palettes_library.json must be persisted");
+        assert!(
+            lib_file.is_file(),
+            "palettes_library.json must be persisted"
+        );
     }
 
     // Restart engine on same user_data_dir and verify persistence roundtrip
@@ -216,7 +231,10 @@ fn test_palette_crud_swatch_edits_recent_colors_and_persistence() {
         assert_eq!(s.color.active_palette_name, "女主配色");
         assert_eq!(s.color.active_palette_swatches.len(), 2);
         assert_eq!(s.color.active_palette_swatches[0].hex, "#E84C6F");
-        assert_eq!(s.color.active_palette_swatches[1].argb, 0x80FF_AA00u32 as i64);
+        assert_eq!(
+            s.color.active_palette_swatches[1].argb,
+            0x80FF_AA00u32 as i64
+        );
 
         // Deleting active card falls back to remaining card & persists
         reloaded
@@ -305,7 +323,9 @@ fn test_canvas_extraction_rejects_empty_and_extracts_multicolor_and_gradient() {
     }
 
     // Clamp test: requesting 1 clamps to 2
-    engine.extract_palette_from_canvas(1).expect("clamped extract");
+    engine
+        .extract_palette_from_canvas(1)
+        .expect("clamped extract");
     assert_eq!(engine.state().color.palette_cards.len(), count_before + 1);
     assert_eq!(engine.state().color.active_palette_color_count, 2);
     assert_eq!(engine.state().panels.palette_open_revision, rev_before + 1);
@@ -317,8 +337,12 @@ fn test_canvas_extraction_rejects_empty_and_extracts_multicolor_and_gradient() {
     assert_eq!(engine.state().panels.palette_open_revision, rev_before + 2);
 
     // 4. Primary-color gradient palette
-    engine.set_primary_color_argb(0xFF40_8CDCu32 as i64).unwrap();
-    engine.generate_gradient_palette().expect("gradient palette");
+    engine
+        .set_primary_color_argb(0xFF40_8CDCu32 as i64)
+        .unwrap();
+    engine
+        .generate_gradient_palette()
+        .expect("gradient palette");
     let s_grad = engine.state();
     assert_eq!(s_grad.color.palette_cards.len(), count_before + 3);
     assert!(s_grad.color.active_palette_color_count >= 10);
@@ -346,14 +370,26 @@ fn test_palette_export_extension_normalization_and_roundtrip_import_and_open_fil
 
     // Deliberately pass mismatched `.gpl` suffix for all 4 formats to verify local extension normalization
     let cases = [
-        (PaletteExportFormat::Gpl, dir.join("exp_gpl"), dir.join("exp_gpl.gpl")),
-        (PaletteExportFormat::Ase, dir.join("exp_ase.gpl"), dir.join("exp_ase.ase")),
+        (
+            PaletteExportFormat::Gpl,
+            dir.join("exp_gpl"),
+            dir.join("exp_gpl.gpl"),
+        ),
+        (
+            PaletteExportFormat::Ase,
+            dir.join("exp_ase.gpl"),
+            dir.join("exp_ase.ase"),
+        ),
         (
             PaletteExportFormat::Aseprite,
             dir.join("exp_aseprite.gpl"),
             dir.join("exp_aseprite.aseprite"),
         ),
-        (PaletteExportFormat::Json, dir.join("exp_json.gpl"), dir.join("exp_json.json")),
+        (
+            PaletteExportFormat::Json,
+            dir.join("exp_json.gpl"),
+            dir.join("exp_json.json"),
+        ),
     ];
 
     for (fmt, requested_path, expected_path) in &cases {

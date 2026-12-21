@@ -217,7 +217,8 @@ impl<'a> PreparedAdjustment<'a> {
                 }
             }
             PreparedAdjustment::GradientMapLut(lut) => {
-                let lum = ((0.299 * r as f64 + 0.587 * g as f64 + 0.114 * b as f64).round() as usize)
+                let lum = ((0.299 * r as f64 + 0.587 * g as f64 + 0.114 * b as f64).round()
+                    as usize)
                     .min(255);
                 let c = lut[lum];
                 (c[0], c[1], c[2])
@@ -243,7 +244,9 @@ impl<'a> PreparedAdjustment<'a> {
                 let r = c as f64 * kf;
                 let g = m as f64 * kf;
                 let b = y as f64 * kf;
-                let lum = (0.299 * r + 0.587 * g + 0.114 * b).round().clamp(0.0, 255.0) as u8;
+                let lum = (0.299 * r + 0.587 * g + 0.114 * b)
+                    .round()
+                    .clamp(0.0, 255.0) as u8;
                 if lum >= *level {
                     (255, 255, 255, 255)
                 } else {
@@ -322,11 +325,7 @@ fn build_brightness_contrast_lut(
         let b_shift = brightness as f64 / 255.0;
         let c = (contrast as f64).clamp(-100.0, 100.0) / 100.0;
         let slope = if c >= 0.0 {
-            if c >= 0.999 {
-                1000.0
-            } else {
-                1.0 / (1.0 - c)
-            }
+            if c >= 0.999 { 1000.0 } else { 1.0 / (1.0 - c) }
         } else {
             1.0 + c
         };
@@ -448,7 +447,12 @@ fn build_curve_lut(data: &CurveChannelData) -> [u8; 256] {
             }
             let mut pts: Vec<(f64, f64)> = raw_pts
                 .iter()
-                .map(|&(x, y)| ((x as f64 / 255.0).clamp(0.0, 1.0), (y as f64 / 255.0).clamp(0.0, 1.0)))
+                .map(|&(x, y)| {
+                    (
+                        (x as f64 / 255.0).clamp(0.0, 1.0),
+                        (y as f64 / 255.0).clamp(0.0, 1.0),
+                    )
+                })
                 .collect();
             pts.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
             // 去除重复的 x 节点（保留最后一个，防止除零）
@@ -801,11 +805,7 @@ fn apply_photoshop_lightness_rgb(r: f64, g: f64, b: f64, light: f64) -> (f64, f6
 fn hue_sat_delta_multiplier(sat_pct: i16) -> f64 {
     let ds = (sat_pct as f64 / 100.0).clamp(-1.0, 1.0);
     if ds >= 0.0 {
-        if ds >= 0.999 {
-            1e6
-        } else {
-            ds / (1.0 - ds)
-        }
+        if ds >= 0.999 { 1e6 } else { ds / (1.0 - ds) }
     } else {
         ds
     }
@@ -970,8 +970,9 @@ fn apply_black_and_white(
         (blues as f64, cyans as f64)
     };
 
-    let gray = (min_c + (mid_c - min_c) * (w_secondary / 100.0) + (max_c - mid_c) * (w_primary / 100.0))
-        .clamp(0.0, 1.0);
+    let gray =
+        (min_c + (mid_c - min_c) * (w_secondary / 100.0) + (max_c - mid_c) * (w_primary / 100.0))
+            .clamp(0.0, 1.0);
 
     if use_tint {
         let (th, ts, _) = rgb_to_hsl(
@@ -1136,16 +1137,16 @@ fn apply_selective_color(
     let max_c = r.max(g).max(b);
     let min_c = r.min(g).min(b);
     let weights: [f64; 10] = [
-        0.0,                                                            // 0: unused
-        (r - g.max(b)).max(0.0),                                        // 1: Reds
-        (r.min(g) - b).max(0.0),                                        // 2: Yellows
-        (g - r.max(b)).max(0.0),                                        // 3: Greens
-        (g.min(b) - r).max(0.0),                                        // 4: Cyans
-        (b - r.max(g)).max(0.0),                                        // 5: Blues
-        (r.min(b) - g).max(0.0),                                        // 6: Magentas
-        ((min_c - 0.5) * 2.0).max(0.0),                                 // 7: Whites
-        (1.0 - (max_c - 0.5).abs() - (min_c - 0.5).abs()).max(0.0),     // 8: Neutrals
-        ((0.5 - max_c) * 2.0).max(0.0),                                 // 9: Blacks
+        0.0,                                                        // 0: unused
+        (r - g.max(b)).max(0.0),                                    // 1: Reds
+        (r.min(g) - b).max(0.0),                                    // 2: Yellows
+        (g - r.max(b)).max(0.0),                                    // 3: Greens
+        (g.min(b) - r).max(0.0),                                    // 4: Cyans
+        (b - r.max(g)).max(0.0),                                    // 5: Blues
+        (r.min(b) - g).max(0.0),                                    // 6: Magentas
+        ((min_c - 0.5) * 2.0).max(0.0),                             // 7: Whites
+        (1.0 - (max_c - 0.5).abs() - (min_c - 0.5).abs()).max(0.0), // 8: Neutrals
+        ((0.5 - max_c) * 2.0).max(0.0),                             // 9: Blacks
     ];
 
     let mut nr = r;
@@ -1236,7 +1237,10 @@ mod tests {
         let min_ch = r.min(g).min(b);
         let max_ch = (r.max(g).max(b) * 255.0).round() as i32;
         assert!(min_ch < 0.01, "expected min channel near 0, got {min_ch}");
-        assert!((max_ch - 170).abs() <= 2, "expected max channel ~170, got {max_ch}");
+        assert!(
+            (max_ch - 170).abs() <= 2,
+            "expected max channel ~170, got {max_ch}"
+        );
     }
 
     #[test]

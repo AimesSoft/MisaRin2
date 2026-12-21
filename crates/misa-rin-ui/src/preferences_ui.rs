@@ -588,7 +588,10 @@ pub fn preferences_sidebar(app: misarin::Client) -> impl View {
 /// Live right-pane search results: renders actual interactive controls for matched concrete setting items
 /// and directly editable shortcut rows.
 #[component]
-pub fn preferences_search_results(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
+pub fn preferences_search_results(
+    app: misarin::Client,
+    #[session] draft: StudioDraft,
+) -> impl View {
     ui! {
         Column(gap: 0) {
             if app.preferences.search_hit_count == 0 {
@@ -3086,7 +3089,10 @@ pub fn pref_row_autosave_usage(app: misarin::Client) -> impl View {
 }
 
 #[component]
-pub fn pref_row_stylus_diagnostics(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
+pub fn pref_row_stylus_diagnostics(
+    app: misarin::Client,
+    #[session] draft: StudioDraft,
+) -> impl View {
     ui! {
         Column(gap: 0) {
             Row(gap: 10, padding_y: 6, align: center) {

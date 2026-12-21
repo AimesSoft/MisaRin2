@@ -195,8 +195,11 @@ pub fn compose_timelapse_output_frame(
         _ => (0, 0, out_w, out_h),
     };
 
-    let (dst_x, dst_y, dst_w, dst_h) = fit_rect_centered(src_w, src_h, avail_x, avail_y, avail_w, avail_h);
-    blit_scaled_bilinear(src_rgba, src_w, src_h, &mut out, out_w, out_h, dst_x, dst_y, dst_w, dst_h);
+    let (dst_x, dst_y, dst_w, dst_h) =
+        fit_rect_centered(src_w, src_h, avail_x, avail_y, avail_w, avail_h);
+    blit_scaled_bilinear(
+        src_rgba, src_w, src_h, &mut out, out_w, out_h, dst_x, dst_y, dst_w, dst_h,
+    );
 
     // 侧栏与画布区域间的极细分割线
     if sidecar_active {
@@ -205,7 +208,16 @@ pub fn compose_timelapse_output_frame(
         } else {
             out_w.saturating_sub(sidecar_w)
         };
-        fill_rect_alpha(&mut out, out_w, out_h, div_x as i32, 0, 1, out_h as i32, [255, 255, 255, 26]);
+        fill_rect_alpha(
+            &mut out,
+            out_w,
+            out_h,
+            div_x as i32,
+            0,
+            1,
+            out_h as i32,
+            [255, 255, 255, 26],
+        );
     }
 
     // 1. 绘制极简图层列表 HUD
@@ -307,10 +319,7 @@ fn draw_layer_hud(
 
     if config.layer_hud_scope == TimelapseLayerHudScope::Focused && display_layers.len() > max_rows
     {
-        let active_idx = display_layers
-            .iter()
-            .position(|l| l.is_active)
-            .unwrap_or(0);
+        let active_idx = display_layers.iter().position(|l| l.is_active).unwrap_or(0);
         let half = max_rows / 2;
         let start = active_idx
             .saturating_sub(half)
@@ -346,15 +355,17 @@ fn draw_layer_hud(
     } else {
         match config.layer_hud_position {
             TimelapseLayerHudPosition::Left => (margin, (out_h as i32 - panel_h) / 2),
-            TimelapseLayerHudPosition::Right => {
-                (out_w as i32 - panel_w - margin, (out_h as i32 - panel_h) / 2)
-            }
+            TimelapseLayerHudPosition::Right => (
+                out_w as i32 - panel_w - margin,
+                (out_h as i32 - panel_h) / 2,
+            ),
             TimelapseLayerHudPosition::TopLeft => (margin, margin),
             TimelapseLayerHudPosition::TopRight => (out_w as i32 - panel_w - margin, margin),
             TimelapseLayerHudPosition::BottomLeft => (margin, out_h as i32 - panel_h - margin),
-            TimelapseLayerHudPosition::BottomRight => {
-                (out_w as i32 - panel_w - margin, out_h as i32 - panel_h - margin)
-            }
+            TimelapseLayerHudPosition::BottomRight => (
+                out_w as i32 - panel_w - margin,
+                out_h as i32 - panel_h - margin,
+            ),
             TimelapseLayerHudPosition::Off => return,
         }
     };
@@ -366,7 +377,16 @@ fn draw_layer_hud(
         (165.0 * alpha_scale).round().clamp(36.0, 225.0) as u8
     };
     if sidecar_active {
-        fill_rect_alpha(out, out_w, out_h, panel_x, panel_y, panel_w, panel_h, [20, 21, 25, bg_a]);
+        fill_rect_alpha(
+            out,
+            out_w,
+            out_h,
+            panel_x,
+            panel_y,
+            panel_w,
+            panel_h,
+            [20, 21, 25, bg_a],
+        );
     } else {
         fill_rounded_rect_alpha(
             out,
@@ -494,7 +514,15 @@ fn draw_layer_hud(
         let tx = row_x + clip_indent + (6.0 * su).round() as i32;
         let ty = y + (row_h - thumb_sz) / 2;
         let vis_mul = if layer.visible { 1.0f32 } else { 0.35f32 };
-        draw_mini_checkerboard(out, out_w, out_h, tx, ty, thumb_sz, (alpha_scale * vis_mul * 220.0) as u8);
+        draw_mini_checkerboard(
+            out,
+            out_w,
+            out_h,
+            tx,
+            ty,
+            thumb_sz,
+            (alpha_scale * vis_mul * 220.0) as u8,
+        );
         if let Some((tw, th, rgba)) = hud_state.thumbs.get(&layer.id) {
             blit_scaled_alpha(
                 rgba,
@@ -510,11 +538,38 @@ fn draw_layer_hud(
                 alpha_scale * vis_mul,
             );
         } else if layer.is_3d {
-            fill_rect_alpha(out, out_w, out_h, tx + 3, ty + 3, thumb_sz - 6, thumb_sz - 6, [95, 160, 255, 180]);
+            fill_rect_alpha(
+                out,
+                out_w,
+                out_h,
+                tx + 3,
+                ty + 3,
+                thumb_sz - 6,
+                thumb_sz - 6,
+                [95, 160, 255, 180],
+            );
         } else if layer.is_text {
-            fill_rect_alpha(out, out_w, out_h, tx + 4, ty + 4, thumb_sz - 8, 2, [235, 238, 244, 210]);
+            fill_rect_alpha(
+                out,
+                out_w,
+                out_h,
+                tx + 4,
+                ty + 4,
+                thumb_sz - 8,
+                2,
+                [235, 238, 244, 210],
+            );
         }
-        draw_rect_border(out, out_w, out_h, tx, ty, thumb_sz, thumb_sz, [255, 255, 255, (50.0 * alpha_scale) as u8]);
+        draw_rect_border(
+            out,
+            out_w,
+            out_h,
+            tx,
+            ty,
+            thumb_sz,
+            thumb_sz,
+            [255, 255, 255, (50.0 * alpha_scale) as u8],
+        );
 
         // 右侧紧凑属性胶囊（仅当非 Normal 或 < 100% 或刚变化，或隐藏状态时显示）
         let op_pct = (layer.opacity * 100.0).round().clamp(0.0, 100.0) as i32;
@@ -547,7 +602,8 @@ fn draw_layer_hud(
             (right_edge - text_x).max(20)
         } else {
             let badge_char_w = if sidecar_active { 8.5 } else { 7.4 };
-            let badge_w = ((badge_text.chars().count() as f32 * badge_char_w + 11.0) * su).round() as i32;
+            let badge_w =
+                ((badge_text.chars().count() as f32 * badge_char_w + 11.0) * su).round() as i32;
             let bx = (right_edge - badge_w).max(text_x + 24);
             let badge_bg = if matches!(
                 layer.change_kind,
@@ -634,8 +690,8 @@ fn draw_action_hud(
     let margin = (14.0 * su).round() as i32;
     let pill_h = (28.0 * su).round() as i32;
     let pill_gap = (6.0 * su).round() as i32;
-    let max_pill_w = ((avail_w as f32 * 0.42).round() as i32)
-        .clamp((160.0 * su) as i32, (340.0 * su) as i32);
+    let max_pill_w =
+        ((avail_w as f32 * 0.42).round() as i32).clamp((160.0 * su) as i32, (340.0 * su) as i32);
 
     let items = &hud_state.recent_actions;
     let count = items.len().min(3);

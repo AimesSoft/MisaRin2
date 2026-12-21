@@ -11,11 +11,8 @@ static COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn temp_test_dir(tag: &str) -> PathBuf {
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!(
-        "misarin2_wave1_{tag}_{}_{}",
-        std::process::id(),
-        n
-    ));
+    let dir =
+        std::env::temp_dir().join(format!("misarin2_wave1_{tag}_{}_{}", std::process::id(), n));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     dir
@@ -215,9 +212,11 @@ fn optional_features_presets_persistence_and_runtime_hard_linkage() {
 
         // Unknown feature/preset returns error.
         assert!(engine.set_optional_feature("bogus".into(), true).is_err());
-        assert!(engine
-            .apply_optional_features_preset("bogus".into())
-            .is_err());
+        assert!(
+            engine
+                .apply_optional_features_preset("bogus".into())
+                .is_err()
+        );
     }
 
     // Reload from disk and verify standard preset persisted.
@@ -239,7 +238,9 @@ fn optional_features_presets_persistence_and_runtime_hard_linkage() {
         assert!(engine.state().brush_options.simulate_pressure);
 
         // WorkspaceLayout::Floating variant compatibility check.
-        engine.set_workspace_layout(WorkspaceLayout::Floating).unwrap();
+        engine
+            .set_workspace_layout(WorkspaceLayout::Floating)
+            .unwrap();
         assert_eq!(engine.state().panels.layout, WorkspaceLayout::Floating);
     }
 

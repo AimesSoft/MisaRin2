@@ -4143,7 +4143,6 @@ fn onboarding_stroke_preview(app: misarin::Client) -> impl View {
     }
 }
 
-
 #[component]
 fn onboarding_step_brush_feel(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
     ui! {

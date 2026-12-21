@@ -13,8 +13,8 @@
 //! - `shaders/bake_clouds.frag`（完整移植体积云光线步进到纯 Rust + `rayon` 多核并行）
 
 use crate::bedrock_model::{
-    build_bedrock_mesh_for_pose, BedrockAnimation, BedrockMesh, BedrockMeshTriangle,
-    BedrockModelMesh,
+    BedrockAnimation, BedrockMesh, BedrockMeshTriangle, BedrockModelMesh,
+    build_bedrock_mesh_for_pose,
 };
 use glam::{DMat4, DVec2, DVec3, Vec2, Vec3};
 use image::ImageEncoder;
@@ -65,7 +65,10 @@ pub enum BedrockRenderError {
 }
 
 #[inline]
-pub fn validate_render_dimensions(width: u32, height: u32) -> Result<(u32, u32), BedrockRenderError> {
+pub fn validate_render_dimensions(
+    width: u32,
+    height: u32,
+) -> Result<(u32, u32), BedrockRenderError> {
     if width == 0 || height == 0 || width > BAKE_MAX_SIDE_PX || height > BAKE_MAX_SIDE_PX {
         return Err(BedrockRenderError::InvalidResolution {
             width,
@@ -158,7 +161,11 @@ impl Rgba8 {
     #[inline]
     pub fn lerp(self, other: Self, t: f64) -> Self {
         let t = t.clamp(0.0, 1.0);
-        let mix = |a: u8, b: u8| ((a as f64) + (b as f64 - a as f64) * t).round().clamp(0.0, 255.0) as u8;
+        let mix = |a: u8, b: u8| {
+            ((a as f64) + (b as f64 - a as f64) * t)
+                .round()
+                .clamp(0.0, 255.0) as u8
+        };
         Self([
             mix(self.0[0], other.0[0]),
             mix(self.0[1], other.0[1]),
@@ -773,12 +780,7 @@ impl BedrockRenderer {
             }
             RenderViewMode::Quad => {
                 // 2x2：前、后、左、右
-                let views = [
-                    (0.0, 0.0),
-                    (PI, 0.0),
-                    (-FRAC_PI_2, 0.0),
-                    (FRAC_PI_2, 0.0),
-                ];
+                let views = [(0.0, 0.0), (PI, 0.0), (-FRAC_PI_2, 0.0), (FRAC_PI_2, 0.0)];
                 render_grid_views(base_model, &mesh, texture, options, zoom, 2, 2, &views)
             }
             RenderViewMode::SixView => {
@@ -806,8 +808,9 @@ impl BedrockRenderer {
     ) -> Result<RenderedFrame, BedrockRenderError> {
         let (width, height) = options.resolution.dimensions()?;
         if options.preset == BakeRendererPreset::Cycles {
-            let pt_opts =
-                crate::bedrock_pathtracer::PathTraceOptions::from_bake_options(options, width, height);
+            let pt_opts = crate::bedrock_pathtracer::PathTraceOptions::from_bake_options(
+                options, width, height,
+            );
             let (out_w, out_h, rgba) = crate::bedrock_pathtracer::render_path_traced_bake(
                 base_model,
                 texture,
@@ -823,7 +826,11 @@ impl BedrockRenderer {
         }
         let mesh = resolve_frame_mesh(base_model, animation);
 
-        let yaw = if options.yaw.is_finite() { options.yaw } else { 0.0 };
+        let yaw = if options.yaw.is_finite() {
+            options.yaw
+        } else {
+            0.0
+        };
         let pitch = if options.pitch.is_finite() {
             options.pitch.clamp(-FRAC_PI_2, FRAC_PI_2)
         } else {
@@ -966,77 +973,71 @@ impl BedrockRenderer {
             contact_shadow_depth_epsilon: 0.012,
         };
 
-        let render_bake_view = |view_w: u32, view_h: u32, view_yaw: f64, view_pitch: f64| -> RenderedFrame {
-            let mut params = scene_params;
-            params.yaw = view_yaw;
-            params.pitch = view_pitch;
-            let mut frame = render_single_view_buffers(
-                base_model,
-                &mesh,
-                texture,
-                view_w,
-                view_h,
-                &params,
-            );
+        let render_bake_view =
+            |view_w: u32, view_h: u32, view_yaw: f64, view_pitch: f64| -> RenderedFrame {
+                let mut params = scene_params;
+                params.yaw = view_yaw;
+                params.pitch = view_pitch;
+                let mut frame =
+                    render_single_view_buffers(base_model, &mesh, texture, view_w, view_h, &params);
 
-            if !options.transparent_background {
-                let normal_bg = Rgba8::from_hex(if options.is_dark_theme {
-                    0x101010
-                } else {
-                    0xF7F7F7
-                });
-                let normal_sky_color = Rgba8::from_hex(0xBFD9FF);
-
-                if options.show_sky && uses_baked {
-                    let lighting = baked_lighting.unwrap();
-                    let palette = compute_skybox_palette(
-                        options.time_hours,
-                        false,
-                        lighting.sky_color,
-                        lighting.sun_color,
-                    );
-                    let cloud_params = VolumetricCloudParams {
-                        width: view_w,
-                        height: view_h,
-                        time_hours: options.time_hours as f32,
-                        seed: options.seed as f32,
-                        camera_yaw: view_yaw as f32,
-                        camera_pitch: view_pitch as f32,
-                        camera_zoom: zoom as f32,
-                        sun_dir: lighting.light_direction.as_vec3().normalize(),
-                        sun_color: lighting.sun_color.to_rgb_f32(),
-                        zenith_color: palette.zenith.to_rgb_f32(),
-                        horizon_color: palette.horizon.to_rgb_f32(),
-                        cloud_color: palette.cloud_color.to_rgb_f32(),
-                        cloud_height: 60.0,
-                        tile_world_size: 260.0,
-                        block_texel_size: 24.0,
-                        cloud_opacity: palette.cloud_opacity.clamp(0.0, 1.0) as f32,
-                        shadow_strength: palette.shader_shadow_strength.clamp(0.0, 1.0) as f32,
-                    };
-                    composite_volumetric_skybox_parallel(&mut frame.rgba, &cloud_params, cloud_noise);
-                } else {
-                    let bg = if options.show_sky && !uses_baked {
-                        normal_sky_color
+                if !options.transparent_background {
+                    let normal_bg = Rgba8::from_hex(if options.is_dark_theme {
+                        0x101010
                     } else {
-                        baked_lighting.map(|l| l.background).unwrap_or(normal_bg)
-                    };
-                    composite_opaque_background(&mut frame.rgba, bg);
+                        0xF7F7F7
+                    });
+                    let normal_sky_color = Rgba8::from_hex(0xBFD9FF);
+
+                    if options.show_sky && uses_baked {
+                        let lighting = baked_lighting.unwrap();
+                        let palette = compute_skybox_palette(
+                            options.time_hours,
+                            false,
+                            lighting.sky_color,
+                            lighting.sun_color,
+                        );
+                        let cloud_params = VolumetricCloudParams {
+                            width: view_w,
+                            height: view_h,
+                            time_hours: options.time_hours as f32,
+                            seed: options.seed as f32,
+                            camera_yaw: view_yaw as f32,
+                            camera_pitch: view_pitch as f32,
+                            camera_zoom: zoom as f32,
+                            sun_dir: lighting.light_direction.as_vec3().normalize(),
+                            sun_color: lighting.sun_color.to_rgb_f32(),
+                            zenith_color: palette.zenith.to_rgb_f32(),
+                            horizon_color: palette.horizon.to_rgb_f32(),
+                            cloud_color: palette.cloud_color.to_rgb_f32(),
+                            cloud_height: 60.0,
+                            tile_world_size: 260.0,
+                            block_texel_size: 24.0,
+                            cloud_opacity: palette.cloud_opacity.clamp(0.0, 1.0) as f32,
+                            shadow_strength: palette.shader_shadow_strength.clamp(0.0, 1.0) as f32,
+                        };
+                        composite_volumetric_skybox_parallel(
+                            &mut frame.rgba,
+                            &cloud_params,
+                            cloud_noise,
+                        );
+                    } else {
+                        let bg = if options.show_sky && !uses_baked {
+                            normal_sky_color
+                        } else {
+                            baked_lighting.map(|l| l.background).unwrap_or(normal_bg)
+                        };
+                        composite_opaque_background(&mut frame.rgba, bg);
+                    }
                 }
-            }
-            frame
-        };
+                frame
+            };
 
         match options.view_mode {
             RenderViewMode::Single => Ok(render_bake_view(width, height, yaw, pitch)),
             RenderViewMode::Quad => {
                 // 2x2：前、后、左、右
-                let views = [
-                    (0.0, 0.0),
-                    (PI, 0.0),
-                    (-FRAC_PI_2, 0.0),
-                    (FRAC_PI_2, 0.0),
-                ];
+                let views = [(0.0, 0.0), (PI, 0.0), (-FRAC_PI_2, 0.0), (FRAC_PI_2, 0.0)];
                 Ok(compose_bake_grid_views(
                     width,
                     height,
@@ -1768,10 +1769,22 @@ fn build_self_shadow_map(
 
     let alpha_test = texture.is_some() && model_tex_w > 0 && model_tex_h > 0;
     let tex_u_scale = texture
-        .map(|t| if model_tex_w > 0 { t.width as f64 / model_tex_w as f64 } else { 1.0 })
+        .map(|t| {
+            if model_tex_w > 0 {
+                t.width as f64 / model_tex_w as f64
+            } else {
+                1.0
+            }
+        })
         .unwrap_or(1.0);
     let tex_v_scale = texture
-        .map(|t| if model_tex_h > 0 { t.height as f64 / model_tex_h as f64 } else { 1.0 })
+        .map(|t| {
+            if model_tex_h > 0 {
+                t.height as f64 / model_tex_h as f64
+            } else {
+                1.0
+            }
+        })
         .unwrap_or(1.0);
 
     for tri in &mesh.triangles {
@@ -1995,10 +2008,22 @@ fn rasterize_mesh(
 
     let has_texture = texture.is_some() && model_tex_w > 0 && model_tex_h > 0;
     let u_scale = texture
-        .map(|t| if model_tex_w > 0 { t.width as f64 / model_tex_w as f64 } else { 1.0 })
+        .map(|t| {
+            if model_tex_w > 0 {
+                t.width as f64 / model_tex_w as f64
+            } else {
+                1.0
+            }
+        })
         .unwrap_or(1.0);
     let v_scale = texture
-        .map(|t| if model_tex_h > 0 { t.height as f64 / model_tex_h as f64 } else { 1.0 })
+        .map(|t| {
+            if model_tex_h > 0 {
+                t.height as f64 / model_tex_h as f64
+            } else {
+                1.0
+            }
+        })
         .unwrap_or(1.0);
 
     let light_dir = if light_direction.length_squared() > 0.0 {
@@ -2089,7 +2114,13 @@ fn rasterize_mesh(
 
         let n_len = n.length();
         let (tri_amb, tri_sun, tri_spec, tri_use_ss, tri_bias) = if n_len <= 0.0 {
-            (DVec3::splat(ambient_c), DVec3::ZERO, DVec3::ZERO, false, 0.0)
+            (
+                DVec3::splat(ambient_c),
+                DVec3::ZERO,
+                DVec3::ZERO,
+                false,
+                0.0,
+            )
         } else {
             let nv = n / n_len;
             let lv_raw = if light_follows_camera {
@@ -2105,7 +2136,11 @@ fn rasterize_mesh(
             let ndotl = nv.dot(lv).max(0.0);
             let sun_intensity = diffuse_c * ndotl;
 
-            let up_dot = if light_follows_camera { nv.y } else { tri.normal.y };
+            let up_dot = if light_follows_camera {
+                nv.y
+            } else {
+                tri.normal.y
+            };
             let hemi = ((up_dot * 0.5) + 0.5).clamp(0.0, 1.0);
             let amb = (ground_lin * (1.0 - hemi) + sky_lin * hemi) * ambient_c;
             let sun_term = sun_lin * sun_intensity;
@@ -2341,17 +2376,35 @@ fn rasterize_mesh(
                                         (full_light_col, full_spec_col)
                                     };
 
-                                    let r_lin = (base_lin.x * light_col.x + spec_col.x) * exposure_c;
-                                    let g_lin = (base_lin.y * light_col.y + spec_col.y) * exposure_c;
-                                    let b_lin = (base_lin.z * light_col.z + spec_col.z) * exposure_c;
+                                    let r_lin =
+                                        (base_lin.x * light_col.x + spec_col.x) * exposure_c;
+                                    let g_lin =
+                                        (base_lin.y * light_col.y + spec_col.y) * exposure_c;
+                                    let b_lin =
+                                        (base_lin.z * light_col.z + spec_col.z) * exposure_c;
 
-                                    let r_map = if tone_map { r_lin / (1.0 + r_lin) } else { r_lin };
-                                    let g_map = if tone_map { g_lin / (1.0 + g_lin) } else { g_lin };
-                                    let b_map = if tone_map { b_lin / (1.0 + b_lin) } else { b_lin };
+                                    let r_map = if tone_map {
+                                        r_lin / (1.0 + r_lin)
+                                    } else {
+                                        r_lin
+                                    };
+                                    let g_map = if tone_map {
+                                        g_lin / (1.0 + g_lin)
+                                    } else {
+                                        g_lin
+                                    };
+                                    let b_map = if tone_map {
+                                        b_lin / (1.0 + b_lin)
+                                    } else {
+                                        b_lin
+                                    };
 
-                                    let r_out = l2s[(r_map.clamp(0.0, 1.0) * lin_max).round() as usize];
-                                    let g_out = l2s[(g_map.clamp(0.0, 1.0) * lin_max).round() as usize];
-                                    let b_out = l2s[(b_map.clamp(0.0, 1.0) * lin_max).round() as usize];
+                                    let r_out =
+                                        l2s[(r_map.clamp(0.0, 1.0) * lin_max).round() as usize];
+                                    let g_out =
+                                        l2s[(g_map.clamp(0.0, 1.0) * lin_max).round() as usize];
+                                    let b_out =
+                                        l2s[(b_map.clamp(0.0, 1.0) * lin_max).round() as usize];
 
                                     depth_buffer[idx] = inv_z_f32;
                                     let bi = idx * 4;
@@ -2485,10 +2538,22 @@ fn rasterize_planar_shadow_mask(
 
     let alpha_test = texture.is_some() && model_tex_w > 0 && model_tex_h > 0;
     let tex_u_scale = texture
-        .map(|t| if model_tex_w > 0 { t.width as f64 / model_tex_w as f64 } else { 1.0 })
+        .map(|t| {
+            if model_tex_w > 0 {
+                t.width as f64 / model_tex_w as f64
+            } else {
+                1.0
+            }
+        })
         .unwrap_or(1.0);
     let tex_v_scale = texture
-        .map(|t| if model_tex_h > 0 { t.height as f64 / model_tex_h as f64 } else { 1.0 })
+        .map(|t| {
+            if model_tex_h > 0 {
+                t.height as f64 / model_tex_h as f64
+            } else {
+                1.0
+            }
+        })
         .unwrap_or(1.0);
 
     let project = |p: DVec3| -> DVec3 {
@@ -2622,10 +2687,7 @@ fn rasterize_contact_shadow_mask(
         return;
     }
     let rel_factor = 1.0 / (1.0 - eps) - 1.0;
-    let max_inv_z = depth_buffer
-        .iter()
-        .copied()
-        .fold(0.0f32, f32::max) as f64;
+    let max_inv_z = depth_buffer.iter().copied().fold(0.0f32, f32::max) as f64;
     if max_inv_z <= 0.0 || rel_factor <= 0.0 {
         return;
     }
@@ -2723,10 +2785,12 @@ fn apply_shadow_mask(color_buffer: &mut [u8], depth_buffer: &[f32], mask: &[u8],
         let factor = 1.0 - s * (a as f64 / 255.0);
         let bi = i * 4;
         color_buffer[bi] = (color_buffer[bi] as f64 * factor).round().clamp(0.0, 255.0) as u8;
-        color_buffer[bi + 1] =
-            (color_buffer[bi + 1] as f64 * factor).round().clamp(0.0, 255.0) as u8;
-        color_buffer[bi + 2] =
-            (color_buffer[bi + 2] as f64 * factor).round().clamp(0.0, 255.0) as u8;
+        color_buffer[bi + 1] = (color_buffer[bi + 1] as f64 * factor)
+            .round()
+            .clamp(0.0, 255.0) as u8;
+        color_buffer[bi + 2] = (color_buffer[bi + 2] as f64 * factor)
+            .round()
+            .clamp(0.0, 255.0) as u8;
     }
 }
 
@@ -2791,7 +2855,9 @@ fn apply_ground_distance_fade(
         }
         let fade_float = 255.0 * (1.0 - fade_t);
         let mut fade_alpha = fade_float.floor() as i32;
-        let frac = ((fade_float - fade_alpha as f64) * 256.0).floor().clamp(0.0, 255.0) as u32;
+        let frac = ((fade_float - fade_alpha as f64) * 256.0)
+            .floor()
+            .clamp(0.0, 255.0) as u32;
         let dither = ((i as u32).wrapping_mul(1103515245).wrapping_add(12345) >> 16) & 0xFF;
         if frac > dither {
             fade_alpha += 1;
@@ -3083,17 +3149,13 @@ fn sample_clouds_density(
     }
 
     let world_scale = params.tile_world_size.max(1.0) / 16.0;
-    let mut wp = p * world_scale
-        + Vec3::new(
-            params.seed * 0.27,
-            params.seed * 0.19,
-            params.seed * 0.23,
-        );
+    let mut wp =
+        p * world_scale + Vec3::new(params.seed * 0.27, params.seed * 0.19, params.seed * 0.23);
 
     wp.z += params.time_hours * 10.3;
-    let large_weather =
-        ((noise2(Vec2::new(-0.00005 * wp.z, -0.00005 * wp.x), cloud_noise) - 0.18) * 5.0)
-            .clamp(0.0, 2.0);
+    let large_weather = ((noise2(Vec2::new(-0.00005 * wp.z, -0.00005 * wp.x), cloud_noise) - 0.18)
+        * 5.0)
+        .clamp(0.0, 2.0);
     wp.x += params.time_hours * 8.3;
     let mut weather = large_weather
         * (noise2(Vec2::new(0.0002 * wp.z, 0.0002 * wp.x), cloud_noise) - 0.28).max(0.0)
@@ -3219,7 +3281,8 @@ fn eval_bake_clouds_pixel(
                     let size2 = (size * size).max(1e-4);
                     let core = smoothstep_f32(size2, 0.0, dist2);
                     let sparkle = smoothstep_f32(0.985, 0.9995, rnd);
-                    let twinkle = 0.75 + 0.25 * ((params.time_hours * 0.18 + rnd * 17.0) * tau_f).sin();
+                    let twinkle =
+                        0.75 + 0.25 * ((params.time_hours * 0.18 + rnd * 17.0) * tau_f).sin();
                     let intensity = core * sparkle * twinkle;
                     let star_col = Vec3::new(0.65, 0.72, 1.0)
                         .lerp(Vec3::ONE, hash12(cell + Vec2::new(5.9, 2.6)));
@@ -3365,7 +3428,7 @@ fn pow01(v: f64, p: f64) -> f64 {
 mod tests {
     use super::*;
     use crate::bedrock_model::{
-        build_bedrock_model_mesh, BedrockAnimationLibrary, BedrockGeometryModel,
+        BedrockAnimationLibrary, BedrockGeometryModel, build_bedrock_model_mesh,
     };
     use std::path::PathBuf;
 
@@ -3414,11 +3477,7 @@ mod tests {
             },
         )
         .unwrap();
-        let painted_single = single
-            .rgba
-            .chunks_exact(4)
-            .filter(|px| px[3] > 0)
-            .count();
+        let painted_single = single.rgba.chunks_exact(4).filter(|px| px[3] > 0).count();
         assert!(
             painted_single > 800,
             "single view should paint model pixels, got {painted_single}"
@@ -3531,18 +3590,22 @@ mod tests {
         assert!(has_transparent && has_opaque);
 
         // 校验像素保护上限：单边最大 8192px，总像素上限 16_000_000
-        assert!(BakeResolutionPreset::Custom {
-            width: 8192,
-            height: 1953,
-        }
-        .dimensions()
-        .is_ok());
-        assert!(BakeResolutionPreset::Custom {
-            width: 4000,
-            height: 4000,
-        }
-        .dimensions()
-        .is_ok());
+        assert!(
+            BakeResolutionPreset::Custom {
+                width: 8192,
+                height: 1953,
+            }
+            .dimensions()
+            .is_ok()
+        );
+        assert!(
+            BakeResolutionPreset::Custom {
+                width: 4000,
+                height: 4000,
+            }
+            .dimensions()
+            .is_ok()
+        );
         assert!(matches!(
             BakeResolutionPreset::Custom {
                 width: 8192,
@@ -3566,7 +3629,9 @@ mod tests {
         // 1) 纯色背景覆叠：直通半透明前景 [200, 100, 50, 128] 叠在 [40, 80, 160, 255] 上
         // 若误用预乘公式会出现 fg + bg * (1 - a) = 200 + 20 = 220（泛白亮边）；
         // 正确直通公式为 (fg * 128 + bg * 127 + 127) / 255 = [120, 90, 105, 255]。
-        let mut buf = vec![200u8, 100, 50, 128, 0, 0, 0, 128, 0, 0, 0, 0, 10, 20, 30, 255];
+        let mut buf = vec![
+            200u8, 100, 50, 128, 0, 0, 0, 128, 0, 0, 0, 0, 10, 20, 30, 255,
+        ];
         composite_opaque_background(&mut buf, Rgba8::from_rgb(40, 80, 160));
         assert_eq!(&buf[0..4], &[120, 90, 105, 255]);
         // 黑色半透明阴影 [0, 0, 0, 128] 叠在 [40, 80, 160] 上 -> 约一半亮度 [20, 40, 80]
@@ -3749,7 +3814,12 @@ mod tests {
 
         let sample = |x: u32, y: u32| -> [u8; 4] {
             let i = ((y * frame.width + x) * 4) as usize;
-            [frame.rgba[i], frame.rgba[i + 1], frame.rgba[i + 2], frame.rgba[i + 3]]
+            [
+                frame.rgba[i],
+                frame.rgba[i + 1],
+                frame.rgba[i + 2],
+                frame.rgba[i + 3],
+            ]
         };
 
         // 找出中心竖线 x=100 上全部不透明像素的垂直范围
@@ -3860,14 +3930,11 @@ mod tests {
             let w = frame.width as usize;
             let h = frame.height as usize;
             let edge_hits = (0..w)
-                .filter(|&x| {
-                    frame.rgba[x * 4 + 3] > 0 || frame.rgba[((h - 1) * w + x) * 4 + 3] > 0
-                })
+                .filter(|&x| frame.rgba[x * 4 + 3] > 0 || frame.rgba[((h - 1) * w + x) * 4 + 3] > 0)
                 .count()
                 + (0..h)
                     .filter(|&y| {
-                        frame.rgba[(y * w) * 4 + 3] > 0
-                            || frame.rgba[(y * w + (w - 1)) * 4 + 3] > 0
+                        frame.rgba[(y * w) * 4 + 3] > 0 || frame.rgba[(y * w + (w - 1)) * 4 + 3] > 0
                     })
                     .count();
             assert_eq!(

@@ -67,12 +67,19 @@ pub fn reset_frame_clock() {
 /// Headless bridges and hosts waiting for their first tick still need an
 /// immediate wake when a stroke ends.
 pub(super) fn has_clock() -> bool {
-    WINDOW.lock().unwrap_or_else(|e| e.into_inner()).last_ms.is_some()
+    WINDOW
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .last_ms
+        .is_some()
 }
 
 /// The supplied timestamp is the platform frame clock in milliseconds.
 pub fn frame_tick(now_ms: f64) -> u32 {
-    let sample = WINDOW.lock().unwrap_or_else(|e| e.into_inner()).tick(now_ms);
+    let sample = WINDOW
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .tick(now_ms);
     let publish = super::take_frame_requests();
     let perf = sample.is_some_and(|(fps, us)| super::queue_perf_sample(fps, us));
     if publish || perf {

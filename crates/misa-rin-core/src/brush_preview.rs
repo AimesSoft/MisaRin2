@@ -5,13 +5,12 @@
 //! - Brush Studio editor live stage (`520×160`)
 //! - Brush tip shape thumbnails (`64×64`)
 
-
-use misa_rin_engine::brush_math::{apply_hsv_jitter, StrokePaintMode, StrokeSampleInfo};
+use misa_rin_engine::brush_math::{StrokePaintMode, StrokeSampleInfo, apply_hsv_jitter};
 use misa_rin_engine::cpu_brush::{
-    cpu_brush_draw_dabs_buildup_ex, cpu_brush_draw_dabs_wash_ex, cpu_brush_draw_points,
-    cpu_brush_draw_points_ex, cpu_brush_draw_smudge,
-    cpu_brush_sample_segment_points_with_residual, BrushDab, BrushRenderExtras, FlatBrushWashStore,
-    MaskedBrushTip, PatternTexture, SmudgeBrushParams, SmudgeStrokeState, StampPoint,
+    BrushDab, BrushRenderExtras, FlatBrushWashStore, MaskedBrushTip, PatternTexture,
+    SmudgeBrushParams, SmudgeStrokeState, StampPoint, cpu_brush_draw_dabs_buildup_ex,
+    cpu_brush_draw_dabs_wash_ex, cpu_brush_draw_points, cpu_brush_draw_points_ex,
+    cpu_brush_draw_smudge, cpu_brush_sample_segment_points_with_residual,
 };
 use misa_rin_formats::brush_library::{BrushPreset, BrushShape, BrushShapeLibrary, BrushTipAsset};
 use misa_rin_formats::pattern_library::{BrushPatternAsset, BrushPatternLibrary};
@@ -89,17 +88,61 @@ pub fn brush_preview_hash(
     fnv1a_update(&mut h, &[u8::from(preset.creamy_alpha_darken)]);
     fnv1a_f64(&mut h, preset.opacity);
     for (enabled, curve, sensor) in [
-        (preset.size_dynamics_enabled, &preset.size_curve, &preset.size_sensor),
-        (preset.opacity_dynamics_enabled, &preset.opacity_curve, &preset.opacity_sensor),
-        (preset.flow_dynamics_enabled, &preset.flow_curve, &preset.flow_sensor),
-        (preset.softness_dynamics_enabled, &preset.softness_curve, &preset.softness_sensor),
-        (preset.rotation_dynamics_enabled, &preset.rotation_curve, &preset.rotation_sensor),
-        (preset.ratio_dynamics_enabled, &preset.ratio_curve, &preset.ratio_sensor),
-        (preset.spacing_dynamics_enabled, &preset.spacing_curve, &preset.spacing_sensor),
-        (preset.scatter_dynamics_enabled, &preset.scatter_curve, &preset.scatter_sensor),
-        (preset.hue_dynamics_enabled, &preset.hue_curve, &preset.hue_sensor),
-        (preset.saturation_dynamics_enabled, &preset.saturation_curve, &preset.saturation_sensor),
-        (preset.value_dynamics_enabled, &preset.value_curve, &preset.value_sensor),
+        (
+            preset.size_dynamics_enabled,
+            &preset.size_curve,
+            &preset.size_sensor,
+        ),
+        (
+            preset.opacity_dynamics_enabled,
+            &preset.opacity_curve,
+            &preset.opacity_sensor,
+        ),
+        (
+            preset.flow_dynamics_enabled,
+            &preset.flow_curve,
+            &preset.flow_sensor,
+        ),
+        (
+            preset.softness_dynamics_enabled,
+            &preset.softness_curve,
+            &preset.softness_sensor,
+        ),
+        (
+            preset.rotation_dynamics_enabled,
+            &preset.rotation_curve,
+            &preset.rotation_sensor,
+        ),
+        (
+            preset.ratio_dynamics_enabled,
+            &preset.ratio_curve,
+            &preset.ratio_sensor,
+        ),
+        (
+            preset.spacing_dynamics_enabled,
+            &preset.spacing_curve,
+            &preset.spacing_sensor,
+        ),
+        (
+            preset.scatter_dynamics_enabled,
+            &preset.scatter_curve,
+            &preset.scatter_sensor,
+        ),
+        (
+            preset.hue_dynamics_enabled,
+            &preset.hue_curve,
+            &preset.hue_sensor,
+        ),
+        (
+            preset.saturation_dynamics_enabled,
+            &preset.saturation_curve,
+            &preset.saturation_sensor,
+        ),
+        (
+            preset.value_dynamics_enabled,
+            &preset.value_curve,
+            &preset.value_sensor,
+        ),
     ] {
         fnv1a_update(&mut h, &[u8::from(enabled)]);
         fnv1a_update(&mut h, curve.as_bytes());
@@ -161,7 +204,13 @@ fn preview_rand01(index: u32, salt: u32) -> f64 {
 }
 
 #[inline]
-fn cubic_bezier(p0: (f32, f32), p1: (f32, f32), p2: (f32, f32), p3: (f32, f32), t: f32) -> (f32, f32) {
+fn cubic_bezier(
+    p0: (f32, f32),
+    p1: (f32, f32),
+    p2: (f32, f32),
+    p3: (f32, f32),
+    t: f32,
+) -> (f32, f32) {
     let u = 1.0 - t;
     let uu = u * u;
     let tt = t * t;
@@ -220,11 +269,21 @@ pub(crate) fn prepare_stroke(
     };
     StrokePreview {
         tip: tip(&preset.resolved_shape_id()),
-        masked_tip: preset.masked_brush_shape_id.as_deref()
-            .filter(|_| preset.masked_brush_enabled).and_then(tip),
-        pattern: preset.pattern_id.as_deref()
-            .filter(|_| preset.pattern_enabled).and_then(|id| patterns.asset(id)),
-        paper: if preset.pattern_enabled { patterns.asset("paper_fine") } else { None },
+        masked_tip: preset
+            .masked_brush_shape_id
+            .as_deref()
+            .filter(|_| preset.masked_brush_enabled)
+            .and_then(tip),
+        pattern: preset
+            .pattern_id
+            .as_deref()
+            .filter(|_| preset.pattern_enabled)
+            .and_then(|id| patterns.asset(id)),
+        paper: if preset.pattern_enabled {
+            patterns.asset("paper_fine")
+        } else {
+            None
+        },
         preset,
     }
 }
@@ -275,7 +334,9 @@ pub(crate) fn render_stroke(
         }
         custom_mask = Some((r.width, r.height, packed0));
     }
-    let masked_custom_mask = stroke.masked_tip.as_ref()
+    let masked_custom_mask = stroke
+        .masked_tip
+        .as_ref()
         .and_then(|asset| asset.raster().ok())
         .map(|r| (r.width, r.height, r.packed_mask()));
     let cm_dims = custom_mask.as_ref().map(|(cw, ch, _)| (*cw, *ch));
@@ -374,7 +435,10 @@ pub(crate) fn render_stroke(
             None
         },
         pattern: if sanitized.pattern_enabled {
-            stroke.pattern.as_ref().and_then(BrushPatternAsset::raster)
+            stroke
+                .pattern
+                .as_ref()
+                .and_then(BrushPatternAsset::raster)
                 .or_else(|| stroke.paper.as_ref().and_then(BrushPatternAsset::raster))
                 .map(|r| PatternTexture {
                     width: r.width,
@@ -693,7 +757,10 @@ pub fn render_brush_tip_preview_rgba(
     size: u32,
     color_argb: u32,
 ) -> Vec<u8> {
-    let asset = shape_library.tip_asset(shape_id, Some(128)).ok().map(AsRef::as_ref);
+    let asset = shape_library
+        .tip_asset(shape_id, Some(128))
+        .ok()
+        .map(AsRef::as_ref);
     render_tip(asset, shape_id, size, color_argb)
 }
 

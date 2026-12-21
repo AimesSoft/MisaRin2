@@ -8,8 +8,8 @@
 //! - Phone / iPhone (`compact`): 1:1 r3/iphone.png single-hand folded workspace with compact top bar,
 //!   info strip, 46px tool rail, quick size strip, and 4-tab bottom bar driving native `BottomSheet`s.
 
-use crate::actions_panel::*;
 use crate::AppWindows;
+use crate::actions_panel::*;
 use crate::canvas_view::*;
 use crate::dialogs::*;
 use crate::menu::*;
@@ -21,9 +21,7 @@ use crate::state::{
 };
 use crate::tool_bar::*;
 use bern::prelude::*;
-use misa_rin_protocol::misarin::{
-    self, BedrockModelKind, CanvasTool, DialogKind, WorkspaceLayout,
-};
+use misa_rin_protocol::misarin::{self, BedrockModelKind, CanvasTool, DialogKind, WorkspaceLayout};
 
 #[component]
 pub fn studio_workspace(

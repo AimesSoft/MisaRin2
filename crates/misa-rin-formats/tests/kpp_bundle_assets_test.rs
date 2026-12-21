@@ -8,15 +8,13 @@ use std::io::{Cursor, Read, Write};
 use std::path::Path;
 
 use misa_rin_formats::brush_library::{
-    rasterize_brush_shape, BrushPackageCodec, BrushShapeFileType,
+    BrushPackageCodec, BrushShapeFileType, rasterize_brush_shape,
 };
 use misa_rin_formats::gbr::{decode_gbr, decode_gih};
-use misa_rin_formats::kpp::{
-    convert_kpp_bytes_to_mrb_with_resources, PresetExternalResources,
-};
+use misa_rin_formats::kpp::{PresetExternalResources, convert_kpp_bytes_to_mrb_with_resources};
 use misa_rin_formats::kpp_bundle::import_kpp_bundle_bytes;
 use misa_rin_formats::myb::convert_myb_bytes_to_mrb;
-use misa_rin_formats::pattern_library::{decode_pat_to_gray, BrushPatternLibrary};
+use misa_rin_formats::pattern_library::{BrushPatternLibrary, decode_pat_to_gray};
 
 fn crc32(bytes: &[u8]) -> u32 {
     let mut crc = 0xFFFF_FFFFu32;
@@ -203,16 +201,15 @@ fn verify_external_bundle_directory_if_configured() {
             if lower.starts_with("brushes/") {
                 global_resources.insert_brush(&name, data.clone());
                 if lower.ends_with(".gbr") {
-                    let frame = decode_gbr(&data)
-                        .unwrap_or_else(|e| panic!("gbr {bname}:{name}: {e}"));
+                    let frame =
+                        decode_gbr(&data).unwrap_or_else(|e| panic!("gbr {bname}:{name}: {e}"));
                     assert!(frame.width > 0 && frame.height > 0);
-                    let raster =
-                        rasterize_brush_shape(&name, &data, BrushShapeFileType::Gbr, None)
-                            .unwrap_or_else(|e| panic!("rasterize gbr {name}: {e}"));
+                    let raster = rasterize_brush_shape(&name, &data, BrushShapeFileType::Gbr, None)
+                        .unwrap_or_else(|e| panic!("rasterize gbr {name}: {e}"));
                     assert_eq!(raster.alpha.len(), (raster.width * raster.height) as usize);
                 } else if lower.ends_with(".gih") {
-                    let gih = decode_gih(&data)
-                        .unwrap_or_else(|e| panic!("gih {bname}:{name}: {e}"));
+                    let gih =
+                        decode_gih(&data).unwrap_or_else(|e| panic!("gih {bname}:{name}: {e}"));
                     assert!(!gih.frames.is_empty());
                     let _ = rasterize_brush_shape(&name, &data, BrushShapeFileType::Gih, None)
                         .unwrap_or_else(|e| panic!("rasterize gih {name}: {e}"));
@@ -252,7 +249,11 @@ fn verify_external_bundle_directory_if_configured() {
             &mut used_names,
         )
         .unwrap_or_else(|e| panic!("import bundle {bname}: {e}"));
-        assert!(res.warnings.is_empty(), "warnings in {bname}: {:?}", res.warnings);
+        assert!(
+            res.warnings.is_empty(),
+            "warnings in {bname}: {:?}",
+            res.warnings
+        );
         for item in &res.presets {
             let p = &item.preset;
             assert!(p.opacity >= 0.05);

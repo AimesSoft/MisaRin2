@@ -11,12 +11,12 @@
 
 use crate::bedrock_model::{BedrockAnimation, BedrockMesh, BedrockModelMesh};
 use crate::bedrock_renderer::{
-    color_luts, compute_camera_framing, resolve_frame_mesh, validate_render_dimensions,
-    BakeRenderOptions, BedrockRenderError, CloudNoiseTexture, RenderViewMode, TextureView,
-    CAMERA_ZOOM_MAX, CAMERA_ZOOM_MIN, GRID_VIEW_FILL_RATIO, SINGLE_VIEW_FILL_RATIO,
+    BakeRenderOptions, BedrockRenderError, CAMERA_ZOOM_MAX, CAMERA_ZOOM_MIN, CloudNoiseTexture,
+    GRID_VIEW_FILL_RATIO, RenderViewMode, SINGLE_VIEW_FILL_RATIO, TextureView, color_luts,
+    compute_camera_framing, resolve_frame_mesh, validate_render_dimensions,
 };
 use crate::gpu_pathtracer::{
-    gpu_safe_batch_spp, try_with_shared_gpu_context, GpuPathTraceScenePacket, GpuPathTracerContext,
+    GpuPathTraceScenePacket, GpuPathTracerContext, gpu_safe_batch_spp, try_with_shared_gpu_context,
 };
 use glam::{DMat4, DVec3, Vec2, Vec3};
 #[cfg(not(target_family = "wasm"))]
@@ -358,7 +358,8 @@ impl RngState {
     #[inline]
     fn next_u32(&mut self) -> u32 {
         self.0 = self.0.wrapping_mul(747_796_405).wrapping_add(2_891_336_453);
-        let word = ((self.0 >> ((self.0 >> 28).wrapping_add(4))) ^ self.0).wrapping_mul(277_803_737);
+        let word =
+            ((self.0 >> ((self.0 >> 28).wrapping_add(4))) ^ self.0).wrapping_mul(277_803_737);
         (word >> 22) ^ word
     }
 
@@ -469,8 +470,7 @@ fn sample_ggx_half_vector(n: Vec3, alpha: f32, u1: f32, u2: f32) -> Vec3 {
     let sin_theta = (1.0 - cos_theta * cos_theta).max(0.0).sqrt();
     let phi = TAU_F32 * u2;
     let (t, b) = build_orthonormal_basis(n);
-    (t * (phi.cos() * sin_theta) + b * (phi.sin() * sin_theta) + n * cos_theta)
-        .normalize_or_zero()
+    (t * (phi.cos() * sin_theta) + b * (phi.sin() * sin_theta) + n * cos_theta).normalize_or_zero()
 }
 
 #[inline]
@@ -669,11 +669,7 @@ fn quantize_vertex(p: Vec3) -> [i32; 3] {
 
 #[inline]
 fn edge_key(a: [i32; 3], b: [i32; 3]) -> ([i32; 3], [i32; 3]) {
-    if a <= b {
-        (a, b)
-    } else {
-        (b, a)
-    }
+    if a <= b { (a, b) } else { (b, a) }
 }
 
 impl BvhTree {
@@ -729,11 +725,19 @@ impl BvhTree {
             let n = normals[i];
             let [uv0, uv1, uv2] = uvs[i];
             let centroid = (p0 + p1 + p2) * (1.0 / 3.0);
-            let q = [quantize_vertex(p0), quantize_vertex(p1), quantize_vertex(p2)];
+            let q = [
+                quantize_vertex(p0),
+                quantize_vertex(p1),
+                quantize_vertex(p2),
+            ];
             // k=0 对应边 (p1, p2) 对角顶点 p0
             // k=1 对应边 (p2, p0) 对角顶点 p1
             // k=2 对应边 (p0, p1) 对角顶点 p2
-            let edges = [(p1, p2, p0, q[1], q[2]), (p2, p0, p1, q[2], q[0]), (p0, p1, p2, q[0], q[1])];
+            let edges = [
+                (p1, p2, p0, q[1], q[2]),
+                (p2, p0, p1, q[2], q[0]),
+                (p0, p1, p2, q[0], q[1]),
+            ];
 
             let mut edge_out = [Vec3::ZERO; 3];
             let mut edge_height = [0.0f32; 3];
@@ -809,9 +813,21 @@ impl BvhTree {
             return None;
         }
         let inv_dir = Vec3::new(
-            if dir.x.abs() > 1e-12 { 1.0 / dir.x } else { f32::copysign(1e12, dir.x) },
-            if dir.y.abs() > 1e-12 { 1.0 / dir.y } else { f32::copysign(1e12, dir.y) },
-            if dir.z.abs() > 1e-12 { 1.0 / dir.z } else { f32::copysign(1e12, dir.z) },
+            if dir.x.abs() > 1e-12 {
+                1.0 / dir.x
+            } else {
+                f32::copysign(1e12, dir.x)
+            },
+            if dir.y.abs() > 1e-12 {
+                1.0 / dir.y
+            } else {
+                f32::copysign(1e12, dir.y)
+            },
+            if dir.z.abs() > 1e-12 {
+                1.0 / dir.z
+            } else {
+                f32::copysign(1e12, dir.z)
+            },
         );
         let dir_neg = [dir.x < 0.0, dir.y < 0.0, dir.z < 0.0];
 
@@ -905,9 +921,21 @@ impl BvhTree {
             return false;
         }
         let inv_dir = Vec3::new(
-            if dir.x.abs() > 1e-12 { 1.0 / dir.x } else { f32::copysign(1e12, dir.x) },
-            if dir.y.abs() > 1e-12 { 1.0 / dir.y } else { f32::copysign(1e12, dir.y) },
-            if dir.z.abs() > 1e-12 { 1.0 / dir.z } else { f32::copysign(1e12, dir.z) },
+            if dir.x.abs() > 1e-12 {
+                1.0 / dir.x
+            } else {
+                f32::copysign(1e12, dir.x)
+            },
+            if dir.y.abs() > 1e-12 {
+                1.0 / dir.y
+            } else {
+                f32::copysign(1e12, dir.y)
+            },
+            if dir.z.abs() > 1e-12 {
+                1.0 / dir.z
+            } else {
+                f32::copysign(1e12, dir.z)
+            },
         );
 
         let mut stack = [0u32; 64];
@@ -1080,14 +1108,7 @@ fn aabb_area(bmin: Vec3, bmax: Vec3) -> f32 {
 }
 
 #[inline]
-fn aabb_hit(
-    bmin: Vec3,
-    bmax: Vec3,
-    origin: Vec3,
-    inv_dir: Vec3,
-    t_min: f32,
-    t_max: f32,
-) -> bool {
+fn aabb_hit(bmin: Vec3, bmax: Vec3, origin: Vec3, inv_dir: Vec3, t_min: f32, t_max: f32) -> bool {
     let t0 = (bmin - origin) * inv_dir;
     let t1 = (bmax - origin) * inv_dir;
     let tsmaller = t0.min(t1);
@@ -1334,8 +1355,7 @@ fn sample_cloud_density(
 ) -> f32 {
     let h_frac = ((pos.y - h0) / (h1 - h0)).clamp(0.0, 1.0);
     // 积云垂直剖面：平底蓬松顶
-    let vertical_profile =
-        smoothstep(0.0, 0.22, h_frac) * (1.0 - smoothstep(0.58, 1.0, h_frac));
+    let vertical_profile = smoothstep(0.0, 0.22, h_frac) * (1.0 - smoothstep(0.58, 1.0, h_frac));
     if vertical_profile <= 0.001 {
         return 0.0;
     }
@@ -1431,7 +1451,8 @@ fn build_physical_sky_env(
             let mie_wide = henyey_greenstein(sun_cos, 0.42);
             let mie_strength = (0.28 + atmo * 0.95) * (day_t + twilight_t * 0.85);
             let horizon_boost = 1.0 + horizon_curve * 1.6;
-            col += sun_hdr_color * ((mie_narrow * 0.55 + mie_wide * 0.35) * mie_strength * horizon_boost);
+            col += sun_hdr_color
+                * ((mie_narrow * 0.55 + mie_wide * 0.35) * mie_strength * horizon_boost);
 
             // 高亮 HDR 太阳盘面
             let sun_ang = sun_cos.acos();
@@ -1494,8 +1515,8 @@ fn build_physical_sky_env(
             };
             let phase_cos = dir.dot(primary_dir).clamp(-1.0, 1.0);
             // 双瓣 Henyey-Greenstein：前向银边 + 背向柔光
-            let phase =
-                0.72 * henyey_greenstein(phase_cos, 0.72) + 0.28 * henyey_greenstein(phase_cos, -0.25);
+            let phase = 0.72 * henyey_greenstein(phase_cos, 0.72)
+                + 0.28 * henyey_greenstein(phase_cos, -0.25);
 
             let cloud_amb_top = (zenith_base * 0.75 + horizon_col * 0.65) * (0.65 + 0.35 * day_t);
             let cloud_amb_bot = (horizon_col * 0.42 + Vec3::new(0.18, 0.11, 0.18) * twilight_t)
@@ -1969,8 +1990,7 @@ impl ViewCamera {
         let ndc_x = (lx - cx) / self.effective_focal_px;
         let ndc_y = (cy - ly) / self.effective_focal_px;
 
-        let pinhole_dir =
-            (self.right * ndc_x + self.up * ndc_y + self.forward).normalize_or_zero();
+        let pinhole_dir = (self.right * ndc_x + self.up * ndc_y + self.forward).normalize_or_zero();
 
         if self.lens_radius <= 1e-6 {
             return (self.cam_origin, pinhole_dir);
@@ -2022,7 +2042,12 @@ fn eval_model_nee(
     let shadow_origin = hit.position + hit.geo_normal * ray_eps;
 
     for light in &env.lights {
-        let wi = sample_cone_direction(light.dir, light.angular_radius, rng.next_f32(), rng.next_f32());
+        let wi = sample_cone_direction(
+            light.dir,
+            light.angular_radius,
+            rng.next_f32(),
+            rng.next_f32(),
+        );
         let ndotl = n.dot(wi);
         if ndotl <= 1e-4 || hit.geo_normal.dot(wi) <= 0.0 {
             continue;
@@ -2080,7 +2105,12 @@ fn eval_ground_nee(
     let mut spec_rad = Vec3::ZERO;
 
     for light in &env.lights {
-        let wi = sample_cone_direction(light.dir, light.angular_radius, rng.next_f32(), rng.next_f32());
+        let wi = sample_cone_direction(
+            light.dir,
+            light.angular_radius,
+            rng.next_f32(),
+            rng.next_f32(),
+        );
         let ndotl = n.dot(wi);
         if ndotl <= 1e-4 || wi.y <= 0.0 {
             continue;
@@ -2184,7 +2214,8 @@ fn trace_indirect_radiance(
                 ray_dir = wi;
             } else {
                 let wi = sample_cosine_hemisphere(g.normal, rng.next_f32(), rng.next_f32());
-                throughput *= (g.albedo * (Vec3::ONE - f_avg) / (1.0 - p_spec)) * (1.0 - g.fog_blend);
+                throughput *=
+                    (g.albedo * (Vec3::ONE - f_avg) / (1.0 - p_spec)) * (1.0 - g.fog_blend);
                 ray_origin = hit_pos + Vec3::Y * ray_eps;
                 ray_dir = wi;
             }
@@ -2221,7 +2252,8 @@ fn trace_indirect_radiance(
                 let h = sample_ggx_half_vector(n, alpha, rng.next_f32(), rng.next_f32());
                 let mut wi = reflect(-wo, h);
                 if wi.dot(hit.geo_normal) <= 0.002 {
-                    wi = (wi - hit.geo_normal * (wi.dot(hit.geo_normal) - 0.02)).normalize_or_zero();
+                    wi =
+                        (wi - hit.geo_normal * (wi.dot(hit.geo_normal) - 0.02)).normalize_or_zero();
                 }
                 let vdoth = wo.dot(h).max(1e-4);
                 let f = fresnel_schlick(vdoth, f0);
@@ -2810,9 +2842,7 @@ fn apply_hdr_bloom(hdr: &mut [Vec3], width: usize, height: usize, bloom_strength
         .enumerate()
         .for_each(add_row);
     #[cfg(target_family = "wasm")]
-    hdr.chunks_exact_mut(width)
-        .enumerate()
-        .for_each(add_row);
+    hdr.chunks_exact_mut(width).enumerate().for_each(add_row);
 }
 
 #[inline]
@@ -3230,7 +3260,16 @@ impl ProgressiveBakeSession {
                     let (ro, rd) = cam.generate_ray(lx, ly, &mut rng);
 
                     let out = trace_primary_sample(
-                        ro, rd, bvh, texture, env, &opts, ground_y, extent, bevel_width, ray_eps,
+                        ro,
+                        rd,
+                        bvh,
+                        texture,
+                        env,
+                        &opts,
+                        ground_y,
+                        extent,
+                        bevel_width,
+                        ray_eps,
                         &mut rng,
                     );
 
@@ -3487,11 +3526,7 @@ impl ProgressiveBakeSession {
                 rgba[off + 3] = sa;
                 continue;
             }
-            let a_f = if transparent_bg {
-                alpha_buf[i]
-            } else {
-                1.0
-            };
+            let a_f = if transparent_bg { alpha_buf[i] } else { 1.0 };
             let a_u8 = (a_f.clamp(0.0, 1.0) * 255.0).round() as u8;
             if a_u8 == 0 {
                 rgba[off..off + 4].copy_from_slice(&[0, 0, 0, 0]);
@@ -3614,13 +3649,11 @@ fn build_view_cameras(
             None,
         ),
         RenderViewMode::Quad => {
-            let views = [
-                (0.0, 0.0),
-                (PI, 0.0),
-                (-FRAC_PI_2, 0.0),
-                (FRAC_PI_2, 0.0),
-            ];
-            (build_grid_cameras(w, h, 2, 2, &views, extent, fill_ratio, opts), Some((2, 2)))
+            let views = [(0.0, 0.0), (PI, 0.0), (-FRAC_PI_2, 0.0), (FRAC_PI_2, 0.0)];
+            (
+                build_grid_cameras(w, h, 2, 2, &views, extent, fill_ratio, opts),
+                Some((2, 2)),
+            )
         }
         RenderViewMode::SixView => {
             let views = [
@@ -3631,7 +3664,10 @@ fn build_view_cameras(
                 (0.0, -FRAC_PI_2),
                 (FRAC_PI_2, 0.0),
             ];
-            (build_grid_cameras(w, h, 2, 3, &views, extent, fill_ratio, opts), Some((2, 3)))
+            (
+                build_grid_cameras(w, h, 2, 3, &views, extent, fill_ratio, opts),
+                Some((2, 3)),
+            )
         }
     }
 }
@@ -3693,7 +3729,7 @@ fn find_camera_for_pixel(cameras: &[ViewCamera], x: u32, y: u32) -> Option<&View
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bedrock_model::{build_bedrock_model_mesh, BedrockGeometryModel};
+    use crate::bedrock_model::{BedrockGeometryModel, build_bedrock_model_mesh};
     use std::path::PathBuf;
     use std::time::Instant;
 
@@ -3831,7 +3867,10 @@ mod tests {
                 let idx = (y * w + x) as usize;
                 if water_session.surface_tag[idx] == SURFACE_TAG_GROUND {
                     let off = idx * 4;
-                    let luma = (water_rgba[off] as u16 + water_rgba[off + 1] as u16 + water_rgba[off + 2] as u16) / 3;
+                    let luma = (water_rgba[off] as u16
+                        + water_rgba[off + 1] as u16
+                        + water_rgba[off + 2] as u16)
+                        / 3;
                     water_lumas.push(luma);
                 }
             }
@@ -3851,13 +3890,20 @@ mod tests {
         // 2) SunsetClouds
         let mut sunset_opts = PathTraceOptions::preset_sunset_clouds(128, 96);
         sunset_opts.samples = 6;
-        let (_, _, sunset_rgba) =
-            render_path_traced_bake(&base_mesh, Some(tex), None, cloud_tex.as_ref(), &sunset_opts)
-                .unwrap();
+        let (_, _, sunset_rgba) = render_path_traced_bake(
+            &base_mesh,
+            Some(tex),
+            None,
+            cloud_tex.as_ref(),
+            &sunset_opts,
+        )
+        .unwrap();
         assert!(sunset_rgba.chunks_exact(4).all(|px| px[3] == 255));
-        assert!(sunset_rgba
-            .chunks_exact(4)
-            .any(|px| px[0] as i32 > px[2] as i32 + 15));
+        assert!(
+            sunset_rgba
+                .chunks_exact(4)
+                .any(|px| px[0] as i32 > px[2] as i32 + 15)
+        );
 
         // 3) StudioFigure
         let mut studio_opts = PathTraceOptions::preset_studio_figure(128, 96);
@@ -4017,14 +4063,9 @@ mod tests {
         for (w, h) in [(640u32, 360u32), (1280u32, 720u32)] {
             let opts = PathTraceOptions::preset_sunrise_water(w, h);
             let t_init = Instant::now();
-            let mut sess = ProgressiveBakeSession::new(
-                &base_mesh,
-                Some(tex),
-                None,
-                cloud_tex.as_ref(),
-                &opts,
-            )
-            .unwrap();
+            let mut sess =
+                ProgressiveBakeSession::new(&base_mesh, Some(tex), None, cloud_tex.as_ref(), &opts)
+                    .unwrap();
             let init_ms = t_init.elapsed().as_secs_f64() * 1000.0;
 
             let t_1spp = Instant::now();

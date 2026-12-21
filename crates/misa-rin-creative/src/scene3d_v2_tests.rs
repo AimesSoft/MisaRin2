@@ -12,13 +12,13 @@ use std::f32::consts::PI;
 use glam::Vec3;
 
 use crate::{
-    compute_perspective_guide_from_camera, extract_scene3d_lt_layers, render_scene3d_frame,
-    render_scene3d_frame_interactive_into, render_scene3d_quad_view, render_scene3d_scene_graph,
-    render_scene3d_scene_graph_interactive_into, resolve_attach_anchor_matrix, Scene3dAsset,
-    Scene3dAttachAnchor, Scene3dCamera, Scene3dCompositeNode, Scene3dFaceMixer,
+    Scene3dAsset, Scene3dAttachAnchor, Scene3dCamera, Scene3dCompositeNode, Scene3dFaceMixer,
     Scene3dFacialFeatures, Scene3dFeaturePart, Scene3dFeatureSide, Scene3dGuideMode,
     Scene3dLtParams, Scene3dMaterialOverride, Scene3dNodeTransform, Scene3dRenderParams,
-    Scene3dShadingMode, Scene3dToneDotStyle,
+    Scene3dShadingMode, Scene3dToneDotStyle, compute_perspective_guide_from_camera,
+    extract_scene3d_lt_layers, render_scene3d_frame, render_scene3d_frame_interactive_into,
+    render_scene3d_quad_view, render_scene3d_scene_graph,
+    render_scene3d_scene_graph_interactive_into, resolve_attach_anchor_matrix,
 };
 
 /// 构造一个带法线、UV、可选 `style_*` Morph、可选 `"Head"` 节点的 3D 球体/人头 GLB，
@@ -394,15 +394,25 @@ fn face_mixer_limiting_presets_morph_and_parametric_fallback() {
     let morph_glb = build_procedural_head_glb(true, "HeadMorph");
     let morph_asset = Scene3dAsset::from_glb_bytes(&morph_glb, None).unwrap();
     assert!(morph_asset.has_style_morphs);
-    assert!(morph_asset.morph_target_names().contains(&"style_chibi".to_string()));
+    assert!(
+        morph_asset
+            .morph_target_names()
+            .contains(&"style_chibi".to_string())
+    );
 
     let base_params = Scene3dRenderParams::default();
     let mut chibi_params = base_params.clone();
     chibi_params.face_mixer.set_preset("chibi");
     let f_base = render_scene3d_frame(&morph_asset, None, 0, 0, &base_params, 160, 160);
     let f_chibi = render_scene3d_frame(&morph_asset, None, 0, 0, &chibi_params, 160, 160);
-    assert_ne!(f_base.canvas_argb, f_chibi.canvas_argb, "style_chibi morph should alter rendered frame");
-    assert!(f_chibi.bbox.2 > f_base.bbox.2, "style_chibi morph widens the head");
+    assert_ne!(
+        f_base.canvas_argb, f_chibi.canvas_argb,
+        "style_chibi morph should alter rendered frame"
+    );
+    assert!(
+        f_chibi.bbox.2 > f_base.bbox.2,
+        "style_chibi morph widens the head"
+    );
 
     // 2) 不含 style_* Morph 的旧资产：参数化几何风格兜底依然产生清晰自然的变化
     let plain_glb = build_procedural_head_glb(false, "HeadLegacy");
@@ -410,7 +420,10 @@ fn face_mixer_limiting_presets_morph_and_parametric_fallback() {
     assert!(!plain_asset.has_style_morphs);
     let p_base = render_scene3d_frame(&plain_asset, None, 0, 0, &base_params, 160, 160);
     let p_chibi = render_scene3d_frame(&plain_asset, None, 0, 0, &chibi_params, 160, 160);
-    assert_ne!(p_base.canvas_argb, p_chibi.canvas_argb, "parametric style fallback should deform legacy head");
+    assert_ne!(
+        p_base.canvas_argb, p_chibi.canvas_argb,
+        "parametric style fallback should deform legacy head"
+    );
 
     // 3) 向后兼容旧序列化 JSON（不含任何 V2 字段）
     let legacy_json = serde_json::json!({
@@ -435,8 +448,8 @@ fn face_mixer_limiting_presets_morph_and_parametric_fallback() {
         "guide_above_paint": true,
         "symmetry_x": false
     });
-    let decoded: Scene3dRenderParams =
-        serde_json::from_value(legacy_json).expect("legacy Scene3dRenderParams JSON must deserialize");
+    let decoded: Scene3dRenderParams = serde_json::from_value(legacy_json)
+        .expect("legacy Scene3dRenderParams JSON must deserialize");
     assert_eq!(decoded.camera.manga_perspective, 0.0);
     assert!(decoded.face_mixer.is_neutral());
     assert!(decoded.face_mixer.limit_face_mixer);
@@ -518,14 +531,23 @@ fn facial_features_left_right_isolation_reset_scale_and_head_direction() {
             max_neck_root_disp = max_neck_root_disp.max(d);
         }
     }
-    assert!(max_top_disp > 0.15, "head top should rotate strongly with Direction, got {max_top_disp}");
-    assert!(max_neck_root_disp < 0.05, "neck root should stay anchored, got {max_neck_root_disp}");
+    assert!(
+        max_top_disp > 0.15,
+        "head top should rotate strongly with Direction, got {max_top_disp}"
+    );
+    assert!(
+        max_neck_root_disp < 0.05,
+        "neck root should stay anchored, got {max_neck_root_disp}"
+    );
 
     // 4. 非均匀缩放 scale_xyz：拉宽 X 并压扁 Y
     let mut scale_params = base_params.clone();
     scale_params.facial_features.head.scale_xyz = [1.45, 0.78, 1.0];
     let f_scale = render_scene3d_frame(&asset, None, 0, 0, &scale_params, 160, 160);
-    assert!(f_scale.bbox.2 > f_base.bbox.2 + 8, "scale_xyz.x=1.45 should widen screen bbox");
+    assert!(
+        f_scale.bbox.2 > f_base.bbox.2 + 8,
+        "scale_xyz.x=1.45 should widen screen bbox"
+    );
 }
 
 // ============================================================================
@@ -552,7 +574,10 @@ fn shaders_dual_lights_pbr_shadow_map_manga_perspective_and_guide_filters() {
         p.shading_mode = mode;
         p.show_outline = false;
         let f = render_scene3d_frame(&head, None, 0, 0, &p, 128, 128);
-        assert!(f.gbuffer.hit_pixel_count() > 500, "mode={mode:?} must render hits");
+        assert!(
+            f.gbuffer.hit_pixel_count() > 500,
+            "mode={mode:?} must render hits"
+        );
         mode_frames.push((mode, f.canvas_argb));
 
         // 素白模式验证
@@ -560,11 +585,20 @@ fn shaders_dual_lights_pbr_shadow_map_manga_perspective_and_guide_filters() {
         p.show_base_texture = false;
         let f_white = render_scene3d_frame(&head, None, 0, 0, &p, 96, 96);
         let c = f_white.canvas_argb[48 * 96 + 48];
-        assert_eq!(c, 0xFFFF_FFFF, "unshaded white clay for {mode:?} must be #FFFFFF");
+        assert_eq!(
+            c, 0xFFFF_FFFF,
+            "unshaded white clay for {mode:?} must be #FFFFFF"
+        );
     }
     // Gouraud / Phong / Realistic 彼此结果不同
-    assert_ne!(mode_frames[4].1, mode_frames[5].1, "Gouraud and Phong must differ");
-    assert_ne!(mode_frames[5].1, mode_frames[6].1, "Phong and Realistic PBR must differ");
+    assert_ne!(
+        mode_frames[4].1, mode_frames[5].1,
+        "Gouraud and Phong must differ"
+    );
+    assert_ne!(
+        mode_frames[5].1, mode_frames[6].1,
+        "Phong and Realistic PBR must differ"
+    );
 
     // 2. Realistic PBR：金属度、粗糙度、自发光与半透明 opacity 生效
     let mut p_pbr = Scene3dRenderParams::default();
@@ -577,7 +611,10 @@ fn shaders_dual_lights_pbr_shadow_map_manga_perspective_and_guide_filters() {
     p_pbr.material.roughness = 0.15;
     p_pbr.material.metallic = 0.95;
     let f_metal = render_scene3d_frame(&head, None, 0, 0, &p_pbr, 128, 128);
-    assert_ne!(f_dielectric.canvas_argb, f_metal.canvas_argb, "PBR metallic/roughness must change shading");
+    assert_ne!(
+        f_dielectric.canvas_argb, f_metal.canvas_argb,
+        "PBR metallic/roughness must change shading"
+    );
 
     p_pbr.material.glow_color = [0.2, 0.8, 1.0];
     p_pbr.material.glow_strength = 0.45;
@@ -585,7 +622,10 @@ fn shaders_dual_lights_pbr_shadow_map_manga_perspective_and_guide_filters() {
     let f_glow_semi = render_scene3d_frame(&head, None, 0, 0, &p_pbr, 128, 128);
     let center_px = f_glow_semi.canvas_argb[64 * 128 + 64];
     let alpha = (center_px >> 24) & 0xFF;
-    assert!((alpha as i32 - 128).abs() <= 2, "opacity=0.5 should yield alpha≈128, got {alpha}");
+    assert!(
+        (alpha as i32 - 128).abs() <= 2,
+        "opacity=0.5 should yield alpha≈128, got {alpha}"
+    );
 
     // 3. 双平行光：关闭主光并开启蓝色副光，显著照亮画面并抬升蓝色通道
     let mut p_dark = Scene3dRenderParams::default();
@@ -604,7 +644,10 @@ fn shaders_dual_lights_pbr_shadow_map_manga_perspective_and_guide_filters() {
     let f_with_fill = render_scene3d_frame(&head, None, 0, 0, &p_fill, 128, 128);
     let c0 = f_no_light.canvas_argb[64 * 128 + 64];
     let c1 = f_with_fill.canvas_argb[64 * 128 + 64];
-    assert!((c1 & 0xFF) > (c0 & 0xFF) + 35, "blue fill light must brighten blue channel: 0x{c0:08X} -> 0x{c1:08X}");
+    assert!(
+        (c1 & 0xFF) > (c0 & 0xFF) + 35,
+        "blue fill light must brighten blue channel: 0x{c0:08X} -> 0x{c1:08X}"
+    );
 
     // 4. 局部 512×512 Shadow Map 自阴影验证
     let shadow_glb = build_shadow_caster_receiver_glb();
@@ -625,7 +668,11 @@ fn shaders_dual_lights_pbr_shadow_map_manga_perspective_and_guide_filters() {
     let f_shadowed = render_scene3d_frame(&shadow_asset, None, 0, 0, &p_sm, 160, 160);
 
     let mut darkened_pixels = 0usize;
-    for (&u, &s) in f_unshadowed.canvas_argb.iter().zip(f_shadowed.canvas_argb.iter()) {
+    for (&u, &s) in f_unshadowed
+        .canvas_argb
+        .iter()
+        .zip(f_shadowed.canvas_argb.iter())
+    {
         if (u >> 24) > 0 && (s >> 24) > 0 {
             let lu = ((u >> 16) & 0xFF) + ((u >> 8) & 0xFF) + (u & 0xFF);
             let ls = ((s >> 16) & 0xFF) + ((s >> 8) & 0xFF) + (s & 0xFF);
@@ -647,7 +694,10 @@ fn shaders_dual_lights_pbr_shadow_map_manga_perspective_and_guide_filters() {
     let mut p_mp1 = p_mp0.clone();
     p_mp1.camera.manga_perspective = 0.9;
     let f_mp1 = render_scene3d_frame(&shadow_asset, None, 0, 0, &p_mp1, 160, 160);
-    assert_ne!(f_mp0.canvas_argb, f_mp1.canvas_argb, "manga_perspective must change perspective projection");
+    assert_ne!(
+        f_mp0.canvas_argb, f_mp1.canvas_argb,
+        "manga_perspective must change perspective projection"
+    );
     // 前板在 z=+0.35（索引 4..8），漫画透视下前板在屏幕上的宽度更大
     let s0 = &f_mp0.gbuffer.surface.primitives[0].screen_xy;
     let s1 = &f_mp1.gbuffer.surface.primitives[0].screen_xy;
@@ -673,7 +723,10 @@ fn shaders_dual_lights_pbr_shadow_map_manga_perspective_and_guide_filters() {
     p_g_filtered.guide_show_center_line = false;
     p_g_filtered.guide_show_plane_break = false;
     let f_g_filtered = render_scene3d_frame(&head, None, 0, 0, &p_g_filtered, 128, 128);
-    assert_ne!(f_g_all.canvas_argb, f_g_filtered.canvas_argb, "guide sub-toggles must filter guide pixels");
+    assert_ne!(
+        f_g_all.canvas_argb, f_g_filtered.canvas_argb,
+        "guide sub-toggles must filter guide pixels"
+    );
 }
 
 // ============================================================================
@@ -694,9 +747,15 @@ fn quad_view_renders_four_distinct_synchronized_panes() {
     for (idx, buf) in [&cur, &front, &side, &top].iter().enumerate() {
         assert_eq!(buf.len(), 120 * 120);
         let hits = buf.iter().filter(|&&c| (c >> 24) > 0).count();
-        assert!(hits > 400, "quad view pane {idx} should render visible pixels, got {hits}");
+        assert!(
+            hits > 400,
+            "quad view pane {idx} should render visible pixels, got {hits}"
+        );
     }
-    assert_ne!(cur, front, "Current(32deg) and Front(0deg) panes should differ");
+    assert_ne!(
+        cur, front,
+        "Current(32deg) and Front(0deg) panes should differ"
+    );
     assert_ne!(front, side, "Front and Side panes should differ");
     assert_ne!(front, top, "Front and Top panes should differ");
 }
@@ -723,15 +782,14 @@ fn scene_graph_parent_child_attachment_hide_head_and_interactive_parity() {
     // 对比 hide_head_primitives = false 与 true：隐藏原人偶头部后像素显著变化且顶部红块消失
     let mut node_body_with_head = Scene3dCompositeNode::new(&figure);
     node_body_with_head.hide_head_primitives = false;
-    let out_with_orig_head =
-        render_scene3d_scene_graph(&[node_body_with_head], &params, 192, 192);
+    let out_with_orig_head = render_scene3d_scene_graph(&[node_body_with_head], &params, 192, 192);
 
     let mut node_body_no_head = Scene3dCompositeNode::new(&figure);
     node_body_no_head.hide_head_primitives = true;
-    let out_without_orig_head =
-        render_scene3d_scene_graph(&[node_body_no_head], &params, 192, 192);
+    let out_without_orig_head = render_scene3d_scene_graph(&[node_body_no_head], &params, 192, 192);
     assert!(
-        out_without_orig_head.gbuffer.hit_pixel_count() < out_with_orig_head.gbuffer.hit_pixel_count(),
+        out_without_orig_head.gbuffer.hit_pixel_count()
+            < out_with_orig_head.gbuffer.hit_pixel_count(),
         "hiding parent head primitives must remove original head pixels"
     );
 
@@ -819,7 +877,10 @@ fn gbuffer_lt_extraction_produces_valid_lines_vector_polylines_and_tones() {
     let center = frame.gbuffer.get(110, 110).expect("center must hit");
     assert_eq!(center.hit, 1);
     let n_len = Vec3::from_array(center.normal).length();
-    assert!((n_len - 1.0).abs() < 0.05, "G-Buffer normal should be unit length, got {n_len}");
+    assert!(
+        (n_len - 1.0).abs() < 0.05,
+        "G-Buffer normal should be unit length, got {n_len}"
+    );
 
     let lt_circle = extract_scene3d_lt_layers(&frame.gbuffer, &params, &Scene3dLtParams::default());
     assert_eq!(lt_circle.line_argb_pixels.len(), 220 * 220);
@@ -835,8 +896,14 @@ fn gbuffer_lt_extraction_produces_valid_lines_vector_polylines_and_tones() {
         .iter()
         .filter(|&&c| (c >> 24) > 0)
         .count();
-    assert!(line_px_count > 180, "LT line layer should have substantial line pixels, got {line_px_count}");
-    assert!(tone_px_count > 120, "LT tone layer should have halftone dots in shadow area, got {tone_px_count}");
+    assert!(
+        line_px_count > 180,
+        "LT line layer should have substantial line pixels, got {line_px_count}"
+    );
+    assert!(
+        tone_px_count > 120,
+        "LT tone layer should have halftone dots in shadow area, got {tone_px_count}"
+    );
     assert!(
         !lt_circle.vector_polylines.is_empty(),
         "LT must extract non-empty vector_polylines"
@@ -905,7 +972,11 @@ fn interactive_fast_render_matches_full_render_across_all_v2_features() {
         params.fill_light_enabled = true;
         params.cast_shadows = true;
         params.material.roughness = 0.32;
-        params.material.metallic = if mode == Scene3dShadingMode::Realistic { 0.65 } else { 0.0 };
+        params.material.metallic = if mode == Scene3dShadingMode::Realistic {
+            0.65
+        } else {
+            0.0
+        };
         params.material.opacity = if idx == 2 { 0.72 } else { 1.0 };
         params.material.glow_color = [0.25, 0.55, 0.9];
         params.material.glow_strength = if idx == 1 { 0.25 } else { 0.0 };

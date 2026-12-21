@@ -13,14 +13,14 @@ use serde::{Deserialize, Serialize};
 use rayon::prelude::*;
 
 use crate::scene3d::{
-    build_binned_triangles_with, clear_bbox_difference, compute_camera_matrices,
-    effective_outline_argb, evaluate_surface_pixel, finalize_prepared_frame,
-    material_opacity_alpha_u32, rasterize_band_visibility, render_scene3d_frame,
-    render_scene3d_frame_interactive_into, resolve_scene3d_dual_lights,
-    sample_argb_bilinear_premul, shade_gbuffer_pixel, shade_surface_components,
-    transform_asset_primitives_into, PreparedScene3dFrame, Scene3dAsset, Scene3dFrameOutput,
+    PreparedScene3dFrame, SCENE3D_BAND_H, SCENE3D_BAND_SCRATCH, Scene3dAsset, Scene3dFrameOutput,
     Scene3dGBuffer, Scene3dGBufferPixel, Scene3dHeadInfo, Scene3dRenderParams,
-    TransformedSurfaceCache, SCENE3D_BAND_H, SCENE3D_BAND_SCRATCH, VIS_MISS, VIS_OUTLINE,
+    TransformedSurfaceCache, VIS_MISS, VIS_OUTLINE, build_binned_triangles_with,
+    clear_bbox_difference, compute_camera_matrices, effective_outline_argb, evaluate_surface_pixel,
+    finalize_prepared_frame, material_opacity_alpha_u32, rasterize_band_visibility,
+    render_scene3d_frame, render_scene3d_frame_interactive_into, resolve_scene3d_dual_lights,
+    sample_argb_bilinear_premul, shade_gbuffer_pixel, shade_surface_components,
+    transform_asset_primitives_into,
 };
 use crate::scene3d_morph::Scene3dHeadDirection;
 use crate::scene3d_shadow::Scene3dShadowMap;
@@ -266,8 +266,7 @@ pub fn resolve_attach_anchor_matrix(
             p_norm = pivot + q.mul_vec3(p_norm - pivot);
             extra_q = q;
         }
-        let pos = hi.center
-            + (hi.right * p_norm.x + hi.up * p_norm.y + hi.forward * p_norm.z) * r;
+        let pos = hi.center + (hi.right * p_norm.x + hi.up * p_norm.y + hi.forward * p_norm.z) * r;
         let basis_mat = glam::Mat3::from_cols(
             hi.right.normalize_or_zero(),
             hi.up.normalize_or_zero(),
@@ -346,8 +345,11 @@ pub fn resolve_scene_graph_world_matrices(
         let wm = match nodes[idx].parent_index {
             Some(pidx) if pidx < nodes.len() && pidx != idx => {
                 let p_wm = solve(pidx, nodes, params, root_scale_mat, state, world_mats);
-                let anchor_mat =
-                    resolve_attach_anchor_matrix(nodes[pidx].asset, &nodes[idx].attach_anchor, params);
+                let anchor_mat = resolve_attach_anchor_matrix(
+                    nodes[pidx].asset,
+                    &nodes[idx].attach_anchor,
+                    params,
+                );
                 p_wm * anchor_mat * local_mat
             }
             _ => root_scale_mat * local_mat,
@@ -358,7 +360,14 @@ pub fn resolve_scene_graph_world_matrices(
     }
 
     for i in 0..n {
-        solve(i, nodes, params, root_scale_mat, &mut state, &mut world_mats);
+        solve(
+            i,
+            nodes,
+            params,
+            root_scale_mat,
+            &mut state,
+            &mut world_mats,
+        );
     }
     world_mats
 }

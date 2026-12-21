@@ -206,7 +206,11 @@ impl ShortcutProfile {
             .unwrap_or_default()
     }
 
-    pub(crate) fn default_keys_for(&self, id: &str, photoshop_default: &'static str) -> &'static str {
+    pub(crate) fn default_keys_for(
+        &self,
+        id: &str,
+        photoshop_default: &'static str,
+    ) -> &'static str {
         self.preset.default_keys(id, photoshop_default)
     }
 
@@ -381,7 +385,10 @@ impl CoreState {
             .map(|key| ("", key.to_string()))
     }
 
-    pub(crate) fn set_shortcut_preset(&mut self, preset: ShortcutPreset) -> Result<(), CommandError> {
+    pub(crate) fn set_shortcut_preset(
+        &mut self,
+        preset: ShortcutPreset,
+    ) -> Result<(), CommandError> {
         let mut profile = self.shortcut_profile.clone();
         profile.preset = StoredShortcutPreset::from(preset);
         profile.overrides.clear();

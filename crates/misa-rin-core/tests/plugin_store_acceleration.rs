@@ -21,9 +21,7 @@ use base64::Engine as _;
 use ed25519_dalek::{Signer, SigningKey};
 use misa_rin_core::plugin_detail::{DetailFetchRequest, PluginDetailLoader};
 use misa_rin_core::plugin_manager::PluginManager;
-use misa_rin_core::plugin_store::{
-    self, PluginMediaManifest, StoreOrigin,
-};
+use misa_rin_core::plugin_store::{self, PluginMediaManifest, StoreOrigin};
 
 /// Serialize tests that touch global `PREFERRED_ORIGIN` so parallel test threads stay deterministic.
 static STICKY_TEST_GUARD: Mutex<()> = Mutex::new(());
@@ -342,7 +340,11 @@ fn unsigned_and_badly_signed_http_nodes_are_rejected_and_fall_back() {
     wait_store_idle(&mut mgr, Duration::from_secs(5));
 
     assert!(mgr.store.loaded);
-    assert!(mgr.store.error.is_empty(), "unexpected error: {}", mgr.store.error);
+    assert!(
+        mgr.store.error.is_empty(),
+        "unexpected error: {}",
+        mgr.store.error
+    );
     assert_eq!(mgr.store.listings.len(), 1);
     assert_eq!(mgr.store.listings[0].id, "legit-plugin");
     assert_eq!(server_unsigned.hits(), 1);
@@ -470,7 +472,10 @@ fn signed_bootstrap_caches_to_disk_and_second_open_uses_swr_with_304() {
     }
 
     let hits_after_first = server.hits();
-    assert_eq!(hits_after_first, 2, "expected 1 bootstrap + 1 non-inlined icon");
+    assert_eq!(
+        hits_after_first, 2,
+        "expected 1 bootstrap + 1 non-inlined icon"
+    );
 
     // --- Second open (fresh PluginManager): 0 ms instant hydrate + 304 Not Modified ---
     {
@@ -611,7 +616,11 @@ fn detail_prefers_local_installed_files_and_caches_remote_assets_on_disk() {
     let local_plugin_dir = base.join("installed_plugin");
     let cache_dir = base.join("store_cache/detail");
     fs::create_dir_all(local_plugin_dir.join("media")).unwrap();
-    fs::write(local_plugin_dir.join("README.md"), "# Local Installed Readme\n").unwrap();
+    fs::write(
+        local_plugin_dir.join("README.md"),
+        "# Local Installed Readme\n",
+    )
+    .unwrap();
     fs::write(local_plugin_dir.join("media/shot1.png"), &png1).unwrap();
 
     // --- Part A: Installed plugin reads local README + media first (0 network requests) ---

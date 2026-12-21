@@ -6,8 +6,8 @@
 //! full-bleed `NativeView(id: reference_viewer)` fills the entire canvas below, and a minimal
 //! two-button empty state shows when no reference image is loaded.
 
-use crate::state::ReferenceWindowDraft;
 use crate::AppWindows;
+use crate::state::ReferenceWindowDraft;
 use bern::prelude::*;
 use misa_rin_protocol::misarin::{self, CanvasTool};
 

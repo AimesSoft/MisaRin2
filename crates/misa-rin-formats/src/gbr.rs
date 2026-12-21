@@ -116,7 +116,9 @@ pub(crate) fn decode_gbr_with_consumed(bytes: &[u8]) -> Result<(GbrFrame, usize)
         ));
     }
     if !matches!(bpp, 1 | 2 | 4) {
-        return Err(format!("不支持的 .gbr 每像素字节数 bpp={bpp}（仅支持 1/2/4）"));
+        return Err(format!(
+            "不支持的 .gbr 每像素字节数 bpp={bpp}（仅支持 1/2/4）"
+        ));
     }
 
     let (spacing, name_offset) = match version {
@@ -134,10 +136,7 @@ pub(crate) fn decode_gbr_with_consumed(bytes: &[u8]) -> Result<(GbrFrame, usize)
                 return Err("无效的 .gbr v2 数据：头部截断".to_string());
             }
             if &bytes[20..24] != b"GIMP" {
-                return Err(format!(
-                    "无效的 .gbr v2 魔数: {:?}",
-                    &bytes[20..24]
-                ));
+                return Err(format!("无效的 .gbr v2 魔数: {:?}", &bytes[20..24]));
             }
             let spacing = read_be_u32(bytes, 24)?;
             (spacing, 28usize)
@@ -184,7 +183,12 @@ pub(crate) fn decode_gbr_with_consumed(bytes: &[u8]) -> Result<(GbrFrame, usize)
             if all_opaque {
                 let w = width as usize;
                 let h = height as usize;
-                let corner_idxs = [0, w.saturating_sub(1), (h.saturating_sub(1)) * w, pixel_count - 1];
+                let corner_idxs = [
+                    0,
+                    w.saturating_sub(1),
+                    (h.saturating_sub(1)) * w,
+                    pixel_count - 1,
+                ];
                 let corner_avg: u32 = corner_idxs
                     .iter()
                     .map(|&idx| pixels[idx * 2] as u32)
@@ -210,10 +214,7 @@ pub(crate) fn decode_gbr_with_consumed(bytes: &[u8]) -> Result<(GbrFrame, usize)
                 let g = px[1];
                 let b = px[2];
                 let a = px[3];
-                let argb = ((a as u32) << 24)
-                    | ((r as u32) << 16)
-                    | ((g as u32) << 8)
-                    | (b as u32);
+                let argb = ((a as u32) << 24) | ((r as u32) << 16) | ((g as u32) << 8) | (b as u32);
                 rgba_out.push(argb);
                 if all_opaque {
                     let luma = (0.299 * r as f64 + 0.587 * g as f64 + 0.114 * b as f64)
@@ -343,7 +344,14 @@ pub fn decode_gih(bytes: &[u8]) -> Result<GihBrush, String> {
 mod tests {
     use super::*;
 
-    fn build_gbr_v2(name: &str, width: u32, height: u32, bpp: u32, spacing: u32, pixels: &[u8]) -> Vec<u8> {
+    fn build_gbr_v2(
+        name: &str,
+        width: u32,
+        height: u32,
+        bpp: u32,
+        spacing: u32,
+        pixels: &[u8],
+    ) -> Vec<u8> {
         let mut name_bytes = name.as_bytes().to_vec();
         name_bytes.push(0);
         let header_size = 28 + name_bytes.len() as u32;
@@ -408,23 +416,17 @@ mod tests {
         let raw = build_gbr_v2("Color Tip", 2, 1, 4, 20, &pixels);
         let frame = decode_gbr(&raw).expect("decode 4bpp transparent");
         assert_eq!(frame.alpha, vec![128, 255]);
-        assert_eq!(
-            frame.rgba,
-            Some(vec![0x80FF_0000, 0xFF00_FF00])
-        );
+        assert_eq!(frame.rgba, Some(vec![0x80FF_0000, 0xFF00_FF00]));
 
         // 全 alpha=255 时用 255 - luma 生成遮罩
         let opaque_pixels = vec![
             255, 255, 255, 255, // 白 -> alpha 0
-            0, 0, 0, 255,       // 黑 -> alpha 255
+            0, 0, 0, 255, // 黑 -> alpha 255
         ];
         let raw2 = build_gbr_v2("Opaque Mask", 2, 1, 4, 10, &opaque_pixels);
         let frame2 = decode_gbr(&raw2).expect("decode 4bpp opaque");
         assert_eq!(frame2.alpha, vec![0, 255]);
-        assert_eq!(
-            frame2.rgba,
-            Some(vec![0xFFFF_FFFF, 0xFF00_0000])
-        );
+        assert_eq!(frame2.rgba, Some(vec![0xFFFF_FFFF, 0xFF00_0000]));
     }
 
     #[test]

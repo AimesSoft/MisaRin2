@@ -6,8 +6,8 @@
 //! - `plugin_generic_modal`: declarative modal UI driven by third-party external JS plugins
 //! - `bedrock_actions_modal`: 1:1 MisaRin1 split pose & animation browser with live 3D preview
 
-use crate::state::{Floating3dWindowDraft, PluginManagerTab, StudioDraft};
 use crate::AppWindows;
+use crate::state::{Floating3dWindowDraft, PluginManagerTab, StudioDraft};
 use bern::prelude::*;
 use misa_rin_protocol::misarin::{self, PluginModalFieldKind, PluginSource};
 

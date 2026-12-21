@@ -3,27 +3,27 @@ use std::fs;
 use std::path::PathBuf;
 
 use misa_rin_formats::brush_library::{
-    convert_abr_bytes_to_mrb, rasterize_brush_shape, BrushLibrary, BrushLocalizationTable,
-    BrushPackageCodec, BrushPreset, BrushShape, BrushShapeFileType, BrushShapeLibrary,
-    DEFAULT_BUILTIN_BRUSH_FILES,
+    BrushLibrary, BrushLocalizationTable, BrushPackageCodec, BrushPreset, BrushShape,
+    BrushShapeFileType, BrushShapeLibrary, DEFAULT_BUILTIN_BRUSH_FILES, convert_abr_bytes_to_mrb,
+    rasterize_brush_shape,
 };
 use misa_rin_formats::color_range::{
     count_layer_colors, count_unique_colors_rgba, reduce_color_range,
 };
 use misa_rin_formats::export::{
-    apply_edge_softening_rgba, decode_bitmap_image, decode_bitmap_or_svg, encode_png_rgba,
-    encode_webp_rgba, export_document, export_to_svg, import_image_as_document, rasterize_svg,
-    resize_rgba, BitmapFormat, ExportMode, ExportOptions, ResampleFilter,
+    BitmapFormat, ExportMode, ExportOptions, ResampleFilter, apply_edge_softening_rgba,
+    decode_bitmap_image, decode_bitmap_or_svg, encode_png_rgba, encode_webp_rgba, export_document,
+    export_to_svg, import_image_as_document, rasterize_svg, resize_rgba,
 };
 use misa_rin_formats::palette::{
-    build_gradient_palette_from_primary, default_builtin_palette_library, export_palette,
-    extract_palette_from_rgba, import_palette, parse_palette_library_json,
-    serialize_palette_library_json, PaletteColor, PaletteFormat,
+    PaletteColor, PaletteFormat, build_gradient_palette_from_primary,
+    default_builtin_palette_library, export_palette, extract_palette_from_rgba, import_palette,
+    parse_palette_library_json, serialize_palette_library_json,
 };
 use misa_rin_formats::preferences::{
-    AppPreferences, BucketSwallowColorLineMode, LocaleOverride, PenStrokeSliderRange, SprayMode,
-    StrokePressureProfile, ThemeMode, WorkspaceLayoutPreference, COLOR_LINE_PRESETS,
-    PREFERENCES_V45_BYTE_LEN, PREFERENCES_V46_BYTE_LEN, PREFERENCES_VERSION,
+    AppPreferences, BucketSwallowColorLineMode, COLOR_LINE_PRESETS, LocaleOverride,
+    PREFERENCES_V45_BYTE_LEN, PREFERENCES_V46_BYTE_LEN, PREFERENCES_VERSION, PenStrokeSliderRange,
+    SprayMode, StrokePressureProfile, ThemeMode, WorkspaceLayoutPreference,
 };
 use misa_rin_formats::project_store::{ProjectStore, RecentProjectsIndex};
 use misa_rin_formats::psd_export::{export_psd_bytes, import_psd_bytes};
@@ -33,7 +33,7 @@ use misa_rin_formats::rin::{
     PerspectiveGuideState, PointF, ProjectDocument, RIN_MAGIC,
 };
 use misa_rin_formats::sai2::{
-    export_sai2_bytes, import_sai2_bytes, Sai2Codec, Sai2LayerData, SAI2_MAGIC,
+    SAI2_MAGIC, Sai2Codec, Sai2LayerData, export_sai2_bytes, import_sai2_bytes,
 };
 
 fn workspace_assets_dir() -> PathBuf {
@@ -174,7 +174,8 @@ fn rin_v10_full_roundtrip_and_summary() {
     assert_eq!(&encoded[..7], RIN_MAGIC);
     assert_eq!(u16::from_be_bytes([encoded[7], encoded[8]]), 10);
 
-    let decoded = rin::decode(&encoded, Some("/tmp/test.rin".to_string())).expect("decode .rin v10");
+    let decoded =
+        rin::decode(&encoded, Some("/tmp/test.rin".to_string())).expect("decode .rin v10");
     assert_eq!(decoded.id, doc.id);
     assert_eq!(decoded.name, doc.name);
     assert_eq!(decoded.created_at_micros, doc.created_at_micros);
@@ -347,7 +348,10 @@ fn rin_v4_legacy_decode_compatibility() {
     assert_eq!(decoded.settings.width, 640.0);
     assert_eq!(decoded.layers.len(), 1);
     assert_eq!(decoded.layers[0].bitmap_left, Some(0));
-    assert_eq!(decoded.layers[0].bitmap.as_deref(), Some(&[255, 0, 0, 255][..]));
+    assert_eq!(
+        decoded.layers[0].bitmap.as_deref(),
+        Some(&[255, 0, 0, 255][..])
+    );
     assert!(decoded.perspective_guide.is_some());
 }
 
@@ -380,10 +384,12 @@ fn project_store_save_list_recent_cleanup_and_batch_delete() {
     recent_idx.touch("/nonexistent/stale_project.rin").unwrap();
     let recent = store.list_recent_projects().expect("list recent");
     assert_eq!(recent.len(), 2);
-    assert!(recent_idx
-        .entries()
-        .iter()
-        .all(|e| e.path != "/nonexistent/stale_project.rin"));
+    assert!(
+        recent_idx
+            .entries()
+            .iter()
+            .all(|e| e.path != "/nonexistent/stale_project.rin")
+    );
 
     // 按字节阈值清理（保护 p2，仅删 p1）
     let p2_size = fs::metadata(&p2).unwrap().len();
@@ -487,7 +493,10 @@ fn sai2_dpcm_and_multilayer_roundtrip() {
     assert_eq!(imported.layers.len(), 2);
     assert_eq!(imported.layers[0].name, "底层背景");
     assert_eq!(imported.layers[1].name, "正片叠底阴影");
-    assert_eq!(imported.layers[1].blend_mode, CanvasLayerBlendMode::Multiply);
+    assert_eq!(
+        imported.layers[1].blend_mode,
+        CanvasLayerBlendMode::Multiply
+    );
     assert!(imported.layers[1].clipping_mask);
     assert!((imported.layers[1].opacity - 0.6).abs() < 0.02);
 
@@ -583,11 +592,17 @@ fn psd_export_and_reimport_roundtrip() {
     assert_eq!(reimported.layers.len(), 2);
     assert_eq!(reimported.layers[0].name, "背景底色");
     assert_eq!(reimported.layers[1].name, "高光叠加层 ✨");
-    assert_eq!(reimported.layers[1].blend_mode, CanvasLayerBlendMode::Screen);
+    assert_eq!(
+        reimported.layers[1].blend_mode,
+        CanvasLayerBlendMode::Screen
+    );
     assert!(reimported.layers[1].clipping_mask);
     assert!(!reimported.layers[1].visible);
     assert!((reimported.layers[1].opacity - 0.5).abs() < 0.02);
-    assert_eq!(reimported.layers[1].bitmap.as_deref(), Some(fg_bmp.as_slice()));
+    assert_eq!(
+        reimported.layers[1].bitmap.as_deref(),
+        Some(fg_bmp.as_slice())
+    );
 }
 
 // =========================================================================
@@ -1002,7 +1017,11 @@ fn webp_lossless_and_lossy_alpha_and_quality_compression() {
     let webp_q30 = encode_webp_rgba(&rgba, w, h, false, 30).expect("encode lossy webp q30");
     assert_eq!(&webp_q90[..4], b"RIFF");
     assert_eq!(&webp_q90[8..12], b"WEBP");
-    assert_eq!(&webp_q90[12..16], b"VP8X", "含透明通道时应写出 VP8X 扩展容器");
+    assert_eq!(
+        &webp_q90[12..16],
+        b"VP8X",
+        "含透明通道时应写出 VP8X 扩展容器"
+    );
     assert_eq!(&webp_q30[..4], b"RIFF");
     assert_eq!(&webp_q30[8..12], b"WEBP");
 
@@ -1013,7 +1032,11 @@ fn webp_lossless_and_lossy_alpha_and_quality_compression() {
         let alpha_at = |x: u32, y: u32| dec.rgba[((y * w + x) * 4 + 3) as usize];
         assert_eq!(alpha_at(10, 10), 0, "{label} 全透明区域 Alpha 应保持 0");
         assert_eq!(alpha_at(64, 64), 128, "{label} 半透明区域 Alpha 应精确保留");
-        assert_eq!(alpha_at(110, 110), 255, "{label} 全不透明区域 Alpha 应保持 255");
+        assert_eq!(
+            alpha_at(110, 110),
+            255,
+            "{label} 全不透明区域 Alpha 应保持 255"
+        );
     }
 
     assert!(
@@ -1041,7 +1064,11 @@ fn webp_lossless_and_lossy_alpha_and_quality_compression() {
         px[3] = 255;
     }
     let webp_opaque = encode_webp_rgba(&opaque, w, h, false, 75).expect("encode opaque lossy webp");
-    assert_eq!(&webp_opaque[12..16], b"VP8 ", "全不透明有损 WebP 应使用紧凑 VP8 布局");
+    assert_eq!(
+        &webp_opaque[12..16],
+        b"VP8 ",
+        "全不透明有损 WebP 应使用紧凑 VP8 布局"
+    );
     let dec_opaque = decode_bitmap_image(&webp_opaque).expect("decode opaque lossy webp");
     assert_eq!((dec_opaque.width, dec_opaque.height), (w, h));
     assert!(dec_opaque.rgba.chunks_exact(4).all(|px| px[3] == 255));
@@ -1473,12 +1500,8 @@ fn builtin_brushes_never_duplicate_analytical_shapes_and_heal_stale_cache() {
     let user_root = temp_test_dir("brush_no_circle_2");
 
     // 1. Embedded/WASM-style load (`user_root_dir = None` -> `register_embedded_shape` path)
-    let mut embedded_lib = BrushLibrary::load(
-        &assets.join("brushes"),
-        &assets.join("brush_shapes"),
-        None,
-    )
-    .unwrap();
+    let mut embedded_lib =
+        BrushLibrary::load(&assets.join("brushes"), &assets.join("brush_shapes"), None).unwrap();
     // 2. Native load (`user_root_dir = Some(...)`)
     let native_lib = BrushLibrary::load(
         &assets.join("brushes"),
@@ -1588,4 +1611,3 @@ fn appearance_tuning_canvas_filter_mode_persistence_and_compat() {
         assert_eq!(back.canvas_filter_mode, mode);
     }
 }
-

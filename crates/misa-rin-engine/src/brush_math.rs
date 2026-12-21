@@ -924,9 +924,8 @@ impl EllipticalTipMask {
 /// Deterministic fast 2D integer hash returning a uniform value in `[0.0, 1.0)`.
 #[inline(always)]
 pub fn pixel_rand01(x: u32, y: u32, seed: u32) -> f32 {
-    let mut h = x.wrapping_mul(0x9E37_79B1)
-        ^ y.wrapping_mul(0x85EB_CA77)
-        ^ seed.wrapping_mul(0xC2B2_AE3D);
+    let mut h =
+        x.wrapping_mul(0x9E37_79B1) ^ y.wrapping_mul(0x85EB_CA77) ^ seed.wrapping_mul(0xC2B2_AE3D);
     h ^= h >> 16;
     h = h.wrapping_mul(0x7FEB_352D);
     h ^= h >> 15;
@@ -1174,7 +1173,11 @@ pub fn compute_tilt_direction(x_tilt_deg: f64, y_tilt_deg: f64, offset_deg: f64)
 #[inline]
 fn wrap_unit(v: f64) -> f64 {
     let r = v.rem_euclid(1.0);
-    if r >= 1.0 { 0.0 } else { r }
+    if r >= 1.0 {
+        0.0
+    } else {
+        r
+    }
 }
 
 #[inline]
@@ -1548,9 +1551,21 @@ impl PatternTextureMode {
 /// 将归一化 RGB (`0.0..=1.0`) 转换为 HSV（`H` in `0.0..360.0`, `S/V` in `0.0..=1.0`）。
 #[inline]
 pub fn rgb_to_hsv(r: f32, g: f32, b: f32) -> (f32, f32, f32) {
-    let r = if r.is_finite() { r.clamp(0.0, 1.0) } else { 0.0 };
-    let g = if g.is_finite() { g.clamp(0.0, 1.0) } else { 0.0 };
-    let b = if b.is_finite() { b.clamp(0.0, 1.0) } else { 0.0 };
+    let r = if r.is_finite() {
+        r.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let g = if g.is_finite() {
+        g.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let b = if b.is_finite() {
+        b.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
 
     let max = r.max(g).max(b);
     let min = r.min(g).min(b);
@@ -1579,12 +1594,24 @@ pub fn rgb_to_hsv(r: f32, g: f32, b: f32) -> (f32, f32, f32) {
 pub fn hsv_to_rgb(h: f32, s: f32, v: f32) -> (f32, f32, f32) {
     let h = if h.is_finite() {
         let wrapped = h.rem_euclid(360.0);
-        if wrapped >= 360.0 { 0.0 } else { wrapped }
+        if wrapped >= 360.0 {
+            0.0
+        } else {
+            wrapped
+        }
     } else {
         0.0
     };
-    let s = if s.is_finite() { s.clamp(0.0, 1.0) } else { 0.0 };
-    let v = if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 };
+    let s = if s.is_finite() {
+        s.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let v = if v.is_finite() {
+        v.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
 
     if s <= 1e-6 {
         return (v, v, v);
@@ -1624,9 +1651,21 @@ pub fn apply_hsv_jitter(
     sat_delta: f32,
     val_delta: f32,
 ) -> u32 {
-    let dh = if hue_delta_deg.is_finite() { hue_delta_deg } else { 0.0 };
-    let ds = if sat_delta.is_finite() { sat_delta } else { 0.0 };
-    let dv = if val_delta.is_finite() { val_delta } else { 0.0 };
+    let dh = if hue_delta_deg.is_finite() {
+        hue_delta_deg
+    } else {
+        0.0
+    };
+    let ds = if sat_delta.is_finite() {
+        sat_delta
+    } else {
+        0.0
+    };
+    let dv = if val_delta.is_finite() {
+        val_delta
+    } else {
+        0.0
+    };
     if dh.abs() <= 1e-6 && ds.abs() <= 1e-6 && dv.abs() <= 1e-6 {
         return color_argb;
     }

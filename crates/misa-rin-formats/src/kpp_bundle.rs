@@ -13,8 +13,8 @@ use std::io::{Cursor, Read};
 use std::path::Path;
 
 use crate::kpp::{
-    convert_kpp_bytes_to_mrb_with_resources, extract_resource_basename, KppImportResult,
-    PresetExternalResources,
+    KppImportResult, PresetExternalResources, convert_kpp_bytes_to_mrb_with_resources,
+    extract_resource_basename,
 };
 use crate::myb::convert_myb_bytes_to_mrb;
 
@@ -56,8 +56,8 @@ pub fn import_kpp_bundle_bytes(
     }
 
     let cursor = Cursor::new(bundle_bytes);
-    let mut archive = zip::ZipArchive::new(cursor)
-        .map_err(|e| format!("无法解压 .bundle ZIP 包: {e}"))?;
+    let mut archive =
+        zip::ZipArchive::new(cursor).map_err(|e| format!("无法解压 .bundle ZIP 包: {e}"))?;
 
     let mut resources = PresetExternalResources::new();
     let mut patterns: Vec<(String, Vec<u8>)> = Vec::new();
@@ -248,7 +248,8 @@ mod tests {
             zip.write_all(&gbr).unwrap();
             zip.start_file("patterns/BundlePaper.pat", opts).unwrap();
             zip.write_all(&pat).unwrap();
-            zip.start_file("paintoppresets/Bundle_Chalk.kpp", opts).unwrap();
+            zip.start_file("paintoppresets/Bundle_Chalk.kpp", opts)
+                .unwrap();
             zip.write_all(&kpp).unwrap();
             zip.start_file("paintoppresets/Simple.myb", opts).unwrap();
             zip.write_all(myb).unwrap();

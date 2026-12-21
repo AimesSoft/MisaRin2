@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 use misa_rin_core::{
+    MisaRinEngine,
     core_state::{
         DEVICE_STYLUS, GESTURE_PENCIL_DOUBLE_TAP, GESTURE_PINCH_PAN_ROTATE,
         GESTURE_TWO_FINGER_FLICK_RESET, GESTURE_TWO_FINGER_TAP_UNDO, POINTER_DOWN, POINTER_MOVE,
@@ -12,7 +13,6 @@ use misa_rin_core::{
     },
     misarin_bridge_canvas_dimensions, misarin_bridge_gesture, misarin_bridge_overlay_json,
     misarin_bridge_pointer_event, misarin_bridge_render_composite_rgba, misarin_bridge_revision,
-    MisaRinEngine,
 };
 use misa_rin_protocol::misarin::{
     self, BakePreset, BakeResolution, BedrockModelKind, BedrockViewMode, BitmapExportFormat,
@@ -52,7 +52,10 @@ fn test_startup_loads_all_builtin_assets_and_protocol_descriptor() {
             state.brush_shapes.len() >= 4,
             "笔尖列表应包含 4 个内置笔尖及内置笔刷附带的自定义笔尖"
         );
-        assert!(!state.plugins.has_installed_plugins, "本体启动默认不含预装 3D 插件");
+        assert!(
+            !state.plugins.has_installed_plugins,
+            "本体启动默认不含预装 3D 插件"
+        );
         assert_eq!(state.bedrock.animations.len(), 0);
     }
 
@@ -70,7 +73,11 @@ fn test_startup_loads_all_builtin_assets_and_protocol_descriptor() {
         .unwrap();
 
     let state = engine.state();
-    assert_eq!(state.bedrock.animations.len(), 42, "安装插件后应热重载全部 42 组 Bedrock 姿势与动画");
+    assert_eq!(
+        state.bedrock.animations.len(),
+        42,
+        "安装插件后应热重载全部 42 组 Bedrock 姿势与动画"
+    );
     // Compare the actual load order and names, including the gold preset.
     let manifest = fixtures.join("cube-3d-text/assets/materials/index.json");
     let indexed: Vec<String> = serde_json::from_slice(&fs::read(manifest).unwrap()).unwrap();
@@ -118,7 +125,9 @@ fn test_native_bridge_stylus_stroke_composite_undo_redo_and_gestures() {
     engine
         .new_canvas_with_options("测试画布".into(), 128, 128, 0xFFFF_FFFFu32 as i64)
         .unwrap();
-    engine.set_primary_color_argb(0xFFFF_0000u32 as i64).unwrap();
+    engine
+        .set_primary_color_argb(0xFFFF_0000u32 as i64)
+        .unwrap();
     engine.set_pen_size(12.0).unwrap();
     engine.select_tool(CanvasTool::Pen).unwrap();
 
@@ -131,19 +140,59 @@ fn test_native_bridge_stylus_stroke_composite_undo_redo_and_gestures() {
 
     // Simulate stylus down -> move -> up across center.
     assert_eq!(
-        misarin_bridge_pointer_event(POINTER_DOWN, 20.0, 64.0, 0.8, 0.1, -0.1, DEVICE_STYLUS, 0, 10.0),
+        misarin_bridge_pointer_event(
+            POINTER_DOWN,
+            20.0,
+            64.0,
+            0.8,
+            0.1,
+            -0.1,
+            DEVICE_STYLUS,
+            0,
+            10.0
+        ),
         1
     );
     assert_eq!(
-        misarin_bridge_pointer_event(POINTER_MOVE, 64.0, 64.0, 0.9, 0.1, -0.1, DEVICE_STYLUS, 0, 20.0),
+        misarin_bridge_pointer_event(
+            POINTER_MOVE,
+            64.0,
+            64.0,
+            0.9,
+            0.1,
+            -0.1,
+            DEVICE_STYLUS,
+            0,
+            20.0
+        ),
         1
     );
     assert_eq!(
-        misarin_bridge_pointer_event(POINTER_MOVE, 108.0, 64.0, 0.7, 0.1, -0.1, DEVICE_STYLUS, 0, 30.0),
+        misarin_bridge_pointer_event(
+            POINTER_MOVE,
+            108.0,
+            64.0,
+            0.7,
+            0.1,
+            -0.1,
+            DEVICE_STYLUS,
+            0,
+            30.0
+        ),
         1
     );
     assert_eq!(
-        misarin_bridge_pointer_event(POINTER_UP, 108.0, 64.0, 0.0, 0.0, 0.0, DEVICE_STYLUS, 0, 40.0),
+        misarin_bridge_pointer_event(
+            POINTER_UP,
+            108.0,
+            64.0,
+            0.0,
+            0.0,
+            0.0,
+            DEVICE_STYLUS,
+            0,
+            40.0
+        ),
         1
     );
 
@@ -170,7 +219,10 @@ fn test_native_bridge_stylus_stroke_composite_undo_redo_and_gestures() {
         .chunks_exact(4)
         .filter(|px| px[0] > 200 && px[1] < 80 && px[2] < 80 && px[3] > 200)
         .count();
-    assert!(red_pixels > 50, "笔触合成后应存在红色像素，实际={red_pixels}");
+    assert!(
+        red_pixels > 50,
+        "笔触合成后应存在红色像素，实际={red_pixels}"
+    );
 
     // Wake engine and verify stylus diagnostic log & undo count updated.
     engine.wake();
@@ -238,7 +290,9 @@ fn test_native_bridge_stylus_stroke_composite_undo_redo_and_gestures() {
 
     // Overlay JSON check (with selection + 2-point perspective + curve pen + free transform).
     engine.select_all().unwrap();
-    engine.set_perspective_mode(PerspectiveMode::TwoPoint).unwrap();
+    engine
+        .set_perspective_mode(PerspectiveMode::TwoPoint)
+        .unwrap();
     engine.curve_pen_add_point(10.0, 10.0, 1.0).unwrap();
     engine.begin_free_transform().unwrap();
 
@@ -248,8 +302,18 @@ fn test_native_bridge_stylus_stroke_composite_undo_redo_and_gestures() {
     let got = misarin_bridge_overlay_json(json_buf.as_mut_ptr(), json_buf.len());
     assert_eq!(got as usize, json_buf.len());
     let overlay_val: serde_json::Value = serde_json::from_slice(&json_buf).unwrap();
-    assert!(!overlay_val["selection_polygons"].as_array().unwrap().is_empty());
-    assert!(!overlay_val["perspective"]["lines"].as_array().unwrap().is_empty());
+    assert!(
+        !overlay_val["selection_polygons"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        !overlay_val["perspective"]["lines"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
     assert_eq!(overlay_val["free_transform"]["active"], true);
     assert_eq!(overlay_val["curve_points"].as_array().unwrap().len(), 1);
 
@@ -276,7 +340,8 @@ fn test_layers_27_blend_modes_clipping_merge_and_all_filters() {
                 let r = ((x * 4) & 0xff) as u32;
                 let g_ch = ((y * 4) & 0xff) as u32;
                 let b = (((x + y) * 2) & 0xff) as u32;
-                doc.layers[idx].pixels_mut()[y * 64 + x] = 0xFF00_0000 | (r << 16) | (g_ch << 8) | b;
+                doc.layers[idx].pixels_mut()[y * 64 + x] =
+                    0xFF00_0000 | (r << 16) | (g_ch << 8) | b;
             }
         }
         doc.mark_changed(true);
@@ -316,9 +381,13 @@ fn test_layers_27_blend_modes_clipping_merge_and_all_filters() {
 
     engine.add_layer().unwrap();
     let top_id = engine.state().selected_layer_id.clone();
-    engine.set_primary_color_argb(0xFF40_80C0u32 as i64).unwrap();
+    engine
+        .set_primary_color_argb(0xFF40_80C0u32 as i64)
+        .unwrap();
     engine.fill_layer(top_id.clone()).unwrap();
-    engine.set_layer_clipping_mask(top_id.clone(), true).unwrap();
+    engine
+        .set_layer_clipping_mask(top_id.clone(), true)
+        .unwrap();
     engine.set_layer_opacity(top_id.clone(), 0.75).unwrap();
     for mode in all_modes {
         engine.set_layer_blend_mode(top_id.clone(), mode).unwrap();
@@ -381,7 +450,9 @@ fn test_manga_text_horizontal_vertical_and_rasterize() {
     engine
         .new_canvas_with_options("文本测试".into(), 256, 256, 0xFFFF_FFFFu32 as i64)
         .unwrap();
-    engine.set_primary_color_argb(0xFF00_0000u32 as i64).unwrap();
+    engine
+        .set_primary_color_argb(0xFF00_0000u32 as i64)
+        .unwrap();
 
     // Horizontal text with stroke
     let mut draft = engine.state().text_tool.clone();
@@ -420,7 +491,11 @@ fn test_manga_text_horizontal_vertical_and_rasterize() {
         let core = engine.shared_core();
         let g = core.lock().unwrap();
         let layer = g.active_doc().selected_layer().unwrap();
-        let non_empty = layer.pixels.iter().filter(|&&px| ((px >> 24) & 0xff) > 0).count();
+        let non_empty = layer
+            .pixels
+            .iter()
+            .filter(|&&px| ((px >> 24) & 0xff) > 0)
+            .count();
         assert!(non_empty > 20, "文本图层像素应非空，实际={non_empty}");
     }
 
@@ -447,7 +522,9 @@ fn test_all_file_formats_rin_sai2_psd_png_webp_svg() {
     engine
         .new_canvas_with_options("导出测试".into(), 64, 64, 0xFFFF_FFFFu32 as i64)
         .unwrap();
-    engine.set_primary_color_argb(0xFF22_88EEu32 as i64).unwrap();
+    engine
+        .set_primary_color_argb(0xFF22_88EEu32 as i64)
+        .unwrap();
     let sel_id = engine.state().selected_layer_id.clone();
     engine.fill_layer(sel_id).unwrap();
 
@@ -577,7 +654,9 @@ fn test_bedrock_3d_realtime_cycles_bake_and_cube3d_art_text() {
     assert!(fs::read(&bake_png_path).unwrap().starts_with(b"\x89PNG"));
 
     // Cube 3D Art Text preview, material preset, canvas insertion, and PNG/OBJ/GLB export
-    engine.cube3d_apply_material_preset("crystal".into()).unwrap();
+    engine
+        .cube3d_apply_material_preset("crystal".into())
+        .unwrap();
     engine.cube3d_render_preview().unwrap();
     let cube_url = engine.state().cube3d.preview_url.url.clone();
     let cube_png = bern::files::read_served(&cube_url).expect("Cube 3D 预览 PNG 应可读");
@@ -592,13 +671,22 @@ fn test_bedrock_3d_realtime_cycles_bake_and_cube3d_art_text() {
     let png_path = dir.join("text.png");
     let ws_path = dir.join("workspace.json");
     engine
-        .cube3d_export_file(CubeExportFormat::Obj, obj_path.to_string_lossy().into_owned())
+        .cube3d_export_file(
+            CubeExportFormat::Obj,
+            obj_path.to_string_lossy().into_owned(),
+        )
         .unwrap();
     engine
-        .cube3d_export_file(CubeExportFormat::Glb, glb_path.to_string_lossy().into_owned())
+        .cube3d_export_file(
+            CubeExportFormat::Glb,
+            glb_path.to_string_lossy().into_owned(),
+        )
         .unwrap();
     engine
-        .cube3d_export_file(CubeExportFormat::Png, png_path.to_string_lossy().into_owned())
+        .cube3d_export_file(
+            CubeExportFormat::Png,
+            png_path.to_string_lossy().into_owned(),
+        )
         .unwrap();
     engine
         .cube3d_export_workspace_json(ws_path.to_string_lossy().into_owned())
@@ -675,7 +763,14 @@ fn test_scalar_dialog_bindings_roundtrip_for_all_six_panels() {
         .unwrap();
     engine.set_brush_draft_hollow(true, 0.42, true).unwrap();
     engine
-        .set_brush_draft_screentone(true, misarin::BrushShapeKind::Square, 14.0, 0.55, 60.0, 0.25)
+        .set_brush_draft_screentone(
+            true,
+            misarin::BrushShapeKind::Square,
+            14.0,
+            0.55,
+            60.0,
+            0.25,
+        )
         .unwrap();
     engine.save_brush_draft().unwrap();
     let saved_id = engine.state().selected_brush_id.clone();
@@ -701,7 +796,10 @@ fn test_scalar_dialog_bindings_roundtrip_for_all_six_panels() {
 
     // 3. Manga Text 10+ scalar attributes -> create & update layer
     engine
-        .set_text_tool_content("竖排台词验证".into(), engine.state().text_tool.font_family.clone())
+        .set_text_tool_content(
+            "竖排台词验证".into(),
+            engine.state().text_tool.font_family.clone(),
+        )
         .unwrap();
     engine
         .set_text_tool_style(
@@ -718,7 +816,10 @@ fn test_scalar_dialog_bindings_roundtrip_for_all_six_panels() {
         .unwrap();
     engine.create_or_update_text_layer().unwrap();
     assert_eq!(engine.state().text_tool.text, "竖排台词验证");
-    assert_eq!(engine.state().text_tool.orientation, TextOrientation::Vertical);
+    assert_eq!(
+        engine.state().text_tool.orientation,
+        TextOrientation::Vertical
+    );
     assert!(engine.state().text_tool.stroke_enabled);
 
     // 4. Export full scalar params (2x PNG with edge softening + SVG vector)
@@ -773,14 +874,7 @@ fn test_scalar_dialog_bindings_roundtrip_for_all_six_panels() {
         .cube3d_set_active_text_font("HI".into(), font_id)
         .unwrap();
     engine
-        .cube3d_set_active_geometry(
-            1.5,
-            0.6,
-            0.08,
-            0.1,
-            0.45,
-            misarin::CubeOverlayKind::Toon,
-        )
+        .cube3d_set_active_geometry(1.5, 0.6, 0.08, 0.1, 0.45, misarin::CubeOverlayKind::Toon)
         .unwrap();
     engine
         .cube3d_set_active_transform(1.0, -0.5, 0.25, 10.0, -15.0, 5.0)
@@ -838,7 +932,9 @@ fn test_topbar_protocol_fields_pos_commands_and_precision() {
     assert_eq!(engine.state().tools.pen_size_label, "12");
 
     // 2. Logarithmic pos commands & step commands across pen / eraser / spray.
-    engine.set_pen_slider_range(misarin::StrokeSliderRange::Compact).unwrap();
+    engine
+        .set_pen_slider_range(misarin::StrokeSliderRange::Compact)
+        .unwrap();
     engine.set_pen_size_pos(0.0).unwrap();
     assert_eq!(engine.state().tools.pen_size, 1.0);
     assert_eq!(engine.state().tools.pen_size_pos, 0.0);
@@ -849,10 +945,15 @@ fn test_topbar_protocol_fields_pos_commands_and_precision() {
     assert_eq!(engine.state().tools.pen_size, 58.5);
     assert_eq!(engine.state().tools.pen_size_label, "58.5");
 
-    engine.set_eraser_slider_range(misarin::StrokeSliderRange::Medium).unwrap();
+    engine
+        .set_eraser_slider_range(misarin::StrokeSliderRange::Medium)
+        .unwrap();
     engine.set_eraser_size_pos(50.0).unwrap();
     let mid_eraser = engine.state().tools.eraser_size;
-    assert!(mid_eraser > 15.0 && mid_eraser < 30.0, "log mid of 1..500 should be ~22.5, got {mid_eraser}");
+    assert!(
+        mid_eraser > 15.0 && mid_eraser < 30.0,
+        "log mid of 1..500 should be ~22.5, got {mid_eraser}"
+    );
     engine.step_eraser_size(2.0).unwrap();
     assert_eq!(engine.state().tools.eraser_size, mid_eraser + 2.0);
 
@@ -985,30 +1086,47 @@ fn brush_shortcuts_select_adjacent_sizes_and_retain_bindings() {
         engine.set_eraser_size(1.5).unwrap();
         engine.step_brush_preset(false).unwrap();
         assert_eq!(engine.state().tools.eraser_size, 1.0);
-        engine.open_dialog(misarin::DialogKind::Preferences).unwrap();
-        engine.set_preferences_tab(misarin::PreferencesTab::Shortcuts).unwrap();
+        engine
+            .open_dialog(misarin::DialogKind::Preferences)
+            .unwrap();
+        engine
+            .set_preferences_tab(misarin::PreferencesTab::Shortcuts)
+            .unwrap();
         engine.set_shortcut_query("]".into()).unwrap();
         assert_eq!(engine.state().preferences.shortcut_entries.len(), 1);
-        engine.set_shortcut("brush_larger".into(), "b".into()).unwrap();
+        engine
+            .set_shortcut("brush_larger".into(), "b".into())
+            .unwrap();
         assert!(!engine.state().preferences.shortcut_conflict.is_empty());
         assert_eq!(engine.state().keymap.brush_larger, "]");
         engine.reassign_shortcut().unwrap();
         assert_eq!(engine.state().keymap.brush_larger, "b");
         assert!(engine.state().keymap.tool_pen.is_empty());
-        engine.set_shortcut("brush_larger".into(), "Shift+9".into()).unwrap();
-        engine.set_brush_drag(misarin::BrushDragBinding::ShiftAlt).unwrap();
+        engine
+            .set_shortcut("brush_larger".into(), "Shift+9".into())
+            .unwrap();
+        engine
+            .set_brush_drag(misarin::BrushDragBinding::ShiftAlt)
+            .unwrap();
     }
     {
         let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
         assert_eq!(engine.state().keymap.brush_larger, "shift+9");
-        assert_eq!(engine.state().preferences.brush_drag, misarin::BrushDragBinding::ShiftAlt);
+        assert_eq!(
+            engine.state().preferences.brush_drag,
+            misarin::BrushDragBinding::ShiftAlt
+        );
         let path = dir.join("brush-keymap.json").to_string_lossy().into_owned();
         engine.export_shortcuts(path.clone()).unwrap();
         engine.reset_shortcuts().unwrap();
         assert_eq!(engine.state().keymap.brush_larger, "]");
         engine.import_shortcuts(path.clone()).unwrap();
         assert_eq!(engine.state().keymap.brush_larger, "shift+9");
-        fs::write(&path, r#"{"overrides":{"brush_larger":"e"},"drag":"disabled"}"#).unwrap();
+        fs::write(
+            &path,
+            r#"{"overrides":{"brush_larger":"e"},"drag":"disabled"}"#,
+        )
+        .unwrap();
         assert!(engine.import_shortcuts(path).is_err());
         assert_eq!(engine.state().keymap.brush_larger, "shift+9");
     }
@@ -1017,7 +1135,9 @@ fn brush_shortcuts_select_adjacent_sizes_and_retain_bindings() {
 
 #[test]
 fn brush_shortcuts_drag_captures_until_release_and_cancels_without_painting() {
-    use misa_rin_core::core_state::{CoreState, DEVICE_MOUSE, MOD_ALT, MOD_CTRL, MOD_META, MOD_SECONDARY, POINTER_CANCEL};
+    use misa_rin_core::core_state::{
+        CoreState, DEVICE_MOUSE, MOD_ALT, MOD_CTRL, MOD_META, MOD_SECONDARY, POINTER_CANCEL,
+    };
     let _guard = BRIDGE_LOCK.lock().unwrap();
     let dir = temp_test_dir("brush_resize_drag");
     let mut core = CoreState::initialize(Some(dir.clone()));
@@ -1026,7 +1146,12 @@ fn brush_shortcuts_drag_captures_until_release_and_cancels_without_painting() {
     core.prefs.pen_stroke_width = 12.0;
     let color = core.prefs.primary_color;
     let revision = core.active_doc().pixel_revision;
-    let mods = MOD_ALT | if cfg!(target_vendor = "apple") { MOD_META } else { MOD_CTRL };
+    let mods = MOD_ALT
+        | if cfg!(target_vendor = "apple") {
+            MOD_META
+        } else {
+            MOD_CTRL
+        };
     let pointer = |c: &mut CoreState, kind, x, flags| {
         c.handle_pointer_event(kind, x, 48., 1., 0., 0., DEVICE_MOUSE, flags, 100.)
     };

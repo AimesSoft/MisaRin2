@@ -5,9 +5,9 @@
 
 use std::collections::HashMap;
 use std::f64::consts::TAU;
-use std::sync::{Arc, LazyLock};
 #[cfg(not(target_family = "wasm"))]
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock};
 
 use base64::Engine as _;
 use image::ImageEncoder;
@@ -226,33 +226,46 @@ impl BrushPatternLibrary {
                 let mut files: Vec<PathBuf> = entries
                     .flatten()
                     .filter(|e| {
-                        e.file_type().is_ok_and(|t| {
-                            t.is_file() || (t.is_symlink() && e.path().is_file())
-                        })
+                        e.file_type()
+                            .is_ok_and(|t| t.is_file() || (t.is_symlink() && e.path().is_file()))
                     })
                     .map(|e| e.path())
                     .filter(|path| {
                         let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("");
-                        matches!(ext.to_ascii_lowercase().as_str(), "pat" | "png" | "jpg" | "jpeg" | "bmp" | "webp")
+                        matches!(
+                            ext.to_ascii_lowercase().as_str(),
+                            "pat" | "png" | "jpg" | "jpeg" | "bmp" | "webp"
+                        )
                     })
                     .collect();
                 files.sort();
                 // Only the dimensions and names are part of the catalog. Inspect
                 // headers in parallel, then assign duplicate suffixes in path order.
-                let headers = files.par_iter().map(|path| {
-                    let bytes = std::fs::read(path).ok()?;
-                    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("pattern");
-                    let (width, height, embedded) = if bytes.get(20..24) == Some(b"GPAT") {
-                        let header = pat_header(&bytes).ok()?;
-                        let embedded = stem.trim().is_empty().then(|| pat_name(&bytes, &header));
-                        (header.width, header.height, embedded)
-                    } else {
-                        let (width, height) = image::ImageReader::new(std::io::Cursor::new(&bytes))
-                            .with_guessed_format().ok()?.into_dimensions().ok()?;
-                        (width, height, None)
-                    };
-                    Some((pattern_name(stem, embedded), width, height, bytes))
-                }).collect::<Vec<_>>();
+                let headers = files
+                    .par_iter()
+                    .map(|path| {
+                        let bytes = std::fs::read(path).ok()?;
+                        let stem = path
+                            .file_stem()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("pattern");
+                        let (width, height, embedded) = if bytes.get(20..24) == Some(b"GPAT") {
+                            let header = pat_header(&bytes).ok()?;
+                            let embedded =
+                                stem.trim().is_empty().then(|| pat_name(&bytes, &header));
+                            (header.width, header.height, embedded)
+                        } else {
+                            let (width, height) =
+                                image::ImageReader::new(std::io::Cursor::new(&bytes))
+                                    .with_guessed_format()
+                                    .ok()?
+                                    .into_dimensions()
+                                    .ok()?;
+                            (width, height, None)
+                        };
+                        Some((pattern_name(stem, embedded), width, height, bytes))
+                    })
+                    .collect::<Vec<_>>();
                 for (name, width, height, bytes) in headers.into_iter().flatten() {
                     let id = lib.unique_pattern_id(&sanitize_pattern_id(&name));
                     lib.definitions.push(BrushPatternDefinition {
@@ -262,10 +275,18 @@ impl BrushPatternLibrary {
                         width,
                         height,
                     });
-                    lib.rasters.insert(id.clone(), BrushPatternAsset::new(move || {
-                        let (_, width, height, gray) = decode_pattern(&bytes).ok()?;
-                        Some(BrushPatternRaster { id, width, height, gray })
-                    }));
+                    lib.rasters.insert(
+                        id.clone(),
+                        BrushPatternAsset::new(move || {
+                            let (_, width, height, gray) = decode_pattern(&bytes).ok()?;
+                            Some(BrushPatternRaster {
+                                id,
+                                width,
+                                height,
+                                gray,
+                            })
+                        }),
+                    );
                 }
             }
         }
@@ -348,7 +369,14 @@ impl BrushPatternLibrary {
         };
         self.rasters.insert(
             id.clone(),
-            BrushPatternAsset::new(move || Some(BrushPatternRaster { id, width, height, gray })),
+            BrushPatternAsset::new(move || {
+                Some(BrushPatternRaster {
+                    id,
+                    width,
+                    height,
+                    gray,
+                })
+            }),
         );
         self.definitions.push(def.clone());
         Ok(def)
@@ -462,7 +490,8 @@ impl BrushPatternRaster {
 
 fn pattern_name(name: &str, embedded: Option<String>) -> String {
     match name.trim() {
-        "" => embedded.filter(|name| !name.trim().is_empty())
+        "" => embedded
+            .filter(|name| !name.trim().is_empty())
             .unwrap_or_else(|| "Custom Pattern".to_owned()),
         name => name.to_owned(),
     }
@@ -554,7 +583,13 @@ fn pat_header(bytes: &[u8]) -> Result<PatHeader, String> {
         ));
     }
 
-    Ok(PatHeader { header_size, width, height, bpp, total_len })
+    Ok(PatHeader {
+        header_size,
+        width,
+        height,
+        bpp,
+        total_len,
+    })
 }
 
 fn pat_name(bytes: &[u8], header: &PatHeader) -> String {
@@ -573,7 +608,13 @@ fn pat_name(bytes: &[u8], header: &PatHeader) -> String {
 pub fn decode_pat_to_gray(bytes: &[u8]) -> Result<(String, u32, u32, Vec<u8>), String> {
     let header = pat_header(bytes)?;
     let name = pat_name(bytes, &header);
-    let PatHeader { header_size, width, height, bpp, total_len } = header;
+    let PatHeader {
+        header_size,
+        width,
+        height,
+        bpp,
+        total_len,
+    } = header;
     let pixel_count = width as usize * height as usize;
 
     let pixels = &bytes[header_size..total_len];
@@ -658,8 +699,7 @@ fn sanitize_pattern_id(raw: &str) -> String {
 
 #[inline]
 fn hash_u32(x: i32, y: i32, seed: u32) -> u32 {
-    let mut h = (x as u32)
-        .wrapping_mul(0x9E37_79B1)
+    let mut h = (x as u32).wrapping_mul(0x9E37_79B1)
         ^ (y as u32).wrapping_mul(0x85EB_CA77)
         ^ seed.wrapping_mul(0xC2B2_AE3D);
     h ^= h >> 16;
@@ -715,11 +755,7 @@ fn tile_fbm(u: f64, v: f64, base_period: i32, octaves: u32, persistence: f64, se
         amp *= persistence;
         period *= 2;
     }
-    if norm > 0.0 {
-        sum / norm
-    } else {
-        0.5
-    }
+    if norm > 0.0 { sum / norm } else { 0.5 }
 }
 
 /// 严格周期无缝的 Worley 细胞最近距离噪声（返回 `[0, 1]`）。
@@ -809,7 +845,8 @@ fn generate_canvas_weave(width: u32, height: u32) -> Vec<u8> {
             // 平纹经纬交错：经线与纬线按棋盘相位交替上下起伏
             let warp_profile = 0.5 + 0.5 * (TAU * threads * uu).cos();
             let weft_profile = 0.5 + 0.5 * (TAU * threads * vv).cos();
-            let over_under = (TAU * (threads * 0.5) * uu).sin() * (TAU * (threads * 0.5) * vv).sin();
+            let over_under =
+                (TAU * (threads * 0.5) * uu).sin() * (TAU * (threads * 0.5) * vv).sin();
 
             let warp_height = warp_profile * (0.65 + 0.35 * over_under.max(0.0));
             let weft_height = weft_profile * (0.65 + 0.35 * (-over_under).max(0.0));
@@ -1023,12 +1060,18 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
         assert!(catalog.resolve("bad").is_none());
         assert_eq!(catalog.resolve("texture").unwrap().name, "texture");
-        assert_eq!(catalog.resolve("custom_pattern").unwrap().name, "Custom Pattern");
+        assert_eq!(
+            catalog.resolve("custom_pattern").unwrap().name,
+            "Custom Pattern"
+        );
         assert_eq!(catalog.resolve("tile").unwrap().width, 2);
         let asset = catalog.asset("tile").unwrap();
         assert!(LazyLock::get(&asset.0).is_none());
         assert_eq!(asset.raster().unwrap().gray, [17, 72]);
-        assert!(std::ptr::eq(asset.raster().unwrap(), catalog.get_raster("tile").unwrap()));
+        assert!(std::ptr::eq(
+            asset.raster().unwrap(),
+            catalog.get_raster("tile").unwrap()
+        ));
         assert_eq!(catalog.get_raster("tile_2").unwrap().gray, [255]);
     }
 

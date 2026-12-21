@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 
 use bern::media::MediaSource;
-use misa_rin_formats::export::{decode_media_for_preview, DecodedMediaFrame};
+use misa_rin_formats::export::{DecodedMediaFrame, decode_media_for_preview};
 use misa_rin_protocol::misarin::{
     NamedOption, PluginDetailBlockKind, PluginDetailBlockState, PluginDetailMediaState,
     PluginDetailState, PluginMenuEntryState, PluginSource,
@@ -15,8 +15,8 @@ use misa_rin_protocol::misarin::{
 use crate::mem_images;
 use crate::native_bridge;
 use crate::plugin_store::{
-    self, derive_github_tree_url, resolve_plugin_asset_url, PluginMediaManifest,
-    DEFAULT_STORE_INDEX_URL,
+    self, DEFAULT_STORE_INDEX_URL, PluginMediaManifest, derive_github_tree_url,
+    resolve_plugin_asset_url,
 };
 
 const DETAIL_MEDIA_GROUP: &str = "plugin_detail";
@@ -120,9 +120,7 @@ enum DecodedMediaPayload {
         frames: Vec<DecodedMediaFrame>,
     },
     #[cfg(target_family = "wasm")]
-    RawGif {
-        bytes: Vec<u8>,
-    },
+    RawGif { bytes: Vec<u8> },
 }
 
 enum DetailJobEvent {
@@ -833,40 +831,42 @@ fn spawn_detail_fetch(generation: u64, req: DetailFetchRequest, tx: Sender<Detai
                             for _ in 0..inline_workers {
                                 let srcs = &inline_image_srcs;
                                 let next_ref = &next_inline;
-                                inner.spawn(move || loop {
-                                    let idx = next_ref.fetch_add(1, Ordering::Relaxed);
-                                    let Some(src) = srcs.get(idx) else {
-                                        break;
-                                    };
-                                    let payload = fetch_asset_local_or_remote(
-                                        req_ref,
-                                        src,
-                                        MAX_MEDIA_BYTES,
-                                    )
-                                    .and_then(|bytes| {
-                                        decode_media_for_preview(
-                                            &bytes,
-                                            MAX_PREVIEW_WIDTH,
-                                            MAX_PREVIEW_HEIGHT,
-                                            MAX_GIF_FRAMES,
+                                inner.spawn(move || {
+                                    loop {
+                                        let idx = next_ref.fetch_add(1, Ordering::Relaxed);
+                                        let Some(src) = srcs.get(idx) else {
+                                            break;
+                                        };
+                                        let payload = fetch_asset_local_or_remote(
+                                            req_ref,
+                                            src,
+                                            MAX_MEDIA_BYTES,
                                         )
-                                        .map(|decoded| DecodedMediaPayload::Frames {
-                                            is_gif: decoded.is_gif,
-                                            frames: decoded.frames,
-                                        })
-                                        .map_err(|e| e.to_string())
-                                    });
-                                    if tx_ref
-                                        .send(DetailJobEvent::InlineImageReady {
-                                            generation,
-                                            src: src.clone(),
-                                            payload,
-                                        })
-                                        .is_err()
-                                    {
-                                        return;
+                                        .and_then(|bytes| {
+                                            decode_media_for_preview(
+                                                &bytes,
+                                                MAX_PREVIEW_WIDTH,
+                                                MAX_PREVIEW_HEIGHT,
+                                                MAX_GIF_FRAMES,
+                                            )
+                                            .map(|decoded| DecodedMediaPayload::Frames {
+                                                is_gif: decoded.is_gif,
+                                                frames: decoded.frames,
+                                            })
+                                            .map_err(|e| e.to_string())
+                                        });
+                                        if tx_ref
+                                            .send(DetailJobEvent::InlineImageReady {
+                                                generation,
+                                                src: src.clone(),
+                                                payload,
+                                            })
+                                            .is_err()
+                                        {
+                                            return;
+                                        }
+                                        wake_ui();
                                     }
-                                    wake_ui();
                                 });
                             }
                         });
@@ -878,37 +878,42 @@ fn spawn_detail_fetch(generation: u64, req: DetailFetchRequest, tx: Sender<Detai
                     let media_workers = req_ref.media.len().min(4);
                     for _ in 0..media_workers {
                         let next_ref = &next_media;
-                        s.spawn(move || loop {
-                            let idx = next_ref.fetch_add(1, Ordering::Relaxed);
-                            let Some(item) = req_ref.media.get(idx) else {
-                                break;
-                            };
-                            let payload =
-                                fetch_asset_local_or_remote(req_ref, &item.src, MAX_MEDIA_BYTES)
-                                    .and_then(|bytes| {
-                                        decode_media_for_preview(
-                                            &bytes,
-                                            MAX_PREVIEW_WIDTH,
-                                            MAX_PREVIEW_HEIGHT,
-                                            MAX_GIF_FRAMES,
-                                        )
-                                        .map(|decoded| DecodedMediaPayload::Frames {
-                                            is_gif: decoded.is_gif,
-                                            frames: decoded.frames,
-                                        })
-                                        .map_err(|e| e.to_string())
-                                    });
-                            if tx_ref
-                                .send(DetailJobEvent::GalleryMediaReady {
-                                    generation,
-                                    index: idx,
-                                    payload,
-                                })
-                                .is_err()
-                            {
-                                return;
+                        s.spawn(move || {
+                            loop {
+                                let idx = next_ref.fetch_add(1, Ordering::Relaxed);
+                                let Some(item) = req_ref.media.get(idx) else {
+                                    break;
+                                };
+                                let payload = fetch_asset_local_or_remote(
+                                    req_ref,
+                                    &item.src,
+                                    MAX_MEDIA_BYTES,
+                                )
+                                .and_then(|bytes| {
+                                    decode_media_for_preview(
+                                        &bytes,
+                                        MAX_PREVIEW_WIDTH,
+                                        MAX_PREVIEW_HEIGHT,
+                                        MAX_GIF_FRAMES,
+                                    )
+                                    .map(|decoded| DecodedMediaPayload::Frames {
+                                        is_gif: decoded.is_gif,
+                                        frames: decoded.frames,
+                                    })
+                                    .map_err(|e| e.to_string())
+                                });
+                                if tx_ref
+                                    .send(DetailJobEvent::GalleryMediaReady {
+                                        generation,
+                                        index: idx,
+                                        payload,
+                                    })
+                                    .is_err()
+                                {
+                                    return;
+                                }
+                                wake_ui();
                             }
-                            wake_ui();
                         });
                     }
                 }
@@ -979,8 +984,11 @@ fn spawn_detail_fetch(generation: u64, req: DetailFetchRequest, tx: Sender<Detai
     } else {
         let tx_md = tx.clone();
         let req_md = req.clone();
-        crate::web_plugin_bridge::fetch_first_ok(&readme_urls, MAX_README_BYTES, 12_000, move |res| {
-            match res {
+        crate::web_plugin_bridge::fetch_first_ok(
+            &readme_urls,
+            MAX_README_BYTES,
+            12_000,
+            move |res| match res {
                 Ok((bytes, matched_url)) => {
                     let matched_path = matched_url
                         .rsplit('/')
@@ -1014,8 +1022,7 @@ fn spawn_detail_fetch(generation: u64, req: DetailFetchRequest, tx: Sender<Detai
                             MAX_MEDIA_BYTES,
                             20_000,
                             move |img_res| {
-                                let payload = img_res
-                                    .and_then(|(b, _)| decode_media_wasm(b));
+                                let payload = img_res.and_then(|(b, _)| decode_media_wasm(b));
                                 let _ = tx_img.send(DetailJobEvent::InlineImageReady {
                                     generation,
                                     src: src_clone,
@@ -1035,8 +1042,8 @@ fn spawn_detail_fetch(generation: u64, req: DetailFetchRequest, tx: Sender<Detai
                     });
                     wake_ui();
                 }
-            }
-        });
+            },
+        );
     }
 
     for (idx, item) in req.media.iter().enumerate() {
@@ -1077,7 +1084,10 @@ pub fn parse_markdown_blocks(md: &str) -> Vec<ParsedDocBlock> {
         blocks.push(ParsedDocBlock {
             kind: PluginDetailBlockKind::Paragraph,
             text: joined,
-            meta: first_link.as_ref().map(|(label, _)| label.clone()).unwrap_or_default(),
+            meta: first_link
+                .as_ref()
+                .map(|(label, _)| label.clone())
+                .unwrap_or_default(),
             link_url: first_link.map(|(_, url)| url).unwrap_or_default(),
             image_src: String::new(),
             is_gif: false,
@@ -1202,7 +1212,10 @@ pub fn parse_markdown_blocks(md: &str) -> Vec<ParsedDocBlock> {
                 blocks.push(ParsedDocBlock {
                     kind: PluginDetailBlockKind::Quote,
                     text: body,
-                    meta: first_link.as_ref().map(|(l, _)| l.clone()).unwrap_or_default(),
+                    meta: first_link
+                        .as_ref()
+                        .map(|(l, _)| l.clone())
+                        .unwrap_or_default(),
                     link_url: first_link.map(|(_, u)| u).unwrap_or_default(),
                     image_src: String::new(),
                     is_gif: false,
@@ -1223,7 +1236,10 @@ pub fn parse_markdown_blocks(md: &str) -> Vec<ParsedDocBlock> {
             blocks.push(ParsedDocBlock {
                 kind: PluginDetailBlockKind::Bullet,
                 text: body,
-                meta: first_link.as_ref().map(|(l, _)| l.clone()).unwrap_or_default(),
+                meta: first_link
+                    .as_ref()
+                    .map(|(l, _)| l.clone())
+                    .unwrap_or_default(),
                 link_url: first_link.map(|(_, u)| u).unwrap_or_default(),
                 image_src: String::new(),
                 is_gif: false,
@@ -1297,12 +1313,10 @@ fn is_horizontal_rule(s: &str) -> bool {
 }
 
 fn is_table_separator(s: &str) -> bool {
-    s.trim_matches('|')
-        .split('|')
-        .all(|cell| {
-            let t = cell.trim();
-            !t.is_empty() && t.chars().all(|c| c == '-' || c == ':')
-        })
+    s.trim_matches('|').split('|').all(|cell| {
+        let t = cell.trim();
+        !t.is_empty() && t.chars().all(|c| c == '-' || c == ':')
+    })
 }
 
 fn parse_heading(s: &str) -> Option<(usize, String)> {
@@ -1388,11 +1402,7 @@ fn parse_standalone_link(s: &str) -> Option<(String, String)> {
 
 fn strip_markdown_url_title(raw: &str) -> String {
     let trimmed = raw.trim().trim_start_matches('<').trim_end_matches('>');
-    trimmed
-        .split_whitespace()
-        .next()
-        .unwrap_or("")
-        .to_string()
+    trimmed.split_whitespace().next().unwrap_or("").to_string()
 }
 
 fn extract_first_https_link(s: &str) -> Option<(String, String)> {
@@ -1499,10 +1509,7 @@ mod tests {
             readme_fetch_candidates("README.md"),
             vec!["README.md".to_string()]
         );
-        assert_eq!(
-            readme_fetch_candidates(""),
-            vec!["README.md".to_string()]
-        );
+        assert_eq!(readme_fetch_candidates(""), vec!["README.md".to_string()]);
     }
 
     #[test]
@@ -1513,7 +1520,11 @@ mod tests {
         ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("README.md"), "# Default Fallback Readme\n\nBody text.").unwrap();
+        std::fs::write(
+            dir.join("README.md"),
+            "# Default Fallback Readme\n\nBody text.",
+        )
+        .unwrap();
 
         let mut loader = PluginDetailLoader::new();
         loader.open_plugin(
@@ -1540,7 +1551,10 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(15));
         }
         assert!(!loader.loading_readme);
-        assert!(loader.readme_error.is_empty(), "should not error on fallback");
+        assert!(
+            loader.readme_error.is_empty(),
+            "should not error on fallback"
+        );
         assert_eq!(loader.readme_path, "README.md");
         assert_eq!(loader.blocks.len(), 2);
         assert_eq!(loader.blocks[0].text, "Default Fallback Readme");

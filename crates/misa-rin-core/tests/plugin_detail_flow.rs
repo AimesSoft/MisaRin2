@@ -46,7 +46,11 @@ fn make_png_bytes(rgb: [u8; 3]) -> Vec<u8> {
     misa_rin_formats::export::encode_png_rgba(&rgba, 32, 24).unwrap()
 }
 
-fn poll_until(engine: &mut MisaRinEngine, timeout: Duration, pred: impl Fn(&MisaRinEngine) -> bool) {
+fn poll_until(
+    engine: &mut MisaRinEngine,
+    timeout: Duration,
+    pred: impl Fn(&MisaRinEngine) -> bool,
+) {
     let start = Instant::now();
     while start.elapsed() < timeout {
         engine.wake();
@@ -59,10 +63,8 @@ fn poll_until(engine: &mut MisaRinEngine, timeout: Duration, pred: impl Fn(&Misa
 
 #[test]
 fn plugin_detail_loads_markdown_screenshots_and_animates_gif() {
-    let base = std::env::temp_dir().join(format!(
-        "misarin_plugin_detail_test_{}",
-        std::process::id()
-    ));
+    let base =
+        std::env::temp_dir().join(format!("misarin_plugin_detail_test_{}", std::process::id()));
     let _ = fs::remove_dir_all(&base);
     let repo_dir = base.join("repo");
     let plugin_dir = repo_dir.join("plugins/demo-3d");
@@ -117,7 +119,11 @@ fn plugin_detail_loads_markdown_screenshots_and_animates_gif() {
         }]
     });
     let index_path = repo_dir.join("plugins.json");
-    fs::write(&index_path, serde_json::to_string_pretty(&index_json).unwrap()).unwrap();
+    fs::write(
+        &index_path,
+        serde_json::to_string_pretty(&index_json).unwrap(),
+    )
+    .unwrap();
 
     // SAFETY: isolated test process setting MISARIN_PLUGIN_INDEX before refresh_plugin_store
     unsafe {
@@ -150,8 +156,16 @@ fn plugin_detail_loads_markdown_screenshots_and_animates_gif() {
         d.repository_url,
         "https://github.com/AimesSoft/misarin2_plugin/tree/main/plugins/demo-3d"
     );
-    assert!(d.blocks.iter().any(|b| b.kind == PluginDetailBlockKind::Heading1));
-    assert!(d.blocks.iter().any(|b| b.kind == PluginDetailBlockKind::Image));
+    assert!(
+        d.blocks
+            .iter()
+            .any(|b| b.kind == PluginDetailBlockKind::Heading1)
+    );
+    assert!(
+        d.blocks
+            .iter()
+            .any(|b| b.kind == PluginDetailBlockKind::Image)
+    );
     assert_eq!(d.media.len(), 2);
     assert!(d.selected_media_is_gif);
     assert_eq!(d.selected_media_frame_count, 2);
@@ -172,11 +186,22 @@ fn plugin_detail_loads_markdown_screenshots_and_animates_gif() {
     engine.select_plugin_detail_media(1).unwrap();
     assert_eq!(engine.state().plugins.detail.selected_media_index, 1);
     assert!(!engine.state().plugins.detail.selected_media_is_gif);
-    assert_eq!(engine.state().plugins.detail.selected_media_caption, "静态截图");
+    assert_eq!(
+        engine.state().plugins.detail.selected_media_caption,
+        "静态截图"
+    );
 
     // Reject non-https external URL
-    assert!(engine.open_external_url("http://example.com".to_string()).is_err());
-    assert!(engine.open_external_url("javascript:alert(1)".to_string()).is_err());
+    assert!(
+        engine
+            .open_external_url("http://example.com".to_string())
+            .is_err()
+    );
+    assert!(
+        engine
+            .open_external_url("javascript:alert(1)".to_string())
+            .is_err()
+    );
 
     let _ = fs::remove_dir_all(&base);
 }
@@ -213,7 +238,7 @@ fn real_misarin2_plugin_repo_index_parses_cleanly() {
 
 #[test]
 fn plugin_detail_switches_localized_readme_and_falls_back_cleanly() {
-    use misa_rin_core::plugin_manager::{default_plugin_modal_state, PluginManager};
+    use misa_rin_core::plugin_manager::{PluginManager, default_plugin_modal_state};
     use misa_rin_core::plugin_store::StoreIndex;
 
     let base = std::env::temp_dir().join(format!(

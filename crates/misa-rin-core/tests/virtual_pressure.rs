@@ -243,7 +243,12 @@ fn zero_pressure_mouse_down_promoted_to_pen_keeps_the_original_tip() {
     with_brush(|core| {
         core.prefs.simulate_pen_pressure = false;
         let mut events = input(
-            &[(24., 56., 10.), (90., 56., 26.), (155., 56., 42.), (226., 56., 58.)],
+            &[
+                (24., 56., 10.),
+                (90., 56., 26.),
+                (155., 56., 42.),
+                (226., 56., 58.),
+            ],
             DEVICE_STYLUS,
         );
         for (event, p) in events.iter_mut().zip([0.0, 0.74, 0.92, 0.0]) {

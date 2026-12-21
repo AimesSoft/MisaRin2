@@ -208,10 +208,8 @@ impl PsdIccConverter {
                 if transform_8.transform(&src_rgb, &mut dst_rgb).is_ok() {
                     for (px, out) in argb.iter_mut().zip(dst_rgb.chunks_exact(3)) {
                         let a = *px & 0xFF00_0000;
-                        *px = a
-                            | ((out[0] as u32) << 16)
-                            | ((out[1] as u32) << 8)
-                            | (out[2] as u32);
+                        *px =
+                            a | ((out[0] as u32) << 16) | ((out[1] as u32) << 8) | (out[2] as u32);
                     }
                 }
             }

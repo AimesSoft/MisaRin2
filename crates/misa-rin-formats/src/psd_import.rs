@@ -7,8 +7,8 @@ use crate::blend::{
 };
 use crate::psd_adjustments::PreparedAdjustment;
 use crate::psd_effects::{
-    apply_interior_effects_onto_dst, composite_layer_with_effects, effects_max_outward_margin,
-    render_pattern_rgba, EffectContext,
+    EffectContext, apply_interior_effects_onto_dst, composite_layer_with_effects,
+    effects_max_outward_margin, render_pattern_rgba,
 };
 use crate::psd_icc::PsdIccConverter;
 use crate::rin::CanvasLayerBlendMode;
@@ -115,10 +115,10 @@ impl DecodedLayer {
 pub fn import_psd(bytes: Vec<u8>) -> Result<PsdDocument, String> {
     let psd = psd::Psd::from_bytes(&bytes).map_err(|e| e.to_string())?;
 
-    let width: i32 = i32::try_from(psd.width())
-        .map_err(|_| format!("PSD 宽度超出范围：{}", psd.width()))?;
-    let height: i32 = i32::try_from(psd.height())
-        .map_err(|_| format!("PSD 高度超出范围：{}", psd.height()))?;
+    let width: i32 =
+        i32::try_from(psd.width()).map_err(|_| format!("PSD 宽度超出范围：{}", psd.width()))?;
+    let height: i32 =
+        i32::try_from(psd.height()).map_err(|_| format!("PSD 高度超出范围：{}", psd.height()))?;
     if width <= 0 || height <= 0 {
         return Err(format!("无效的 PSD 尺寸：{}x{}", width, height));
     }
@@ -128,7 +128,8 @@ pub fn import_psd(bytes: Vec<u8>) -> Result<PsdDocument, String> {
     // 仅当 PSD/PSB 真正 0 图层（且无组树）时，才解码底部 Image Data Section 作为唯一 "Background" 图层。
     // 当存在图层时，绝不读取底部合成图，严格逐层/逐组解码与自渲染。
     if psd.layers().is_empty() && psd.layer_tree().is_empty() {
-        let bitmap = decode_image_data_section(&psd, icc.as_ref(), width as usize, height as usize)?;
+        let bitmap =
+            decode_image_data_section(&psd, icc.as_ref(), width as usize, height as usize)?;
         return Ok(PsdDocument {
             width,
             height,
@@ -233,11 +234,11 @@ pub fn import_psd(bytes: Vec<u8>) -> Result<PsdDocument, String> {
     // 检查整棵文档树是否需要依赖底层画布上下文的高级合成（调整图层 / Knockout / 带蒙版或透明度的 PassThrough 组 / Special-8 Fill Opacity / clbl==0 或带 iOpa 的剪贴基底 / 被剪贴 PassThrough 组 / CMYK 禁用混合模式）
     let needs_full_doc_composite = has_adjustments
         || tree_requires_backdrop_composite(&psd, tree, &decoded_leaves)
-        || (psd.color_mode() == psd::ColorMode::Cmyk
-            && tree_has_cmyk_black_blend(&psd, tree));
+        || (psd.color_mode() == psd::ColorMode::Cmyk && tree_has_cmyk_black_blend(&psd, tree));
 
     if needs_full_doc_composite {
-        let deep_ko_bg = detect_locked_background_argb(&psd, tree, &decoded_leaves, w_usize, h_usize);
+        let deep_ko_bg =
+            detect_locked_background_argb(&psd, tree, &decoded_leaves, w_usize, h_usize);
         let mut canvas = vec![0u32; w_usize * h_usize];
         render_sibling_nodes_into(
             &psd,
@@ -430,8 +431,8 @@ fn tree_may_require_backdrop_composite(psd: &psd::Psd, nodes: &[psd::PsdNode]) -
                 if group.knockout() != 0 || group_has_active_effects(group) {
                     return true;
                 }
-                let is_pt = group.blend_mode() == psd::BlendMode::PassThrough
-                    && group.artboard().is_none();
+                let is_pt =
+                    group.blend_mode() == psd::BlendMode::PassThrough && group.artboard().is_none();
                 if is_pt {
                     if group.opacity() < 255
                         || group.fill_opacity() < 255
@@ -569,8 +570,8 @@ fn tree_requires_backdrop_composite(
                 {
                     return true;
                 }
-                let is_pt = group.blend_mode() == psd::BlendMode::PassThrough
-                    && group.artboard().is_none();
+                let is_pt =
+                    group.blend_mode() == psd::BlendMode::PassThrough && group.artboard().is_none();
                 if is_pt {
                     if group.opacity() < 255
                         || group.fill_opacity() < 255
@@ -652,7 +653,10 @@ fn detect_locked_background_argb(
 
 fn node_is_clipping(psd: &psd::Psd, node: &psd::PsdNode) -> bool {
     match node {
-        psd::PsdNode::Layer(idx) => psd.layers().get(*idx).map_or(false, |l| l.is_clipping_mask()),
+        psd::PsdNode::Layer(idx) => psd
+            .layers()
+            .get(*idx)
+            .map_or(false, |l| l.is_clipping_mask()),
         psd::PsdNode::Group { group_id, .. } => psd
             .groups()
             .get(group_id)
@@ -663,10 +667,9 @@ fn node_is_clipping(psd: &psd::Psd, node: &psd::PsdNode) -> bool {
 fn node_is_visible(psd: &psd::Psd, node: &psd::PsdNode) -> bool {
     match node {
         psd::PsdNode::Layer(idx) => psd.layers().get(*idx).map_or(false, |l| l.visible()),
-        psd::PsdNode::Group { group_id, .. } => psd
-            .groups()
-            .get(group_id)
-            .map_or(true, |g| g.visible()),
+        psd::PsdNode::Group { group_id, .. } => {
+            psd.groups().get(group_id).map_or(true, |g| g.visible())
+        }
     }
 }
 
@@ -943,10 +946,7 @@ fn fill_artboard_background(
             if let Some(conv) = icc {
                 conv.convert_rgba_in_place(&mut rgba);
             }
-            0xFF00_0000
-                | ((rgba[0] as u32) << 16)
-                | ((rgba[1] as u32) << 8)
-                | (rgba[2] as u32)
+            0xFF00_0000 | ((rgba[0] as u32) << 16) | ((rgba[1] as u32) << 8) | (rgba[2] as u32)
         }
         _ => 0xFFFF_FFFF,
     };
@@ -1127,7 +1127,8 @@ fn render_isolated_node_content(
                 clip_argb_to_rect(&mut buf, width, height, rect);
             }
             let group_fx = group.effects().filter(|fx| fx.has_any_enabled());
-            let (pre_mask, post_mask) = build_group_masks_for_fx(psd, group, width, height, group_fx.is_some());
+            let (pre_mask, post_mask) =
+                build_group_masks_for_fx(psd, group, width, height, group_fx.is_some());
             if let Some(mask_plane) = pre_mask {
                 apply_mask_plane_to_argb(&mut buf, &mask_plane);
             }
@@ -1820,9 +1821,7 @@ fn render_sibling_nodes_into(
                         );
                         let base_factor = group_opa * group_fill;
                         for idx in 0..dst.len() {
-                            let m = group_mask
-                                .as_ref()
-                                .map_or(1.0, |mp| mp[idx] as f64 / 255.0);
+                            let m = group_mask.as_ref().map_or(1.0, |mp| mp[idx] as f64 / 255.0);
                             let t = (base_factor * m).clamp(0.0, 1.0);
                             if t <= 0.0 {
                                 continue;
@@ -1878,7 +1877,12 @@ fn render_sibling_nodes_into(
                         let needs_pad = clipped_siblings.is_empty()
                             && !group_has_effective_mask(group)
                             && group.artboard().is_none()
-                            && subtree_has_off_canvas_layer(psd, children, width as i32, height as i32);
+                            && subtree_has_off_canvas_layer(
+                                psd,
+                                children,
+                                width as i32,
+                                height as i32,
+                            );
 
                         if needs_pad {
                             let pad = effects_max_outward_margin(fx).max(16).min(64);
@@ -1922,9 +1926,9 @@ fn render_sibling_nodes_into(
                         }
 
                         let mut group_buf = vec![0u32; width * height];
-                        let ab_rect = group
-                            .artboard()
-                            .map(|ab| fill_artboard_background(ab, icc, &mut group_buf, width, height));
+                        let ab_rect = group.artboard().map(|ab| {
+                            fill_artboard_background(ab, icc, &mut group_buf, width, height)
+                        });
                         render_sibling_nodes_into(
                             psd,
                             children,
@@ -1956,8 +1960,9 @@ fn render_sibling_nodes_into(
                         };
                         let split_clip = !clipped_siblings.is_empty()
                             && (!group.blend_clipped_elements() || group.fill_opacity() < 255);
-                        let defer_interior_after_clip =
-                            split_clip && !group.blend_interior_effects_as_group() && fx.has_interior_effects();
+                        let defer_interior_after_clip = split_clip
+                            && !group.blend_interior_effects_as_group()
+                            && fx.has_interior_effects();
                         if !clipped_siblings.is_empty() && !split_clip {
                             apply_clipped_siblings_atop(
                                 psd,
@@ -2045,14 +2050,7 @@ fn render_sibling_nodes_into(
                             2 => deep_ko_bg,
                             _ => None,
                         };
-                        composite_source_with_knockout(
-                            dst,
-                            &group_buf,
-                            opa,
-                            fill,
-                            mode,
-                            target_ko,
-                        );
+                        composite_source_with_knockout(dst, &group_buf, opa, fill, mode, target_ko);
                     } else if psd.color_mode() == psd::ColorMode::Cmyk
                         && is_cmyk_black_blend_mode(mode)
                     {
@@ -2097,7 +2095,8 @@ fn render_sibling_nodes_into(
                             // 并以 atop 方式混合到当前底图上（严格保持底图 Alpha 不被叠加抬升！）
                             let adj_mask = build_adjustment_mask_plane(psd, layer, width, height);
                             let adj_opa = layer.opacity() as u32;
-                            let mask_plane: Option<Vec<u8>> = if adj_mask.is_some() || adj_opa < 255 {
+                            let mask_plane: Option<Vec<u8>> = if adj_mask.is_some() || adj_opa < 255
+                            {
                                 let mut mp = vec![0u8; width * height];
                                 for (p, out_m) in mp.iter_mut().enumerate() {
                                     let m = adj_mask.as_ref().map_or(255u32, |am| am[p] as u32);
@@ -2156,7 +2155,10 @@ fn render_sibling_nodes_into(
                             && !layer_has_effective_mask(l)
                             && decoded.fx_shape_alpha.is_none()
                     });
-                    if layer_off_canvas && clipped_siblings.is_empty() && decoded.post_fx_mask.is_none() {
+                    if layer_off_canvas
+                        && clipped_siblings.is_empty()
+                        && decoded.post_fx_mask.is_none()
+                    {
                         if let Some(l) = raw_layer {
                             let pad = effects_max_outward_margin(fx).max(16).min(64);
                             let pw = width + pad * 2;
@@ -2271,16 +2273,8 @@ fn render_sibling_nodes_into(
                         2 => deep_ko_bg,
                         _ => None,
                     };
-                    composite_source_with_knockout(
-                        dst,
-                        &layer_buf,
-                        opa,
-                        fill,
-                        mode,
-                        target_ko,
-                    );
-                } else if psd.color_mode() == psd::ColorMode::Cmyk
-                    && is_cmyk_black_blend_mode(mode)
+                    composite_source_with_knockout(dst, &layer_buf, opa, fill, mode, target_ko);
+                } else if psd.color_mode() == psd::ColorMode::Cmyk && is_cmyk_black_blend_mode(mode)
                 {
                     composite_cmyk_black_overlap(dst, &layer_buf, opa, fill);
                 } else {
@@ -2354,12 +2348,7 @@ fn tree_has_cmyk_black_blend(psd: &psd::Psd, nodes: &[psd::PsdNode]) -> bool {
 }
 
 /// Photoshop CMYK 模式下不支持 Difference / Exclusion / Subtract：重叠区域（`sa * da`）按全油墨黑 `(0, 0, 0)` 输出。
-fn composite_cmyk_black_overlap(
-    dst: &mut [u32],
-    src_buf: &[u32],
-    opacity: f64,
-    fill_opacity: f64,
-) {
+fn composite_cmyk_black_overlap(dst: &mut [u32], src_buf: &[u32], opacity: f64, fill_opacity: f64) {
     let combined_opa = (opacity * fill_opacity).clamp(0.0, 1.0);
     if combined_opa <= 0.0 {
         return;
@@ -2617,7 +2606,13 @@ fn decode_single_layer(
                 out_w,
                 out_h,
             )?;
-            (bmp, clipped_width, clipped_height, clipped_left, clipped_top)
+            (
+                bmp,
+                clipped_width,
+                clipped_height,
+                clipped_left,
+                clipped_top,
+            )
         } else if let Some([r, g, b]) = layer.solid_color() {
             is_generated_fill = true;
             // SoCo 纯色填充层：生成全画布纯色 RGBA（32-bit 浮点线性 RGB 经 f32 ICC 或 sRGB TRC 编码）
@@ -2667,26 +2662,30 @@ fn decode_single_layer(
 
     // 对于带矢量形状的渐变/图案填充层（GdFl/PtFl + vmsk + 特效），Photoshop 图层样式轮廓由
     // 矢量蒙版 * 前置用户蒙版 决定，不受渐变内部透明度停靠点影响！
-    let fx_shape_alpha = if has_fx && (layer.gradient_fill().is_some() || layer.pattern_fill().is_some()) {
-        if let Some(vmsk) = layer.vector_mask().filter(|v| !v.disabled && (!v.subpaths.is_empty() || v.initial_fill_rule != 0)) {
-            let mut sa = rasterize_vector_mask(vmsk, cw, ch);
-            if let Some(md) = layer.mask_data() {
-                let vf = md.vector_mask_feather.unwrap_or(0.0);
-                let vd = md.vector_mask_density.unwrap_or(255);
-                apply_feather_and_density(&mut sa, cw, ch, vf, vd);
-            }
-            if let Some(ref pm) = pre_mask {
-                for (dst, &m) in sa.iter_mut().zip(pm.iter()) {
-                    *dst = ((*dst as u32 * m as u32 + 127) / 255) as u8;
+    let fx_shape_alpha =
+        if has_fx && (layer.gradient_fill().is_some() || layer.pattern_fill().is_some()) {
+            if let Some(vmsk) = layer
+                .vector_mask()
+                .filter(|v| !v.disabled && (!v.subpaths.is_empty() || v.initial_fill_rule != 0))
+            {
+                let mut sa = rasterize_vector_mask(vmsk, cw, ch);
+                if let Some(md) = layer.mask_data() {
+                    let vf = md.vector_mask_feather.unwrap_or(0.0);
+                    let vd = md.vector_mask_density.unwrap_or(255);
+                    apply_feather_and_density(&mut sa, cw, ch, vf, vd);
                 }
+                if let Some(ref pm) = pre_mask {
+                    for (dst, &m) in sa.iter_mut().zip(pm.iter()) {
+                        *dst = ((*dst as u32 * m as u32 + 127) / 255) as u8;
+                    }
+                }
+                Some(sa)
+            } else {
+                None
             }
-            Some(sa)
         } else {
             None
-        }
-    } else {
-        None
-    };
+        };
 
     if let Some(mask_plane) = pre_mask {
         let bw_u = bw as usize;
@@ -3069,14 +3068,18 @@ fn build_masks_split_for_fx(
                                 canvas_w,
                                 canvas_h,
                             );
-                            apply_feather_and_density(&mut m3, canvas_w, canvas_h, u_feather, u_density);
+                            apply_feather_and_density(
+                                &mut m3, canvas_w, canvas_h, u_feather, u_density,
+                            );
                             user_plane = Some(m3);
                         }
                     }
                     if !vec_disabled {
                         if let Some(vmsk) = vector_mask {
                             let mut vp = rasterize_vector_mask(vmsk, canvas_w, canvas_h);
-                            apply_feather_and_density(&mut vp, canvas_w, canvas_h, v_feather, v_density);
+                            apply_feather_and_density(
+                                &mut vp, canvas_w, canvas_h, v_feather, v_density,
+                            );
                             vec_plane = Some(vp);
                         }
                     }
@@ -3108,8 +3111,14 @@ fn build_masks_split_for_fx(
                         canvas_w,
                         canvas_h,
                     );
-                    let f = mask.vector_mask_feather.or(mask.user_mask_feather).unwrap_or(0.0);
-                    let d = mask.vector_mask_density.or(mask.user_mask_density).unwrap_or(255);
+                    let f = mask
+                        .vector_mask_feather
+                        .or(mask.user_mask_feather)
+                        .unwrap_or(0.0);
+                    let d = mask
+                        .vector_mask_density
+                        .or(mask.user_mask_density)
+                        .unwrap_or(255);
                     apply_feather_and_density(&mut plane, canvas_w, canvas_h, f, d);
                     vec_plane = Some(plane);
                 }
@@ -3138,7 +3147,9 @@ fn build_masks_split_for_fx(
                 {
                     if let Some(vmsk) = vector_mask {
                         let mut vp = rasterize_vector_mask(vmsk, canvas_w, canvas_h);
-                        apply_feather_and_density(&mut vp, canvas_w, canvas_h, v_feather, v_density);
+                        apply_feather_and_density(
+                            &mut vp, canvas_w, canvas_h, v_feather, v_density,
+                        );
                         vec_plane = Some(vp);
                     }
                 }
@@ -3358,8 +3369,7 @@ fn rasterize_mask_channel(
                         let dst_row = cy * canvas_w + clip_l as usize;
                         for x in 0..out_w {
                             let sx = src_ox + x;
-                            plane[dst_row + x] =
-                                sample_alpha_u8(buf, sx, sy, mw, row_bytes, depth);
+                            plane[dst_row + x] = sample_alpha_u8(buf, sx, sy, mw, row_bytes, depth);
                         }
                     }
                 }
@@ -3472,9 +3482,8 @@ fn box_blur_3pass_in_place(plane: &mut [u8], width: usize, height: usize, sigma:
     }
     let wl = wl.max(1);
     let wu = wl + 2;
-    let m_ideal =
-        (12.0 * sigma * sigma - 3.0 * (wl * wl) as f64 - 12.0 * wl as f64 - 9.0)
-            / (-4.0 * wl as f64 - 4.0);
+    let m_ideal = (12.0 * sigma * sigma - 3.0 * (wl * wl) as f64 - 12.0 * wl as f64 - 9.0)
+        / (-4.0 * wl as f64 - 4.0);
     let m = m_ideal.round().clamp(0.0, 3.0) as usize;
 
     let mut cur: Vec<f32> = plane.iter().map(|&v| v as f32).collect();
@@ -3500,7 +3509,11 @@ fn box_blur_3pass_in_place(plane: &mut [u8], width: usize, height: usize, sigma:
                 tmp[row + x] = acc * inv;
                 let add_x = x + r + 1;
                 let sub_x = x as isize - r as isize;
-                let add_v = if add_x < width { cur[row + add_x] } else { last };
+                let add_v = if add_x < width {
+                    cur[row + add_x]
+                } else {
+                    last
+                };
                 let sub_v = if sub_x >= 0 {
                     cur[row + sub_x as usize]
                 } else {
@@ -4056,16 +4069,40 @@ fn decode_planes_to_rgba(
                             };
                             dst_row[x * 4 + 3] = a_u8;
                             rgb_f32.push(
-                                sample_norm_f32(channels[0], sx, sy, src_w, src_row_bytes, depth, 0.0)
-                                    .clamp(0.0, 1.0),
+                                sample_norm_f32(
+                                    channels[0],
+                                    sx,
+                                    sy,
+                                    src_w,
+                                    src_row_bytes,
+                                    depth,
+                                    0.0,
+                                )
+                                .clamp(0.0, 1.0),
                             );
                             rgb_f32.push(
-                                sample_norm_f32(channels[1], sx, sy, src_w, src_row_bytes, depth, 0.0)
-                                    .clamp(0.0, 1.0),
+                                sample_norm_f32(
+                                    channels[1],
+                                    sx,
+                                    sy,
+                                    src_w,
+                                    src_row_bytes,
+                                    depth,
+                                    0.0,
+                                )
+                                .clamp(0.0, 1.0),
                             );
                             rgb_f32.push(
-                                sample_norm_f32(channels[2], sx, sy, src_w, src_row_bytes, depth, 0.0)
-                                    .clamp(0.0, 1.0),
+                                sample_norm_f32(
+                                    channels[2],
+                                    sx,
+                                    sy,
+                                    src_w,
+                                    src_row_bytes,
+                                    depth,
+                                    0.0,
+                                )
+                                .clamp(0.0, 1.0),
                             );
                         }
                     }
@@ -4077,7 +4114,10 @@ fn decode_planes_to_rgba(
                         }
                         return Some(bitmap);
                     }
-                } else if matches!(color_mode, psd::ColorMode::Grayscale | psd::ColorMode::Duotone) {
+                } else if matches!(
+                    color_mode,
+                    psd::ColorMode::Grayscale | psd::ColorMode::Duotone
+                ) {
                     let mut gray_f32 = Vec::with_capacity(pixel_count);
                     for y in 0..out_h {
                         let sy = src_offset_y + y;
@@ -4092,8 +4132,16 @@ fn decode_planes_to_rgba(
                             };
                             dst_row[x * 4 + 3] = a_u8;
                             gray_f32.push(
-                                sample_norm_f32(channels[0], sx, sy, src_w, src_row_bytes, depth, 0.0)
-                                    .clamp(0.0, 1.0),
+                                sample_norm_f32(
+                                    channels[0],
+                                    sx,
+                                    sy,
+                                    src_w,
+                                    src_row_bytes,
+                                    depth,
+                                    0.0,
+                                )
+                                .clamp(0.0, 1.0),
                             );
                         }
                     }
@@ -4126,10 +4174,14 @@ fn decode_planes_to_rgba(
                         None => 255,
                     };
                     dst_row[x * 4 + 3] = a_u8;
-                    let c_psd = sample_raw_u8(channels[0], sx, sy, src_w, src_row_bytes, depth, 255);
-                    let m_psd = sample_raw_u8(channels[1], sx, sy, src_w, src_row_bytes, depth, 255);
-                    let y_psd = sample_raw_u8(channels[2], sx, sy, src_w, src_row_bytes, depth, 255);
-                    let k_psd = sample_raw_u8(channels[3], sx, sy, src_w, src_row_bytes, depth, 255);
+                    let c_psd =
+                        sample_raw_u8(channels[0], sx, sy, src_w, src_row_bytes, depth, 255);
+                    let m_psd =
+                        sample_raw_u8(channels[1], sx, sy, src_w, src_row_bytes, depth, 255);
+                    let y_psd =
+                        sample_raw_u8(channels[2], sx, sy, src_w, src_row_bytes, depth, 255);
+                    let k_psd =
+                        sample_raw_u8(channels[3], sx, sy, src_w, src_row_bytes, depth, 255);
                     cmyk_ink.push(255 - c_psd);
                     cmyk_ink.push(255 - m_psd);
                     cmyk_ink.push(255 - y_psd);
@@ -4235,10 +4287,14 @@ fn decode_planes_to_rgba(
                 }
                 psd::ColorMode::Cmyk => {
                     // PSD CMYK 通道值反相：255(1.0)=0% 油墨，0(0.0)=100% 油墨
-                    let ch0 = sample_norm_f32(channels[0], sx, sy, src_w, src_row_bytes, depth, 1.0);
-                    let ch1 = sample_norm_f32(channels[1], sx, sy, src_w, src_row_bytes, depth, 1.0);
-                    let ch2 = sample_norm_f32(channels[2], sx, sy, src_w, src_row_bytes, depth, 1.0);
-                    let ch3 = sample_norm_f32(channels[3], sx, sy, src_w, src_row_bytes, depth, 1.0);
+                    let ch0 =
+                        sample_norm_f32(channels[0], sx, sy, src_w, src_row_bytes, depth, 1.0);
+                    let ch1 =
+                        sample_norm_f32(channels[1], sx, sy, src_w, src_row_bytes, depth, 1.0);
+                    let ch2 =
+                        sample_norm_f32(channels[2], sx, sy, src_w, src_row_bytes, depth, 1.0);
+                    let ch3 =
+                        sample_norm_f32(channels[3], sx, sy, src_w, src_row_bytes, depth, 1.0);
                     let c = 1.0 - ch0;
                     let m = 1.0 - ch1;
                     let y_ink = 1.0 - ch2;
@@ -4310,19 +4366,13 @@ fn render_cmyk_document_to_argb(
             cmyk_ink.push(255 - px[3]);
         }
         if let Some(srgb) = conv.convert_cmyk_ink_to_rgb(&cmyk_ink) {
-            for (i, (px, rgb)) in canvas
-                .chunks_exact(5)
-                .zip(srgb.chunks_exact(3))
-                .enumerate()
-            {
+            for (i, (px, rgb)) in canvas.chunks_exact(5).zip(srgb.chunks_exact(3)).enumerate() {
                 let a = px[4] as u32;
                 if a == 0 {
                     continue;
                 }
-                out[i] = (a << 24)
-                    | ((rgb[0] as u32) << 16)
-                    | ((rgb[1] as u32) << 8)
-                    | (rgb[2] as u32);
+                out[i] =
+                    (a << 24) | ((rgb[0] as u32) << 16) | ((rgb[1] as u32) << 8) | (rgb[2] as u32);
             }
             return out;
         }
@@ -4478,9 +4528,7 @@ fn apply_cmyk_adjustment(
         if px[4] == 0 {
             continue;
         }
-        let m = mask_plane
-            .as_ref()
-            .map_or(1.0, |mp| mp[idx] as f64 / 255.0);
+        let m = mask_plane.as_ref().map_or(1.0, |mp| mp[idx] as f64 / 255.0);
         let t = (opa * m).clamp(0.0, 1.0);
         if t <= 0.0 {
             continue;
@@ -4493,10 +4541,18 @@ fn apply_cmyk_adjustment(
             px[3] = ak;
         } else {
             let inv = 1.0 - t;
-            px[0] = (px[0] as f64 * inv + ac as f64 * t).round().clamp(0.0, 255.0) as u8;
-            px[1] = (px[1] as f64 * inv + am as f64 * t).round().clamp(0.0, 255.0) as u8;
-            px[2] = (px[2] as f64 * inv + ay as f64 * t).round().clamp(0.0, 255.0) as u8;
-            px[3] = (px[3] as f64 * inv + ak as f64 * t).round().clamp(0.0, 255.0) as u8;
+            px[0] = (px[0] as f64 * inv + ac as f64 * t)
+                .round()
+                .clamp(0.0, 255.0) as u8;
+            px[1] = (px[1] as f64 * inv + am as f64 * t)
+                .round()
+                .clamp(0.0, 255.0) as u8;
+            px[2] = (px[2] as f64 * inv + ay as f64 * t)
+                .round()
+                .clamp(0.0, 255.0) as u8;
+            px[3] = (px[3] as f64 * inv + ak as f64 * t)
+                .round()
+                .clamp(0.0, 255.0) as u8;
         }
     }
 }
@@ -4549,9 +4605,7 @@ fn render_cmyk_siblings_into(
                             .zip(pt_buf.chunks_exact(5))
                             .enumerate()
                         {
-                            let m = group_mask
-                                .as_ref()
-                                .map_or(1.0, |mp| mp[idx] as f64 / 255.0);
+                            let m = group_mask.as_ref().map_or(1.0, |mp| mp[idx] as f64 / 255.0);
                             let t = (group_opa * m).clamp(0.0, 1.0);
                             if t >= 1.0 - 1e-6 {
                                 d.copy_from_slice(p);
@@ -4627,8 +4681,7 @@ fn render_cmyk_siblings_into(
                         }
                     }
                 }
-                let opa =
-                    (layer.opacity() as f64 / 255.0) * (layer.fill_opacity() as f64 / 255.0);
+                let opa = (layer.opacity() as f64 / 255.0) * (layer.fill_opacity() as f64 / 255.0);
                 composite_cmyk_over(dst, &lbuf, opa);
             }
         }
@@ -4678,11 +4731,7 @@ fn sample_bitmap_u8(ch: Option<&[u8]>, sx: usize, sy: usize, row_bytes: usize) -
     };
     let bit = (byte >> (7 - (sx & 7))) & 1;
     // PSD 1-bit Bitmap: 0 = 白 (255), 1 = 黑 (0)
-    if bit == 0 {
-        255
-    } else {
-        0
-    }
+    if bit == 0 { 255 } else { 0 }
 }
 
 #[inline]
@@ -4825,11 +4874,7 @@ fn sample_norm_f32(
             let idx = (sy * src_w + sx) * 4;
             if idx + 3 < buf.len() {
                 let f = f32::from_be_bytes([buf[idx], buf[idx + 1], buf[idx + 2], buf[idx + 3]]);
-                if f.is_finite() {
-                    f
-                } else {
-                    default_val
-                }
+                if f.is_finite() { f } else { default_val }
             } else {
                 default_val
             }
@@ -4891,12 +4936,9 @@ fn sample_lab(
             let read_f32 = |ch: Option<&[u8]>| -> Option<f32> {
                 let buf = ch?;
                 if idx + 3 < buf.len() {
-                    let f = f32::from_be_bytes([buf[idx], buf[idx + 1], buf[idx + 2], buf[idx + 3]]);
-                    if f.is_finite() {
-                        Some(f)
-                    } else {
-                        None
-                    }
+                    let f =
+                        f32::from_be_bytes([buf[idx], buf[idx + 1], buf[idx + 2], buf[idx + 3]]);
+                    if f.is_finite() { Some(f) } else { None }
                 } else {
                     None
                 }
@@ -4954,8 +4996,8 @@ fn lab_d50_to_srgb_u8(l: f32, a: f32, b: f32) -> (u8, u8, u8) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use flate2::write::ZlibEncoder;
     use flate2::Compression;
+    use flate2::write::ZlibEncoder;
     use std::io::Write;
 
     fn zlib_compress(data: &[u8]) -> Vec<u8> {
@@ -5011,7 +5053,10 @@ mod tests {
         let doc = import_psd(psd_bytes).expect("ZIP flat PSD should import");
         assert_eq!(doc.layers.len(), 1);
         assert_eq!(doc.layers[0].name, "Background");
-        assert_eq!(doc.layers[0].bitmap, vec![10, 20, 30, 255, 100, 120, 140, 255]);
+        assert_eq!(
+            doc.layers[0].bitmap,
+            vec![10, 20, 30, 255, 100, 120, 140, 255]
+        );
 
         // ZIP with prediction (compression=3) on PSB v2: delta encoded per row
         let delta_planes = vec![10u8, 90, 20, 100, 30, 110];
@@ -5019,7 +5064,10 @@ mod tests {
         let psb_bytes = build_flat_psd(true, 2, 1, 8, 3, 3, &[], 3, &zip_pred_payload);
         let doc2 = import_psd(psb_bytes).expect("ZIP+Pred flat PSB should import");
         assert_eq!(doc2.layers.len(), 1);
-        assert_eq!(doc2.layers[0].bitmap, vec![10, 20, 30, 255, 100, 120, 140, 255]);
+        assert_eq!(
+            doc2.layers[0].bitmap,
+            vec![10, 20, 30, 255, 100, 120, 140, 255]
+        );
     }
 
     #[test]
@@ -5068,7 +5116,11 @@ mod tests {
     #[test]
     fn adjustment_layer_core_math_invert_threshold_posterize_levels_curves_hsl() {
         // 1. Invert
-        let inv = PreparedAdjustment::prepare(&psd::AdjustmentLayerData::Invert, psd::ColorMode::Rgb, None);
+        let inv = PreparedAdjustment::prepare(
+            &psd::AdjustmentLayerData::Invert,
+            psd::ColorMode::Rgb,
+            None,
+        );
         assert_eq!(inv.apply_rgb(10, 100, 255), (245, 155, 0));
 
         // 2. Threshold (RGB & CMYK)
@@ -5085,7 +5137,10 @@ mod tests {
             psd::ColorMode::Cmyk,
             None,
         );
-        assert_eq!(thrs_cmyk.apply_cmyk_psd(255, 255, 255, 255), (255, 255, 255, 255));
+        assert_eq!(
+            thrs_cmyk.apply_cmyk_psd(255, 255, 255, 255),
+            (255, 255, 255, 255)
+        );
         assert_eq!(thrs_cmyk.apply_cmyk_psd(50, 50, 50, 50), (255, 255, 255, 0));
 
         // 3. Posterize (levels = 4 -> 0, 85, 170, 255)

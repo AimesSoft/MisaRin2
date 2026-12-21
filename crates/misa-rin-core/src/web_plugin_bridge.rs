@@ -290,11 +290,7 @@ fn call_host_method(name: &str, args: &Array) -> Option<JsValue> {
 pub fn same_origin_store_base() -> Option<String> {
     let val = call_host_method("sameOriginStoreBase", &Array::new())?;
     let base = val.as_string().unwrap_or_default();
-    if base.is_empty() {
-        None
-    } else {
-        Some(base)
-    }
+    if base.is_empty() { None } else { Some(base) }
 }
 
 /// Fetch the first valid response from `urls` using browser `fetch()`.
@@ -303,19 +299,21 @@ where
     F: FnOnce(Result<(Vec<u8>, String), String>) + 'static,
 {
     let urls_json = serde_json::to_string(urls).unwrap_or_else(|_| "[]".to_string());
-    let cb = Closure::once_into_js(move |bytes_val: JsValue, matched_url: String, err: String| {
-        if !err.is_empty() || bytes_val.is_null() || bytes_val.is_undefined() {
-            let reason = if err.is_empty() {
-                "网络请求返回空数据".to_string()
+    let cb = Closure::once_into_js(
+        move |bytes_val: JsValue, matched_url: String, err: String| {
+            if !err.is_empty() || bytes_val.is_null() || bytes_val.is_undefined() {
+                let reason = if err.is_empty() {
+                    "网络请求返回空数据".to_string()
+                } else {
+                    err
+                };
+                on_done(Err(reason));
             } else {
-                err
-            };
-            on_done(Err(reason));
-        } else {
-            let u8_arr = Uint8Array::new(&bytes_val);
-            on_done(Ok((u8_arr.to_vec(), matched_url)));
-        }
-    });
+                let u8_arr = Uint8Array::new(&bytes_val);
+                on_done(Ok((u8_arr.to_vec(), matched_url)));
+            }
+        },
+    );
     let args = Array::new();
     args.push(&JsValue::from_str(&urls_json));
     args.push(&JsValue::from_f64(max_bytes as f64));
@@ -479,11 +477,7 @@ pub fn fetch_one_with_meta<F>(
 pub fn store_cache_get() -> Option<String> {
     let val = call_host_method("storeCacheGet", &Array::new())?;
     let s = val.as_string().unwrap_or_default();
-    if s.is_empty() {
-        None
-    } else {
-        Some(s)
-    }
+    if s.is_empty() { None } else { Some(s) }
 }
 
 pub fn store_cache_set(json: &str) -> bool {

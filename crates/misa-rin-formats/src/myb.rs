@@ -12,8 +12,8 @@ use std::path::Path;
 use serde_json::Value;
 
 use crate::brush_library::{
-    clean_imported_brush_name, sanitize_file_id, unique_id, unique_name, BrushPackageCodec,
-    BrushPreset, BrushShape,
+    BrushPackageCodec, BrushPreset, BrushShape, clean_imported_brush_name, sanitize_file_id,
+    unique_id, unique_name,
 };
 use crate::kpp::KppImportResult;
 
@@ -211,14 +211,8 @@ pub fn convert_myb_bytes_to_mrb(
                     (x, v)
                 })
                 .collect();
-            let span = vals
-                .iter()
-                .map(|(_, y)| *y)
-                .fold(0.0_f64, f64::max)
-                - vals
-                    .iter()
-                    .map(|(_, y)| *y)
-                    .fold(1.0_f64, f64::min);
+            let span = vals.iter().map(|(_, y)| *y).fold(0.0_f64, f64::max)
+                - vals.iter().map(|(_, y)| *y).fold(1.0_f64, f64::min);
             if span > 0.02 {
                 preset.softness_dynamics_enabled = true;
                 preset.softness_sensor = "pressure".to_string();
@@ -230,17 +224,18 @@ pub fn convert_myb_bytes_to_mrb(
     // 3. opaque & opaque_multiply -> opacity + opacity_dynamics
     let opaque_opt = read_setting(settings, "opaque");
     let om_opt = read_setting(settings, "opaque_multiply");
-    let base_opaque = opaque_opt
-        .as_ref()
-        .map(|s| s.base_value)
-        .unwrap_or(1.0);
+    let base_opaque = opaque_opt.as_ref().map(|s| s.base_value).unwrap_or(1.0);
     let eval_combined_opacity = |p: f64| -> f64 {
         let op = match &opaque_opt {
-            Some(s) if !s.pressure.is_empty() => (s.base_value + eval_piecewise(&s.pressure, p)).clamp(0.0, 2.0),
+            Some(s) if !s.pressure.is_empty() => {
+                (s.base_value + eval_piecewise(&s.pressure, p)).clamp(0.0, 2.0)
+            }
             _ => base_opaque.clamp(0.0, 2.0),
         };
         let om = match &om_opt {
-            Some(s) if !s.pressure.is_empty() => (s.base_value + eval_piecewise(&s.pressure, p)).clamp(0.0, 1.0),
+            Some(s) if !s.pressure.is_empty() => {
+                (s.base_value + eval_piecewise(&s.pressure, p)).clamp(0.0, 1.0)
+            }
             Some(s) if s.base_value > 0.0 => s.base_value.clamp(0.0, 1.0),
             _ => 1.0,
         };
@@ -251,7 +246,10 @@ pub fn convert_myb_bytes_to_mrb(
         || om_opt.as_ref().is_some_and(|s| !s.pressure.is_empty());
     if has_op_pressure {
         let sample_xs = [0.0, 0.25, 0.5, 0.75, 1.0];
-        let vals: Vec<f64> = sample_xs.iter().map(|&x| eval_combined_opacity(x)).collect();
+        let vals: Vec<f64> = sample_xs
+            .iter()
+            .map(|&x| eval_combined_opacity(x))
+            .collect();
         let max_v = vals.iter().copied().fold(0.0_f64, f64::max);
         let min_v = vals.iter().copied().fold(1.0_f64, f64::min);
         preset.opacity = max_v.clamp(0.08, 1.0);
@@ -376,8 +374,10 @@ pub fn convert_myb_bytes_to_mrb(
     };
 
     preset.hue_jitter = eval_color_jitter(&["change_color_h"], "color_h");
-    preset.saturation_jitter =
-        eval_color_jitter(&["change_color_s", "change_color_hsv_s", "change_color_hsl_s"], "color_s");
+    preset.saturation_jitter = eval_color_jitter(
+        &["change_color_s", "change_color_hsv_s", "change_color_hsl_s"],
+        "color_s",
+    );
     preset.value_jitter = eval_color_jitter(&["change_color_v", "change_color_l"], "color_v");
     if preset.hue_jitter > 0.001 || preset.saturation_jitter > 0.001 || preset.value_jitter > 0.001
     {

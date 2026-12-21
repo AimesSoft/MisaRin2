@@ -1,19 +1,26 @@
 //! Canvas drawing process timelapse preview, HUD configuration, and MP4 export modal.
-//! Follows `let-layout-explain`: concise labels and grouped layout without redundant copy.
+//! Follows `let-layout-explain`: concise labels, icon-only media transport controls,
+//! and grouped darkroom layout without redundant helper text.
 
 use crate::state::StudioDraft;
 use bern::prelude::*;
-use misa_rin_protocol::misarin::{self, TimelapseLayerHudPosition};
+use misa_rin_protocol::misarin::{self, DialogKind, TimelapseLayerHudPosition};
 
 /// Two-column timelapse preview & export modal:
-/// - Left: live HUD preview frame, play/pause + timeline scrubber, frame/storage counters, status/error
+/// - Left: large darkroom preview stage + integrated scrubber & icon-only transport deck + recording controls
 /// - Right: recording toggles, export presets, layer HUD controls, action HUD controls
 #[component]
 pub fn timelapse_modal(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
     ui! {
-        Modal(width: 860, height: 610, cover: compact) {
-            Stack(variant: modal_surface, width: 860, height: 610) {
-                Column(gap: 0, width: 860, height: 610) {
+        Modal(width: 960, height: 636, cover: compact) {
+            Stack(variant: modal_surface, width: 960, height: 636) {
+                // Dedicated ~30fps playback clock driven only while the modal is open and playing
+                Timer(
+                    interval: 0.033,
+                    enabled: app.active_dialog == DialogKind::Timelapse && app.timelapse.preview_playing,
+                ) => app.timelapse_preview_tick()
+
+                Column(gap: 0, width: 960, height: 636) {
                     // Header
                     Row(gap: 8, padding_x: 16, padding_y: 12, align: center) {
                         Label(
@@ -66,89 +73,199 @@ pub fn timelapse_modal(app: misarin::Client, #[session] draft: StudioDraft) -> i
                     Divider
 
                     // Main two-column body
-                    Row(gap: 0, width: 860, height: 506, align: top) {
-                        // Left: Live HUD Preview + Scrubbing
-                        Column(gap: 10, padding: 16, width: 472, height: 506) {
-                            Stack(variant: darkroom_root, width: 440, height: 348, align: center) {
-                                Image(
-                                    source: app.timelapse.preview_url,
-                                    width: 440,
-                                    height: 348,
-                                    fit: contain,
-                                    label: tr! {
-                                        "zh-Hans" => "作画过程实时预览",
-                                        "zh-Hant" => "作畫過程即時預覽",
-                                        "en" => "Timelapse Preview",
-                                        "ja" => "タイムラプスプレビュー",
-                                        "ko" => "타임랩스 미리보기"
-                                    },
-                                )
-                            }
-
-                            // Playback + Scrubber
-                            Row(gap: 8, align: center) {
-                                if app.timelapse.preview_playing {
-                                    Button(
-                                        id: tl_play_pause_on,
+                    Row(gap: 0, width: 960, height: 534, align: top) {
+                        // Left: Darkroom Preview Stage + Integrated Icon Transport Deck
+                        Column(gap: 10, padding: 16, width: 564, height: 534) {
+                            // 1. Large crisp preview viewport
+                            Stack(variant: tl_preview_stage, width: 532, height: 378, align: center) {
+                                if app.timelapse.filtered_frames > 0 {
+                                    Image(
+                                        source: app.timelapse.preview_url,
+                                        width: 530,
+                                        height: 376,
+                                        fit: contain,
                                         label: tr! {
-                                            "zh-Hans" => "暂停",
-                                            "zh-Hant" => "暫停",
-                                            "en" => "Pause",
-                                            "ja" => "一時停止",
-                                            "ko" => "일시정지"
+                                            "zh-Hans" => "作画过程实时预览",
+                                            "zh-Hant" => "作畫過程即時預覽",
+                                            "en" => "Timelapse Preview",
+                                            "ja" => "タイムラプスプレビュー",
+                                            "ko" => "타임랩스 미리보기"
                                         },
-                                        height: 26,
-                                        variant: sharp_btn,
-                                        enabled: app.timelapse.filtered_frames > 0,
-                                    ) => app.timelapse_preview_toggle_play()
+                                    )
                                 } else {
-                                    Button(
-                                        id: tl_play_pause_off,
-                                        label: tr! {
-                                            "zh-Hans" => "播放",
-                                            "zh-Hant" => "播放",
-                                            "en" => "Play",
-                                            "ja" => "再生",
-                                            "ko" => "재생"
+                                    Label(
+                                        title: tr! {
+                                            "zh-Hans" => "暂无可预览的过程帧",
+                                            "zh-Hant" => "暫無可預覽的過程幀",
+                                            "en" => "No recorded frames yet",
+                                            "ja" => "プレビュー可能なフレームがありません",
+                                            "ko" => "미리볼 녹화 프레임이 없습니다"
                                         },
-                                        height: 26,
-                                        variant: sharp_btn,
-                                        enabled: app.timelapse.filtered_frames > 0,
-                                    ) => app.timelapse_preview_toggle_play()
+                                        icon: "film",
+                                        style: caption,
+                                    )
                                 }
-                                Slider(
-                                    id: tl_preview_seek,
-                                    label: tr! {
-                                        "zh-Hans" => "预览进度",
-                                        "zh-Hant" => "預覽進度",
-                                        "en" => "Preview Scrubber",
-                                        "ja" => "再生位置",
-                                        "ko" => "미리보기 탐색"
-                                    },
-                                    label_hidden: true,
-                                    current: app.timelapse.preview_progress,
-                                    continuous: true,
-                                    min: 0,
-                                    max: 1,
-                                    step: 0.005,
-                                ) => app.timelapse_preview_seek(app.timelapse.preview_progress)
-                                Text(
-                                    content: tr! {
-                                        "zh-Hans" => "#{p}/{n}",
-                                        "zh-Hant" => "#{p}/{n}",
-                                        "en" => "#{p}/{n}",
-                                        "ja" => "#{p}/{n}",
-                                        "ko" => "#{p}/{n}";
-                                        p: app.timelapse.preview_frame_pos,
-                                        n: app.timelapse.filtered_frames
-                                    },
-                                    style: code,
-                                    emphasis: secondary,
-                                    lines: 1,
-                                )
                             }
 
-                            // Status / Error feedback line
+                            // 2. Integrated timeline scrubber & pure-icon media transport deck
+                            Stack(variant: tl_transport_deck, width: 532) {
+                                Column(gap: 6, padding_x: 12, padding_y: 8) {
+                                    // Full-width precision timeline scrubber
+                                    Slider(
+                                        id: tl_preview_seek,
+                                        label: tr! {
+                                            "zh-Hans" => "预览进度",
+                                            "zh-Hant" => "預覽進度",
+                                            "en" => "Preview Scrubber",
+                                            "ja" => "再生位置",
+                                            "ko" => "미리보기 탐색"
+                                        },
+                                        label_hidden: true,
+                                        current: app.timelapse.preview_progress,
+                                        continuous: true,
+                                        min: 0,
+                                        max: 1,
+                                        step: 0.002,
+                                    ) => app.timelapse_preview_seek(app.timelapse.preview_progress)
+
+                                    // Transport controls row: timecode/frame | icon-only transport | speed
+                                    Row(gap: 6, align: center) {
+                                        Text(
+                                            content: app.timelapse.preview_time_label,
+                                            style: code,
+                                            lines: 1,
+                                        )
+                                        Text(
+                                            content: app.timelapse.preview_frame_label,
+                                            style: code,
+                                            emphasis: secondary,
+                                            lines: 1,
+                                        )
+
+                                        Spacer
+
+                                        // Center pure-icon transport group
+                                        Row(gap: 4, align: center) {
+                                            IconButton(
+                                                id: tl_jump_start,
+                                                icon: "backward.end.fill",
+                                                font_size: 11,
+                                                height: 26,
+                                                prominence: plain,
+                                                variant: sharp_tool,
+                                                enabled: app.timelapse.preview_can_step_prev,
+                                                label: tr! {
+                                                    "zh-Hans" => "跳到开头",
+                                                    "zh-Hant" => "跳到開頭",
+                                                    "en" => "Jump to Start",
+                                                    "ja" => "先頭へ移動",
+                                                    "ko" => "처음으로 이동"
+                                                },
+                                            ) => app.timelapse_preview_seek(0.0)
+
+                                            IconButton(
+                                                id: tl_step_prev,
+                                                icon: "chevron.left",
+                                                font_size: 12,
+                                                height: 26,
+                                                prominence: plain,
+                                                variant: sharp_tool,
+                                                enabled: app.timelapse.preview_can_step_prev,
+                                                label: tr! {
+                                                    "zh-Hans" => "上一帧",
+                                                    "zh-Hant" => "上一幀",
+                                                    "en" => "Previous Frame",
+                                                    "ja" => "前のフレーム",
+                                                    "ko" => "이전 프레임"
+                                                },
+                                            ) => app.timelapse_preview_step(-1)
+
+                                            if app.timelapse.preview_playing {
+                                                IconButton(
+                                                    id: tl_play_pause_on,
+                                                    icon: "pause.fill",
+                                                    font_size: 13,
+                                                    height: 28,
+                                                    prominence: plain,
+                                                    variant: tl_play_btn,
+                                                    enabled: app.timelapse.filtered_frames > 0,
+                                                    label: tr! {
+                                                        "zh-Hans" => "暂停",
+                                                        "zh-Hant" => "暫停",
+                                                        "en" => "Pause",
+                                                        "ja" => "一時停止",
+                                                        "ko" => "일시정지"
+                                                    },
+                                                ) => app.timelapse_preview_toggle_play()
+                                            } else {
+                                                IconButton(
+                                                    id: tl_play_pause_off,
+                                                    icon: "play.fill",
+                                                    font_size: 13,
+                                                    height: 28,
+                                                    prominence: plain,
+                                                    variant: tl_play_btn,
+                                                    enabled: app.timelapse.filtered_frames > 0,
+                                                    label: tr! {
+                                                        "zh-Hans" => "播放",
+                                                        "zh-Hant" => "播放",
+                                                        "en" => "Play",
+                                                        "ja" => "再生",
+                                                        "ko" => "재생"
+                                                    },
+                                                ) => app.timelapse_preview_toggle_play()
+                                            }
+
+                                            IconButton(
+                                                id: tl_step_next,
+                                                icon: "chevron.right",
+                                                font_size: 12,
+                                                height: 26,
+                                                prominence: plain,
+                                                variant: sharp_tool,
+                                                enabled: app.timelapse.preview_can_step_next,
+                                                label: tr! {
+                                                    "zh-Hans" => "下一帧",
+                                                    "zh-Hant" => "下一幀",
+                                                    "en" => "Next Frame",
+                                                    "ja" => "次のフレーム",
+                                                    "ko" => "다음 프레임"
+                                                },
+                                            ) => app.timelapse_preview_step(1)
+
+                                            IconButton(
+                                                id: tl_jump_end,
+                                                icon: "forward.end.fill",
+                                                font_size: 11,
+                                                height: 26,
+                                                prominence: plain,
+                                                variant: sharp_tool,
+                                                enabled: app.timelapse.preview_can_step_next,
+                                                label: tr! {
+                                                    "zh-Hans" => "跳到结尾",
+                                                    "zh-Hant" => "跳到結尾",
+                                                    "en" => "Jump to End",
+                                                    "ja" => "末尾へ移動",
+                                                    "ko" => "끝으로 이동"
+                                                },
+                                            ) => app.timelapse_preview_seek(1.0)
+                                        }
+
+                                        Spacer
+
+                                        // Compact playback speed toggle
+                                        Button(
+                                            id: tl_speed_btn,
+                                            label: app.timelapse.preview_speed_label,
+                                            height: 24,
+                                            variant: sharp_micro,
+                                            enabled: app.timelapse.filtered_frames > 1,
+                                        ) => app.timelapse_preview_cycle_speed()
+                                    }
+                                }
+                            }
+
+                            // Status / Error feedback line (only when non-empty)
                             if app.timelapse.last_error != "" {
                                 Text(
                                     content: app.timelapse.last_error,
@@ -166,7 +283,7 @@ pub fn timelapse_modal(app: misarin::Client, #[session] draft: StudioDraft) -> i
 
                             Spacer
 
-                            // Quick recording controls under preview
+                            // 3. Quick canvas recording controls
                             Row(gap: 8, align: center) {
                                 Switch(
                                     id: tl_doc_rec,
@@ -198,11 +315,11 @@ pub fn timelapse_modal(app: misarin::Client, #[session] draft: StudioDraft) -> i
                         }
 
                         // Vertical separator
-                        Stack(variant: pref_rule_line, width: 1, height: 506) {}
+                        Stack(variant: pref_rule_line, width: 1, height: 534) {}
 
                         // Right: Export & HUD Settings
                         ScrollView {
-                            Column(gap: 12, padding: 16, width: 386) {
+                            Column(gap: 10, padding: 16, width: 395) {
                                 // Section 1: Recording & Project Storage
                                 Text(
                                     content: tr! {
@@ -404,14 +521,7 @@ pub fn timelapse_modal(app: misarin::Client, #[session] draft: StudioDraft) -> i
                                             app.timelapse.layer_hud_opacity,
                                         )
                                         Text(
-                                            content: tr! {
-                                                "zh-Hans" => "{v}",
-                                                "zh-Hant" => "{v}",
-                                                "en" => "{v}",
-                                                "ja" => "{v}",
-                                                "ko" => "{v}";
-                                                v: app.timelapse.layer_hud_opacity
-                                            },
+                                            content: app.timelapse.layer_hud_opacity_label,
                                             style: code,
                                             emphasis: secondary,
                                             lines: 1,

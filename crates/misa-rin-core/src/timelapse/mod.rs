@@ -15,7 +15,7 @@ pub mod hud;
 mod recorder;
 pub mod web_host;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 
 use bern::media::MediaSource;
@@ -48,6 +48,10 @@ const KEYFRAME_INTERVAL: u32 = 60;
 const MAX_TIMELAPSE_FRAMES: usize = 4800;
 const EXPORT_FPS: u32 = 30;
 const MINI_THUMB_SIZE: u16 = 32;
+const PREVIEW_MAX_EDGE: u32 = 720;
+const MAX_CACHED_KEYFRAMES: usize = 6;
+const MAX_RECENT_DECODED_FRAMES: usize = 8;
+const PREVIEW_MIN_TICK_MS: f64 = 24.0;
 
 #[cfg(target_family = "wasm")]
 const MID_STROKE_MIN_INTERVAL_MS: f64 = 125.0;
@@ -125,6 +129,231 @@ struct ActiveCaptureBuffer {
     last_stroke_pos: Option<(f64, f64)>,
 }
 
+/// 预解码完成的单条过程元数据（避免每次拖动/播放重复 base64 + zlib 解压图层缩略图）。
+struct PredecodedMetaEntry {
+    layers: Option<Vec<TimelapseLayerSummary>>,
+    thumb: Option<(String, u16, u16, Vec<u8>)>,
+    action: Option<TimelapseActionEvent>,
+}
+
+/// 预览弹窗打开期间复用的常驻会话缓存：
+/// - 一次读取并扫描双轨流、预解码缩略图；
+/// - 增量顺序解码游标 + 有界关键帧/最近帧缓存，支持 30fps 播放与毫秒级来回拖动；
+/// - 跨帧复用 `HudTextCache` 与增量 HUD 状态游标，彻底消除重复文字光栅化与全量重放；
+/// - 关闭弹窗或产生新录制帧时立即释放/失效。
+struct PreviewSessionCache {
+    doc_id: String,
+    filter_undo: bool,
+    header: TimelapseStreamHeader,
+    frames_bytes: Vec<u8>,
+    storage_bytes: u64,
+    entries: Vec<TimelapseFrameIndexEntry>,
+    active_indices: Vec<usize>,
+    meta_by_frame: HashMap<u32, Vec<PredecodedMetaEntry>>,
+    /// 有界关键帧解码缓存（`(entry_idx, rgba)`，LRU 队尾最新）。
+    keyframe_cache: VecDeque<(usize, Vec<u8>)>,
+    /// 有界最近解码帧缓存（`(entry_idx, rgba)`，便于局部来回拖动零解压命中）。
+    recent_frames: VecDeque<(usize, Vec<u8>)>,
+    /// 顺序增量解码游标。
+    decoded_cursor: Option<usize>,
+    decoded_rgba: Vec<u8>,
+    /// 增量 HUD 状态游标（对应 `active_indices` 中的 `pos`）。
+    hud_cursor_pos: Option<usize>,
+    hud_state: TimelapseHudFrameState,
+    /// 跨帧持久化的文字光栅化缓存。
+    text_cache: HudTextCache,
+    /// 同帧同配置短路键，避免连续 Slider 拖动在同一整数帧上重复合成编码。
+    last_rendered_pos: Option<usize>,
+    last_rendered_config: Option<TimelapseRenderConfig>,
+}
+
+impl PreviewSessionCache {
+    fn from_raw(
+        doc_id: &str,
+        filter_undo: bool,
+        frames_bytes: Vec<u8>,
+        meta_bytes: Vec<u8>,
+    ) -> Option<Self> {
+        let storage_bytes = (frames_bytes.len() + meta_bytes.len()) as u64;
+        let (header, entries) = scan_frame_stream(&frames_bytes).ok()?;
+        if entries.is_empty() {
+            return None;
+        }
+        let active_indices = filter_active_frame_indices(&entries, filter_undo);
+        let parsed_meta = parse_meta_jsonl(&meta_bytes);
+        let mut meta_by_frame: HashMap<u32, Vec<PredecodedMetaEntry>> = HashMap::new();
+        for m in parsed_meta {
+            let thumb = m.thumb.and_then(|t| {
+                t.decode_rgba()
+                    .ok()
+                    .map(|rgba| (t.layer_id, t.width, t.height, rgba))
+            });
+            meta_by_frame
+                .entry(m.frame_index)
+                .or_default()
+                .push(PredecodedMetaEntry {
+                    layers: m.layers,
+                    thumb,
+                    action: m.action,
+                });
+        }
+        let px_len = (header.frame_width as usize) * (header.frame_height as usize) * 4;
+        Some(Self {
+            doc_id: doc_id.to_string(),
+            filter_undo,
+            header,
+            frames_bytes,
+            storage_bytes,
+            entries,
+            active_indices,
+            meta_by_frame,
+            keyframe_cache: VecDeque::with_capacity(MAX_CACHED_KEYFRAMES + 1),
+            recent_frames: VecDeque::with_capacity(MAX_RECENT_DECODED_FRAMES + 1),
+            decoded_cursor: None,
+            decoded_rgba: vec![0u8; px_len],
+            hud_cursor_pos: None,
+            hud_state: TimelapseHudFrameState::default(),
+            text_cache: HudTextCache::default(),
+            last_rendered_pos: None,
+            last_rendered_config: None,
+        })
+    }
+
+    fn set_filter_undo(&mut self, filter_undo: bool) {
+        if self.filter_undo == filter_undo {
+            return;
+        }
+        self.filter_undo = filter_undo;
+        self.active_indices = filter_active_frame_indices(&self.entries, filter_undo);
+        self.hud_cursor_pos = None;
+        self.hud_state = TimelapseHudFrameState::default();
+        self.last_rendered_pos = None;
+    }
+
+    fn find_keyframe_index(&self, target_entry_idx: usize) -> usize {
+        let mut kf_pos = target_entry_idx;
+        while kf_pos > 0 {
+            let e = &self.entries[kf_pos];
+            if e.encoding == TimelapseFrameEncoding::FullZlibRgba
+                || (e.flags & TL_FLAG_KEYFRAME) != 0
+            {
+                break;
+            }
+            kf_pos -= 1;
+        }
+        kf_pos
+    }
+
+    fn lookup_cached_frame(queue: &mut VecDeque<(usize, Vec<u8>)>, idx: usize) -> Option<Vec<u8>> {
+        let pos = queue.iter().position(|(k, _)| *k == idx)?;
+        let item = queue.remove(pos)?;
+        let cloned = item.1.clone();
+        queue.push_back(item);
+        Some(cloned)
+    }
+
+    fn insert_cached_frame(
+        queue: &mut VecDeque<(usize, Vec<u8>)>,
+        max_len: usize,
+        idx: usize,
+        rgba: &[u8],
+    ) {
+        if let Some(pos) = queue.iter().position(|(k, _)| *k == idx) {
+            queue.remove(pos);
+        }
+        while queue.len() >= max_len {
+            queue.pop_front();
+        }
+        queue.push_back((idx, rgba.to_vec()));
+    }
+
+    fn decode_entry_into_cursor(&mut self, target_entry_idx: usize) -> Result<(), String> {
+        if self.decoded_cursor == Some(target_entry_idx) {
+            return Ok(());
+        }
+        if let Some(hit) = Self::lookup_cached_frame(&mut self.recent_frames, target_entry_idx) {
+            self.decoded_rgba = hit;
+            self.decoded_cursor = Some(target_entry_idx);
+            return Ok(());
+        }
+
+        let fw = self.header.frame_width;
+        let fh = self.header.frame_height;
+        let kf_idx = self.find_keyframe_index(target_entry_idx);
+
+        let can_step_forward = matches!(
+            self.decoded_cursor,
+            Some(prev) if prev >= kf_idx && prev < target_entry_idx
+        );
+
+        let start_step = if can_step_forward {
+            self.decoded_cursor.unwrap() + 1
+        } else if let Some(kf_rgba) = Self::lookup_cached_frame(&mut self.keyframe_cache, kf_idx) {
+            self.decoded_rgba = kf_rgba;
+            kf_idx + 1
+        } else {
+            let e = &self.entries[kf_idx];
+            let s = e.payload_offset as usize;
+            let end = s + e.payload_len as usize;
+            decode_frame_into(
+                e.encoding,
+                &self.frames_bytes[s..end],
+                fw,
+                fh,
+                &mut self.decoded_rgba,
+            )
+            .map_err(|err| err.to_string())?;
+            Self::insert_cached_frame(
+                &mut self.keyframe_cache,
+                MAX_CACHED_KEYFRAMES,
+                kf_idx,
+                &self.decoded_rgba,
+            );
+            kf_idx + 1
+        };
+
+        for step in start_step..=target_entry_idx {
+            let e = &self.entries[step];
+            let s = e.payload_offset as usize;
+            let end = s + e.payload_len as usize;
+            decode_frame_into(
+                e.encoding,
+                &self.frames_bytes[s..end],
+                fw,
+                fh,
+                &mut self.decoded_rgba,
+            )
+            .map_err(|err| err.to_string())?;
+        }
+        self.decoded_cursor = Some(target_entry_idx);
+        Self::insert_cached_frame(
+            &mut self.recent_frames,
+            MAX_RECENT_DECODED_FRAMES,
+            target_entry_idx,
+            &self.decoded_rgba,
+        );
+        Ok(())
+    }
+
+    fn advance_hud_to_pos(&mut self, pos: usize) {
+        if self.hud_cursor_pos == Some(pos) {
+            return;
+        }
+        let start = match self.hud_cursor_pos {
+            Some(prev) if prev < pos => prev + 1,
+            _ => {
+                self.hud_state = TimelapseHudFrameState::default();
+                0
+            }
+        };
+        for p in start..=pos {
+            let fidx = self.entries[self.active_indices[p]].frame_index;
+            apply_predecoded_meta_for_frame(&mut self.hud_state, fidx, &self.meta_by_frame);
+        }
+        self.hud_cursor_pos = Some(pos);
+    }
+}
+
 /// 全局作画过程录制与预览/导出运行时，挂在 `CoreState` 内。
 pub struct TimelapseRuntime {
     pub cache_root: PathBuf,
@@ -151,6 +380,7 @@ pub struct TimelapseRuntime {
     pub preview_playing: bool,
     pub preview_frame_pos: i64,
     pub preview_progress: f64,
+    pub preview_speed: f64,
     pub preview_url: MediaSource,
     pub preview_revision: i64,
     pub exporting: bool,
@@ -159,6 +389,8 @@ pub struct TimelapseRuntime {
     pub last_error: String,
     /// 记录最后一次预览帧时间戳用于定时步进播放。
     pub last_preview_tick_ms: f64,
+    /// 实时预览会话缓存（弹窗关闭时释放）。
+    preview_cache: Option<PreviewSessionCache>,
 }
 
 impl TimelapseRuntime {
@@ -184,6 +416,7 @@ impl TimelapseRuntime {
             preview_playing: false,
             preview_frame_pos: 0,
             preview_progress: 1.0,
+            preview_speed: 1.0,
             preview_url: MediaSource::new(""),
             preview_revision: 0,
             exporting: false,
@@ -191,7 +424,32 @@ impl TimelapseRuntime {
             export_status: String::new(),
             last_error: String::new(),
             last_preview_tick_ms: 0.0,
+            preview_cache: None,
         }
+    }
+
+    /// 使实时预览会话缓存失效（有新帧写入、清空或切换文档时调用）。
+    pub fn invalidate_preview_cache(&mut self) {
+        self.preview_cache = None;
+    }
+
+    /// 关闭预览弹窗时暂停播放并立即释放预览解码与文字缓存。
+    pub fn close_preview_session(&mut self) {
+        self.preview_playing = false;
+        self.preview_cache = None;
+    }
+
+    /// 循环切换实时预览播放倍速：`1× -> 2× -> 4× -> 0.5× -> 1×`。
+    pub fn cycle_preview_speed(&mut self) {
+        self.preview_speed = if self.preview_speed < 0.75 {
+            1.0
+        } else if self.preview_speed < 1.5 {
+            2.0
+        } else if self.preview_speed < 3.0 {
+            4.0
+        } else {
+            0.5
+        };
     }
 
     pub fn render_config(&self) -> TimelapseRenderConfig {
@@ -274,10 +532,12 @@ impl TimelapseRuntime {
             self.active_buf = None;
         }
         self.preview_playing = false;
+        self.preview_cache = None;
     }
 
     /// 清除指定文档已录制的全部过程帧与元数据。
     pub fn clear_doc(&mut self, doc_id: &str) {
+        self.preview_cache = None;
         if self.active_buf.as_ref().is_some_and(|b| b.doc_id == doc_id) {
             self.close_recorder();
             self.active_buf = None;
@@ -717,6 +977,7 @@ impl TimelapseRuntime {
             }
             dmeta.initialized = true;
         }
+        self.preview_cache = None;
 
         // Native compression is scheduled by the writer on a separate worker.
         // The single-threaded web build instead advances a few records per sample.
@@ -895,6 +1156,7 @@ impl TimelapseRuntime {
             meta.filtered_frames = buf.history.frame_count(self.filter_undo) as u32;
             meta.storage_bytes = summary.bytes;
         }
+        self.preview_cache = None;
     }
 
     #[cfg(not(target_family = "wasm"))]
@@ -1063,71 +1325,134 @@ impl TimelapseRuntime {
             meta.initialized = !entries.is_empty();
         }
         self.docs.insert(doc_id.to_string(), meta);
+        self.preview_cache = None;
+    }
+
+    fn ensure_preview_cache(&mut self, doc_id: &str) -> bool {
+        let needs_load = match self.preview_cache.as_ref() {
+            Some(c) => c.doc_id != doc_id,
+            None => true,
+        };
+        if needs_load {
+            #[cfg(not(target_family = "wasm"))]
+            self.finish_recording_writes(true);
+            let Some((f_bytes, m_bytes)) = self.read_raw_streams(doc_id) else {
+                self.preview_cache = None;
+                return false;
+            };
+            let Some(cache) =
+                PreviewSessionCache::from_raw(doc_id, self.filter_undo, f_bytes, m_bytes)
+            else {
+                self.preview_cache = None;
+                return false;
+            };
+            self.preview_cache = Some(cache);
+        }
+        if let Some(cache) = self.preview_cache.as_mut() {
+            cache.set_filter_undo(self.filter_undo);
+            if let Some(dm) = self.docs.get_mut(doc_id) {
+                dm.total_frames = cache.entries.len() as u32;
+                dm.filtered_frames = cache.active_indices.len() as u32;
+                dm.storage_bytes = cache.storage_bytes;
+            }
+            return !cache.active_indices.is_empty();
+        }
+        false
     }
 
     /// 刷新实时预览帧（叠加当前配置的图层 HUD、操作提示 HUD 与画幅构图）并发布到 `mem_images`。
-    pub fn refresh_preview_frame(&mut self, doc_id: &str, text_engine: &mut TextEngine) {
-        #[cfg(not(target_family = "wasm"))]
-        self.finish_recording_writes(true);
-        let Some((f_bytes, m_bytes)) = self.read_raw_streams(doc_id) else {
+    /// 复用常驻 `PreviewSessionCache`（增量解码 + 预解码元数据 + 持久化文字缓存 + 同帧短路），
+    /// 返回 `true` 表示确实输出了新预览帧。
+    pub fn refresh_preview_frame(&mut self, doc_id: &str, text_engine: &mut TextEngine) -> bool {
+        if !self.ensure_preview_cache(doc_id) {
+            let had_url = !self.preview_url.url.is_empty();
             self.preview_url = MediaSource::new("");
             self.preview_frame_pos = 0;
-            return;
-        };
-        let Ok((hdr, entries)) = scan_frame_stream(&f_bytes) else {
-            return;
-        };
-        if entries.is_empty() {
-            return;
-        }
-        let active_indices = filter_active_frame_indices(&entries, self.filter_undo);
-        if let Some(dm) = self.docs.get_mut(doc_id) {
-            dm.total_frames = entries.len() as u32;
-            dm.filtered_frames = active_indices.len() as u32;
-            dm.storage_bytes = (f_bytes.len() + m_bytes.len()) as u64;
-        }
-        if active_indices.is_empty() {
-            return;
+            return had_url;
         }
 
-        let progress = self.preview_progress.clamp(0.0, 1.0);
-        let pos = ((progress * (active_indices.len().saturating_sub(1) as f64)).round() as usize)
-            .min(active_indices.len() - 1);
-        self.preview_frame_pos = pos as i64;
-        let target_entry_idx = active_indices[pos];
-
-        let Ok(src_rgba) = reconstruct_frame_rgba(&f_bytes, &hdr, &entries, target_entry_idx)
-        else {
-            return;
-        };
-
-        let meta_entries = parse_meta_jsonl(&m_bytes);
-        let hud_state = rebuild_hud_state_at(&entries, &active_indices[..=pos], &meta_entries);
         let config = self.render_config();
+        let progress = self.preview_progress.clamp(0.0, 1.0);
+        let Some(cache) = self.preview_cache.as_mut() else {
+            return false;
+        };
+        let active_len = cache.active_indices.len();
+        if active_len == 0 {
+            return false;
+        }
+
+        let pos = ((progress * (active_len.saturating_sub(1) as f64)).round() as usize)
+            .min(active_len - 1);
+        self.preview_frame_pos = pos as i64;
+
+        if cache.last_rendered_pos == Some(pos)
+            && cache.last_rendered_config.as_ref() == Some(&config)
+            && !self.preview_url.url.is_empty()
+        {
+            return false;
+        }
+
+        let target_entry_idx = cache.active_indices[pos];
+        if cache.decode_entry_into_cursor(target_entry_idx).is_err() {
+            return false;
+        }
+        cache.advance_hud_to_pos(pos);
+
         let (out_w, out_h) = compute_output_dimensions(
-            hdr.frame_width,
-            hdr.frame_height,
+            cache.header.frame_width,
+            cache.header.frame_height,
             config.export_resolution.clone(),
             config.aspect_ratio.clone(),
-            Some(960),
+            Some(PREVIEW_MAX_EDGE),
         );
-        let mut text_cache = HudTextCache::default();
         let out_rgba = compose_timelapse_output_frame(
-            &src_rgba,
-            hdr.frame_width,
-            hdr.frame_height,
+            &cache.decoded_rgba,
+            cache.header.frame_width,
+            cache.header.frame_height,
             out_w,
             out_h,
             &config,
-            &hud_state,
+            &cache.hud_state,
             text_engine,
-            &mut text_cache,
+            &mut cache.text_cache,
         );
-        self.preview_url = mem_images::put_rgba("timelapse_preview", &out_rgba, out_w, out_h);
+        self.preview_url = mem_images::put_fast_rgba("timelapse_preview", &out_rgba, out_w, out_h);
         self.preview_revision = self.preview_revision.saturating_add(1);
+        cache.last_rendered_pos = Some(pos);
+        cache.last_rendered_config = Some(config);
+        true
     }
 
-    /// 预览播放器时钟步进（约 12–15 fps 预览，不卡 UI）。
+    /// 逐帧步进预览（如 `-1` 上一帧 / `+1` 下一帧）并自动暂停播放。
+    pub fn step_preview_frame(
+        &mut self,
+        doc_id: &str,
+        delta: i64,
+        text_engine: &mut TextEngine,
+    ) -> bool {
+        self.preview_playing = false;
+        if !self.ensure_preview_cache(doc_id) {
+            return false;
+        }
+        let active_len = self
+            .preview_cache
+            .as_ref()
+            .map_or(0, |c| c.active_indices.len());
+        if active_len == 0 {
+            return false;
+        }
+        let max_idx = (active_len - 1) as i64;
+        let cur = self.preview_frame_pos.clamp(0, max_idx);
+        let next_pos = (cur + delta).clamp(0, max_idx);
+        self.preview_progress = if max_idx > 0 {
+            next_pos as f64 / max_idx as f64
+        } else {
+            0.0
+        };
+        self.refresh_preview_frame(doc_id, text_engine)
+    }
+
+    /// 预览播放器时钟步进（由弹窗 30fps `Timer` 驱动，按目标时长与倍速平滑推进）。
     pub fn tick_preview_playback(
         &mut self,
         doc_id: &str,
@@ -1137,27 +1462,45 @@ impl TimelapseRuntime {
         if !self.preview_playing {
             return false;
         }
-        if (now_ms - self.last_preview_tick_ms).abs() < 66.0 {
+        let elapsed_ms = if self.last_preview_tick_ms <= 0.0 {
+            33.0
+        } else {
+            now_ms - self.last_preview_tick_ms
+        };
+        if (0.0..PREVIEW_MIN_TICK_MS).contains(&elapsed_ms) {
             return false;
         }
         self.last_preview_tick_ms = now_ms;
+        if !self.ensure_preview_cache(doc_id) {
+            self.preview_playing = false;
+            return false;
+        }
         let filtered = self
-            .docs
-            .get(doc_id)
-            .map(|m| m.filtered_frames as usize)
-            .unwrap_or(0);
+            .preview_cache
+            .as_ref()
+            .map_or(0, |c| c.active_indices.len());
         if filtered <= 1 {
             self.preview_playing = false;
             return false;
         }
-        let step = (1.0 / (filtered.min(180) as f64)).max(1.0 / (filtered as f64));
-        let mut next = self.preview_progress + step;
+
+        let dt_sec = if elapsed_ms.is_finite() && elapsed_ms > 0.0 {
+            (elapsed_ms / 1000.0).clamp(0.016, 0.12)
+        } else {
+            0.033
+        };
+        let speed = self.preview_speed.clamp(0.25, 8.0);
+        let motion_secs = estimated_motion_secs(filtered, &self.duration_preset).max(0.5);
+        let delta_progress = (dt_sec * speed) / motion_secs;
+        let mut next = self.preview_progress + delta_progress;
         if next > 1.0001 {
             next = 0.0;
         }
-        self.preview_progress = next.clamp(0.0, 1.0);
-        self.refresh_preview_frame(doc_id, text_engine);
-        true
+        let next = next.clamp(0.0, 1.0);
+        let progress_changed = (next - self.preview_progress).abs() > 1e-6;
+        self.preview_progress = next;
+        let frame_rendered = self.refresh_preview_frame(doc_id, text_engine);
+        progress_changed || frame_rendered
     }
 
     /// 将当前文档的作画过程导出为标准 H.264 MP4 视频（按配置叠加图层与操作 HUD）。
@@ -1331,6 +1674,23 @@ impl TimelapseRuntime {
             counts
         };
         let (total_frames, filtered_frames, bytes) = counts;
+        let filtered_usize = filtered_frames.max(0) as usize;
+        let total_secs = estimated_motion_secs(filtered_usize, &self.duration_preset);
+        let cur_secs = if filtered_usize > 0 {
+            (self.preview_progress.clamp(0.0, 1.0) * total_secs).round() as u32
+        } else {
+            0
+        };
+        let total_secs_u32 = if filtered_usize > 0 {
+            total_secs.round().max(1.0) as u32
+        } else {
+            0
+        };
+        let display_pos = if filtered_frames > 0 {
+            (self.preview_frame_pos + 1).clamp(1, filtered_frames)
+        } else {
+            0
+        };
         TimelapseState {
             recording_enabled: meta.map_or(true, |m| m.recording_enabled),
             record_resolution: meta
@@ -1353,6 +1713,21 @@ impl TimelapseRuntime {
             preview_playing: self.preview_playing,
             preview_frame_pos: self.preview_frame_pos,
             preview_progress: self.preview_progress,
+            preview_can_step_prev: filtered_frames > 1 && self.preview_frame_pos > 0,
+            preview_can_step_next: filtered_frames > 1
+                && self.preview_frame_pos + 1 < filtered_frames,
+            preview_speed: self.preview_speed,
+            preview_speed_label: format_speed_label(self.preview_speed),
+            preview_time_label: format!(
+                "{} / {}",
+                format_mm_ss(cur_secs),
+                format_mm_ss(total_secs_u32)
+            ),
+            preview_frame_label: format!("{display_pos} / {filtered_frames}"),
+            layer_hud_opacity_label: format!(
+                "{}%",
+                (self.layer_hud_opacity * 100.0).round() as i64
+            ),
             preview_url: self.preview_url.clone(),
             preview_revision: self.preview_revision,
             exporting: self.exporting,
@@ -1411,21 +1786,95 @@ pub fn select_output_frame_schedule(
     schedule
 }
 
-fn rebuild_hud_state_at(
-    entries: &[TimelapseFrameIndexEntry],
-    active_prefix: &[usize],
-    meta_entries: &[TimelapseMetaEntry],
-) -> TimelapseHudFrameState {
-    let mut meta_map: HashMap<u32, Vec<&TimelapseMetaEntry>> = HashMap::new();
-    for m in meta_entries {
-        meta_map.entry(m.frame_index).or_default().push(m);
+/// 估算导出视频主体动态时长（秒），与 `select_output_frame_schedule` 保持一致，
+/// 用于实时预览播放节奏与时间码显示。
+fn estimated_motion_secs(filtered_frames: usize, preset: &TimelapseDurationPreset) -> f64 {
+    if filtered_frames == 0 {
+        return 0.0;
     }
-    let mut state = TimelapseHudFrameState::default();
-    for &entry_idx in active_prefix {
-        let fidx = entries[entry_idx].frame_index;
-        apply_meta_for_frame(&mut state, fidx, &meta_map);
+    let hold_tail = EXPORT_FPS as usize;
+    let target_motion_frames: usize = match preset {
+        TimelapseDurationPreset::Sec15 => (15 * EXPORT_FPS as usize).saturating_sub(hold_tail),
+        TimelapseDurationPreset::Sec30 => (30 * EXPORT_FPS as usize).saturating_sub(hold_tail),
+        TimelapseDurationPreset::Sec60 => (60 * EXPORT_FPS as usize).saturating_sub(hold_tail),
+        TimelapseDurationPreset::Full => filtered_frames,
+    };
+    let out_frames = if filtered_frames == 1 {
+        1
+    } else if matches!(preset, TimelapseDurationPreset::Full)
+        || filtered_frames <= target_motion_frames
+    {
+        let repeat = if filtered_frames < 45 {
+            3
+        } else if filtered_frames < 120 {
+            2
+        } else {
+            1
+        };
+        filtered_frames * repeat
+    } else {
+        target_motion_frames
+    };
+    out_frames as f64 / EXPORT_FPS as f64
+}
+
+fn format_mm_ss(total_secs: u32) -> String {
+    let mins = total_secs / 60;
+    let secs = total_secs % 60;
+    format!("{mins:02}:{secs:02}")
+}
+
+fn format_speed_label(speed: f64) -> String {
+    if (speed - 0.5).abs() < 0.05 {
+        "0.5×".to_string()
+    } else if (speed - 2.0).abs() < 0.05 {
+        "2×".to_string()
+    } else if (speed - 4.0).abs() < 0.05 {
+        "4×".to_string()
+    } else {
+        "1×".to_string()
     }
-    state
+}
+
+fn apply_predecoded_meta_for_frame(
+    state: &mut TimelapseHudFrameState,
+    frame_index: u32,
+    meta_map: &HashMap<u32, Vec<PredecodedMetaEntry>>,
+) {
+    for (_, age) in &mut state.recent_actions {
+        *age = age.saturating_add(1);
+    }
+    for layer in &mut state.layers {
+        layer.change_kind = TimelapseLayerChangeKind::None;
+    }
+
+    let Some(list) = meta_map.get(&frame_index) else {
+        return;
+    };
+    for m in list {
+        if let Some(layers) = &m.layers {
+            state.layers = layers.clone();
+        }
+        if let Some((layer_id, w, h, rgba)) = &m.thumb {
+            state
+                .thumbs
+                .insert(layer_id.clone(), (*w, *h, rgba.clone()));
+        }
+        if let Some(act) = &m.action {
+            if let Some((last, age)) = state.recent_actions.last_mut() {
+                if !act.merge_key.is_empty() && last.merge_key == act.merge_key {
+                    *last = act.clone();
+                    *age = 0;
+                    continue;
+                }
+            }
+            state.recent_actions.push((act.clone(), 0));
+            if state.recent_actions.len() > 3 {
+                let drop_n = state.recent_actions.len() - 3;
+                state.recent_actions.drain(0..drop_n);
+            }
+        }
+    }
 }
 
 fn apply_meta_for_frame(

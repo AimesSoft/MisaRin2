@@ -1025,7 +1025,7 @@ impl misarin::Engine for MisaRinEngine {
                     doc_switched || ViewportFingerprint::capture(&guard) != viewport_before;
             }
 
-            if guard.timelapse.preview_playing {
+            if guard.timelapse.preview_playing && guard.active_dialog == DialogKind::Timelapse {
                 let doc_id = guard.active_doc().id.clone();
                 let now_ms = crate::clock::now_monotonic_ms();
                 let core = &mut *guard;
@@ -1904,6 +1904,9 @@ impl misarin::Commands for MisaRinEngine {
                 core.highlighted_pref_item = PreferenceItemId::None;
                 core.highlighted_shortcut_id.clear();
                 core.flush_preferences_sync();
+            }
+            if core.active_dialog == DialogKind::Timelapse {
+                core.timelapse.close_preview_session();
             }
             core.external_ai_copy_notice.clear();
             core.active_dialog = DialogKind::None;
@@ -11225,6 +11228,7 @@ impl misarin::Commands for MisaRinEngine {
             core.timelapse.preview_playing = false;
             core.timelapse.preview_progress = 1.0;
             core.timelapse.last_error.clear();
+            core.timelapse.invalidate_preview_cache();
             core.timelapse
                 .refresh_preview_frame(&doc_id, &mut core.text_engine);
             core.active_dialog = DialogKind::Timelapse;
@@ -11285,61 +11289,142 @@ impl misarin::Commands for MisaRinEngine {
         scope: misa_rin_protocol::misarin::TimelapseLayerHudScope,
         opacity: f64,
     ) -> Result<(), CommandError> {
-        self.with_core(false, |core| {
-            core.timelapse.layer_hud_position = position;
-            core.timelapse.layer_hud_layout = layout;
-            core.timelapse.layer_hud_scope = scope;
-            core.timelapse.layer_hud_opacity = if opacity.is_finite() {
-                opacity.clamp(0.2, 1.0)
-            } else {
-                0.86
-            };
-            let doc_id = core.active_doc().id.clone();
-            core.timelapse
-                .refresh_preview_frame(&doc_id, &mut core.text_engine);
-            Ok(())
-        })
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        guard.timelapse.layer_hud_position = position;
+        guard.timelapse.layer_hud_layout = layout;
+        guard.timelapse.layer_hud_scope = scope;
+        guard.timelapse.layer_hud_opacity = if opacity.is_finite() {
+            opacity.clamp(0.2, 1.0)
+        } else {
+            0.86
+        };
+        let doc_id = guard.active_doc().id.clone();
+        let core = &mut *guard;
+        core.timelapse
+            .refresh_preview_frame(&doc_id, &mut core.text_engine);
+        self.state.timelapse = core.timelapse.to_protocol_state(&doc_id);
+        self.last_wake_quiet = false;
+        Ok(())
     }
 
     fn set_timelapse_action_hud(
         &mut self,
         position: misa_rin_protocol::misarin::TimelapseActionHudPosition,
     ) -> Result<(), CommandError> {
-        self.with_core(false, |core| {
-            core.timelapse.action_hud_position = position;
-            let doc_id = core.active_doc().id.clone();
-            core.timelapse
-                .refresh_preview_frame(&doc_id, &mut core.text_engine);
-            Ok(())
-        })
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        guard.timelapse.action_hud_position = position;
+        let doc_id = guard.active_doc().id.clone();
+        let core = &mut *guard;
+        core.timelapse
+            .refresh_preview_frame(&doc_id, &mut core.text_engine);
+        self.state.timelapse = core.timelapse.to_protocol_state(&doc_id);
+        self.last_wake_quiet = false;
+        Ok(())
     }
 
     fn timelapse_preview_seek(&mut self, progress: f64) -> Result<(), CommandError> {
-        self.with_core(false, |core| {
-            core.timelapse.preview_playing = false;
-            core.timelapse.preview_progress = if progress.is_finite() {
-                progress.clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            let doc_id = core.active_doc().id.clone();
-            core.timelapse
-                .refresh_preview_frame(&doc_id, &mut core.text_engine);
-            Ok(())
-        })
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        guard.timelapse.preview_playing = false;
+        guard.timelapse.preview_progress = if progress.is_finite() {
+            progress.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let doc_id = guard.active_doc().id.clone();
+        let core = &mut *guard;
+        core.timelapse
+            .refresh_preview_frame(&doc_id, &mut core.text_engine);
+        self.state.timelapse = core.timelapse.to_protocol_state(&doc_id);
+        self.last_wake_quiet = false;
+        Ok(())
+    }
+
+    fn timelapse_preview_step(&mut self, delta: i64) -> Result<(), CommandError> {
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let doc_id = guard.active_doc().id.clone();
+        let core = &mut *guard;
+        core.timelapse
+            .step_preview_frame(&doc_id, delta, &mut core.text_engine);
+        self.state.timelapse = core.timelapse.to_protocol_state(&doc_id);
+        self.last_wake_quiet = false;
+        Ok(())
     }
 
     fn timelapse_preview_toggle_play(&mut self) -> Result<(), CommandError> {
-        self.with_core(false, |core| {
-            core.timelapse.preview_playing = !core.timelapse.preview_playing;
-            if core.timelapse.preview_playing && core.timelapse.preview_progress >= 0.99 {
-                core.timelapse.preview_progress = 0.0;
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        guard.timelapse.preview_playing = !guard.timelapse.preview_playing;
+        if guard.timelapse.preview_playing {
+            guard.timelapse.last_preview_tick_ms = crate::clock::now_monotonic_ms();
+            if guard.timelapse.preview_progress >= 0.995 {
+                guard.timelapse.preview_progress = 0.0;
             }
-            let doc_id = core.active_doc().id.clone();
+        }
+        let doc_id = guard.active_doc().id.clone();
+        let core = &mut *guard;
+        core.timelapse
+            .refresh_preview_frame(&doc_id, &mut core.text_engine);
+        self.state.timelapse = core.timelapse.to_protocol_state(&doc_id);
+        self.last_wake_quiet = false;
+        Ok(())
+    }
+
+    fn timelapse_preview_tick(&mut self) -> Result<(), CommandError> {
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if !guard.timelapse.preview_playing || guard.active_dialog != DialogKind::Timelapse {
+            let was_playing = guard.timelapse.preview_playing;
+            guard.timelapse.preview_playing = false;
+            if was_playing {
+                let doc_id = guard.active_doc().id.clone();
+                self.state.timelapse = guard.timelapse.to_protocol_state(&doc_id);
+                self.last_wake_quiet = false;
+            } else {
+                self.last_wake_quiet = true;
+            }
+            return Ok(());
+        }
+        let doc_id = guard.active_doc().id.clone();
+        let now_ms = crate::clock::now_monotonic_ms();
+        let core = &mut *guard;
+        let frame_changed =
             core.timelapse
-                .refresh_preview_frame(&doc_id, &mut core.text_engine);
-            Ok(())
-        })
+                .tick_preview_playback(&doc_id, now_ms, &mut core.text_engine);
+        if frame_changed || !core.timelapse.preview_playing {
+            self.state.timelapse = core.timelapse.to_protocol_state(&doc_id);
+            self.last_wake_quiet = false;
+        } else {
+            self.last_wake_quiet = true;
+        }
+        Ok(())
+    }
+
+    fn timelapse_preview_cycle_speed(&mut self) -> Result<(), CommandError> {
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        guard.timelapse.cycle_preview_speed();
+        let doc_id = guard.active_doc().id.clone();
+        self.state.timelapse = guard.timelapse.to_protocol_state(&doc_id);
+        self.last_wake_quiet = false;
+        Ok(())
     }
 
     fn export_timelapse_video(&mut self, path: String) -> Result<(), CommandError> {

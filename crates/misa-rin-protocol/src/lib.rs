@@ -2418,6 +2418,17 @@ pub mod misarin {
         pub preview_playing: bool,
         pub preview_frame_pos: i64,
         pub preview_progress: f64,
+        pub preview_can_step_prev: bool,
+        pub preview_can_step_next: bool,
+        pub preview_speed: f64,
+        #[content]
+        pub preview_speed_label: String,
+        #[content]
+        pub preview_time_label: String,
+        #[content]
+        pub preview_frame_label: String,
+        #[content]
+        pub layer_hud_opacity_label: String,
         pub preview_url: MediaSource,
         pub preview_revision: i64,
         pub exporting: bool,
@@ -5315,8 +5326,14 @@ pub mod misarin {
         /// Seek live timelapse preview to normalized progress `0.0..=1.0`.
         #[idempotent]
         fn timelapse_preview_seek(&mut self, progress: f64) -> Result<(), CommandError>;
+        /// Step live timelapse preview by a signed frame delta (e.g. `-1` / `+1`) and pause playback.
+        fn timelapse_preview_step(&mut self, delta: i64) -> Result<(), CommandError>;
         /// Toggle live timelapse preview playback inside the dialog.
         fn timelapse_preview_toggle_play(&mut self) -> Result<(), CommandError>;
+        /// Advance live timelapse preview playback by one UI timer tick (~30 fps).
+        fn timelapse_preview_tick(&mut self) -> Result<(), CommandError>;
+        /// Cycle live timelapse preview playback speed (`1x -> 2x -> 4x -> 0.5x -> 1x`).
+        fn timelapse_preview_cycle_speed(&mut self) -> Result<(), CommandError>;
         /// Export the active document's timelapse as MP4 video with configured HUD overlays.
         fn export_timelapse_video(&mut self, path: String) -> Result<(), CommandError>;
         /// Global preference: auto-enable timelapse recording on new canvases.

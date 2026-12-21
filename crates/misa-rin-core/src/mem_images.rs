@@ -18,12 +18,16 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, RwLock};
 
 use bern::media::MediaSource;
-use misa_rin_formats::export::{ResampleFilter, encode_png_rgba, resize_rgba};
+use misa_rin_formats::export::{
+    ResampleFilter, encode_png_rgba, encode_png_rgba_fast, resize_rgba,
+};
 
 #[cfg(not(target_family = "wasm"))]
 const SCHEME: &str = "misarin-mem";
 #[cfg(not(target_family = "wasm"))]
 const MAX_RECENT_URLS_PER_SLOT: usize = 3;
+#[cfg(not(target_family = "wasm"))]
+const MAX_STREAM_URLS_PER_SLOT: usize = 8;
 
 #[cfg(not(target_family = "wasm"))]
 pub struct RawImage {
@@ -214,6 +218,15 @@ pub(crate) fn put_preview(
 
 #[cfg(not(target_family = "wasm"))]
 fn store_image(slot: &str, insert: impl FnOnce(&mut MemImageRegistry, &str)) -> MediaSource {
+    store_image_with_limit(slot, MAX_RECENT_URLS_PER_SLOT, insert)
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn store_image_with_limit(
+    slot: &str,
+    max_recent: usize,
+    insert: impl FnOnce(&mut MemImageRegistry, &str),
+) -> MediaSource {
     ensure_registered();
     let seq = NEXT_SEQ.fetch_add(1, Ordering::Relaxed);
     let clean_slot = slot.trim_matches('/');
@@ -229,7 +242,7 @@ fn store_image(slot: &str, insert: impl FnOnce(&mut MemImageRegistry, &str)) -> 
         .entry(clean_slot.to_string())
         .or_default();
     queue.push_back(url.clone());
-    while queue.len() > MAX_RECENT_URLS_PER_SLOT {
+    while queue.len() > max_recent {
         if let Some(old_url) = queue.pop_front() {
             reg.by_url.remove(&old_url);
             reg.by_url_rgba.remove(&old_url);
@@ -365,6 +378,34 @@ pub fn put_pixel_thumbnail(
 /// Encode RGBA8 pixels to PNG and store both PNG and raw RGBA pixels under `slot`.
 pub fn put_rgba(slot: &str, rgba: &[u8], width: u32, height: u32) -> MediaSource {
     put_pixel_thumbnail(slot, rgba, width, height, rgba, width, height)
+}
+
+/// Low-latency streaming preview image publisher (e.g. timelapse playback & scrubber):
+/// encodes standard PNG with `CompressionType::Fast` + `FilterType::NoFilter` and retains up to
+/// 8 recent URLs per slot so concurrent async UI decoders never race against eviction.
+pub fn put_fast_rgba(slot: &str, rgba: &[u8], width: u32, height: u32) -> MediaSource {
+    ensure_registered();
+    let expected = (width as usize)
+        .saturating_mul(height as usize)
+        .saturating_mul(4);
+    if width == 0 || height == 0 || rgba.len() != expected {
+        return blank_placeholder();
+    }
+    let Ok(png) = encode_png_rgba_fast(rgba, width, height) else {
+        return blank_placeholder();
+    };
+    #[cfg(target_family = "wasm")]
+    {
+        let _ = slot;
+        let b64 = encode_base64(&png);
+        MediaSource::new(format!("data:image/png;base64,{b64}"))
+    }
+    #[cfg(not(target_family = "wasm"))]
+    {
+        store_image_with_limit(slot, MAX_STREAM_URLS_PER_SLOT, |reg, url| {
+            reg.by_url.insert(url.to_owned(), png);
+        })
+    }
 }
 
 /// Resize RGBA8 pixels using strict nearest-neighbor sampling (proportional downscale for large

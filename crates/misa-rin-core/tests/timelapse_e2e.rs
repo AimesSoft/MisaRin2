@@ -209,6 +209,53 @@ fn timelapse_auto_record_mid_stroke_undo_filter_and_preview() {
         .set_timelapse_action_hud(TimelapseActionHudPosition::TopRight)
         .unwrap();
 
+    // 5. Verify same-frame short-circuit, single-frame step, speed cycling, timer tick & cleanup
+    engine.timelapse_preview_seek(0.0).unwrap();
+    let st0 = engine.state().timelapse.clone();
+    assert_eq!(st0.preview_frame_pos, 0);
+    assert!(!st0.preview_can_step_prev);
+    assert!(st0.preview_can_step_next);
+    assert!(st0.preview_frame_label.starts_with("1 / "));
+    assert_eq!(st0.preview_speed_label, "1×");
+    assert_eq!(st0.layer_hud_opacity_label, "90%");
+
+    // Tiny scrub still mapping to frame 0 must short-circuit without re-encoding
+    let rev_same = st0.preview_revision;
+    engine.timelapse_preview_seek(0.0001).unwrap();
+    assert_eq!(
+        engine.state().timelapse.preview_revision,
+        rev_same,
+        "scrubbing within the same frame should short-circuit without re-rendering"
+    );
+
+    // Step forward +1 and back -1
+    engine.timelapse_preview_step(1).unwrap();
+    assert_eq!(engine.state().timelapse.preview_frame_pos, 1);
+    assert!(engine.state().timelapse.preview_can_step_prev);
+    assert!(engine.state().timelapse.preview_revision > rev_same);
+    engine.timelapse_preview_step(-1).unwrap();
+    assert_eq!(engine.state().timelapse.preview_frame_pos, 0);
+
+    // Cycle playback speed: 1x -> 2x -> 4x -> 0.5x -> 1x
+    engine.timelapse_preview_cycle_speed().unwrap();
+    assert_eq!(engine.state().timelapse.preview_speed_label, "2×");
+    engine.timelapse_preview_cycle_speed().unwrap();
+    assert_eq!(engine.state().timelapse.preview_speed_label, "4×");
+    engine.timelapse_preview_cycle_speed().unwrap();
+    assert_eq!(engine.state().timelapse.preview_speed_label, "0.5×");
+    engine.timelapse_preview_cycle_speed().unwrap();
+    assert_eq!(engine.state().timelapse.preview_speed_label, "1×");
+
+    // Start playback and advance via timer tick, then close dialog to verify playback stops
+    engine.timelapse_preview_toggle_play().unwrap();
+    assert!(engine.state().timelapse.preview_playing);
+    std::thread::sleep(std::time::Duration::from_millis(35));
+    engine.timelapse_preview_tick().unwrap();
+    assert!(engine.state().timelapse.preview_progress > 0.0);
+
+    engine.close_dialog().unwrap();
+    assert!(!engine.state().timelapse.preview_playing);
+
     let _ = fs::remove_dir_all(&dir);
 }
 

@@ -1091,39 +1091,66 @@ fn blit_scaled_bilinear(
         return;
     }
 
+    let copy_w = dw.min(ow.saturating_sub(dst_x as usize));
+    if copy_w == 0 {
+        return;
+    }
+
     let x_ratio = sw as f32 / dw as f32;
     let y_ratio = sh as f32 / dh as f32;
+    let max_x = (sw - 1) as f32;
+    let max_y = (sh - 1) as f32;
+
+    // 预计算水平采样表（8-bit 定点权重），消除内层循环浮点运算与边界 clamp。
+    let mut x_table: Vec<(usize, usize, u32, u32)> = Vec::with_capacity(copy_w);
+    for x in 0..copy_w {
+        let fx = ((x as f32 + 0.5) * x_ratio - 0.5).clamp(0.0, max_x);
+        let x0 = fx as usize;
+        let x1 = (x0 + 1).min(sw - 1);
+        let wx = (((fx - x0 as f32) * 256.0 + 0.5) as u32).min(256);
+        x_table.push((x0 * 4, x1 * 4, 256 - wx, wx));
+    }
+
+    let row_stride = sw * 4;
+    let dst_x_off = dst_x as usize;
     for y in 0..dh {
         let oy = dst_y as usize + y;
         if oy >= oh {
             break;
         }
-        let fy = ((y as f32 + 0.5) * y_ratio - 0.5).clamp(0.0, (sh - 1) as f32);
-        let y0 = fy.floor() as usize;
+        let fy = ((y as f32 + 0.5) * y_ratio - 0.5).clamp(0.0, max_y);
+        let y0 = fy as usize;
         let y1 = (y0 + 1).min(sh - 1);
-        let wy = fy - y0 as f32;
-        let wy0 = 1.0 - wy;
-        for x in 0..dw {
-            let ox = dst_x as usize + x;
-            if ox >= ow {
-                break;
-            }
-            let fx = ((x as f32 + 0.5) * x_ratio - 0.5).clamp(0.0, (sw - 1) as f32);
-            let x0 = fx.floor() as usize;
-            let x1 = (x0 + 1).min(sw - 1);
-            let wx = fx - x0 as f32;
-            let wx0 = 1.0 - wx;
+        let wy = (((fy - y0 as f32) * 256.0 + 0.5) as u32).min(256);
+        let wy0 = 256 - wy;
 
-            let i00 = (y0 * sw + x0) * 4;
-            let i10 = (y0 * sw + x1) * 4;
-            let i01 = (y1 * sw + x0) * 4;
-            let i11 = (y1 * sw + x1) * 4;
-            let doff = (oy * ow + ox) * 4;
-            for c in 0..4 {
-                let top = src[i00 + c] as f32 * wx0 + src[i10 + c] as f32 * wx;
-                let bot = src[i01 + c] as f32 * wx0 + src[i11 + c] as f32 * wx;
-                dst[doff + c] = (top * wy0 + bot * wy).round().clamp(0.0, 255.0) as u8;
-            }
+        let r0 = &src[y0 * row_stride..y0 * row_stride + row_stride];
+        let r1 = &src[y1 * row_stride..y1 * row_stride + row_stride];
+        let dst_row_start = (oy * ow + dst_x_off) * 4;
+        let dst_row = &mut dst[dst_row_start..dst_row_start + copy_w * 4];
+
+        for (x, &(x0_off, x1_off, wx0, wx1)) in x_table.iter().enumerate() {
+            let doff = x * 4;
+            let p00 = &r0[x0_off..x0_off + 4];
+            let p10 = &r0[x1_off..x1_off + 4];
+            let p01 = &r1[x0_off..x0_off + 4];
+            let p11 = &r1[x1_off..x1_off + 4];
+
+            let top0 = p00[0] as u32 * wx0 + p10[0] as u32 * wx1;
+            let bot0 = p01[0] as u32 * wx0 + p11[0] as u32 * wx1;
+            dst_row[doff] = ((top0 * wy0 + bot0 * wy + 32768) >> 16) as u8;
+
+            let top1 = p00[1] as u32 * wx0 + p10[1] as u32 * wx1;
+            let bot1 = p01[1] as u32 * wx0 + p11[1] as u32 * wx1;
+            dst_row[doff + 1] = ((top1 * wy0 + bot1 * wy + 32768) >> 16) as u8;
+
+            let top2 = p00[2] as u32 * wx0 + p10[2] as u32 * wx1;
+            let bot2 = p01[2] as u32 * wx0 + p11[2] as u32 * wx1;
+            dst_row[doff + 2] = ((top2 * wy0 + bot2 * wy + 32768) >> 16) as u8;
+
+            let top3 = p00[3] as u32 * wx0 + p10[3] as u32 * wx1;
+            let bot3 = p01[3] as u32 * wx0 + p11[3] as u32 * wx1;
+            dst_row[doff + 3] = ((top3 * wy0 + bot3 * wy + 32768) >> 16) as u8;
         }
     }
 }

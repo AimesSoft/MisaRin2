@@ -190,6 +190,25 @@ style! {
         border: control.border,
         corner: 2,
     }
+    Stack.tl_preview_stage {
+        background: surface.canvas,
+        border: control.border,
+        corner: 2,
+    }
+    Stack.tl_transport_deck {
+        background: surface.panel,
+        border: control.border,
+        corner: 2,
+    }
+    IconButton.tl_play_btn {
+        background: accent,
+        foreground: on_accent,
+        corner: 2,
+        padding: 6,
+        hover: background(selection.foreground) + foreground(on_accent),
+        pressed: background(text.primary) + foreground(on_accent),
+        disabled: background(disabled.surface) + foreground(disabled.foreground),
+    }
     Button.swatch_btn {
         foreground: text.primary,
         corner: 1,

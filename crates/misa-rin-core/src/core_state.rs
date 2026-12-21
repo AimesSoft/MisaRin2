@@ -12329,7 +12329,15 @@ impl CoreState {
                                 || is_w3c_placeholder_half);
                         if contact_changed {
                             session.start_raw_pressure = raw_pressure;
-                            if !self.active_doc().in_brush_preview() {
+                            if !self.active_doc().in_brush_preview()
+                                && self.stroke_point_may_touch_canvas(
+                                    &session,
+                                    params,
+                                    session.last_point,
+                                    target_r.max(session.last_radius),
+                                    0.0,
+                                )
+                            {
                                 crate::native_bridge::bump_pixel_revision();
                             }
                             session.smoothed_stylus_pressure = Some(pressure.clamp(0.0, 1.0));
@@ -14271,6 +14279,78 @@ impl CoreState {
         self.commit_or_append_stroke_stamps(session, params)
     }
 
+    /// Conservative check whether any point in `samples` (expanded by brush radius, feather,
+    /// scatter, and caller margin such as Bezier control bulge or streamline prediction) can
+    /// intersect the active document canvas `[0, w) × [0, h)`.
+    fn stroke_samples_may_touch_canvas(
+        &self,
+        session: &ActiveStrokeSession,
+        params: BrushDrawParams,
+        samples: &[CubicSmoothSample],
+        extra_margin: f64,
+    ) -> bool {
+        let doc = self.active_doc();
+        if doc.width == 0 || doc.height == 0 {
+            return false;
+        }
+        // Symmetry can mirror an off-canvas stroke back inside the canvas.
+        if self.symmetry.enabled && self.symmetry.mode != SymmetryMode::Off {
+            return true;
+        }
+        let w = doc.width as f64;
+        let h = doc.height as f64;
+        let scatter_mult = if session.brush_dynamics.scatter.enabled {
+            (params.scatter.max(1.0) as f64) * 2.0
+        } else {
+            (params.scatter.max(0.0) as f64) * 2.0
+        };
+        let mut min_x = f64::INFINITY;
+        let mut min_y = f64::INFINITY;
+        let mut max_x = f64::NEG_INFINITY;
+        let mut max_y = f64::NEG_INFINITY;
+        let mut max_r = session.last_radius.max(0.5) as f64;
+        let mut any_finite = false;
+        for s in samples {
+            if !s.pos.is_finite() {
+                continue;
+            }
+            any_finite = true;
+            min_x = min_x.min(s.pos.x);
+            min_y = min_y.min(s.pos.y);
+            max_x = max_x.max(s.pos.x);
+            max_y = max_y.max(s.pos.y);
+            if s.radius.is_finite() {
+                max_r = max_r.max(s.radius as f64);
+            }
+        }
+        if !any_finite {
+            return false;
+        }
+        let pad = max_r * (2.0 + scatter_mult) + 6.0 + extra_margin.max(0.0);
+        max_x + pad >= 0.0 && max_y + pad >= 0.0 && min_x - pad < w && min_y - pad < h
+    }
+
+    pub(super) fn stroke_point_may_touch_canvas(
+        &self,
+        session: &ActiveStrokeSession,
+        params: BrushDrawParams,
+        pos: Point2,
+        radius: f32,
+        extra_margin: f64,
+    ) -> bool {
+        let sample = CubicSmoothSample {
+            pos,
+            radius,
+            timestamp_ms: 0.0,
+            pressure: 0.0,
+            speed: 0.0,
+            tilt_x: 0.0,
+            tilt_y: 0.0,
+            barrel_rotation_deg: 0.0,
+        };
+        self.stroke_samples_may_touch_canvas(session, params, &[sample], extra_margin)
+    }
+
     fn feed_stroke_sample(
         &mut self,
         session: &mut ActiveStrokeSession,
@@ -14286,11 +14366,26 @@ impl CoreState {
             if current.pressure > last.pressure {
                 last.pressure = current.pressure;
                 last.radius = current.radius;
+                let updated = *last;
                 if let Some(line) = session.streamline.as_mut() {
-                    line.update_contact(*last);
+                    line.update_contact(updated);
                 }
                 if !self.active_doc().in_brush_preview() {
-                    crate::native_bridge::bump_pixel_revision();
+                    let may_touch = if let Some(line) = session.streamline.as_ref() {
+                        line.may_touch_canvas(self, session, params)
+                    } else if let Some(older) = self.stroke_smoother.smooth_older {
+                        self.stroke_samples_may_touch_canvas(
+                            session,
+                            params,
+                            &[older, updated],
+                            older.pos.distance(updated.pos) / 3.0,
+                        )
+                    } else {
+                        self.stroke_samples_may_touch_canvas(session, params, &[updated], 0.0)
+                    };
+                    if may_touch {
+                        crate::native_bridge::bump_pixel_revision();
+                    }
                 }
                 return true;
             }
@@ -14316,12 +14411,19 @@ impl CoreState {
                 0.0
             };
             self.stroke_smoother.smooth_have_tangent = true;
-            if !self.active_doc().in_brush_preview() {
-                crate::native_bridge::bump_pixel_revision();
-            }
             self.stroke_smoother.smooth_older = Some(prev);
             self.stroke_smoother.smooth_previous = Some(current);
             session.has_curve_control = true;
+            if !self.active_doc().in_brush_preview()
+                && self.stroke_samples_may_touch_canvas(
+                    session,
+                    params,
+                    &[prev, current],
+                    (h0 as f64) / 3.0,
+                )
+            {
+                crate::native_bridge::bump_pixel_revision();
+            }
             return true;
         }
         let Some(older) = self.stroke_smoother.smooth_older else {
@@ -14363,7 +14465,15 @@ impl CoreState {
         self.stroke_smoother.smooth_previous = Some(current);
         // The committed span can be shorter than the remaining dab spacing.
         // The pending cubic still has a new endpoint for this frame.
-        if !ok && !self.active_doc().in_brush_preview() {
+        if !ok
+            && !self.active_doc().in_brush_preview()
+            && self.stroke_samples_may_touch_canvas(
+                session,
+                params,
+                &[older, prev, current],
+                (h0.max(h1) as f64) / 3.0,
+            )
+        {
             crate::native_bridge::bump_pixel_revision();
         }
         true

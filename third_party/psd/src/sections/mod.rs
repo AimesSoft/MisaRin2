@@ -52,12 +52,11 @@ impl<'a> MajorSections<'a> {
         let mut cursor = PsdCursor::new(bytes);
 
         // First four bytes must be '8BPS'
-        let signature =
-            cursor
-                .try_peek_4()
-                .map_err(|_| FileHeaderSectionError::IncorrectLength {
-                    length: bytes.len(),
-                })?;
+        let signature = cursor
+            .try_peek_4()
+            .map_err(|_| FileHeaderSectionError::IncorrectLength {
+                length: bytes.len(),
+            })?;
         if signature != EXPECTED_PSD_SIGNATURE {
             return Err(FileHeaderSectionError::InvalidSignature {});
         }
@@ -72,11 +71,11 @@ impl<'a> MajorSections<'a> {
 
         // File Header Section
         let file_header = &bytes[0..FILE_HEADER_SECTION_LEN];
-        cursor.try_read(FILE_HEADER_SECTION_LEN).map_err(|_| {
-            FileHeaderSectionError::IncorrectLength {
+        cursor
+            .try_read(FILE_HEADER_SECTION_LEN)
+            .map_err(|_| FileHeaderSectionError::IncorrectLength {
                 length: bytes.len(),
-            }
-        })?;
+            })?;
 
         // Color Mode Data section: always 4-byte length (PSD and PSB)
         let (color_start, color_end) = read_major_section_start_end(&mut cursor, false)?;
@@ -116,8 +115,7 @@ fn read_major_section_start_end(
     let data_len = cursor
         .try_read_length(len_64)
         .map_err(|_| FileHeaderSectionError::UnexpectedEof {})?;
-    let data_len =
-        usize::try_from(data_len).map_err(|_| FileHeaderSectionError::UnexpectedEof {})?;
+    let data_len = usize::try_from(data_len).map_err(|_| FileHeaderSectionError::UnexpectedEof {})?;
     cursor
         .try_read(data_len)
         .map_err(|_| FileHeaderSectionError::UnexpectedEof {})?;
@@ -316,10 +314,7 @@ impl<'a> PsdCursor<'a> {
     }
 
     /// Reads 'Unicode string' using specified padding (lossy UTF-16, no panic)
-    pub fn try_read_unicode_string_padding(
-        &mut self,
-        padding: usize,
-    ) -> Result<String, CursorError> {
+    pub fn try_read_unicode_string_padding(&mut self, padding: usize) -> Result<String, CursorError> {
         let length = self.try_read_u32()? as usize;
         let length_bytes = length.checked_mul(2).ok_or(CursorError::UnexpectedEof {
             needed: usize::MAX,

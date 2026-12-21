@@ -44,6 +44,13 @@ fn temp_test_dir(tag: &str) -> PathBuf {
     dir
 }
 
+/// Synchronously flush queued background timelapse writes to disk and refresh
+/// `engine.state().timelapse` counters without recording any new frame.
+fn flush_timelapse(engine: &mut MisaRinEngine) {
+    engine.open_timelapse_dialog().unwrap();
+    engine.close_dialog().unwrap();
+}
+
 /// Simulate a long continuous brush stroke via the native bridge pointer path so both
 /// mid-stroke distance capture and stroke-end commit capture execute cleanly.
 fn draw_long_stroke(x0: f64, y0: f64, x1: f64, y1: f64, steps: usize, t0_ms: f64) {
@@ -221,6 +228,7 @@ fn timelapse_off_canvas_stroke_skips_frames_and_commits_in_canvas_ink() {
     engine.set_pen_size(12.0).unwrap();
 
     assert!(engine.state().timelapse.recording_enabled);
+    flush_timelapse(&mut engine);
     let base_frames = engine.state().timelapse.total_frames;
     let base_bytes = engine.state().timelapse.storage_bytes;
     let (before_pixels, before_history, before_revision) = {
@@ -234,6 +242,7 @@ fn timelapse_off_canvas_stroke_skips_frames_and_commits_in_canvas_ink() {
     // 1. A stroke entirely outside the canvas must not append timelapse frames or touch pixels.
     draw_long_stroke(400.0, 120.0, 560.0, 120.0, 16, 1000.0);
     engine.wake();
+    flush_timelapse(&mut engine);
     {
         let core = engine.shared_core();
         let core = core.lock().unwrap();
@@ -317,6 +326,7 @@ fn timelapse_off_canvas_stroke_skips_frames_and_commits_in_canvas_ink() {
         2000.0 + 34.0 * 40.0,
     );
     engine.wake();
+    flush_timelapse(&mut engine);
 
     let (changed_pixels, return_path_pixels, after_history) = {
         let core = engine.shared_core();
@@ -354,6 +364,10 @@ fn timelapse_off_canvas_stroke_skips_frames_and_commits_in_canvas_ink() {
     assert!(
         engine.state().timelapse.total_frames > base_frames,
         "in-canvas changes must still be recorded"
+    );
+    assert!(
+        engine.state().timelapse.storage_bytes > base_bytes,
+        "in-canvas changes must grow flushed timelapse storage"
     );
 
     // Undo must restore the pre-stroke pixels even though the stroke left the canvas.
@@ -417,6 +431,7 @@ fn timelapse_rin_embed_and_cross_session_resume() {
                 false,
             )
             .unwrap();
+        flush_timelapse(&mut engine_a);
         let total = engine_a.state().timelapse.total_frames;
         assert!(total >= 3);
         engine_a
@@ -453,6 +468,7 @@ fn timelapse_rin_embed_and_cross_session_resume() {
             false,
         )
         .unwrap();
+    flush_timelapse(&mut engine_b);
     assert!(engine_b.state().timelapse.total_frames > frames_saved);
 
     let _ = fs::remove_dir_all(&dir_a);
@@ -1091,6 +1107,7 @@ fn generate_demo_timelapse_mp4() {
         .set_timelapse_action_hud(TimelapseActionHudPosition::BottomLeft)
         .unwrap();
 
+    flush_timelapse(&mut engine);
     let st = engine.state().timelapse.clone();
     println!(
         "DEMO_STATS total_frames={} filtered_frames={} cache_bytes={}",

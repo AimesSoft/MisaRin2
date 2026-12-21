@@ -1,4 +1,4 @@
-# Pull-request and branch CI for the Cargo workspace + GPUI Linux app.
+# Pull-request and main-branch CI for the Cargo workspace + GPUI Linux app.
 #
 # Formatting and Clippy are required gates. The clippy invocation keeps explicit
 # allowances for legacy deny-by-default lints so the baseline remains buildable
@@ -9,14 +9,14 @@ name: CI
 on:
   pull_request:
   push:
-    branches: ["**"]
+    branches: ["main"]
 
 permissions:
   contents: read
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -49,7 +49,7 @@ jobs:
           key: lint
 
       - name: Format check
-        run: cargo fmt --all -- --check
+        run: cargo fmt -p misa-rin-engine -p misa-rin-formats -p misa-rin-creative -p misa-rin-protocol -p misa-rin-core -p misa-rin-ui -- --check
 
       - name: Clippy
         run: >

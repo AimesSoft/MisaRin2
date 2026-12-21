@@ -100,15 +100,45 @@ fn clip_canvas_rect(
     x1: i32,
     y1: i32,
 ) -> Option<(i32, i32, i32, i32)> {
-    let cx0 = x0.clamp(0, w as i32);
-    let cy0 = y0.clamp(0, h as i32);
-    let cx1 = x1.clamp(0, w as i32);
-    let cy1 = y1.clamp(0, h as i32);
+    let max_x = i32::try_from(w).unwrap_or(i32::MAX);
+    let max_y = i32::try_from(h).unwrap_or(i32::MAX);
+    let cx0 = x0.clamp(0, max_x);
+    let cy0 = y0.clamp(0, max_y);
+    let cx1 = x1.clamp(0, max_x);
+    let cy1 = y1.clamp(0, max_y);
     if cx0 < cx1 && cy0 < cy1 {
         Some((cx0, cy0, cx1, cy1))
     } else {
         None
     }
+}
+
+/// Convert inclusive floating-point bounds `[min_x, max_x] × [min_y, max_y]` to a
+/// half-open integer rectangle clipped to `[0, w) × [0, h)`.
+/// Returns `None` when the canvas is empty, any bound is non-finite, or the bounds
+/// do not intersect the canvas.
+fn clip_canvas_f32_bounds(
+    w: u32,
+    h: u32,
+    min_x: f32,
+    min_y: f32,
+    max_x: f32,
+    max_y: f32,
+) -> Option<(i32, i32, i32, i32)> {
+    if w == 0
+        || h == 0
+        || !min_x.is_finite()
+        || !min_y.is_finite()
+        || !max_x.is_finite()
+        || !max_y.is_finite()
+    {
+        return None;
+    }
+    let rx0 = min_x.floor() as i32;
+    let ry0 = min_y.floor() as i32;
+    let rx1 = (max_x.ceil() as i32).saturating_add(1);
+    let ry1 = (max_y.ceil() as i32).saturating_add(1);
+    clip_canvas_rect(w, h, rx0, ry0, rx1, ry1)
 }
 
 /// Non-destructive off-canvas pixel buffer preserved when `layer_adjust_crop_outside` is false.
@@ -2240,7 +2270,8 @@ impl LiveDocument {
 
     fn update_brush_target(&mut self, layer_id: &str) {
         if let Some(shared) = &self.shared_brush
-            && (shared.layer_id != layer_id || (self.brush_preview.is_none() && shared.can_merge()))
+            && (shared.layer_id != layer_id
+                || (self.brush_preview.is_none() && shared.painted && shared.can_merge()))
         {
             self.finish_shared_brush();
         }
@@ -2252,6 +2283,9 @@ impl LiveDocument {
         let Some(shared) = self.shared_brush.take() else {
             return;
         };
+        if !shared.painted {
+            return;
+        }
         #[cfg(not(target_family = "wasm"))]
         {
             self.pending_copy = std::sync::Weak::new();
@@ -5457,6 +5491,40 @@ impl LiveDocument {
         if self.layers[idx].locked {
             return false;
         }
+        let w = self.width;
+        let h = self.height;
+        let softness = params.softness();
+
+        let mut clipped_rect: Option<(i32, i32, i32, i32)> = None;
+        for d in dabs {
+            if !d.x.is_finite() || !d.y.is_finite() || !d.diameter.is_finite() || d.diameter <= 0.0
+            {
+                continue;
+            }
+            let r = (d.diameter * 0.5).max(0.5);
+            // Wash, non-elliptical and smudge tips can feather beyond the preset's nominal softness.
+            let fade = if d.hfade.is_finite() && d.vfade.is_finite() {
+                softness.max((1.0 - d.hfade.min(d.vfade)).clamp(0.0, 1.0))
+            } else {
+                softness
+            };
+            let edge = 3.5f32.max(r * fade);
+            let pad = r + edge + 2.0;
+            let Some((px0, py0, px1, py1)) =
+                clip_canvas_f32_bounds(w, h, d.x - pad, d.y - pad, d.x + pad, d.y + pad)
+            else {
+                continue;
+            };
+            clipped_rect = Some(match clipped_rect {
+                Some((rx0, ry0, rx1, ry1)) => {
+                    (rx0.min(px0), ry0.min(py0), rx1.max(px1), ry1.max(py1))
+                }
+                None => (px0, py0, px1, py1),
+            });
+        }
+        let Some((rx0, ry0, rx1, ry1)) = clipped_rect else {
+            return false;
+        };
         let effective_erase = erase || params.is_eraser;
         self.update_brush_target(layer_id);
         let alpha_lock = self.layers[idx].alpha_lock;
@@ -5475,43 +5543,6 @@ impl LiveDocument {
             assets,
             (!extra_mask_slices.is_empty()).then_some(extra_mask_slices.as_slice()),
         );
-        let w = self.width;
-        let h = self.height;
-        let softness = params.softness();
-
-        let mut min_x = f32::INFINITY;
-        let mut min_y = f32::INFINITY;
-        let mut max_x = f32::NEG_INFINITY;
-        let mut max_y = f32::NEG_INFINITY;
-        for d in dabs {
-            if !d.x.is_finite() || !d.y.is_finite() || !d.diameter.is_finite() || d.diameter <= 0.0
-            {
-                continue;
-            }
-            let r = (d.diameter * 0.5).max(0.5);
-            // Smudge samples can extend beyond the preset's nominal hardness.
-            let fade = if params.smudge_enabled && !effective_erase {
-                softness.max((1.0 - d.hfade.min(d.vfade)).clamp(0.0, 1.0))
-            } else {
-                softness
-            };
-            let edge = 3.5f32.max(r * fade);
-            let pad = r + edge + 2.0;
-            min_x = min_x.min(d.x - pad);
-            min_y = min_y.min(d.y - pad);
-            max_x = max_x.max(d.x + pad);
-            max_y = max_y.max(d.y + pad);
-        }
-        if !min_x.is_finite() || !min_y.is_finite() || !max_x.is_finite() || !max_y.is_finite() {
-            return false;
-        }
-        let rx0 = min_x.floor() as i32;
-        let ry0 = min_y.floor() as i32;
-        let rx1 = max_x.ceil() as i32 + 1;
-        let ry1 = max_y.ceil() as i32 + 1;
-        let Some((rx0, ry0, rx1, ry1)) = clip_canvas_rect(w, h, rx0, ry0, rx1, ry1) else {
-            return false;
-        };
         self.record_tile_undo_rect(layer_id, rx0, ry0, rx1, ry1);
 
         let overlay_backdrop = if params.smudge_enabled && !effective_erase && params.smudge_overlay
@@ -5709,6 +5740,33 @@ impl LiveDocument {
         if self.layers[idx].locked {
             return false;
         }
+        let w = self.width;
+        let h = self.height;
+        let softness = params.softness();
+
+        let mut clipped_rect: Option<(i32, i32, i32, i32)> = None;
+        for p in points {
+            if !p.x.is_finite() || !p.y.is_finite() || !p.radius.is_finite() || p.radius <= 0.0 {
+                continue;
+            }
+            let r = p.radius.max(0.5);
+            let edge = 3.5f32.max(r * softness);
+            let pad = r + edge + 2.0;
+            let Some((px0, py0, px1, py1)) =
+                clip_canvas_f32_bounds(w, h, p.x - pad, p.y - pad, p.x + pad, p.y + pad)
+            else {
+                continue;
+            };
+            clipped_rect = Some(match clipped_rect {
+                Some((rx0, ry0, rx1, ry1)) => {
+                    (rx0.min(px0), ry0.min(py0), rx1.max(px1), ry1.max(py1))
+                }
+                None => (px0, py0, px1, py1),
+            });
+        }
+        let Some((rx0, ry0, rx1, ry1)) = clipped_rect else {
+            return false;
+        };
         let effective_erase = erase || params.is_eraser;
         self.update_brush_target(layer_id);
         let alpha_lock = self.layers[idx].alpha_lock;
@@ -5727,36 +5785,6 @@ impl LiveDocument {
             assets,
             (!extra_mask_slices.is_empty()).then_some(extra_mask_slices.as_slice()),
         );
-        let w = self.width;
-        let h = self.height;
-        let softness = params.softness();
-
-        let mut min_x = f32::INFINITY;
-        let mut min_y = f32::INFINITY;
-        let mut max_x = f32::NEG_INFINITY;
-        let mut max_y = f32::NEG_INFINITY;
-        for p in points {
-            if !p.x.is_finite() || !p.y.is_finite() || !p.radius.is_finite() || p.radius <= 0.0 {
-                continue;
-            }
-            let r = p.radius.max(0.5);
-            let edge = 3.5f32.max(r * softness);
-            let pad = r + edge + 2.0;
-            min_x = min_x.min(p.x - pad);
-            min_y = min_y.min(p.y - pad);
-            max_x = max_x.max(p.x + pad);
-            max_y = max_y.max(p.y + pad);
-        }
-        if !min_x.is_finite() || !min_y.is_finite() || !max_x.is_finite() || !max_y.is_finite() {
-            return false;
-        }
-        let rx0 = min_x.floor() as i32;
-        let ry0 = min_y.floor() as i32;
-        let rx1 = max_x.ceil() as i32 + 1;
-        let ry1 = max_y.ceil() as i32 + 1;
-        let Some((rx0, ry0, rx1, ry1)) = clip_canvas_rect(w, h, rx0, ry0, rx1, ry1) else {
-            return false;
-        };
         self.record_tile_undo_rect(layer_id, rx0, ry0, rx1, ry1);
 
         let effective_color = apply_flow_to_argb(color_argb, params.flow);
@@ -5882,6 +5910,35 @@ impl LiveDocument {
         if self.layers[idx].locked {
             return false;
         }
+        let w = self.width;
+        let h = self.height;
+        if w == 0 || h == 0 {
+            return false;
+        }
+        let softness = params.softness();
+        let mut clipped_rect: Option<(i32, i32, i32, i32)> = None;
+        for p in points {
+            if !p.x.is_finite() || !p.y.is_finite() || !p.radius.is_finite() || p.radius <= 0.0 {
+                continue;
+            }
+            let r = p.radius.max(0.5);
+            let edge = 3.5f32.max(r * softness);
+            let pad = r + edge + 2.0;
+            let Some((px0, py0, px1, py1)) =
+                clip_canvas_f32_bounds(w, h, p.x - pad, p.y - pad, p.x + pad, p.y + pad)
+            else {
+                continue;
+            };
+            clipped_rect = Some(match clipped_rect {
+                Some((rx0, ry0, rx1, ry1)) => {
+                    (rx0.min(px0), ry0.min(py0), rx1.max(px1), ry1.max(py1))
+                }
+                None => (px0, py0, px1, py1),
+            });
+        }
+        let Some((rx0, ry0, rx1, ry1)) = clipped_rect else {
+            return false;
+        };
         self.update_brush_target(layer_id);
         let alpha_lock = self.layers[idx].alpha_lock;
         let extra_mask_slices: Vec<(u32, u32, &[u8])> = assets
@@ -5899,38 +5956,6 @@ impl LiveDocument {
             assets,
             (!extra_mask_slices.is_empty()).then_some(extra_mask_slices.as_slice()),
         );
-        let w = self.width;
-        let h = self.height;
-        if w == 0 || h == 0 {
-            return false;
-        }
-        let softness = params.softness();
-        let mut min_x = f32::INFINITY;
-        let mut min_y = f32::INFINITY;
-        let mut max_x = f32::NEG_INFINITY;
-        let mut max_y = f32::NEG_INFINITY;
-        for p in points {
-            if !p.x.is_finite() || !p.y.is_finite() || !p.radius.is_finite() || p.radius <= 0.0 {
-                continue;
-            }
-            let r = p.radius.max(0.5);
-            let edge = 3.5f32.max(r * softness);
-            let pad = r + edge + 2.0;
-            min_x = min_x.min(p.x - pad);
-            min_y = min_y.min(p.y - pad);
-            max_x = max_x.max(p.x + pad);
-            max_y = max_y.max(p.y + pad);
-        }
-        if !min_x.is_finite() || !min_y.is_finite() || !max_x.is_finite() || !max_y.is_finite() {
-            return false;
-        }
-        let rx0 = (min_x.floor() as i32).clamp(0, w as i32);
-        let ry0 = (min_y.floor() as i32).clamp(0, h as i32);
-        let rx1 = (max_x.ceil() as i32 + 1).clamp(0, w as i32);
-        let ry1 = (max_y.ceil() as i32 + 1).clamp(0, h as i32);
-        if rx0 >= rx1 || ry0 >= ry1 {
-            return false;
-        }
 
         let restored_rect = if restore_tile_undo {
             self.restore_tile_undo_in_place()
@@ -6221,50 +6246,37 @@ impl LiveDocument {
         let Some(idx) = self.layer_index(layer_id) else {
             return false;
         };
-        if self.layers[idx].locked || points.is_empty() {
+        if self.layers[idx].locked || points.len() < 4 {
             return false;
         }
         let alpha_lock = self.layers[idx].alpha_lock;
         let soft = softness.clamp(0.0, 1.0);
-        let mut min_x = f32::INFINITY;
-        let mut min_y = f32::INFINITY;
-        let mut max_x = f32::NEG_INFINITY;
-        let mut max_y = f32::NEG_INFINITY;
-        for chunk in points.chunks_exact(4) {
-            let (px, py, pr) = (chunk[0], chunk[1], chunk[2].max(0.5));
-            if px.is_finite() && py.is_finite() && pr.is_finite() {
-                let edge = 3.5f32.max(pr * soft);
-                let pad = pr + edge + 2.0;
-                min_x = min_x.min(px - pad);
-                min_y = min_y.min(py - pad);
-                max_x = max_x.max(px + pad);
-                max_y = max_y.max(py + pad);
-            }
-        }
         let w = self.width;
         let h = self.height;
-        let bounds_valid =
-            min_x.is_finite() && min_y.is_finite() && max_x.is_finite() && max_y.is_finite();
-        let clipped = if bounds_valid {
-            Some(clip_canvas_rect(
-                w,
-                h,
-                min_x.floor() as i32,
-                min_y.floor() as i32,
-                max_x.ceil() as i32 + 1,
-                max_y.ceil() as i32 + 1,
-            ))
-        } else {
-            None
-        };
-        if let Some(None) = clipped {
+        let mut clipped_rect: Option<(i32, i32, i32, i32)> = None;
+        for chunk in points.chunks_exact(4) {
+            let (px, py, raw_r) = (chunk[0], chunk[1], chunk[2]);
+            if px.is_finite() && py.is_finite() && raw_r.is_finite() && raw_r > 0.0 {
+                let pr = raw_r.max(0.5);
+                let edge = 3.5f32.max(pr * soft);
+                let pad = pr + edge + 2.0;
+                let Some((px0, py0, px1, py1)) =
+                    clip_canvas_f32_bounds(w, h, px - pad, py - pad, px + pad, py + pad)
+                else {
+                    continue;
+                };
+                clipped_rect = Some(match clipped_rect {
+                    Some((rx0, ry0, rx1, ry1)) => {
+                        (rx0.min(px0), ry0.min(py0), rx1.max(px1), ry1.max(py1))
+                    }
+                    None => (px0, py0, px1, py1),
+                });
+            }
+        }
+        let Some((rx0, ry0, rx1, ry1)) = clipped_rect else {
             return false;
-        }
-        if let Some(Some((rx0, ry0, rx1, ry1))) = clipped {
-            self.record_tile_undo_rect(layer_id, rx0, ry0, rx1, ry1);
-        } else {
-            self.record_tile_undo_rect(layer_id, 0, 0, w as i32, h as i32);
-        }
+        };
+        self.record_tile_undo_rect(layer_id, rx0, ry0, rx1, ry1);
         let sel = self.selection_mask.as_deref().map(|m| m.as_slice());
         let ok = {
             let pixels = self.layers[idx].pixels_mut_raw();
@@ -6274,15 +6286,10 @@ impl LiveDocument {
         };
         self.layers[idx].overflow = None;
         self.layers[idx].thumb_dirty = true;
-        if let Some(Some((rx0, ry0, rx1, ry1))) = clipped {
-            if !erase && !alpha_lock && (color_argb >> 24) != 0 {
-                self.layers[idx].expand_content_bbox(rx0, ry0, rx1, ry1, w, h);
-            }
-            self.mark_layer_changed_rect(layer_id, rx0, ry0, rx1, ry1, true);
-        } else {
-            self.layers[idx].content_bbox_dirty = true;
-            self.mark_changed(true);
+        if !erase && !alpha_lock && (color_argb >> 24) != 0 {
+            self.layers[idx].expand_content_bbox(rx0, ry0, rx1, ry1, w, h);
         }
+        self.mark_layer_changed_rect(layer_id, rx0, ry0, rx1, ry1, true);
         ok
     }
 
@@ -7498,24 +7505,39 @@ impl LiveDocument {
     pub fn paint_selection_circle(&mut self, cx: f64, cy: f64, radius: f64, erase: bool) {
         let w = self.width as usize;
         let h = self.height as usize;
-        if w == 0 || h == 0 {
+        if w == 0 || h == 0 || !cx.is_finite() || !cy.is_finite() || !radius.is_finite() {
             return;
         }
         if erase && self.selection_mask.is_none() {
             return;
         }
+        let r = radius.max(0.5);
+        if cx + r < 0.0
+            || cy + r < 0.0
+            || cx - r > (self.width - 1) as f64
+            || cy - r > (self.height - 1) as f64
+        {
+            return;
+        }
+        let w_f = self.width as f64;
+        let h_f = self.height as f64;
+        let Some((min_x, min_y, max_x, max_y)) = clip_canvas_f32_bounds(
+            self.width,
+            self.height,
+            (cx - r).clamp(-1.0, w_f) as f32,
+            (cy - r).clamp(-1.0, h_f) as f32,
+            (cx + r).clamp(-1.0, w_f) as f32,
+            (cy + r).clamp(-1.0, h_f) as f32,
+        ) else {
+            return;
+        };
         let mask_arc = self
             .selection_mask
             .get_or_insert_with(|| Arc::new(vec![0u8; w * h]));
         let mask = Arc::make_mut(mask_arc);
-        let r = radius.max(0.5);
-        let min_x = ((cx - r).floor() as i32).clamp(0, w as i32 - 1) as usize;
-        let max_x = ((cx + r).ceil() as i32).clamp(0, w as i32 - 1) as usize;
-        let min_y = ((cy - r).floor() as i32).clamp(0, h as i32 - 1) as usize;
-        let max_y = ((cy + r).ceil() as i32).clamp(0, h as i32 - 1) as usize;
         let val = if erase { 0u8 } else { 1u8 };
-        for y in min_y..=max_y {
-            for x in min_x..=max_x {
+        for y in min_y as usize..max_y as usize {
+            for x in min_x as usize..max_x as usize {
                 if (x as f64 - cx).hypot(y as f64 - cy) <= r {
                     mask[y * w + x] = val;
                 }
@@ -11338,6 +11360,7 @@ mod tests {
         let shared = doc.shared_brush.as_mut().unwrap();
         assert!(Arc::ptr_eq(&copy, &shared.copy));
         shared.rows[100] = vec![0xff00_1234; 1024];
+        shared.painted = true;
         doc.finish_shared_brush();
         assert_eq!(doc.layers[1].pixels[102400], 0xff00_1234);
         assert_eq!(snapshot[102400], 0);
@@ -11992,5 +12015,90 @@ mod tests {
         for px in draw.chunks_exact(4) {
             assert!(px == COL_A_RGBA || px == COL_B_RGBA);
         }
+    }
+
+    #[test]
+    fn clip_canvas_rect_and_f32_bounds_handle_edge_cases() {
+        // Empty canvas dimensions always clip to None.
+        assert_eq!(clip_canvas_rect(0, 100, 0, 0, 10, 10), None);
+        assert_eq!(clip_canvas_rect(100, 0, 0, 0, 10, 10), None);
+        assert_eq!(clip_canvas_f32_bounds(0, 100, 0.0, 0.0, 10.0, 10.0), None);
+        assert_eq!(clip_canvas_f32_bounds(100, 0, 0.0, 0.0, 10.0, 10.0), None);
+
+        // Width/height above i32::MAX must not wrap negative and panic in clamp.
+        assert_eq!(
+            clip_canvas_rect(u32::MAX, 100, -5, 10, 200, 50),
+            Some((0, 10, 200, 50))
+        );
+        assert_eq!(
+            clip_canvas_rect(100, u32::MAX, 5, -10, 50, 200),
+            Some((5, 0, 50, 200))
+        );
+
+        // Negative coordinates completely outside vs partially intersecting.
+        assert_eq!(
+            clip_canvas_f32_bounds(100, 80, -50.0, -40.0, -10.0, -5.0),
+            None
+        );
+        assert_eq!(
+            clip_canvas_f32_bounds(100, 80, -10.0, -5.0, 5.2, 4.1),
+            Some((0, 0, 7, 6))
+        );
+
+        // Boundary-tangent cases: outside edges clip to None; interior edge pixels remain included.
+        assert_eq!(
+            clip_canvas_f32_bounds(100, 80, -5.0, 10.0, -1.0, 20.0),
+            None
+        );
+        assert_eq!(
+            clip_canvas_f32_bounds(100, 80, 100.0, 10.0, 105.0, 20.0),
+            None
+        );
+        assert_eq!(
+            clip_canvas_f32_bounds(100, 80, 0.0, 0.0, 0.0, 0.0),
+            Some((0, 0, 1, 1))
+        );
+        assert_eq!(
+            clip_canvas_f32_bounds(100, 80, 99.0, 79.0, 99.0, 79.0),
+            Some((99, 79, 100, 80))
+        );
+
+        // Huge finite coordinates (3e9 > i32::MAX) must saturate cleanly without overflow panic.
+        assert_eq!(clip_canvas_f32_bounds(100, 80, 3e9, 0.0, 3e9, 10.0), None);
+        assert_eq!(clip_canvas_f32_bounds(100, 80, -3e9, 0.0, -3e9, 10.0), None);
+        assert_eq!(
+            clip_canvas_f32_bounds(100, 80, -3e9, -3e9, 3e9, 3e9),
+            Some((0, 0, 100, 80))
+        );
+
+        // Non-finite inputs (NaN / +Inf / -Inf) must return None.
+        assert_eq!(
+            clip_canvas_f32_bounds(100, 80, f32::NAN, 0.0, 10.0, 10.0),
+            None
+        );
+        assert_eq!(
+            clip_canvas_f32_bounds(100, 80, 0.0, 0.0, f32::INFINITY, 10.0),
+            None
+        );
+        assert_eq!(
+            clip_canvas_f32_bounds(100, 80, f32::NEG_INFINITY, 0.0, 10.0, 10.0),
+            None
+        );
+    }
+
+    #[test]
+    fn finish_shared_brush_unpainted_skips_layer_clone() {
+        let mut doc = LiveDocument::new("unpainted", 1024, 1024, 0);
+        let id = doc.selected_layer_id.clone();
+        let snapshot = doc.layers[1].pixels.clone();
+        doc.prepare_shared_brush(&id);
+        assert!(doc.shared_brush.is_some());
+        #[cfg(not(target_family = "wasm"))]
+        let copy = doc.shared_brush.as_ref().unwrap().copy.clone();
+        doc.finish_shared_brush();
+        assert!(doc.shared_brush.is_none());
+        assert!(Arc::ptr_eq(&doc.layers[1].pixels, &snapshot));
+        #[cfg(not(target_family = "wasm"))]
+        assert!(copy.ready.get().is_none());
     }
 }

@@ -11,7 +11,9 @@ use crate::sections::image_data_section::ChannelBytes;
 use crate::sections::layer_and_mask_information_section::adjustment::{
     AdjustmentLayerData, ArtboardData,
 };
-use crate::sections::layer_and_mask_information_section::effects::{LayerEffects, PatternFillData};
+use crate::sections::layer_and_mask_information_section::effects::{
+    LayerEffects, PatternFillData,
+};
 
 /// Parsed Layer Mask / Adjustment Layer Data (Photoshop spec).
 #[derive(Debug, Clone)]

@@ -221,22 +221,10 @@ pub(super) fn parse_artboard_block(bytes: &[u8]) -> Option<ArtboardData> {
         Some(DescriptorField::Descriptor(d)) => d,
         _ => return None,
     };
-    let top = rect_desc
-        .fields
-        .get("Top ")
-        .and_then(descriptor_field_f64)?;
-    let left = rect_desc
-        .fields
-        .get("Left")
-        .and_then(descriptor_field_f64)?;
-    let bottom = rect_desc
-        .fields
-        .get("Btom")
-        .and_then(descriptor_field_f64)?;
-    let right = rect_desc
-        .fields
-        .get("Rght")
-        .and_then(descriptor_field_f64)?;
+    let top = rect_desc.fields.get("Top ").and_then(descriptor_field_f64)?;
+    let left = rect_desc.fields.get("Left").and_then(descriptor_field_f64)?;
+    let bottom = rect_desc.fields.get("Btom").and_then(descriptor_field_f64)?;
+    let right = rect_desc.fields.get("Rght").and_then(descriptor_field_f64)?;
 
     let background_type = match desc.fields.get("artboardBackgroundType") {
         Some(DescriptorField::Integer(v)) if *v > 0 => *v as u32,
@@ -322,10 +310,7 @@ pub(super) fn parse_cged_block(bytes: &[u8]) -> Option<AdjustmentLayerData> {
         .unwrap_or(127.0)
         .round()
         .clamp(0.0, 255.0) as i16;
-    let lab_only = matches!(
-        desc.fields.get("Lab "),
-        Some(DescriptorField::Boolean(true))
-    );
+    let lab_only = matches!(desc.fields.get("Lab "), Some(DescriptorField::Boolean(true)));
     let use_legacy = matches!(
         desc.fields.get("useLegacy"),
         Some(DescriptorField::Boolean(true))

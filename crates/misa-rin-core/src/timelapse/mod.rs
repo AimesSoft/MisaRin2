@@ -333,6 +333,10 @@ impl TimelapseRuntime {
         if !enabled {
             return;
         }
+        let effective_dirty = dirty_rect_hint.or(doc.recording_dirty_rect);
+        if effective_dirty.is_none() {
+            return;
+        }
         let threshold_px = (doc.width.max(doc.height) as f64 * 0.035).clamp(18.0, 120.0);
         let should_capture = if let Some(buf) = self.active_buf.as_mut() {
             if buf.doc_id != doc_id {
@@ -358,15 +362,10 @@ impl TimelapseRuntime {
         };
 
         if should_capture {
-            // Off-canvas travel has no visual delta: consume the throttle slot
-            // without encoding an empty mid-stroke frame.
-            if dirty_rect_hint.is_none() {
-                return;
-            }
             self.capture_frame_internal(
                 doc,
                 TL_FLAG_MID_STROKE,
-                dirty_rect_hint,
+                effective_dirty,
                 action,
                 false,
                 timestamp_ms.max(0.0) as u64,
@@ -462,6 +461,11 @@ impl TimelapseRuntime {
         // A display pull clears doc.dirty_rect. Include all permanent changes
         // since the last recording sample, even those already shown on screen.
         let mid_stroke = flags & TL_FLAG_MID_STROKE != 0;
+        // An action or undo/redo always emits a frame, except empty mid-stroke
+        // samples: off-canvas / smoothing-only pointer moves must not add blank
+        // video frames just because they carry an action HUD event.
+        let required =
+            flags & (TL_FLAG_UNDO | TL_FLAG_REDO) != 0 || (action.is_some() && !mid_stroke);
         let dirty_rect_hint = match (doc.recording_dirty_rect, dirty_rect_hint) {
             (Some((a, b, c, d)), Some((x, y, z, w))) => {
                 Some((a.min(x), b.min(y), c.max(z), d.max(w)))
@@ -469,12 +473,10 @@ impl TimelapseRuntime {
             (changed, None) if mid_stroke => changed,
             (_, hint) => hint,
         };
-        let unchanged = mid_stroke && !is_first_frame && dirty_rect_hint.is_none();
-        let scaled_dirty = if unchanged {
-            // A long stabilizer or virtual pressure window may still contain
-            // all the ink. Preserve action timing without rescanning a blank frame.
-            Some((0, 0, 0, 0))
-        } else if is_first_frame || dirty_rect_hint.is_none() {
+        if mid_stroke && !is_first_frame && !required && dirty_rect_hint.is_none() {
+            return;
+        }
+        let scaled_dirty = if is_first_frame || dirty_rect_hint.is_none() {
             downsample_rect_bilinear_into(
                 src_rgba,
                 cw,
@@ -517,11 +519,6 @@ impl TimelapseRuntime {
         } else {
             flags
         };
-        // An action or undo/redo always emits a frame, except empty mid-stroke
-        // samples: off-canvas / smoothing-only pointer moves must not add blank
-        // video frames just because they carry an action HUD event.
-        let required = flags & (TL_FLAG_UNDO | TL_FLAG_REDO) != 0
-            || (action.is_some() && flags & TL_FLAG_MID_STROKE == 0);
         // Small dirty regions own a handful of tiles. The live buffers
         // stay available for a second sample even during a file handover.
         let small_patch = scaled_dirty.is_some_and(|(x0, y0, x1, y1)| {
@@ -534,18 +531,26 @@ impl TimelapseRuntime {
             tiles_x.saturating_mul(tiles_y) <= 16
         });
         let defer_diff = cfg!(not(target_family = "wasm")) && required && !small_patch;
-        let delta = if force_keyframe || defer_diff {
-            None
-        } else {
-            let tiles = if unchanged {
-                TimelapseTileDelta::default()
-            } else {
+        let delta = if force_keyframe {
+            if mid_stroke && !is_first_frame && !required {
                 let Ok(tiles) =
                     collect_delta_tiles(&buf.prev_rgba, &buf.curr_rgba, fw, fh, scaled_dirty)
                 else {
                     return;
                 };
-                tiles
+                if tiles.is_empty() {
+                    doc.recording_dirty_rect = None;
+                    return;
+                }
+            }
+            None
+        } else if defer_diff {
+            None
+        } else {
+            let Ok(tiles) =
+                collect_delta_tiles(&buf.prev_rgba, &buf.curr_rgba, fw, fh, scaled_dirty)
+            else {
+                return;
             };
             if tiles.is_empty() && !required {
                 doc.recording_dirty_rect = None;

@@ -11,8 +11,8 @@ use crate::sections::image_resources_section::{
 };
 use crate::sections::layer_and_mask_information_section::groups::Groups;
 use crate::sections::layer_and_mask_information_section::layer::{
-    BlendMode, GradientFillData, GroupDivider, LayerChannels, LayerMaskData, LayerRecord, PsdGroup,
-    PsdLayer, PsdLayerError, PsdNode, VectorBezierKnot, VectorMaskData, VectorSubpath,
+    BlendMode, GradientFillData, GroupDivider, LayerChannels, LayerMaskData, LayerRecord,
+    PsdGroup, PsdLayer, PsdLayerError, PsdNode, VectorBezierKnot, VectorMaskData, VectorSubpath,
 };
 use crate::sections::layer_and_mask_information_section::layers::Layers;
 use crate::sections::PsdCursor;
@@ -206,8 +206,7 @@ impl LayerAndMaskInformationSection {
         if cursor.position().saturating_add(4) <= section_end {
             let global_mask_len = cursor
                 .try_read_u32()
-                .map_err(|_| PsdLayerError::UnexpectedEof {})?
-                as u64;
+                .map_err(|_| PsdLayerError::UnexpectedEof {})? as u64;
             let next_pos = cursor
                 .position()
                 .saturating_add(global_mask_len)
@@ -251,8 +250,8 @@ impl LayerAndMaskInformationSection {
                     .map_err(|_| PsdLayerError::UnexpectedEof {})?,
             );
 
-            let len_64 =
-                is_psb && (sig_slice == SIGNATURE_EIGHT_B64 || is_psb_64bit_tagged_block_key(&key));
+            let len_64 = is_psb
+                && (sig_slice == SIGNATURE_EIGHT_B64 || is_psb_64bit_tagged_block_key(&key));
             let len_size = if len_64 { 8u64 } else { 4u64 };
             if cursor.position().saturating_add(len_size) > section_end {
                 break;
@@ -506,15 +505,13 @@ fn parse_layer_info(
     let layer_count = raw_layer_count.unsigned_abs();
 
     let mut groups_count = 0;
-    let mut layer_records = Vec::with_capacity((layer_count as usize).min(cursor.remaining() / 18));
+    let mut layer_records =
+        Vec::with_capacity((layer_count as usize).min(cursor.remaining() / 18));
 
     for _ in 0..layer_count {
         let layer_record = read_layer_record(cursor, is_psb)?;
 
-        if matches!(
-            layer_record.divider_type,
-            Some(GroupDivider::BoundingSection)
-        ) {
+        if matches!(layer_record.divider_type, Some(GroupDivider::BoundingSection)) {
             groups_count += 1;
         }
 
@@ -565,8 +562,8 @@ fn read_layer_channels(
             },
         )?;
 
-        let data_len =
-            usize::try_from(total_channel_len - 2).map_err(|_| PsdLayerError::UnexpectedEof {})?;
+        let data_len = usize::try_from(total_channel_len - 2)
+            .map_err(|_| PsdLayerError::UnexpectedEof {})?;
         let channel_data = cursor
             .try_read(data_len)
             .map_err(|_| PsdLayerError::UnexpectedEof {})?;
@@ -590,9 +587,9 @@ fn read_layer_channels(
                             let table = &channel_data[..table_bytes];
                             if is_psb {
                                 for chunk in table.chunks_exact(4) {
-                                    let len = u32::from_be_bytes([
-                                        chunk[0], chunk[1], chunk[2], chunk[3],
-                                    ]) as usize;
+                                    let len =
+                                        u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]])
+                                            as usize;
                                     scanline_lengths.push(len);
                                 }
                             } else {
@@ -683,8 +680,8 @@ fn read_layer_record(cursor: &mut PsdCursor, is_psb: bool) -> Result<LayerRecord
             .try_read_4()
             .map_err(|_| PsdLayerError::UnexpectedEof {})?,
     );
-    let blend_mode =
-        BlendMode::match_mode(key).ok_or(PsdLayerError::UnknownBlendingMode { mode: key })?;
+    let blend_mode = BlendMode::match_mode(key)
+        .ok_or(PsdLayerError::UnknownBlendingMode { mode: key })?;
 
     let opacity = cursor
         .try_read_u8()
@@ -737,18 +734,10 @@ fn read_layer_record(cursor: &mut PsdCursor, is_psb: bool) -> Result<LayerRecord
             .map_err(|_| PsdLayerError::UnexpectedEof {})?;
 
         if mask_slice.len() >= 18 {
-            let mt =
-                i32::from_be_bytes([mask_slice[0], mask_slice[1], mask_slice[2], mask_slice[3]]);
-            let ml =
-                i32::from_be_bytes([mask_slice[4], mask_slice[5], mask_slice[6], mask_slice[7]]);
-            let mb =
-                i32::from_be_bytes([mask_slice[8], mask_slice[9], mask_slice[10], mask_slice[11]]);
-            let mr = i32::from_be_bytes([
-                mask_slice[12],
-                mask_slice[13],
-                mask_slice[14],
-                mask_slice[15],
-            ]);
+            let mt = i32::from_be_bytes([mask_slice[0], mask_slice[1], mask_slice[2], mask_slice[3]]);
+            let ml = i32::from_be_bytes([mask_slice[4], mask_slice[5], mask_slice[6], mask_slice[7]]);
+            let mb = i32::from_be_bytes([mask_slice[8], mask_slice[9], mask_slice[10], mask_slice[11]]);
+            let mr = i32::from_be_bytes([mask_slice[12], mask_slice[13], mask_slice[14], mask_slice[15]]);
             let default_color = mask_slice[16];
             let mask_flags = mask_slice[17];
             mask_rect = Some((mt, ml, mb, mr));
@@ -758,8 +747,8 @@ fn read_layer_record(cursor: &mut PsdCursor, is_psb: bool) -> Result<LayerRecord
             let mut real_flags = None;
             let mut real_default_color = None;
             let mut real_rect = None;
-            let has_real_block =
-                mask_slice.len() >= 36 && (has_real_mask_channel || (mask_flags & 0x10) == 0);
+            let has_real_block = mask_slice.len() >= 36
+                && (has_real_mask_channel || (mask_flags & 0x10) == 0);
             let param_start = if has_real_block {
                 real_flags = Some(mask_slice[18]);
                 real_default_color = Some(mask_slice[19]);
@@ -889,10 +878,7 @@ fn read_layer_record(cursor: &mut PsdCursor, is_psb: bool) -> Result<LayerRecord
 
         let total = actual_len + 1;
         let pad = (4 - (total % 4)) % 4;
-        let pad_pos = cursor
-            .position()
-            .saturating_add(pad as u64)
-            .min(extra_data_end);
+        let pad_pos = cursor.position().saturating_add(pad as u64).min(extra_data_end);
         cursor
             .try_seek(pad_pos)
             .map_err(|_| PsdLayerError::UnexpectedEof {})?;
@@ -1308,8 +1294,12 @@ fn parse_vector_mask_block(bytes: &[u8]) -> Option<VectorMaskData> {
             }
             1 | 2 | 4 | 5 => {
                 let read_fixed = |off: usize| -> f64 {
-                    let raw =
-                        i32::from_be_bytes([rec[off], rec[off + 1], rec[off + 2], rec[off + 3]]);
+                    let raw = i32::from_be_bytes([
+                        rec[off],
+                        rec[off + 1],
+                        rec[off + 2],
+                        rec[off + 3],
+                    ]);
                     (raw as f64) / FIXED_SCALE
                 };
                 // Photoshop path knot order: (ctrl_in_y, ctrl_in_x, anchor_y, anchor_x, ctrl_out_y, ctrl_out_x)
@@ -1395,8 +1385,16 @@ fn extract_gradient_stop_color(
             get("Ylw ")?.clamp(0.0, 100.0),
             get("Blck")?.clamp(0.0, 100.0),
         ]),
-        b"LbCl" => layer::GradientStopColor::Lab([get("Lmnc")?, get("A   ")?, get("B   ")?]),
-        _ => layer::GradientStopColor::Rgb([rgb_u8[0] as f64, rgb_u8[1] as f64, rgb_u8[2] as f64]),
+        b"LbCl" => layer::GradientStopColor::Lab([
+            get("Lmnc")?,
+            get("A   ")?,
+            get("B   ")?,
+        ]),
+        _ => layer::GradientStopColor::Rgb([
+            rgb_u8[0] as f64,
+            rgb_u8[1] as f64,
+            rgb_u8[2] as f64,
+        ]),
     };
     Some((rgb_u8, raw))
 }
@@ -1567,10 +1565,7 @@ mod round5_tests {
             fields: cmyk_fields,
         };
         let (_, raw) = extract_gradient_stop_color(&desc).expect("cmyk stop");
-        assert_eq!(
-            raw,
-            layer::GradientStopColor::Cmyk([100.0, 50.0, 25.0, 0.0])
-        );
+        assert_eq!(raw, layer::GradientStopColor::Cmyk([100.0, 50.0, 25.0, 0.0]));
 
         let mut gray_fields = HashMap::new();
         gray_fields.insert("Gry ".to_string(), DescriptorField::Double(90.65));

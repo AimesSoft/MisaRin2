@@ -17660,6 +17660,9 @@ impl CoreState {
                 hover_preview_enabled: self.apple_pencil_hover_preview_enabled,
             },
             timelapse: self.timelapse.to_protocol_state(&self.active_doc().id),
+            runtime_log_revision: 0,
+            runtime_log_level: misa_rin_protocol::misarin::RuntimeLogLevel::Info,
+            runtime_log_notice: String::new(),
         }
     }
 

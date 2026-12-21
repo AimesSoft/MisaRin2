@@ -599,6 +599,8 @@ pub mod misarin {
         StorageDiagnostics,
         #[label(tr! { "zh-Hans" => "快捷键", "zh-Hant" => "快捷鍵", "en" => "Shortcuts", "ja" => "ショートカット", "ko" => "단축키" })]
         Shortcuts,
+        #[label(tr! { "zh-Hans" => "运行日志", "zh-Hant" => "執行日誌", "en" => "Runtime Logs", "ja" => "実行ログ", "ko" => "실행 로그" })]
+        RuntimeLogs,
     }
 
     /// Concrete searchable preference setting items across all categories.
@@ -658,6 +660,51 @@ pub mod misarin {
         StylusDiagnostics,
         #[label(tr! { "zh-Hans" => "渲染诊断", "zh-Hant" => "渲染診斷", "en" => "Rendering Diagnostics", "ja" => "レンダリング診断", "ko" => "렌더링 진단" })]
         RenderDiagnostics,
+        #[label(tr! { "zh-Hans" => "运行日志", "zh-Hant" => "執行日誌", "en" => "Runtime Logs", "ja" => "実行ログ", "ko" => "실행 로그" })]
+        RuntimeLogs,
+    }
+
+    /// Runtime log capture & viewer minimum severity level (`bern::logs::Level`).
+    #[value]
+    pub enum RuntimeLogLevel {
+        #[label(tr! { "zh-Hans" => "Trace", "zh-Hant" => "Trace", "en" => "Trace", "ja" => "Trace", "ko" => "Trace" })]
+        Trace,
+        #[label(tr! { "zh-Hans" => "Debug", "zh-Hant" => "Debug", "en" => "Debug", "ja" => "Debug", "ko" => "Debug" })]
+        Debug,
+        #[label(tr! { "zh-Hans" => "Info", "zh-Hant" => "Info", "en" => "Info", "ja" => "Info", "ko" => "Info" })]
+        Info,
+        #[label(tr! { "zh-Hans" => "Warn", "zh-Hant" => "Warn", "en" => "Warn", "ja" => "Warn", "ko" => "Warn" })]
+        Warn,
+        #[label(tr! { "zh-Hans" => "Error", "zh-Hant" => "Error", "en" => "Error", "ja" => "Error", "ko" => "Error" })]
+        Error,
+    }
+
+    /// One structured entry returned by the read-only `runtime_logs` query.
+    #[value]
+    pub struct RuntimeLogEntry {
+        pub seq: i64,
+        #[content]
+        pub time: String,
+        pub level: RuntimeLogLevel,
+        #[content]
+        pub level_label: String,
+        #[content]
+        pub source: String,
+        #[content]
+        pub target: String,
+        #[content]
+        pub message: String,
+        #[content]
+        pub raw_line: String,
+    }
+
+    /// Filtered snapshot of the in-memory `bern::logs` ring buffer.
+    #[value]
+    pub struct RuntimeLogSnapshot {
+        pub entries: Vec<RuntimeLogEntry>,
+        pub latest_seq: i64,
+        pub dropped: i64,
+        pub count: i64,
     }
 
     /// Apple Pencil double-tap / squeeze configurable action.
@@ -3031,6 +3078,13 @@ pub mod misarin {
         pub stylus_telemetry: StylusTelemetry,
         /// Dual-track canvas timelapse recording, preview, and configurable HUD export state.
         pub timelapse: TimelapseState,
+        /// Monotonic revision counter for the `bern::logs` buffer (drives query refresh).
+        pub runtime_log_revision: i64,
+        /// Active minimum capture level of `bern::logs`.
+        pub runtime_log_level: RuntimeLogLevel,
+        /// Brief feedback shown in the Runtime Logs view after copy/export/clear.
+        #[content]
+        pub runtime_log_notice: String,
     }
 
     // =========================================================================
@@ -4158,6 +4212,28 @@ pub mod misarin {
         fn append_stylus_diagnostic(&mut self, entry: String) -> Result<(), CommandError>;
         /// Copy a plain-text rendering diagnostics summary to the system clipboard.
         fn copy_render_diagnostics(&mut self) -> Result<(), CommandError>;
+        /// Change the active minimum capture level of `bern::logs`.
+        #[idempotent]
+        fn set_runtime_log_level(&mut self, level: RuntimeLogLevel) -> Result<(), CommandError>;
+        /// Clear the in-memory `bern::logs` ring buffer.
+        fn clear_runtime_logs(&mut self) -> Result<(), CommandError>;
+        /// Copy filtered runtime logs as UTC timestamped plain text to the system clipboard.
+        fn copy_runtime_logs(
+            &mut self,
+            level: RuntimeLogLevel,
+            keyword: String,
+            limit: i64,
+        ) -> Result<(), CommandError>;
+        /// Copy a single formatted runtime log line to the system clipboard.
+        fn copy_runtime_log_line(&mut self, line: String) -> Result<(), CommandError>;
+        /// Export filtered runtime logs as UTF-8 plain text to a file/SAF/download target.
+        fn export_runtime_logs(
+            &mut self,
+            path: String,
+            level: RuntimeLogLevel,
+            keyword: String,
+            limit: i64,
+        ) -> Result<(), CommandError>;
         /// Copy the localized external AI handoff prompt pointing to this build's `SKILL.md`.
         fn copy_external_ai_prompt(&mut self) -> Result<(), CommandError>;
         fn reset_preferences_to_default(&mut self) -> Result<(), CommandError>;
@@ -5239,5 +5315,14 @@ pub mod misarin {
         /// (always including the active font when the query is empty) so FontPicker stays instant.
         #[reads(text_tool)]
         fn search_fonts(&self, query: String, answer: Answer<Vec<NamedOption>>);
+        /// Query the in-memory `bern::logs` ring buffer by level, keyword, and tail limit.
+        #[reads(runtime_log_revision, runtime_log_level)]
+        fn runtime_logs(
+            &self,
+            level: RuntimeLogLevel,
+            keyword: String,
+            limit: i64,
+            answer: Answer<RuntimeLogSnapshot>,
+        );
     }
 }

@@ -40,9 +40,10 @@ use misa_rin_protocol::misarin::{
     CubeOverlayKind, CubeTextObjectState, DarkThemeTone, DialogKind, ExportDialogState,
     ExportModeKind, FilterKind, FilterSessionState, FloatingCardState, NamedOption,
     PaletteExportFormat, PencilAction, PerspectiveMode, PluginModalState, PreferenceItemId,
-    PreferencesTab, ResampleMode, SelectionPenMode, SelectionShape, ShapeVariant, ShortcutPreset,
-    SprayMode, State, StrokeSliderRange, SwallowColorLineMode, SymmetryMode, TextAlign,
-    TextOrientation, TextToolState, VectorPenMode, WorkspaceLayout,
+    PreferencesTab, ResampleMode, RuntimeLogEntry, RuntimeLogLevel, RuntimeLogSnapshot,
+    SelectionPenMode, SelectionShape, ShapeVariant, ShortcutPreset, SprayMode, State,
+    StrokeSliderRange, SwallowColorLineMode, SymmetryMode, TextAlign, TextOrientation,
+    TextToolState, VectorPenMode, WorkspaceLayout,
 };
 use serde_json::{Value, json};
 
@@ -87,6 +88,10 @@ pub struct MisaRinEngine {
     synced_actions_fp: u64,
     synced_render_backend_gen: u64,
     last_replay_timelapse_ms: f64,
+    runtime_log_sub: Option<bern::logs::LogSubscription>,
+    runtime_log_revision: i64,
+    runtime_log_notice: String,
+    synced_log_tail_sig: (u64, u64),
 }
 
 impl Default for MisaRinEngine {
@@ -112,6 +117,7 @@ impl Drop for MisaRinEngine {
 impl MisaRinEngine {
     /// Construct an engine using an optional isolated user data directory (ideal for tests).
     pub fn with_user_data_dir(user_data_dir: Option<PathBuf>) -> Self {
+        let _ = bern::logs::install_log_bridge();
         native_bridge::set_waker(bern::wake::waker());
         let core = CoreState::initialize(user_data_dir);
         let mut synced_fonts_revision = 0;
@@ -120,7 +126,9 @@ impl MisaRinEngine {
         // Reset the active frame clock before taking the first UI snapshot.
         native_bridge::register_core(inner.clone());
         let synced_render_backend_gen = native_bridge::render_backend_generation();
-        let state = {
+        let synced_log_tail_sig = Self::current_log_tail_sig();
+        let runtime_log_revision = synced_log_tail_sig.0.min(i64::MAX as u64) as i64;
+        let mut state = {
             let guard = inner.lock().unwrap_or_else(|poison| poison.into_inner());
             guard.attach_self_weak(Arc::downgrade(&inner));
             guard.build_protocol_state_reusing(
@@ -129,6 +137,9 @@ impl MisaRinEngine {
                 &mut synced_actions_fp,
             )
         };
+        state.runtime_log_revision = runtime_log_revision;
+        state.runtime_log_level = Self::from_bern_log_level(bern::logs::level());
+        state.runtime_log_notice.clear();
         Self {
             inner,
             state,
@@ -137,6 +148,10 @@ impl MisaRinEngine {
             synced_actions_fp,
             synced_render_backend_gen,
             last_replay_timelapse_ms: 0.0,
+            runtime_log_sub: None,
+            runtime_log_revision,
+            runtime_log_notice: String::new(),
+            synced_log_tail_sig,
         }
     }
 
@@ -554,6 +569,11 @@ impl MisaRinEngine {
                     &mut self.synced_fonts_revision,
                     &mut self.synced_actions_fp,
                 );
+                Self::apply_runtime_log_state_fields(
+                    &mut self.state,
+                    self.runtime_log_revision,
+                    &self.runtime_log_notice,
+                );
                 guard.sync_text_editing_flag();
             }
             res
@@ -844,11 +864,28 @@ impl misarin::Engine for MisaRinEngine {
     }
 
     fn wake(&mut self) {
-        native_bridge::set_waker(bern::wake::waker());
+        let waker = bern::wake::waker();
+        if self.runtime_log_sub.is_none() {
+            if let Some(log_waker) = waker.clone() {
+                self.runtime_log_sub = Some(bern::logs::subscribe_waker(log_waker));
+            }
+        }
+        native_bridge::set_waker(waker);
         let opened = bern::files::take_opened();
         let perf_updated = native_bridge::take_perf_wake_pending();
         let size_updated = native_bridge::take_brush_size_frame();
         let backend_gen = native_bridge::render_backend_generation();
+        let log_tail_sig = Self::current_log_tail_sig();
+        let log_level_now = Self::from_bern_log_level(bern::logs::level());
+        let mut logs_updated = false;
+        if log_tail_sig != self.synced_log_tail_sig {
+            self.synced_log_tail_sig = log_tail_sig;
+            self.runtime_log_revision = self.runtime_log_revision.saturating_add(1);
+            logs_updated = true;
+        }
+        if self.state.runtime_log_level != log_level_now {
+            logs_updated = true;
+        }
         let mut opened_any = false;
         let mut actions_pixels_changed = false;
         let mut actions_overlay_changed = false;
@@ -959,11 +996,24 @@ impl misarin::Engine for MisaRinEngine {
                     &mut self.synced_fonts_revision,
                     &mut self.synced_actions_fp,
                 );
+                Self::apply_runtime_log_state_fields(
+                    &mut self.state,
+                    self.runtime_log_revision,
+                    &self.runtime_log_notice,
+                );
                 self.last_wake_quiet = false;
             } else {
                 // Multiple track changes in one frame publish one snapshot of the latest
                 // size. A commit may have already published it before this wake.
                 self.last_wake_quiet = true;
+                if logs_updated {
+                    Self::apply_runtime_log_state_fields(
+                        &mut self.state,
+                        self.runtime_log_revision,
+                        &self.runtime_log_notice,
+                    );
+                    self.last_wake_quiet = false;
+                }
                 if size_updated {
                     let tools = guard.tool_settings();
                     let display = CoreState::brush_size_display(&tools);
@@ -1059,11 +1109,141 @@ impl MisaRinEngine {
         prefix_matches.extend(contains_matches.into_iter().take(remaining));
         prefix_matches
     }
+
+    fn to_bern_log_level(level: RuntimeLogLevel) -> bern::logs::Level {
+        match level {
+            RuntimeLogLevel::Trace => bern::logs::Level::Trace,
+            RuntimeLogLevel::Debug => bern::logs::Level::Debug,
+            RuntimeLogLevel::Info => bern::logs::Level::Info,
+            RuntimeLogLevel::Warn => bern::logs::Level::Warn,
+            RuntimeLogLevel::Error => bern::logs::Level::Error,
+        }
+    }
+
+    fn from_bern_log_level(level: bern::logs::Level) -> RuntimeLogLevel {
+        match level {
+            bern::logs::Level::Trace => RuntimeLogLevel::Trace,
+            bern::logs::Level::Debug => RuntimeLogLevel::Debug,
+            bern::logs::Level::Info => RuntimeLogLevel::Info,
+            bern::logs::Level::Warn => RuntimeLogLevel::Warn,
+            bern::logs::Level::Error => RuntimeLogLevel::Error,
+        }
+    }
+
+    fn runtime_log_level_label(level: bern::logs::Level) -> &'static str {
+        match level {
+            bern::logs::Level::Trace => "TRACE",
+            bern::logs::Level::Debug => "DEBUG",
+            bern::logs::Level::Info => "INFO",
+            bern::logs::Level::Warn => "WARN",
+            bern::logs::Level::Error => "ERROR",
+        }
+    }
+
+    fn format_log_time(timestamp_ms: i64) -> String {
+        let total_secs = timestamp_ms.div_euclid(1_000);
+        let millis = timestamp_ms.rem_euclid(1_000);
+        let sec_of_day = total_secs.rem_euclid(86_400);
+        let hour = sec_of_day / 3_600;
+        let minute = (sec_of_day % 3_600) / 60;
+        let second = sec_of_day % 60;
+        format!("{hour:02}:{minute:02}:{second:02}.{millis:03}")
+    }
+
+    fn current_log_tail_sig() -> (u64, u64) {
+        let page = bern::logs::query(&bern::logs::LogQuery::tail(1));
+        let tail_entry_seq = page.entries.last().map(|entry| entry.seq).unwrap_or(0);
+        (page.latest_seq, tail_entry_seq)
+    }
+
+    fn build_runtime_log_query(
+        level: RuntimeLogLevel,
+        keyword: &str,
+        limit: i64,
+    ) -> bern::logs::LogQuery {
+        let mut q = if limit > 0 {
+            bern::logs::LogQuery::tail(limit.clamp(1, 4_000) as usize)
+        } else {
+            bern::logs::LogQuery::default()
+        };
+        q = q.min_level(Self::to_bern_log_level(level));
+        if !keyword.trim().is_empty() {
+            q = q.keyword(keyword);
+        }
+        q
+    }
+
+    fn apply_runtime_log_state_fields(state: &mut State, revision: i64, notice: &str) {
+        state.runtime_log_revision = revision;
+        state.runtime_log_level = Self::from_bern_log_level(bern::logs::level());
+        state.runtime_log_notice = notice.to_string();
+    }
+
+    fn sync_runtime_log_state_fields(&mut self) {
+        Self::apply_runtime_log_state_fields(
+            &mut self.state,
+            self.runtime_log_revision,
+            &self.runtime_log_notice,
+        );
+    }
+
+    pub(crate) fn query_runtime_logs(
+        level: RuntimeLogLevel,
+        keyword: &str,
+        limit: i64,
+    ) -> RuntimeLogSnapshot {
+        let effective_limit = if limit <= 0 {
+            400
+        } else {
+            limit.clamp(1, 2_000)
+        };
+        let filter = Self::build_runtime_log_query(level, keyword, effective_limit);
+        let page = bern::logs::query(&filter);
+        let visible_latest_seq = page
+            .entries
+            .last()
+            .map(|entry| entry.seq)
+            .unwrap_or(page.latest_seq);
+        let entries: Vec<RuntimeLogEntry> = page
+            .entries
+            .into_iter()
+            .map(|entry| {
+                let raw_line = entry.format_line();
+                RuntimeLogEntry {
+                    seq: entry.seq.min(i64::MAX as u64) as i64,
+                    time: Self::format_log_time(entry.timestamp_ms),
+                    level: Self::from_bern_log_level(entry.level),
+                    level_label: Self::runtime_log_level_label(entry.level).to_string(),
+                    source: entry.source.as_str().to_string(),
+                    target: entry.target,
+                    message: entry.message,
+                    raw_line,
+                }
+            })
+            .collect();
+        let count = entries.len() as i64;
+        RuntimeLogSnapshot {
+            entries,
+            latest_seq: visible_latest_seq.min(i64::MAX as u64) as i64,
+            dropped: page.dropped.min(i64::MAX as u64) as i64,
+            count,
+        }
+    }
 }
 
 impl misarin::Queries for MisaRinEngine {
     fn search_fonts(&self, query: String, answer: Answer<Vec<NamedOption>>) {
         answer.ok(self.filter_fonts(&query));
+    }
+
+    fn runtime_logs(
+        &self,
+        level: RuntimeLogLevel,
+        keyword: String,
+        limit: i64,
+        answer: Answer<RuntimeLogSnapshot>,
+    ) {
+        answer.ok(Self::query_runtime_logs(level, &keyword, limit));
     }
 }
 
@@ -1489,6 +1669,11 @@ impl misarin::Commands for MisaRinEngine {
                         &mut self.synced_fonts_revision,
                         &mut self.synced_actions_fp,
                     );
+                    Self::apply_runtime_log_state_fields(
+                        &mut self.state,
+                        self.runtime_log_revision,
+                        &self.runtime_log_notice,
+                    );
                 }
             }
             AsyncDialogTask::Bedrock { generation } => {
@@ -1590,6 +1775,11 @@ impl misarin::Commands for MisaRinEngine {
                         Some(&mut self.state),
                         &mut self.synced_fonts_revision,
                         &mut self.synced_actions_fp,
+                    );
+                    Self::apply_runtime_log_state_fields(
+                        &mut self.state,
+                        self.runtime_log_revision,
+                        &self.runtime_log_notice,
                     );
                 }
             }
@@ -7698,6 +7888,7 @@ impl misarin::Commands for MisaRinEngine {
     // =========================================================================
 
     fn set_preferences_tab(&mut self, tab: PreferencesTab) -> Result<(), CommandError> {
+        self.runtime_log_notice.clear();
         self.with_core(false, |core| {
             core.preferences_tab = tab;
             core.preferences_search_query.clear();
@@ -7881,6 +8072,151 @@ impl misarin::Commands for MisaRinEngine {
                 "렌더링 진단 정보를 복사했습니다",
             )
             .to_string();
+            Ok(())
+        })
+    }
+
+    fn set_runtime_log_level(&mut self, level: RuntimeLogLevel) -> Result<(), CommandError> {
+        bern::logs::set_level(Self::to_bern_log_level(level));
+        self.runtime_log_revision = self.runtime_log_revision.saturating_add(1);
+        self.runtime_log_notice.clear();
+        self.sync_runtime_log_state_fields();
+        self.last_wake_quiet = false;
+        Ok(())
+    }
+
+    fn clear_runtime_logs(&mut self) -> Result<(), CommandError> {
+        bern::logs::clear();
+        self.synced_log_tail_sig = Self::current_log_tail_sig();
+        self.runtime_log_revision = self.runtime_log_revision.saturating_add(1);
+        let notice = {
+            let guard = self
+                .inner
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            crate::i18n::t5(
+                guard.effective_locale_tag(),
+                "已清空运行日志",
+                "已清空執行日誌",
+                "Runtime logs cleared",
+                "実行ログを消去しました",
+                "실행 로그를 지웠습니다",
+            )
+            .to_string()
+        };
+        self.runtime_log_notice = notice.clone();
+        self.with_core(false, |core| {
+            core.status_notice = notice;
+            Ok(())
+        })
+    }
+
+    fn copy_runtime_logs(
+        &mut self,
+        level: RuntimeLogLevel,
+        keyword: String,
+        limit: i64,
+    ) -> Result<(), CommandError> {
+        let filter = Self::build_runtime_log_query(level, &keyword, limit);
+        let text = bern::logs::export_text(&filter);
+        let locale = {
+            let guard = self
+                .inner
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            guard.effective_locale_tag().to_string()
+        };
+        if text.is_empty() {
+            let notice = crate::i18n::t5(
+                &locale,
+                "无可复制的日志",
+                "無可複製的日誌",
+                "No logs to copy",
+                "コピーするログがありません",
+                "복사할 로그가 없습니다",
+            )
+            .to_string();
+            self.runtime_log_notice = notice.clone();
+            return self.with_core(false, |core| {
+                core.status_notice = notice;
+                Ok(())
+            });
+        }
+        bern::platform::copy_text(&text)?;
+        let line_count = text.lines().count();
+        let notice = match locale.as_str() {
+            "zh-Hans" => format!("已复制 {line_count} 条日志"),
+            "zh-Hant" => format!("已複製 {line_count} 筆日誌"),
+            "ja" => format!("{line_count} 件のログをコピーしました"),
+            "ko" => format!("로그 {line_count}건을 복사했습니다"),
+            _ => format!("Copied {line_count} log entries"),
+        };
+        self.runtime_log_notice = notice.clone();
+        self.with_core(false, |core| {
+            core.status_notice = notice;
+            Ok(())
+        })
+    }
+
+    fn copy_runtime_log_line(&mut self, line: String) -> Result<(), CommandError> {
+        if line.is_empty() {
+            return Ok(());
+        }
+        bern::platform::copy_text(&line)?;
+        let notice = {
+            let guard = self
+                .inner
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            crate::i18n::t5(
+                guard.effective_locale_tag(),
+                "已复制该条日志",
+                "已複製該筆日誌",
+                "Copied log entry",
+                "ログ行をコピーしました",
+                "로그 항목을 복사했습니다",
+            )
+            .to_string()
+        };
+        self.runtime_log_notice = notice.clone();
+        self.with_core(false, |core| {
+            core.status_notice = notice;
+            Ok(())
+        })
+    }
+
+    fn export_runtime_logs(
+        &mut self,
+        path: String,
+        level: RuntimeLogLevel,
+        keyword: String,
+        limit: i64,
+    ) -> Result<(), CommandError> {
+        if path.trim().is_empty() {
+            return Ok(());
+        }
+        let filter = Self::build_runtime_log_query(level, &keyword, limit);
+        let text = bern::logs::export_text(&filter);
+        let target = file_io::normalize_download_ext(&path, "log");
+        bern::files::write(&target, text.as_bytes())?;
+        let display_name = file_io::display_name(&target);
+        let locale = {
+            let guard = self
+                .inner
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            guard.effective_locale_tag().to_string()
+        };
+        let notice = match locale.as_str() {
+            "zh-Hans" => format!("已导出日志：{display_name}"),
+            "zh-Hant" => format!("已匯出日誌：{display_name}"),
+            "ja" => format!("ログを書き出しました：{display_name}"),
+            "ko" => format!("로그를 내보냈습니다: {display_name}"),
+            _ => format!("Exported logs: {display_name}"),
+        };
+        self.runtime_log_notice = notice.clone();
+        self.with_core(false, |core| {
+            core.status_notice = notice;
             Ok(())
         })
     }
@@ -9024,6 +9360,11 @@ impl misarin::Commands for MisaRinEngine {
                     Some(&mut self.state),
                     &mut self.synced_fonts_revision,
                     &mut self.synced_actions_fp,
+                );
+                Self::apply_runtime_log_state_fields(
+                    &mut self.state,
+                    self.runtime_log_revision,
+                    &self.runtime_log_notice,
                 );
             }
             changed

@@ -588,6 +588,12 @@ pub struct StudioDraft {
     pub pref_autosave_draft: i64,
     pub pref_autosave_active: bool,
     pub pref_custom_tip_name: String,
+
+    // --- Runtime Logs viewer local filter & export draft ---
+    pub log_search_keyword: String,
+    #[initial(true)]
+    pub log_auto_scroll: bool,
+    pub log_export_path: String,
 }
 
 /// Dedicated per-window session state for the floating Reference Image utility window.

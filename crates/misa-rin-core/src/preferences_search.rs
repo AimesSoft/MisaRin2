@@ -32,7 +32,7 @@ struct SettingCatalogEntry {
 
 const SHORTCUT_ID_PREFIX: &str = "shortcut:";
 
-const TAB_LABELS: [(PreferencesTab, [&str; 5]); 5] = [
+const TAB_LABELS: [(PreferencesTab, [&str; 5]); 6] = [
     (
         PreferencesTab::General,
         ["常规", "一般", "General", "一般", "일반"],
@@ -63,6 +63,16 @@ const TAB_LABELS: [(PreferencesTab, [&str; 5]); 5] = [
             "Storage & Diagnostics",
             "ストレージ・診断",
             "저장소 및 진단",
+        ],
+    ),
+    (
+        PreferencesTab::RuntimeLogs,
+        [
+            "运行日志",
+            "執行日誌",
+            "Runtime Logs",
+            "実行ログ",
+            "실행 로그",
         ],
     ),
 ];
@@ -391,6 +401,20 @@ const SETTING_CATALOG: &[SettingCatalogEntry] = &[
             "렌더링 진단",
         ],
         keywords: "渲染 诊断 診斷 平台 呈现后端 呈現後端 后端 後端 帧率 幀率 帧间隔 幀間隔 笔迹延迟 筆跡延遲 画布修订 畫布修訂 缩放 縮放 cpu fps gpu metal direct3d d3d11 d2d webgl cairo gsk canvas render rendering presentation backend frame interval latency revision diagnostics debug レンダリング プラットフォーム バックエンド フレームレート 遅延 렌더링 플랫폼 백엔드 프레임 지연",
+    },
+    // --- Runtime Logs ---
+    SettingCatalogEntry {
+        id: "runtime.logs",
+        item: PreferenceItemId::RuntimeLogs,
+        tab: PreferencesTab::RuntimeLogs,
+        titles: [
+            "运行日志",
+            "執行日誌",
+            "Runtime Logs",
+            "実行ログ",
+            "실행 로그",
+        ],
+        keywords: "运行日志 執行日誌 日志 日誌 调试 除錯 诊断 診斷 错误 錯誤 警告 导出日志 匯出日誌 复制日志 複製日誌 清空日志 runtime log logs console terminal debug trace info warn error export copy diagnostics 実行ログ ログ 診断 デバッグ エラー 警告 書き出し コピー 실행 로그 디버그 오류 경고 내보내기 복사",
     },
 ];
 

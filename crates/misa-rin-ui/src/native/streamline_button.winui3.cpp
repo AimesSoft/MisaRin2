@@ -127,22 +127,127 @@ inline xaml::UIElement strokeSwitch(Props const& props, Actions const& actions, 
     input.AddHandler(xaml::UIElement::PointerReleasedEvent(),
         winrt::box_value(PointerHandler([ink](auto&&, auto&&) { ink->style(ink->hovered, false); })), true);
     input.PointerCanceled([ink](auto&&, auto&&) { ink->style(false, false); });
-    root.Unloaded([ink](auto&&, auto&&) {
+    controls::ToolTip tip;
+    tip.PlacementTarget(input);
+    tip.Placement(controls::Primitives::PlacementMode::Top);
+
+    controls::StackPanel tipBody;
+    tipBody.Orientation(controls::Orientation::Vertical);
+    tipBody.Spacing(4);
+
+    controls::TextBlock tipTitle;
+    tipTitle.VerticalAlignment(xaml::VerticalAlignment::Center);
+    tipBody.Children().Append(tipTitle);
+
+    controls::TextBlock tipDetail;
+    tipDetail.FontSize(11);
+    tipDetail.TextWrapping(xaml::TextWrapping::Wrap);
+    tipDetail.MaxLines(0);
+    tipDetail.MaxWidth(280);
+    tipDetail.Visibility(xaml::Visibility::Collapsed);
+    tipBody.Children().Append(tipDetail);
+
+    tip.Content(tipBody);
+    controls::ToolTipService::SetToolTip(input, tip);
+
+    auto relayoutTip = [tip, tipBody, tipDetail] {
+        tipDetail.InvalidateMeasure();
+        tipBody.InvalidateMeasure();
+        tip.InvalidateMeasure();
+        if (tip.IsOpen()) {
+            tip.UpdateLayout();
+        }
+    };
+
+    auto live = std::make_shared<bool>(true);
+    auto inside = std::make_shared<bool>(false);
+    auto expanded = std::make_shared<bool>(false);
+    auto hasTitleText = std::make_shared<bool>(false);
+    auto hasDetailText = std::make_shared<bool>(false);
+    auto tipTimer = std::make_shared<dispatching::DispatcherQueueTimer>(nullptr);
+    auto tipToken = std::make_shared<winrt::event_token>();
+    auto stopAndHideTip = [tip, tipDetail, tipTimer, tipToken, inside, expanded] {
+        *inside = false;
+        *expanded = false;
+        if (*tipTimer) {
+            tipTimer->Stop();
+            if (tipToken->value) {
+                tipTimer->Tick(*tipToken);
+                *tipToken = {};
+            }
+            *tipTimer = nullptr;
+        }
+        tipDetail.Visibility(xaml::Visibility::Collapsed);
+        if (tip.IsOpen()) tip.IsOpen(false);
+    };
+    Reactive::OnCleanup([live, stopAndHideTip] {
+        *live = false;
+        stopAndHideTip();
+    });
+
+    constexpr int64_t kDetailDelayMs = 500;
+    input.AddHandler(xaml::UIElement::PointerEnteredEvent(),
+        winrt::box_value(PointerHandler([live, tip, tipDetail, hasTitleText, hasDetailText, inside, expanded, tipTimer, tipToken, stopAndHideTip, relayoutTip](
+            winrt::Windows::Foundation::IInspectable const& sender, xaml::Input::PointerRoutedEventArgs const&) {
+            if (!*live || *inside || !*hasTitleText) return;
+            stopAndHideTip();
+            *inside = true;
+            *expanded = false;
+            tipDetail.Visibility(xaml::Visibility::Collapsed);
+            tip.IsOpen(true);
+            relayoutTip();
+            if (!*hasDetailText) return;
+            dispatching::DispatcherQueue queue{ nullptr };
+#if BERN_WINUI
+            if (auto el = sender.try_as<xaml::UIElement>()) queue = el.DispatcherQueue();
+#endif
+            if (!queue) queue = dispatching::DispatcherQueue::GetForCurrentThread();
+            if (!queue) return;
+            auto t = queue.CreateTimer();
+            t.IsRepeating(false);
+            t.Interval(std::chrono::milliseconds(kDetailDelayMs));
+            *tipTimer = t;
+            *tipToken = t.Tick([live, inside, expanded, hasDetailText, tipDetail, tipTimer, tipToken, relayoutTip](auto&&, auto&&) {
+                if (*tipTimer) {
+                    tipTimer->Stop();
+                    if (tipToken->value) {
+                        tipTimer->Tick(*tipToken);
+                        *tipToken = {};
+                    }
+                    *tipTimer = nullptr;
+                }
+                if (*live && *inside && *hasDetailText) {
+                    *expanded = true;
+                    tipDetail.Visibility(xaml::Visibility::Visible);
+                    relayoutTip();
+                }
+            });
+            t.Start();
+        })), true);
+    input.AddHandler(xaml::UIElement::PointerExitedEvent(),
+        winrt::box_value(PointerHandler([stopAndHideTip](auto&&, auto&&) { stopAndHideTip(); })), true);
+    input.AddHandler(xaml::UIElement::PointerPressedEvent(),
+        winrt::box_value(PointerHandler([stopAndHideTip](auto&&, auto&&) { stopAndHideTip(); })), true);
+    input.AddHandler(xaml::UIElement::PointerCanceledEvent(),
+        winrt::box_value(PointerHandler([stopAndHideTip](auto&&, auto&&) { stopAndHideTip(); })), true);
+    input.Unloaded([stopAndHideTip](auto&&, auto&&) { stopAndHideTip(); });
+    root.Unloaded([ink, stopAndHideTip](auto&&, auto&&) {
+        stopAndHideTip();
         ink->stop();
         ink->style(false, false);
         ink->t = ink->checked ? 1 : 0;
         ink->paint();
     });
-    auto tip = controls::ToolTip();
-    controls::ToolTipService::SetToolTip(input,tip);
-    Reactive::Run([ink, theme, line, caption, status, focusRing]() {
+
+    Reactive::Run([ink, theme, line, caption, status, focusRing, tipDetail]() {
         ink->applyTheme(theme);
         line.Fill(ink->border);
         caption.Foreground(ink->primary);
         status.Foreground(ink->primary);
+        tipDetail.Foreground(ink->secondary);
         focusRing.BorderBrush(media::SolidColorBrush(theme.role("focus.indicator")));
     });
-    Reactive::Run([ink, props, caption, status, input, tip]() {
+    Reactive::Run([ink, props, caption, status, input, tip, tipTitle, tipDetail, hasTitleText, hasDetailText, expanded, relayoutTip]() {
         bool on = ink->pressure ? props.virtual_pressure() : props.pen_streamline();
         ink->set(on);
         input.IsChecked(winrt::box_value(on).as<winrt::Windows::Foundation::IReference<bool>>());
@@ -151,9 +256,16 @@ inline xaml::UIElement strokeSwitch(Props const& props, Actions const& actions, 
         status.Opacity(on ? 1.0 : 0.8);
         auto title = ink->pressure ? props.virtual_pressure_label() : props.pen_streamline_label();
         auto hint = ink->pressure ? props.pressure_hint() : props.hint();
-        xaml::Automation::AutomationProperties::SetName(input,title);
-        xaml::Automation::AutomationProperties::SetHelpText(input,hint);
-        tip.Content(winrt::box_value(title + L"\n" + hint));
+        tipTitle.Text(title);
+        tipDetail.Text(hint);
+        *hasTitleText = !title.empty();
+        *hasDetailText = !hint.empty();
+        tipDetail.Visibility((*expanded && *hasDetailText) ? xaml::Visibility::Visible : xaml::Visibility::Collapsed);
+        relayoutTip();
+        auto accessible = hint.empty() ? title : winrt::hstring(std::wstring(title) + L"\n" + std::wstring(hint));
+        xaml::Automation::AutomationProperties::SetName(input, title);
+        xaml::Automation::AutomationProperties::SetHelpText(input, hint);
+        xaml::Automation::AutomationProperties::SetName(tip, accessible);
     });
     return root;
 }

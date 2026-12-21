@@ -1137,9 +1137,7 @@ pub fn view_inspection_bay(app: misarin::Client, #[session] draft: StudioDraft) 
 pub fn brush_picker_popover(app: misarin::Client) -> impl View {
     ui! {
         Stack(width: 280, height: 380) {
-            ScrollView(indicators: hidden) {
-                brush_quick_panel(app: app)
-            }
+            brush_quick_panel(app: app)
         }
     }
 }

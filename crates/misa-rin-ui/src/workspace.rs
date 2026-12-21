@@ -145,6 +145,18 @@ pub fn studio_workspace(
                 Watch(value: app.actions.modal_prefill.revision) => draft.resize_resample.set(app.actions.modal_prefill.resample)
             }
 
+            // Dismiss any open floating popover whenever a modal dialog opens or closes
+            // so macOS NSPopover child windows never float above and block `dialog_host`.
+            Watch(value: app.active_dialog) => draft.brush_pop_open.set(false)
+            Watch(value: app.active_dialog) => draft.pen_size_pop_open.set(false)
+            Watch(value: app.active_dialog) => draft.eraser_size_pop_open.set(false)
+            Watch(value: app.active_dialog) => draft.spray_size_pop_open.set(false)
+            Watch(value: app.active_dialog) => draft.text_size_pop_open.set(false)
+            Watch(value: app.active_dialog) => draft.text_typo_pop_open.set(false)
+            Watch(value: app.active_dialog) => draft.bkt_aa_pop_open.set(false)
+            Watch(value: app.active_dialog) => draft.persp_pop_open.set(false)
+            Watch(value: app.active_dialog) => draft.symmetry_pop_open.set(false)
+
             // Permanently mounted global shortcuts (toggled via `enabled:` to avoid teardown/rebuild on modal toggle)
             workspace_shortcuts(app: app)
 
@@ -1007,24 +1019,26 @@ pub fn phone_workspace(
                                         }
                                     }
                                     Divider
-                                    // The layer stack owns its vertical scroller. Give it a bounded
-                                    // viewport instead of nesting it in the sheet's content scroller.
+                                    // The layer stack and brush panel each own their vertical scroller.
+                                    // Give them a bounded viewport instead of nesting scrollers.
                                     if draft.compact_sheet == CompactSheet::Layers {
                                         Column(gap: 0, height: 358) {
                                             layers_panel(app: app)
+                                        }
+                                    } else if draft.compact_sheet == CompactSheet::ToolParams {
+                                        Column(gap: 0, height: 358) {
+                                            tool_options_bar(app: app)
+                                            if app.features.favorite_brushes_area {
+                                                Divider
+                                                brush_quick_panel(app: app)
+                                            }
                                         }
                                     } else {
                                         ScrollView(indicators: hidden) {
                                             Column(gap: 8) {
                                                 match draft.compact_sheet {
                                                     CompactSheet::None => {}
-                                                    CompactSheet::ToolParams => {
-                                                        tool_options_bar(app: app)
-                                                        if app.features.favorite_brushes_area {
-                                                            Divider
-                                                            brush_quick_panel(app: app)
-                                                        }
-                                                    }
+                                                    CompactSheet::ToolParams => {}
                                                     CompactSheet::Color => {
                                                         color_wheel_section(app: app, windows: windows)
                                                     }

@@ -37,12 +37,12 @@ use misa_rin_protocol::misarin::{
     BatchSourceKind, BedrockBakeState, BedrockModelKind, BedrockViewMode, BitmapExportFormat,
     BlendMode, BrushPresetInfo, BrushShapeKind, CanvasAnchor, CanvasFilterMode, CanvasTool,
     ColorPickerMode, CubeExportFormat, CubeMaterialFace, CubeMaterialMode, CubeMaterialSlotState,
-    CubeOverlayKind, CubeTextObjectState, DarkThemeTone, DialogKind, ExportDialogState,
-    ExportModeKind, FilterKind, FilterSessionState, FloatingCardState, NamedOption,
-    PaletteExportFormat, PencilAction, PerspectiveMode, PluginModalState, PreferenceItemId,
-    PreferencesTab, ResampleMode, RuntimeLogEntry, RuntimeLogLevel, RuntimeLogSnapshot,
-    SelectionPenMode, SelectionShape, ShapeVariant, ShortcutPreset, SprayMode, State,
-    StrokeSliderRange, SwallowColorLineMode, SymmetryMode, TextAlign, TextOrientation,
+    CubeOverlayKind, CubeTextObjectState, DarkThemeTone, DialogKind, ExitConfirmMode,
+    ExportDialogState, ExportModeKind, FilterKind, FilterSessionState, FloatingCardState,
+    NamedOption, PaletteExportFormat, PencilAction, PerspectiveMode, PluginModalState,
+    PreferenceItemId, PreferencesTab, ResampleMode, RuntimeLogEntry, RuntimeLogLevel,
+    RuntimeLogSnapshot, SelectionPenMode, SelectionShape, ShapeVariant, ShortcutPreset, SprayMode,
+    State, StrokeSliderRange, SwallowColorLineMode, SymmetryMode, TextAlign, TextOrientation,
     TextToolState, VectorPenMode, WorkspaceLayout,
 };
 use serde_json::{Value, json};
@@ -64,8 +64,8 @@ use crate::{
         PendingPerspectiveTransaction, PendingTextDraftTransaction, argb_to_hex,
         brush_preset_from_info, brush_shape_to_proto, build_bedrock_card_actions,
         build_palette_swatch, canvas_filter_mode_to_pref, create_palette_card,
-        create_reference_card, dark_tone_to_pref, layout_from_pref, layout_to_pref,
-        linear_pos_to_int, locale_to_pref, log_pos_to_zoom, make_layer_from_rgba,
+        create_reference_card, dark_tone_to_pref, exit_confirm_mode_to_pref, layout_from_pref,
+        layout_to_pref, linear_pos_to_int, locale_to_pref, log_pos_to_zoom, make_layer_from_rgba,
         normalize_opaque_color_argb, parse_floating_card_actions_json, parse_hex_argb,
         parse_plugin_modal_fields_json, pct_to_ratio, rebuild_palette_card_swatches,
         slider_range_to_pref, spray_mode_to_pref, step_ratio_by_delta, swallow_mode_from_pref,
@@ -590,6 +590,58 @@ impl MisaRinEngine {
             }
         }
         result
+    }
+
+    pub(crate) fn save_document_at(
+        core: &mut CoreState,
+        index: usize,
+    ) -> Result<String, CommandError> {
+        #[cfg(target_family = "wasm")]
+        {
+            let mut project = core.build_project_document_for_save_at(index);
+            project.updated_at_micros = now_micros();
+            let bytes = rin::encode(&project)
+                .map_err(|e| CommandError::new("save_failed", e.to_string()))?;
+            let target = match core.documents[index].path.as_deref() {
+                Some(p) if p.starts_with("save:") => p.to_string(),
+                _ => file_io::download_target(&core.documents[index].title, "rin"),
+            };
+            let display = file_io::write_bytes(&target, &bytes)?;
+            let doc = &mut core.documents[index];
+            if target.starts_with("save:") {
+                doc.path = Some(target);
+            }
+            doc.mark_saved();
+            Ok(display)
+        }
+
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let mut project = core.build_project_document_for_save_at(index);
+            if let Some(ref existing_path) = project.path {
+                if existing_path.starts_with("save:") || existing_path.starts_with("download:") {
+                    project.updated_at_micros = now_micros();
+                    let bytes = rin::encode(&project)
+                        .map_err(|e| CommandError::new("save_failed", e.to_string()))?;
+                    let target = file_io::normalize_download_ext(existing_path, "rin");
+                    let display = file_io::write_bytes(&target, &bytes)?;
+                    core.documents[index].mark_saved();
+                    return Ok(display);
+                }
+            }
+            let saved = if let Some(ref existing_path) = project.path {
+                let local_target = bern::files::file_path(existing_path)
+                    .unwrap_or_else(|| PathBuf::from(existing_path));
+                core.project_store.save_document_as(&project, &local_target)
+            } else {
+                core.project_store.save_document(&project)
+            }
+            .map_err(|e| CommandError::new("save_failed", e.to_string()))?;
+            let doc = &mut core.documents[index];
+            doc.path = saved.path.clone();
+            doc.mark_saved();
+            Ok(saved.path.unwrap_or(saved.name))
+        }
     }
 
     pub(crate) fn open_file_into_core(
@@ -7487,62 +7539,49 @@ impl misarin::Commands for MisaRinEngine {
         self.with_core(false, |core| {
             let _ = core.commit_text_session();
             core.flush_preferences_sync();
-
-            #[cfg(target_family = "wasm")]
-            {
-                let mut project = core.build_project_document_for_save();
-                project.updated_at_micros = now_micros();
-                let bytes = rin::encode(&project)
-                    .map_err(|e| CommandError::new("save_failed", e.to_string()))?;
-                let target = match core.active_doc().path.as_deref() {
-                    Some(p) if p.starts_with("save:") => p.to_string(),
-                    _ => file_io::download_target(&core.active_doc().title, "rin"),
-                };
-                let display = file_io::write_bytes(&target, &bytes)?;
-                let doc = core.active_doc_mut();
-                if target.starts_with("save:") {
-                    doc.path = Some(target);
-                }
-                doc.mark_saved();
-                core.status_notice = format!("已保存工程: {display}");
-                Ok(())
-            }
-
+            let active_index = core.active_doc_index;
+            let display = Self::save_document_at(core, active_index)?;
             #[cfg(not(target_family = "wasm"))]
-            {
-                let mut project = core.build_project_document_for_save();
-                if let Some(ref existing_path) = project.path {
-                    if existing_path.starts_with("save:") || existing_path.starts_with("download:")
-                    {
-                        project.updated_at_micros = now_micros();
-                        let bytes = rin::encode(&project)
-                            .map_err(|e| CommandError::new("save_failed", e.to_string()))?;
-                        let target = file_io::normalize_download_ext(existing_path, "rin");
-                        let display = file_io::write_bytes(&target, &bytes)?;
-                        let doc = core.active_doc_mut();
-                        doc.mark_saved();
-                        core.status_notice = format!("已保存工程: {display}");
-                        return Ok(());
+            core.refresh_project_lists();
+            core.status_notice = format!("已保存工程: {display}");
+            Ok(())
+        })
+    }
+
+    fn save_before_exit(&mut self) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let _ = core.commit_text_session();
+            core.flush_preferences_sync();
+            let targets: Vec<usize> = match core.appearance_tuning.exit_confirm_mode {
+                misa_rin_formats::preferences::ExitConfirmMode::Never => Vec::new(),
+                misa_rin_formats::preferences::ExitConfirmMode::CurrentCanvas => {
+                    if core.active_doc().dirty {
+                        vec![core.active_doc_index]
+                    } else {
+                        Vec::new()
                     }
                 }
-                let saved = if let Some(ref existing_path) = project.path {
-                    let local_target = bern::files::file_path(existing_path)
-                        .unwrap_or_else(|| PathBuf::from(existing_path));
-                    core.project_store.save_document_as(&project, &local_target)
-                } else {
-                    core.project_store.save_document(&project)
+                misa_rin_formats::preferences::ExitConfirmMode::AllCanvases => {
+                    (0..core.documents.len())
+                        .filter(|&idx| core.documents[idx].dirty)
+                        .collect()
                 }
-                .map_err(|e| CommandError::new("save_failed", e.to_string()))?;
-                let doc = core.active_doc_mut();
-                doc.path = saved.path.clone();
-                doc.mark_saved();
-                core.refresh_project_lists();
-                core.status_notice = format!(
-                    "已保存工程: {}",
-                    saved.path.as_deref().unwrap_or(&saved.name)
-                );
-                Ok(())
+            };
+            if targets.is_empty() {
+                return Ok(());
             }
+            let mut last_display = String::new();
+            for idx in &targets {
+                last_display = Self::save_document_at(core, *idx)?;
+            }
+            #[cfg(not(target_family = "wasm"))]
+            core.refresh_project_lists();
+            if targets.len() == 1 {
+                core.status_notice = format!("已保存工程: {last_display}");
+            } else {
+                core.status_notice = format!("已保存 {} 个工程", targets.len());
+            }
+            Ok(())
         })
     }
 
@@ -7995,6 +8034,14 @@ impl misarin::Commands for MisaRinEngine {
             core.save_preferences_best_effort();
             native_bridge::bump_overlay_revision();
             native_bridge::bump_revision();
+            Ok(())
+        })
+    }
+
+    fn set_exit_confirm_mode(&mut self, mode: ExitConfirmMode) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.appearance_tuning.exit_confirm_mode = exit_confirm_mode_to_pref(mode);
+            core.save_preferences_best_effort();
             Ok(())
         })
     }
@@ -14311,6 +14358,122 @@ mod platform_service_tests {
         engine.wake();
         assert!(engine.state().panels.brush_wheel_open);
         assert!((engine.state().stylus_telemetry.hover_barrel_rotation_deg - (-60.0)).abs() < 1e-6);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn exit_confirm_mode_rules_and_save_before_exit() {
+        let dir = test_temp_dir("exit-confirm-mode");
+        let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+
+        // Default mode is AllCanvases; clean initial canvas should not prompt.
+        assert_eq!(
+            engine.state().preferences.exit_confirm_mode,
+            ExitConfirmMode::AllCanvases
+        );
+        assert!(!engine.state().should_confirm_exit);
+
+        // Mutate tab 0 so it becomes dirty.
+        let tab0_id = engine.state().active_tab_id.clone();
+        engine.add_layer().unwrap();
+        assert!(engine.state().tabs[0].dirty);
+        assert!(engine.state().should_confirm_exit);
+
+        // Open a second clean canvas tab (tab 1 becomes active).
+        engine.new_canvas(128, 128).unwrap();
+        let tab1_id = engine.state().active_tab_id.clone();
+        assert_ne!(tab0_id, tab1_id);
+        assert!(engine.state().tabs[0].dirty);
+        assert!(!engine.state().tabs[1].dirty);
+
+        // Under AllCanvases: tab 0 is dirty, so should_confirm_exit stays true.
+        assert!(engine.state().should_confirm_exit);
+
+        // Under CurrentCanvas: active tab 1 is clean, so should_confirm_exit becomes false.
+        engine
+            .set_exit_confirm_mode(ExitConfirmMode::CurrentCanvas)
+            .unwrap();
+        assert!(!engine.state().should_confirm_exit);
+
+        // Switch back to dirty tab 0 -> CurrentCanvas prompts again.
+        engine.switch_tab(tab0_id.clone()).unwrap();
+        assert!(engine.state().should_confirm_exit);
+
+        // Under Never: never prompts even when active tab is dirty.
+        engine
+            .set_exit_confirm_mode(ExitConfirmMode::Never)
+            .unwrap();
+        assert!(!engine.state().should_confirm_exit);
+
+        // Switch to tab 1, dirty it too, and restore AllCanvases.
+        engine.switch_tab(tab1_id.clone()).unwrap();
+        engine.add_layer().unwrap();
+        engine
+            .set_exit_confirm_mode(ExitConfirmMode::AllCanvases)
+            .unwrap();
+        assert!(engine.state().tabs.iter().all(|t| t.dirty));
+        assert!(engine.state().should_confirm_exit);
+        assert!(
+            engine.state().exit_confirm_message.contains('2'),
+            "expected multi-canvas count in exit_confirm_message, got: {}",
+            engine.state().exit_confirm_message
+        );
+
+        // CurrentCanvas save_before_exit saves ONLY the active tab (tab 1).
+        engine
+            .set_exit_confirm_mode(ExitConfirmMode::CurrentCanvas)
+            .unwrap();
+        engine.save_before_exit().unwrap();
+        assert!(engine.state().tabs[0].dirty);
+        assert!(!engine.state().tabs[1].dirty);
+        assert!(!engine.state().should_confirm_exit);
+
+        // AllCanvases save_before_exit saves all remaining dirty tabs (tab 0).
+        engine
+            .set_exit_confirm_mode(ExitConfirmMode::AllCanvases)
+            .unwrap();
+        assert!(engine.state().should_confirm_exit);
+        engine.save_before_exit().unwrap();
+        assert!(engine.state().tabs.iter().all(|t| !t.dirty));
+        assert!(!engine.state().should_confirm_exit);
+
+        // Verify preference persistence across engine restarts & Preferences cancel rollback.
+        engine
+            .set_exit_confirm_mode(ExitConfirmMode::CurrentCanvas)
+            .unwrap();
+        engine.open_dialog(DialogKind::Preferences).unwrap();
+        engine
+            .set_exit_confirm_mode(ExitConfirmMode::Never)
+            .unwrap();
+        assert_eq!(
+            engine.state().preferences.exit_confirm_mode,
+            ExitConfirmMode::Never
+        );
+        engine.cancel_preferences().unwrap();
+        assert_eq!(
+            engine.state().preferences.exit_confirm_mode,
+            ExitConfirmMode::CurrentCanvas
+        );
+
+        // Preferences search finds ExitConfirmMode.
+        engine.open_dialog(DialogKind::Preferences).unwrap();
+        engine.set_preferences_search_query("退出".into()).unwrap();
+        assert!(
+            engine
+                .state()
+                .preferences
+                .search_setting_hits
+                .iter()
+                .any(|h| h.item == PreferenceItemId::ExitConfirmMode)
+        );
+
+        drop(engine);
+        let reloaded = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+        assert_eq!(
+            reloaded.state().preferences.exit_confirm_mode,
+            ExitConfirmMode::CurrentCanvas
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }

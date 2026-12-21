@@ -132,6 +132,19 @@ const SETTING_CATALOG: &[SettingCatalogEntry] = &[
         keywords: "语言与外观 亮度 明度 曝光 暗度 界面亮度 ui brightness luminance dark",
     },
     SettingCatalogEntry {
+        id: "general.exit_confirm_mode",
+        item: PreferenceItemId::ExitConfirmMode,
+        tab: PreferencesTab::General,
+        titles: [
+            "退出时未保存询问",
+            "退出時未儲存詢問",
+            "Unsaved Exit Prompt",
+            "終了時の未保存確認",
+            "종료 시 미저장 확인",
+        ],
+        keywords: "应用行为 應用行為 退出 关闭 關閉 未保存 未儲存 询问 詢問 提示 确认 確認 不询问 不詢問 当前画布 目前畫布 所有画布 exit quit close unsaved confirm prompt save never current all canvas 終了 未保存 確認 종료 미저장 확인",
+    },
+    SettingCatalogEntry {
         id: "general.perf_hud",
         item: PreferenceItemId::PerfOverlay,
         tab: PreferencesTab::General,

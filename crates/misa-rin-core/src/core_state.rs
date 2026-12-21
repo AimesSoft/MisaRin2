@@ -51,9 +51,9 @@ use misa_rin_formats::{
     preferences::{
         AppPreferences, AppearanceTuning, BucketSwallowColorLineMode,
         CanvasFilterMode as PrefCanvasFilterMode, DarkThemeTone as PrefDarkThemeTone,
-        LocaleOverride, PenStrokeSliderRange, SprayMode as PrefSprayMode,
-        ThemeMode as PrefThemeMode, WorkspaceLayoutPreference, round_ratio, round_stroke_width,
-        round_stroke_width_clamped,
+        ExitConfirmMode as PrefExitConfirmMode, LocaleOverride, PenStrokeSliderRange,
+        SprayMode as PrefSprayMode, ThemeMode as PrefThemeMode, WorkspaceLayoutPreference,
+        round_ratio, round_stroke_width, round_stroke_width_clamped,
     },
     project_store::ProjectStore,
     rin::{CanvasTextData as RinTextData, generate_layer_id, generate_project_id},
@@ -64,12 +64,12 @@ use misa_rin_protocol::misarin::{
     BakeResolution, BedrockActionsModalState, BedrockBakeState, BedrockModelKind, BedrockState,
     BedrockViewMode, BitmapExportFormat, BrushPatternInfo, BrushPresetInfo, BrushShapeInfo,
     BrushShapeKind, CanvasFilterMode, CanvasTool, ColorPickerMode, ColorState, Cube3dTextState,
-    CubeExportFormat, CubeMaterialFace, DarkThemeTone, DialogKind, ExportDialogState,
-    ExportModeKind, FilterKind, FilterSessionState, FloatingCardActionState, FloatingCardState,
-    NamedOption, OptionalFeaturesState, PaletteCardInfo, PaletteSwatchInfo, PencilAction,
-    PerfMetrics, PluginModalFieldKind, PluginModalFieldState, PluginModalState, PreferenceItemId,
-    PreferencesState, PreferencesTab, ProjectRecordInfo, ReferenceCardInfo, RenderDiag,
-    ResampleMode, SelectionPenMode, SelectionShape, ShapeVariant, SprayMode, State,
+    CubeExportFormat, CubeMaterialFace, DarkThemeTone, DialogKind, ExitConfirmMode,
+    ExportDialogState, ExportModeKind, FilterKind, FilterSessionState, FloatingCardActionState,
+    FloatingCardState, NamedOption, OptionalFeaturesState, PaletteCardInfo, PaletteSwatchInfo,
+    PencilAction, PerfMetrics, PluginModalFieldKind, PluginModalFieldState, PluginModalState,
+    PreferenceItemId, PreferencesState, PreferencesTab, ProjectRecordInfo, ReferenceCardInfo,
+    RenderDiag, ResampleMode, SelectionPenMode, SelectionShape, ShapeVariant, SprayMode, State,
     StrokeSliderRange, StylusTelemetry, SwallowColorLineMode, SymmetryMode, SymmetryState,
     TextAlign, TextLayerGuardState, TextOrientation, TextToolState, ToolSettings, VectorPenMode,
     ViewTransformState, WorkspaceLayout, WorkspacePanelsState, WorkspaceTabSummary,
@@ -3985,13 +3985,81 @@ impl CoreState {
             .capture_commit_frame(doc, flags, dirty_rect_hint, action, include_thumb, ts);
     }
 
-    /// Build a `.rin` `ProjectDocument` for saving, optionally embedding the timelapse bundle
-    /// when `embed_in_rin` is enabled for the active document.
-    pub fn build_project_document_for_save(&mut self) -> misa_rin_formats::rin::ProjectDocument {
-        let mut proj = self.active_doc_mut().to_project_document();
+    /// Build a `.rin` `ProjectDocument` for saving the document at `index`, optionally embedding
+    /// the timelapse bundle when `embed_in_rin` is enabled for that document.
+    pub fn build_project_document_for_save_at(
+        &mut self,
+        index: usize,
+    ) -> misa_rin_formats::rin::ProjectDocument {
+        let mut proj = self.documents[index].to_project_document();
         let doc_id = proj.id.clone();
         proj.timelapse_bundle = self.timelapse.export_embedded_bundle(&doc_id);
         proj
+    }
+
+    /// Build a `.rin` `ProjectDocument` for saving, optionally embedding the timelapse bundle
+    /// when `embed_in_rin` is enabled for the active document.
+    pub fn build_project_document_for_save(&mut self) -> misa_rin_formats::rin::ProjectDocument {
+        self.build_project_document_for_save_at(self.active_doc_index)
+    }
+
+    /// Whether closing or quitting the application should ask the user about unsaved content.
+    pub fn should_confirm_exit(&self) -> bool {
+        match self.appearance_tuning.exit_confirm_mode {
+            PrefExitConfirmMode::Never => false,
+            PrefExitConfirmMode::CurrentCanvas => self.active_doc().dirty,
+            PrefExitConfirmMode::AllCanvases => self.documents.iter().any(|d| d.dirty),
+        }
+    }
+
+    /// Localized heading displayed by the native close/quit confirmation dialog.
+    pub fn exit_confirm_message(&self) -> String {
+        let locale = self.effective_locale_tag();
+        let (dirty_count, single_title) = match self.appearance_tuning.exit_confirm_mode {
+            PrefExitConfirmMode::Never => (0, self.active_doc().title.as_str()),
+            PrefExitConfirmMode::CurrentCanvas => {
+                let doc = self.active_doc();
+                (usize::from(doc.dirty), doc.title.as_str())
+            }
+            PrefExitConfirmMode::AllCanvases => {
+                let mut count = 0usize;
+                let mut first_dirty_title = self.active_doc().title.as_str();
+                for d in &self.documents {
+                    if d.dirty {
+                        if count == 0 {
+                            first_dirty_title = d.title.as_str();
+                        }
+                        count += 1;
+                    }
+                }
+                (count, first_dirty_title)
+            }
+        };
+        if dirty_count > 1 {
+            match locale {
+                "zh-Hant" => {
+                    format!("有 {dirty_count} 個畫布存在未儲存的修改，退出前要全部儲存嗎？")
+                }
+                "en" => format!(
+                    "You have {dirty_count} canvases with unsaved changes. Save all before quitting?"
+                ),
+                "ja" => format!(
+                    "{dirty_count} 件のキャンバスに未保存の変更があります。終了前にすべて保存しますか？"
+                ),
+                "ko" => format!(
+                    "저장되지 않은 캔버스가 {dirty_count}개 있습니다. 종료하기 전에 모두 저장하시겠습니까?"
+                ),
+                _ => format!("有 {dirty_count} 个画布存在未保存的修改，退出前要全部保存吗？"),
+            }
+        } else {
+            match locale {
+                "zh-Hant" => format!("畫布「{single_title}」有未儲存的修改，退出前要儲存嗎？"),
+                "en" => format!("Save changes to \"{single_title}\" before quitting?"),
+                "ja" => format!("終了する前に「{single_title}」の変更を保存しますか？"),
+                "ko" => format!("종료하기 전에 \"{single_title}\"의 변경 사항을 저장하시겠습니까?"),
+                _ => format!("画布“{single_title}”有未保存的修改，退出前要保存吗？"),
+            }
+        }
     }
 
     fn build_active_tool_timelapse_event(
@@ -17335,6 +17403,8 @@ impl CoreState {
             external_ai_copy_notice: self.external_ai_copy_notice.clone(),
             active_tab_id: doc.id.clone(),
             tabs,
+            should_confirm_exit: self.should_confirm_exit(),
+            exit_confirm_message: self.exit_confirm_message(),
             can_undo,
             can_redo,
             undo_count: doc.undo_stack.len() as i64,
@@ -17605,6 +17675,9 @@ impl CoreState {
                         self.appearance_tuning.timelapse_default_resolution,
                     ),
                     timelapse_embed_in_rin: self.appearance_tuning.timelapse_embed_in_rin,
+                    exit_confirm_mode: exit_confirm_mode_from_pref(
+                        self.appearance_tuning.exit_confirm_mode,
+                    ),
                 }
             },
             actions: reused_actions.unwrap_or_else(|| self.actions.build_protocol_state()),
@@ -19569,6 +19642,22 @@ pub fn canvas_filter_mode_to_pref(m: CanvasFilterMode) -> PrefCanvasFilterMode {
         CanvasFilterMode::Smart => PrefCanvasFilterMode::Smart,
         CanvasFilterMode::Smooth => PrefCanvasFilterMode::Smooth,
         CanvasFilterMode::Nearest => PrefCanvasFilterMode::Nearest,
+    }
+}
+
+pub fn exit_confirm_mode_from_pref(m: PrefExitConfirmMode) -> ExitConfirmMode {
+    match m {
+        PrefExitConfirmMode::Never => ExitConfirmMode::Never,
+        PrefExitConfirmMode::CurrentCanvas => ExitConfirmMode::CurrentCanvas,
+        PrefExitConfirmMode::AllCanvases => ExitConfirmMode::AllCanvases,
+    }
+}
+
+pub fn exit_confirm_mode_to_pref(m: ExitConfirmMode) -> PrefExitConfirmMode {
+    match m {
+        ExitConfirmMode::Never => PrefExitConfirmMode::Never,
+        ExitConfirmMode::CurrentCanvas => PrefExitConfirmMode::CurrentCanvas,
+        ExitConfirmMode::AllCanvases => PrefExitConfirmMode::AllCanvases,
     }
 }
 

@@ -946,9 +946,18 @@ pub fn app(
                 height: 900,
                 min_width: 360,
                 min_height: 520,
+                confirm_close: app.should_confirm_exit,
+                close_message: tr! {
+                    "zh-Hans" => "{msg}",
+                    "zh-Hant" => "{msg}",
+                    "en" => "{msg}",
+                    "ja" => "{msg}",
+                    "ko" => "{msg}";
+                    msg: app.exit_confirm_message
+                },
             ) {
                 studio_workspace(app: app, windows: windows)
-            }
+            } => app.save_before_exit()
 
             Window(
                 id: reference_window,

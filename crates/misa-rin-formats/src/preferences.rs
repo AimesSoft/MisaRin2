@@ -89,6 +89,19 @@ impl CanvasFilterMode {
     }
 }
 
+/// 退出应用时存在未保存内容的询问策略。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExitConfirmMode {
+    /// 直接退出，不询问。
+    Never,
+    /// 仅当前画布存在未保存内容时询问。
+    CurrentCanvas,
+    /// 任意打开的画布存在未保存内容时询问（默认）。
+    #[default]
+    AllCanvases,
+}
+
 /// 独立持久化的外观与扩展精细调优配置（伴生 JSON `appearance_tuning.json`）。
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct AppearanceTuning {
@@ -125,6 +138,9 @@ pub struct AppearanceTuning {
     /// 可选功能：插件系统（默认开启）。
     #[serde(default = "default_true")]
     pub feature_plugins: bool,
+    /// 退出应用时存在未保存内容的询问策略（默认所有画布未保存时询问）。
+    #[serde(default)]
+    pub exit_confirm_mode: ExitConfirmMode,
 }
 
 fn default_true() -> bool {
@@ -174,6 +190,7 @@ impl Default for AppearanceTuning {
             feature_palette_area: true,
             feature_favorite_brushes_area: true,
             feature_plugins: true,
+            exit_confirm_mode: ExitConfirmMode::AllCanvases,
         }
     }
 }
@@ -1336,6 +1353,24 @@ mod appearance_tuning_tests {
         assert_eq!(reloaded, custom);
 
         let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn exit_confirm_mode_defaults_and_roundtrips() {
+        let legacy: AppearanceTuning = serde_json::from_str("{}").unwrap();
+        assert_eq!(legacy.exit_confirm_mode, ExitConfirmMode::AllCanvases);
+
+        for mode in [
+            ExitConfirmMode::Never,
+            ExitConfirmMode::CurrentCanvas,
+            ExitConfirmMode::AllCanvases,
+        ] {
+            let mut tuning = AppearanceTuning::default();
+            tuning.exit_confirm_mode = mode;
+            let raw = serde_json::to_string(&tuning).unwrap();
+            let decoded: AppearanceTuning = serde_json::from_str(&raw).unwrap();
+            assert_eq!(decoded.exit_confirm_mode, mode);
+        }
     }
 
     #[test]

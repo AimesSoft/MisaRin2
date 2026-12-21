@@ -7,8 +7,8 @@ use crate::state::StudioDraft;
 use bern::prelude::*;
 use misa_rin_protocol::misarin::{
     self, AppThemeMode, BrushDragBinding, CanvasFilterMode, DarkThemeTone, DialogKind,
-    PreferenceItemId, PreferencesTab, RuntimeLogLevel, ShortcutPreset, TimelapseResolution,
-    WorkspaceLayout,
+    ExitConfirmMode, PreferenceItemId, PreferencesTab, RuntimeLogLevel, ShortcutPreset,
+    TimelapseResolution, WorkspaceLayout,
 };
 
 /// Pure-Bern darkroom tick ruler (`256×6`) placed beneath precision scrub tracks.
@@ -738,6 +738,7 @@ pub fn preferences_search_results(
                             PreferenceItemId::ThemeMode => { pref_row_theme_mode(app: app) }
                             PreferenceItemId::DarkThemeTone => { pref_row_dark_tone(app: app) }
                             PreferenceItemId::DarkBrightness => { pref_row_dark_brightness(app: app) }
+                            PreferenceItemId::ExitConfirmMode => { pref_row_exit_confirm_mode(app: app) }
                             PreferenceItemId::PerfOverlay => { pref_row_perf_hud(app: app) }
                             PreferenceItemId::PluginManager => {
                                 if app.features.plugins {
@@ -1491,7 +1492,100 @@ pub fn pref_section_optional_features(app: misarin::Client) -> impl View {
     }
 }
 
-/// Tab 1: General (Language, Theme Mode, Dark Luminance Preset, Dark Brightness Scrub, Optional Features, Onboarding, Perf HUD, Plugins).
+/// Tab 1: General (Language, Theme Mode, Dark Luminance Preset, Dark Brightness Scrub, Exit Confirm, Optional Features, Onboarding, Perf HUD, Plugins).
+#[component]
+pub fn pref_row_exit_confirm_mode(app: misarin::Client) -> impl View {
+    ui! {
+        Row(gap: 16, padding_y: 8, align: center) {
+            Stack(width: 156, align: leading) {
+                Row(gap: 8, align: center) {
+                    if app.preferences.highlighted_item == PreferenceItemId::ExitConfirmMode {
+                        Stack(variant: active_accent_line, width: 3, height: 18) {}
+                        Text(
+                            content: tr! {
+                                "zh-Hans" => "退出时未保存询问",
+                                "zh-Hant" => "退出時未儲存詢問",
+                                "en" => "Unsaved Exit Prompt",
+                                "ja" => "終了時の未保存確認",
+                                "ko" => "종료 시 미저장 확인"
+                            },
+                            bold: true,
+                            color: accent,
+                            lines: 1,
+                        )
+                    } else {
+                        Text(
+                            content: tr! {
+                                "zh-Hans" => "退出时未保存询问",
+                                "zh-Hant" => "退出時未儲存詢問",
+                                "en" => "Unsaved Exit Prompt",
+                                "ja" => "終了時の未保存確認",
+                                "ko" => "종료 시 미저장 확인"
+                            },
+                            lines: 1,
+                        )
+                    }
+                }
+            }
+            Stack(variant: pref_seg_frame, height: 28) {
+                Row(gap: 0, height: 26, align: center) {
+                    if app.preferences.exit_confirm_mode == ExitConfirmMode::Never {
+                        Button(
+                            id: pref_exit_confirm_never_on,
+                            label: tr! { "zh-Hans" => "不询问", "zh-Hant" => "不詢問", "en" => "Never", "ja" => "確認しない", "ko" => "묻지 않음" },
+                            height: 26,
+                            variant: pref_seg_active,
+                        ) => app.set_exit_confirm_mode(ExitConfirmMode::Never)
+                    } else {
+                        Button(
+                            id: pref_exit_confirm_never_off,
+                            label: tr! { "zh-Hans" => "不询问", "zh-Hant" => "不詢問", "en" => "Never", "ja" => "確認しない", "ko" => "묻지 않음" },
+                            height: 26,
+                            prominence: plain,
+                            variant: pref_seg_idle,
+                        ) => app.set_exit_confirm_mode(ExitConfirmMode::Never)
+                    }
+                    Stack(variant: pref_rule_line, width: 1, height: 26) {}
+                    if app.preferences.exit_confirm_mode == ExitConfirmMode::CurrentCanvas {
+                        Button(
+                            id: pref_exit_confirm_cur_on,
+                            label: tr! { "zh-Hans" => "当前画布未保存时", "zh-Hant" => "目前畫布未儲存時", "en" => "Current Canvas", "ja" => "現在のキャンバス", "ko" => "현재 캔버스" },
+                            height: 26,
+                            variant: pref_seg_active,
+                        ) => app.set_exit_confirm_mode(ExitConfirmMode::CurrentCanvas)
+                    } else {
+                        Button(
+                            id: pref_exit_confirm_cur_off,
+                            label: tr! { "zh-Hans" => "当前画布未保存时", "zh-Hant" => "目前畫布未儲存時", "en" => "Current Canvas", "ja" => "現在のキャンバス", "ko" => "현재 캔버스" },
+                            height: 26,
+                            prominence: plain,
+                            variant: pref_seg_idle,
+                        ) => app.set_exit_confirm_mode(ExitConfirmMode::CurrentCanvas)
+                    }
+                    Stack(variant: pref_rule_line, width: 1, height: 26) {}
+                    if app.preferences.exit_confirm_mode == ExitConfirmMode::AllCanvases {
+                        Button(
+                            id: pref_exit_confirm_all_on,
+                            label: tr! { "zh-Hans" => "所有画布未保存时", "zh-Hant" => "所有畫布未儲存時", "en" => "All Canvases", "ja" => "すべてのキャンバス", "ko" => "모든 캔버스" },
+                            height: 26,
+                            variant: pref_seg_active,
+                        ) => app.set_exit_confirm_mode(ExitConfirmMode::AllCanvases)
+                    } else {
+                        Button(
+                            id: pref_exit_confirm_all_off,
+                            label: tr! { "zh-Hans" => "所有画布未保存时", "zh-Hant" => "所有畫布未儲存時", "en" => "All Canvases", "ja" => "すべてのキャンバス", "ko" => "모든 캔버스" },
+                            height: 26,
+                            prominence: plain,
+                            variant: pref_seg_idle,
+                        ) => app.set_exit_confirm_mode(ExitConfirmMode::AllCanvases)
+                    }
+                }
+            }
+            Spacer
+        }
+    }
+}
+
 #[component]
 pub fn preferences_general_tab(app: misarin::Client) -> impl View {
     ui! {
@@ -1519,6 +1613,25 @@ pub fn preferences_general_tab(app: misarin::Client) -> impl View {
             pref_row_dark_tone(app: app)
             Divider
             pref_row_dark_brightness(app: app)
+
+            Stack(height: 10) {}
+            Row(gap: 10, padding_y: 6, align: center) {
+                Text(
+                    content: tr! {
+                        "zh-Hans" => "应用行为",
+                        "zh-Hant" => "應用行為",
+                        "en" => "App Behavior",
+                        "ja" => "アプリ動作",
+                        "ko" => "앱 동작"
+                    },
+                    style: caption,
+                    bold: true,
+                    lines: 1,
+                )
+                Spacer
+            }
+            Divider
+            pref_row_exit_confirm_mode(app: app)
 
             Stack(height: 10) {}
             pref_section_optional_features(app: app)

@@ -586,6 +586,17 @@ pub mod misarin {
         Nearest,
     }
 
+    /// Exit confirmation strategy when unsaved canvas edits exist.
+    #[value]
+    pub enum ExitConfirmMode {
+        #[label(tr! { "zh-Hans" => "不询问", "zh-Hant" => "不詢問", "en" => "Never", "ja" => "確認しない", "ko" => "묻지 않음" })]
+        Never,
+        #[label(tr! { "zh-Hans" => "当前画布未保存时", "zh-Hant" => "目前畫布未儲存時", "en" => "Current Canvas", "ja" => "現在のキャンバス", "ko" => "현재 캔버스" })]
+        CurrentCanvas,
+        #[label(tr! { "zh-Hans" => "所有画布未保存时", "zh-Hant" => "所有畫布未儲存時", "en" => "All Canvases", "ja" => "すべてのキャンバス", "ko" => "모든 캔버스" })]
+        AllCanvases,
+    }
+
     /// Preference dialog sections.
     #[value]
     pub enum PreferencesTab {
@@ -662,6 +673,8 @@ pub mod misarin {
         RenderDiagnostics,
         #[label(tr! { "zh-Hans" => "运行日志", "zh-Hant" => "執行日誌", "en" => "Runtime Logs", "ja" => "実行ログ", "ko" => "실행 로그" })]
         RuntimeLogs,
+        #[label(tr! { "zh-Hans" => "退出时未保存询问", "zh-Hant" => "退出時未儲存詢問", "en" => "Unsaved Exit Prompt", "ja" => "終了時の未保存確認", "ko" => "종료 시 미저장 확인" })]
+        ExitConfirmMode,
     }
 
     /// Runtime log capture & viewer minimum severity level (`bern::logs::Level`).
@@ -2378,6 +2391,8 @@ pub mod misarin {
         pub timelapse_default_resolution: TimelapseResolution,
         /// Whether saving `.rin` projects embeds the timelapse bundle into the file by default.
         pub timelapse_embed_in_rin: bool,
+        /// Exit confirmation strategy when unsaved canvas changes exist.
+        pub exit_confirm_mode: ExitConfirmMode,
     }
 
     /// Dual-track timelapse recording, live HUD preview, and video export state for the active document.
@@ -2949,6 +2964,11 @@ pub mod misarin {
         pub active_tab_id: String,
         /// All open document tabs.
         pub tabs: Vec<WorkspaceTabSummary>,
+        /// Whether closing/quitting the main window should ask to save unsaved canvas changes.
+        pub should_confirm_exit: bool,
+        /// Localized confirmation heading shown when closing/quitting with unsaved changes.
+        #[content]
+        pub exit_confirm_message: String,
         /// Undo / redo availability and counts.
         pub can_undo: bool,
         pub can_redo: bool,
@@ -4134,6 +4154,8 @@ pub mod misarin {
         // --- File I/O, Project Management & Autosave ---
         /// Save active document as `.rin` v9 (to current path or autosave dir).
         fn save_project(&mut self) -> Result<(), CommandError>;
+        /// Save unsaved canvas(es) targeted by the configured `exit_confirm_mode` before closing/quitting.
+        fn save_before_exit(&mut self) -> Result<(), CommandError>;
         /// Save active document as `.rin` v9 to a specific path.
         fn save_project_as(&mut self, path: String) -> Result<(), CommandError>;
         /// Open `.rin`, `.psd`, `.sai2`, PNG/JPG/BMP/GIF/WebP, or SVG file.
@@ -4195,6 +4217,8 @@ pub mod misarin {
         fn set_dark_brightness(&mut self, brightness: f64) -> Result<(), CommandError>;
         #[idempotent]
         fn set_canvas_filter_mode(&mut self, mode: CanvasFilterMode) -> Result<(), CommandError>;
+        #[idempotent]
+        fn set_exit_confirm_mode(&mut self, mode: ExitConfirmMode) -> Result<(), CommandError>;
         #[idempotent]
         fn set_history_limit(&mut self, limit: i64) -> Result<(), CommandError>;
         #[idempotent]

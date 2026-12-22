@@ -499,7 +499,7 @@ pub fn document_tab_bar_row(app: misarin::Client, bar_height: f64) -> impl View 
 
 /// Tablet (`medium`) inline document tab strip (sits inside `tablet_workspace`'s top row,
 /// which already renders its own `!window.menu_bar` compact menu and right utility buttons).
-#[component]
+#[component(cached)]
 pub fn tablet_document_tab_bar(app: misarin::Client) -> impl View {
     ui! {
         Stack(variant: tab_strip, height: 32) {
@@ -797,7 +797,7 @@ pub fn tool_options_bar(app: misarin::Client, #[session] draft: StudioDraft) -> 
 
 /// Shared 1px hard-bordered View Inspection Bay (`透视尺 | 对称绘画 | 水平镜像 | 像素网格 | 黑白校色`),
 /// used on the right of `tool_options_bar` (Floating / CSP) and merged into `document_tab_bar` (SAI2).
-#[component]
+#[component(cached)]
 pub fn view_inspection_bay(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
     ui! {
         Stack(variant: view_group_frame, height: 28) {
@@ -4590,7 +4590,7 @@ pub fn fg_bg_transparent_swatch_cluster(app: misarin::Client) -> impl View {
 }
 
 /// Homologous 50px single-column vertical tool rail for iPad (`medium`).
-#[component]
+#[component(cached)]
 pub fn tablet_tool_rail(app: misarin::Client) -> impl View {
     ui! {
         Stack(variant: tool_rail, width: 50) {

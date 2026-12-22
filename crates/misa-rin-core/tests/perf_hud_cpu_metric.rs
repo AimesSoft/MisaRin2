@@ -9,9 +9,10 @@ use std::time::{Duration, Instant};
 
 use misa_rin_core::{
     MisaRinEngine,
+    core_state::{DEVICE_MOUSE, POINTER_DOWN, POINTER_MOVE, POINTER_UP},
     native_bridge::{
         is_cpu_sampling_enabled, live_cpu_percent, misarin_bridge_frame_tick,
-        misarin_bridge_reset_frame_clock,
+        misarin_bridge_pointer_event, misarin_bridge_reset_frame_clock,
     },
 };
 use misa_rin_protocol::misarin::{Commands, DialogKind, Engine};
@@ -176,6 +177,89 @@ fn preferences_lifecycle_and_reset_frame_clock_keep_perf_state_consistent() {
 
         engine.set_perf_overlay(false).unwrap();
     }
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn drawing_frames_do_not_churn_perf_hud_snapshot_between_samples() {
+    let _guard = TEST_BRIDGE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = temp_dir("perf_hud_cadence");
+    let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+    engine.set_perf_overlay(true).unwrap();
+
+    for i in 0..=30 {
+        misarin_bridge_frame_tick(1000.0 * i as f64 / 60.0);
+    }
+    engine.wake();
+    let baseline = engine.state().perf.clone();
+    assert_eq!(baseline.fps, 60.0);
+    assert_eq!(baseline.canvas_revision, engine.state().canvas_revision);
+
+    // Active drawing advances the live canvas revision with every pointer frame.
+    // The HUD PerfMetrics snapshot must stay frozen until the next 2 Hz frame sample,
+    // otherwise the changing Rev/latency text forces cosmic-text relayout every frame.
+    let _ = misarin_bridge_pointer_event(
+        POINTER_DOWN,
+        20.0,
+        36.0,
+        0.5,
+        0.0,
+        0.0,
+        DEVICE_MOUSE,
+        0,
+        1010.0,
+    );
+    for step in 0..4 {
+        let x = 28.0 + step as f64 * 6.0;
+        let _ = misarin_bridge_pointer_event(
+            POINTER_MOVE,
+            x,
+            36.0,
+            0.5,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            1012.0 + step as f64 * 2.0,
+        );
+        engine.wake();
+    }
+    let _ = misarin_bridge_pointer_event(
+        POINTER_UP,
+        52.0,
+        36.0,
+        0.0,
+        0.0,
+        0.0,
+        DEVICE_MOUSE,
+        0,
+        1025.0,
+    );
+    engine.wake();
+    assert!(
+        engine.state().canvas_revision > baseline.canvas_revision,
+        "drawing must advance live canvas revision"
+    );
+    assert_eq!(engine.state().perf.fps, baseline.fps);
+    assert_eq!(
+        engine.state().perf.canvas_revision,
+        baseline.canvas_revision
+    );
+    assert_eq!(
+        engine.state().perf.stroke_latency_label,
+        baseline.stroke_latency_label
+    );
+    for i in 0..=35 {
+        misarin_bridge_frame_tick(1500.0 + 1000.0 * i as f64 / 60.0);
+    }
+    engine.wake();
+    assert_eq!(
+        engine.state().perf.canvas_revision,
+        engine.state().canvas_revision,
+        "next perf sample must refresh the HUD snapshot to the live revision"
+    );
+    assert!(engine.state().perf.canvas_revision > baseline.canvas_revision);
 
     let _ = fs::remove_dir_all(&dir);
 }

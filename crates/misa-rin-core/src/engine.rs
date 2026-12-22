@@ -1041,6 +1041,7 @@ impl misarin::Engine for MisaRinEngine {
             // debounce (`bridge.flushThumbnails()`) so rapid continuous sketching never stalls on
             // pointerup; non-stroke UI commands still flush immediately inside `mutate()`.
             if changed {
+                let prev_perf = self.state.perf.clone();
                 guard.sync_cpu_sampling_enabled();
                 self.synced_render_backend_gen = backend_gen;
                 self.state = guard.build_protocol_state_reusing(
@@ -1053,6 +1054,14 @@ impl misarin::Engine for MisaRinEngine {
                     self.runtime_log_revision,
                     &self.runtime_log_notice,
                 );
+                // Perf HUD text must only change on the 2 Hz perf sample cadence.
+                // `build_protocol_state_reusing` computes PerfMetrics with the live
+                // document revision and stroke latency, which change every drawing
+                // frame; feeding that to the UI invalidates cosmic-text layout every
+                // frame and roughly halves the md3e frame rate while the HUD is open.
+                if !perf_updated && self.state.perf.enabled == prev_perf.enabled {
+                    self.state.perf = prev_perf;
+                }
                 self.last_wake_quiet = false;
             } else {
                 // Multiple track changes in one frame publish one snapshot of the latest
@@ -1078,13 +1087,6 @@ impl misarin::Engine for MisaRinEngine {
                         self.last_wake_quiet = false;
                     }
                 }
-                if perf_updated {
-                    let perf = guard.perf_metrics(self.state.canvas_revision);
-                    if self.state.perf != perf {
-                        self.state.perf = perf;
-                        self.last_wake_quiet = false;
-                    }
-                }
                 if backend_gen != self.synced_render_backend_gen {
                     self.synced_render_backend_gen = backend_gen;
                     let render_diag = guard.render_diag();
@@ -1092,6 +1094,13 @@ impl misarin::Engine for MisaRinEngine {
                         self.state.render_diag = render_diag;
                         self.last_wake_quiet = false;
                     }
+                }
+            }
+            if perf_updated {
+                let perf = guard.perf_metrics(self.state.canvas_revision);
+                if self.state.perf != perf {
+                    self.state.perf = perf;
+                    self.last_wake_quiet = false;
                 }
             }
             guard.sync_text_editing_flag();

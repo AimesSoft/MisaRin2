@@ -131,7 +131,7 @@ pub fn desktop_inner_dock_column(
 /// PC (`expanded`) side-by-side 2-column resizable darkroom dock (`画室/参考/动作` | `图层`).
 /// The two heavy columns are cached individually; leaving the split wrapper uncached
 /// avoids nesting cached views and keeps CSP layout cost aligned with SAI2.
-#[component]
+#[component(cached)]
 pub fn right_desktop_dock(
     app: misarin::Client,
     windows: AppWindows,
@@ -484,7 +484,7 @@ pub fn csp_right_dock_column(
 }
 
 /// iPad (`medium`) collapsible 244px right inspector dock reusing the exact same panels.
-#[component]
+#[component(cached)]
 pub fn right_inspector_dock(
     app: misarin::Client,
     windows: AppWindows,
@@ -2287,11 +2287,15 @@ pub fn layers_panel_docked(app: misarin::Client, #[session] draft: StudioDraft) 
                     Column(gap: 0) {
                         ForEach(items: app.layers, key: id) |layer| {
                             Stack(variant: layer_row, height: 44) {
-                                Canvas(opacity: if layer.id == app.selected_layer_id { 1.0 } else { 0.0 }) {
-                                    Shape(kind: rounded, corner: 2, fill: fill.strong)
+                                if layer.id == app.selected_layer_id {
+                                    Canvas {
+                                        Shape(kind: rounded, corner: 2, fill: fill.strong)
+                                    }
                                 }
-                                Canvas(opacity: if draft.layer_move_to == layer.stack_index { 1.0 } else { 0.0 }) {
-                                    Shape(kind: rounded, corner: 2, stroke: accent, stroke_width: 2)
+                                if draft.layer_move_to == layer.stack_index {
+                                    Canvas {
+                                        Shape(kind: rounded, corner: 2, stroke: accent, stroke_width: 2)
+                                    }
                                 }
                                 layer_row_content(app: app, layer: layer)
                             }

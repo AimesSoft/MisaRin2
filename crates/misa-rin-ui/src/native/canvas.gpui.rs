@@ -205,6 +205,11 @@ pub(self) struct CanvasState {
     active_button: Option<MouseButton>,
     pub(self) active_drawing: bool,
     last_contact_canvas_pos: Option<(f64, f64)>,
+    /// Last time a pointer event was delivered to the canvas. While this is
+    /// recent, paint keeps requesting animation frames instead of stopping
+    /// after one coalesced pointer event, so low-rate devices (e.g. a 133 Hz
+    /// tablet) do not cap the uncapped md3e/GPUI frame rate.
+    last_pointer_input_at: std::cell::Cell<Option<Instant>>,
     /// Owning window paired with `redraw_view`, captured during paint so
     /// tracked notifications only fire on the matching window.
     redraw_window_id: Option<gpui::WindowId>,
@@ -278,6 +283,7 @@ impl CanvasState {
             active_button: None,
             active_drawing: false,
             last_contact_canvas_pos: None,
+            last_pointer_input_at: std::cell::Cell::new(None),
             redraw_window_id: None,
             redraw_view: None,
             view_panning: false,
@@ -311,6 +317,17 @@ impl CanvasState {
         self.redraw_view = Some(view);
     }
 
+    fn note_pointer_input(&self) {
+        self.last_pointer_input_at.set(Some(Instant::now()));
+    }
+
+    fn pointer_input_is_recent(&self) -> bool {
+        const CONTINUOUS_INPUT_WINDOW: Duration = Duration::from_millis(120);
+        self.last_pointer_input_at
+            .get()
+            .is_some_and(|at| at.elapsed() <= CONTINUOUS_INPUT_WINDOW)
+    }
+
     /// Resolve whether `window_id` has a registered tracked view target.
     fn tracked_redraw_view_for(&self, window_id: gpui::WindowId) -> Option<gpui::EntityId> {
         if self.redraw_window_id == Some(window_id) {
@@ -333,6 +350,14 @@ impl CanvasState {
         }
     }
 
+    fn request_tracked_animation_frame(&self, window: &mut Window) {
+        if let Some(view) = self.tracked_redraw_view_for(window.window_handle().window_id()) {
+            window.on_next_frame(move |_, cx| cx.notify_tracked(view));
+        } else {
+            window.request_animation_frame();
+        }
+    }
+
     /// Schedule a canvas redraw for pointer/gesture updates.
     ///
     /// Calls `cx.notify_tracked(view)` only when `window` matches the
@@ -347,6 +372,7 @@ impl CanvasState {
     /// `InputRateTracker` (ProMotion/VRR) ramps normally and redraws can never
     /// wedge permanently if a paint is skipped.
     fn request_canvas_redraw(&self, window: &mut Window, cx: &mut gpui::App) {
+        self.note_pointer_input();
         self.dispatch_canvas_redraw(
             window.window_handle().window_id(),
             |view| cx.notify_tracked(view),
@@ -652,7 +678,12 @@ impl CanvasState {
 
         let rev_changed = props.revision != self.last_prop_rev;
         self.last_prop_rev = props.revision;
-        self.sync_from_bridge(rev_changed || view_prop_changed);
+        let _ = (rev_changed, view_prop_changed);
+        // `sync_from_bridge` already checks the independent document, overlay,
+        // and viewport revisions. Forcing from UI props on every document
+        // revision re-serialized and reparsed the whole overlay JSON on every
+        // stroke frame; let the bridge revisions drive the caches instead.
+        self.sync_from_bridge(false);
     }
 
     fn report_viewport_size_if_needed(&mut self, vw: f64, vh: f64) {
@@ -1195,7 +1226,15 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                 } = *st;
                 let tiles = compositor.ensure_tiles(source, &params, window);
                 let cursor = st.resolve_cursor(vw, vh);
-                (tiles, cursor, ants_active, needs_caret_blink, spraying, needs_text_focus)
+                let continuous_input = st.pointer_input_is_recent();
+                (
+                    tiles,
+                    cursor,
+                    ants_active,
+                    needs_caret_blink,
+                    spraying || continuous_input,
+                    needs_text_focus,
+                )
             };
 
             if let Some(ref fh) = focus_handle
@@ -1205,7 +1244,7 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                 window.focus(fh, cx);
             }
             if request_raf {
-                window.request_animation_frame();
+                state_paint.borrow().request_tracked_animation_frame(window);
             }
             if schedule_ants {
                 schedule_marching_ants_timer(&state_paint, cx);
@@ -1289,6 +1328,7 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                     }
 
                     let mut st = state.borrow_mut();
+                    st.note_pointer_input();
                     st.modifiers = modifiers_to_core_bits(event.modifiers);
                     st.hover_view_pos = Some((lx, ly));
                     st.last_drag_x = lx;
@@ -1379,7 +1419,7 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                         let _ = st.sync_text_editing_state();
                     }
                     if st.active_tool_is("spray") {
-                        window.request_animation_frame();
+                        st.request_tracked_animation_frame(window);
                     }
                     cx.stop_propagation();
                     window.refresh();
@@ -1397,6 +1437,7 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                     let pointer = PointerDetails::from_window(window);
                     let (lx, ly) = local_pos(bounds, event.position);
                     let mut st = state.borrow_mut();
+                    st.note_pointer_input();
                     st.modifiers = modifiers_to_core_bits(event.modifiers);
 
                     if pointer.is_proximity_end() && st.active_button.is_none() {
@@ -1596,6 +1637,7 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                     }
                     let pointer = PointerDetails::from_window(window);
                     let mut st = state.borrow_mut();
+                    st.note_pointer_input();
                     let Some(active_btn) = st.active_button else {
                         return;
                     };

@@ -748,6 +748,25 @@ impl CanvasState {
         cx >= min_x && cx <= max_x && cy >= min_y && cy <= max_y
     }
 
+    fn set_modal_open(&mut self, open: bool) {
+        if self.modal_open == open {
+            return;
+        }
+        self.modal_open = open;
+        if open {
+            self.hover_view_pos = None;
+            self.hover_canvas_pos = None;
+            self.space_pressed = false;
+            self.view_panning = false;
+            self.view_rotating = false;
+            self.rotate_last_angle = None;
+        }
+        // Both GL and Cairo paint the cursor into the canvas. Ruler indicators
+        // are painted separately, even when there is no vector overlay.
+        self.pending_dirty.canvas = true;
+        self.pending_dirty.rulers = true;
+    }
+
     fn desired_cursor_name(&self) -> Option<&'static str> {
         if self.modal_open {
             return Some("default");
@@ -956,6 +975,9 @@ impl CanvasState {
     }
 
     fn ruler_indicator_view_pos(&self, vw: f64, vh: f64) -> Option<(f64, f64)> {
+        if self.modal_open {
+            return None;
+        }
         self.hover_view_pos.or_else(|| {
             self.overlay.as_ref().and_then(|ov| {
                 if ov.cursor_visible {
@@ -1243,6 +1265,18 @@ impl CanvasState {
             || ov.scene3d_gizmo.is_some()
     }
 
+    fn cursor_view_pos(&self, ov: &OverlayData, vw: f64, vh: f64) -> Option<(f64, f64)> {
+        if self.modal_open {
+            return None;
+        }
+        self.hover_view_pos
+            .filter(|_| !ov.cursor_resizing)
+            .or_else(|| {
+                ov.cursor_visible
+                    .then(|| self.canvas_to_view(ov.cursor_x, ov.cursor_y, vw, vh))
+            })
+    }
+
     fn cursor_shader_params(&self, vw: f64, vh: f64) -> ((f32, f32), f32, f32) {
         if self.view_panning || self.view_rotating || self.space_pressed {
             return ((0.0, 0.0), 0.0, 0.0);
@@ -1250,14 +1284,7 @@ impl CanvasState {
         let Some(ref ov) = self.overlay else {
             return ((0.0, 0.0), 0.0, 0.0);
         };
-        let cursor_view_pos = self.hover_view_pos.filter(|_| !ov.cursor_resizing).or_else(|| {
-            if ov.cursor_visible {
-                Some(self.canvas_to_view(ov.cursor_x, ov.cursor_y, vw, vh))
-            } else {
-                None
-            }
-        });
-        let Some((vx, vy)) = cursor_view_pos else {
+        let Some((vx, vy)) = self.cursor_view_pos(ov, vw, vh) else {
             return ((0.0, 0.0), 0.0, 0.0);
         };
         if ov.cursor_kind == "brush" {
@@ -2064,14 +2091,7 @@ impl CanvasState {
             return;
         };
         let z = self.zoom.max(0.05);
-        let cursor_view_pos = self.hover_view_pos.filter(|_| !ov.cursor_resizing).or_else(|| {
-            if ov.cursor_visible {
-                Some(self.canvas_to_view(ov.cursor_x, ov.cursor_y, vw, vh))
-            } else {
-                None
-            }
-        });
-        if let Some((vx, vy)) = cursor_view_pos {
+        if let Some((vx, vy)) = self.cursor_view_pos(ov, vw, vh) {
             if !self.view_panning && !self.view_rotating && !self.space_pressed {
                 if ov.cursor_kind == "brush" {
                     let screen_diam = if ov.cursor_diameter.is_finite() && ov.cursor_diameter > 0.0
@@ -5560,18 +5580,7 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
                 st.canvas_filter_mode = next_filter;
                 st.pending_dirty.canvas = true;
             }
-            let next_modal_open = (props.modal_open)();
-            if next_modal_open != st.modal_open {
-                st.modal_open = next_modal_open;
-                if next_modal_open {
-                    st.hover_view_pos = None;
-                    st.hover_canvas_pos = None;
-                    st.space_pressed = false;
-                    st.view_panning = false;
-                    st.view_rotating = false;
-                    st.pending_dirty.cursor = true;
-                }
-            }
+            st.set_modal_open((props.modal_open)());
             let prev_tool = st.overlay.as_ref().map(|o| o.active_tool.clone());
             let rev = (props.revision)();
             let changed = rev != st.last_prop_rev;
@@ -5676,6 +5685,35 @@ mod cursor_tests {
         st.overlay = OverlayData::parse_json(&format!(r#"{{"cursor_kind":"{kind}"}}"#));
         assert!(st.overlay.is_some(), "overlay JSON should parse");
         st
+    }
+
+    #[test]
+    fn modal_transitions_invalidate_canvas_and_rulers_and_hide_cached_cursor() {
+        let mut st = state_with_cursor_kind("brush");
+        st.hover_view_pos = Some((120.0, 140.0));
+        st.hover_canvas_pos = Some((100.0, 120.0));
+        let ov = st.overlay.as_mut().unwrap();
+        ov.cursor_visible = true;
+        ov.cursor_x = 512.0;
+        ov.cursor_y = 512.0;
+        assert_eq!(st.cursor_shader_params(800.0, 600.0).2, 1.0);
+        assert_eq!(st.desired_cursor_name(), Some("none"));
+
+        st.pending_dirty = SyncDirty::default();
+        st.set_modal_open(true);
+        assert!(st.pending_dirty.canvas && st.pending_dirty.rulers);
+        assert!(st.hover_view_pos.is_none() && st.hover_canvas_pos.is_none());
+        assert_eq!(st.desired_cursor_name(), Some("default"));
+        assert_eq!(st.cursor_shader_params(800.0, 600.0).2, 0.0);
+        assert_eq!(st.ruler_indicator_view_pos(800.0, 600.0), None);
+
+        st.pending_dirty = SyncDirty::default();
+        st.set_modal_open(true);
+        assert!(!st.pending_dirty.any());
+        st.set_modal_open(false);
+        assert!(st.pending_dirty.canvas && st.pending_dirty.rulers);
+        assert_eq!(st.cursor_shader_params(800.0, 600.0).2, 1.0);
+        assert!(st.ruler_indicator_view_pos(800.0, 600.0).is_some());
     }
 
     #[test]

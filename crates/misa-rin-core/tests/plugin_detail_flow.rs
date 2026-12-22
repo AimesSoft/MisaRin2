@@ -214,8 +214,15 @@ fn real_misarin2_plugin_repo_index_parses_cleanly() {
     }
     let raw = fs::read(&real_index).unwrap();
     let idx: misa_rin_core::plugin_store::StoreIndex = serde_json::from_slice(&raw).unwrap();
-    assert_eq!(idx.plugins.len(), 7);
-    for p in &idx.plugins {
+    let source: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+    let listings = source["plugins"].as_array().unwrap();
+    assert!(!listings.is_empty());
+    assert_eq!(idx.plugins.len(), listings.len());
+    let mut ids = std::collections::HashSet::new();
+    for (p, listing) in idx.plugins.iter().zip(listings) {
+        assert_eq!(listing["id"], p.id);
+        assert!(!p.id.trim().is_empty());
+        assert!(ids.insert(&p.id), "duplicate plugin id: {}", p.id);
         assert!(
             p.readme.as_deref() == Some("README.md"),
             "{} missing readme",

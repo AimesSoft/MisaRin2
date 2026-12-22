@@ -1063,6 +1063,18 @@ fn test_topbar_protocol_fields_pos_commands_and_precision() {
 
 #[test]
 fn brush_shortcuts_select_adjacent_sizes_and_retain_bindings() {
+    fn matching_bindings(engine: &MisaRinEngine) -> Vec<(&str, &str)> {
+        let mut bindings: Vec<_> = engine
+            .state()
+            .preferences
+            .shortcut_entries
+            .iter()
+            .map(|entry| (entry.id.as_str(), entry.keys.as_str()))
+            .collect();
+        bindings.sort_unstable();
+        bindings
+    }
+
     let _guard = BRIDGE_LOCK.lock().unwrap();
     let dir = temp_test_dir("brush_shortcuts");
     {
@@ -1093,7 +1105,12 @@ fn brush_shortcuts_select_adjacent_sizes_and_retain_bindings() {
             .set_preferences_tab(misarin::PreferencesTab::Shortcuts)
             .unwrap();
         engine.set_shortcut_query("]".into()).unwrap();
-        assert_eq!(engine.state().preferences.shortcut_entries.len(), 1);
+        let bracket_bindings = [
+            ("brush_larger", "]"),
+            ("mb_layer_extend_up", "alt+shift+]"),
+            ("mb_layer_select_up", "alt+]"),
+        ];
+        assert_eq!(matching_bindings(&engine), bracket_bindings);
         engine
             .set_shortcut("brush_larger".into(), "b".into())
             .unwrap();
@@ -1102,6 +1119,7 @@ fn brush_shortcuts_select_adjacent_sizes_and_retain_bindings() {
         engine.reassign_shortcut().unwrap();
         assert_eq!(engine.state().keymap.brush_larger, "b");
         assert!(engine.state().keymap.tool_pen.is_empty());
+        assert_eq!(matching_bindings(&engine), &bracket_bindings[1..]);
         engine
             .set_shortcut("brush_larger".into(), "Shift+9".into())
             .unwrap();

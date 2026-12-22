@@ -169,7 +169,6 @@ pub(self) struct CanvasState {
     last_bridge_rev: u64,
     last_overlay_rev: u64,
     last_viewport_rev: u64,
-    last_prop_rev: i64,
     last_prop_zoom: f64,
     last_prop_rot: f64,
     pub(self) overlay: Option<OverlayData>,
@@ -244,7 +243,6 @@ impl CanvasState {
             last_bridge_rev: 0,
             last_overlay_rev: 0,
             last_viewport_rev: 0,
-            last_prop_rev: -1,
             last_prop_zoom: -1.0,
             last_prop_rot: -9999.0,
             overlay: None,
@@ -330,6 +328,14 @@ impl CanvasState {
             notify_tracked(view);
         } else {
             refresh_window();
+        }
+    }
+
+    fn request_tracked_animation_frame(&self, window: &mut Window) {
+        if let Some(view) = self.tracked_redraw_view_for(window.window_handle().window_id()) {
+            window.on_next_frame(move |_, cx| cx.notify_tracked(view));
+        } else {
+            window.request_animation_frame();
         }
     }
 
@@ -650,9 +656,14 @@ impl CanvasState {
         }
         let _ = props.dark_brightness;
 
-        let rev_changed = props.revision != self.last_prop_rev;
-        self.last_prop_rev = props.revision;
-        self.sync_from_bridge(rev_changed || view_prop_changed);
+        // `sync_from_bridge` already tracks independent document, overlay, and
+        // viewport revisions. Avoid forcing an overlay JSON re-parse on every
+        // document revision; only force a lightweight viewport sync when view
+        // props (zoom/rotation) changed directly.
+        self.sync_from_bridge(false);
+        if view_prop_changed {
+            self.sync_viewport_if_dirty(true);
+        }
     }
 
     fn report_viewport_size_if_needed(&mut self, vw: f64, vh: f64) {
@@ -1205,7 +1216,7 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                 window.focus(fh, cx);
             }
             if request_raf {
-                window.request_animation_frame();
+                state_paint.borrow().request_tracked_animation_frame(window);
             }
             if schedule_ants {
                 schedule_marching_ants_timer(&state_paint, cx);
@@ -1379,7 +1390,7 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                         let _ = st.sync_text_editing_state();
                     }
                     if st.active_tool_is("spray") {
-                        window.request_animation_frame();
+                        st.request_tracked_animation_frame(window);
                     }
                     cx.stop_propagation();
                     window.refresh();

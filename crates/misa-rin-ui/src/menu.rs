@@ -337,7 +337,7 @@ pub fn compact_main_menu_body(
 /// Automatically hides when entering iPadOS multi-window mode (`window.menu_bar == true`).
 /// Uses native `Menu` controls (`style: icon` without an icon -> flat borderless text trigger)
 /// aligned with MisaRin2's sharp monochrome darkroom aesthetic.
-#[component]
+#[component(cached)]
 pub fn in_app_menu_bar(
     app: misarin::Client,
     windows: AppWindows,

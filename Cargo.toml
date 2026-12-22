@@ -103,3 +103,25 @@ opt-level = 3
 
 [profile.release.package.image]
 opt-level = 3
+
+
+# Keep hot UI/GPUI render-path crates optimized in release; the workspace default
+# is `opt-level = "z"`, which roughly doubles frame time on md3e.
+
+[profile.release.package.bern]
+opt-level = 3
+
+[profile.release.package.bern-gpui]
+opt-level = 3
+
+[profile.release.package.bern-gpui-md3e]
+opt-level = 3
+
+[profile.release.package.gpui-pre]
+opt-level = 3
+
+[profile.release.package.gpui-pre-wgpu]
+opt-level = 3
+
+[profile.release.package.gpui-pre-linux]
+opt-level = 3

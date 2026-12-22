@@ -484,7 +484,7 @@ pub fn csp_right_dock_column(
 }
 
 /// iPad (`medium`) collapsible 244px right inspector dock reusing the exact same panels.
-#[component]
+#[component(cached)]
 pub fn right_inspector_dock(
     app: misarin::Client,
     windows: AppWindows,

@@ -179,7 +179,7 @@ pub fn studio_workspace(
 /// Permanently mounted global tool, view-proof, color, and escape shortcuts.
 /// Keeping all shortcuts mounted and toggling `enabled:` avoids destroying/rebuilding
 /// 23+ shortcut views and invalidating the root `studio_workspace` tree on modal open/close.
-#[component]
+#[component(cached)]
 pub fn workspace_shortcuts(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
     ui! {
         Stack {

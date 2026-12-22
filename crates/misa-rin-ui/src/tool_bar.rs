@@ -527,7 +527,7 @@ pub fn document_tab_bar_row(
 
 /// Tablet (`medium`) inline document tab strip (sits inside `tablet_workspace`'s top row,
 /// which already renders its own `!window.menu_bar` compact menu and right utility buttons).
-#[component]
+#[component(cached)]
 pub fn tablet_document_tab_bar(app: misarin::Client) -> impl View {
     ui! {
         Stack(variant: tab_strip, height: 32) {
@@ -4698,7 +4698,7 @@ pub fn fg_bg_transparent_swatch_cluster(app: misarin::Client) -> impl View {
 }
 
 /// Homologous 50px single-column vertical tool rail for iPad (`medium`).
-#[component]
+#[component(cached)]
 pub fn tablet_tool_rail(app: misarin::Client) -> impl View {
     ui! {
         Stack(variant: tool_rail, width: 50) {

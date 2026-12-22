@@ -1568,6 +1568,84 @@ pub fn streamline_switch(app: misarin::Client) -> impl View {
     }
 }
 
+/// Single tapered-stroke pressure switch for SelectionPen, matching `streamline_switch`'s face.
+#[component]
+pub fn selection_pen_pressure_switch(app: misarin::Client) -> impl View {
+    ui! {
+        Stack(width: 124, height: 28) {
+            NativeView(
+                id: pressure_toggle_button,
+                label: tr! {
+                    "zh-Hans" => "选区笔压感",
+                    "zh-Hant" => "選區筆筆壓",
+                    "en" => "Selection Pen Pressure",
+                    "ja" => "選択ペン筆圧",
+                    "ko" => "선택 펜 필압",
+                },
+                gtk: "native/pressure_toggle_button.gtk.rs",
+                gpui: "native/pressure_toggle_button.gpui.rs",
+                qt: "native/pressure_toggle_button.qt.cpp",
+                web: "native/pressure_toggle_button.web.js",
+                swiftui: "native/pressure_toggle_button.swiftui.swift",
+                winui3: "native/pressure_toggle_button.winui3.cpp",
+                compose: "native/pressure_toggle_button.compose.kt",
+            ) {
+                NativeBool(
+                    id: pressure_enabled,
+                    label: tr! {
+                        "zh-Hans" => "选区笔压感",
+                        "zh-Hant" => "選區筆筆壓",
+                        "en" => "Selection Pen Pressure",
+                        "ja" => "選択ペン筆圧",
+                        "ko" => "선택 펜 필압",
+                    },
+                    checked: app.brush_options.selection_pen_pressure_enabled,
+                ) => app.set_selection_pen_pressure_enabled(app.brush_options.selection_pen_pressure_enabled)
+                NativeText(
+                    name: caption,
+                    content: tr! {
+                        "zh-Hans" => "压感",
+                        "zh-Hant" => "筆壓",
+                        "en" => "Pressure",
+                        "ja" => "筆圧",
+                        "ko" => "필압",
+                    },
+                )
+                NativeText(
+                    name: on_text,
+                    content: tr! {
+                        "zh-Hans" => "开",
+                        "zh-Hant" => "開",
+                        "en" => "On",
+                        "ja" => "入",
+                        "ko" => "켬",
+                    },
+                )
+                NativeText(
+                    name: off_text,
+                    content: tr! {
+                        "zh-Hans" => "关",
+                        "zh-Hant" => "關",
+                        "en" => "Off",
+                        "ja" => "切",
+                        "ko" => "끔",
+                    },
+                )
+                NativeText(
+                    name: hint,
+                    content: tr! {
+                        "zh-Hans" => "开启后按压感动态调节选区笔粗细；关闭后保持固定尺寸。",
+                        "zh-Hant" => "開啟後依筆壓動態調節選區筆粗細；關閉後保持固定尺寸。",
+                        "en" => "Dynamically adjust Selection Pen diameter by pen pressure; turn off for a fixed size.",
+                        "ja" => "オンにすると筆圧に応じて選択ペンの太さを変化させます。オフでは固定サイズになります。",
+                        "ko" => "켜면 필압에 따라 선택 펜 굵기를 동적으로 조절하며, 끄면 고정 크기를 유지합니다.",
+                    },
+                )
+            }
+        }
+    }
+}
+
 /// The active highlight and draft synchronization are local to the slider.
 /// Keep pointer down/up from invalidating the surrounding tool options.
 #[component]
@@ -2785,6 +2863,8 @@ pub fn selection_pen_options_inline(
                         } => app.preview_brush_size_pos(CanvasTool::SelectionPen, draft.scrub_sel_pen_size)
                     }
                 }
+
+                selection_pen_pressure_switch(app: app)
 
                 Tooltip(
                     content: tr! {

@@ -25,10 +25,11 @@ use crate::tool_bar::{
     eraser_options_inline_props, fg_bg_transparent_swatch_cluster,
     fg_bg_transparent_swatch_cluster_props, pen_size_popover, pen_size_popover_props,
     rotate_options_inline, rotate_options_inline_props, scrub_tick_track, scrub_tick_track_int,
-    scrub_tick_track_int_props, scrub_tick_track_props, spray_size_popover,
-    spray_size_popover_props, streamline_switch, streamline_switch_props, text_size_popover,
-    text_size_popover_props, text_typography_popover, text_typography_popover_props,
-    tool_rail_cell, tool_rail_cell_props, wand_options_inline, wand_options_inline_props,
+    scrub_tick_track_int_props, scrub_tick_track_props, selection_pen_pressure_switch,
+    selection_pen_pressure_switch_props, spray_size_popover, spray_size_popover_props,
+    streamline_switch, streamline_switch_props, text_size_popover, text_size_popover_props,
+    text_typography_popover, text_typography_popover_props, tool_rail_cell, tool_rail_cell_props,
+    wand_options_inline, wand_options_inline_props,
 };
 use bern::prelude::*;
 use misa_rin_protocol::misarin::{self, CanvasTool, DialogKind};
@@ -1221,7 +1222,7 @@ pub fn sai2_liquify_options_panel(
     }
 }
 
-/// SelectionPen options: segmented mode picker + 106×28 precision size scrub track + Deselect button.
+/// SelectionPen options: segmented mode picker + 106×28 size scrub track & 124×28 pressure switch + Deselect button.
 #[component]
 pub fn sai2_selection_pen_options_panel(
     app: misarin::Client,
@@ -1260,16 +1261,17 @@ pub fn sai2_selection_pen_options_panel(
                     }
                 }
 
-                Spacer
-
-                Button(
-                    id: sai2_opt_selpen_desel,
-                    label: tr! { "zh-Hans" => "取消选区", "zh-Hant" => "取消選區", "en" => "Deselect", "ja" => "解除", "ko" => "해제" },
-                    height: 26,
-                    enabled: app.selection.has_selection,
-                    variant: sharp_btn,
-                ) => app.deselect()
+                selection_pen_pressure_switch(app: app)
             }
+
+            Button(
+                id: sai2_opt_selpen_desel,
+                label: tr! { "zh-Hans" => "取消选区", "zh-Hant" => "取消選區", "en" => "Deselect", "ja" => "解除", "ko" => "해제" },
+                width: fill,
+                height: 26,
+                enabled: app.selection.has_selection,
+                variant: sharp_btn,
+            ) => app.deselect()
         }
     }
 }

@@ -5,21 +5,53 @@ import AppKit
 // AppKit supplies the user's double-click timing without deferring single clicks.
 // Measure from the row itself so a scroll during a drag still lands under the pointer.
 private final class LayerPointerView: NSView {
-    var select: () -> Void = {}
+    var isSelected: () -> Bool = { false }
+    var isMultiSelected: () -> Bool = { false }
+    var selectRow: () -> Void = {}
+    var toggleSelectRow: () -> Void = {}
+    var rangeSelectRow: () -> Void = {}
+    var contextSelectRow: () -> Void = {}
     var rename: () -> Void = {}
     var move: (Int64?, Bool) -> Void = { _, _ in }
     private var start: NSPoint?
     private var dragging = false
     private var doubleClick = false
+    private var pendingCollapse = false
 
     override var isFlipped: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     override func mouseDown(with event: NSEvent) {
-        start = event.locationInWindow
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        let isShift = flags.contains(.shift)
+        let isCommand = flags.contains(.command)
         dragging = false
+        doubleClick = false
+        pendingCollapse = false
+        if isShift {
+            start = nil
+            rangeSelectRow()
+            return
+        }
+        if isCommand {
+            start = nil
+            toggleSelectRow()
+            return
+        }
+        start = event.locationInWindow
         doubleClick = event.clickCount == 2
-        select()
+        if !isSelected() {
+            selectRow()
+        } else if isMultiSelected() && !doubleClick {
+            pendingCollapse = true
+        }
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+        if !isSelected() {
+            contextSelectRow()
+        }
+        super.rightMouseDown(with: event)
     }
 
     private func offset(_ event: NSEvent) -> Int64 {
@@ -31,6 +63,7 @@ private final class LayerPointerView: NSView {
         if !dragging {
             guard abs(event.locationInWindow.y - start.y) >= 4 else { return }
             dragging = true
+            pendingCollapse = false
         }
         autoscroll(with: event)
         move(offset(event), false)
@@ -39,29 +72,45 @@ private final class LayerPointerView: NSView {
     override func mouseUp(with event: NSEvent) {
         guard start != nil else { return }
         start = nil
+        let shouldCollapse = pendingCollapse
+        pendingCollapse = false
         if dragging {
             dragging = false
             move(offset(event), true)
         } else if doubleClick && bounds.contains(convert(event.locationInWindow, from: nil)) {
             rename()
+        } else if shouldCollapse {
+            selectRow()
         }
     }
 
     override func cancelOperation(_ sender: Any?) {
         start = nil
+        pendingCollapse = false
+        doubleClick = false
         if dragging { move(nil, true) }
         dragging = false
     }
 }
 
 private struct LayerPointer: NSViewRepresentable {
-    var select: () -> Void
+    var isSelected: () -> Bool
+    var isMultiSelected: () -> Bool
+    var selectRow: () -> Void
+    var toggleSelectRow: () -> Void
+    var rangeSelectRow: () -> Void
+    var contextSelectRow: () -> Void
     var rename: () -> Void
     var move: (Int64?, Bool) -> Void
 
     func makeNSView(context: Context) -> LayerPointerView { LayerPointerView() }
     func updateNSView(_ view: LayerPointerView, context: Context) {
-        view.select = select
+        view.isSelected = isSelected
+        view.isMultiSelected = isMultiSelected
+        view.selectRow = selectRow
+        view.toggleSelectRow = toggleSelectRow
+        view.rangeSelectRow = rangeSelectRow
+        view.contextSelectRow = contextSelectRow
         view.rename = rename
         view.move = move
     }
@@ -113,6 +162,10 @@ struct LayerSurfaceNativeView: View {
         if !props.selected { actions.selectRow() }
     }
 
+    private func selectSingle() {
+        if !props.selected || props.multiSelected { actions.selectRow() }
+    }
+
     private func move(_ offset: Int64?, _ ended: Bool) {
         let index = props.rowIndex
         let dest = offset.map { min(max(0, index + $0), props.rowCount - 1) } ?? index
@@ -127,13 +180,22 @@ struct LayerSurfaceNativeView: View {
 
     @ViewBuilder private var pointer: some View {
         #if os(macOS)
-        LayerPointer(select: select, rename: { editing = true }, move: move)
+        LayerPointer(
+            isSelected: { props.selected },
+            isMultiSelected: { props.multiSelected },
+            selectRow: { actions.selectRow() },
+            toggleSelectRow: { actions.toggleSelectRow() },
+            rangeSelectRow: { actions.rangeSelectRow() },
+            contextSelectRow: { actions.contextSelectRow() },
+            rename: { editing = true },
+            move: move
+        )
             .onHover { hovering = $0 }
             .bernTooltip(props.layerName, detail: props.hint)
         #else
         GeometryReader { proxy in
             Color.clear.contentShape(Rectangle())
-                .onTapGesture { select() }
+                .onTapGesture { selectSingle() }
                 .simultaneousGesture(TapGesture(count: 2).onEnded { select(); editing = true })
                 .simultaneousGesture(
                     LongPressGesture(minimumDuration: 0.28).sequenced(before: DragGesture(minimumDistance: 0))
@@ -161,7 +223,7 @@ struct LayerSurfaceNativeView: View {
             .accessibilityLabel(Text(verbatim: props.layerName))
             .accessibilityHint(Text(verbatim: props.hint))
             .accessibilityAddTraits(props.selected ? [.isButton, .isSelected] : .isButton)
-            .accessibilityAction { select() }
+            .accessibilityAction { selectSingle() }
             .accessibilityAction(named: Text(verbatim: props.layerNameLabel)) { select(); editing = true }
             .accessibilityAdjustableAction { direction in move(direction == .increment ? -1 : 1, true) }
             .bernPopover(isPresented: $editing, placement: "below") {

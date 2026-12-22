@@ -61,7 +61,14 @@ bindings! {
     mb_free_transform, "cmd+t", ["自由变换", "自由變形", "Free Transform", "自由変形", "자유 변형"];
     mb_add_layer, "cmd+shift+n", ["新建图层", "新建圖層", "New Layer", "新規レイヤー", "새 레이어"];
     mb_dup_layer, "cmd+j", ["复制图层", "複製圖層", "Duplicate Layer", "レイヤー複製", "레이어 복제"];
-    mb_merge_down, "cmd+e", ["向下合并", "向下合併", "Merge Down", "下のレイヤーと結合", "아래로 병합"];
+    mb_merge_down, "cmd+e", ["合并图层", "合併圖層", "Merge Layers", "レイヤーを結合", "레이어 병합"];
+    mb_del_layer, "cmd+delete", ["删除图层", "刪除圖層", "Delete Layer", "レイヤーを削除", "레이어 삭제"];
+    mb_select_all_layers, "cmd+alt+a", ["全选图层", "全選圖層", "Select All Layers", "すべてのレイヤーを選択", "모든 레이어 선택"];
+    mb_deselect_layers, "cmd+alt+shift+d", ["取消多选图层", "取消多選圖層", "Deselect Layers", "レイヤー複数選択を解除", "레이어 다중 선택 해제"];
+    mb_layer_select_up, "alt+]", ["选择上一图层", "選取上一圖層", "Select Layer Above", "上のレイヤーを選択", "위 레이어 선택"];
+    mb_layer_select_down, "alt+[", ["选择下一图层", "選取下一圖層", "Select Layer Below", "下のレイヤーを選択", "아래 레이어 선택"];
+    mb_layer_extend_up, "alt+shift+]", ["向上扩展选择图层", "向上擴展選取圖層", "Extend Selection Up", "上のレイヤーを追加選択", "위 레이어 추가 선택"];
+    mb_layer_extend_down, "alt+shift+[", ["向下扩展选择图层", "向下擴展選取圖層", "Extend Selection Down", "下のレイヤーを追加選択", "아래 레이어 추가 선택"];
     mb_sel_all, "cmd+a", ["全选", "全選", "Select All", "すべて選択", "모두 선택"];
     mb_desel, "cmd+d", ["取消选区", "取消選區", "Deselect", "選択を解除", "선택 해제"];
     mb_inv_sel, "cmd+shift+i", ["反选", "反選", "Invert Selection", "選択範囲を反転", "선택 반전"];
@@ -500,7 +507,7 @@ mod tests {
 
     #[test]
     fn all_four_shortcut_presets_are_valid_conflict_free_and_respect_reserved_keys() {
-        assert_eq!(COMMANDS.len(), 46, "expected 46 shortcut commands");
+        assert_eq!(COMMANDS.len(), 53, "expected 53 shortcut commands");
 
         for preset in ALL_PRESETS {
             let profile = ShortcutProfile {

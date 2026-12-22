@@ -2622,6 +2622,14 @@ impl misarin::Commands for MisaRinEngine {
         })
     }
 
+    fn set_selection_pen_pressure_enabled(&mut self, enabled: bool) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.prefs.selection_pen_pressure_enabled = enabled;
+            core.save_preferences_best_effort();
+            Ok(())
+        })
+    }
+
     fn set_layer_adjust_crop_outside(&mut self, crop: bool) -> Result<(), CommandError> {
         self.with_core(false, |core| {
             core.prefs.layer_adjust_crop_outside = crop;
@@ -3670,7 +3678,7 @@ impl misarin::Commands for MisaRinEngine {
             let new_id = layer.id.clone();
             doc.layers.insert(insert_at, layer);
             doc.refresh_layer_thumbnail(insert_at);
-            doc.selected_layer_id = new_id;
+            doc.set_single_selected_layer(new_id);
             doc.mark_changed(true);
             core.schedule_thumbnail_refresh();
             core.actions.record_command(
@@ -3708,10 +3716,12 @@ impl misarin::Commands for MisaRinEngine {
             doc.push_undo(limit);
             let removed = doc.layers.remove(idx);
             mem_images::remove_slot(&format!("layer/{}/{}", doc.id, removed.id));
+            doc.selected_layer_ids.retain(|id| id != &removed.id);
             if doc.selected_layer_id == removed.id {
                 let next_idx = idx.saturating_sub(1).min(doc.layers.len() - 1);
                 doc.selected_layer_id = doc.layers[next_idx].id.clone();
             }
+            doc.normalize_layer_selection();
             doc.mark_changed(true);
             core.schedule_thumbnail_refresh();
             core.actions.record_command(
@@ -3745,7 +3755,7 @@ impl misarin::Commands for MisaRinEngine {
             let copy_name = copy.name.clone();
             let new_id = copy.id.clone();
             doc.layers.insert(idx + 1, copy);
-            doc.selected_layer_id = new_id;
+            doc.set_single_selected_layer(new_id);
             doc.mark_changed(true);
             core.schedule_thumbnail_refresh();
             core.actions.record_command(
@@ -3813,7 +3823,8 @@ impl misarin::Commands for MisaRinEngine {
             lower.text_box_size = None;
             lower.overflow = None;
             lower.thumb_dirty = true;
-            doc.selected_layer_id = lower.id.clone();
+            let lower_id = lower.id.clone();
+            doc.set_single_selected_layer(lower_id);
             doc.mark_changed(true);
             core.schedule_thumbnail_refresh();
             core.actions.record_command(
@@ -3921,13 +3932,8 @@ impl misarin::Commands for MisaRinEngine {
                     return Err(CommandError::new("not_found", "未找到图层"));
                 };
                 let target_name = doc.layers[idx].name.clone();
-                if doc.selected_layer_id != layer_id {
-                    doc.selected_layer_id = layer_id;
-                    doc.invalidate_tier_cache();
-                    (true, target_name)
-                } else {
-                    (false, target_name)
-                }
+                let changed = doc.set_single_selected_layer(layer_id);
+                (changed, target_name)
             };
             core.dismiss_text_layer_guard_if_layer_changed();
             if changed {
@@ -3940,6 +3946,527 @@ impl misarin::Commands for MisaRinEngine {
                     vec![format!("图层名: {target_name}")],
                     false,
                 );
+            }
+            Ok(())
+        })
+    }
+
+    fn select_layer_toggle(&mut self, layer_id: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            {
+                let doc = core.active_doc_mut();
+                if doc.layer_index(&layer_id).is_none() {
+                    return Err(CommandError::new("not_found", "未找到图层"));
+                }
+                doc.toggle_selected_layer(&layer_id);
+            }
+            core.dismiss_text_layer_guard_if_layer_changed();
+            Ok(())
+        })
+    }
+
+    fn select_layer_range(&mut self, layer_id: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            {
+                let doc = core.active_doc_mut();
+                if doc.layer_index(&layer_id).is_none() {
+                    return Err(CommandError::new("not_found", "未找到图层"));
+                }
+                doc.range_select_layer(&layer_id);
+            }
+            core.dismiss_text_layer_guard_if_layer_changed();
+            Ok(())
+        })
+    }
+
+    fn select_layer_for_context(&mut self, layer_id: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            {
+                let doc = core.active_doc_mut();
+                if doc.layer_index(&layer_id).is_none() {
+                    return Err(CommandError::new("not_found", "未找到图层"));
+                }
+                if !doc.is_layer_selected(&layer_id) {
+                    doc.set_single_selected_layer(layer_id);
+                }
+            }
+            core.dismiss_text_layer_guard_if_layer_changed();
+            Ok(())
+        })
+    }
+
+    fn select_all_layers(&mut self) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.active_doc_mut().select_all_layers();
+            core.dismiss_text_layer_guard_if_layer_changed();
+            Ok(())
+        })
+    }
+
+    fn deselect_multi_layers(&mut self) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.active_doc_mut().deselect_multi_layers();
+            Ok(())
+        })
+    }
+
+    fn select_layer_step(&mut self, delta: i64, extend: bool) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.active_doc_mut().step_layer_selection(delta, extend);
+            core.dismiss_text_layer_guard_if_layer_changed();
+            Ok(())
+        })
+    }
+
+    fn duplicate_selected_layers(&mut self) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            let locale = core.effective_locale_tag();
+            let limit = core.prefs.history_limit as usize;
+            let doc = core.active_doc_mut();
+            let sel_ids = doc.effective_selected_layer_ids();
+            if sel_ids.is_empty() {
+                return Err(CommandError::new("not_found", "未找到图层"));
+            }
+            let mut indices: Vec<usize> = sel_ids
+                .iter()
+                .filter_map(|id| doc.layer_index(id))
+                .collect();
+            indices.sort_unstable();
+            if indices.is_empty() {
+                return Err(CommandError::new("not_found", "未找到图层"));
+            }
+            doc.push_undo(limit);
+            let insert_base = *indices.last().unwrap() + 1;
+            let mut clones = Vec::with_capacity(indices.len());
+            let mut new_ids = Vec::with_capacity(indices.len());
+            for idx in indices {
+                let mut copy = doc.layers[idx].clone();
+                copy.id = misa_rin_formats::rin::generate_layer_id();
+                copy.name = crate::i18n::layer_copy_name(locale, &copy.name);
+                copy.thumb_dirty = true;
+                new_ids.push(copy.id.clone());
+                clones.push(copy);
+            }
+            for (offset, copy) in clones.into_iter().enumerate() {
+                doc.layers.insert(insert_base + offset, copy);
+            }
+            if let Some(top_id) = new_ids.last().cloned() {
+                doc.selected_layer_id = top_id.clone();
+                doc.selected_layer_ids = new_ids;
+                doc.layer_selection_anchor_id = Some(top_id);
+                doc.invalidate_tier_cache();
+            }
+            doc.mark_changed(true);
+            core.schedule_thumbnail_refresh();
+            Ok(())
+        })
+    }
+
+    fn merge_selected_layers(&mut self) -> Result<(), CommandError> {
+        let single_id = {
+            let guard = self
+                .inner
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            let sel = guard.active_doc().effective_selected_layer_ids();
+            if sel.len() <= 1 {
+                Some(guard.active_doc().selected_layer_id.clone())
+            } else {
+                None
+            }
+        };
+        if let Some(id) = single_id {
+            return self.merge_layer_down(id);
+        }
+        self.with_core(true, |core| {
+            let limit = core.prefs.history_limit as usize;
+            let locale = core.effective_locale_tag();
+            let (indices, cancel_text) = {
+                let doc = core.active_doc();
+                let sel_ids = doc.effective_selected_layer_ids();
+                let mut indices: Vec<usize> = sel_ids
+                    .iter()
+                    .filter_map(|id| doc.layer_index(id))
+                    .collect();
+                indices.sort_unstable();
+                if indices.len() < 2 {
+                    return Err(CommandError::new("cannot_merge", "需要至少选中两个图层"));
+                }
+                if indices.iter().any(|&i| doc.layers[i].locked) {
+                    return Err(CommandError::new(
+                        "layer_locked",
+                        crate::i18n::notice_layer_locked(locale),
+                    ));
+                }
+                let cancel_text = core
+                    .text_tool
+                    .editing_layer_id
+                    .as_deref()
+                    .is_some_and(|editing| indices.iter().any(|&i| doc.layers[i].id == editing));
+                (indices, cancel_text)
+            };
+            if cancel_text {
+                core.cancel_text_session();
+            }
+            let doc = core.active_doc_mut();
+            doc.push_undo(limit);
+            let pixel_len = (doc.width as usize) * (doc.height as usize);
+            let mut merged = vec![0u32; pixel_len];
+            let mut clip_base_alpha: Option<Vec<u8>> = None;
+
+            for (pos, &idx) in indices.iter().enumerate() {
+                let layer = &doc.layers[idx];
+                if !layer.visible {
+                    if !layer.clipping_mask {
+                        clip_base_alpha = Some(vec![0u8; pixel_len]);
+                    }
+                    continue;
+                }
+                let op = layer.opacity.clamp(0.0, 1.0);
+                let mode = blend_to_rin(layer.blend_mode.clone());
+                let use_clip = layer.clipping_mask && pos > 0;
+                if !layer.clipping_mask || pos == 0 {
+                    let mut base_a = vec![0u8; pixel_len];
+                    for (i, &src) in layer.pixels.iter().enumerate() {
+                        let sa = (((src >> 24) & 0xff) as f64 * op).round().clamp(0.0, 255.0) as u8;
+                        base_a[i] = sa;
+                    }
+                    clip_base_alpha = Some(base_a);
+                }
+                let clip_ref = if use_clip {
+                    clip_base_alpha.as_deref()
+                } else {
+                    None
+                };
+                for (i, dst_px) in merged.iter_mut().enumerate() {
+                    let src = layer.pixels.get(i).copied().unwrap_or(0);
+                    let src_a = ((src >> 24) & 0xff) as f64;
+                    if src_a <= 0.0 {
+                        continue;
+                    }
+                    let mut eff = op;
+                    if let Some(clip) = clip_ref {
+                        let ca = clip[i] as f64;
+                        if ca <= 0.0 {
+                            continue;
+                        }
+                        eff *= ca / 255.0;
+                    }
+                    let eff_a = (src_a * eff).round().clamp(0.0, 255.0) as u32;
+                    if eff_a == 0 {
+                        continue;
+                    }
+                    let eff_src = (eff_a << 24) | (src & 0x00FF_FFFF);
+                    *dst_px = if pos == 0 {
+                        eff_src
+                    } else {
+                        blend_argb(*dst_px, eff_src, mode, i)
+                    };
+                }
+            }
+
+            let base_idx = indices[0];
+            let target_id = doc.layers[base_idx].id.clone();
+            {
+                let target = &mut doc.layers[base_idx];
+                target.set_pixels_owned(merged);
+                target.opacity = 1.0;
+                target.blend_mode = BlendMode::Normal;
+                target.visible = true;
+                target.text = None;
+                target.text_box_size = None;
+                target.overflow = None;
+                target.scene_3d = None;
+                target.vector_strokes = None;
+                target.thumb_dirty = true;
+            }
+            for &idx in indices[1..].iter().rev() {
+                let removed = doc.layers.remove(idx);
+                mem_images::remove_slot(&format!("layer/{}/{}", doc.id, removed.id));
+            }
+            doc.set_single_selected_layer(target_id);
+            doc.mark_changed(true);
+            core.schedule_thumbnail_refresh();
+            Ok(())
+        })
+    }
+
+    fn delete_selected_layers(&mut self) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            let locale = core.effective_locale_tag();
+            let limit = core.prefs.history_limit as usize;
+            let (removable_ids, locked_skipped) = {
+                let doc = core.active_doc();
+                let sel_ids = doc.effective_selected_layer_ids();
+                let mut removable = Vec::new();
+                let mut locked = 0usize;
+                for id in sel_ids {
+                    if let Some(idx) = doc.layer_index(&id) {
+                        if doc.layers[idx].locked {
+                            locked += 1;
+                        } else {
+                            removable.push(id);
+                        }
+                    }
+                }
+                (removable, locked)
+            };
+            if removable_ids.is_empty() {
+                if locked_skipped > 0 {
+                    return Err(CommandError::new(
+                        "layer_locked",
+                        crate::i18n::notice_layer_locked(locale),
+                    ));
+                }
+                return Err(CommandError::new("not_found", "未找到图层"));
+            }
+            if core.active_doc().layers.len() <= removable_ids.len() {
+                return Err(CommandError::new(
+                    "cannot_delete_layer",
+                    crate::i18n::err_keep_at_least_one_layer(locale),
+                ));
+            }
+            if let Some(editing) = core.text_tool.editing_layer_id.as_deref() {
+                if removable_ids.iter().any(|id| id == editing) {
+                    core.cancel_text_session();
+                }
+            }
+            let doc = core.active_doc_mut();
+            let mut indices: Vec<usize> = removable_ids
+                .iter()
+                .filter_map(|id| doc.layer_index(id))
+                .collect();
+            indices.sort_unstable();
+            let lowest_removed = *indices.first().unwrap_or(&0);
+            doc.push_undo(limit);
+            for idx in indices.into_iter().rev() {
+                let removed = doc.layers.remove(idx);
+                mem_images::remove_slot(&format!("layer/{}/{}", doc.id, removed.id));
+                doc.selected_layer_ids.retain(|id| id != &removed.id);
+            }
+            if doc.layer_index(&doc.selected_layer_id).is_none() {
+                let next_idx = lowest_removed.saturating_sub(1).min(doc.layers.len() - 1);
+                let next_id = doc.layers[next_idx].id.clone();
+                doc.set_single_selected_layer(next_id);
+            } else {
+                doc.normalize_layer_selection();
+            }
+            doc.mark_changed(true);
+            core.schedule_thumbnail_refresh();
+            Ok(())
+        })
+    }
+
+    fn clear_selected_layers(&mut self) -> Result<(), CommandError> {
+        let single_id = {
+            let guard = self
+                .inner
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            let sel = guard.active_doc().effective_selected_layer_ids();
+            if sel.len() <= 1 {
+                Some(guard.active_doc().selected_layer_id.clone())
+            } else {
+                None
+            }
+        };
+        if let Some(id) = single_id {
+            return self.clear_layer(id);
+        }
+        self.with_core(true, |core| {
+            let limit = core.prefs.history_limit as usize;
+            let doc = core.active_doc_mut();
+            let sel_ids = doc.effective_selected_layer_ids();
+            let target_indices: Vec<usize> = sel_ids
+                .iter()
+                .filter_map(|id| doc.layer_index(id))
+                .filter(|&i| !doc.layers[i].locked && doc.layers[i].text.is_none())
+                .collect();
+            if target_indices.is_empty() {
+                return Err(CommandError::new(
+                    "layer_locked",
+                    "所选图层均已锁定或为文本图层",
+                ));
+            }
+            doc.push_undo(limit);
+            let sel = doc.selection_mask.clone();
+            for idx in target_indices {
+                if let Some(mask) = sel.as_ref() {
+                    for (px, &m) in doc.layers[idx].pixels_mut().iter_mut().zip(mask.iter()) {
+                        if m != 0 {
+                            *px = 0;
+                        }
+                    }
+                } else {
+                    doc.layers[idx].pixels_mut().fill(0);
+                }
+                doc.layers[idx].overflow = None;
+                doc.layers[idx].text = None;
+                doc.layers[idx].text_box_size = None;
+                doc.layers[idx].thumb_dirty = true;
+            }
+            doc.mark_changed(true);
+            core.schedule_thumbnail_refresh();
+            Ok(())
+        })
+    }
+
+    fn fill_selected_layers(&mut self) -> Result<(), CommandError> {
+        let single_id = {
+            let guard = self
+                .inner
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            let sel = guard.active_doc().effective_selected_layer_ids();
+            if sel.len() <= 1 {
+                Some(guard.active_doc().selected_layer_id.clone())
+            } else {
+                None
+            }
+        };
+        if let Some(id) = single_id {
+            return self.fill_layer(id);
+        }
+        self.with_core(true, |core| {
+            let limit = core.prefs.history_limit as usize;
+            let color = core.prefs.primary_color;
+            let doc = core.active_doc_mut();
+            let sel_ids = doc.effective_selected_layer_ids();
+            let target_indices: Vec<usize> = sel_ids
+                .iter()
+                .filter_map(|id| doc.layer_index(id))
+                .filter(|&i| !doc.layers[i].locked && doc.layers[i].text.is_none())
+                .collect();
+            if target_indices.is_empty() {
+                return Err(CommandError::new(
+                    "layer_locked",
+                    "所选图层均已锁定或为文本图层",
+                ));
+            }
+            doc.push_undo(limit);
+            let sel = doc.selection_mask.clone();
+            for idx in target_indices {
+                if let Some(mask) = sel.as_ref() {
+                    for (px, &m) in doc.layers[idx].pixels_mut().iter_mut().zip(mask.iter()) {
+                        if m != 0 {
+                            *px = color;
+                        }
+                    }
+                } else {
+                    doc.layers[idx].pixels_mut().fill(color);
+                }
+                doc.layers[idx].overflow = None;
+                doc.layers[idx].text = None;
+                doc.layers[idx].text_box_size = None;
+                doc.layers[idx].thumb_dirty = true;
+            }
+            doc.mark_changed(true);
+            core.schedule_thumbnail_refresh();
+            Ok(())
+        })
+    }
+
+    fn set_selected_layers_visibility(&mut self, visible: bool) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            let limit = core.prefs.history_limit as usize;
+            let doc = core.active_doc_mut();
+            let sel_ids = doc.effective_selected_layer_ids();
+            let mut before_items = Vec::new();
+            for id in sel_ids {
+                if let Some(idx) = doc.layer_index(&id) {
+                    if doc.layers[idx].visible != visible {
+                        before_items.push(crate::document::LayerMetaItem {
+                            layer_id: id,
+                            meta: doc.layers[idx].meta_snapshot(),
+                        });
+                        doc.layers[idx].visible = visible;
+                    }
+                }
+            }
+            if !before_items.is_empty() {
+                doc.push_layers_meta_undo(before_items, limit);
+                doc.mark_changed(true);
+                doc.sync_dirty_from_revision();
+                core.schedule_thumbnail_refresh();
+            }
+            Ok(())
+        })
+    }
+
+    fn set_selected_layers_locked(&mut self, locked: bool) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let limit = core.prefs.history_limit as usize;
+            let doc = core.active_doc_mut();
+            let sel_ids = doc.effective_selected_layer_ids();
+            let mut before_items = Vec::new();
+            for id in sel_ids {
+                if let Some(idx) = doc.layer_index(&id) {
+                    if doc.layers[idx].locked != locked {
+                        before_items.push(crate::document::LayerMetaItem {
+                            layer_id: id,
+                            meta: doc.layers[idx].meta_snapshot(),
+                        });
+                        doc.layers[idx].locked = locked;
+                    }
+                }
+            }
+            if !before_items.is_empty() {
+                doc.push_layers_meta_undo(before_items, limit);
+                doc.revision = doc.revision.saturating_add(1);
+                doc.updated_at_micros = now_micros();
+            }
+            Ok(())
+        })
+    }
+
+    fn set_selected_layers_alpha_lock(&mut self, alpha_lock: bool) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let limit = core.prefs.history_limit as usize;
+            let doc = core.active_doc_mut();
+            let sel_ids = doc.effective_selected_layer_ids();
+            let mut before_items = Vec::new();
+            for id in sel_ids {
+                if let Some(idx) = doc.layer_index(&id) {
+                    if doc.layers[idx].alpha_lock != alpha_lock {
+                        before_items.push(crate::document::LayerMetaItem {
+                            layer_id: id,
+                            meta: doc.layers[idx].meta_snapshot(),
+                        });
+                        doc.layers[idx].alpha_lock = alpha_lock;
+                    }
+                }
+            }
+            if !before_items.is_empty() {
+                doc.push_layers_meta_undo(before_items, limit);
+                doc.revision = doc.revision.saturating_add(1);
+                doc.updated_at_micros = now_micros();
+            }
+            Ok(())
+        })
+    }
+
+    fn set_selected_layers_clipping_mask(&mut self, clipping: bool) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            let limit = core.prefs.history_limit as usize;
+            let doc = core.active_doc_mut();
+            let sel_ids = doc.effective_selected_layer_ids();
+            let mut before_items = Vec::new();
+            for id in sel_ids {
+                if let Some(idx) = doc.layer_index(&id) {
+                    if doc.layers[idx].clipping_mask != clipping {
+                        before_items.push(crate::document::LayerMetaItem {
+                            layer_id: id,
+                            meta: doc.layers[idx].meta_snapshot(),
+                        });
+                        doc.layers[idx].clipping_mask = clipping;
+                    }
+                }
+            }
+            if !before_items.is_empty() {
+                doc.push_layers_meta_undo(before_items, limit);
+                doc.mark_changed(true);
+                doc.sync_dirty_from_revision();
+                core.schedule_thumbnail_refresh();
             }
             Ok(())
         })
@@ -3997,6 +4524,76 @@ impl misarin::Commands for MisaRinEngine {
             // UI displays `AppState.layers` top-to-bottom while `doc.layers` is stored bottom-to-top.
             let doc_from = len - 1 - from_index as usize;
             let doc_to = len - 1 - to_index as usize;
+            let dragged_id = doc.layers[doc_from].id.clone();
+            let sel_ids = doc.effective_selected_layer_ids();
+            let move_multi = sel_ids.len() > 1 && sel_ids.iter().any(|id| id == &dragged_id);
+            if move_multi {
+                let target_id = doc.layers[doc_to].id.clone();
+                let moving_up = doc_to > doc_from;
+                let mut moving = Vec::with_capacity(sel_ids.len());
+                let mut remaining = Vec::with_capacity(len.saturating_sub(sel_ids.len()));
+                let mut target_in_remaining: Option<usize> = None;
+                let mut count_remaining_below_to = 0usize;
+                for (i, layer) in doc.layers.iter().enumerate() {
+                    let is_sel = sel_ids.iter().any(|id| id == &layer.id);
+                    if is_sel {
+                        continue;
+                    }
+                    if layer.id == target_id {
+                        target_in_remaining = Some(remaining.len());
+                    }
+                    if i < doc_to {
+                        count_remaining_below_to += 1;
+                    }
+                    remaining.push(i);
+                }
+                let insert_at = if let Some(pos) = target_in_remaining {
+                    if moving_up { pos + 1 } else { pos }
+                } else {
+                    count_remaining_below_to
+                }
+                .min(remaining.len());
+
+                // Build proposed order of IDs to check whether anything actually changes.
+                let mut proposed_ids = Vec::with_capacity(len);
+                for &idx in &remaining[..insert_at] {
+                    proposed_ids.push(doc.layers[idx].id.as_str());
+                }
+                for l in &doc.layers {
+                    if sel_ids.iter().any(|id| id == &l.id) {
+                        proposed_ids.push(l.id.as_str());
+                    }
+                }
+                for &idx in &remaining[insert_at..] {
+                    proposed_ids.push(doc.layers[idx].id.as_str());
+                }
+                if proposed_ids
+                    .iter()
+                    .zip(doc.layers.iter())
+                    .all(|(&a, b)| a == b.id.as_str())
+                {
+                    return Ok(());
+                }
+
+                doc.push_undo(limit);
+                let old_layers = std::mem::take(&mut doc.layers);
+                let mut kept = Vec::with_capacity(len);
+                for layer in old_layers {
+                    if sel_ids.iter().any(|id| id == &layer.id) {
+                        moving.push(layer);
+                    } else {
+                        kept.push(layer);
+                    }
+                }
+                let mut next = Vec::with_capacity(len);
+                next.extend(kept.drain(..insert_at));
+                next.extend(moving);
+                next.extend(kept);
+                doc.layers = next;
+                doc.mark_changed(true);
+                core.schedule_thumbnail_refresh();
+                return Ok(());
+            }
             doc.push_undo(limit);
             let layer = doc.layers.remove(doc_from);
             doc.layers.insert(doc_to, layer);
@@ -4179,16 +4776,37 @@ impl misarin::Commands for MisaRinEngine {
             };
             let changed = {
                 let doc = core.active_doc_mut();
-                let Some(idx) = doc.layer_index(&layer_id) else {
+                if doc.layer_index(&layer_id).is_none() {
                     return Err(CommandError::new("not_found", "未找到图层"));
+                }
+                let sel_ids = doc.effective_selected_layer_ids();
+                let target_ids = if sel_ids.len() > 1 && layer_id == doc.selected_layer_id {
+                    sel_ids
+                } else {
+                    vec![layer_id.clone()]
                 };
-                if (doc.layers[idx].opacity - clamped).abs() <= 1e-6 {
+                let mut before_items = Vec::new();
+                for tid in &target_ids {
+                    if let Some(idx) = doc.layer_index(tid) {
+                        if (doc.layers[idx].opacity - clamped).abs() > 1e-6 {
+                            before_items.push(crate::document::LayerMetaItem {
+                                layer_id: tid.clone(),
+                                meta: doc.layers[idx].meta_snapshot(),
+                            });
+                            doc.layers[idx].opacity = clamped;
+                        }
+                    }
+                }
+                if before_items.is_empty() {
                     false
                 } else {
-                    let before = doc.layers[idx].meta_snapshot();
-                    doc.layers[idx].opacity = clamped;
-                    doc.push_layer_meta_undo(&layer_id, before, limit);
-                    doc.mark_layer_opacity_changed(&layer_id, true);
+                    let multi = before_items.len() > 1;
+                    doc.push_layers_meta_undo(before_items, limit);
+                    if multi {
+                        doc.mark_changed(true);
+                    } else {
+                        doc.mark_layer_opacity_changed(&layer_id, true);
+                    }
                     doc.sync_dirty_from_revision();
                     true
                 }
@@ -4240,27 +4858,55 @@ impl misarin::Commands for MisaRinEngine {
             } else {
                 1.0
             };
-            let initial_meta = {
+            let initial_items = {
                 let doc = core.active_doc_mut();
-                let Some(idx) = doc.layer_index(&layer_id) else {
+                if doc.layer_index(&layer_id).is_none() {
                     return Err(CommandError::new("not_found", "未找到图层"));
+                }
+                let sel_ids = doc.effective_selected_layer_ids();
+                let target_ids = if sel_ids.len() > 1 && layer_id == doc.selected_layer_id {
+                    sel_ids
+                } else {
+                    vec![layer_id.clone()]
                 };
                 let initial = if !same_tx {
-                    Some(doc.layers[idx].meta_snapshot())
+                    let items: Vec<crate::document::LayerMetaItem> = target_ids
+                        .iter()
+                        .filter_map(|tid| {
+                            doc.layer_index(tid)
+                                .map(|idx| crate::document::LayerMetaItem {
+                                    layer_id: tid.clone(),
+                                    meta: doc.layers[idx].meta_snapshot(),
+                                })
+                        })
+                        .collect();
+                    Some(items)
                 } else {
                     None
                 };
-                if (doc.layers[idx].opacity - ratio).abs() > 1e-6 {
-                    doc.layers[idx].opacity = ratio;
-                    doc.mark_layer_opacity_changed(&layer_id, false);
+                let mut any_changed = false;
+                for tid in &target_ids {
+                    if let Some(idx) = doc.layer_index(tid) {
+                        if (doc.layers[idx].opacity - ratio).abs() > 1e-6 {
+                            doc.layers[idx].opacity = ratio;
+                            any_changed = true;
+                        }
+                    }
+                }
+                if any_changed {
+                    if target_ids.len() > 1 {
+                        doc.mark_changed(false);
+                    } else {
+                        doc.mark_layer_opacity_changed(&layer_id, false);
+                    }
                 }
                 initial
             };
-            if let Some(meta) = initial_meta {
+            if let Some(items) = initial_items {
                 core.pending_opacity_undo = Some(PendingOpacityTransaction {
                     doc_id: active_doc_id,
                     layer_id,
-                    initial_meta: meta,
+                    initial_items: items,
                 });
             }
             Ok(())
@@ -4290,22 +4936,56 @@ impl misarin::Commands for MisaRinEngine {
             let limit = core.prefs.history_limit as usize;
             let committed = {
                 let doc = core.active_doc_mut();
-                let Some(idx) = doc.layer_index(&layer_id) else {
+                if doc.layer_index(&layer_id).is_none() {
                     return Err(CommandError::new("not_found", "未找到图层"));
+                }
+                let initial_items = if let Some(tx) = pending {
+                    tx.initial_items
+                } else {
+                    let sel_ids = doc.effective_selected_layer_ids();
+                    let target_ids = if sel_ids.len() > 1 && layer_id == doc.selected_layer_id {
+                        sel_ids
+                    } else {
+                        vec![layer_id.clone()]
+                    };
+                    target_ids
+                        .into_iter()
+                        .filter_map(|tid| {
+                            doc.layer_index(&tid)
+                                .map(|idx| crate::document::LayerMetaItem {
+                                    layer_id: tid,
+                                    meta: doc.layers[idx].meta_snapshot(),
+                                })
+                        })
+                        .collect()
                 };
-                let before_meta = pending
-                    .map(|tx| tx.initial_meta)
-                    .unwrap_or_else(|| doc.layers[idx].meta_snapshot());
-                let prev_live = doc.layers[idx].opacity;
-                doc.layers[idx].opacity = ratio;
-                if (before_meta.opacity - ratio).abs() > 1e-6 {
-                    doc.push_layer_meta_undo(&layer_id, before_meta, limit);
-                    doc.mark_layer_opacity_changed(&layer_id, true);
+                let mut changed_items = Vec::new();
+                let mut any_live_changed = false;
+                for item in initial_items {
+                    if let Some(idx) = doc.layer_index(&item.layer_id) {
+                        let prev_live = doc.layers[idx].opacity;
+                        doc.layers[idx].opacity = ratio;
+                        if (prev_live - ratio).abs() > 1e-6 {
+                            any_live_changed = true;
+                        }
+                        if (item.meta.opacity - ratio).abs() > 1e-6 {
+                            changed_items.push(item);
+                        }
+                    }
+                }
+                if !changed_items.is_empty() {
+                    let multi = changed_items.len() > 1;
+                    doc.push_layers_meta_undo(changed_items, limit);
+                    if multi {
+                        doc.mark_changed(true);
+                    } else {
+                        doc.mark_layer_opacity_changed(&layer_id, true);
+                    }
                     doc.sync_dirty_from_revision();
                     true
                 } else {
-                    if (prev_live - ratio).abs() > 1e-6 {
-                        doc.mark_layer_opacity_changed(&layer_id, false);
+                    if any_live_changed {
+                        doc.mark_changed(false);
                     }
                     doc.sync_dirty_from_revision();
                     false
@@ -4342,15 +5022,31 @@ impl misarin::Commands for MisaRinEngine {
             let mode_name = actions::blend_mode_name(&mode);
             let changed = {
                 let doc = core.active_doc_mut();
-                let Some(idx) = doc.layer_index(&layer_id) else {
+                if doc.layer_index(&layer_id).is_none() {
                     return Err(CommandError::new("not_found", "未找到图层"));
+                }
+                let sel_ids = doc.effective_selected_layer_ids();
+                let target_ids = if sel_ids.len() > 1 && layer_id == doc.selected_layer_id {
+                    sel_ids
+                } else {
+                    vec![layer_id.clone()]
                 };
-                if doc.layers[idx].blend_mode == mode {
+                let mut before_items = Vec::new();
+                for tid in target_ids {
+                    if let Some(idx) = doc.layer_index(&tid) {
+                        if doc.layers[idx].blend_mode != mode {
+                            before_items.push(crate::document::LayerMetaItem {
+                                layer_id: tid,
+                                meta: doc.layers[idx].meta_snapshot(),
+                            });
+                            doc.layers[idx].blend_mode = mode.clone();
+                        }
+                    }
+                }
+                if before_items.is_empty() {
                     false
                 } else {
-                    let before = doc.layers[idx].meta_snapshot();
-                    doc.layers[idx].blend_mode = mode;
-                    doc.push_layer_meta_undo(&layer_id, before, limit);
+                    doc.push_layers_meta_undo(before_items, limit);
                     doc.mark_changed(true);
                     doc.sync_dirty_from_revision();
                     true
@@ -4383,15 +5079,31 @@ impl misarin::Commands for MisaRinEngine {
             let limit = core.prefs.history_limit as usize;
             let changed = {
                 let doc = core.active_doc_mut();
-                let Some(idx) = doc.layer_index(&layer_id) else {
+                if doc.layer_index(&layer_id).is_none() {
                     return Err(CommandError::new("not_found", "未找到图层"));
+                }
+                let sel_ids = doc.effective_selected_layer_ids();
+                let target_ids = if sel_ids.len() > 1 && layer_id == doc.selected_layer_id {
+                    sel_ids
+                } else {
+                    vec![layer_id.clone()]
                 };
-                if doc.layers[idx].clipping_mask == clipping {
+                let mut before_items = Vec::new();
+                for tid in target_ids {
+                    if let Some(idx) = doc.layer_index(&tid) {
+                        if doc.layers[idx].clipping_mask != clipping {
+                            before_items.push(crate::document::LayerMetaItem {
+                                layer_id: tid,
+                                meta: doc.layers[idx].meta_snapshot(),
+                            });
+                            doc.layers[idx].clipping_mask = clipping;
+                        }
+                    }
+                }
+                if before_items.is_empty() {
                     false
                 } else {
-                    let before = doc.layers[idx].meta_snapshot();
-                    doc.layers[idx].clipping_mask = clipping;
-                    doc.push_layer_meta_undo(&layer_id, before, limit);
+                    doc.push_layers_meta_undo(before_items, limit);
                     doc.mark_changed(true);
                     doc.sync_dirty_from_revision();
                     true
@@ -4423,15 +5135,31 @@ impl misarin::Commands for MisaRinEngine {
                 actions::resolve_layer_target_for_recording(core.active_doc(), &layer_id);
             let limit = core.prefs.history_limit as usize;
             let doc = core.active_doc_mut();
-            let Some(idx) = doc.layer_index(&layer_id) else {
+            if doc.layer_index(&layer_id).is_none() {
                 return Err(CommandError::new("not_found", "未找到图层"));
+            }
+            let sel_ids = doc.effective_selected_layer_ids();
+            let target_ids = if sel_ids.len() > 1 && layer_id == doc.selected_layer_id {
+                sel_ids
+            } else {
+                vec![layer_id.clone()]
             };
-            if doc.layers[idx].locked == locked {
+            let mut before_items = Vec::new();
+            for tid in target_ids {
+                if let Some(idx) = doc.layer_index(&tid) {
+                    if doc.layers[idx].locked != locked {
+                        before_items.push(crate::document::LayerMetaItem {
+                            layer_id: tid,
+                            meta: doc.layers[idx].meta_snapshot(),
+                        });
+                        doc.layers[idx].locked = locked;
+                    }
+                }
+            }
+            if before_items.is_empty() {
                 return Ok(());
             }
-            let before = doc.layers[idx].meta_snapshot();
-            doc.layers[idx].locked = locked;
-            doc.push_layer_meta_undo(&layer_id, before, limit);
+            doc.push_layers_meta_undo(before_items, limit);
             doc.revision = doc.revision.saturating_add(1);
             doc.updated_at_micros = now_micros();
             core.actions.record_command(
@@ -4461,15 +5189,31 @@ impl misarin::Commands for MisaRinEngine {
                 actions::resolve_layer_target_for_recording(core.active_doc(), &layer_id);
             let limit = core.prefs.history_limit as usize;
             let doc = core.active_doc_mut();
-            let Some(idx) = doc.layer_index(&layer_id) else {
+            if doc.layer_index(&layer_id).is_none() {
                 return Err(CommandError::new("not_found", "未找到图层"));
+            }
+            let sel_ids = doc.effective_selected_layer_ids();
+            let target_ids = if sel_ids.len() > 1 && layer_id == doc.selected_layer_id {
+                sel_ids
+            } else {
+                vec![layer_id.clone()]
             };
-            if doc.layers[idx].alpha_lock == alpha_lock {
+            let mut before_items = Vec::new();
+            for tid in target_ids {
+                if let Some(idx) = doc.layer_index(&tid) {
+                    if doc.layers[idx].alpha_lock != alpha_lock {
+                        before_items.push(crate::document::LayerMetaItem {
+                            layer_id: tid,
+                            meta: doc.layers[idx].meta_snapshot(),
+                        });
+                        doc.layers[idx].alpha_lock = alpha_lock;
+                    }
+                }
+            }
+            if before_items.is_empty() {
                 return Ok(());
             }
-            let before = doc.layers[idx].meta_snapshot();
-            doc.layers[idx].alpha_lock = alpha_lock;
-            doc.push_layer_meta_undo(&layer_id, before, limit);
+            doc.push_layers_meta_undo(before_items, limit);
             doc.revision = doc.revision.saturating_add(1);
             doc.updated_at_micros = now_micros();
             core.actions.record_command(

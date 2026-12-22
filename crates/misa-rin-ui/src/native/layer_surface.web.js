@@ -8,6 +8,8 @@ export function mount({ host, props, actions, effect, onCleanup }) {
 
   let press = null;
   let dragged = false;
+  let pendingCollapse = false;
+  let suppressClick = false;
   let editor = null;
   const select = () => { if (!props.selected()) actions.selectRow(); };
   function destination(y) {
@@ -26,14 +28,44 @@ export function mount({ host, props, actions, effect, onCleanup }) {
   function cancelDrag() {
     if (!press) return;
     press = null;
+    pendingCollapse = false;
     if (dragged) actions.setMoveTo(-1);
     button.style.cursor = "pointer";
   }
 
+  button.addEventListener("contextmenu", () => {
+    if (!props.selected()) actions.contextSelectRow();
+  });
   button.addEventListener("pointerdown", (e) => {
     if (e.button !== 0 || !e.isPrimary) return;
-    press = { id: e.pointerId, y: e.clientY, dragAfter: e.pointerType === "touch" ? e.timeStamp + 280 : 0 };
+    const shift = e.shiftKey;
+    const primary = e.metaKey || e.ctrlKey;
     dragged = false;
+    pendingCollapse = false;
+    if (shift) {
+      press = null;
+      suppressClick = true;
+      actions.rangeSelectRow();
+      return;
+    }
+    if (primary) {
+      press = null;
+      suppressClick = true;
+      actions.toggleSelectRow();
+      return;
+    }
+    suppressClick = false;
+    const isTouch = e.pointerType === "touch";
+    if (!isTouch) {
+      if (!props.selected()) {
+        actions.selectRow();
+      } else if (props.multiSelected()) {
+        pendingCollapse = true;
+      }
+    } else if (props.selected() && props.multiSelected()) {
+      pendingCollapse = true;
+    }
+    press = { id: e.pointerId, y: e.clientY, dragAfter: isTouch ? e.timeStamp + 280 : 0 };
     button.setPointerCapture(e.pointerId);
   });
   // Let a normal swipe scroll the stack. Only a held touch takes over from
@@ -52,6 +84,7 @@ export function mount({ host, props, actions, effect, onCleanup }) {
         return;
       }
       dragged = true;
+      pendingCollapse = false;
       select();
       button.style.cursor = "grabbing";
     }
@@ -61,14 +94,38 @@ export function mount({ host, props, actions, effect, onCleanup }) {
     if (press?.id !== e.pointerId) return;
     press = null;
     button.style.cursor = "pointer";
-    if (dragged) moveTo(destination(e.clientY), true);
+    if (dragged) {
+      pendingCollapse = false;
+      moveTo(destination(e.clientY), true);
+    }
   });
   button.addEventListener("pointercancel", cancelDrag);
   button.addEventListener("lostpointercapture", cancelDrag);
   button.addEventListener("pointerenter", () => { button.style.background = "color-mix(in srgb, var(--bern-text-primary) 6%, transparent)"; });
   button.addEventListener("pointerleave", () => { button.style.background = "transparent"; });
-  button.addEventListener("click", (e) => { if (!dragged || !e.detail) select(); });
-  button.addEventListener("dblclick", () => { if (!dragged) rename(); });
+  button.addEventListener("click", (e) => {
+    if (e.shiftKey || e.metaKey || e.ctrlKey || suppressClick) {
+      suppressClick = false;
+      pendingCollapse = false;
+      return;
+    }
+    if (!e.detail) {
+      pendingCollapse = false;
+      if (!props.selected() || props.multiSelected()) actions.selectRow();
+      return;
+    }
+    if (!dragged) {
+      const shouldCollapse = pendingCollapse && e.detail < 2;
+      pendingCollapse = false;
+      if (shouldCollapse || !props.selected()) actions.selectRow();
+    } else {
+      pendingCollapse = false;
+    }
+  });
+  button.addEventListener("dblclick", (e) => {
+    if (e.shiftKey || e.metaKey || e.ctrlKey) return;
+    if (!dragged) rename();
+  });
   button.addEventListener("keydown", (e) => {
     if (e.key === "F2") { e.preventDefault(); select(); rename(); }
     if (e.altKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {

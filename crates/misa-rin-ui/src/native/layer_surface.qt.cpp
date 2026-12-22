@@ -1,12 +1,15 @@
 // Co-located Qt 6 Quick native Layer Row Gesture Surface (`id: layer_surface`).
 //
 // Features:
-// - Transparent gesture overlay over each layer row (left-button only so right-click
-//   context menus pass through to Bern's ContextMenu wrapper).
-// - Single-click selects the row (`actions.select_row`).
+// - Transparent gesture overlay over each layer row (right-click notifies
+//   `actions.context_select_row` when unselected and ignores the event so Bern's
+//   ContextMenu wrapper opens normally).
+// - Modifier-aware selection: Shift (`actions.range_select_row`), Cmd/Ctrl
+//   (`actions.toggle_select_row`), and plain click (`actions.select_row`, deferring
+//   multi-selection collapse until release so selected groups can be dragged together).
 // - Vertical drag computes target row index (`actions.set_move_to`) and commits on release
 //   (`actions.reorder` + reset `move_to` to -1).
-// - Double-click opens a native `QInputDialog` to rename the layer, syncing
+// - Unmodified double-click opens a native `QInputDialog` to rename the layer, syncing
 //   `actions.set_rename_open(true/false)` and committing trimmed non-empty names via
 //   `actions.set_layer_name`.
 //
@@ -17,7 +20,7 @@ class LayerSurfaceItem final : public QQuickItem {
 public:
     LayerSurfaceItem(Props props, Actions actions, QQuickItem* parent = nullptr)
         : QQuickItem(parent), m_props(std::move(props)), m_actions(std::move(actions)) {
-        setAcceptedMouseButtons(Qt::LeftButton);
+        setAcceptedMouseButtons(Qt::LeftButton | Qt::RightButton);
         setAcceptHoverEvents(true);
         setCursor(Qt::PointingHandCursor);
 
@@ -51,18 +54,58 @@ protected:
     }
 
     void mousePressEvent(QMouseEvent* event) override {
-        if (!event || event->button() != Qt::LeftButton) {
+        if (!event) {
+            QQuickItem::mousePressEvent(event);
+            return;
+        }
+        if (event->button() == Qt::RightButton) {
+            if (m_tooltip) {
+                m_tooltip->setProperty("visible", false);
+            }
+            if (!m_props.selected() && m_actions.context_select_row) {
+                m_actions.context_select_row();
+            }
+            event->ignore();
+            return;
+        }
+        if (event->button() != Qt::LeftButton) {
             QQuickItem::mousePressEvent(event);
             return;
         }
         if (m_tooltip) {
             m_tooltip->setProperty("visible", false);
         }
+        Qt::KeyboardModifiers mods = event->modifiers();
+        bool shift = mods.testFlag(Qt::ShiftModifier);
+        // Qt maps Command on macOS and Control on Windows/Linux to Qt::ControlModifier.
+        bool primary = mods.testFlag(Qt::ControlModifier);
+        m_dragging = false;
+        m_dragMoved = false;
+        m_pendingCollapse = false;
+        m_doubleClicked = false;
+        if (shift) {
+            if (m_actions.range_select_row) {
+                m_actions.range_select_row();
+            }
+            event->accept();
+            return;
+        }
+        if (primary) {
+            if (m_actions.toggle_select_row) {
+                m_actions.toggle_select_row();
+            }
+            event->accept();
+            return;
+        }
         m_dragging = true;
         m_startLocalY = event->position().y();
         m_startSceneY = event->scenePosition().y();
-        if (!m_props.selected() && m_actions.select_row) {
-            m_actions.select_row();
+        if (!m_props.selected()) {
+            if (m_actions.select_row) {
+                m_actions.select_row();
+            }
+        } else if (m_props.multi_selected()) {
+            m_pendingCollapse = true;
         }
         event->accept();
     }
@@ -73,13 +116,17 @@ protected:
             return;
         }
         double dy = event->scenePosition().y() - m_startSceneY;
+        if (!m_dragMoved && std::fabs(dy) >= 4.0) {
+            m_dragMoved = true;
+            m_pendingCollapse = false;
+        }
         double h = std::max(1.0, height());
         double relY = m_startLocalY + dy;
         int64_t offset = static_cast<int64_t>(std::floor(relY / h));
         int64_t row = m_props.row_index();
         int64_t maxIdx = std::max<int64_t>(0, m_props.row_count() - 1);
         int64_t target = std::clamp<int64_t>(row + offset, 0, maxIdx);
-        int64_t nextMoveTo = (std::fabs(dy) < 4.0 || target == row) ? -1 : target;
+        int64_t nextMoveTo = (!m_dragMoved || target == row) ? -1 : target;
         if (m_actions.set_move_to) {
             m_actions.set_move_to(nextMoveTo);
         }
@@ -91,13 +138,20 @@ protected:
             QQuickItem::mouseReleaseEvent(event);
             return;
         }
+        bool shouldCollapse = m_pendingCollapse && !m_dragMoved && !m_doubleClicked;
         m_dragging = false;
+        m_dragMoved = false;
+        m_pendingCollapse = false;
         if (m_props.move_to() >= 0) {
             if (m_actions.reorder) {
                 m_actions.reorder();
             }
             if (m_actions.set_move_to) {
                 m_actions.set_move_to(-1);
+            }
+        } else if (shouldCollapse) {
+            if (m_actions.select_row) {
+                m_actions.select_row();
             }
         }
         event->accept();
@@ -106,6 +160,8 @@ protected:
     void mouseUngrabEvent() override {
         if (m_dragging) {
             m_dragging = false;
+            m_dragMoved = false;
+            m_pendingCollapse = false;
             if (m_actions.set_move_to) {
                 m_actions.set_move_to(-1);
             }
@@ -118,7 +174,27 @@ protected:
             QQuickItem::mouseDoubleClickEvent(event);
             return;
         }
+        Qt::KeyboardModifiers mods = event->modifiers();
+        bool shift = mods.testFlag(Qt::ShiftModifier);
+        bool primary = mods.testFlag(Qt::ControlModifier);
         m_dragging = false;
+        m_dragMoved = false;
+        m_pendingCollapse = false;
+        if (shift) {
+            if (m_actions.range_select_row) {
+                m_actions.range_select_row();
+            }
+            event->accept();
+            return;
+        }
+        if (primary) {
+            if (m_actions.toggle_select_row) {
+                m_actions.toggle_select_row();
+            }
+            event->accept();
+            return;
+        }
+        m_doubleClicked = true;
         if (m_props.move_to() >= 0 && m_actions.set_move_to) {
             m_actions.set_move_to(-1);
         }
@@ -166,6 +242,9 @@ private:
     Props m_props;
     Actions m_actions;
     bool m_dragging = false;
+    bool m_dragMoved = false;
+    bool m_pendingCollapse = false;
+    bool m_doubleClicked = false;
     double m_startLocalY = 0.0;
     double m_startSceneY = 0.0;
     QString m_tooltipText;
@@ -182,6 +261,7 @@ inline QQuickItem* build(Props const& props, Actions const& actions, Theme const
         QString name = props.layer_name();
         QString hint = props.hint();
         (void)props.selected();
+        (void)props.multi_selected();
         (void)props.row_index();
         (void)props.row_count();
         (void)props.rename_open();

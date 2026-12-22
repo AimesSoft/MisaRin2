@@ -614,11 +614,18 @@ pub struct LayerMetaSnapshot {
     pub blend_mode: BlendMode,
 }
 
-/// Bidirectional lightweight delta for layer metadata edits (visibility, opacity, blend mode, clipping, name, lock).
+/// Single layer metadata item inside a `LayerMetaDelta` batch.
 #[derive(Clone, Debug)]
-pub struct LayerMetaDelta {
+pub struct LayerMetaItem {
     pub layer_id: String,
     pub meta: LayerMetaSnapshot,
+}
+
+/// Bidirectional lightweight delta for layer metadata edits (visibility, opacity, blend mode, clipping, name, lock).
+/// Supports both single-layer and multi-selected batch edits as one atomic undo step.
+#[derive(Clone, Debug)]
+pub struct LayerMetaDelta {
+    pub items: Vec<LayerMetaItem>,
     pub revision: u64,
 }
 
@@ -1080,6 +1087,8 @@ pub struct HistorySnapshot {
     pub height: u32,
     pub layers: Vec<LayerHistoryData>,
     pub selected_layer_id: String,
+    pub selected_layer_ids: Vec<String>,
+    pub layer_selection_anchor_id: Option<String>,
     pub selection_mask: Option<Arc<Vec<u8>>>,
     pub perspective: PerspectiveGuide,
     pub revision: u64,
@@ -1103,17 +1112,27 @@ pub struct LayerHistoryData {
     pub vector_strokes: Option<Arc<Vec<Vec<[f32; 2]>>>>,
 }
 
-/// Zero-copy live preview state while dragging a layer with `CanvasTool::LayerAdjust`.
+/// Zero-copy live preview state while dragging one or more layers with `CanvasTool::LayerAdjust`.
 #[derive(Clone, Debug)]
 pub struct LayerAdjustPreview {
+    /// Primary layer id (also used for single-layer tier-cache fast path).
     pub layer_id: String,
+    /// All participating layer ids (always non-empty).
+    pub layer_ids: Vec<String>,
     pub dx: i32,
     pub dy: i32,
-    /// Tight non-transparent pixel bounding box at `(dx = 0, dy = 0)` as half-open `(x0, y0, x1, y1)`.
+    /// Tight non-transparent pixel bounding box union at `(dx = 0, dy = 0)` as half-open `(x0, y0, x1, y1)`.
     pub content_bounds: Option<(i32, i32, i32, i32)>,
     /// Previously dirtied canvas rectangle as half-open `(x0, y0, x1, y1)`.
     pub last_dirty_rect: Option<(i32, i32, i32, i32)>,
     pub crop_outside: bool,
+}
+
+impl LayerAdjustPreview {
+    #[inline]
+    pub fn contains_layer(&self, layer_id: &str) -> bool {
+        self.layer_ids.iter().any(|id| id == layer_id)
+    }
 }
 
 /// Real-pixel live preview state for an active manga text editing/creation session.
@@ -1405,6 +1424,8 @@ pub struct LiveDocument {
     pub dirty: bool,
     pub layers: Vec<LiveLayer>,
     pub selected_layer_id: String,
+    pub selected_layer_ids: Vec<String>,
+    pub layer_selection_anchor_id: Option<String>,
     pub selection_mask: Option<Arc<Vec<u8>>>,
     selection_cache: Mutex<SelectionCache>,
     pub selection_preview: Option<SelectionPreviewOverlay>,
@@ -1547,6 +1568,8 @@ impl LiveDocument {
             updated_at_micros: now,
             dirty: false,
             layers: vec![bg, top],
+            selected_layer_ids: vec![selected_layer_id.clone()],
+            layer_selection_anchor_id: Some(selected_layer_id.clone()),
             selected_layer_id,
             selection_mask: None,
             selection_cache: Mutex::new(SelectionCache::default()),
@@ -1710,6 +1733,8 @@ impl LiveDocument {
             updated_at_micros: project.updated_at_micros,
             dirty: false,
             layers,
+            selected_layer_ids: vec![selected_layer_id.clone()],
+            layer_selection_anchor_id: Some(selected_layer_id.clone()),
             selected_layer_id,
             selection_mask: None,
             selection_cache: Mutex::new(SelectionCache::default()),
@@ -2152,6 +2177,8 @@ impl LiveDocument {
                 })
                 .collect(),
             selected_layer_id: self.selected_layer_id.clone(),
+            selected_layer_ids: self.effective_selected_layer_ids(),
+            layer_selection_anchor_id: self.layer_selection_anchor_id.clone(),
             selection_mask: self.selection_mask.clone(),
             perspective: sanitize_perspective_guide(&self.perspective),
             revision: self.history_revision,
@@ -2173,12 +2200,25 @@ impl LiveDocument {
         before_meta: LayerMetaSnapshot,
         history_limit: usize,
     ) {
+        self.push_layers_meta_undo(
+            vec![LayerMetaItem {
+                layer_id: layer_id.to_string(),
+                meta: before_meta,
+            }],
+            history_limit,
+        );
+    }
+
+    /// Push a batched lightweight layer metadata delta for one or more layers as a single undo step.
+    pub fn push_layers_meta_undo(&mut self, items: Vec<LayerMetaItem>, history_limit: usize) {
+        if items.is_empty() {
+            return;
+        }
         if self.tile_undo_recorder.is_some() {
             let _ = self.commit_tile_undo(history_limit);
         }
         let delta = LayerMetaDelta {
-            layer_id: layer_id.to_string(),
-            meta: before_meta,
+            items,
             revision: self.history_revision,
         };
         self.push_history_entry(HistoryEntry::LayerMeta(delta), history_limit);
@@ -2850,36 +2890,48 @@ impl LiveDocument {
         Ok(delta)
     }
 
-    /// In-place swap a lightweight `LayerMetaDelta` with the target layer's metadata without
-    /// cloning pixel buffers or invalidating unchanged caches.
+    /// In-place swap a lightweight `LayerMetaDelta` (single or batch) without cloning pixel buffers.
     fn apply_layer_meta_delta(
         &mut self,
         mut delta: LayerMetaDelta,
     ) -> Result<LayerMetaDelta, LayerMetaDelta> {
-        let Some(idx) = self.layer_index(&delta.layer_id) else {
+        if delta.items.is_empty() {
             return Err(delta);
-        };
-        let opacity_changed = (self.layers[idx].opacity - delta.meta.opacity).abs() > 1e-6;
-        let visible_changed = self.layers[idx].visible != delta.meta.visible;
-        let clipping_changed = self.layers[idx].clipping_mask != delta.meta.clipping_mask;
-        let blend_changed = self.layers[idx].blend_mode != delta.meta.blend_mode;
+        }
+        let mut indices = Vec::with_capacity(delta.items.len());
+        for item in &delta.items {
+            let Some(idx) = self.layer_index(&item.layer_id) else {
+                return Err(delta);
+            };
+            indices.push(idx);
+        }
+        let mut any_opacity_changed = false;
+        let mut any_visual_changed = false;
+        for (item, idx) in delta.items.iter_mut().zip(indices.into_iter()) {
+            let opacity_changed = (self.layers[idx].opacity - item.meta.opacity).abs() > 1e-6;
+            let visible_changed = self.layers[idx].visible != item.meta.visible;
+            let clipping_changed = self.layers[idx].clipping_mask != item.meta.clipping_mask;
+            let blend_changed = self.layers[idx].blend_mode != item.meta.blend_mode;
+            any_opacity_changed |= opacity_changed;
+            any_visual_changed |= visible_changed || clipping_changed || blend_changed;
 
-        std::mem::swap(&mut self.layers[idx].name, &mut delta.meta.name);
-        std::mem::swap(&mut self.layers[idx].visible, &mut delta.meta.visible);
-        std::mem::swap(&mut self.layers[idx].opacity, &mut delta.meta.opacity);
-        std::mem::swap(&mut self.layers[idx].locked, &mut delta.meta.locked);
-        std::mem::swap(&mut self.layers[idx].alpha_lock, &mut delta.meta.alpha_lock);
-        std::mem::swap(
-            &mut self.layers[idx].clipping_mask,
-            &mut delta.meta.clipping_mask,
-        );
-        std::mem::swap(&mut self.layers[idx].blend_mode, &mut delta.meta.blend_mode);
+            std::mem::swap(&mut self.layers[idx].name, &mut item.meta.name);
+            std::mem::swap(&mut self.layers[idx].visible, &mut item.meta.visible);
+            std::mem::swap(&mut self.layers[idx].opacity, &mut item.meta.opacity);
+            std::mem::swap(&mut self.layers[idx].locked, &mut item.meta.locked);
+            std::mem::swap(&mut self.layers[idx].alpha_lock, &mut item.meta.alpha_lock);
+            std::mem::swap(
+                &mut self.layers[idx].clipping_mask,
+                &mut item.meta.clipping_mask,
+            );
+            std::mem::swap(&mut self.layers[idx].blend_mode, &mut item.meta.blend_mode);
+        }
         std::mem::swap(&mut self.history_revision, &mut delta.revision);
 
-        if visible_changed || clipping_changed || blend_changed {
+        if any_visual_changed || (any_opacity_changed && delta.items.len() > 1) {
             self.mark_changed(false);
-        } else if opacity_changed {
-            self.mark_layer_opacity_changed(&delta.layer_id, false);
+        } else if any_opacity_changed {
+            self.mark_layer_opacity_changed(&delta.items[0].layer_id, false);
         } else {
             self.revision = self.revision.saturating_add(1);
             self.updated_at_micros = now_micros();
@@ -3808,6 +3860,9 @@ impl LiveDocument {
             })
             .collect();
         self.selected_layer_id = snap.selected_layer_id;
+        self.selected_layer_ids = snap.selected_layer_ids;
+        self.layer_selection_anchor_id = snap.layer_selection_anchor_id;
+        self.normalize_layer_selection();
         self.selection_mask = snap.selection_mask;
         self.perspective = sanitize_perspective_guide(&snap.perspective);
         self.history_revision = snap.revision;
@@ -4048,7 +4103,7 @@ impl LiveDocument {
                     top: tp.bitmap.top + tp.drag_dy,
                 }
             } else if let Some(adj) = layer_adjust_preview.as_ref() {
-                if adj.layer_id == l.id {
+                if adj.contains_layer(&l.id) {
                     LayerPixelSource::AdjustOffset {
                         pixels: l.pixels.as_slice(),
                         overflow: l.overflow.as_ref(),
@@ -4065,7 +4120,7 @@ impl LiveDocument {
                 LayerPixelSource::Direct(l.pixels.as_slice())
             }
         } else if let Some(adj) = layer_adjust_preview.as_ref() {
-            if adj.layer_id == l.id {
+            if adj.contains_layer(&l.id) {
                 LayerPixelSource::AdjustOffset {
                     pixels: l.pixels.as_slice(),
                     overflow: l.overflow.as_ref(),
@@ -4443,16 +4498,14 @@ impl LiveDocument {
             let use_parallel = parallel_dirty_region(dirty_w, dirty_h);
             let row_stride = w * 4;
 
-            // Check whether any active preview targets a non-selected layer (fallback to full walk).
-            let preview_on_other_layer = self
-                .layer_adjust_preview
+            // Check whether any active preview targets a non-selected layer or multiple layers (fallback to full walk).
+            let preview_on_other_layer = self.layer_adjust_preview.as_ref().is_some_and(|adj| {
+                adj.layer_ids.len() > 1 || adj.layer_id != self.selected_layer_id
+            }) || self
+                .active_text_preview
                 .as_ref()
-                .is_some_and(|adj| adj.layer_id != self.selected_layer_id)
-                || self
-                    .active_text_preview
-                    .as_ref()
-                    .and_then(|tp| tp.editing_layer_id.as_deref())
-                    .is_some_and(|id| id != self.selected_layer_id)
+                .and_then(|tp| tp.editing_layer_id.as_deref())
+                .is_some_and(|id| id != self.selected_layer_id)
                 || self.layers.iter().any(|l| {
                     l.id != self.selected_layer_id
                         && l.scene_3d
@@ -6344,7 +6397,7 @@ impl LiveDocument {
         let w = self.width as i32;
         let h = self.height as i32;
         let r = radius.clamp(2.0, 250.0);
-        let strength = strength.clamp(0.01, 1.0);
+        let strength = strength.clamp(0.002, 1.0);
         let softness = softness.clamp(0.0, 1.0);
         let dx = curr.x - prev.x;
         let dy = curr.y - prev.y;
@@ -6445,7 +6498,7 @@ impl LiveDocument {
         let w = self.width as i32;
         let h = self.height as i32;
         let r = radius.clamp(2.0, 250.0);
-        let strength = strength.clamp(0.01, 1.0);
+        let strength = strength.clamp(0.002, 1.0);
         let softness = softness.clamp(0.0, 1.0);
         let mix = mix.clamp(0.0, 1.0);
         let dx = curr.x - prev.x;
@@ -7592,19 +7645,62 @@ impl LiveDocument {
     }
 
     pub fn paint_selection_segment(&mut self, from: Point2, to: Point2, radius: f64, erase: bool) {
-        let dist = from.distance(to);
-        let r = radius.max(0.5);
-        let spacing = (r * 0.35).max(1.0);
-        if dist <= 1e-4 {
-            self.paint_selection_circle(to.x, to.y, r, erase);
+        self.paint_selection_tapered_segment(from, to, radius, radius, erase);
+    }
+
+    pub fn paint_selection_tapered_segment(
+        &mut self,
+        from: Point2,
+        to: Point2,
+        r0: f64,
+        r1: f64,
+        erase: bool,
+    ) {
+        let w = self.width as usize;
+        let h = self.height as usize;
+        if w == 0 || h == 0 {
             return;
         }
+        if erase && self.selection_mask.is_none() {
+            return;
+        }
+        let r0 = r0.max(0.5);
+        let r1 = r1.max(0.5);
+        let dist = from.distance(to);
+        if dist <= 1e-4 {
+            self.paint_selection_circle(to.x, to.y, r1, erase);
+            return;
+        }
+        let mask_arc = self
+            .selection_mask
+            .get_or_insert_with(|| Arc::new(vec![0u8; w * h]));
+        let mask = Arc::make_mut(mask_arc);
+        let val = if erase { 0u8 } else { 1u8 };
+        let r_min = r0.min(r1);
+        let spacing = (r_min * 0.30).clamp(0.5, 4.0);
         let steps = (dist / spacing).ceil().max(1.0) as usize;
         for i in 1..=steps {
             let t = i as f64 / steps as f64;
             let p = from.lerp(to, t);
-            self.paint_selection_circle(p.x, p.y, r, erase);
+            let r = (r0 + (r1 - r0) * t).max(0.5);
+            let min_x = ((p.x - r).floor() as i32).clamp(0, w as i32 - 1) as usize;
+            let max_x = ((p.x + r).ceil() as i32).clamp(0, w as i32 - 1) as usize;
+            let min_y = ((p.y - r).floor() as i32).clamp(0, h as i32 - 1) as usize;
+            let max_y = ((p.y + r).ceil() as i32).clamp(0, h as i32 - 1) as usize;
+            let r_sq = r * r;
+            for y in min_y..=max_y {
+                let dy = y as f64 - p.y;
+                let row = y * w;
+                for x in min_x..=max_x {
+                    let dx = x as f64 - p.x;
+                    if dx * dx + dy * dy <= r_sq {
+                        mask[row + x] = val;
+                    }
+                }
+            }
         }
+        self.invalidate_selection_cache();
+        self.mark_overlay_changed();
     }
 
     pub fn set_selection_rect(&mut self, a: Point2, b: Point2, ellipse: bool, additive: bool) {
@@ -8545,22 +8641,48 @@ impl LiveDocument {
     // Zero-Copy Layer Adjust Preview & Commit
     // -------------------------------------------------------------------------
 
-    /// Start zero-copy `LayerAdjust` drag preview on `layer_id` without allocating or moving pixels.
+    /// Start zero-copy `LayerAdjust` drag preview on a single `layer_id` without allocating or moving pixels.
     pub fn begin_layer_adjust_preview(&mut self, layer_id: &str, crop_outside: bool) -> bool {
-        let Some(idx) = self.layer_index(layer_id) else {
-            return false;
-        };
-        if self.layers[idx].locked {
-            return false;
-        }
-        let content_bounds = if !crop_outside {
-            if let Some(ov) = self.layers[idx].overflow.as_ref() {
-                Some((
-                    ov.origin_x,
-                    ov.origin_y,
-                    ov.origin_x + ov.width as i32,
-                    ov.origin_y + ov.height as i32,
-                ))
+        self.begin_layers_adjust_preview(&[layer_id.to_string()], crop_outside)
+    }
+
+    /// Start zero-copy `LayerAdjust` drag preview on one or more layers simultaneously.
+    pub fn begin_layers_adjust_preview(
+        &mut self,
+        layer_ids: &[String],
+        crop_outside: bool,
+    ) -> bool {
+        let mut valid_ids = Vec::new();
+        let mut union_bounds: Option<(i32, i32, i32, i32)> = None;
+        for id in layer_ids {
+            if valid_ids.iter().any(|existing| existing == id) {
+                continue;
+            }
+            let Some(idx) = self.layer_index(id) else {
+                continue;
+            };
+            if self.layers[idx].locked || self.layers[idx].scene_3d.is_some() {
+                continue;
+            }
+            let bounds = if !crop_outside {
+                if let Some(ov) = self.layers[idx].overflow.as_ref() {
+                    Some((
+                        ov.origin_x,
+                        ov.origin_y,
+                        ov.origin_x + ov.width as i32,
+                        ov.origin_y + ov.height as i32,
+                    ))
+                } else {
+                    self.non_transparent_bounds(&self.layers[idx].pixels)
+                        .map(|r| {
+                            (
+                                r.left.floor() as i32,
+                                r.top.floor() as i32,
+                                r.right.ceil() as i32,
+                                r.bottom.ceil() as i32,
+                            )
+                        })
+                }
             } else {
                 self.non_transparent_bounds(&self.layers[idx].pixels)
                     .map(|r| {
@@ -8571,24 +8693,23 @@ impl LiveDocument {
                             r.bottom.ceil() as i32,
                         )
                     })
-            }
-        } else {
-            self.non_transparent_bounds(&self.layers[idx].pixels)
-                .map(|r| {
-                    (
-                        r.left.floor() as i32,
-                        r.top.floor() as i32,
-                        r.right.ceil() as i32,
-                        r.bottom.ceil() as i32,
-                    )
-                })
+            };
+            union_bounds = union_i32_rect(union_bounds, bounds);
+            valid_ids.push(id.clone());
+        }
+        let Some(primary_id) = valid_ids.first().cloned() else {
+            return false;
         };
+        if valid_ids.len() > 1 {
+            self.invalidate_tier_cache();
+        }
         self.layer_adjust_preview = Some(LayerAdjustPreview {
-            layer_id: layer_id.to_string(),
+            layer_id: primary_id,
+            layer_ids: valid_ids,
             dx: 0,
             dy: 0,
-            content_bounds,
-            last_dirty_rect: content_bounds,
+            content_bounds: union_bounds,
+            last_dirty_rect: union_bounds,
             crop_outside,
         });
         true
@@ -8604,6 +8725,7 @@ impl LiveDocument {
         }
         prev.dx = dx;
         prev.dy = dy;
+        let multi = prev.layer_ids.len() > 1;
         let layer_id = prev.layer_id.clone();
         let old_rect = prev.last_dirty_rect;
         let new_rect = prev
@@ -8613,22 +8735,28 @@ impl LiveDocument {
 
         match union_i32_rect(old_rect, new_rect) {
             Some((ux0, uy0, ux1, uy1)) => {
+                if multi {
+                    self.invalidate_tier_cache();
+                }
                 self.mark_layer_changed_rect(&layer_id, ux0, uy0, ux1, uy1, false);
             }
             None => {
-                // Empty transparent layer: nothing visible moves.
+                // Empty transparent layers: nothing visible moves.
                 self.mark_overlay_changed();
             }
         }
         true
     }
 
-    /// Cancel zero-copy `LayerAdjust` preview and restore the layer's original appearance.
+    /// Cancel zero-copy `LayerAdjust` preview and restore the layers' original appearance.
     pub fn cancel_layer_adjust_preview(&mut self) -> bool {
         let Some(prev) = self.layer_adjust_preview.take() else {
             return false;
         };
         if prev.dx != 0 || prev.dy != 0 {
+            if prev.layer_ids.len() > 1 {
+                self.invalidate_tier_cache();
+            }
             if let Some((ux0, uy0, ux1, uy1)) =
                 union_i32_rect(prev.last_dirty_rect, prev.content_bounds)
             {
@@ -8641,8 +8769,8 @@ impl LiveDocument {
         true
     }
 
-    /// Commit a non-zero `LayerAdjust` preview once on pointer-up:
-    /// pushes 1 clean Undo snapshot, writes translated pixels & overflow once,
+    /// Commit a non-zero `LayerAdjust` preview once on pointer-up across all participating layers:
+    /// pushes 1 clean Undo snapshot, writes translated pixels & overflow once per layer,
     /// translates editable text metadata (`layer.text.origin_x/y`), and marks `thumb_dirty`.
     pub fn commit_layer_adjust_preview(&mut self, history_limit: usize) -> bool {
         let Some(prev) = self.layer_adjust_preview.take() else {
@@ -8651,83 +8779,95 @@ impl LiveDocument {
         if prev.dx == 0 && prev.dy == 0 {
             return false;
         }
-        let Some(idx) = self.layer_index(&prev.layer_id) else {
+        let target_indices: Vec<usize> = prev
+            .layer_ids
+            .iter()
+            .filter_map(|id| self.layer_index(id))
+            .filter(|&idx| !self.layers[idx].locked && self.layers[idx].scene_3d.is_none())
+            .collect();
+        if target_indices.is_empty() {
             return false;
-        };
-        // Push clean pre-move snapshot before mutating pixels, overflow, or text origin.
+        }
+        // Push 1 clean pre-move snapshot before mutating pixels, overflow, or text origin.
         self.push_undo(history_limit);
 
         let w = self.width as i32;
         let h = self.height as i32;
         let dx = prev.dx;
         let dy = prev.dy;
-        let mut moved = vec![0u32; (w as usize) * (h as usize)];
 
-        if !prev.crop_outside {
-            let ov = self.layers[idx]
-                .overflow
-                .clone()
-                .unwrap_or(LayerOverflowBuffer {
-                    origin_x: 0,
-                    origin_y: 0,
-                    width: self.width,
-                    height: self.height,
-                    pixels: self.layers[idx].pixels.clone(),
+        for idx in target_indices {
+            let mut moved = vec![0u32; (w as usize) * (h as usize)];
+
+            if !prev.crop_outside {
+                let ov = self.layers[idx]
+                    .overflow
+                    .clone()
+                    .unwrap_or(LayerOverflowBuffer {
+                        origin_x: 0,
+                        origin_y: 0,
+                        width: self.width,
+                        height: self.height,
+                        pixels: self.layers[idx].pixels.clone(),
+                    });
+                let new_ox = ov.origin_x + dx;
+                let new_oy = ov.origin_y + dy;
+                let ow = ov.width as i32;
+                let oh = ov.height as i32;
+                for y in 0..oh {
+                    let ny = y + new_oy;
+                    if ny < 0 || ny >= h {
+                        continue;
+                    }
+                    let src_row = (y as usize) * (ow as usize);
+                    let dst_row = (ny as usize) * (w as usize);
+                    for x in 0..ow {
+                        let nx = x + new_ox;
+                        if nx < 0 || nx >= w {
+                            continue;
+                        }
+                        moved[dst_row + (nx as usize)] = ov.pixels[src_row + (x as usize)];
+                    }
+                }
+                self.layers[idx].set_pixels_owned(moved);
+                self.layers[idx].overflow = Some(LayerOverflowBuffer {
+                    origin_x: new_ox,
+                    origin_y: new_oy,
+                    width: ov.width,
+                    height: ov.height,
+                    pixels: ov.pixels,
                 });
-            let new_ox = ov.origin_x + dx;
-            let new_oy = ov.origin_y + dy;
-            let ow = ov.width as i32;
-            let oh = ov.height as i32;
-            for y in 0..oh {
-                let ny = y + new_oy;
-                if ny < 0 || ny >= h {
-                    continue;
-                }
-                let src_row = (y as usize) * (ow as usize);
-                let dst_row = (ny as usize) * (w as usize);
-                for x in 0..ow {
-                    let nx = x + new_ox;
-                    if nx < 0 || nx >= w {
+            } else {
+                let src = self.layers[idx].pixels.clone();
+                for y in 0..h {
+                    let ny = y + dy;
+                    if ny < 0 || ny >= h {
                         continue;
                     }
-                    moved[dst_row + (nx as usize)] = ov.pixels[src_row + (x as usize)];
-                }
-            }
-            self.layers[idx].set_pixels_owned(moved);
-            self.layers[idx].overflow = Some(LayerOverflowBuffer {
-                origin_x: new_ox,
-                origin_y: new_oy,
-                width: ov.width,
-                height: ov.height,
-                pixels: ov.pixels,
-            });
-        } else {
-            let src = self.layers[idx].pixels.clone();
-            for y in 0..h {
-                let ny = y + dy;
-                if ny < 0 || ny >= h {
-                    continue;
-                }
-                let src_row = (y as usize) * (w as usize);
-                let dst_row = (ny as usize) * (w as usize);
-                for x in 0..w {
-                    let nx = x + dx;
-                    if nx < 0 || nx >= w {
-                        continue;
+                    let src_row = (y as usize) * (w as usize);
+                    let dst_row = (ny as usize) * (w as usize);
+                    for x in 0..w {
+                        let nx = x + dx;
+                        if nx < 0 || nx >= w {
+                            continue;
+                        }
+                        moved[dst_row + (nx as usize)] = src[src_row + (x as usize)];
                     }
-                    moved[dst_row + (nx as usize)] = src[src_row + (x as usize)];
                 }
+                self.layers[idx].set_pixels_owned(moved);
+                self.layers[idx].overflow = None;
             }
-            self.layers[idx].set_pixels_owned(moved);
-            self.layers[idx].overflow = None;
-        }
 
-        if let Some(td) = self.layers[idx].text.as_mut() {
-            td.origin_x += dx as f32;
-            td.origin_y += dy as f32;
+            if let Some(td) = self.layers[idx].text.as_mut() {
+                td.origin_x += dx as f32;
+                td.origin_y += dy as f32;
+            }
+            self.layers[idx].thumb_dirty = true;
         }
-        self.layers[idx].thumb_dirty = true;
-        if let Some((ux0, uy0, ux1, uy1)) =
+        if prev.layer_ids.len() > 1 {
+            self.invalidate_tier_cache();
+            self.mark_changed(true);
+        } else if let Some((ux0, uy0, ux1, uy1)) =
             union_i32_rect(prev.last_dirty_rect, prev.content_bounds)
         {
             self.mark_layer_changed_rect(&prev.layer_id, ux0, uy0, ux1, uy1, true);
@@ -9144,10 +9284,201 @@ impl LiveDocument {
         None
     }
 
+    /// Effective selected layer IDs in bottom-to-top document order.
+    /// Self-heals if `selected_layer_id` was reassigned directly by legacy code paths.
+    pub fn effective_selected_layer_ids(&self) -> Vec<String> {
+        if self.layers.is_empty() {
+            return Vec::new();
+        }
+        let primary_valid = self.layer_index(&self.selected_layer_id).is_some();
+        let primary_id = if primary_valid {
+            self.selected_layer_id.as_str()
+        } else {
+            self.layers.last().unwrap().id.as_str()
+        };
+        let contains_primary = self.selected_layer_ids.iter().any(|id| id == primary_id);
+        if !contains_primary {
+            return vec![primary_id.to_string()];
+        }
+        let mut out = Vec::with_capacity(self.selected_layer_ids.len().max(1));
+        for l in &self.layers {
+            if self.selected_layer_ids.iter().any(|id| id == &l.id) {
+                out.push(l.id.clone());
+            }
+        }
+        if out.is_empty() {
+            out.push(primary_id.to_string());
+        }
+        out
+    }
+
+    pub fn is_layer_selected(&self, layer_id: &str) -> bool {
+        if layer_id == self.selected_layer_id {
+            return self.layer_index(layer_id).is_some();
+        }
+        let primary_in_list = self
+            .selected_layer_ids
+            .iter()
+            .any(|id| id == &self.selected_layer_id);
+        if !primary_in_list {
+            return false;
+        }
+        self.selected_layer_ids.iter().any(|id| id == layer_id)
+            && self.layer_index(layer_id).is_some()
+    }
+
+    pub fn normalize_layer_selection(&mut self) {
+        if self.layers.is_empty() {
+            self.selected_layer_id.clear();
+            self.selected_layer_ids.clear();
+            self.layer_selection_anchor_id = None;
+            return;
+        }
+        if self.layer_index(&self.selected_layer_id).is_none() {
+            self.selected_layer_id = self.layers.last().unwrap().id.clone();
+        }
+        let eff = self.effective_selected_layer_ids();
+        self.selected_layer_ids = eff;
+        if let Some(anchor) = self.layer_selection_anchor_id.as_deref() {
+            if self.layer_index(anchor).is_none() {
+                self.layer_selection_anchor_id = Some(self.selected_layer_id.clone());
+            }
+        } else {
+            self.layer_selection_anchor_id = Some(self.selected_layer_id.clone());
+        }
+    }
+
+    /// Replace selection with a single layer and reset the range-selection anchor.
+    pub fn set_single_selected_layer(&mut self, layer_id: String) -> bool {
+        if self.layer_index(&layer_id).is_none() {
+            return false;
+        }
+        let eff = self.effective_selected_layer_ids();
+        let changed = self.selected_layer_id != layer_id || eff.len() != 1 || eff[0] != layer_id;
+        let primary_changed = self.selected_layer_id != layer_id;
+        self.selected_layer_id = layer_id.clone();
+        self.selected_layer_ids = vec![layer_id.clone()];
+        self.layer_selection_anchor_id = Some(layer_id);
+        if primary_changed {
+            self.invalidate_tier_cache();
+        }
+        changed
+    }
+
+    /// Cmd/Ctrl+click: toggle `layer_id` in/out of the multi-selection.
+    pub fn toggle_selected_layer(&mut self, layer_id: &str) -> bool {
+        if self.layer_index(layer_id).is_none() {
+            return false;
+        }
+        let mut eff = self.effective_selected_layer_ids();
+        let prev_primary = self.selected_layer_id.clone();
+        if let Some(pos) = eff.iter().position(|id| id == layer_id) {
+            if eff.len() <= 1 {
+                // Always keep at least one selected layer.
+                self.selected_layer_ids = eff;
+                self.layer_selection_anchor_id = Some(layer_id.to_string());
+                return false;
+            }
+            eff.remove(pos);
+            if self.selected_layer_id == layer_id {
+                self.selected_layer_id = eff.last().cloned().unwrap_or_default();
+            }
+            self.selected_layer_ids = eff;
+            self.layer_selection_anchor_id = Some(self.selected_layer_id.clone());
+        } else {
+            eff.push(layer_id.to_string());
+            self.selected_layer_id = layer_id.to_string();
+            self.selected_layer_ids = eff;
+            self.normalize_layer_selection();
+            self.layer_selection_anchor_id = Some(layer_id.to_string());
+        }
+        if self.selected_layer_id != prev_primary {
+            self.invalidate_tier_cache();
+        }
+        true
+    }
+
+    /// Shift+click: select the contiguous range between anchor and `layer_id`.
+    pub fn range_select_layer(&mut self, layer_id: &str) -> bool {
+        let Some(target_idx) = self.layer_index(layer_id) else {
+            return false;
+        };
+        self.normalize_layer_selection();
+        let anchor_id = self
+            .layer_selection_anchor_id
+            .clone()
+            .filter(|id| self.layer_index(id).is_some())
+            .unwrap_or_else(|| self.selected_layer_id.clone());
+        let anchor_idx = self.layer_index(&anchor_id).unwrap_or(target_idx);
+        let lo = anchor_idx.min(target_idx);
+        let hi = anchor_idx.max(target_idx);
+        let next_ids: Vec<String> = self.layers[lo..=hi].iter().map(|l| l.id.clone()).collect();
+        let changed = self.selected_layer_ids != next_ids || self.selected_layer_id != layer_id;
+        let primary_changed = self.selected_layer_id != layer_id;
+        self.selected_layer_ids = next_ids;
+        self.selected_layer_id = layer_id.to_string();
+        self.layer_selection_anchor_id = Some(anchor_id);
+        if primary_changed {
+            self.invalidate_tier_cache();
+        }
+        changed
+    }
+
+    /// Select all layers in the document.
+    pub fn select_all_layers(&mut self) -> bool {
+        if self.layers.is_empty() {
+            return false;
+        }
+        let all_ids: Vec<String> = self.layers.iter().map(|l| l.id.clone()).collect();
+        let eff = self.effective_selected_layer_ids();
+        let changed = eff != all_ids;
+        self.selected_layer_ids = all_ids;
+        if self.layer_index(&self.selected_layer_id).is_none() {
+            self.selected_layer_id = self.layers.last().unwrap().id.clone();
+            self.invalidate_tier_cache();
+        }
+        if self.layer_selection_anchor_id.is_none() {
+            self.layer_selection_anchor_id = Some(self.selected_layer_id.clone());
+        }
+        changed
+    }
+
+    /// Collapse multi-layer selection down to only the primary active layer.
+    pub fn deselect_multi_layers(&mut self) -> bool {
+        self.normalize_layer_selection();
+        if self.selected_layer_ids.len() <= 1 {
+            return false;
+        }
+        let id = self.selected_layer_id.clone();
+        self.selected_layer_ids = vec![id.clone()];
+        self.layer_selection_anchor_id = Some(id);
+        true
+    }
+
+    /// Move or extend selection vertically (`delta > 0` up in UI / higher index in `self.layers`,
+    /// `delta < 0` down in UI / lower index in `self.layers`).
+    pub fn step_layer_selection(&mut self, delta: i64, extend: bool) -> bool {
+        if self.layers.is_empty() || delta == 0 {
+            return false;
+        }
+        self.normalize_layer_selection();
+        let cur_idx = self
+            .layer_index(&self.selected_layer_id)
+            .unwrap_or(self.layers.len() - 1) as i64;
+        let next_idx = (cur_idx + delta).clamp(0, (self.layers.len() - 1) as i64) as usize;
+        let target_id = self.layers[next_idx].id.clone();
+        if extend {
+            self.range_select_layer(&target_id)
+        } else {
+            self.set_single_selected_layer(target_id)
+        }
+    }
+
     /// Export layer summaries in top-to-bottom UI order (topmost layer first),
     /// matching standard layer-stack panels while keeping internal `self.layers`
     /// ordered bottom-to-top for compositing.
     pub fn layer_summaries(&self) -> Vec<LayerSummary> {
+        let selected_ids = self.effective_selected_layer_ids();
         self.layers
             .iter()
             .rev()
@@ -9172,6 +9503,7 @@ impl LiveDocument {
                     .map(|v| v.len() as i64)
                     .unwrap_or(0),
                 scene3d_missing_asset: l.scene_3d.as_ref().is_some_and(|s| s.missing_asset),
+                selected: selected_ids.iter().any(|id| id == &l.id),
                 thumbnail_url: l.thumbnail_url.clone(),
             })
             .collect()

@@ -1276,16 +1276,54 @@ pub fn app(
                         id: mb_dup_layer,
                         label: tr! { "zh-Hans" => "复制图层", "zh-Hant" => "複製圖層", "en" => "Duplicate Layer", "ja" => "レイヤー複製", "ko" => "레이어 복제" },
                         shortcut: app.keymap.mb_dup_layer,
-                    ) => app.duplicate_layer(app.selected_layer_id)
+                    ) => app.duplicate_selected_layers()
                     CommandItem(
                         id: mb_merge_down,
-                        label: tr! { "zh-Hans" => "向下合并", "zh-Hant" => "向下合併", "en" => "Merge Down", "ja" => "下のレイヤーと結合", "ko" => "아래로 병합" },
+                        label: tr! { "zh-Hans" => "合并图层", "zh-Hant" => "合併圖層", "en" => "Merge Layers", "ja" => "レイヤーを結合", "ko" => "레이어 병합" },
                         shortcut: app.keymap.mb_merge_down,
-                    ) => app.merge_layer_down(app.selected_layer_id)
+                        enabled: app.can_merge_selected_layers,
+                    ) => app.merge_selected_layers()
                     CommandItem(
                         id: mb_rast_txt,
                         label: tr! { "zh-Hans" => "栅格化文本图层", "zh-Hant" => "柵格化文字圖層", "en" => "Rasterize Text Layer", "ja" => "テキストレイヤーをラスタライズ", "ko" => "텍스트 레이어 래스터화" },
                     ) => app.rasterize_text_layer(app.selected_layer_id)
+                    Divider
+                    CommandItem(
+                        id: mb_select_all_layers,
+                        label: tr! { "zh-Hans" => "全选图层", "zh-Hant" => "全選圖層", "en" => "Select All Layers", "ja" => "すべてのレイヤーを選択", "ko" => "모든 레이어 선택" },
+                        shortcut: app.keymap.mb_select_all_layers,
+                        enabled: app.layer_count > 1 && app.selected_layer_count < app.layer_count,
+                    ) => app.select_all_layers()
+                    CommandItem(
+                        id: mb_deselect_layers,
+                        label: tr! { "zh-Hans" => "取消多选图层", "zh-Hant" => "取消多選圖層", "en" => "Deselect Multi-Selection", "ja" => "レイヤー複数選択を解除", "ko" => "레이어 다중 선택 해제" },
+                        shortcut: app.keymap.mb_deselect_layers,
+                        enabled: app.has_multi_layer_selection,
+                    ) => app.deselect_multi_layers()
+                    CommandItem(
+                        id: mb_layer_select_up,
+                        label: tr! { "zh-Hans" => "选择上一图层", "zh-Hant" => "選取上一圖層", "en" => "Select Layer Above", "ja" => "上のレイヤーを選択", "ko" => "위 레이어 선택" },
+                        shortcut: app.keymap.mb_layer_select_up,
+                        enabled: app.layer_count > 1,
+                    ) => app.select_layer_step(1, false)
+                    CommandItem(
+                        id: mb_layer_select_down,
+                        label: tr! { "zh-Hans" => "选择下一图层", "zh-Hant" => "選取下一圖層", "en" => "Select Layer Below", "ja" => "下のレイヤーを選択", "ko" => "아래 레이어 선택" },
+                        shortcut: app.keymap.mb_layer_select_down,
+                        enabled: app.layer_count > 1,
+                    ) => app.select_layer_step(-1, false)
+                    CommandItem(
+                        id: mb_layer_extend_up,
+                        label: tr! { "zh-Hans" => "向上扩展选择图层", "zh-Hant" => "向上擴展選取圖層", "en" => "Extend Selection Up", "ja" => "上のレイヤーを追加選択", "ko" => "위 레이어 추가 선택" },
+                        shortcut: app.keymap.mb_layer_extend_up,
+                        enabled: app.layer_count > 1,
+                    ) => app.select_layer_step(1, true)
+                    CommandItem(
+                        id: mb_layer_extend_down,
+                        label: tr! { "zh-Hans" => "向下扩展选择图层", "zh-Hant" => "向下擴展選取圖層", "en" => "Extend Selection Down", "ja" => "下のレイヤーを追加選択", "ko" => "아래 레이어 추가 선택" },
+                        shortcut: app.keymap.mb_layer_extend_down,
+                        enabled: app.layer_count > 1,
+                    ) => app.select_layer_step(-1, true)
                     Divider
                     CommandItem(
                         id: mb_import_3d_glb,
@@ -1307,15 +1345,17 @@ pub fn app(
                     CommandItem(
                         id: mb_fill_layer,
                         label: tr! { "zh-Hans" => "用前景色填充", "zh-Hant" => "以前景色填滿", "en" => "Fill with Primary Color", "ja" => "描画色で塗りつぶし", "ko" => "전경색으로 채우기" },
-                    ) => app.fill_layer(app.selected_layer_id)
+                    ) => app.fill_selected_layers()
                     CommandItem(
                         id: mb_clear_layer,
                         label: tr! { "zh-Hans" => "清空图层", "zh-Hant" => "清空圖層", "en" => "Clear Layer", "ja" => "レイヤーを消去", "ko" => "레이어 지우기" },
-                    ) => app.clear_layer(app.selected_layer_id)
+                    ) => app.clear_selected_layers()
                     CommandItem(
                         id: mb_del_layer,
                         label: tr! { "zh-Hans" => "删除图层", "zh-Hant" => "刪除圖層", "en" => "Delete Layer", "ja" => "レイヤーを削除", "ko" => "레이어 삭제" },
-                    ) => app.delete_layer(app.selected_layer_id)
+                        shortcut: app.keymap.mb_del_layer,
+                        enabled: app.can_delete_selected_layers,
+                    ) => app.delete_selected_layers()
                     if app.plugins.has_menu_layer {
                         Divider
                         ForEach(items: app.plugins.enabled_menus, key: id) |item| {

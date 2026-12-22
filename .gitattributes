@@ -1,2 +1,0 @@
-# An empty context line in a unified diff starts with one space.
-tools/windows/*.patch text eol=lf whitespace=-blank-at-eol

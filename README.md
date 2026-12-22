@@ -183,7 +183,7 @@
 
 #### 构建 Windows 原生版
 
-在仓库根目录用 PowerShell 运行下列命令。脚本以 `Cargo.toml` 固定的 Bern 版本为基础，在 `target/bern-windows` 中单独构建带启动优化和手势卸载修复的生成器。脚本不替换全局 CLI，也不修改 Cargo 检出的 Bern 源码。
+在仓库根目录用 PowerShell 运行下列命令。脚本在 `target/bern-windows` 中单独构建与 `Cargo.toml` 固定版本一致的 Bern 生成器。启动优化和手势卸载修复已包含在该版本中。脚本会校验提交号和源码状态，并保留全局 CLI 和 Cargo 检出的源码。
 
 ```powershell
 .\tools\windows\build.ps1                 # Release
@@ -402,7 +402,7 @@ See [`docs/FEATURE_PARITY.md`](docs/FEATURE_PARITY.md) for the detailed feature 
 
 #### Build the native Windows app
 
-From the repository root, run these commands in PowerShell. The script builds a private generator in `target/bern-windows` from the Bern revision pinned in `Cargo.toml`, with the startup optimization and gesture unload fix. It leaves the installed CLI and Cargo checkout untouched.
+From the repository root, run these commands in PowerShell. The script builds an isolated generator in `target/bern-windows` from the Bern revision pinned in `Cargo.toml`. That revision includes the startup optimization and gesture unload fix. The script checks the commit and working tree and leaves the installed CLI and Cargo checkout untouched.
 
 ```powershell
 .\tools\windows\build.ps1                 # Release

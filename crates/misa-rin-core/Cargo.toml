@@ -23,14 +23,14 @@ serde_json.workspace = true
 log.workspace = true
 base64 = "0.22"
 sha2 = "0.10"
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "2", default-features = false, features = ["deflate-flate2", "flate2"] }
 
 [dev-dependencies]
 ed25519-dalek = { version = "2", default-features = false }
 image = { version = "0.25", default-features = false, features = ["png"] }
 
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
-bern-script = { git = "https://github.com/AimesSoft/Bern.git", rev = "7c0933c94033e3e978a96d80840f4af4e605f132", features = ["quickjs"] }
+bern-script = { git = "https://github.com/AimesSoft/Bern.git", rev = "52b6749084d2fcb999f698d0fc914c040692f25f", features = ["quickjs"] }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 rayon = "1.10"

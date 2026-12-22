@@ -1,7 +1,11 @@
-# Build both Windows frontends with the exact generator pinned by the workspace.
+# Build a Windows target (`windows-win11` for WinUI 3 or `windows-win10` for
+# XAML Islands) with the exact generator pinned by the workspace.
 # Keep the installed CLI and Cargo's checkout untouched.
 [CmdletBinding()]
-param([ValidateSet('build', 'package', 'check', 'prepare')][string]$Action = 'build')
+param(
+    [ValidateSet('build', 'package', 'check', 'prepare')][string]$Action = 'build',
+    [ValidateSet('windows-win11', 'windows-win10', 'windows')][string]$Target = 'windows-win11'
+)
 
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot\..\..").Path
@@ -55,26 +59,41 @@ function Get-DirectImports([byte[]]$Bytes) {
     throw "Unterminated PE import table"
 }
 
-# Both architectures ship the same runtime selection policy. Check the linked
-# GUI executable in the release tree and the installer staging directory.
-function Assert-WindowsFrontends([string]$Program) {
+# Verify that the linked GUI executable matches the target's frontend policy
+# and ships all required app-local runtime DLLs beside it.
+function Assert-WindowsFrontends([string]$Program, [string]$TargetName) {
     $bytes = [IO.File]::ReadAllBytes($Program)
     $image = [Text.Encoding]::ASCII.GetString($bytes)
-    if (!$image.Contains('interface: WinUI 3 on ') -or
-        !$image.Contains('interface: the system XAML in XAML Islands')) {
-        throw "Missing WinUI 3 or XAML Islands entry point in $Program"
+    $expectWinUi = $TargetName -in 'windows-win11', 'windows'
+    $expectIslands = $TargetName -in 'windows-win10', 'windows'
+    $hasWinUi = $image.Contains('interface: WinUI 3 on ')
+    $hasIslands = $image.Contains('interface: the system XAML in XAML Islands')
+    if ($expectWinUi -and !$hasWinUi) {
+        throw "Missing WinUI 3 entry point in $Program for $TargetName"
+    }
+    if (!$expectWinUi -and $hasWinUi) {
+        throw "Unexpected WinUI 3 entry point in $Program for $TargetName"
+    }
+    if ($expectIslands -and !$hasIslands) {
+        throw "Missing XAML Islands entry point in $Program for $TargetName"
+    }
+    if (!$expectIslands -and $hasIslands) {
+        throw "Unexpected XAML Islands entry point in $Program for $TargetName"
     }
     $dir = Split-Path -Parent $Program
     foreach ($dll in Get-DirectImports $bytes) {
         if ($dll -in 'Microsoft.UI.Xaml.dll', 'Wintab32.dll') {
             throw "Optional dependency $dll must be loaded dynamically in $Program"
         }
+        if (!$expectWinUi -and $dll -eq 'Microsoft.WindowsAppRuntime.Bootstrap.dll') {
+            throw "Unexpected Windows App Runtime dependency $dll in $Program for $TargetName"
+        }
         if ($dll -match '^(?:(?:msvcp|vcruntime|concrt)14\d\w*|Microsoft\.WindowsAppRuntime\.Bootstrap)\.dll$' -and
             !(Test-Path -LiteralPath (Join-Path $dir $dll) -PathType Leaf)) {
             throw "Missing app-local dependency $dll beside $Program"
         }
     }
-    Write-Host "Verified WinUI 3, XAML Islands and app-local imports in $Program"
+    Write-Host "Verified $TargetName frontend(s) and app-local imports in $Program"
 }
 
 # Prefer a local copy of the exact commit. Git reads its object database only.
@@ -108,18 +127,22 @@ try {
 
     # The engine can construct on an MTA without synchronous UI services.
     # Only the first ordinary WinUI 3 launch opts in. Islands stays synchronous.
-    $env:BERN_WINDOWS_STARTUP = 'parallel'
+    if ($Target -in 'windows-win11', 'windows') {
+        $env:BERN_WINDOWS_STARTUP = 'parallel'
+    } else {
+        Remove-Item Env:BERN_WINDOWS_STARTUP -ErrorAction SilentlyContinue
+    }
     $bern = Join-Path $cli 'debug\bern.exe'
     if ($Action -eq 'build') {
-        Invoke-Checked $bern build --target windows --release
+        Invoke-Checked $bern build --target $Target --release
     } else {
-        Invoke-Checked $bern $Action --target windows
+        Invoke-Checked $bern $Action --target $Target
     }
     if ($Action -in 'build', 'package') {
-        Assert-WindowsFrontends (Join-Path $root 'target\bern\windows\Misarin2\misarin2.exe')
+        Assert-WindowsFrontends (Join-Path $root "target\bern\$Target\Misarin2\misarin2.exe") $Target
     }
     if ($Action -eq 'package') {
-        Assert-WindowsFrontends (Join-Path $root 'target\bern\windows\package\Misarin2\misarin2.exe')
+        Assert-WindowsFrontends (Join-Path $root "target\bern\$Target\package\Misarin2\misarin2.exe") $Target
     }
 } finally {
     $env:BERN_WINDOWS_STARTUP = $previous

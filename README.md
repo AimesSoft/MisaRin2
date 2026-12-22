@@ -186,8 +186,10 @@
 在仓库根目录用 PowerShell 运行下列命令。脚本在 `target/bern-windows` 中单独构建与 `Cargo.toml` 固定版本一致的 Bern 生成器。启动优化和手势卸载修复已包含在该版本中。脚本会校验提交号和源码状态，并保留全局 CLI 和 Cargo 检出的源码。
 
 ```powershell
-.\tools\windows\build.ps1                 # Release
-.\tools\windows\build.ps1 -Action package # MSI 和 ZIP
+.\tools\windows\build.ps1                                       # Windows 11 (WinUI 3) Release
+.\tools\windows\build.ps1 -Target windows-win10                 # Windows 10 (XAML Islands) Release
+.\tools\windows\build.ps1 -Action package -Target windows-win11 # Windows 11 MSI 与便携包
+.\tools\windows\build.ps1 -Action package -Target windows-win10 # Windows 10 MSI 与便携包
 ```
 
 Windows 的 MSI 和 ZIP 同时包含两套原生前端。程序优先使用 WinUI 3，只有已安装的和系统内置的 Windows App Runtime 2 均不可用时才自动回退到系统 XAML Islands。脚本启用 `BERN_WINDOWS_STARTUP=parallel`，让引擎与 WinUI 3 并行初始化。主窗口和原生控件始终由界面线程创建。文件激活和系统 XAML 回退保留同步启动顺序。开发测试可在单个进程中设置 `BERN_APP_RUNTIME=none` 来验证回退。
@@ -218,7 +220,7 @@ cargo install --locked --force --git "$BERN_URL" --rev "$BERN_REV" bern-cli
 
 # 3. 校验工作空间与目标平台
 cargo check --workspace
-bern check --target macos   # 或 windows / linux / linux-qt / linux-md3e / macos-md3e / windows-md3e / web / ios / android
+bern check --target macos   # 或 windows-win11 / windows-win10 / linux / linux-qt / linux-md3e / macos-md3e / windows-md3e / web / ios / android
 
 # 4. 本地开发运行
 bern run                    # 或 bern run --target macos-md3e / linux-qt / linux-md3e
@@ -405,8 +407,10 @@ See [`docs/FEATURE_PARITY.md`](docs/FEATURE_PARITY.md) for the detailed feature 
 From the repository root, run these commands in PowerShell. The script builds an isolated generator in `target/bern-windows` from the Bern revision pinned in `Cargo.toml`. That revision includes the startup optimization and gesture unload fix. The script checks the commit and working tree and leaves the installed CLI and Cargo checkout untouched.
 
 ```powershell
-.\tools\windows\build.ps1                 # Release
-.\tools\windows\build.ps1 -Action package # MSI and ZIP
+.\tools\windows\build.ps1                                       # Windows 11 (WinUI 3) Release
+.\tools\windows\build.ps1 -Target windows-win10                 # Windows 10 (XAML Islands) Release
+.\tools\windows\build.ps1 -Action package -Target windows-win11 # Windows 11 MSI and portable package
+.\tools\windows\build.ps1 -Action package -Target windows-win10 # Windows 10 MSI and portable package
 ```
 
 The Windows MSI and ZIP include both native frontends. The app prefers WinUI 3 and falls back to system XAML Islands when neither an installed nor an inbox Windows App Runtime 2 is available. The script enables `BERN_WINDOWS_STARTUP=parallel` to initialize the engine alongside WinUI 3. The UI thread creates the window and all native controls. File activation and the system XAML fallback keep their synchronous startup order. To test fallback, set `BERN_APP_RUNTIME=none` for a single process.
@@ -437,7 +441,7 @@ cargo install --locked --force --git "$BERN_URL" --rev "$BERN_REV" bern-cli
 
 # 3. Verify workspace and targets
 cargo check --workspace
-bern check --target macos   # or windows / linux / linux-qt / linux-md3e / macos-md3e / windows-md3e / web / ios / android
+bern check --target macos   # or windows-win11 / windows-win10 / linux / linux-qt / linux-md3e / macos-md3e / windows-md3e / web / ios / android
 
 # 4. Run locally
 bern run                    # or bern run --target macos-md3e / linux-qt / linux-md3e

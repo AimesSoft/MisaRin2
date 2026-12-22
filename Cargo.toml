@@ -17,7 +17,7 @@ license = "MIT"
 rust-version = "1.100"
 
 [workspace.dependencies]
-bern = { git = "https://github.com/AimesSoft/Bern.git", rev = "7c0933c94033e3e978a96d80840f4af4e605f132" }
+bern = { git = "https://github.com/AimesSoft/Bern.git", rev = "52b6749084d2fcb999f698d0fc914c040692f25f" }
 aimes-plugin-mirror-client = { git = "https://github.com/AimesSoft/plugin-mirror.git", rev = "cf426735c8641c9a2baa5f5e07642fe189754782" }
 misa-rin-engine = { path = "crates/misa-rin-engine" }
 misa-rin-formats = { path = "crates/misa-rin-formats" }
@@ -83,9 +83,6 @@ opt-level = 3
 [profile.release.package.misa-rin-core]
 opt-level = 3
 
-[profile.release.package.misa-rin-formats]
-opt-level = 3
-
 [profile.release.package.miniz_oxide]
 opt-level = 3
 
@@ -95,33 +92,14 @@ opt-level = 3
 [profile.release.package.png]
 opt-level = 3
 
-[profile.release.package.base64]
-opt-level = 3
-
 [profile.release.package.flate2]
 opt-level = 3
 
-[profile.release.package.image]
-opt-level = 3
-
-
-# Keep hot UI/GPUI render-path crates optimized in release; the workspace default
-# is `opt-level = "z"`, which roughly doubles frame time on md3e.
-
-[profile.release.package.bern]
-opt-level = 3
-
-[profile.release.package.bern-gpui]
-opt-level = 3
-
-[profile.release.package.bern-gpui-md3e]
-opt-level = 3
+# Keep only the core GPUI frame/scene render crates at opt-level = 3;
+# wrapper, widget-assembly, and window-protocol crates stay on workspace `opt-level = "z"`.
 
 [profile.release.package.gpui-pre]
 opt-level = 3
 
 [profile.release.package.gpui-pre-wgpu]
-opt-level = 3
-
-[profile.release.package.gpui-pre-linux]
 opt-level = 3

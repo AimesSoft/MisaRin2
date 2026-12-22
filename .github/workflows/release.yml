@@ -34,8 +34,10 @@ jobs:
           - { name: macOS arm64, os: warp-macos-26-arm64-6x, target: macos, key: macos-arm64 }
           - { name: macOS x64, os: macos-26-intel, target: macos, key: macos-x64 }
           - { name: iPadOS (iOS), os: warp-macos-26-arm64-6x, target: ios, key: ipad }
-          - { name: Windows x64, os: windows-latest, target: windows, key: windows-x64 }
-          - { name: Windows arm64, os: windows-11-arm, target: windows, key: windows-arm64 }
+          - { name: Windows 11 x64, os: windows-latest, target: windows-win11, key: windows-win11-x64 }
+          - { name: Windows 11 arm64, os: windows-11-arm, target: windows-win11, key: windows-win11-arm64 }
+          - { name: Windows 10 x64, os: windows-latest, target: windows-win10, key: windows-win10-x64 }
+          - { name: Windows 10 arm64, os: windows-11-arm, target: windows-win10, key: windows-win10-arm64 }
           - { name: "Linux x64 (GTK / GNOME)", os: ubuntu-24.04, target: linux, key: linux-x64-gtk, linux_ui: gtk }
           - { name: "Linux arm64 (GTK / GNOME)", os: ubuntu-24.04-arm, target: linux, key: linux-arm64-gtk, linux_ui: gtk }
           - { name: "Linux x64 (Qt / KDE)", os: ubuntu-24.04, target: linux-qt, key: linux-x64-qt, linux_ui: qt }
@@ -111,7 +113,7 @@ jobs:
         shell: bash
         run: |
           sudo apt-get update
-          sudo apt-get install -y pkg-config libdbus-1-dev
+          sudo apt-get install -y pkg-config libdbus-1-dev binaryen
           rustup target add wasm32-unknown-unknown
           wb_ver=$(awk '
             /^\[\[package\]\]/ { pkg="" }
@@ -160,19 +162,58 @@ jobs:
           CARGO_PROFILE_DEV_DEBUG: "0"
         run: |
           if exist target\bern-winrt rmdir /s /q target\bern-winrt
-          powershell -NoProfile -NonInteractive -File tools\windows\build.ps1 -Action package
+          powershell -NoProfile -NonInteractive -File tools\windows\build.ps1 -Action package -Target ${{ matrix.target }}
 
-      - name: Rename platform packages
-        if: matrix.linux_ui != '' || matrix.target == 'ios'
+      - name: Recompress Windows portable archive as .7z
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dist = 'target\bern\dist'
+          $zips = @(Get-ChildItem -Path $dist -Filter '*.zip')
+          if ($zips.Count -ne 1) {
+            throw "Expected 1 Windows portable .zip in $dist, found $($zips.Count)"
+          }
+          $zip = $zips[0]
+          $sevenZip = [IO.Path]::ChangeExtension($zip.FullName, '.7z')
+          $staged = "target\bern\${{ matrix.target }}\package\Misarin2"
+          if (!(Test-Path -LiteralPath $staged -PathType Container)) {
+            throw "Expected staged directory $staged"
+          }
+          if (Test-Path -LiteralPath $sevenZip) { Remove-Item -LiteralPath $sevenZip -Force }
+          $sevenZipExe = (Get-Command 7z -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -First 1)
+          if (!$sevenZipExe) {
+            foreach ($cand in @("$env:ProgramFiles\7-Zip\7z.exe", "${env:ProgramFiles(x86)}\7-Zip\7z.exe")) {
+              if (Test-Path -LiteralPath $cand -PathType Leaf) { $sevenZipExe = $cand; break }
+            }
+          }
+          if (!$sevenZipExe) { throw '7z executable not found on Windows runner' }
+          & $sevenZipExe a -t7z -m0=lzma2 -mx=9 -mfb=64 -md=64m -ms=on $sevenZip $staged
+          if ($LASTEXITCODE -ne 0) { throw "7z failed with exit code $LASTEXITCODE" }
+          Remove-Item -LiteralPath $zip.FullName -Force
+          Get-ChildItem -Path $dist | Format-Table Name, Length -AutoSize
+
+      - name: Rename and recompress platform packages
+        if: matrix.linux_ui != '' || matrix.target == 'ios' || matrix.target == 'web'
         shell: bash
         run: |
           shopt -s nullglob
+          recompress_tar_xz() {
+            local src="$1"
+            local dst="$2"
+            local tmp
+            tmp=$(mktemp -d)
+            tar -xzf "$src" -C "$tmp"
+            local entries=("$tmp"/*)
+            XZ_OPT='-9e -T0' tar -cJf "$dst" -C "$tmp" -- "${entries[@]#$tmp/}"
+            rm -rf "$tmp" "$src"
+          }
           renamed=0
           for f in target/bern/dist/*; do
             case "${{ matrix.linux_ui }}" in
               gtk)
                 if [[ "$f" == *.tar.gz ]]; then
-                  mv "$f" "${f%.tar.gz}-gtk-gnome.tar.gz"
+                  recompress_tar_xz "$f" "${f%.tar.gz}-gtk-gnome.tar.xz"
                   renamed=$((renamed + 1))
                 elif [[ "$f" == *.deb ]]; then
                   mv "$f" "${f%.deb}-gtk-gnome.deb"
@@ -181,7 +222,7 @@ jobs:
                 ;;
               qt)
                 if [[ "$f" == *-qt.tar.gz ]]; then
-                  mv "$f" "${f%-qt.tar.gz}-qt-kde.tar.gz"
+                  recompress_tar_xz "$f" "${f%-qt.tar.gz}-qt-kde.tar.xz"
                   renamed=$((renamed + 1))
                 elif [[ "$f" == *-qt.deb ]]; then
                   mv "$f" "${f%-qt.deb}-qt-kde.deb"
@@ -190,7 +231,7 @@ jobs:
                 ;;
               md3e)
                 if [[ "$f" == *.tar.gz ]]; then
-                  mv "$f" "${f%.tar.gz}-md3e.tar.gz"
+                  recompress_tar_xz "$f" "${f%.tar.gz}-md3e.tar.xz"
                   renamed=$((renamed + 1))
                 elif [[ "$f" == *.deb ]]; then
                   mv "$f" "${f%.deb}-md3e.deb"
@@ -200,6 +241,15 @@ jobs:
             esac
             if [[ "${{ matrix.target }}" == "ios" && "$f" == *-ios.ipa ]]; then
               mv "$f" "${f%-ios.ipa}-ipad.ipa"
+              renamed=$((renamed + 1))
+            fi
+            if [[ "${{ matrix.target }}" == "web" && "$f" == *.tar.gz ]]; then
+              tmp=$(mktemp -d)
+              tar -xzf "$f" -C "$tmp"
+              entries=("$tmp"/*)
+              GZIP='-9' tar -czf "${f}.tmp" -C "$tmp" -- "${entries[@]#$tmp/}"
+              mv "${f}.tmp" "$f"
+              rm -rf "$tmp"
               renamed=$((renamed + 1))
             fi
           done

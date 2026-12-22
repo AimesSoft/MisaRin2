@@ -70,9 +70,15 @@ devices = ["ipad"]
 channels = ["ipc"]
 javascript = true
 
-[targets.windows]
+[targets.windows-win11]
 platform = "windows"
-frontends = ["winui3", "xaml-islands"]
+frontends = ["winui3"]
+channels = ["ipc"]
+javascript = true
+
+[targets.windows-win10]
+platform = "windows"
+frontends = ["xaml-islands"]
 channels = ["ipc"]
 javascript = true
 

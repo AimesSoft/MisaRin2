@@ -105,11 +105,10 @@ pub(crate) struct LiveStreamline {
 impl LiveStreamline {
     #[cfg(test)]
     fn new(zoom: f64) -> Self {
-        Self::for_brush(zoom, 0.0, true, false)
+        Self::with_radius(zoom, 0.0, true, false)
     }
 
-    pub(super) fn for_brush(zoom: f64, strength: f64, streamline: bool, pixel: bool) -> Self {
-        let radius = StrokeStabilizer::radius_ms(strength);
+    pub(super) fn with_radius(zoom: f64, radius: f64, streamline: bool, pixel: bool) -> Self {
         // Both controls shape one fit of the raw samples. No second pass on a
         // lagging output. Leave the original streamline-only window unchanged.
         let radius_ms = if streamline && radius > 0.0 {
@@ -512,7 +511,7 @@ impl CoreState {
             && session.start_raw_pressure < 0.05
             && session.last_mapped_pressure < 0.05;
         if contacts.is_empty() && session.pending_start_stamp {
-            self.preview_initial_dab(&mut session, params);
+            self.stamp_initial_contact(&mut session, None, params);
         } else if contacts.is_empty() && pending_cubic {
             let smoother = self.stroke_smoother.clone();
             self.finish_cubic_smoothing(&mut session, params);
@@ -559,22 +558,26 @@ impl CoreState {
         frame
     }
 
-    // Use the brush's actual dab, including tip, mask and blend mode. A contact
-    // without pressure (virtual input or a tablet's zero down packet) gets
-    // only a minimum tip until movement or a tap confirms its size.
-    fn preview_initial_dab(&mut self, session: &mut ActiveStrokeSession, params: BrushDrawParams) {
+    // Use the same minimum coverage for a preview and a confirmed tap.
+    // Until release, don't assume a pressureless contact is a full tap.
+    pub(super) fn stamp_initial_contact(
+        &mut self,
+        session: &mut ActiveStrokeSession,
+        tap_radius: Option<f32>,
+        params: BrushDrawParams,
+    ) {
         // A contact can sit at the corner of four texels. Reach at least the
         // closest center even with a hard brush (sqrt(0.5² + 0.5²) texels).
-        let radius = if session.start_raw_pressure <= 0.001 {
-            0.75
-        } else {
-            session.last_radius.max(0.75)
+        let radius = match tap_radius {
+            Some(r) => r,
+            None if session.start_raw_pressure > 0.001 => session.last_radius,
+            None => 0.0,
         };
-        // The pen preset also drives flow from pressure. Keep the provisional
-        // contact visible even when the first packet has no pressure reading.
+        // The pen preset also drives flow from pressure. Only adjust this dab,
+        // leaving the recorded pressure and subsequent motion unchanged.
         let actual = session.last_mapped_pressure;
         session.last_mapped_pressure = actual.max(0.05);
-        self.commit_start_stamp_for_session(session, radius, params);
+        self.commit_start_stamp_for_session(session, radius.max(0.75), params);
         session.last_mapped_pressure = actual;
     }
 
@@ -658,7 +661,7 @@ impl CoreState {
             self.finish_cubic_smoothing(&mut session, params);
         }
         if session.pending_start_stamp {
-            self.preview_initial_dab(&mut session, params);
+            self.stamp_initial_contact(&mut session, None, params);
         } else {
             self.finish_preview_tip(&mut session, params, false);
         }

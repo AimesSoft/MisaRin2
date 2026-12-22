@@ -90,10 +90,10 @@ use crate::{
     document::{
         ActiveStrokeSession, ActiveTextPreview, BrushDrawParams, BrushRenderAssets,
         CurvePenInteractiveState, LAYER_THUMB_CHECKER_CELL, LAYER_THUMB_MAX_SIDE,
-        LayerMetaSnapshot, LayerOverflowBuffer, LiveDocument, LiveLayer, LiveReferenceCard,
-        NAV_THUMB_CHECKER_CELL, NAV_THUMB_MAX_SIDE, PerspectivePenPreview, PressureSource,
-        SelectionPreviewOverlay, ShapePreviewOverlay, blend_from_rin, blend_to_rin,
-        compute_filter_full_preview, default_spray_settings, expand_brush_dabs_with_symmetry,
+        LayerOverflowBuffer, LiveDocument, LiveLayer, LiveReferenceCard, NAV_THUMB_CHECKER_CELL,
+        NAV_THUMB_MAX_SIDE, PerspectivePenPreview, PressureSource, SelectionPreviewOverlay,
+        ShapePreviewOverlay, blend_from_rin, blend_to_rin, compute_filter_full_preview,
+        default_spray_settings, expand_brush_dabs_with_symmetry,
         expand_spray_particles_with_symmetry, expand_stamp_points_with_symmetry,
         filter_is_identity, perspective_guide_eq, render_fallback_thumbnail_from_raw,
         sample_argb_raw_nearest, sample_rgba_raw_nearest, sanitize_perspective_guide,
@@ -3026,7 +3026,7 @@ fn bezier_controls_from_tangents(
 pub struct PendingOpacityTransaction {
     pub doc_id: String,
     pub layer_id: String,
-    pub initial_meta: LayerMetaSnapshot,
+    pub initial_items: Vec<crate::document::LayerMetaItem>,
 }
 
 /// Pending continuous perspective horizon or VP-handle drag transaction (committed as a single `PerspectiveDelta`).
@@ -4633,6 +4633,7 @@ impl CoreState {
                     meta.streamline_strength = Some(0.0);
                 } else {
                     meta.stabilizer_strength = Some(self.prefs.stroke_stabilizer_strength);
+                    meta.stabilizer_curve = Some(StrokeStabilizer::CURVE_VERSION);
                     meta.streamline_strength = Some(if self.appearance_tuning.feature_streamline {
                         self.prefs.streamline_strength
                     } else {
@@ -5540,12 +5541,23 @@ impl CoreState {
         let Some(doc) = self.documents.iter_mut().find(|d| d.id == tx.doc_id) else {
             return false;
         };
-        let Some(idx) = doc.layer_index(&tx.layer_id) else {
-            return false;
-        };
-        if (doc.layers[idx].opacity - tx.initial_meta.opacity).abs() > 1e-6 {
-            doc.push_layer_meta_undo(&tx.layer_id, tx.initial_meta, limit);
-            doc.mark_layer_opacity_changed(&tx.layer_id, true);
+        let mut changed_items = Vec::new();
+        for item in tx.initial_items {
+            if let Some(idx) = doc.layer_index(&item.layer_id) {
+                if (doc.layers[idx].opacity - item.meta.opacity).abs() > 1e-6 {
+                    changed_items.push(item);
+                }
+            }
+        }
+        if !changed_items.is_empty() {
+            let multi = changed_items.len() > 1;
+            let first_id = changed_items[0].layer_id.clone();
+            doc.push_layers_meta_undo(changed_items, limit);
+            if multi {
+                doc.mark_changed(true);
+            } else {
+                doc.mark_layer_opacity_changed(&first_id, true);
+            }
             doc.sync_dirty_from_revision();
             self.schedule_thumbnail_refresh();
             true
@@ -5616,9 +5628,11 @@ impl CoreState {
     fn has_pending_changed_doc_transaction(&self, doc: &LiveDocument) -> bool {
         if let Some(tx) = self.pending_opacity_undo.as_ref() {
             if tx.doc_id == doc.id {
-                if let Some(idx) = doc.layer_index(&tx.layer_id) {
-                    if (doc.layers[idx].opacity - tx.initial_meta.opacity).abs() > 1e-6 {
-                        return true;
+                for item in &tx.initial_items {
+                    if let Some(idx) = doc.layer_index(&item.layer_id) {
+                        if (doc.layers[idx].opacity - item.meta.opacity).abs() > 1e-6 {
+                            return true;
+                        }
                     }
                 }
             }
@@ -9158,7 +9172,17 @@ impl CoreState {
 
         // Pressure source selection ends here. Keep the original pointer identity
         // for shortcuts, erasers and touch policy. Only the raw signal is replaced.
-        let hardware = matches!(device_type, DEVICE_STYLUS | DEVICE_STYLUS_ERASER)
+        let tool_supports_pressure = match effective_tool {
+            CanvasTool::Pen
+            | CanvasTool::Eraser
+            | CanvasTool::Spray
+            | CanvasTool::Smudge
+            | CanvasTool::Liquify => true,
+            CanvasTool::SelectionPen => self.prefs.selection_pen_pressure_enabled,
+            _ => false,
+        };
+        let hardware = tool_supports_pressure
+            && matches!(device_type, DEVICE_STYLUS | DEVICE_STYLUS_ERASER)
             && self.prefs.stylus_pressure_enabled;
         let mut contacts = Vec::new();
         let mut virtual_move = false;
@@ -9170,9 +9194,7 @@ impl CoreState {
         };
         let mut uses_pressure = source.enabled();
         let mut promoted_start = None;
-        if matches!(effective_tool, CanvasTool::Pen | CanvasTool::Eraser)
-            && !(scene3d_camera_mode && (modifiers & MOD_SPACE) == 0)
-        {
+        if tool_supports_pressure && !(scene3d_camera_mode && (modifiers & MOD_SPACE) == 0) {
             let position = Point2::new(x, y);
             if kind == POINTER_DOWN
                 && matches!(device_type, DEVICE_MOUSE | DEVICE_TOUCH)
@@ -10021,7 +10043,7 @@ impl CoreState {
         let dt_sec = (dt_ms / 1000.0).clamp(0.0, 0.05);
         let rate =
             (self.prefs.spray_stroke_width.clamp(1.0, 5000.0) * 0.25 + 40.0).clamp(60.0, 600.0);
-        let pressure = session.spray_last_pressure.clamp(0.05, 1.0);
+        let pressure = session.spray_last_pressure.clamp(0.02, 1.0);
         session.spray_emission_accum =
             (session.spray_emission_accum + rate * pressure * dt_sec).min(48.0);
         let count = (session.spray_emission_accum.floor() as usize).min(48);
@@ -10036,12 +10058,13 @@ impl CoreState {
                 base_rgba,
                 None,
             );
+            let opacity_mul = Self::spray_splatter_opacity_scale(pressure);
             let mut pts = Vec::with_capacity(particles.len() * 4);
             for p in particles {
                 pts.push(p.position.x as f32);
                 pts.push(p.position.y as f32);
                 pts.push(p.radius as f32);
-                pts.push(p.opacity_scale.clamp(0.0, 1.0) as f32);
+                pts.push((p.opacity_scale * opacity_mul).clamp(0.0, 1.0) as f32);
             }
             if !pts.is_empty() {
                 drew = self.draw_spray_particles_sym(
@@ -10279,8 +10302,17 @@ impl CoreState {
             return true;
         }
 
+        // Browsers can compile WebAssembly one function at a time. Isolate the
+        // other tool handlers so a pencil tap doesn't compile text or paths.
+        // Each closure runs synchronously on the current input event.
+        #[cfg_attr(target_family = "wasm", inline(never))]
+        #[cfg_attr(not(target_family = "wasm"), inline(always))]
+        fn run_tool_handler<T>(handle: impl FnOnce() -> T) -> T {
+            handle()
+        }
+
         match tool {
-            CanvasTool::Hand => {
+            CanvasTool::Hand => run_tool_handler(|| {
                 let session = self.build_new_stroke_session(
                     String::new(),
                     false,
@@ -10298,8 +10330,8 @@ impl CoreState {
                 );
                 self.active_doc_mut().active_stroke = Some(session);
                 true
-            }
-            CanvasTool::Rotate => {
+            }),
+            CanvasTool::Rotate => run_tool_handler(|| {
                 let (w, h) = (
                     self.active_doc().width as f64,
                     self.active_doc().height as f64,
@@ -10325,8 +10357,8 @@ impl CoreState {
                 }
                 self.active_doc_mut().active_stroke = Some(session);
                 true
-            }
-            CanvasTool::Eyedropper => {
+            }),
+            CanvasTool::Eyedropper => run_tool_handler(|| {
                 let session = self.build_new_stroke_session(
                     String::new(),
                     false,
@@ -10344,8 +10376,8 @@ impl CoreState {
                 );
                 self.active_doc_mut().active_stroke = Some(session);
                 self.sample_eyedropper_at(pos)
-            }
-            CanvasTool::Bucket => {
+            }),
+            CanvasTool::Bucket => run_tool_handler(|| {
                 let Some((locked, is_text)) = self
                     .active_doc()
                     .selected_layer()
@@ -10416,8 +10448,8 @@ impl CoreState {
                     );
                 }
                 filled
-            }
-            CanvasTool::MagicWand => {
+            }),
+            CanvasTool::MagicWand => run_tool_handler(|| {
                 let tol = self.prefs.magic_wand_tolerance as i32;
                 let additive = self.selection_additive || (modifiers & MOD_SHIFT) != 0;
                 let wx = pos.x.round() as i32;
@@ -10445,8 +10477,8 @@ impl CoreState {
                     );
                 }
                 ok
-            }
-            CanvasTool::PerspectivePen => {
+            }),
+            CanvasTool::PerspectivePen => run_tool_handler(|| {
                 let perspective_active = self.active_doc().perspective.enabled
                     && self.active_doc().perspective.visible
                     && self.active_doc().perspective.mode != CreativePerspectiveMode::Off;
@@ -10695,8 +10727,8 @@ impl CoreState {
                         true
                     }
                 }
-            }
-            CanvasTool::CurvePen => {
+            }),
+            CanvasTool::CurvePen => run_tool_handler(|| {
                 // Cmd/Ctrl + click disconnects active anchor cleanly.
                 if (modifiers & (MOD_META | MOD_CTRL)) != 0
                     && (self.active_doc().curve_pen_state.anchor.is_some()
@@ -10874,8 +10906,8 @@ impl CoreState {
                 );
                 self.active_doc_mut().active_stroke = Some(session);
                 true
-            }
-            CanvasTool::VectorPen => {
+            }),
+            CanvasTool::VectorPen => run_tool_handler(|| {
                 let zoom = self.active_doc().view_zoom.max(0.05);
                 let auto_add_delete = self.vector_pen_auto_add_delete;
                 let changed = self.active_doc_mut().vector_pen.pointer_down(
@@ -10906,8 +10938,8 @@ impl CoreState {
                     self.active_doc_mut().active_stroke = Some(session);
                 }
                 changed
-            }
-            CanvasTool::Selection => {
+            }),
+            CanvasTool::Selection => run_tool_handler(|| {
                 if self.selection_shape == SelectionShape::Polygon {
                     const CLOSE_THRESH: f64 = 8.0;
                     const DOUBLE_TAP_MS: f64 = 300.0;
@@ -11035,11 +11067,23 @@ impl CoreState {
                 session.selection_additive_drag = additive;
                 self.active_doc_mut().active_stroke = Some(session);
                 true
-            }
-            CanvasTool::SelectionPen => {
+            }),
+            CanvasTool::SelectionPen => run_tool_handler(|| {
                 let erase = (self.selection_pen_mode == SelectionPenMode::Erase)
                     ^ ((modifiers & MOD_ALT) != 0);
-                let pen_r = (self.selection_pen_size * 0.5).max(0.5);
+                let base_r = (self.selection_pen_size * 0.5).max(0.5);
+                let use_pressure =
+                    self.prefs.selection_pen_pressure_enabled && pressure_source.enabled();
+                let eff_p = if use_pressure {
+                    pressure.clamp(0.0, 1.0)
+                } else {
+                    1.0
+                };
+                let pen_r = if use_pressure {
+                    Self::selection_pen_radius_for_pressure(base_r, eff_p)
+                } else {
+                    base_r
+                };
                 let should_paint = !erase || self.active_doc().selection_mask.is_some();
                 if should_paint {
                     let before_mask = self.active_doc().selection_mask.clone();
@@ -11053,9 +11097,13 @@ impl CoreState {
                     false,
                     pos,
                     pen_r as f32,
-                    pen_r,
+                    base_r,
                     timestamp_ms,
-                    PressureSource::Constant,
+                    if self.prefs.selection_pen_pressure_enabled {
+                        pressure_source
+                    } else {
+                        PressureSource::Constant
+                    },
                     primary_color,
                     None,
                     None,
@@ -11063,11 +11111,14 @@ impl CoreState {
                     None,
                     should_paint,
                 );
+                session.start_raw_pressure = raw_pressure.clamp(0.0, 1.0);
+                session.last_mapped_pressure = eff_p;
+                session.smoothed_stylus_pressure = use_pressure.then_some(eff_p);
                 session.selection_pen_erase = erase;
                 self.active_doc_mut().active_stroke = Some(session);
                 should_paint
-            }
-            CanvasTool::Text => {
+            }),
+            CanvasTool::Text => run_tool_handler(|| {
                 let zoom = self.active_doc().view_zoom.max(0.05);
                 let cmd_or_ctrl = (modifiers & (MOD_CTRL | MOD_META)) != 0;
                 let shift = (modifiers & MOD_SHIFT) != 0;
@@ -11362,28 +11413,37 @@ impl CoreState {
                 self.active_doc_mut().active_stroke = Some(session);
                 self.sync_text_editing_flag();
                 true
-            }
-            CanvasTool::LayerAdjust => {
-                let Some((layer_id, locked)) = self
-                    .active_doc()
-                    .selected_layer()
-                    .map(|l| (l.id.clone(), l.locked))
-                else {
-                    return false;
+            }),
+            CanvasTool::LayerAdjust => run_tool_handler(|| {
+                let movable_ids: Vec<String> = {
+                    let doc = self.active_doc();
+                    doc.effective_selected_layer_ids()
+                        .into_iter()
+                        .filter(|id| {
+                            doc.layer_index(id).is_some_and(|idx| {
+                                !doc.layers[idx].locked && doc.layers[idx].scene_3d.is_none()
+                            })
+                        })
+                        .collect()
                 };
-                if locked {
+                if movable_ids.is_empty() {
                     return false;
                 }
+                let primary_id = movable_ids
+                    .iter()
+                    .find(|id| id.as_str() == self.active_doc().selected_layer_id.as_str())
+                    .cloned()
+                    .unwrap_or_else(|| movable_ids[0].clone());
                 let crop_outside = self.prefs.layer_adjust_crop_outside;
                 if !self
                     .active_doc_mut()
-                    .begin_layer_adjust_preview(&layer_id, crop_outside)
+                    .begin_layers_adjust_preview(&movable_ids, crop_outside)
                 {
                     return false;
                 }
                 // Zero-copy live preview: do NOT clone pixels or push undo until pointer-up!
                 let session = self.build_new_stroke_session(
-                    layer_id,
+                    primary_id,
                     false,
                     pos,
                     1.0,
@@ -11399,8 +11459,8 @@ impl CoreState {
                 );
                 self.active_doc_mut().active_stroke = Some(session);
                 true
-            }
-            CanvasTool::Shape => {
+            }),
+            CanvasTool::Shape => run_tool_handler(|| {
                 let Some((layer_id, locked, is_text)) = self
                     .active_doc()
                     .selected_layer()
@@ -11457,7 +11517,7 @@ impl CoreState {
                 );
                 self.active_doc_mut().active_stroke = Some(session);
                 true
-            }
+            }),
             CanvasTool::Pen
             | CanvasTool::Eraser
             | CanvasTool::Spray
@@ -11493,8 +11553,9 @@ impl CoreState {
                 // Shift + click straight line from previous Pen/Eraser endpoint.
                 if matches!(tool, CanvasTool::Pen | CanvasTool::Eraser)
                     && (modifiers & MOD_SHIFT) != 0
+                    && let Some(anchor) = self.active_doc().last_brush_anchor
                 {
-                    if let Some(anchor) = self.active_doc().last_brush_anchor {
+                    return run_tool_handler(|| {
                         let base_diam = if tool == CanvasTool::Eraser {
                             self.prefs.eraser_stroke_width
                         } else {
@@ -11665,8 +11726,8 @@ impl CoreState {
                         }
                         self.active_doc_mut().last_brush_anchor = Some(pos);
                         self.schedule_thumbnail_refresh();
-                        return true;
-                    }
+                        true
+                    });
                 }
 
                 let base_diam = match tool {
@@ -11770,15 +11831,19 @@ impl CoreState {
                 session.masked_custom_mask = cached_masked_custom_mask;
                 session.pattern_raster = cached_pattern_raster;
                 session.tile_undo_active = tile_undo_started;
-                let streamline = self.appearance_tuning.feature_streamline
-                    && self.prefs.streamline_strength > 0.0;
+                let (streamline, curve) = self.actions.replay_smoothing.unwrap_or((
+                    self.appearance_tuning.feature_streamline
+                        && self.prefs.streamline_strength > 0.0,
+                    StrokeStabilizer::CURVE_VERSION,
+                ));
                 let stabilizer = self.prefs.stroke_stabilizer_strength;
                 if matches!(tool, CanvasTool::Pen | CanvasTool::Eraser)
                     && (streamline || stabilizer > 0.0001)
                 {
-                    session.streamline = Some(LiveStreamline::for_brush(
+                    let radius = StrokeStabilizer::radius_ms_for_curve(stabilizer, curve);
+                    session.streamline = Some(LiveStreamline::with_radius(
                         self.active_doc().view_zoom,
-                        stabilizer,
+                        radius,
                         streamline,
                         params.snap_to_pixel,
                     ));
@@ -11823,18 +11888,26 @@ impl CoreState {
                         }
                     }
                     CanvasTool::Spray => {
+                        let eff_p = if session.pressure_source.enabled() {
+                            pressure.clamp(0.0, 1.0)
+                        } else {
+                            1.0
+                        };
+                        session.last_mapped_pressure = eff_p;
+                        session.smoothed_stylus_pressure =
+                            session.pressure_source.enabled().then_some(eff_p);
                         session.spray_active = true;
-                        session.spray_last_pressure = pressure.clamp(0.05, 1.0);
+                        session.spray_last_pressure = eff_p;
                         session.spray_last_tick_ms = timestamp_ms;
                         match spray_mode_from_pref(self.prefs.spray_mode) {
                             SprayMode::Smudge => {
-                                // Original MisaRin airbrush mode: soft circular stamps with softness=1.0.
-                                let r = (self.prefs.spray_stroke_width * 0.5).max(0.5) as f32;
-                                let opacity =
-                                    (0.35 + pressure.clamp(0.0, 1.0) * 0.65).clamp(0.0, 1.0) as f32;
+                                // Soft airbrush: pressure modulates both radius and soft flow.
+                                let base_r = (self.prefs.spray_stroke_width * 0.5).max(0.5);
+                                let (r, opacity) =
+                                    Self::spray_smudge_params_for_pressure(base_r, eff_p);
                                 self.draw_spray_particles_sym(
                                     &layer_id,
-                                    vec![pos.x as f32, pos.y as f32, r, opacity],
+                                    vec![pos.x as f32, pos.y as f32, r as f32, opacity],
                                     primary_color,
                                     1.0,
                                     is_erase,
@@ -11842,15 +11915,17 @@ impl CoreState {
                             }
                             SprayMode::Splatter => {
                                 let base_rgba = crate::document::argb_to_rgba_arr(primary_color);
+                                let count = Self::spray_splatter_count_for_pressure(24, eff_p);
                                 let particles = session
                                     .spray_engine
-                                    .generate_particles(pos, 24, pressure, base_rgba, None);
+                                    .generate_particles(pos, count, eff_p, base_rgba, None);
+                                let opacity_mul = Self::spray_splatter_opacity_scale(eff_p);
                                 let mut pts = Vec::with_capacity(particles.len() * 4);
                                 for p in particles {
                                     pts.push(p.position.x as f32);
                                     pts.push(p.position.y as f32);
                                     pts.push(p.radius as f32);
-                                    pts.push(p.opacity_scale.clamp(0.0, 1.0) as f32);
+                                    pts.push((p.opacity_scale * opacity_mul).clamp(0.0, 1.0) as f32);
                                 }
                                 self.draw_spray_particles_sym(
                                     &layer_id,
@@ -11862,7 +11937,16 @@ impl CoreState {
                             }
                         }
                     }
-                    CanvasTool::Smudge | CanvasTool::Liquify => {}
+                    CanvasTool::Smudge | CanvasTool::Liquify => {
+                        let eff_p = if session.pressure_source.enabled() {
+                            pressure.clamp(0.0, 1.0)
+                        } else {
+                            1.0
+                        };
+                        session.last_mapped_pressure = eff_p;
+                        session.smoothed_stylus_pressure =
+                            session.pressure_source.enabled().then_some(eff_p);
+                    }
                     _ => {}
                 }
 
@@ -11874,6 +11958,96 @@ impl CoreState {
 
     fn map_pressure(&self, raw: f64) -> f64 {
         apply_stylus_pressure_curve(raw, 0.0, 1.0, self.prefs.stylus_pressure_curve).unwrap_or(raw)
+    }
+
+    #[inline]
+    fn selection_pen_radius_for_pressure(base_r: f64, pressure: f64) -> f64 {
+        let p = pressure.clamp(0.0, 1.0);
+        (base_r * (0.15 + 0.85 * p)).max(0.5)
+    }
+
+    #[inline]
+    fn spray_smudge_params_for_pressure(base_r: f64, pressure: f64) -> (f64, f32) {
+        let p = pressure.clamp(0.0, 1.0);
+        let r = (base_r * (0.28 + 0.72 * p)).max(0.5);
+        let opacity = (0.04 + 0.96 * p.powf(1.55)).clamp(0.0, 1.0) as f32;
+        (r, opacity)
+    }
+
+    #[inline]
+    fn spray_splatter_count_for_pressure(base_count: usize, pressure: f64) -> usize {
+        if base_count == 0 {
+            return 0;
+        }
+        let p = pressure.clamp(0.0, 1.0);
+        ((base_count as f64) * (0.18 + 0.82 * p))
+            .round()
+            .clamp(1.0, base_count as f64) as usize
+    }
+
+    #[inline]
+    fn spray_splatter_opacity_scale(pressure: f64) -> f64 {
+        let p = pressure.clamp(0.0, 1.0);
+        (0.18 + 0.82 * p.powf(1.25)).clamp(0.05, 1.0)
+    }
+
+    #[inline]
+    fn smudge_params_for_pressure(base_r: f64, base_strength: f64, pressure: f64) -> (f64, f64) {
+        let p = pressure.clamp(0.0, 1.0);
+        let r = (base_r * (0.30 + 0.70 * p)).max(2.0);
+        let strength = (base_strength * (0.04 + 0.96 * p.powf(1.6))).clamp(0.0, 1.0);
+        (r, strength)
+    }
+
+    #[inline]
+    fn liquify_params_for_pressure(
+        base_r: f64,
+        base_strength: f64,
+        base_mix: f64,
+        pressure: f64,
+    ) -> (f64, f64, f64) {
+        let p = pressure.clamp(0.0, 1.0);
+        let r = (base_r * (0.30 + 0.70 * p)).max(2.0);
+        let strength = (base_strength * (0.04 + 0.96 * p.powf(1.5))).clamp(0.0, 1.0);
+        let mix = (base_mix * (0.15 + 0.85 * p)).clamp(0.0, 1.0);
+        (r, strength, mix)
+    }
+
+    /// Distance-adaptive smoothing for non-Pen pressure tools (Spray, Smudge, Liquify, SelectionPen).
+    /// Returns `(prev_pressure, curr_pressure)` for smooth per-segment interpolation.
+    fn smooth_pressure_for_tool(
+        session: &mut crate::document::ActiveStrokeSession,
+        pos: Point2,
+        pressure: f64,
+        dt_ms: f64,
+    ) -> (f64, f64) {
+        if !session.pressure_source.enabled() {
+            session.last_mapped_pressure = 1.0;
+            return (1.0, 1.0);
+        }
+        let cur_p = pressure.clamp(0.0, 1.0);
+        let prev_p = session
+            .smoothed_stylus_pressure
+            .unwrap_or(session.last_mapped_pressure.clamp(0.0, 1.0));
+        let filtered_p = if let Some(prev) = session.smoothed_stylus_pressure {
+            let step_dist = session.last_point.distance(pos).max(0.0);
+            let drop = (prev - cur_p).max(0.0);
+            let shock = ((drop - 0.10) / 0.28).clamp(0.0, 1.0);
+            let lambda = 2.0 + (24.0 - 2.0) * shock;
+            let alpha_dist = if step_dist > 0.05 {
+                1.0 - (-step_dist / lambda).exp()
+            } else {
+                1.0 - (-dt_ms.max(1.0) / 6.0).exp()
+            };
+            let max_alpha = 0.96 - 0.36 * shock;
+            let alpha = alpha_dist.clamp(0.25, max_alpha);
+            (prev + (cur_p - prev) * alpha).clamp(0.0, 1.0)
+        } else {
+            cur_p
+        };
+        session.smoothed_stylus_pressure = Some(filtered_p);
+        session.last_mapped_pressure = filtered_p;
+        (prev_p, filtered_p)
     }
 
     fn apply_virtual_contact(
@@ -12547,14 +12721,17 @@ impl CoreState {
                 changed
             }
             CanvasTool::Spray => {
-                session.spray_last_pressure = pressure.clamp(0.05, 1.0);
+                let dt_ms = (timestamp_ms - session.last_timestamp_ms).max(1.0);
+                let (prev_p, curr_p) =
+                    Self::smooth_pressure_for_tool(&mut session, pos, pressure, dt_ms);
+                session.last_timestamp_ms = timestamp_ms;
+                session.spray_last_pressure = curr_p;
                 match spray_mode_from_pref(self.prefs.spray_mode) {
                     SprayMode::Smudge => {
-                        // Original MisaRin soft airbrush: interpolate stamps along spacing = r * 0.28, softness = 1.0.
-                        let r = (self.prefs.spray_stroke_width * 0.5).max(0.5);
-                        let spacing = (r * 0.28).clamp(0.45, (r * 0.55).max(0.45));
-                        let opacity =
-                            (0.35 + pressure.clamp(0.0, 1.0) * 0.65).clamp(0.0, 1.0) as f32;
+                        let base_r = (self.prefs.spray_stroke_width * 0.5).max(0.5);
+                        let (curr_r, curr_opacity) =
+                            Self::spray_smudge_params_for_pressure(base_r, curr_p);
+                        let spacing = (curr_r * 0.28).clamp(0.45, (curr_r * 0.55).max(0.45));
                         let prev = session.last_point;
                         let delta = pos.sub(prev);
                         let dist = delta.length();
@@ -12573,19 +12750,23 @@ impl CoreState {
                                 };
                                 let mut pts = Vec::new();
                                 while cursor <= dist {
+                                    let t = (cursor / dist).clamp(0.0, 1.0);
                                     let sample = prev.add(unit.scale(cursor));
+                                    let p_i = prev_p + (curr_p - prev_p) * t;
+                                    let (r_i, op_i) =
+                                        Self::spray_smudge_params_for_pressure(base_r, p_i);
                                     pts.push(sample.x as f32);
                                     pts.push(sample.y as f32);
-                                    pts.push(r as f32);
-                                    pts.push(opacity);
+                                    pts.push(r_i as f32);
+                                    pts.push(op_i);
                                     cursor += spacing;
                                 }
                                 session.stroke_residual =
                                     (dist - (cursor - spacing)).clamp(0.0, spacing);
                                 pts.push(pos.x as f32);
                                 pts.push(pos.y as f32);
-                                pts.push(r as f32);
-                                pts.push(opacity);
+                                pts.push(curr_r as f32);
+                                pts.push(curr_opacity);
                                 ok = self.draw_spray_particles_sym(
                                     &session.layer_id,
                                     pts,
@@ -12599,9 +12780,10 @@ impl CoreState {
                         ok
                     }
                     SprayMode::Splatter => {
-                        let r = (self.prefs.spray_stroke_width * 0.5).max(2.0);
+                        let base_r = (self.prefs.spray_stroke_width * 0.5).max(2.0);
+                        let eff_r = session.spray_engine.settings().radius_for_pressure(curr_p);
                         let dist = pos.distance(session.last_point);
-                        let step_dist = (r * 0.18).max(4.0);
+                        let step_dist = (eff_r.min(base_r) * 0.18).max(4.0);
                         session.stroke_residual += dist;
                         session.last_point = pos;
                         session.spray_last_tick_ms = timestamp_ms;
@@ -12613,21 +12795,24 @@ impl CoreState {
                             if session.stroke_residual > step_dist {
                                 session.stroke_residual = 0.0;
                             }
-                            let particle_count = (bursts * 16).min(48);
+                            let raw_count = (bursts * 16).min(48);
+                            let particle_count =
+                                Self::spray_splatter_count_for_pressure(raw_count, curr_p);
                             let base_rgba = crate::document::argb_to_rgba_arr(primary_color);
                             let particles = session.spray_engine.generate_particles(
                                 pos,
                                 particle_count,
-                                pressure,
+                                curr_p,
                                 base_rgba,
                                 None,
                             );
+                            let opacity_mul = Self::spray_splatter_opacity_scale(curr_p);
                             let mut pts = Vec::with_capacity(particles.len() * 4);
                             for p in particles {
                                 pts.push(p.position.x as f32);
                                 pts.push(p.position.y as f32);
                                 pts.push(p.radius as f32);
-                                pts.push(p.opacity_scale.clamp(0.0, 1.0) as f32);
+                                pts.push((p.opacity_scale * opacity_mul).clamp(0.0, 1.0) as f32);
                             }
                             if !pts.is_empty() {
                                 ok = self.draw_spray_particles_sym(
@@ -12644,16 +12829,21 @@ impl CoreState {
                 }
             }
             CanvasTool::Smudge => {
-                let r = (self.prefs.smudge_stroke_width * 0.5).max(2.0);
-                let p_scale = 0.25 + pressure.clamp(0.0, 1.0) * 0.75;
-                let strength = (self.prefs.smudge_strength * p_scale).clamp(0.0, 1.0);
+                let dt_ms = (timestamp_ms - session.last_timestamp_ms).max(1.0);
+                let (prev_p, curr_p) =
+                    Self::smooth_pressure_for_tool(&mut session, pos, pressure, dt_ms);
+                session.last_timestamp_ms = timestamp_ms;
+                let base_r = (self.prefs.smudge_stroke_width * 0.5).max(2.0);
+                let base_strength = self.prefs.smudge_strength;
+                let (curr_r, curr_strength) =
+                    Self::smudge_params_for_pressure(base_r, base_strength, curr_p);
                 let softness = self.prefs.smudge_softness;
                 let prev = session.last_point;
                 let delta = pos.sub(prev);
                 let dist = delta.length();
-                let spacing = (r * 0.14).max(1.5);
+                let spacing = (curr_r * 0.14).max(1.5);
                 let mut ok = false;
-                if dist > 0.001 && strength > 0.0001 {
+                if dist > 0.001 && curr_strength > 0.0001 {
                     let avail = session.stroke_residual + dist;
                     if avail < spacing {
                         session.stroke_residual = avail;
@@ -12667,13 +12857,18 @@ impl CoreState {
                             if cursor > dist + 0.001 {
                                 break;
                             }
-                            let seg_end = prev.add(unit.scale(cursor.min(dist)));
+                            let c = cursor.min(dist);
+                            let t = (c / dist).clamp(0.0, 1.0);
+                            let p_i = prev_p + (curr_p - prev_p) * t;
+                            let (r_i, strength_i) =
+                                Self::smudge_params_for_pressure(base_r, base_strength, p_i);
+                            let seg_end = prev.add(unit.scale(c));
                             ok |= self.apply_smudge_dab_sym(
                                 &session.layer_id,
                                 seg_start,
                                 seg_end,
-                                r,
-                                strength,
+                                r_i,
+                                strength_i,
                                 softness,
                             );
                             seg_start = seg_end;
@@ -12687,16 +12882,22 @@ impl CoreState {
                 ok
             }
             CanvasTool::Liquify => {
-                let r = (self.prefs.liquify_stroke_width * 0.5).max(2.0);
-                let strength = self.prefs.liquify_strength;
+                let dt_ms = (timestamp_ms - session.last_timestamp_ms).max(1.0);
+                let (prev_p, curr_p) =
+                    Self::smooth_pressure_for_tool(&mut session, pos, pressure, dt_ms);
+                session.last_timestamp_ms = timestamp_ms;
+                let base_r = (self.prefs.liquify_stroke_width * 0.5).max(2.0);
+                let base_strength = self.prefs.liquify_strength;
                 let softness = self.prefs.liquify_softness;
-                let mix = self.prefs.liquify_mix;
+                let base_mix = self.prefs.liquify_mix;
+                let (curr_r, curr_strength, _) =
+                    Self::liquify_params_for_pressure(base_r, base_strength, base_mix, curr_p);
                 let prev = session.last_point;
                 let delta = pos.sub(prev);
                 let dist = delta.length();
-                let spacing = (r * 0.18).max(1.0);
+                let spacing = (curr_r * 0.18).max(1.0);
                 let mut ok = false;
-                if dist > 0.001 {
+                if dist > 0.001 && curr_strength > 0.0001 {
                     let avail = session.stroke_residual + dist;
                     if avail < spacing {
                         session.stroke_residual = avail;
@@ -12710,15 +12911,24 @@ impl CoreState {
                             if cursor > dist + 0.001 {
                                 break;
                             }
-                            let seg_end = prev.add(unit.scale(cursor.min(dist)));
+                            let c = cursor.min(dist);
+                            let t = (c / dist).clamp(0.0, 1.0);
+                            let p_i = prev_p + (curr_p - prev_p) * t;
+                            let (r_i, strength_i, mix_i) = Self::liquify_params_for_pressure(
+                                base_r,
+                                base_strength,
+                                base_mix,
+                                p_i,
+                            );
+                            let seg_end = prev.add(unit.scale(c));
                             ok |= self.apply_liquify_dab_sym(
                                 &session.layer_id,
                                 seg_start,
                                 seg_end,
-                                r,
-                                strength,
+                                r_i,
+                                strength_i,
                                 softness,
-                                mix,
+                                mix_i,
                             );
                             seg_start = seg_end;
                             cursor += spacing;
@@ -12732,17 +12942,36 @@ impl CoreState {
             }
             CanvasTool::SelectionPen => {
                 let erase = session.selection_pen_erase;
-                let pen_r = (self.selection_pen_size * 0.5).max(0.5);
+                let base_r = (self.selection_pen_size * 0.5).max(0.5);
+                let dt_ms = (timestamp_ms - session.last_timestamp_ms).max(1.0);
+                let (r0, r1) = if self.prefs.selection_pen_pressure_enabled
+                    && session.pressure_source.enabled()
+                {
+                    let (prev_p, curr_p) =
+                        Self::smooth_pressure_for_tool(&mut session, pos, pressure, dt_ms);
+                    let r0 = if session.last_radius > 0.0 {
+                        session.last_radius as f64
+                    } else {
+                        Self::selection_pen_radius_for_pressure(base_r, prev_p)
+                    };
+                    let r1 = Self::selection_pen_radius_for_pressure(base_r, curr_p);
+                    (r0, r1)
+                } else {
+                    (base_r, base_r)
+                };
+                session.last_timestamp_ms = timestamp_ms;
                 let changed = !erase || self.active_doc().selection_mask.is_some();
                 if changed {
-                    self.active_doc_mut().paint_selection_segment(
+                    self.active_doc_mut().paint_selection_tapered_segment(
                         session.last_point,
                         pos,
-                        pen_r,
+                        r0,
+                        r1,
                         erase,
                     );
                 }
                 session.last_point = pos;
+                session.last_radius = r1 as f32;
                 changed
             }
             CanvasTool::Selection => {
@@ -13267,16 +13496,14 @@ impl CoreState {
                             || (session.start_raw_pressure <= 0.001 && end_pressure > 0.0)
                         {
                             session.last_mapped_pressure = end_pressure;
-                            end_r.max(0.5)
+                            end_r
                         } else if session.start_raw_pressure > 0.001 {
-                            session.last_radius.max(0.5)
+                            session.last_radius
                         } else {
-                            (session.base_radius * 0.25).max(0.5) as f32
+                            (session.base_radius * 0.25) as f32
                         };
-                        session.last_radius = tap_r;
-                        session.prev_control_radius = tap_r;
                         session.pending_start_stamp = false;
-                        self.commit_start_stamp_for_session(&mut session, tap_r, params);
+                        self.stamp_initial_contact(&mut session, Some(tap_r), params);
                         stationary_tap_done = true;
                     } else {
                         // Ultra-fast flick (pointerdown -> pointerup without intermediate move):
@@ -16807,6 +17034,7 @@ impl CoreState {
             selection_pen_mode: self.selection_pen_mode.clone(),
             selection_pen_size,
             selection_pen_size_pos: size_to_log_pos(selection_pen_size, 1.0, 500.0),
+            selection_pen_pressure_enabled: self.prefs.selection_pen_pressure_enabled,
             layer_adjust_crop_outside: self.prefs.layer_adjust_crop_outside,
             curve_point_count: doc.active_curve_point_count(),
             vector_pen_mode: self.vector_pen_mode.clone(),
@@ -17447,6 +17675,7 @@ impl CoreState {
                 selection_shape: tools.selection_shape.clone(),
                 selection_additive: tools.selection_additive,
                 selection_pen_mode: tools.selection_pen_mode.clone(),
+                selection_pen_pressure_enabled: tools.selection_pen_pressure_enabled,
                 vector_pen_mode: tools.vector_pen_mode.clone(),
                 vector_pen_rubber_band: tools.vector_pen_rubber_band,
                 vector_pen_auto_add_delete: tools.vector_pen_auto_add_delete,
@@ -17463,6 +17692,29 @@ impl CoreState {
             layer_count: layers.len() as i64,
             layers,
             selected_layer_id: doc.selected_layer_id.clone(),
+            selected_layer_ids: doc.effective_selected_layer_ids(),
+            selected_layer_count: doc.effective_selected_layer_ids().len() as i64,
+            has_multi_layer_selection: doc.effective_selected_layer_ids().len() > 1,
+            can_merge_selected_layers: {
+                let sel_ids = doc.effective_selected_layer_ids();
+                if sel_ids.len() > 1 {
+                    sel_ids
+                        .iter()
+                        .all(|id| doc.layer_index(id).is_some_and(|i| !doc.layers[i].locked))
+                } else {
+                    doc.selected_layer_index().is_some_and(|idx| {
+                        idx > 0 && !doc.layers[idx].locked && !doc.layers[idx - 1].locked
+                    })
+                }
+            },
+            can_delete_selected_layers: {
+                let sel_ids = doc.effective_selected_layer_ids();
+                let deletable = sel_ids
+                    .iter()
+                    .filter(|id| doc.layer_index(id).is_some_and(|i| !doc.layers[i].locked))
+                    .count();
+                deletable > 0 && doc.layers.len() > deletable
+            },
             has_active_layer,
             active_layer_id,
             active_layer_name,
@@ -18427,10 +18679,10 @@ fn merge_system_fonts(
     }
 
     let mut loaded_extra = 0usize;
-    for sf in platform_fonts {
+    let extras = platform_fonts.into_iter().filter_map(|sf| {
         let trimmed = sf.family.trim();
         if is_hidden_system_font_family(trimmed) {
-            continue;
+            return None;
         }
         let key = trimmed.to_lowercase();
         by_key
@@ -18445,15 +18697,47 @@ fn merge_system_fonts(
             }
             if !fontdb_lower.contains(&key) && loaded_extra < 64 && pb.is_file() {
                 if let Ok(bytes) = std::fs::read(&pb) {
-                    text_engine.add_font_bytes(bytes);
                     fontdb_lower.insert(key);
                     loaded_extra += 1;
+                    return Some(bytes);
                 }
             }
         }
-    }
+        None
+    });
+    text_engine.add_font_batch(extras);
 
     (by_key.into_values().collect(), font_paths)
+}
+
+#[cfg(all(test, not(target_family = "wasm")))]
+#[test]
+fn merge_font_aliases_keeps_names_and_paths_after_unreadable_files() {
+    let mut engine = TextEngine::new_empty();
+    let actual = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+    let missing = actual.join("missing.ttf");
+    let entry = |name: &str, path: &Path| bern::platform::SystemFont {
+        family: name.into(),
+        path: Some(path.display().to_string()),
+    };
+    let (families, paths) = merge_system_fonts(
+        &mut engine,
+        vec![
+            entry(".Hidden", &actual),
+            entry(" First ", &missing),
+            entry("First", &actual),
+            entry("first", &missing),
+            entry("Second", &actual),
+            entry("Third", &missing),
+        ],
+    );
+    assert_eq!(families, ["First", "Second", "Third"]);
+    assert_eq!(paths["First"], actual);
+    assert_eq!(paths["first"], actual);
+    assert_eq!(paths["second"], actual);
+    assert_eq!(paths["third"], missing);
+    assert!(!paths.contains_key(".Hidden"));
+    assert!(engine.available_families().is_empty());
 }
 
 pub fn discover_assets_dir() -> PathBuf {

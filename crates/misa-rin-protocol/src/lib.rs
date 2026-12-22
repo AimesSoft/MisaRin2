@@ -1186,6 +1186,7 @@ pub mod misarin {
         pub selection_shape: SelectionShape,
         pub selection_additive: bool,
         pub selection_pen_mode: SelectionPenMode,
+        pub selection_pen_pressure_enabled: bool,
         pub vector_pen_mode: VectorPenMode,
         pub vector_pen_rubber_band: bool,
         pub vector_pen_auto_add_delete: bool,
@@ -1256,6 +1257,7 @@ pub mod misarin {
         pub selection_pen_mode: SelectionPenMode,
         pub selection_pen_size: f64,
         pub selection_pen_size_pos: f64,
+        pub selection_pen_pressure_enabled: bool,
         pub layer_adjust_crop_outside: bool,
         pub curve_point_count: i64,
         pub vector_pen_mode: VectorPenMode,
@@ -1454,6 +1456,7 @@ pub mod misarin {
         pub is_vector: bool,
         pub vector_stroke_count: i64,
         pub scene3d_missing_asset: bool,
+        pub selected: bool,
         pub thumbnail_url: MediaSource,
     }
 
@@ -2253,6 +2256,20 @@ pub mod misarin {
         #[content]
         pub mb_merge_down: String,
         #[content]
+        pub mb_del_layer: String,
+        #[content]
+        pub mb_select_all_layers: String,
+        #[content]
+        pub mb_deselect_layers: String,
+        #[content]
+        pub mb_layer_select_up: String,
+        #[content]
+        pub mb_layer_select_down: String,
+        #[content]
+        pub mb_layer_extend_up: String,
+        #[content]
+        pub mb_layer_extend_down: String,
+        #[content]
         pub mb_sel_all: String,
         #[content]
         pub mb_desel: String,
@@ -3030,6 +3047,17 @@ pub mod misarin {
         pub layers: Vec<LayerSummary>,
         #[content]
         pub selected_layer_id: String,
+        /// All currently selected layer ids (bottom-to-top document order, always contains `selected_layer_id`).
+        #[content]
+        pub selected_layer_ids: Vec<String>,
+        /// Number of currently selected layers (`>= 1` when document has layers).
+        pub selected_layer_count: i64,
+        /// True when two or more layers are selected simultaneously.
+        pub has_multi_layer_selection: bool,
+        /// True when the current selection can be merged (merge selected if multi, merge down if single).
+        pub can_merge_selected_layers: bool,
+        /// True when the current selection can be deleted while keeping at least one layer.
+        pub can_delete_selected_layers: bool,
         /// Mirrored active layer properties for persistent declarative UI binding
         /// (avoids `ForEach + if` teardown/rebuild of top controls on layer selection change).
         pub has_active_layer: bool,
@@ -3373,6 +3401,10 @@ pub mod misarin {
         /// Set selection pen mode (Add vs Erase).
         #[idempotent]
         fn set_selection_pen_mode(&mut self, mode: SelectionPenMode) -> Result<(), CommandError>;
+        /// Toggle pressure sensitivity for the selection pen tool.
+        #[idempotent]
+        fn set_selection_pen_pressure_enabled(&mut self, enabled: bool)
+        -> Result<(), CommandError>;
         /// Set whether layer move crops pixels pushed outside canvas bounds.
         #[idempotent]
         fn set_layer_adjust_crop_outside(&mut self, crop: bool) -> Result<(), CommandError>;
@@ -3591,6 +3623,47 @@ pub mod misarin {
         /// Select the active painting layer.
         #[idempotent]
         fn select_layer(&mut self, layer_id: String) -> Result<(), CommandError>;
+        /// Toggle a layer in/out of the multi-layer selection (Cmd/Ctrl+click).
+        #[idempotent]
+        fn select_layer_toggle(&mut self, layer_id: String) -> Result<(), CommandError>;
+        /// Select a contiguous range of layers from the selection anchor to `layer_id` (Shift+click).
+        #[idempotent]
+        fn select_layer_range(&mut self, layer_id: String) -> Result<(), CommandError>;
+        /// Prepare layer selection before opening a row context menu (keeps multi-selection if already selected).
+        #[idempotent]
+        fn select_layer_for_context(&mut self, layer_id: String) -> Result<(), CommandError>;
+        /// Select all layers in the active document.
+        #[idempotent]
+        fn select_all_layers(&mut self) -> Result<(), CommandError>;
+        /// Collapse multi-layer selection back to only the primary active layer.
+        #[idempotent]
+        fn deselect_multi_layers(&mut self) -> Result<(), CommandError>;
+        /// Move or extend layer selection vertically (`delta > 0` up, `delta < 0` down).
+        #[idempotent]
+        fn select_layer_step(&mut self, delta: i64, extend: bool) -> Result<(), CommandError>;
+        /// Duplicate all currently selected layers.
+        fn duplicate_selected_layers(&mut self) -> Result<(), CommandError>;
+        /// Merge selected layers into one (or merge down when only one layer is selected).
+        fn merge_selected_layers(&mut self) -> Result<(), CommandError>;
+        /// Delete all currently selected layers (always keeping at least one layer).
+        fn delete_selected_layers(&mut self) -> Result<(), CommandError>;
+        /// Clear pixels across all selected unlocked raster layers.
+        fn clear_selected_layers(&mut self) -> Result<(), CommandError>;
+        /// Fill all selected unlocked raster layers with the primary color.
+        fn fill_selected_layers(&mut self) -> Result<(), CommandError>;
+        /// Set visibility on all currently selected layers in one undoable step.
+        #[idempotent]
+        fn set_selected_layers_visibility(&mut self, visible: bool) -> Result<(), CommandError>;
+        /// Set lock state on all currently selected layers in one undoable step.
+        #[idempotent]
+        fn set_selected_layers_locked(&mut self, locked: bool) -> Result<(), CommandError>;
+        /// Set alpha lock on all currently selected layers in one undoable step.
+        #[idempotent]
+        fn set_selected_layers_alpha_lock(&mut self, alpha_lock: bool) -> Result<(), CommandError>;
+        /// Set clipping mask on all currently selected layers in one undoable step.
+        #[idempotent]
+        fn set_selected_layers_clipping_mask(&mut self, clipping: bool)
+        -> Result<(), CommandError>;
         /// Rename a layer.
         fn rename_layer(&mut self, layer_id: String, name: String) -> Result<(), CommandError>;
         /// Reorder layers from one stack index to another.

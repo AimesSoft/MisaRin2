@@ -351,8 +351,8 @@ impl Default for SplatterSpraySettings {
 impl SplatterSpraySettings {
     #[inline]
     pub fn radius_for_pressure(&self, pressure: f64) -> f64 {
-        let clamped = pressure.clamp(0.05, 1.0);
-        ((self.diameter / 2.0) * self.scale * (0.45 + clamped * 0.55)).max(0.5)
+        let clamped = pressure.clamp(0.0, 1.0);
+        ((self.diameter / 2.0) * self.scale * (0.25 + clamped * 0.75)).max(0.5)
     }
 }
 

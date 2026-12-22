@@ -1,22 +1,19 @@
-# Build the Windows frontend with the local patch for the pinned Bern generator.
-# Never patch Cargo's checkout or replace the user's installed bern executable.
+# Build both Windows frontends with the exact generator pinned by the workspace.
+# Keep the installed CLI and Cargo's checkout untouched.
 [CmdletBinding()]
 param([ValidateSet('build', 'package', 'check', 'prepare')][string]$Action = 'build')
 
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot\..\..").Path
-$patch = Join-Path $PSScriptRoot 'bern-windows.patch'
 $manifest = Get-Content -Raw "$root\Cargo.toml"
 if ($manifest -notmatch '(?m)^bern\s*=\s*\{\s*git\s*=\s*"([^"]+)",\s*rev\s*=\s*"([0-9a-f]{40})"') {
     throw "Cannot identify the pinned Bern dependency in Cargo.toml"
 }
 $repository = $Matches[1]
 $revision = $Matches[2]
-$hash = (Get-FileHash -Algorithm SHA256 $patch).Hash
 $cache = Join-Path $root 'target\bern-windows'
-$source = Join-Path $cache ($revision.Substring(0, 10) + '-' + $hash.Substring(0, 12))
-# A new generator revision or patch may change the IR without changing
-# crate versions. Keep its build artifacts beside that exact checkout.
+# Revisions can change the IR without a crate version bump.
+$source = Join-Path $cache $revision
 $cli = Join-Path $source 'target'
 
 function Invoke-Checked([string]$Program) {
@@ -94,22 +91,19 @@ function Find-BernSource {
 $previous = $env:BERN_WINDOWS_STARTUP
 Push-Location $root
 try {
-    if (!(Test-Path "$source\.git\patched-tree")) {
+    if (!(Test-Path -LiteralPath "$source\.git\index" -PathType Leaf)) {
         $upstream = Find-BernSource
         Invoke-Checked git init --quiet $source
         Invoke-Checked git -C $source config core.autocrlf false
         Invoke-Checked git -C $source fetch --quiet --depth=1 --no-tags $upstream $revision
         Invoke-Checked git -C $source checkout --quiet --detach $revision
-        Invoke-Checked git -C $source apply --check $patch
-        Invoke-Checked git -C $source apply --index $patch
-        Invoke-Checked git -C $source write-tree | Set-Content -Encoding ASCII "$source\.git\patched-tree"
     }
-    if ((git -C $source rev-parse HEAD) -ne $revision -or
-        (git -C $source write-tree) -ne (Get-Content "$source\.git\patched-tree")) {
-        throw "Unexpected changes to the Bern generator in $source"
+    $head = Invoke-Checked git -C $source rev-parse --verify HEAD
+    $changes = Invoke-Checked git -C $source status --porcelain --untracked-files=normal
+    if ($head -ne $revision -or $changes) {
+        throw "Expected a clean Bern checkout at $revision in $source"
     }
-    Invoke-Checked git -C $source diff --exit-code --quiet
-    Invoke-Checked cargo build --locked --manifest-path "$source\Cargo.toml" --target-dir $cli --package bern-cli
+    Invoke-Checked cargo build --locked --manifest-path (Join-Path $source 'Cargo.toml') --target-dir $cli --package bern-cli
     if ($Action -eq 'prepare') { return }
 
     # The engine can construct on an MTA without synchronous UI services.
@@ -122,10 +116,10 @@ try {
         Invoke-Checked $bern $Action --target windows
     }
     if ($Action -in 'build', 'package') {
-        Assert-WindowsFrontends "$root\target\bern\windows\Misarin2\misarin2.exe"
+        Assert-WindowsFrontends (Join-Path $root 'target\bern\windows\Misarin2\misarin2.exe')
     }
     if ($Action -eq 'package') {
-        Assert-WindowsFrontends "$root\target\bern\windows\package\Misarin2\misarin2.exe"
+        Assert-WindowsFrontends (Join-Path $root 'target\bern\windows\package\Misarin2\misarin2.exe')
     }
 } finally {
     $env:BERN_WINDOWS_STARTUP = $previous

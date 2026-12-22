@@ -438,7 +438,7 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
   let offCtx = null;
   let offW = 0;
   let offH = 0;
-  let cachedImageData = null;
+  const mip2d = [];
   let checkerPattern = null;
 
   if (useWebGL2) {
@@ -837,8 +837,74 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
     offscreen.height = h;
     offW = w;
     offH = h;
-    cachedImageData = null;
+    mip2d.length = 0;
     return true;
+  }
+
+  // Match every source pair to one pixel. Keep an unpaired edge pixel
+  // intact instead of changing the sample phase across the whole image.
+  function halve2D(ctx, source, x, y, right, bottom) {
+    const w = source.width;
+    const h = source.height;
+    const midX = Math.min(w >> 1, right);
+    const midY = Math.min(h >> 1, bottom);
+    const dw = midX - x;
+    const dh = midY - y;
+    ctx.clearRect(x, y, right - x, bottom - y);
+    if (dw && dh) {
+      ctx.drawImage(source, x * 2, y * 2, dw * 2, dh * 2, x, y, dw, dh);
+    }
+    if (right > midX && dh) {
+      ctx.drawImage(source, w - 1, y * 2, 1, dh * 2, midX, y, 1, dh);
+    }
+    if (bottom > midY && dw) {
+      ctx.drawImage(source, x * 2, h - 1, dw * 2, 1, x, midY, dw, 1);
+    }
+    if (right > midX && bottom > midY) {
+      ctx.drawImage(source, w - 1, h - 1, 1, 1, midX, midY, 1, 1);
+    }
+  }
+
+  // Canvas 2D can sample just four source pixels at any zoom. Prefilter
+  // one octave at a time so a thin stroke cannot fall between samples.
+  // The canonical RGBA surface stays at document resolution.
+  function reducedSurface2D(scale) {
+    let source = offscreen;
+    let level = 0;
+    while (scale < Math.SQRT1_2 && (source.width > 1 || source.height > 1)) {
+      let dest = mip2d[level];
+      if (!dest) {
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.ceil(source.width / 2);
+        canvas.height = Math.ceil(source.height / 2);
+        // Keep the reduced images on the same compositing path as
+        // the 2D display, even across repeated reads of a partial image.
+        const ctx = canvas.getContext("2d", { alpha: true, willReadFrequently: true });
+        if (!ctx) break;
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = "low";
+        dest = { canvas, ctx };
+        halve2D(ctx, source, 0, 0, canvas.width, canvas.height);
+        mip2d.push(dest);
+      }
+      source = dest.canvas;
+      level++;
+      scale *= 2;
+    }
+    mip2d.length = level;
+    return source;
+  }
+
+  function updateReduced2D(x, y, right, bottom) {
+    let source = offscreen;
+    for (const { canvas, ctx } of mip2d) {
+      x = Math.floor(x / 2);
+      y = Math.floor(y / 2);
+      right = Math.ceil(right / 2);
+      bottom = Math.ceil(bottom / 2);
+      halve2D(ctx, source, x, y, right, bottom);
+      source = canvas;
+    }
   }
 
   function uploadDirtyRect(dx, dy, rw, rh, bytes) {
@@ -897,6 +963,7 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
       imgData.data.set(bytes);
     }
     offCtx.putImageData(imgData, dx, dy);
+    updateReduced2D(dx, dy, dx + rw, dy + rh);
     return true;
   }
 
@@ -2768,7 +2835,10 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
       } else {
         ctx2d.imageSmoothingEnabled = false;
       }
-      ctx2d.drawImage(offscreen, 0, 0, cw, ch);
+      const scale = filterTier === FILTER_TIER_TRILINEAR_MIPMAP ? z * dpr : 1;
+      const source = reducedSurface2D(scale);
+      const step = 2 ** mip2d.length;
+      ctx2d.drawImage(source, 0, 0, offW / step, offH / step, 0, 0, cw, ch);
     }
 
     // Pixel grid when zoomed >= 4x (culled to visible canvas bounds)
@@ -3064,7 +3134,8 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
 
   // Let the browser compile the first dab and partial upload off the input
   // path. No work is scheduled until a real canvas has been presented.
-  let canPrepareBrush = typeof window.requestIdleCallback === "function" &&
+  let canPrepareBrush = true;
+  const hasBrushIdle = typeof window.requestIdleCallback === "function" &&
     typeof window.cancelIdleCallback === "function";
   let brushIdle = null;
   function stopBrushPreparation() {
@@ -4304,6 +4375,16 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
       }
     }
 
+    // Some browsers have no idle callback. Use a quiet frame after the
+    // first paint, skipping frames with less than 4 ms of estimated slack.
+    if (canPrepareBrush && !hasBrushIdle && !state.needsGlDraw && !state.needsOverlayDraw &&
+        state.hasPixels && state.viewW > 0 && state.viewH > 0 && !state.activeDrawing &&
+        !document.hidden && typeof bridge?.prepareBrushPreview === "function" &&
+        dt > 4 && dt <= 25 && performance.now() - now <= Math.min(dt, 12) - 4) {
+      canPrepareBrush = false;
+      bridge.prepareBrushPreview();
+    }
+
     if (state.needsGlDraw || state.needsOverlayDraw) {
       if (useWebGL2) {
         if (state.needsGlDraw) {
@@ -4317,7 +4398,8 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
       }
     }
 
-    if (canPrepareBrush && brushIdle === null && state.hasPixels && state.viewW > 0 && state.viewH > 0 &&
+    if (canPrepareBrush && hasBrushIdle && brushIdle === null && state.hasPixels &&
+        state.viewW > 0 && state.viewH > 0 &&
         typeof bridge?.prepareBrushPreview === "function" && !document.hidden) {
       brushIdle = window.requestIdleCallback((deadline) => {
         brushIdle = null;
@@ -4338,6 +4420,7 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
 
   onCleanup(() => {
     state.destroyed = true;
+    mip2d.length = 0;
     stopBrushPreparation();
     if (typeof document !== "undefined") {
       document.removeEventListener("visibilitychange", onVisibilityChange);

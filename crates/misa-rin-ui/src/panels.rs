@@ -131,7 +131,7 @@ pub fn desktop_inner_dock_column(
 /// PC (`expanded`) side-by-side 2-column resizable darkroom dock (`画室/参考/动作` | `图层`).
 /// The two heavy columns are cached individually; leaving the split wrapper uncached
 /// avoids nesting cached views and keeps CSP layout cost aligned with SAI2.
-#[component(cached)]
+#[component]
 pub fn right_desktop_dock(
     app: misarin::Client,
     windows: AppWindows,
@@ -2287,15 +2287,17 @@ pub fn layers_panel_docked(app: misarin::Client, #[session] draft: StudioDraft) 
                     Column(gap: 0) {
                         ForEach(items: app.layers, key: id) |layer| {
                             Stack(variant: layer_row, height: 44) {
-                                if layer.id == app.selected_layer_id {
-                                    Canvas {
-                                        Shape(kind: rounded, corner: 2, fill: fill.strong)
-                                    }
+                                Canvas(opacity: if layer.selected { 1.0 } else { 0.0 }) {
+                                    Shape(kind: rounded, corner: 2, fill: fill.strong)
                                 }
-                                if draft.layer_move_to == layer.stack_index {
-                                    Canvas {
-                                        Shape(kind: rounded, corner: 2, stroke: accent, stroke_width: 2)
+                                Row(gap: 0, height: 44, align: center) {
+                                    Canvas(width: 2, height: 34, opacity: if app.has_multi_layer_selection && layer.id == app.selected_layer_id { 1.0 } else { 0.0 }) {
+                                        Shape(kind: rounded, corner: 1, fill: accent)
                                     }
+                                    Spacer
+                                }
+                                Canvas(opacity: if draft.layer_move_to == layer.stack_index { 1.0 } else { 0.0 }) {
+                                    Shape(kind: rounded, corner: 2, stroke: accent, stroke_width: 2)
                                 }
                                 layer_row_content(app: app, layer: layer)
                             }
@@ -2360,23 +2362,23 @@ pub fn layers_panel_docked(app: misarin::Client, #[session] draft: StudioDraft) 
                                 prominence: plain,
                                 variant: sharp_tool,
                                 label: tr! { "zh-Hans" => "复制图层", "zh-Hant" => "複製圖層", "en" => "Duplicate Layer", "ja" => "レイヤー複製", "ko" => "레이어 복제" },
-                            ) => app.duplicate_layer(app.selected_layer_id)
+                            ) => app.duplicate_selected_layers()
                         }
                         Tooltip(
                             content: tr! {
-                                "zh-Hans" => "向下合并图层",
-                                "zh-Hant" => "向下合併圖層",
-                                "en" => "Merge Down",
-                                "ja" => "下のレイヤーと結合",
-                                "ko" => "아래 레이어와 병합"
+                                "zh-Hans" => "合并图层",
+                                "zh-Hant" => "合併圖層",
+                                "en" => "Merge Layers",
+                                "ja" => "レイヤーを結合",
+                                "ko" => "레이어 병합"
                             },
                             keys: app.keymap.mb_merge_down,
                             detail: tr! {
-                                "zh-Hans" => "将当前图层与紧邻的下方图层合并为一层，并保留合成后的像素结果。",
-                                "zh-Hant" => "將目前圖層與緊鄰的下方圖層合併為一層，並保留合成後的像素結果。",
-                                "en" => "Combine the active layer into the layer directly beneath it while preserving composited pixels.",
-                                "ja" => "現在のレイヤーを直下のレイヤーへ統合し、合成結果のピクセルを保持します。",
-                                "ko" => "현재 레이어를 바로 아래 레이어와 하나로 합치고 합성된 픽셀 결과를 유지합니다."
+                                "zh-Hans" => "单选时向下合并到下方图层；多选时将所有选中图层合并为一层。",
+                                "zh-Hant" => "單選時向下合併到下方圖層；多選時將所有選取圖層合併為一層。",
+                                "en" => "Merge down when one layer is selected, or merge all selected layers into one.",
+                                "ja" => "単一選択時は下のレイヤーと結合、複数選択時は選択レイヤーを統合します。",
+                                "ko" => "단일 선택 시 아래 레이어와 병합하고, 다중 선택 시 선택한 레이어를 하나로 병합합니다."
                             },
                         ) {
                             IconButton(
@@ -2384,10 +2386,11 @@ pub fn layers_panel_docked(app: misarin::Client, #[session] draft: StudioDraft) 
                                 icon: "assets/icons/layer_merge_down.svg",
                                 font_size: 14,
                                 height: 24,
+                                enabled: app.can_merge_selected_layers,
                                 prominence: plain,
                                 variant: sharp_tool,
-                                label: tr! { "zh-Hans" => "向下合并", "zh-Hant" => "向下合併", "en" => "Merge Down", "ja" => "下に結合", "ko" => "아래로 병합" },
-                            ) => app.merge_layer_down(app.selected_layer_id)
+                                label: tr! { "zh-Hans" => "合并图层", "zh-Hant" => "合併圖層", "en" => "Merge Layers", "ja" => "結合", "ko" => "병합" },
+                            ) => app.merge_selected_layers()
                         }
                         Tooltip(
                             content: tr! {
@@ -2398,11 +2401,11 @@ pub fn layers_panel_docked(app: misarin::Client, #[session] draft: StudioDraft) 
                                 "ko" => "전경색으로 레이어 채우기"
                             },
                             detail: tr! {
-                                "zh-Hans" => "用当前前景色填满选区或整张图层，便于快速铺设背景与底色。",
-                                "zh-Hant" => "以目前前景色填滿選取範圍或整張圖層，便於快速鋪設背景與底色。",
-                                "en" => "Fill the active selection or entire layer with the foreground color for fast flat base fills.",
-                                "ja" => "選択範囲またはレイヤー全体を現在の描画色で一括塗りつぶしします。",
-                                "ko" => "선택 영역 또는 전체 레이어를 현재 전경색으로 채워 배경과 밑색을 빠르게 깝니다."
+                                "zh-Hans" => "用当前前景色填满选区或所选图层，便于快速铺设背景与底色。",
+                                "zh-Hant" => "以目前前景色填滿選取範圍或所選圖層，便於快速鋪設背景與底色。",
+                                "en" => "Fill the active selection or selected layers with the foreground color for fast flat base fills.",
+                                "ja" => "選択範囲または選択レイヤーを現在の描画色で一括塗りつぶしします。",
+                                "ko" => "선택 영역 또는 선택한 레이어를 현재 전경색으로 채워 배경과 밑색을 빠르게 깝니다."
                             },
                         ) {
                             IconButton(
@@ -2413,7 +2416,7 @@ pub fn layers_panel_docked(app: misarin::Client, #[session] draft: StudioDraft) 
                                 prominence: plain,
                                 variant: sharp_tool,
                                 label: tr! { "zh-Hans" => "填充", "zh-Hant" => "填滿", "en" => "Fill", "ja" => "塗る", "ko" => "채우기" },
-                            ) => app.fill_layer(app.selected_layer_id)
+                            ) => app.fill_selected_layers()
                         }
                         Tooltip(
                             content: tr! {
@@ -2424,11 +2427,11 @@ pub fn layers_panel_docked(app: misarin::Client, #[session] draft: StudioDraft) 
                                 "ko" => "레이어 내용 지우기"
                             },
                             detail: tr! {
-                                "zh-Hans" => "清除当前图层或选区内的全部像素，同时保留该图层与混合设置。",
-                                "zh-Hant" => "清除目前圖層或選取範圍內的全部像素，同時保留該圖層與混合設定。",
-                                "en" => "Erase all pixels in the selection or layer while keeping the layer and its settings intact.",
-                                "ja" => "レイヤー自体や合成設定は残したまま、選択範囲またはレイヤー内のピクセルを消去します。",
-                                "ko" => "레이어와 설정은 유지한 채 선택 영역 또는 레이어 안의 모든 픽셀을 지웁니다."
+                                "zh-Hans" => "清除所选图层或选区内的全部像素，同时保留图层与混合设置。",
+                                "zh-Hant" => "清除所選圖層或選取範圍內的全部像素，同時保留圖層與混合設定。",
+                                "en" => "Erase all pixels in the selection or selected layers while keeping layer settings intact.",
+                                "ja" => "レイヤーや合成設定は残したまま、選択範囲または選択レイヤー内のピクセルを消去します。",
+                                "ko" => "레이어와 설정은 유지한 채 선택 영역 또는 선택한 레이어의 픽셀을 지웁니다."
                             },
                         ) {
                             IconButton(
@@ -2439,7 +2442,7 @@ pub fn layers_panel_docked(app: misarin::Client, #[session] draft: StudioDraft) 
                                 prominence: plain,
                                 variant: sharp_tool,
                                 label: tr! { "zh-Hans" => "清空", "zh-Hant" => "清空", "en" => "Clear", "ja" => "消去", "ko" => "지우기" },
-                            ) => app.clear_layer(app.selected_layer_id)
+                            ) => app.clear_selected_layers()
                         }
                         Tooltip(
                             content: tr! {
@@ -2476,12 +2479,13 @@ pub fn layers_panel_docked(app: misarin::Client, #[session] draft: StudioDraft) 
                                 "ja" => "レイヤーを削除",
                                 "ko" => "레이어 삭제"
                             },
+                            keys: app.keymap.mb_del_layer,
                             detail: tr! {
-                                "zh-Hans" => "移除当前选中的图层；若误删可立即通过撤销操作恢复原状。",
-                                "zh-Hant" => "移除目前選中的圖層；若誤刪可立即透過還原操作恢復原狀。",
-                                "en" => "Remove the active layer from the stack; accidental deletions can be undone immediately.",
+                                "zh-Hans" => "移除当前选中的一个或多个图层；若误删可立即通过撤销操作恢复原状。",
+                                "zh-Hant" => "移除目前選中的一個或多個圖層；若誤刪可立即透過還原操作恢復原狀。",
+                                "en" => "Remove the selected layer(s) from the stack; accidental deletions can be undone immediately.",
                                 "ja" => "選択中のレイヤーを削除します。誤って消しても取り消し操作ですぐ復元できます。",
-                                "ko" => "현재 선택한 레이어를 제거합니다. 실수로 지워도 실행 취소로 즉시 복구할 수 있습니다."
+                                "ko" => "선택한 레이어를 제거합니다. 실수로 지워도 실행 취소로 즉시 복구할 수 있습니다."
                             },
                         ) {
                             IconButton(
@@ -2489,10 +2493,11 @@ pub fn layers_panel_docked(app: misarin::Client, #[session] draft: StudioDraft) 
                                 icon: "assets/icons/trash.svg",
                                 font_size: 14,
                                 height: 24,
+                                enabled: app.can_delete_selected_layers,
                                 prominence: plain,
                                 variant: sharp_tool,
                                 label: tr! { "zh-Hans" => "删除图层", "zh-Hant" => "刪除圖層", "en" => "Delete Layer", "ja" => "レイヤー削除", "ko" => "레이어 삭제" },
-                            ) => app.delete_layer(app.selected_layer_id)
+                            ) => app.delete_selected_layers()
                         }
                     }
                 }
@@ -2513,6 +2518,64 @@ pub fn layers_panel(app: misarin::Client) -> impl View {
 /// edge belongs to a single gesture surface, independent of the text's intrinsic width.
 #[component]
 pub fn layer_row_content(
+    app: misarin::Client,
+    layer: LayerSummary,
+    #[session] draft: StudioDraft,
+) -> impl View {
+    ui! {
+        if app.has_multi_layer_selection && layer.selected {
+            Stack(height: 44) {
+                layer_row_interactive(app: app, layer: layer)
+                ContextMenu {
+                    MenuItem(id: cm_dup_sel, label: tr! { "zh-Hans" => "复制所选图层", "zh-Hant" => "複製所選圖層", "en" => "Duplicate Selected Layers", "ja" => "選択レイヤーを複製", "ko" => "선택한 레이어 복제" }) => app.duplicate_selected_layers()
+                    MenuItem(id: cm_merge_sel, label: tr! { "zh-Hans" => "合并所选图层", "zh-Hant" => "合併所選圖層", "en" => "Merge Selected Layers", "ja" => "選択レイヤーを結合", "ko" => "선택한 레이어 병합" }, enabled: app.can_merge_selected_layers) => app.merge_selected_layers()
+                    Divider
+                    MenuItem(id: cm_show_sel, label: tr! { "zh-Hans" => "显示所选图层", "zh-Hant" => "顯示所選圖層", "en" => "Show Selected Layers", "ja" => "選択レイヤーを表示", "ko" => "선택한 레이어 표시" }) => app.set_selected_layers_visibility(true)
+                    MenuItem(id: cm_hide_sel, label: tr! { "zh-Hans" => "隐藏所选图层", "zh-Hant" => "隱藏所選圖層", "en" => "Hide Selected Layers", "ja" => "選択レイヤーを非表示", "ko" => "선택한 레이어 숨기기" }) => app.set_selected_layers_visibility(false)
+                    MenuItem(id: cm_lock_sel, label: tr! { "zh-Hans" => "锁定所选图层", "zh-Hant" => "鎖定所選圖層", "en" => "Lock Selected Layers", "ja" => "選択レイヤーをロック", "ko" => "선택한 레이어 잠금" }) => app.set_selected_layers_locked(true)
+                    MenuItem(id: cm_unlock_sel, label: tr! { "zh-Hans" => "解锁所选图层", "zh-Hant" => "解鎖所選圖層", "en" => "Unlock Selected Layers", "ja" => "選択レイヤーのロック解除", "ko" => "선택한 레이어 잠금 해제" }) => app.set_selected_layers_locked(false)
+                    MenuItem(id: cm_alpha_lock_sel, label: tr! { "zh-Hans" => "锁定透明像素", "zh-Hant" => "鎖定透明像素", "en" => "Alpha Lock Selected", "ja" => "透明ピクセルをロック", "ko" => "투명 픽셀 잠금" }, checked: app.active_layer_alpha_lock) => app.set_selected_layers_alpha_lock(!app.active_layer_alpha_lock)
+                    MenuItem(id: cm_clip_sel, label: tr! { "zh-Hans" => "剪贴蒙版", "zh-Hant" => "剪裁遮色片", "en" => "Clipping Mask Selected", "ja" => "クリッピング", "ko" => "클리핑 마스크" }, checked: app.active_layer_clipping_mask) => app.set_selected_layers_clipping_mask(!app.active_layer_clipping_mask)
+                    Divider
+                    MenuItem(id: cm_fill_sel, label: tr! { "zh-Hans" => "填充前景色", "zh-Hant" => "填滿前景色", "en" => "Fill Primary", "ja" => "描画色で塗る", "ko" => "전경색 채우기" }) => app.fill_selected_layers()
+                    MenuItem(id: cm_clear_sel, label: tr! { "zh-Hans" => "清空所选图层", "zh-Hant" => "清空所選圖層", "en" => "Clear Selected Layers", "ja" => "選択レイヤーを消去", "ko" => "선택한 레이어 지우기" }) => app.clear_selected_layers()
+                    Divider
+                    MenuItem(id: cm_sel_all_m, label: tr! { "zh-Hans" => "全选图层", "zh-Hant" => "全選圖層", "en" => "Select All Layers", "ja" => "すべてのレイヤーを選択", "ko" => "모든 레이어 선택" }, enabled: app.selected_layer_count < app.layer_count) => app.select_all_layers()
+                    MenuItem(id: cm_desel_m, label: tr! { "zh-Hans" => "取消多选", "zh-Hant" => "取消多選", "en" => "Deselect Multi-Selection", "ja" => "複数選択を解除", "ko" => "다중 선택 해제" }) => app.deselect_multi_layers()
+                    Divider
+                    MenuItem(id: cm_del_sel, label: tr! { "zh-Hans" => "删除所选图层", "zh-Hant" => "刪除所選圖層", "en" => "Delete Selected Layers", "ja" => "選択レイヤーを削除", "ko" => "선택한 레이어 삭제" }, enabled: app.can_delete_selected_layers, role: destructive) => app.delete_selected_layers()
+                }
+            }
+        } else {
+            Stack(height: 44) {
+                layer_row_interactive(app: app, layer: layer)
+                ContextMenu {
+                    MenuItem(id: cm_dup, label: tr! { "zh-Hans" => "复制图层", "zh-Hant" => "複製圖層", "en" => "Duplicate", "ja" => "複製", "ko" => "복제" }) => app.duplicate_layer(layer.id)
+                    MenuItem(id: cm_merge, label: tr! { "zh-Hans" => "向下合并", "zh-Hant" => "向下合併", "en" => "Merge Down", "ja" => "下に結合", "ko" => "아래로 병합" }) => app.merge_layer_down(layer.id)
+                    MenuItem(id: cm_edit_txt, label: tr! { "zh-Hans" => "编辑文本", "zh-Hant" => "編輯文字", "en" => "Edit Text", "ja" => "テキスト編集", "ko" => "텍스트 편집" }, enabled: layer.is_text) => app.edit_text_layer(layer.id)
+                    MenuItem(id: cm_rast, label: tr! { "zh-Hans" => "栅格化文本", "zh-Hant" => "柵格化文字", "en" => "Rasterize Text", "ja" => "ラスタライズ", "ko" => "래스터화" }, enabled: layer.is_text) => app.rasterize_text_layer(layer.id)
+                    MenuItem(id: cm_scene3d_persp, label: tr! { "zh-Hans" => "从 3D 生成透视尺", "zh-Hant" => "從 3D 產生透視尺", "en" => "Perspective Ruler from 3D", "ja" => "3Dからパース定規を作成", "ko" => "3D에서 투시 자 생성" }, enabled: layer.is_3d && !layer.scene3d_missing_asset) => app.scene3d_sync_perspective_guide()
+                    MenuItem(id: cm_scene3d_rast, label: tr! { "zh-Hans" => "栅格化 3D 图层", "zh-Hant" => "柵格化 3D 圖層", "en" => "Rasterize 3D Layer", "ja" => "3Dレイヤーをラスタライズ", "ko" => "3D 레이어 래스터화" }, enabled: layer.is_3d) => app.scene3d_rasterize_layer(layer.id)
+                    Divider
+                    MenuItem(id: cm_vis, label: tr! { "zh-Hans" => "显示图层", "zh-Hant" => "顯示圖層", "en" => "Visible", "ja" => "表示", "ko" => "표시" }, checked: layer.visible) => app.set_layer_visibility(layer.id, !layer.visible)
+                    MenuItem(id: cm_lock, label: tr! { "zh-Hans" => "锁定图层", "zh-Hant" => "鎖定圖層", "en" => "Lock Layer", "ja" => "レイヤーをロック", "ko" => "레이어 잠금" }, checked: layer.locked) => app.set_layer_locked(layer.id, !layer.locked)
+                    MenuItem(id: cm_alpha_lock, label: tr! { "zh-Hans" => "锁定透明像素", "zh-Hant" => "鎖定透明像素", "en" => "Alpha Lock", "ja" => "透明ピクセルをロック", "ko" => "투명 픽셀 잠금" }, checked: layer.alpha_lock) => app.set_layer_alpha_lock(layer.id, !layer.alpha_lock)
+                    MenuItem(id: cm_clip, label: tr! { "zh-Hans" => "剪贴蒙版", "zh-Hant" => "剪裁遮色片", "en" => "Clipping Mask", "ja" => "クリッピング", "ko" => "클리핑 마스크" }, checked: layer.clipping_mask) => app.set_layer_clipping_mask(layer.id, !layer.clipping_mask)
+                    Divider
+                    MenuItem(id: cm_fill, label: tr! { "zh-Hans" => "填充前景色", "zh-Hant" => "填滿前景色", "en" => "Fill Primary", "ja" => "描画色で塗る", "ko" => "전경색 채우기" }) => app.fill_layer(layer.id)
+                    MenuItem(id: cm_clear, label: tr! { "zh-Hans" => "清空图层", "zh-Hant" => "清空圖層", "en" => "Clear Layer", "ja" => "消去", "ko" => "지우기" }) => app.clear_layer(layer.id)
+                    Divider
+                    MenuItem(id: cm_sel_all, label: tr! { "zh-Hans" => "全选图层", "zh-Hant" => "全選圖層", "en" => "Select All Layers", "ja" => "すべてのレイヤーを選択", "ko" => "모든 레이어 선택" }, enabled: app.layer_count > 1) => app.select_all_layers()
+                    Divider
+                    MenuItem(id: cm_del, label: tr! { "zh-Hans" => "删除图层", "zh-Hant" => "刪除圖層", "en" => "Delete Layer", "ja" => "削除", "ko" => "삭제" }, role: destructive) => app.delete_layer(layer.id)
+                }
+            }
+        }
+    }
+}
+
+#[component]
+pub fn layer_row_interactive(
     app: misarin::Client,
     layer: LayerSummary,
     #[session] draft: StudioDraft,
@@ -2596,19 +2659,23 @@ pub fn layer_row_content(
                 ) {
                     NativeValue(name: row_index, value: layer.stack_index)
                     NativeValue(name: row_count, value: app.layer_count)
-                    NativeValue(name: selected, value: layer.id == app.selected_layer_id)
+                    NativeValue(name: selected, value: layer.selected)
+                    NativeValue(name: multi_selected, value: app.has_multi_layer_selection)
                     NativeDraft(name: move_to, value: draft.layer_move_to)
                     NativeDraft(name: rename_open, value: draft.layer_rename_open)
                     NativeText(name: hint, content: tr! {
-                        "zh-Hans" => "单击选择，双击重命名，拖动调整图层顺序。",
-                        "zh-Hant" => "按一下選取，按兩下重新命名，拖曳調整圖層順序。",
-                        "en" => "Click to select, double-click to rename, drag to reorder.",
-                        "ja" => "クリックで選択、ダブルクリックで名前変更、ドラッグで並べ替え。",
-                        "ko" => "클릭하여 선택하고 두 번 클릭하여 이름을 바꾸거나 드래그하여 순서를 변경합니다."
+                        "zh-Hans" => "单击选择，Cmd/Ctrl 多选，Shift 连选，双击重命名，拖动调整顺序。",
+                        "zh-Hant" => "按一下選取，Cmd/Ctrl 多選，Shift 連選，按兩下重新命名，拖曳調整順序。",
+                        "en" => "Click to select, Cmd/Ctrl to toggle, Shift for range, double-click to rename, drag to reorder.",
+                        "ja" => "クリックで選択、Cmd/Ctrlで複数選択、Shiftで範囲選択、ダブルクリックで名前変更、ドラッグで並べ替え。",
+                        "ko" => "클릭 선택, Cmd/Ctrl 다중 선택, Shift 범위 선택, 더블클릭 이름 변경, 드래그 순서 변경."
                     })
                     NativeText(name: cancel_text, content: tr! { "zh-Hans" => "取消", "zh-Hant" => "取消", "en" => "Cancel", "ja" => "キャンセル", "ko" => "취소" })
                     NativeText(name: save_text, content: tr! { "zh-Hans" => "保存", "zh-Hant" => "儲存", "en" => "Save", "ja" => "保存", "ko" => "저장" })
                     NativeAction(id: select_row, label: layer.name) => app.select_layer(layer.id)
+                    NativeAction(id: toggle_select_row, label: tr! { "zh-Hans" => "切换多选图层", "zh-Hant" => "切換多選圖層", "en" => "Toggle Layer Selection", "ja" => "レイヤー複数選択を切替", "ko" => "레이어 다중 선택 전환" }) => app.select_layer_toggle(layer.id)
+                    NativeAction(id: range_select_row, label: tr! { "zh-Hans" => "连续范围选择图层", "zh-Hant" => "連續範圍選取圖層", "en" => "Select Layer Range", "ja" => "レイヤー範囲選択", "ko" => "레이어 범위 선택" }) => app.select_layer_range(layer.id)
+                    NativeAction(id: context_select_row, label: tr! { "zh-Hans" => "准备图层右键菜单", "zh-Hant" => "準備圖層右鍵選單", "en" => "Focus Layer for Context Menu", "ja" => "メニュー対象レイヤーを選択", "ko" => "메뉴 대상 레이어 선택" }) => app.select_layer_for_context(layer.id)
                     NativeAction(id: reorder, label: tr! { "zh-Hans" => "调整图层顺序", "zh-Hant" => "調整圖層順序", "en" => "Reorder Layer", "ja" => "レイヤーを並べ替え", "ko" => "레이어 순서 변경" }) => app.reorder_layer(layer.stack_index, draft.layer_move_to)
                     NativeInput(
                         id: layer_name,
@@ -2616,20 +2683,6 @@ pub fn layer_row_content(
                         current: layer.name,
                     ) => app.rename_layer(layer.id, layer.name)
                 }
-            }
-
-            ContextMenu {
-                MenuItem(id: cm_dup, label: tr! { "zh-Hans" => "复制图层", "zh-Hant" => "複製圖層", "en" => "Duplicate", "ja" => "複製", "ko" => "복제" }) => app.duplicate_layer(layer.id)
-                MenuItem(id: cm_merge, label: tr! { "zh-Hans" => "向下合并", "zh-Hant" => "向下合併", "en" => "Merge Down", "ja" => "下に結合", "ko" => "아래로 병합" }) => app.merge_layer_down(layer.id)
-                MenuItem(id: cm_edit_txt, label: tr! { "zh-Hans" => "编辑文本", "zh-Hant" => "編輯文字", "en" => "Edit Text", "ja" => "テキスト編集", "ko" => "텍스트 편집" }, enabled: layer.is_text) => app.edit_text_layer(layer.id)
-                MenuItem(id: cm_rast, label: tr! { "zh-Hans" => "栅格化文本", "zh-Hant" => "柵格化文字", "en" => "Rasterize Text", "ja" => "ラスタライズ", "ko" => "래스터화" }, enabled: layer.is_text) => app.rasterize_text_layer(layer.id)
-                MenuItem(id: cm_scene3d_persp, label: tr! { "zh-Hans" => "从 3D 生成透视尺", "zh-Hant" => "從 3D 產生透視尺", "en" => "Perspective Ruler from 3D", "ja" => "3Dからパース定規を作成", "ko" => "3D에서 투시 자 생성" }, enabled: layer.is_3d && !layer.scene3d_missing_asset) => app.scene3d_sync_perspective_guide()
-                MenuItem(id: cm_scene3d_rast, label: tr! { "zh-Hans" => "栅格化 3D 图层", "zh-Hant" => "柵格化 3D 圖層", "en" => "Rasterize 3D Layer", "ja" => "3Dレイヤーをラスタライズ", "ko" => "3D 레이어 래스터화" }, enabled: layer.is_3d) => app.scene3d_rasterize_layer(layer.id)
-                Divider
-                MenuItem(id: cm_fill, label: tr! { "zh-Hans" => "填充前景色", "zh-Hant" => "填滿前景色", "en" => "Fill Primary", "ja" => "描画色で塗る", "ko" => "전경색 채우기" }) => app.fill_layer(layer.id)
-                MenuItem(id: cm_clear, label: tr! { "zh-Hans" => "清空图层", "zh-Hant" => "清空圖層", "en" => "Clear Layer", "ja" => "消去", "ko" => "지우기" }) => app.clear_layer(layer.id)
-                Divider
-                MenuItem(id: cm_del, label: tr! { "zh-Hans" => "删除图层", "zh-Hant" => "刪除圖層", "en" => "Delete Layer", "ja" => "削除", "ko" => "삭제" }, role: destructive) => app.delete_layer(layer.id)
             }
         }
     }

@@ -16,6 +16,7 @@ struct DragState {
     local_start_y: f64,
     row_height: f64,
     moved: bool,
+    pending_collapse: bool,
     last_move_to: i64,
 }
 
@@ -127,6 +128,7 @@ impl gpui::RenderOnce for LayerSurfaceView {
         let row_index = self.props.row_index;
         let row_count = self.props.row_count;
         let selected = self.props.selected;
+        let multi_selected = self.props.multi_selected;
         let move_to = self.props.move_to;
         let layer_name = self.props.layer_name.clone();
         let layer_name_label = self.props.layer_name_label.clone();
@@ -136,6 +138,9 @@ impl gpui::RenderOnce for LayerSurfaceView {
         let theme = self.theme;
 
         let select_row = self.actions.select_row.clone();
+        let toggle_select_row = self.actions.toggle_select_row.clone();
+        let range_select_row = self.actions.range_select_row.clone();
+        let context_select_row = self.actions.context_select_row.clone();
         let reorder = self.actions.reorder.clone();
         let set_move_to = self.actions.set_move_to.clone();
         let set_rename_open = self.actions.set_rename_open.clone();
@@ -168,6 +173,8 @@ impl gpui::RenderOnce for LayerSurfaceView {
 
         // Transparent interactive canvas overlay for click, double-click rename, and drag reorder
         let layer_name_for_open = layer_name.clone();
+        let select_row_for_down = select_row.clone();
+        let select_row_for_up = select_row.clone();
         let set_rename_open_for_down = set_rename_open.clone();
         let set_move_to_for_down = set_move_to.clone();
         let set_move_to_for_move = set_move_to.clone();
@@ -178,24 +185,49 @@ impl gpui::RenderOnce for LayerSurfaceView {
             move |bounds, window, _| window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal),
             move |bounds, hitbox, window, _| {
                 let hb_down = hitbox.clone();
-                let select_row = select_row.clone();
+                let select_row_down = select_row_for_down.clone();
+                let toggle_select_row = toggle_select_row.clone();
+                let range_select_row = range_select_row.clone();
+                let context_select_row = context_select_row.clone();
                 let layer_name_for_open = layer_name_for_open.clone();
                 let set_rename_open_down = set_rename_open_for_down.clone();
                 let set_move_to_down = set_move_to_for_down.clone();
 
                 window.on_mouse_event(move |ev: &gpui::MouseDownEvent, phase, window, cx| {
-                    if phase != gpui::DispatchPhase::Bubble
-                        || ev.button != gpui::MouseButton::Left
-                        || !hb_down.is_hovered(window)
-                    {
+                    if phase != gpui::DispatchPhase::Bubble || !hb_down.is_hovered(window) {
                         return;
                     }
 
-                    if !selected {
-                        (select_row)();
+                    if ev.button == gpui::MouseButton::Right {
+                        if !selected {
+                            (context_select_row)();
+                        }
+                        return;
+                    }
+
+                    if ev.button != gpui::MouseButton::Left {
+                        return;
+                    }
+
+                    let shift = ev.modifiers.shift;
+                    #[cfg(target_os = "macos")]
+                    let primary = ev.modifiers.platform;
+                    #[cfg(not(target_os = "macos"))]
+                    let primary = ev.modifiers.control;
+
+                    if shift {
+                        (range_select_row)();
+                        return;
+                    }
+                    if primary {
+                        (toggle_select_row)();
+                        return;
                     }
 
                     if ev.click_count >= 2 {
+                        if !selected {
+                            (select_row_down)();
+                        }
                         cx.stop_propagation();
                         let had_move = MANAGER.with(|m| {
                             let mut mgr = m.borrow_mut();
@@ -221,6 +253,13 @@ impl gpui::RenderOnce for LayerSurfaceView {
                         return;
                     }
 
+                    let mut pending_collapse = false;
+                    if !selected {
+                        (select_row_down)();
+                    } else if multi_selected {
+                        pending_collapse = true;
+                    }
+
                     // Single left press: arm vertical reorder drag
                     let start_win_y = f32::from(ev.position.y) as f64;
                     let row_top = f32::from(bounds.origin.y) as f64;
@@ -233,6 +272,7 @@ impl gpui::RenderOnce for LayerSurfaceView {
                             local_start_y: start_win_y - row_top,
                             row_height,
                             moved: false,
+                            pending_collapse,
                             last_move_to: -1,
                         });
                     });
@@ -267,6 +307,7 @@ impl gpui::RenderOnce for LayerSurfaceView {
                             return MoveAction::None;
                         }
                         drag.moved = true;
+                        drag.pending_collapse = false;
                         let offset = ((drag.local_start_y + dy) / drag.row_height).floor() as i64;
                         let target = (row_index + offset).clamp(0, (row_count - 1).max(0));
                         let next_move_to = if target == row_index { -1 } else { target };
@@ -292,6 +333,7 @@ impl gpui::RenderOnce for LayerSurfaceView {
 
                 let set_move_to_up = set_move_to_for_up.clone();
                 let reorder_up = reorder_for_up.clone();
+                let select_row_up = select_row_for_up.clone();
                 window.on_mouse_event(move |ev: &gpui::MouseUpEvent, phase, window, _| {
                     if phase != gpui::DispatchPhase::Capture
                         || ev.button != gpui::MouseButton::Left
@@ -312,6 +354,9 @@ impl gpui::RenderOnce for LayerSurfaceView {
                                 (reorder_up)();
                             }
                             (set_move_to_up)(-1);
+                            window.refresh();
+                        } else if drag.pending_collapse && !drag.moved {
+                            (select_row_up)();
                             window.refresh();
                         }
                     }

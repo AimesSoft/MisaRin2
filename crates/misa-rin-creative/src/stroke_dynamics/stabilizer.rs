@@ -18,11 +18,17 @@ fn unit(value: f64, fallback: f64) -> f64 {
 
 /// 将百分比映射到修正半径的比例。低档增加可用范围，高档保留细调空间。
 pub fn map_stroke_stabilizer_strength(raw: f64) -> f64 {
+    // 20% 对 10 Hz、振幅 3 px 的抖动压到约 0.64 px RMS，
+    // 同时保留 2 Hz 慢曲线至少 95% 的幅度。最高档半径不变。
+    map_radius(raw, 11.0)
+}
+
+fn map_radius(raw: f64, rate: f64) -> f64 {
     let s = unit(raw, 0.0);
     if s <= 0.0001 {
         0.0
     } else {
-        s + 0.26 * (1.0 - s) * -(-8.0 * s).exp_m1()
+        s + 0.26 * (1.0 - s) * -(-rate * s).exp_m1()
     }
 }
 
@@ -130,9 +136,20 @@ impl StrokeStabilizer {
         }
     }
 
+    /// 动作中与原始防抖百分比一起保存的响应曲线版本。
+    pub const CURVE_VERSION: u8 = 1;
+
     /// 与流线共用一个拟合窗口。流线单独启用时仍使用其原本的回归曲线。
     pub fn radius_ms(raw_strength: f64) -> f64 {
         MAX_RADIUS_MS * map_stroke_stabilizer_strength(raw_strength)
+    }
+
+    /// 未记录曲线版本的旧动作使用最初的低档响应，保留原始百分比。
+    pub fn radius_ms_for_curve(raw_strength: f64, version: u8) -> f64 {
+        match version {
+            0 => MAX_RADIUS_MS * map_radius(raw_strength, 8.0),
+            _ => Self::radius_ms(raw_strength),
+        }
     }
 
     /// 向实时轨迹追加一个可见点。时间使用相对毫秒，避免设备时间戳的精度损失。
@@ -473,7 +490,7 @@ mod tests {
         for hz in [60, 120, 240, 500, 1000] {
             for zoom in [0.25, 1.0, 4.0] {
                 let stroke = tremor(hz, zoom, 10.0, true);
-                assert!(rms(&stroke, hz, zoom, 20) < 0.8);
+                assert!(rms(&stroke, hz, zoom, 20) < 0.65);
                 assert!(rms(&stroke, hz, zoom, 52) < 0.1);
                 assert!(rms(&stroke, hz, zoom, 100) < 0.01);
                 for freq in [8.0, 12.0, 18.0, 24.0] {
@@ -481,6 +498,27 @@ mod tests {
                     assert!(rms(&stroke, hz, zoom, 52) < 0.27);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn low_levels_preserve_slow_curves_and_legacy_response() {
+        for i in 0..=100 {
+            let s = i as f64 / 100.0;
+            let old = s + 0.26 * (1.0 - s) * -(-8.0 * s).exp_m1();
+            assert_eq!(
+                StrokeStabilizer::radius_ms_for_curve(s, 0),
+                MAX_RADIUS_MS * old
+            );
+            assert_eq!(
+                StrokeStabilizer::radius_ms_for_curve(s, StrokeStabilizer::CURVE_VERSION),
+                StrokeStabilizer::radius_ms(s)
+            );
+            assert!(StrokeStabilizer::radius_ms(s) >= MAX_RADIUS_MS * old);
+        }
+        for hz in [60, 120, 200, 240, 500, 1000] {
+            let line = tremor(hz, 1.0, 2.0, true);
+            assert!(rms(&line, hz, 1.0, 20) > 0.95 * rms(&line, hz, 1.0, 0));
         }
     }
 

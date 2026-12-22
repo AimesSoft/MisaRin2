@@ -267,7 +267,8 @@ fn trimmed_stabilizer_matches_unbounded_history_for_every_sealed_span() {
         (1.0, false),
         (1.0, true),
     ] {
-        let mut live = LiveStreamline::for_brush(1.0, strength, streamline, false);
+        let radius = StrokeStabilizer::radius_ms(strength);
+        let mut live = LiveStreamline::with_radius(1.0, radius, streamline, false);
         let mut short = StrokeStabilizer::new();
         let mut full = StrokeStabilizer::new();
         let mut ms = 0.0;

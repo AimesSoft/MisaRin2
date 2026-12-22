@@ -197,7 +197,8 @@ fn drawing_frames_do_not_churn_perf_hud_snapshot_between_samples() {
     assert_eq!(baseline.canvas_revision, engine.state().canvas_revision);
 
     // Active drawing advances the live canvas revision with every pointer frame.
-    // The HUD PerfMetrics snapshot must stay frozen until the next 2 Hz frame sample,
+    // While a freehand stroke is active, the HUD PerfMetrics snapshot must stay
+    // frozen until the next 2 Hz perf sample (even if a mid-stroke wake occurs),
     // otherwise the changing Rev/latency text forces cosmic-text relayout every frame.
     let _ = misarin_bridge_pointer_event(
         POINTER_DOWN,
@@ -223,20 +224,14 @@ fn drawing_frames_do_not_churn_perf_hud_snapshot_between_samples() {
             0,
             1012.0 + step as f64 * 2.0,
         );
+        // Simulate an unrelated mid-stroke UI wake triggering `changed = true`.
+        engine
+            .shared_core()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .bridge_mutated = true;
         engine.wake();
     }
-    let _ = misarin_bridge_pointer_event(
-        POINTER_UP,
-        52.0,
-        36.0,
-        0.0,
-        0.0,
-        0.0,
-        DEVICE_MOUSE,
-        0,
-        1025.0,
-    );
-    engine.wake();
     assert!(
         engine.state().canvas_revision > baseline.canvas_revision,
         "drawing must advance live canvas revision"
@@ -250,6 +245,7 @@ fn drawing_frames_do_not_churn_perf_hud_snapshot_between_samples() {
         engine.state().perf.stroke_latency_label,
         baseline.stroke_latency_label
     );
+    // Next 2 Hz perf sample mid-stroke must refresh the HUD snapshot to the live revision.
     for i in 0..=35 {
         misarin_bridge_frame_tick(1500.0 + 1000.0 * i as f64 / 60.0);
     }
@@ -260,6 +256,26 @@ fn drawing_frames_do_not_churn_perf_hud_snapshot_between_samples() {
         "next perf sample must refresh the HUD snapshot to the live revision"
     );
     assert!(engine.state().perf.canvas_revision > baseline.canvas_revision);
+
+    // Committing the stroke (`POINTER_UP`) publishes the final committed revision cleanly.
+    let mid_stroke_rev = engine.state().canvas_revision;
+    let _ = misarin_bridge_pointer_event(
+        POINTER_UP,
+        52.0,
+        36.0,
+        0.0,
+        0.0,
+        0.0,
+        DEVICE_MOUSE,
+        0,
+        2150.0,
+    );
+    engine.wake();
+    assert!(engine.state().canvas_revision >= mid_stroke_rev);
+    assert_eq!(
+        engine.state().perf.canvas_revision,
+        engine.state().canvas_revision
+    );
 
     let _ = fs::remove_dir_all(&dir);
 }

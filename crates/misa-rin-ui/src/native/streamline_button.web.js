@@ -41,6 +41,7 @@ function mountSwitch(row, {props, actions, theme, effect, onCleanup}, pressure) 
   const motion = matchMedia("(prefers-reduced-motion: reduce)");
   let checked, t = 0, frame = 0, caption, status, colors;
   function paint() {
+    if (!colors) return;
     const dpr = window.devicePixelRatio || 1;
     const w = Math.round(width * dpr), h = Math.round(28 * dpr);
     if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
@@ -74,10 +75,13 @@ function mountSwitch(row, {props, actions, theme, effect, onCleanup}, pressure) 
     ctx.fillText(status, width-12, 14);
     ctx.globalAlpha = 1;
   }
-  effect(() => {
-    const on = pressure ? props.virtualPressure() : props.penStreamline();
+  function readTheme() {
+    // Bern can mount a detached subtree. Its inherited CSS variables are
+    // available at the first layout, before the ResizeObserver paints it.
+    const fill = theme.role("fill.subtle");
+    if (!fill) { colors = null; return; }
     colors = {
-      fill: theme.role("fill.subtle"), hover: theme.role("fill.strong"),
+      fill, hover: theme.role("fill.strong"),
       pressed: theme.role("selection.background"), border: theme.border(),
       primary: theme.textPrimary(), secondary: theme.textSecondary(),
     };
@@ -86,6 +90,10 @@ function mountSwitch(row, {props, actions, theme, effect, onCleanup}, pressure) 
     tip.style.borderColor = colors.border;
     tip.style.color = colors.primary;
     hint.style.color = colors.secondary;
+  }
+  effect(() => {
+    const on = pressure ? props.virtualPressure() : props.penStreamline();
+    readTheme();
     const previous = checked;
     checked = on;
     caption = pressure ? props.pressureCaption() : props.caption();
@@ -157,7 +165,10 @@ function mountSwitch(row, {props, actions, theme, effect, onCleanup}, pressure) 
   listen(window, "scroll", hide);
   listen(window, "resize", paint);
   // A monitor change can change the backing scale without resizing the window.
-  const observer = new ResizeObserver(paint);
+  const observer = new ResizeObserver(() => {
+    if (!colors) readTheme();
+    paint();
+  });
   observer.observe(canvas, "devicePixelContentBoxSize" in ResizeObserverEntry.prototype
     ? {box:"device-pixel-content-box"} : undefined);
   onCleanup(() => {

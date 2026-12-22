@@ -9,6 +9,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.isCtrlPressed
+import androidx.compose.ui.input.pointer.isMetaPressed
+import androidx.compose.ui.input.pointer.isSecondaryPressed
+import androidx.compose.ui.input.pointer.isShiftPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.semantics.*
@@ -25,28 +31,63 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
     val handlers by rememberUpdatedState(actions)
     var editing by remember { mutableStateOf(false) }
     var height by remember { mutableIntStateOf(1) }
-    fun selectRow() { if (!current.selected) handlers.selectRow() }
+    var lastShift by remember { mutableStateOf(false) }
+    var lastPrimary by remember { mutableStateOf(false) }
+    fun selectIfUnselected() { if (!current.selected) handlers.selectRow() }
+    fun selectSingle() { if (!current.selected || current.multiSelected) handlers.selectRow() }
 
     Box(Modifier.fillMaxSize().onSizeChanged { height = it.height.coerceAtLeast(1) }
         .semantics {
             contentDescription = props.layerName
             role = Role.Button
             selected = props.selected
-            onClick { selectRow(); true }
+            onClick { selectSingle(); true }
             customActions = listOf(CustomAccessibilityAction(props.layerNameLabel) {
-                selectRow(); editing = true; true
+                selectIfUnselected(); editing = true; true
             })
         }
         .pointerInput(Unit) {
+            awaitPointerEventScope {
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    if (event.type == PointerEventType.Press) {
+                        if (event.buttons.isSecondaryPressed) {
+                            if (!current.selected) handlers.contextSelectRow()
+                        } else {
+                            val mods = event.keyboardModifiers
+                            lastShift = mods.isShiftPressed
+                            lastPrimary = mods.isCtrlPressed || mods.isMetaPressed
+                        }
+                    }
+                }
+            }
+        }
+        .pointerInput(Unit) {
             detectTapGestures(
-                onPress = { if (tryAwaitRelease()) selectRow() },
-                onDoubleTap = { selectRow(); editing = true }
+                onPress = {
+                    if (tryAwaitRelease()) {
+                        when {
+                            lastShift -> handlers.rangeSelectRow()
+                            lastPrimary -> handlers.toggleSelectRow()
+                            else -> selectSingle()
+                        }
+                    }
+                },
+                onDoubleTap = {
+                    if (!lastShift && !lastPrimary) {
+                        selectIfUnselected()
+                        editing = true
+                    }
+                }
             )
         }
         .pointerInput(Unit) {
             var dest = -1L
             detectDragGesturesAfterLongPress(
-                onDragStart = { selectRow(); dest = -1L },
+                onDragStart = {
+                    if (!lastShift && !lastPrimary) selectIfUnselected()
+                    dest = -1L
+                },
                 onDrag = { change, _ ->
                     change.consume()
                     val row = current.rowIndex

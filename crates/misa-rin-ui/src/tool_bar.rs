@@ -4,6 +4,7 @@
 //! crisp single-column left tool rail (52px, 32×32 cells) with foreground/background color controls,
 //! plus homologous iPad (50px) and iPhone (46px) tool rails.
 
+use crate::AppWindows;
 use crate::panels::{brush_quick_panel, brush_quick_panel_props};
 use crate::state::StudioDraft;
 use bern::prelude::*;
@@ -455,6 +456,27 @@ pub fn document_global_actions(app: misarin::Client, bar_height: f64) -> impl Vi
     }
 }
 
+/// A unified Windows menu is inside the title bar and disappears in fullscreen.
+/// Keep the way back in the document strip, reachable with just the pen.
+#[component]
+pub fn exit_fullscreen_button(windows: AppWindows) -> impl View {
+    ui! {
+        Button(
+            id: exit_fullscreen,
+            label: tr! {
+                "zh-Hans" => "退出全屏",
+                "zh-Hant" => "退出全螢幕",
+                "en" => "Exit Fullscreen",
+                "ja" => "フルスクリーンを終了",
+                "ko" => "전체 화면 종료"
+            },
+            height: 24,
+            prominence: plain,
+            variant: topbar_doc_action,
+        ) => windows.main.toggle_fullscreen()
+    }
+}
+
 /// Desktop document tab & global action strip:
 /// - macOS: lifted into the system traffic-light bar (`WindowButtons(edge: leading)` inset)
 /// - Windows / Linux: compact 30px strip directly beneath the native horizontal `MenuBar`
@@ -462,23 +484,29 @@ pub fn document_global_actions(app: misarin::Client, bar_height: f64) -> impl Vi
 /// - Middle: clean empty `Spacer` window drag region
 /// - Right: document-level actions (`撤销`, `重做`, `Divider`, `保存`, sharp outlined `导出`)
 #[component]
-pub fn document_tab_bar(app: misarin::Client) -> impl View {
+pub fn document_tab_bar(app: misarin::Client, windows: AppWindows) -> impl View {
     ui! {
         if app.is_macos {
-            document_tab_bar_row(app: app, bar_height: 32.0)
+            document_tab_bar_row(app: app, windows: windows, bar_height: 32.0)
         } else {
-            document_tab_bar_row(app: app, bar_height: 30.0)
+            document_tab_bar_row(app: app, windows: windows, bar_height: 30.0)
         }
     }
 }
 
 #[component(cached)]
-pub fn document_tab_bar_row(app: misarin::Client, bar_height: f64) -> impl View {
+pub fn document_tab_bar_row(
+    app: misarin::Client,
+    windows: AppWindows,
+    bar_height: f64,
+) -> impl View {
     ui! {
         Stack(variant: tab_strip, height: bar_height) {
             Row(gap: 0, padding_x: 0, padding_y: 0, height: bar_height, align: center) {
                 if !window.fullscreen {
                     WindowButtons(edge: leading)
+                } else if window.menu_bar && !app.is_macos {
+                    exit_fullscreen_button(windows: windows)
                 }
 
                 document_tab_items(app: app, tab_height: bar_height)
@@ -797,7 +825,7 @@ pub fn tool_options_bar(app: misarin::Client, #[session] draft: StudioDraft) -> 
 
 /// Shared 1px hard-bordered View Inspection Bay (`透视尺 | 对称绘画 | 水平镜像 | 像素网格 | 黑白校色`),
 /// used on the right of `tool_options_bar` (Floating / CSP) and merged into `document_tab_bar` (SAI2).
-#[component(cached)]
+#[component]
 pub fn view_inspection_bay(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
     ui! {
         Stack(variant: view_group_frame, height: 28) {
@@ -1535,6 +1563,84 @@ pub fn streamline_switch(app: misarin::Client) -> impl View {
                     "ja" => "筆跡をリアルタイムで滑らかにします。描画中はペン先を予測し、止めると予測を引き戻します。",
                     "ko" => "획을 실시간으로 부드럽게 합니다. 그리는 동안 펜 끝 위치를 예측하고 멈추면 예측을 거둡니다.",
                 })
+            }
+        }
+    }
+}
+
+/// Single tapered-stroke pressure switch for SelectionPen, matching `streamline_switch`'s face.
+#[component]
+pub fn selection_pen_pressure_switch(app: misarin::Client) -> impl View {
+    ui! {
+        Stack(width: 124, height: 28) {
+            NativeView(
+                id: pressure_toggle_button,
+                label: tr! {
+                    "zh-Hans" => "选区笔压感",
+                    "zh-Hant" => "選區筆筆壓",
+                    "en" => "Selection Pen Pressure",
+                    "ja" => "選択ペン筆圧",
+                    "ko" => "선택 펜 필압",
+                },
+                gtk: "native/pressure_toggle_button.gtk.rs",
+                gpui: "native/pressure_toggle_button.gpui.rs",
+                qt: "native/pressure_toggle_button.qt.cpp",
+                web: "native/pressure_toggle_button.web.js",
+                swiftui: "native/pressure_toggle_button.swiftui.swift",
+                winui3: "native/pressure_toggle_button.winui3.cpp",
+                compose: "native/pressure_toggle_button.compose.kt",
+            ) {
+                NativeBool(
+                    id: pressure_enabled,
+                    label: tr! {
+                        "zh-Hans" => "选区笔压感",
+                        "zh-Hant" => "選區筆筆壓",
+                        "en" => "Selection Pen Pressure",
+                        "ja" => "選択ペン筆圧",
+                        "ko" => "선택 펜 필압",
+                    },
+                    checked: app.brush_options.selection_pen_pressure_enabled,
+                ) => app.set_selection_pen_pressure_enabled(app.brush_options.selection_pen_pressure_enabled)
+                NativeText(
+                    name: caption,
+                    content: tr! {
+                        "zh-Hans" => "压感",
+                        "zh-Hant" => "筆壓",
+                        "en" => "Pressure",
+                        "ja" => "筆圧",
+                        "ko" => "필압",
+                    },
+                )
+                NativeText(
+                    name: on_text,
+                    content: tr! {
+                        "zh-Hans" => "开",
+                        "zh-Hant" => "開",
+                        "en" => "On",
+                        "ja" => "入",
+                        "ko" => "켬",
+                    },
+                )
+                NativeText(
+                    name: off_text,
+                    content: tr! {
+                        "zh-Hans" => "关",
+                        "zh-Hant" => "關",
+                        "en" => "Off",
+                        "ja" => "切",
+                        "ko" => "끔",
+                    },
+                )
+                NativeText(
+                    name: hint,
+                    content: tr! {
+                        "zh-Hans" => "开启后按压感动态调节选区笔粗细；关闭后保持固定尺寸。",
+                        "zh-Hant" => "開啟後依筆壓動態調節選區筆粗細；關閉後保持固定尺寸。",
+                        "en" => "Dynamically adjust Selection Pen diameter by pen pressure; turn off for a fixed size.",
+                        "ja" => "オンにすると筆圧に応じて選択ペンの太さを変化させます。オフでは固定サイズになります。",
+                        "ko" => "켜면 필압에 따라 선택 펜 굵기를 동적으로 조절하며, 끄면 고정 크기를 유지합니다.",
+                    },
+                )
             }
         }
     }
@@ -2757,6 +2863,8 @@ pub fn selection_pen_options_inline(
                         } => app.preview_brush_size_pos(CanvasTool::SelectionPen, draft.scrub_sel_pen_size)
                     }
                 }
+
+                selection_pen_pressure_switch(app: app)
 
                 Tooltip(
                     content: tr! {

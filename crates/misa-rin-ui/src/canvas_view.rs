@@ -262,63 +262,54 @@ pub fn performance_hud(app: misarin::Client) -> impl View {
         if app.perf.fps > 0.0 {
             Row(gap: 0, align: top) {
                 Spacer
-                performance_hud_panel(app: app)
-            }
-        }
-    }
-}
-
-/// Cached so the HUD subtree is skipped on frames between 2 Hz perf samples;
-/// keeping the dynamic text in an uncached wrapper keeps layout churn at sample cadence.
-#[component(cached)]
-pub fn performance_hud_panel(app: misarin::Client) -> impl View {
-    ui! {
-        Stack(variant: hud_panel, width: 368, height: 50) {
-            Row(gap: 8, padding_x: 10, padding_y: 4, align: center) {
-                Text(
-                    content: tr! {
-                        "zh-Hans" => "FPS {fps} · CPU {cpu}% · 延迟 {lat} · Rev {rev}",
-                        "zh-Hant" => "FPS {fps} · CPU {cpu}% · 延遲 {lat} · Rev {rev}",
-                        "en" => "FPS {fps} · CPU {cpu}% · Latency {lat} · Rev {rev}",
-                        "ja" => "FPS {fps} · CPU {cpu}% · 遅延 {lat} · Rev {rev}",
-                        "ko" => "FPS {fps} · CPU {cpu}% · 지연 {lat} · Rev {rev}";
-                        fps: app.perf.fps,
-                        cpu: app.perf.cpu_percent,
-                        lat: app.perf.stroke_latency_label,
-                        rev: app.perf.canvas_revision
-                    },
-                    style: code,
-                    lines: 1,
-                )
-                Tooltip(
-                    content: tr! {
-                        "zh-Hans" => "关闭性能监控浮层",
-                        "zh-Hant" => "關閉效能監控浮層",
-                        "en" => "Close Performance HUD",
-                        "ja" => "パフォーマンス表示を閉じる",
-                        "ko" => "성능 오버레이 닫기"
-                    },
-                    detail: tr! {
-                        "zh-Hans" => "隐藏画布顶部的帧率、CPU 占用与笔触延迟实时统计条。",
-                        "zh-Hant" => "隱藏畫布頂部的幀率、CPU 佔用與筆觸延遲即時統計列。",
-                        "en" => "Hide the live FPS, CPU usage, and stroke latency overlay strip on the canvas.",
-                        "ja" => "キャンバス上部の FPS・CPU 使用率・ストローク遅延の計測バーを非表示にします。",
-                        "ko" => "캔버스 상단의 실시간 FPS, CPU 사용률 및 브러시 지연 표시줄을 숨깁니다."
-                    },
-                ) {
-                    IconButton(
-                        id: hud_close_perf,
-                        icon: "xmark",
-                        font_size: 11,
-                        prominence: plain,
-                        label: tr! {
-                            "zh-Hans" => "关闭性能浮层",
-                            "zh-Hant" => "關閉效能浮層",
-                            "en" => "Close Performance HUD",
-                            "ja" => "パフォーマンス表示を閉じる",
-                            "ko" => "성능 오버레이 닫기"
-                        },
-                    ) => app.set_perf_overlay(false)
+                Stack(variant: hud_panel) {
+                    Row(gap: 8, padding_x: 10, padding_y: 4, align: center) {
+                        Text(
+                            content: tr! {
+                                "zh-Hans" => "FPS {fps} · CPU {cpu}% · 延迟 {lat} · Rev {rev}",
+                                "zh-Hant" => "FPS {fps} · CPU {cpu}% · 延遲 {lat} · Rev {rev}",
+                                "en" => "FPS {fps} · CPU {cpu}% · Latency {lat} · Rev {rev}",
+                                "ja" => "FPS {fps} · CPU {cpu}% · 遅延 {lat} · Rev {rev}",
+                                "ko" => "FPS {fps} · CPU {cpu}% · 지연 {lat} · Rev {rev}";
+                                fps: app.perf.fps,
+                                cpu: app.perf.cpu_percent,
+                                lat: app.perf.stroke_latency_label,
+                                rev: app.perf.canvas_revision
+                            },
+                            style: code,
+                            lines: 1,
+                        )
+                        Tooltip(
+                            content: tr! {
+                                "zh-Hans" => "关闭性能监控浮层",
+                                "zh-Hant" => "關閉效能監控浮層",
+                                "en" => "Close Performance HUD",
+                                "ja" => "パフォーマンス表示を閉じる",
+                                "ko" => "성능 오버레이 닫기"
+                            },
+                            detail: tr! {
+                                "zh-Hans" => "隐藏画布顶部的帧率、CPU 占用与笔触延迟实时统计条。",
+                                "zh-Hant" => "隱藏畫布頂部的幀率、CPU 佔用與筆觸延遲即時統計列。",
+                                "en" => "Hide the live FPS, CPU usage, and stroke latency overlay strip on the canvas.",
+                                "ja" => "キャンバス上部の FPS・CPU 使用率・ストローク遅延の計測バーを非表示にします。",
+                                "ko" => "캔버스 상단의 실시간 FPS, CPU 사용률 및 브러시 지연 표시줄을 숨깁니다."
+                            },
+                        ) {
+                            IconButton(
+                                id: hud_close_perf,
+                                icon: "xmark",
+                                font_size: 11,
+                                prominence: plain,
+                                label: tr! {
+                                    "zh-Hans" => "关闭性能浮层",
+                                    "zh-Hant" => "關閉效能浮層",
+                                    "en" => "Close Performance HUD",
+                                    "ja" => "パフォーマンス表示を閉じる",
+                                    "ko" => "성능 오버레이 닫기"
+                                },
+                            ) => app.set_perf_overlay(false)
+                        }
+                    }
                 }
             }
         }

@@ -253,6 +253,69 @@ fn motion_between_permanent_dabs_still_invalidates_the_visible_tip() {
 }
 
 #[test]
+fn light_stationary_tablet_taps_survive_lift_with_or_without_preview() {
+    // A driver can report tip contact before the first pressure unit, then
+    // send only a release. Include both texel corners and texel centers.
+    for (width, height) in [(96, 64), (1024, 1024)] {
+        with_canvas(width, height, |shared| {
+            let mut core = shared.lock().unwrap();
+            let mut buf = vec![0; width as usize * height as usize * 4];
+            let mut t = 100.0;
+            for (pct, flow) in [(0, false), (20, true), (52, false), (100, true)] {
+                core.prefs.stroke_stabilizer_strength = pct as f64 / 100.0;
+                core.prefs.streamline_strength = if flow { 1.0 } else { 0.0 };
+                for (pressure, x) in [(0.0, 42.0), (1.0 / 8192.0, 42.5), (0.002, 42.0)] {
+                    let before = core.active_doc().selected_layer().unwrap().pixels.clone();
+                    let center = (32 * width as usize + x as usize) * 4;
+                    let mut committed = None;
+                    for (pull, end) in [
+                        (true, POINTER_CANCEL),
+                        (true, POINTER_UP),
+                        (false, POINTER_UP),
+                    ] {
+                        t += 10.0;
+                        assert!(core.handle_pointer_event(
+                            POINTER_DOWN,
+                            x,
+                            32.0,
+                            pressure,
+                            0.0,
+                            0.0,
+                            DEVICE_STYLUS,
+                            0,
+                            t,
+                        ));
+                        if pull {
+                            assert_eq!(core.write_canvas_dirty_bgra(Some(&mut buf), true).0, 2);
+                            assert!(buf[center] < 255);
+                        }
+                        Input::Pen.send(&mut core, end, x, 32.0, t + 4.0);
+                        assert_eq!(core.write_canvas_dirty_bgra(Some(&mut buf), true).0, 2);
+                        if end == POINTER_CANCEL {
+                            assert!(buf.iter().all(|v| *v == 255));
+                        } else {
+                            assert!(
+                                buf[center] < 255,
+                                "{pct}% flow={flow} pressure={pressure} preview={pull}"
+                            );
+                            if pull {
+                                committed = Some(buf.clone());
+                            } else {
+                                assert!(committed.as_deref() == Some(buf.as_slice()));
+                            }
+                            assert!(core.active_doc_mut().undo(10));
+                        }
+                        assert!(before.iter().all(|&p| p == 0));
+                        assert!(core.active_doc().selected_layer().unwrap().pixels == before);
+                        assert!(!core.active_doc_mut().undo(10));
+                    }
+                }
+            }
+        });
+    }
+}
+
+#[test]
 fn stationary_pressure_adjusts_the_preview_without_editing_the_layer() {
     with_canvas(96, 64, |shared| {
         let mut lock = shared.lock().unwrap();

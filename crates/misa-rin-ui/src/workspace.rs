@@ -210,6 +210,13 @@ pub fn workspace_shortcuts(app: misarin::Client, #[session] draft: StudioDraft) 
             Shortcut(key: app.keymap.swap_colors, enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.swap_primary_secondary_colors()
             Shortcut(key: app.keymap.reset_colors, enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.reset_default_colors()
             Shortcut(key: app.keymap.mb_desel, enabled: app.selection.has_selection && app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !draft.layer_rename_open && !app.text_tool.session_active) => app.deselect()
+            Shortcut(key: app.keymap.mb_select_all_layers, enabled: app.layer_count > 1 && app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !draft.layer_rename_open && !app.text_tool.session_active) => app.select_all_layers()
+            Shortcut(key: app.keymap.mb_deselect_layers, enabled: app.has_multi_layer_selection && app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !draft.layer_rename_open && !app.text_tool.session_active) => app.deselect_multi_layers()
+            Shortcut(key: app.keymap.mb_layer_select_up, enabled: app.layer_count > 1 && app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !draft.layer_rename_open && !app.text_tool.session_active) => app.select_layer_step(1, false)
+            Shortcut(key: app.keymap.mb_layer_select_down, enabled: app.layer_count > 1 && app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !draft.layer_rename_open && !app.text_tool.session_active) => app.select_layer_step(-1, false)
+            Shortcut(key: app.keymap.mb_layer_extend_up, enabled: app.layer_count > 1 && app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !draft.layer_rename_open && !app.text_tool.session_active) => app.select_layer_step(1, true)
+            Shortcut(key: app.keymap.mb_layer_extend_down, enabled: app.layer_count > 1 && app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !draft.layer_rename_open && !app.text_tool.session_active) => app.select_layer_step(-1, true)
+            Shortcut(key: app.keymap.mb_del_layer, enabled: app.can_delete_selected_layers && app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !draft.layer_rename_open && !app.free_transform.active && !app.text_tool.session_active) => app.delete_selected_layers()
             Shortcut(key: app.keymap.mb_cmd_pal, enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => draft.command_palette_open.toggle()
 
             Shortcut(key: "return", enabled: app.free_transform.active && app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.apply_free_transform()
@@ -226,7 +233,7 @@ pub fn workspace_shortcuts(app: misarin::Client, #[session] draft: StudioDraft) 
             Shortcut(key: "delete", enabled: app.canvas_controls.active_tool == CanvasTool::VectorPen && app.tools.vector_pen_anchor_count > 0 && app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !draft.layer_rename_open && !app.text_tool.session_active && !app.free_transform.active && !app.filter_session.active) => app.vector_pen_delete_anchor()
             Shortcut(key: "escape", enabled: app.canvas_controls.active_tool == CanvasTool::VectorPen && app.tools.vector_pen_anchor_count > 0 && app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active && !app.free_transform.active && !app.filter_session.active) => app.vector_pen_clear()
             Shortcut(key: "delete", enabled: app.selection.has_selection && app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !draft.layer_rename_open && !app.free_transform.active && !app.text_tool.session_active && !(app.canvas_controls.active_tool == CanvasTool::VectorPen && app.tools.vector_pen_anchor_count > 0)) => app.delete_selection_pixels()
-            Shortcut(key: "delete", enabled: !app.selection.has_selection && app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !draft.layer_rename_open && !app.free_transform.active && app.canvas_controls.active_tool != CanvasTool::Text && !app.text_tool.session_active && !(app.canvas_controls.active_tool == CanvasTool::VectorPen && app.tools.vector_pen_anchor_count > 0)) => app.clear_layer(app.selected_layer_id)
+            Shortcut(key: "delete", enabled: !app.selection.has_selection && app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !draft.layer_rename_open && !app.free_transform.active && app.canvas_controls.active_tool != CanvasTool::Text && !app.text_tool.session_active && !(app.canvas_controls.active_tool == CanvasTool::VectorPen && app.tools.vector_pen_anchor_count > 0)) => app.clear_selected_layers()
 
             // Dynamic user-bound Action shortcuts
             ForEach(items: app.actions.shortcut_slots, key: action_id) |slot| {
@@ -276,7 +283,7 @@ pub fn desktop_workspace_body(
                     in_app_menu_bar(app: app, windows: windows)
                     Divider
                 }
-                document_tab_bar(app: app)
+                document_tab_bar(app: app, windows: windows)
                 Divider
                 if app.panels.layout == WorkspaceLayout::Floating {
                     tool_options_bar(app: app)
@@ -431,6 +438,8 @@ pub fn tablet_workspace(
                     Row(gap: 4, padding_x: 6, padding_y: 0, height: 32, align: center) {
                         if !window.fullscreen {
                             WindowButtons(edge: leading)
+                        } else if window.menu_bar && !app.is_macos {
+                            exit_fullscreen_button(windows: windows)
                         }
                         tablet_document_tab_bar(app: app)
                         Tooltip(
@@ -630,7 +639,11 @@ pub fn phone_workspace(
                         ) {
                             compact_main_menu(app: app, windows: windows)
                         }
-                        Text(content: app.document_title, style: caption, bold: true, lines: 1)
+                        if window.fullscreen && window.menu_bar && !app.is_macos {
+                            exit_fullscreen_button(windows: windows)
+                        } else {
+                            Text(content: app.document_title, style: caption, bold: true, lines: 1)
+                        }
                         Spacer
                         Tooltip(
                             content: tr! {

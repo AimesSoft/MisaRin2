@@ -61,42 +61,91 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
         hint.Content(winrt::box_value(props.layer_name() + L"\n" + props.hint()));
     });
 
-    struct Drag { bool active = false; uint32_t id = 0; double startY = 0; };
+    struct Drag {
+        bool active = false;
+        bool dragged = false;
+        bool pendingCollapse = false;
+        bool doubleTapped = false;
+        bool modifierDown = false;
+        uint32_t id = 0;
+        double startY = 0;
+    };
     auto drag = std::make_shared<Drag>();
     area.PointerPressed([drag, props, actions](auto const& sender, xaml::Input::PointerRoutedEventArgs const& e) {
         auto self = sender.template as<controls::Grid>();
         auto pt = e.GetCurrentPoint(self);
-        if (!pt.Properties().IsLeftButtonPressed()) return;
+        auto pprops = pt.Properties();
+        if (pprops.IsRightButtonPressed()) {
+            if (!props.selected()) actions.context_select_row();
+            return;
+        }
+        if (!pprops.IsLeftButtonPressed()) return;
+        bool shift = (::GetKeyState(VK_SHIFT) & 0x8000) != 0;
+        bool ctrl = (::GetKeyState(VK_CONTROL) & 0x8000) != 0;
+        drag->dragged = false;
+        drag->pendingCollapse = false;
+        drag->doubleTapped = false;
+        drag->modifierDown = shift || ctrl;
+        if (shift) {
+            drag->active = false;
+            actions.range_select_row();
+            return;
+        }
+        if (ctrl) {
+            drag->active = false;
+            actions.toggle_select_row();
+            return;
+        }
         drag->active = self.CapturePointer(e.Pointer());
         drag->id = e.Pointer().PointerId();
         drag->startY = pt.Position().Y;
-        if (!props.selected()) actions.select_row();
+        if (!props.selected()) {
+            actions.select_row();
+        } else if (props.multi_selected()) {
+            drag->pendingCollapse = true;
+        }
     });
     area.PointerMoved([drag, props, actions](auto const& sender, xaml::Input::PointerRoutedEventArgs const& e) {
         if (!drag->active || drag->id != e.Pointer().PointerId()) return;
         auto self = sender.template as<controls::Grid>();
         double y = e.GetCurrentPoint(self).Position().Y;
+        if (!drag->dragged && std::abs(y - drag->startY) >= 4.0) {
+            drag->dragged = true;
+            drag->pendingCollapse = false;
+        }
         auto offset = static_cast<int64_t>(std::floor(y / std::max(1.0, self.ActualHeight())));
         auto row = props.row_index();
         auto target = std::clamp<int64_t>(row + offset, 0, std::max<int64_t>(0, props.row_count() - 1));
-        actions.set_move_to(std::abs(y - drag->startY) < 4 || target == row ? -1 : target);
+        actions.set_move_to(!drag->dragged || target == row ? -1 : target);
     });
     area.PointerReleased([drag, props, actions](auto const& sender, xaml::Input::PointerRoutedEventArgs const& e) {
         if (!drag->active || drag->id != e.Pointer().PointerId()) return;
+        bool shouldCollapse = drag->pendingCollapse && !drag->dragged && !drag->doubleTapped;
         drag->active = false;
+        drag->dragged = false;
+        drag->pendingCollapse = false;
         sender.template as<controls::Grid>().ReleasePointerCapture(e.Pointer());
         if (props.move_to() >= 0) {
             actions.reorder();
             actions.set_move_to(-1);
+        } else if (shouldCollapse) {
+            actions.select_row();
         }
     });
     auto clear = [drag, actions](auto&&, auto&&) {
         if (drag->active) actions.set_move_to(-1);
         drag->active = false;
+        drag->dragged = false;
+        drag->pendingCollapse = false;
     };
     area.PointerCanceled(clear);
     area.PointerCaptureLost(clear);
-    area.DoubleTapped([props, actions](auto const& sender, xaml::Input::DoubleTappedRoutedEventArgs const& e) {
+    area.DoubleTapped([drag, props, actions](auto const& sender, xaml::Input::DoubleTappedRoutedEventArgs const& e) {
+        bool shift = (::GetKeyState(VK_SHIFT) & 0x8000) != 0;
+        bool ctrl = (::GetKeyState(VK_CONTROL) & 0x8000) != 0;
+        if (shift || ctrl || drag->modifierDown) return;
+        drag->doubleTapped = true;
+        drag->pendingCollapse = false;
         e.Handled(true);
         edit_layer(sender.template as<controls::Grid>(), props, actions);
     });

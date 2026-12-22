@@ -4633,6 +4633,7 @@ impl CoreState {
                     meta.streamline_strength = Some(0.0);
                 } else {
                     meta.stabilizer_strength = Some(self.prefs.stroke_stabilizer_strength);
+                    meta.stabilizer_curve = Some(StrokeStabilizer::CURVE_VERSION);
                     meta.streamline_strength = Some(if self.appearance_tuning.feature_streamline {
                         self.prefs.streamline_strength
                     } else {
@@ -10279,8 +10280,17 @@ impl CoreState {
             return true;
         }
 
+        // Browsers can compile WebAssembly one function at a time. Isolate the
+        // other tool handlers so a pencil tap doesn't compile text or paths.
+        // Each closure runs synchronously on the current input event.
+        #[cfg_attr(target_family = "wasm", inline(never))]
+        #[cfg_attr(not(target_family = "wasm"), inline(always))]
+        fn run_tool_handler<T>(handle: impl FnOnce() -> T) -> T {
+            handle()
+        }
+
         match tool {
-            CanvasTool::Hand => {
+            CanvasTool::Hand => run_tool_handler(|| {
                 let session = self.build_new_stroke_session(
                     String::new(),
                     false,
@@ -10298,8 +10308,8 @@ impl CoreState {
                 );
                 self.active_doc_mut().active_stroke = Some(session);
                 true
-            }
-            CanvasTool::Rotate => {
+            }),
+            CanvasTool::Rotate => run_tool_handler(|| {
                 let (w, h) = (
                     self.active_doc().width as f64,
                     self.active_doc().height as f64,
@@ -10325,8 +10335,8 @@ impl CoreState {
                 }
                 self.active_doc_mut().active_stroke = Some(session);
                 true
-            }
-            CanvasTool::Eyedropper => {
+            }),
+            CanvasTool::Eyedropper => run_tool_handler(|| {
                 let session = self.build_new_stroke_session(
                     String::new(),
                     false,
@@ -10344,8 +10354,8 @@ impl CoreState {
                 );
                 self.active_doc_mut().active_stroke = Some(session);
                 self.sample_eyedropper_at(pos)
-            }
-            CanvasTool::Bucket => {
+            }),
+            CanvasTool::Bucket => run_tool_handler(|| {
                 let Some((locked, is_text)) = self
                     .active_doc()
                     .selected_layer()
@@ -10416,8 +10426,8 @@ impl CoreState {
                     );
                 }
                 filled
-            }
-            CanvasTool::MagicWand => {
+            }),
+            CanvasTool::MagicWand => run_tool_handler(|| {
                 let tol = self.prefs.magic_wand_tolerance as i32;
                 let additive = self.selection_additive || (modifiers & MOD_SHIFT) != 0;
                 let wx = pos.x.round() as i32;
@@ -10445,8 +10455,8 @@ impl CoreState {
                     );
                 }
                 ok
-            }
-            CanvasTool::PerspectivePen => {
+            }),
+            CanvasTool::PerspectivePen => run_tool_handler(|| {
                 let perspective_active = self.active_doc().perspective.enabled
                     && self.active_doc().perspective.visible
                     && self.active_doc().perspective.mode != CreativePerspectiveMode::Off;
@@ -10695,8 +10705,8 @@ impl CoreState {
                         true
                     }
                 }
-            }
-            CanvasTool::CurvePen => {
+            }),
+            CanvasTool::CurvePen => run_tool_handler(|| {
                 // Cmd/Ctrl + click disconnects active anchor cleanly.
                 if (modifiers & (MOD_META | MOD_CTRL)) != 0
                     && (self.active_doc().curve_pen_state.anchor.is_some()
@@ -10874,8 +10884,8 @@ impl CoreState {
                 );
                 self.active_doc_mut().active_stroke = Some(session);
                 true
-            }
-            CanvasTool::VectorPen => {
+            }),
+            CanvasTool::VectorPen => run_tool_handler(|| {
                 let zoom = self.active_doc().view_zoom.max(0.05);
                 let auto_add_delete = self.vector_pen_auto_add_delete;
                 let changed = self.active_doc_mut().vector_pen.pointer_down(
@@ -10906,8 +10916,8 @@ impl CoreState {
                     self.active_doc_mut().active_stroke = Some(session);
                 }
                 changed
-            }
-            CanvasTool::Selection => {
+            }),
+            CanvasTool::Selection => run_tool_handler(|| {
                 if self.selection_shape == SelectionShape::Polygon {
                     const CLOSE_THRESH: f64 = 8.0;
                     const DOUBLE_TAP_MS: f64 = 300.0;
@@ -11035,8 +11045,8 @@ impl CoreState {
                 session.selection_additive_drag = additive;
                 self.active_doc_mut().active_stroke = Some(session);
                 true
-            }
-            CanvasTool::SelectionPen => {
+            }),
+            CanvasTool::SelectionPen => run_tool_handler(|| {
                 let erase = (self.selection_pen_mode == SelectionPenMode::Erase)
                     ^ ((modifiers & MOD_ALT) != 0);
                 let pen_r = (self.selection_pen_size * 0.5).max(0.5);
@@ -11066,8 +11076,8 @@ impl CoreState {
                 session.selection_pen_erase = erase;
                 self.active_doc_mut().active_stroke = Some(session);
                 should_paint
-            }
-            CanvasTool::Text => {
+            }),
+            CanvasTool::Text => run_tool_handler(|| {
                 let zoom = self.active_doc().view_zoom.max(0.05);
                 let cmd_or_ctrl = (modifiers & (MOD_CTRL | MOD_META)) != 0;
                 let shift = (modifiers & MOD_SHIFT) != 0;
@@ -11362,8 +11372,8 @@ impl CoreState {
                 self.active_doc_mut().active_stroke = Some(session);
                 self.sync_text_editing_flag();
                 true
-            }
-            CanvasTool::LayerAdjust => {
+            }),
+            CanvasTool::LayerAdjust => run_tool_handler(|| {
                 let Some((layer_id, locked)) = self
                     .active_doc()
                     .selected_layer()
@@ -11399,8 +11409,8 @@ impl CoreState {
                 );
                 self.active_doc_mut().active_stroke = Some(session);
                 true
-            }
-            CanvasTool::Shape => {
+            }),
+            CanvasTool::Shape => run_tool_handler(|| {
                 let Some((layer_id, locked, is_text)) = self
                     .active_doc()
                     .selected_layer()
@@ -11457,7 +11467,7 @@ impl CoreState {
                 );
                 self.active_doc_mut().active_stroke = Some(session);
                 true
-            }
+            }),
             CanvasTool::Pen
             | CanvasTool::Eraser
             | CanvasTool::Spray
@@ -11493,8 +11503,9 @@ impl CoreState {
                 // Shift + click straight line from previous Pen/Eraser endpoint.
                 if matches!(tool, CanvasTool::Pen | CanvasTool::Eraser)
                     && (modifiers & MOD_SHIFT) != 0
+                    && let Some(anchor) = self.active_doc().last_brush_anchor
                 {
-                    if let Some(anchor) = self.active_doc().last_brush_anchor {
+                    return run_tool_handler(|| {
                         let base_diam = if tool == CanvasTool::Eraser {
                             self.prefs.eraser_stroke_width
                         } else {
@@ -11665,8 +11676,8 @@ impl CoreState {
                         }
                         self.active_doc_mut().last_brush_anchor = Some(pos);
                         self.schedule_thumbnail_refresh();
-                        return true;
-                    }
+                        true
+                    });
                 }
 
                 let base_diam = match tool {
@@ -11770,15 +11781,19 @@ impl CoreState {
                 session.masked_custom_mask = cached_masked_custom_mask;
                 session.pattern_raster = cached_pattern_raster;
                 session.tile_undo_active = tile_undo_started;
-                let streamline = self.appearance_tuning.feature_streamline
-                    && self.prefs.streamline_strength > 0.0;
+                let (streamline, curve) = self.actions.replay_smoothing.unwrap_or((
+                    self.appearance_tuning.feature_streamline
+                        && self.prefs.streamline_strength > 0.0,
+                    StrokeStabilizer::CURVE_VERSION,
+                ));
                 let stabilizer = self.prefs.stroke_stabilizer_strength;
                 if matches!(tool, CanvasTool::Pen | CanvasTool::Eraser)
                     && (streamline || stabilizer > 0.0001)
                 {
-                    session.streamline = Some(LiveStreamline::for_brush(
+                    let radius = StrokeStabilizer::radius_ms_for_curve(stabilizer, curve);
+                    session.streamline = Some(LiveStreamline::with_radius(
                         self.active_doc().view_zoom,
-                        stabilizer,
+                        radius,
                         streamline,
                         params.snap_to_pixel,
                     ));
@@ -13267,16 +13282,14 @@ impl CoreState {
                             || (session.start_raw_pressure <= 0.001 && end_pressure > 0.0)
                         {
                             session.last_mapped_pressure = end_pressure;
-                            end_r.max(0.5)
+                            end_r
                         } else if session.start_raw_pressure > 0.001 {
-                            session.last_radius.max(0.5)
+                            session.last_radius
                         } else {
-                            (session.base_radius * 0.25).max(0.5) as f32
+                            (session.base_radius * 0.25) as f32
                         };
-                        session.last_radius = tap_r;
-                        session.prev_control_radius = tap_r;
                         session.pending_start_stamp = false;
-                        self.commit_start_stamp_for_session(&mut session, tap_r, params);
+                        self.stamp_initial_contact(&mut session, Some(tap_r), params);
                         stationary_tap_done = true;
                     } else {
                         // Ultra-fast flick (pointerdown -> pointerup without intermediate move):
@@ -18427,10 +18440,10 @@ fn merge_system_fonts(
     }
 
     let mut loaded_extra = 0usize;
-    for sf in platform_fonts {
+    let extras = platform_fonts.into_iter().filter_map(|sf| {
         let trimmed = sf.family.trim();
         if is_hidden_system_font_family(trimmed) {
-            continue;
+            return None;
         }
         let key = trimmed.to_lowercase();
         by_key
@@ -18445,15 +18458,47 @@ fn merge_system_fonts(
             }
             if !fontdb_lower.contains(&key) && loaded_extra < 64 && pb.is_file() {
                 if let Ok(bytes) = std::fs::read(&pb) {
-                    text_engine.add_font_bytes(bytes);
                     fontdb_lower.insert(key);
                     loaded_extra += 1;
+                    return Some(bytes);
                 }
             }
         }
-    }
+        None
+    });
+    text_engine.add_font_batch(extras);
 
     (by_key.into_values().collect(), font_paths)
+}
+
+#[cfg(all(test, not(target_family = "wasm")))]
+#[test]
+fn merge_font_aliases_keeps_names_and_paths_after_unreadable_files() {
+    let mut engine = TextEngine::new_empty();
+    let actual = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+    let missing = actual.join("missing.ttf");
+    let entry = |name: &str, path: &Path| bern::platform::SystemFont {
+        family: name.into(),
+        path: Some(path.display().to_string()),
+    };
+    let (families, paths) = merge_system_fonts(
+        &mut engine,
+        vec![
+            entry(".Hidden", &actual),
+            entry(" First ", &missing),
+            entry("First", &actual),
+            entry("first", &missing),
+            entry("Second", &actual),
+            entry("Third", &missing),
+        ],
+    );
+    assert_eq!(families, ["First", "Second", "Third"]);
+    assert_eq!(paths["First"], actual);
+    assert_eq!(paths["first"], actual);
+    assert_eq!(paths["second"], actual);
+    assert_eq!(paths["third"], missing);
+    assert!(!paths.contains_key(".Hidden"));
+    assert!(engine.available_families().is_empty());
 }
 
 pub fn discover_assets_dir() -> PathBuf {

@@ -26,9 +26,7 @@ struct ColorWheelState : std::enable_shared_from_this<ColorWheelState> {
     double hue = 346.0;
     double saturation = 0.67;
     double value = 0.91;
-    bool isDark = true;
     double lastRenderedHue = -999.0;
-    bool lastRenderedDark = true;
     bool ringRendered = false;
     double displaySide = 160.0;
 
@@ -77,11 +75,11 @@ struct ColorWheelState : std::enable_shared_from_this<ColorWheelState> {
         return Geometry{cx, cy, outerR, innerR, ringW, cx - halfSv, cy - halfSv, halfSv * 2.0};
     }
 
-    void RenderWheelBitmap(bool fullRedraw) {
+    void RenderWheelBitmap() {
         if (!bitmap) {
             bitmap = media::Imaging::WriteableBitmap(kBitmapSize, kBitmapSize);
             wheelImage.Source(bitmap);
-            fullRedraw = true;
+            ringRendered = false;
         }
         auto buf = bitmap.PixelBuffer();
         uint8_t* dst = buf.data();
@@ -103,39 +101,38 @@ struct ColorWheelState : std::enable_shared_from_this<ColorWheelState> {
         double hr = 1.0, hg = 0.0, hb = 0.0;
         HsvToRgb(hue, 1.0, 1.0, hr, hg, hb);
 
-        if (fullRedraw || !ringRendered || lastRenderedDark != isDark) {
+        // The HSV ring and its transparent background are independent of
+        // both theme and hue. Only the one-pixel AA bands need a distance.
+        if (!ringRendered) {
+            const auto square = [](double v) { return v * v; };
+            const double minR2 = square(innerPx - 0.5);
+            const double maxR2 = square(outerPx + 0.5);
+            const double solidMinR2 = square(innerPx + 0.5);
+            const double solidMaxR2 = square(outerPx - 0.5);
+            std::fill_n(dst, kBitmapSize * kBitmapSize * 4, uint8_t{0});
             for (int32_t y = 0; y < kBitmapSize; ++y) {
                 double dy = (static_cast<double>(y) + 0.5) - cyPx;
                 for (int32_t x = 0; x < kBitmapSize; ++x) {
                     double dx = (static_cast<double>(x) + 0.5) - cxPx;
-                    double dist = std::hypot(dx, dy);
-                    double pr = 0.0, pg = 0.0, pb = 0.0, pa = 0.0;
-
-                    if (dist >= innerPx - 1.5 && dist <= outerPx + 1.5) {
-                        double outerCov = (std::clamp)(outerPx + 0.5 - dist, 0.0, 1.0);
-                        double innerCov = (std::clamp)(dist - (innerPx - 0.5), 0.0, 1.0);
-                        double a = outerCov * innerCov;
-                        if (a > 0.0) {
-                            double deg = std::atan2(dy, dx) * 180.0 / 3.14159265358979323846;
-                            if (deg < 0.0) deg += 360.0;
-                            double rr = 0.0, gg = 0.0, bb = 0.0;
-                            HsvToRgb(deg, 1.0, 1.0, rr, gg, bb);
-                            pr = rr * 255.0 * a;
-                            pg = gg * 255.0 * a;
-                            pb = bb * 255.0 * a;
-                            pa = 255.0 * a;
-                        }
+                    double r2 = square(dx) + square(dy);
+                    if (r2 <= minR2 || r2 >= maxR2) continue;
+                    double a = 1.0;
+                    if (r2 < solidMinR2 || r2 > solidMaxR2) {
+                        double dist = std::hypot(dx, dy);
+                        a = (std::min)(outerPx + 0.5 - dist, dist - (innerPx - 0.5));
                     }
-
+                    double deg = std::atan2(dy, dx) * 180.0 / 3.14159265358979323846;
+                    if (deg < 0.0) deg += 360.0;
+                    double rr, gg, bb;
+                    HsvToRgb(deg, 1.0, 1.0, rr, gg, bb);
                     size_t off = (static_cast<size_t>(y) * kBitmapSize + static_cast<size_t>(x)) * 4;
-                    dst[off + 0] = static_cast<uint8_t>((std::clamp)(pb, 0.0, 255.0));
-                    dst[off + 1] = static_cast<uint8_t>((std::clamp)(pg, 0.0, 255.0));
-                    dst[off + 2] = static_cast<uint8_t>((std::clamp)(pr, 0.0, 255.0));
-                    dst[off + 3] = static_cast<uint8_t>((std::clamp)(pa, 0.0, 255.0));
+                    dst[off + 0] = static_cast<uint8_t>(bb * 255.0 * a);
+                    dst[off + 1] = static_cast<uint8_t>(gg * 255.0 * a);
+                    dst[off + 2] = static_cast<uint8_t>(rr * 255.0 * a);
+                    dst[off + 3] = static_cast<uint8_t>(255.0 * a);
                 }
             }
             ringRendered = true;
-            lastRenderedDark = isDark;
         }
 
         // Update inscribed SV square pixels for current Hue
@@ -247,7 +244,7 @@ struct ColorWheelState : std::enable_shared_from_this<ColorWheelState> {
             double deg = std::atan2(py - g.cy, px - g.cx) * 180.0 / 3.14159265358979323846;
             if (deg < 0.0) deg += 360.0;
             hue = deg;
-            RenderWheelBitmap(false);
+            RenderWheelBitmap();
             UpdateCursors();
             misarin_bridge_set_hsv(hue, saturation, value);
         } else if (dragTarget == DragTarget::SvSquare) {
@@ -259,7 +256,7 @@ struct ColorWheelState : std::enable_shared_from_this<ColorWheelState> {
     }
 };
 
-inline xaml::UIElement build(Props const& props, Actions const& actions, Theme const& theme) {
+inline xaml::UIElement build(Props const& props, Actions const& actions, Theme const&) {
     auto state = std::make_shared<ColorWheelState>();
 
     state->root.HorizontalAlignment(xaml::HorizontalAlignment::Stretch);
@@ -363,11 +360,7 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
         state->UpdateCursors();
     });
 
-    Reactive::Run([state, props, theme]() mutable {
-        bool dark = theme.is_dark();
-        bool darkChanged = (dark != state->isDark);
-        state->isDark = dark;
-        state->root.Background(media::SolidColorBrush(winrt::Windows::UI::Color{0, 0, 0, 0}));
+    Reactive::Run([state, props]() mutable {
         // Always read all reactive props unconditionally so Bern Effect never drops subscriptions
         // when triggered mid-drag by `misarin_bridge_set_hsv`.
         double h = props.hue();
@@ -381,12 +374,9 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
             state->hue = h;
             state->saturation = s;
             state->value = v;
-            if (darkChanged || !state->ringRendered || hueChanged) {
-                state->RenderWheelBitmap(darkChanged || !state->ringRendered);
+            if (!state->ringRendered || hueChanged) {
+                state->RenderWheelBitmap();
             }
-            state->UpdateCursors();
-        } else if (darkChanged) {
-            state->RenderWheelBitmap(true);
             state->UpdateCursors();
         }
     });

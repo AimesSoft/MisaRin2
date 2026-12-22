@@ -303,6 +303,9 @@ pub enum ActionStepKind {
         brush_id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         stabilizer_strength: Option<f64>,
+        /// Unversioned recordings predate the calibrated low-strength curve.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stabilizer_curve: Option<u8>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         streamline_strength: Option<f64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -939,6 +942,7 @@ mod tests {
                         erase: false,
                         brush_id: Some("builtin_pen".to_string()),
                         stabilizer_strength: Some(0.35),
+                        stabilizer_curve: None,
                         streamline_strength: Some(0.25),
                         spray_mode: None,
                         smudge_strength: None,

@@ -4328,8 +4328,8 @@ fn onboarding_step_brush_feel(app: misarin::Client, #[session] draft: StudioDraf
                             active: draft.onboarding_stab_active,
                         ) {
                             Stack(width: 439, height: 32) {
-                                WheelUp => app.step_stabilizer(5.0)
-                                WheelDown => app.step_stabilizer(-5.0)
+                                WheelUp => app.step_stabilizer(4.0)
+                                WheelDown => app.step_stabilizer(-4.0)
                                 Column(gap: 0, width: 437, height: 30, align: center) {
                                     Row(gap: 8, padding_x: 10, padding_y: 0, width: 437, height: 22, align: center) {
                                         Stack(width: 417, height: 4) {

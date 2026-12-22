@@ -967,30 +967,47 @@ fn load_system_fonts_parallel() -> Option<fontdb::Database> {
     }
     // Use a bounded set of scoped workers. The shared OnceLock may also be
     // requested by a Rayon worker, so it must never wait on that pool.
-    let workers = std::thread::available_parallelism().ok()?.get().min(4);
-    if workers == 1 || paths.len() < 64 {
+    let workers = std::thread::available_parallelism()
+        .ok()?
+        .get()
+        .min(8)
+        .min(paths.len().div_ceil(32));
+    if workers < 2 || paths.len() < 64 {
         return None;
     }
+    // A collection can cost much more than a single face. Hand out short
+    // batches, then insert them in directory order, regardless of completion.
+    let batch = paths.len().div_ceil(workers * 8).max(4);
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let scan = || {
+        let mut groups = Vec::new();
+        loop {
+            let start = next.fetch_add(batch, std::sync::atomic::Ordering::Relaxed);
+            if start >= paths.len() {
+                break;
+            }
+            let mut db = fontdb::Database::new();
+            for path in &paths[start..(start + batch).min(paths.len())] {
+                if let Err(e) = db.load_font_file(path) {
+                    log::warn!("Failed to load font {}: {e}", path.display());
+                }
+            }
+            groups.push((start, db));
+        }
+        groups
+    };
     std::thread::scope(|scope| {
-        let chunks = paths.chunks(paths.len().div_ceil(workers).max(32));
-        let parts: Vec<_> = chunks
-            .map(|chunk| {
-                std::thread::Builder::new()
-                    .spawn_scoped(scope, move || {
-                        let mut db = fontdb::Database::new();
-                        for path in chunk {
-                            if let Err(e) = db.load_font_file(path) {
-                                log::warn!("Failed to load font {}: {e}", path.display());
-                            }
-                        }
-                        db
-                    })
-                    .ok()
-            })
-            .collect::<Option<_>>()?;
+        let helpers: Vec<_> = (1..workers)
+            .filter_map(|_| std::thread::Builder::new().spawn_scoped(scope, scan).ok())
+            .collect();
+        let mut groups = scan();
+        for helper in helpers {
+            groups.extend(helper.join().ok()?);
+        }
+        groups.sort_unstable_by_key(|part| part.0);
         let mut db = fontdb::Database::new();
-        for part in parts {
-            for face in part.join().ok()?.faces() {
+        for (_, group) in groups {
+            for face in group.faces() {
                 db.push_face_info(face.clone());
             }
         }
@@ -1199,26 +1216,24 @@ pub fn list_system_outline_fonts() -> Vec<SystemOutlineFontInfo> {
     let mut list: Vec<SystemOutlineFontInfo> =
         best_by_key.into_values().map(|(_, info)| info).collect();
 
-    list.sort_by(|a, b| {
-        let rank = |info: &SystemOutlineFontInfo| -> (u8, usize, String) {
-            if let Some(pos) = PREFERRED_CJK_FAMILIES
-                .iter()
-                .position(|f| f.eq_ignore_ascii_case(&info.family))
-            {
-                (0, pos, info.family.to_ascii_lowercase())
-            } else if info.is_cjk_preferred {
-                (1, 0, info.family.to_ascii_lowercase())
-            } else if let Some(pos) = PREFERRED_LATIN_FAMILIES
-                .iter()
-                .position(|f| f.eq_ignore_ascii_case(&info.family))
-            {
-                (2, pos, info.family.to_ascii_lowercase())
-            } else {
-                (3, 0, info.family.to_ascii_lowercase())
-            }
-        };
-        rank(a).cmp(&rank(b))
-    });
+    let rank = |info: &SystemOutlineFontInfo| -> (u8, usize, String) {
+        if let Some(pos) = PREFERRED_CJK_FAMILIES
+            .iter()
+            .position(|f| f.eq_ignore_ascii_case(&info.family))
+        {
+            (0, pos, info.family.to_ascii_lowercase())
+        } else if info.is_cjk_preferred {
+            (1, 0, info.family.to_ascii_lowercase())
+        } else if let Some(pos) = PREFERRED_LATIN_FAMILIES
+            .iter()
+            .position(|f| f.eq_ignore_ascii_case(&info.family))
+        {
+            (2, pos, info.family.to_ascii_lowercase())
+        } else {
+            (3, 0, info.family.to_ascii_lowercase())
+        }
+    };
+    list.sort_by_cached_key(rank);
     list
 }
 
@@ -1294,7 +1309,7 @@ fn font_probe_matches_owned_face_data() {
 
 /// 漫画横竖排文本排版与栅格化引擎。
 pub struct TextEngine {
-    db: fontdb::Database,
+    db: Arc<fontdb::Database>,
     face_cache: HashMap<fontdb::ID, CachedFace>,
     preferred_cjk_ids: Vec<fontdb::ID>,
     preferred_latin_ids: Vec<fontdb::ID>,
@@ -1311,8 +1326,7 @@ impl Default for TextEngine {
 impl TextEngine {
     /// 使用系统字体库初始化文本引擎。
     pub fn new_with_system_fonts() -> Self {
-        let shared = shared_system_font_db();
-        let db = (*shared).clone();
+        let db = shared_system_font_db();
         let mut engine = Self {
             db,
             face_cache: HashMap::new(),
@@ -1328,7 +1342,7 @@ impl TextEngine {
     /// 创建空字体库实例（配合 `add_font_bytes` 手动注册自定义字体）。
     pub fn new_empty() -> Self {
         Self {
-            db: fontdb::Database::new(),
+            db: Arc::new(fontdb::Database::new()),
             face_cache: HashMap::new(),
             preferred_cjk_ids: Vec::new(),
             preferred_latin_ids: Vec::new(),
@@ -1339,7 +1353,20 @@ impl TextEngine {
 
     /// 注册内存字体数据（`.ttf` / `.otf` / `.ttc`）。
     pub fn add_font_bytes(&mut self, bytes: Vec<u8>) {
-        self.db.load_font_data(bytes);
+        self.add_font_batch([bytes]);
+    }
+
+    /// 按给定顺序注册多份内存字体，仅重建一次回退列表。空批次继续共享系统字体库。
+    pub fn add_font_batch(&mut self, fonts: impl IntoIterator<Item = Vec<u8>>) {
+        let mut fonts = fonts.into_iter();
+        let Some(first) = fonts.next() else {
+            return;
+        };
+        let db = Arc::make_mut(&mut self.db);
+        db.load_font_data(first);
+        for bytes in fonts {
+            db.load_font_data(bytes);
+        }
         self.rebuild_fallback_lists();
     }
 
@@ -1375,14 +1402,15 @@ impl TextEngine {
                 }
             }
         }
-        for face in self.db.faces() {
-            if face.style == fontdb::Style::Normal && face.weight == fontdb::Weight::NORMAL {
-                self.all_face_ids.push(face.id);
-            }
-        }
-        for face in self.db.faces() {
-            if !self.all_face_ids.contains(&face.id) {
-                self.all_face_ids.push(face.id);
+        // A face ID is unique. Keep regular faces first in two stable,
+        // linear passes without searching the growing output vector.
+        for regular in [true, false] {
+            for face in self.db.faces() {
+                let normal =
+                    face.style == fontdb::Style::Normal && face.weight == fontdb::Weight::NORMAL;
+                if normal == regular {
+                    self.all_face_ids.push(face.id);
+                }
             }
         }
     }
@@ -3052,6 +3080,50 @@ fn composite_fill_and_stroke(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn batch_registration_keeps_system_faces_private_and_in_order() {
+        let shared = shared_system_font_db();
+        let mut batch = TextEngine::new_with_system_fonts();
+        batch.add_font_batch([]);
+        assert!(Arc::ptr_eq(&batch.db, &shared));
+        let system_faces = shared.faces().count();
+        let mut individual = TextEngine::new_with_system_fonts();
+        let mut fonts = vec![Vec::new()];
+        // Use small installed fonts when available. Include malformed data
+        // between valid files to exercise continuation after a parse error.
+        for face in shared.faces() {
+            if let Some(Some(data)) = shared.with_face_data(face.id, |bytes, _| {
+                (bytes.len() < 2_000_000).then(|| bytes.to_vec())
+            }) {
+                fonts.push(data);
+                fonts.push(vec![0, 1, 2]);
+                if fonts.len() >= 5 {
+                    break;
+                }
+            }
+        }
+        let have_font = fonts.len() > 1;
+        for bytes in &fonts {
+            individual.add_font_bytes(bytes.clone());
+        }
+        batch.add_font_batch(fonts);
+        assert_eq!(shared.faces().count(), system_faces);
+        if have_font {
+            assert!(batch.db.faces().count() > system_faces);
+        }
+        assert_eq!(batch.available_families(), individual.available_families());
+        assert_eq!(batch.preferred_cjk_ids, individual.preferred_cjk_ids);
+        assert_eq!(batch.preferred_latin_ids, individual.preferred_latin_ids);
+        assert_eq!(batch.all_face_ids, individual.all_face_ids);
+        let mut expected: Vec<_> = batch.db.faces().collect();
+        expected.sort_by_key(|f| {
+            f.style != fontdb::Style::Normal || f.weight != fontdb::Weight::NORMAL
+        });
+        let ids: Vec<_> = expected.iter().map(|f| f.id).collect();
+        assert_eq!(batch.all_face_ids, ids);
+    }
 
     fn count_nonzero_alpha(bmp: &RenderedTextBitmap) -> usize {
         bmp.pixels.chunks_exact(4).filter(|px| px[3] > 0).count()

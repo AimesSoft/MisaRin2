@@ -1,100 +1,384 @@
 diff --git a/CONTRIBUTING.md b/CONTRIBUTING.md
-index ae4f3627..12dc6c93 100644
+index ae4f3627..cf799500 100644
 --- a/CONTRIBUTING.md
 +++ b/CONTRIBUTING.md
-@@ -57,6 +57,7 @@ The Compose picture retry and scroll tests share a JVM test project configuratio
+@@ -57,6 +57,8 @@ The Compose picture retry and scroll tests share a JVM test project configuratio
  
  - Tests must give the same result on any computer. Parts that need Xcode, the Android SDK or the Windows SDK check only what they can when the toolchain is missing, and must not fail because of it. Where only tool paths are needed, give the test an empty set of tool directories, as `crates/bern-cli/tests/svg_targets.rs` does.
  - For generator changes, prefer tests that check the generated code; for targets whose generated output can be compiled on the local machine, the tests compile it as well.
++- For changes to generated Windows sources, verify that both parallel and single-job builds compile and link every selected front end exactly once.
 +- When changing Windows startup, check first display, reopening, keyboard focus, window icons, nested split views, early window commands and gesture teardown in both frontends with and without `BERN_WINDOWS_STARTUP`.
  
  ## Runtime strings
  
 diff --git a/CONTRIBUTING.zh-CN.md b/CONTRIBUTING.zh-CN.md
-index 6829bbdd..88364a55 100644
+index 6829bbdd..9b8c3261 100644
 --- a/CONTRIBUTING.zh-CN.md
 +++ b/CONTRIBUTING.zh-CN.md
-@@ -57,6 +57,7 @@ Compose 的图片重试和滚动测试共用 JVM 测试工程配置。在 GitHub
+@@ -57,6 +57,8 @@ Compose 的图片重试和滚动测试共用 JVM 测试工程配置。在 GitHub
  
  - 测试要在任何一台电脑上得到同样的结果。需要 Xcode、Android SDK 或 Windows SDK 的部分，在缺少工具链时只检查能检查的内容，不能因此失败。只需要工具路径的地方，像 `crates/bern-cli/tests/svg_targets.rs` 那样在测试里给一套空的工具目录。
  - 生成器的改动，最好用测试检查生成的代码；能在本机编译生成结果的目标，测试会顺带编译它。
++- 修改 Windows 生成代码时，检查并行和单任务构建，确保每个选中的前端只编译和链接一次。
 +- 修改 Windows 启动流程时，分别在默认构建和设置了 `BERN_WINDOWS_STARTUP` 的构建中检查两个前端的首次显示、再次打开、键盘焦点、窗口图标、嵌套分栏、启动期间的窗口命令和手势卸载。
  
  ## 运行时文案
  
 diff --git a/Docs/Platforms/Windows.md b/Docs/Platforms/Windows.md
-index 383cd33c..e5f654d9 100644
+index 383cd33c..cb1472ce 100644
 --- a/Docs/Platforms/Windows.md
 +++ b/Docs/Platforms/Windows.md
-@@ -66,6 +66,16 @@ bern build --target windows
+@@ -66,6 +66,18 @@ bern build --target windows
  bern run --target windows
  ```
  
-+For WinUI 3 builds, set `BERN_WINDOWS_STARTUP=auto` to construct the page and menus while XAML initializes the compositor, then activate the window on the first rendering pass or a low priority dispatcher callback, whichever comes first. This also works when composition is paused. This order applies only to a single ordinary primary window with a unified title bar. Reopens, file activation, status items, applications declaring dialogs, attached windows and custom icons keep their existing order.
++For WinUI 3 builds, set `BERN_WINDOWS_STARTUP=auto` to construct the page and menus while XAML initializes the compositor, then activate the window after layout. Each rendering callback has a low-priority dispatcher fallback so the window can open even when composition is paused. This order applies only to a single ordinary primary window with a unified title bar. Reopens, file activation, status items, applications declaring dialogs, attached windows and custom icons keep their existing order.
 +
 +`BERN_WINDOWS_STARTUP=parallel` additionally lets an engine built for background initialization start on a COM MTA worker while WinUI 3 initializes. Select it only if the engine factory can run without UI thread services, a synchronous clipboard request or a thread-bound resource. A new single primary window is created on the UI thread while the factory finishes. UI callbacks and activation messages wait for the snapshot, handlers and window to be installed. Thread or COM initialization failure uses the ordinary path. An engine error is reported once. This mode has the same window restrictions as `auto` and leaves system XAML startup unchanged.
 +
-+On WinUI 3 with a unified menu, the first outer `SplitPane` builds both panes immediately. The menu and splitter participate in the first layout. The first composition or low-priority dispatcher callback attaches both panes in their original order before the window accepts input. A window command can complete this step synchronously. Nested splits and all later mounts keep the ordinary order. A page that requests `default_focus` at mount attaches its panes and activates synchronously before the focus timer can run.
++On WinUI 3 with a unified menu, the first outer `SplitPane` builds both panes immediately. The root attaches both panes in their original order during `Loading`, after the native title bar receives the menu. After the first composition, the window activates on the next `Rendering` event so the panes can use the new client height. The dispatcher fallback also completes the tree before activation. A window command can complete this step synchronously. Nested splits and all later mounts keep the ordinary order. A page that requests `default_focus` at mount attaches its panes and activates synchronously before the focus timer can run.
 +
 +A native view can register a static `bern::Host::WinUIStartup` callback inside `#if BERN_WINUI && BERN_FIRST_FRAME` to begin independent device preparation after the process claims its single-instance slot. The callback must return immediately, must not access XAML or the engine, and must keep a fallback for unavailable devices. No device is created by the runtime for views without a callback.
 +
-+On memory-constrained builders, set `CARGO_BUILD_JOBS=1` for the build process to compile the generated Windows C++ files one at a time. Each compiler invocation releases its memory before the next file. The selected frontends, compiler options and linking order are unchanged.
++On memory-constrained builders, set `CARGO_BUILD_JOBS=1` for the build process to compile the generated Windows C++ files one at a time. Each compiler invocation releases its memory before the next file. Large interfaces are compiled in groups of whole components. Each group uses a separate compile command. The linker reads the group objects from a response file. Each selected front end defines its own styles, native views and windows once. The compiler options and the choice of front ends stay the same.
++
++Windows reports full-screen windows as `FullScreen`. Restore returns to the previous normal or maximized window. Restoring a minimized window first returns to its previous presentation. In either Windows front end, leaving full screen while minimized or inactive defers maximization until the window is active. An asynchronous save cannot close a reopened window or a draft edited again while saving. WinUI 3 also retains the normal restore bounds across the presenter switch. Confirmed close leaves full screen before releasing the title bar input site. Cancelling a close keeps full screen. A quit request waits for the matching confirmation or save. Cancellation, a changed draft, save failure or a failed presenter restore stops the quit. Each presentation timeout applies only to its own command and window instance. Leaving full screen restores fixed and borderless window constraints. A failed native confirmation cancels that request without closing the window. Dialog windows use their own native buttons for close confirmation so the same XAML root never needs a second dialog. A second dialog on the same owner is rejected while the first is open.
 +
  **First-build note**: On the first build, Bern runs `cppwinrt.exe` to generate C++/WinRT projection headers under `target/bern-winrt/` and builds a precompiled header (about 2.4 GB per build profile). Subsequent incremental builds reuse the precompiled header and typically finish in a few seconds.
  
  Drive the running app via the generated app CLI in `target/bern/windows/bin/`:
 diff --git a/Docs/zh-CN/Platforms/Windows.md b/Docs/zh-CN/Platforms/Windows.md
-index cf4ed2d8..7d9d41cd 100644
+index cf4ed2d8..78e4f5ec 100644
 --- a/Docs/zh-CN/Platforms/Windows.md
 +++ b/Docs/zh-CN/Platforms/Windows.md
-@@ -66,6 +66,16 @@ bern build --target windows
+@@ -66,6 +66,18 @@ bern build --target windows
  bern run --target windows
  ```
  
-+构建 WinUI 3 时可设置 `BERN_WINDOWS_STARTUP=auto`，让 XAML 初始化合成器的同时创建页面和菜单，并在首帧合成回调和低优先级的界面调度回调中由先到者激活窗口。这样在合成暂停时也能显示窗口。此顺序仅用于常规启动时单独打开的统一标题栏主窗口。再次打开、文件激活、托盘、声明了对话框的应用、附属窗口和自定义图标保留原顺序。
++构建 WinUI 3 时可设置 `BERN_WINDOWS_STARTUP=auto`，让 XAML 初始化合成器的同时创建页面和菜单，布局完成后再激活窗口。每次渲染回调都带有低优先级的调度回退，合成暂停时也能显示窗口。此顺序仅用于常规启动时单独打开的统一标题栏主窗口。再次打开、文件激活、托盘、声明了对话框的应用、附属窗口和自定义图标保留原顺序。
 +
 +设置 `BERN_WINDOWS_STARTUP=parallel` 后，WinUI 3 初始化期间还可由 COM 多线程单元中的工作线程创建引擎。仅在引擎构造过程不依赖界面线程服务、同步剪贴板请求或特定线程持有的资源时选用。界面线程可在等待引擎时创建首个主窗口，完成初始快照、回调和窗口挂载后才处理发往界面线程的回调与激活消息。线程或 COM 初始化失败时按常规流程构造，引擎自身的启动错误只报告一次。该模式和 `auto` 适用相同的窗口条件，系统 XAML 启动顺序保持不变。
 +
-+WinUI 3 使用统一菜单栏时，首个外层 `SplitPane` 立即创建两个面板，菜单和分隔条参与首轮布局。首帧合成回调与低优先级调度回调中先到的一方会按原顺序挂载两个面板，随后才激活窗口接收输入。期间发生窗口命令时可同步完成挂载。嵌套分栏及后续挂载均沿用通常顺序。页面在挂载时请求 `default_focus` 的情况下，窗口会在焦点计时器运行前同步挂载面板并激活。
++WinUI 3 使用统一菜单栏时，首个外层 `SplitPane` 立即创建两个面板。原生标题栏接入菜单后，根节点在 `Loading` 期间按原顺序挂载两个面板。首帧合成后，窗口在下一次 `Rendering` 回调中激活，让面板先按新的客户区高度完成布局。调度回退也会在激活前完成挂载。期间发生窗口命令时可同步完成挂载。嵌套分栏及后续挂载均沿用通常顺序。页面在挂载时请求 `default_focus` 的情况下，窗口会在焦点计时器运行前同步挂载面板并激活。
 +
 +原生视图可在 `#if BERN_WINUI && BERN_FIRST_FRAME` 中注册静态 `bern::Host::WinUIStartup` 回调，在进程取得单实例所有权后开始独立准备设备。回调必须立即返回，不得访问 XAML 或引擎，并须保留设备不可用时的回退路径。未注册回调的视图不会额外创建设备。
 +
-+在内存有限的构建机上，可为构建进程设置 `CARGO_BUILD_JOBS=1`，让 Windows 的每个 C++ 源文件单独编译。编译器处理完一个文件就释放内存，前端选择、编译选项和链接顺序保持不变。
++在内存有限的构建机上，可为构建进程设置 `CARGO_BUILD_JOBS=1`，让 Windows 的每个 C++ 源文件单独编译。编译器处理完一个文件就释放内存，较大的界面会按完整组件分组编译，每组使用一条独立编译命令。链接器从响应文件读取各组的对象文件名。每个所选前端的样式、原生视图和窗口均只定义一次，编译选项和前端选择保持不变。
++
++Windows 将全屏窗口报告为 `FullScreen`。还原时回到先前的普通或最大化窗口。最小化窗口先回到最小化前的状态。两种 Windows 前端在窗口已最小化或未激活时退出全屏，都会等窗口重新激活后再恢复先前的最大化状态。异步保存完成时，如果窗口已重新打开或草稿已有新修改，窗口会保持打开。WinUI 3 还会在切换窗口模式时保留普通窗口的位置和大小。确认关闭后，窗口先退出全屏再释放标题栏输入区域。取消关闭则保留全屏。请求退出应用时，宿主等待当前窗口的关闭确认或保存完成。取消、草稿变更、保存失败或窗口还原失败都会中止退出。窗口状态操作的超时只作用于当前命令和对应的窗口实例。退出全屏时恢复固定尺寸和无边框窗口的限制。原生确认框无法显示时取消该次请求，窗口保持打开。对话框窗口使用自身的原生按钮确认关闭，无需在同一 XAML 根上再打开一个对话框。同一所属窗口保留已打开的对话框，并拒绝第二个对话框。
 +
  **首次构建说明**：首次编译时，Bern 会调用 `cppwinrt.exe` 在 `target/bern-winrt/` 下生成 C++/WinRT 投影头文件并编译预编译头（每个构建配置约占 2.4 GB 磁盘空间）。后续增量构建会直接复用预编译头，通常数秒即可完成。
  
  应用启动后可通过 `target/bern/windows/bin/` 中的配套 CLI 进行控制：
 diff --git a/README.md b/README.md
-index b835c256..9dcf5cc3 100644
+index 75a1b191..a235e1a8 100644
 --- a/README.md
 +++ b/README.md
 @@ -304,6 +304,8 @@ tasks ui inspect
  tasks tasks add --title "Ship v1.0"
  ```
  
-+WinUI 3 builds can overlap page construction with compositor startup. See [Windows startup options](Docs/Platforms/Windows.md).
++WinUI 3 builds can overlap page construction with compositor startup. For a large UI, set `CARGO_BUILD_JOBS=1` to compile component groups one at a time. See [Windows startup options](Docs/Platforms/Windows.md).
 +
  For full multi-page apps in this repository, see [showcase](examples/showcase) (all controls, engine-backed async search, list-to-detail navigation, video, and a settings window with close confirmation), [planner](examples/planner) (modular app, style overrides, spring motion and `Canvas`), [gallery](examples/gallery) (poster wall, proportional timeline, four-tier adaptive layouts and file drop), [native-controls](examples/native-controls) (co-located per-platform `NativeView`), [wearos](examples/wearos) (watch targets), and [svg-animation](examples/svg-animation) (pure-Rust animated SVG).
  
  ## Built for AI
 diff --git a/README.zh-CN.md b/README.zh-CN.md
-index c76a961f..5244b075 100644
+index def467c6..58e83fc1 100644
 --- a/README.zh-CN.md
 +++ b/README.zh-CN.md
 @@ -304,6 +304,8 @@ tasks ui inspect
  tasks tasks add --title "发布 v1.0"
  ```
  
-+WinUI 3 构建可在合成器启动时并行创建主窗口的页面。参见 [Windows 启动选项](Docs/zh-CN/Platforms/Windows.md)。
++WinUI 3 构建可在合成器启动时并行创建主窗口的页面。大型界面可设置 `CARGO_BUILD_JOBS=1`，逐组编译组件。参见 [Windows 启动选项](Docs/zh-CN/Platforms/Windows.md)。
 +
  更多完整的多页应用见仓库示例：[控件展示应用](examples/showcase)（全部标准控件、引擎异步搜索、列表到详情导航、视频以及带关闭确认的设置窗口）、[计划应用](examples/planner)（模块化应用、样式覆盖、弹簧动效与 `Canvas`）、[图案集](examples/gallery)（海报墙、比例时间轴、四档自适应布局与文件拖入）、[原生控件示例](examples/native-controls)（六个后端紧邻嵌入 `NativeView`）、[手表端示例](examples/wearos)（手表目标）与[动画 SVG](examples/svg-animation)（纯 Rust 矢量动画）。
  
  ## 为 AI 而建
+diff --git a/crates/bern-backend-winui3/src/cpp/interface.rs b/crates/bern-backend-winui3/src/cpp/interface.rs
+index 896ae2d9..b6343620 100644
+--- a/crates/bern-backend-winui3/src/cpp/interface.rs
++++ b/crates/bern-backend-winui3/src/cpp/interface.rs
+@@ -9,14 +9,14 @@ use bern_ir::{
+ };
+ 
+ impl Generator<'_> {
+-    fn component(&self, out: &mut Out, component: &ComponentDef) {
++    fn component(&self, out: &mut Out, component: &ComponentDef, linkage: &str) {
+         *self.current_scope.borrow_mut() = component.name.clone();
+         out.line(format!(
+             "/// Generated from the `{}` component.",
+             component.name
+         ));
+         out.open(format!(
+-            "static void c_{}(Parent const& p, Ctx const& c) {{",
++            "{linkage}void c_{}(Parent const& p, Ctx const& c) {{",
+             component.name
+         ));
+         self.node(out, &component.body);
+@@ -78,7 +78,7 @@ impl Generator<'_> {
+             styles.line("// Styles and theme helpers.");
+             styles.line("// Ejected from Bern — edit freely.");
+             styles.line("");
+-            self.style_tables(&mut styles);
++            self.style_tables(&mut styles, None);
+             self.theme_functions(&mut styles);
+             self.accent_colors(&mut styles);
+             files.push(("ui/styles.inl".into(), styles.finish()));
+@@ -117,7 +117,7 @@ impl Generator<'_> {
+             view.line(format!("// Component: {}", component.name));
+             view.line("// Ejected from Bern — edit freely.");
+             view.line("");
+-            self.component(&mut view, component);
++            self.component(&mut view, component, "static ");
+             let rel = format!("ui/views/{stem}.inl");
+             files.push((rel, view.finish()));
+             entry.line(format!("#include \"views/{stem}.inl\""));
+@@ -150,30 +150,69 @@ impl Generator<'_> {
+         files
+     }
+ 
+-    /// The application's interface, `app_ui.inl`: its components, windows
+-    /// and their close checks, included once per front end.
++    /// The original single translation unit for each front end.
+     pub fn interface(&self) -> String {
+-        let app = self.app;
++        self.interface_units(None).entry
++    }
++
++    /// In a serial build the compiler can still exhaust memory retaining every
++    /// nested lambda until code generation. Group whole components by emitted
++    /// bytes. The native includes, their registrations and all their callers
++    /// stay in the entry unit, together with the windows and the menu.
++    pub(crate) fn interface_units(&self, limit: Option<usize>) -> super::InterfaceUnits {
++        let mut units = super::InterfaceUnits::default();
++        let mut movable = std::collections::BTreeSet::new();
++        if let Some(limit) = limit {
++            let native: std::collections::BTreeSet<_> = bern_ir::native::collect_native_views(self.app)
++                .into_iter()
++                .filter(|view| view.info.file_for("winui3").is_some())
++                .map(|view| view.scope)
++                .collect();
++            for component in &self.app.components {
++                if native.contains(&component.name) {
++                    continue;
++                }
++                let mut body = Out::default();
++                self.component(&mut body, component, "");
++                let body = body.finish();
++                units.add_component(body, limit);
++                movable.insert(&component.name);
++            }
++            if units.groups.len() < 2 {
++                movable.clear();
++                units.groups.clear();
++            }
++        }
++
++        let split = !units.groups.is_empty();
++        let linkage = if split { "" } else { "static " };
+         let mut out = Out::default();
++        let mut shared = Out::default();
+         out.line("// Generated by Bern from the Rust declarations. Do not edit.");
+         out.line("// Included by the runtime once per front end.");
+         out.line("");
+-        self.style_tables(&mut out);
++        if split {
++            out.line("#include \"app_components.inl\"");
++        }
++        self.style_tables(&mut out, split.then_some(&mut shared));
+         self.theme_functions(&mut out);
+         self.native_view_namespaces(&mut out);
+-        out.line("// Components.");
+-        for component in &app.components {
+-            out.line(format!(
+-                "static void c_{}(Parent const& p, Ctx const& c);",
++        let declarations = if split { &mut shared } else { &mut out };
++        declarations.line("// Components.");
++        for component in &self.app.components {
++            declarations.line(format!(
++                "{linkage}void c_{}(Parent const& p, Ctx const& c);",
+                 component.name
+             ));
+         }
+-        out.line("");
+-        for component in &app.components {
+-            self.component(&mut out, component);
++        declarations.line("");
++        for component in &self.app.components {
++            if !movable.contains(&component.name) {
++                self.component(&mut out, component, linkage);
++            }
+         }
+         out.line("// Windows.");
+-        for window in &app.windows.windows {
++        for window in &self.app.windows.windows {
+             self.window(&mut out, window);
+         }
+         self.window_table(&mut out);
+@@ -183,7 +222,9 @@ impl Generator<'_> {
+         self.menu_bar(&mut out);
+         out.line("");
+         self.accent_colors(&mut out);
+-        out.finish()
++        units.entry = out.finish();
++        units.declarations = shared.finish();
++        units
+     }
+ 
+     /// `StatusItem()`: the status item's tooltip and the function that adds
+diff --git a/crates/bern-backend-winui3/src/cpp/mod.rs b/crates/bern-backend-winui3/src/cpp/mod.rs
+index 02b9d40a..517147e7 100644
+--- a/crates/bern-backend-winui3/src/cpp/mod.rs
++++ b/crates/bern-backend-winui3/src/cpp/mod.rs
+@@ -1,11 +1,12 @@
+ //! C++ generation from the IR.
+ //!
+-//! Two sources come out. `app_catalog.cpp` holds what does not depend on a
++//! `app_catalog.cpp` holds what does not depend on a
+ //! XAML namespace: strings, types, commands, sessions and the rest of the
+ //! catalog, compiled once. `app_ui.inl` builds every component and window
+ //! from the runtime's standard components (`B::`); the runtime includes it
+ //! once per front end, inside `bern::winui` (WinUI 3) and `bern::islands`
+-//! (the system XAML), so the same declarations drive both.
++//! (the system XAML), so the same declarations drive both. Large serial
++//! builds can compile groups of components in separate translation units.
+ //!
+ //! Expressions become C++ expressions over schema values evaluated in a
+ //! context `c`; locals (component parameters, row variables, pattern
+@@ -29,6 +30,42 @@ use bern_ir::{
+ };
+ use bern_protocol::{Type, TypeTable, Value};
+ 
++/// The entry unit and any additional groups it calls in the same namespace.
++#[derive(Default)]
++pub(crate) struct InterfaceUnits {
++    pub entry: String,
++    pub declarations: String,
++    pub groups: Vec<String>,
++}
++
++impl InterfaceUnits {
++    /// Start a new file before crossing the limit. A single large component
++    /// stays intact and does not absorb any of the following components.
++    fn add_component(&mut self, body: String, limit: usize) {
++        if let Some(tail) = self.groups.last_mut()
++            && tail.len() + body.len() <= limit
++        {
++            tail.push_str(&body);
++        } else {
++            self.groups.push(body);
++        }
++    }
++}
++
++#[test]
++fn component_groups_respect_the_limit_even_for_many_files() {
++    let mut units = InterfaceUnits::default();
++    for _ in 0..30 {
++        units.add_component("abcd".into(), 5);
++    }
++    assert_eq!(units.groups.len(), 30);
++    assert!(units.groups.iter().all(|body| body == "abcd"));
++    units.add_component("e".into(), 5);
++    units.add_component("abcdef".into(), 5);
++    units.add_component("g".into(), 5);
++    assert_eq!(units.groups[29..], ["abcde", "abcdef", "g"]);
++}
++
+ /// Indented line writer.
+ #[derive(Default)]
+ struct Out {
+diff --git a/crates/bern-backend-winui3/src/cpp/styles.rs b/crates/bern-backend-winui3/src/cpp/styles.rs
+index 024e0f6c..e78b2ea7 100644
+--- a/crates/bern-backend-winui3/src/cpp/styles.rs
++++ b/crates/bern-backend-winui3/src/cpp/styles.rs
+@@ -77,13 +77,24 @@ impl Generator<'_> {
+ 
+     /// The motion tokens (`M_`), transitions (`X_`), patterns (`P_`) and
+     /// style overrides (`S_`) of `style!`.
+-    pub(super) fn style_tables(&self, out: &mut Out) {
++    pub(super) fn style_tables(&self, out: &mut Out, mut declarations: Option<&mut Out>) {
++        // One definition per front end. Other units reference the same objects,
++        // including the motion tokens a transition or a style points into.
++        let mut binding = |ty: &str, name: String| {
++            let var = format!("B::{ty} const {name}");
++            if let Some(header) = declarations.as_deref_mut() {
++                header.line(format!("extern {var};"));
++                var
++            } else {
++                format!("[[maybe_unused]] static {var}")
++            }
++        };
+         let style = &self.app.style;
+         out.line("// Motion tokens: period and damping ratio of each spring.");
+         for token in &style.motion {
+             out.line(format!(
+-                "[[maybe_unused]] static B::Motion const M_{}{{{}, {}}};",
+-                ident(&token.name),
++                "{}{{{}, {}}};",
++                binding("Motion", format!("M_{}", ident(&token.name))),
+                 float(token.period),
+                 float(token.damping)
+             ));
+@@ -112,8 +123,8 @@ impl Generator<'_> {
+                 ),
+             };
+             out.line(format!(
+-                "[[maybe_unused]] static B::Transition const X_{}{{{body}}};",
+-                ident(&transition.name)
++                "{}{{{body}}};",
++                binding("Transition", format!("X_{}", ident(&transition.name)))
+             ));
+         }
+         out.line("// Patterns of `style!`.");
+@@ -134,26 +145,24 @@ impl Generator<'_> {
+                 })
+                 .collect();
+             out.line(format!(
+-                "[[maybe_unused]] static B::PatternDef const P_{}{{{{{}}}, {}}};",
+-                ident(&pattern.name),
++                "{}{{{{{}}}, {}}};",
++                binding("PatternDef", format!("P_{}", ident(&pattern.name))),
+                 bands.join(", "),
+                 pattern.twill
+             ));
+         }
+         out.line("// Style overrides of `style!`, as this target shows them.");
+         for style in bern_target_api::style::used(self.app, PLATFORM) {
+-            Self::style_def(out, &style);
++            let name = binding("StyleDef", format!("S_{}", style.name));
++            Self::style_def(out, &style, &name);
+         }
+         out.line("");
+     }
+ 
+     /// One style override, `S_name`: its look outside any state and in
+     /// each state, and its corner, padding, size and settling motion.
+-    fn style_def(out: &mut Out, style: &Resolved) {
+-        out.open(format!(
+-            "[[maybe_unused]] static B::StyleDef const S_{} = [] {{",
+-            style.name
+-        ));
++    fn style_def(out: &mut Out, style: &Resolved, name: &str) {
++        out.open(format!("{name} = [] {{"));
+         out.line("B::StyleDef s;");
+         Self::look(out, "s.base.", &style.base);
+         for effect in &style.base {
 diff --git a/crates/bern-backend-winui3/src/glue.rs b/crates/bern-backend-winui3/src/glue.rs
-index 2a285ac9..0d0fb4b0 100644
+index 2a285ac9..e219d5b3 100644
 --- a/crates/bern-backend-winui3/src/glue.rs
 +++ b/crates/bern-backend-winui3/src/glue.rs
-@@ -269,6 +269,16 @@ call "%VS%\VC\Auxiliary\Build\vcvarsall.bat" {arch} >nul || goto failed
+@@ -218,6 +218,7 @@ pub struct Script<'a> {
+     /// What the precompiled header is made of that Bern knows: the runtime
+     /// and the options. The script adds the compiler, the SDK and paths.
+     pub precompiled: &'a str,
++    pub component_units: &'a [String],
+     pub frontends: Frontends,
+ }
+ 
+@@ -269,6 +270,16 @@ call "%VS%\VC\Auxiliary\Build\vcvarsall.bat" {arch} >nul || goto failed
      )
  }
  
@@ -111,7 +395,7 @@ index 2a285ac9..0d0fb4b0 100644
  /// The compiler options of every source, the precompiled header's included.
  pub fn compile_options(release: bool, frontends: Frontends) -> String {
      let opt = if release {
-@@ -277,9 +287,13 @@ pub fn compile_options(release: bool, frontends: Frontends) -> String {
+@@ -277,9 +288,13 @@ pub fn compile_options(release: bool, frontends: Frontends) -> String {
          "/Od /Z7"
      };
      format!(
@@ -127,7 +411,36 @@ index 2a285ac9..0d0fb4b0 100644
      )
  }
  
-@@ -400,7 +414,15 @@ setlocal EnableDelayedExpansion
+@@ -334,6 +349,28 @@ pub fn build_script(script: &Script) -> String {
+         .chain(["\"%APP%\\app_catalog.cpp\"".to_string()])
+         .collect::<Vec<_>>()
+         .join(" ");
++    // Splitting happens only for serial builds. Keep each extra source on
++    // its own line, even when the emitted script is invoked manually later.
++    // A single expanded cmd.exe command cannot hold an arbitrary input list.
++    let compile_components: String = script
++        .component_units
++        .iter()
++        .map(|name| {
++            format!(
++                "cl %CFLAGS% /Yu\"bern_pch.h\" %PCH% \"%APP%\\runtime\\{name}.cpp\" || goto failed\n"
++            )
++        })
++        .collect();
++    let (push, response, on_failure, pop) = if script.component_units.is_empty() {
++        ("", "", "goto failed", "")
++    } else {
++        (
++            "pushd \"%OBJ%\" || goto failed\n",
++            " @\"%APP%\\app_components.rsp\"",
++            "(popd & goto failed)",
++            "popd\n",
++        )
++    };
+     // WinUI 3 links the bootstrapper, which ships next to the executable;
+     // the system XAML needs neither.
+     let bootstrap_lib = if frontends.winui {
+@@ -400,16 +437,24 @@ setlocal EnableDelayedExpansion
  >"%OBJ%\pch.key" echo(!KEY!
  endlocal
  :precompiled
@@ -139,14 +452,45 @@ index 2a285ac9..0d0fb4b0 100644
 +goto sources_done
 +:compile_parallel
  cl %CFLAGS% /MP /Yu"bern_pch.h" %PCH% {sources} || goto failed
+-rem `build.bat compile` stops here: a check of the generated sources.
 +:sources_done
- rem `build.bat compile` stops here: a check of the generated sources.
++{compile_components}rem `build.bat compile` stops here: a check of the generated sources.
  if /i "%~1"=="compile" exit /b 0
  rc /nologo /i "%APP%" /fo "%OBJ%\app.res" "%APP%\app.rc" || goto failed
-@@ -627,6 +649,26 @@ pub fn manifest(app: &Application) -> String {
+ if not exist "%OUT%" mkdir "%OUT%"
+ rem Symbols stay with the intermediate files, out of the application, while
+ rem keeping a standard PE debug directory in the executable.
+ del /q "%OUT%\%EXE%.pdb" 2>nul
+-link /nologo /DEBUG /PDB:"%OBJ%\%EXE%.pdb" /LIBPATH:"%WEBVIEW2%\build\native\%ARCH%" /OUT:"%OUT%\%EXE%.exe" /SUBSYSTEM:WINDOWS /OPT:REF /OPT:ICF /MANIFEST:EMBED /MANIFESTINPUT:"%APP%\app.manifest" {objects} "%OBJ%\app.res" "%ENGINE%"{bootstrap_lib} windowsapp.lib kernel32.lib user32.lib gdi32.lib opengl32.lib ole32.lib oleaut32.lib advapi32.lib shell32.lib shlwapi.lib dwmapi.lib ntdll.lib userenv.lib ws2_32.lib bcrypt.lib dbghelp.lib secur32.lib crypt32.lib ncrypt.lib iphlpapi.lib synchronization.lib propsys.lib uuid.lib || goto failed
+-{bootstrap_dll}
++{push}link /nologo /DEBUG /PDB:"%OBJ%\%EXE%.pdb" /LIBPATH:"%WEBVIEW2%\build\native\%ARCH%" /OUT:"%OUT%\%EXE%.exe" /SUBSYSTEM:WINDOWS /OPT:REF /OPT:ICF /MANIFEST:EMBED /MANIFESTINPUT:"%APP%\app.manifest" {objects}{response} "%OBJ%\app.res" "%ENGINE%"{bootstrap_lib} windowsapp.lib kernel32.lib user32.lib gdi32.lib opengl32.lib ole32.lib oleaut32.lib advapi32.lib shell32.lib shlwapi.lib dwmapi.lib ntdll.lib userenv.lib ws2_32.lib bcrypt.lib dbghelp.lib secur32.lib crypt32.lib ncrypt.lib iphlpapi.lib synchronization.lib propsys.lib uuid.lib || {on_failure}
++{pop}{bootstrap_dll}
+ set "CRTDIR="
+ if defined VCToolsRedistDir (
+     for /d %%d in ("%VCToolsRedistDir%%ARCH%\Microsoft.VC*.CRT") do set "CRTDIR=%%d"
+@@ -627,6 +672,45 @@ pub fn manifest(app: &Application) -> String {
  mod tests {
      use super::*;
  
++    #[test]
++    fn serial_build_commands_do_not_grow_with_the_source_count() {
++        let many: Vec<_> = (0..128).map(|i| format!("bern_winui_{i}")).collect();
++        let script = build_script(&Script {
++            bundle: Path::new("out"),
++            executable: "app",
++            engine: Path::new("engine.lib"),
++            cache: Path::new("cache"),
++            release: true,
++            precompiled: "key",
++            component_units: &many,
++            frontends: Frontends { winui: true, islands: false },
++        });
++        assert_eq!(script.matches(r#"\runtime\bern_winui_"#).count(), many.len());
++        assert!(script.contains(r#"@"%APP%\app_components.rsp""#));
++        assert!(script.lines().all(|line| line.len() < 2048));
++        assert!(!script.contains("bern_winui_127.obj"));
++    }
++
 +    #[test]
 +    fn first_frame_order_is_opt_in_and_respects_single_frontend_builds() {
 +        let both = Frontends {
@@ -170,8 +514,75 @@ index 2a285ac9..0d0fb4b0 100644
      #[test]
      fn resource_strings_keep_their_characters() {
          assert_eq!(rc_text(r#"say "hi""#), r#"say ""hi"""#);
+diff --git a/crates/bern-backend-winui3/src/lib.rs b/crates/bern-backend-winui3/src/lib.rs
+index bd07b99d..2ae0b78c 100644
+--- a/crates/bern-backend-winui3/src/lib.rs
++++ b/crates/bern-backend-winui3/src/lib.rs
+@@ -487,6 +487,43 @@ impl Target for WinUi3Windows {
+                     ^ bern_protocol::fingerprint_bytes(source.as_bytes())),
+             bern_protocol::fingerprint_bytes(include_bytes!("../templates/cpp/bern_ui_svg.inl"))
+         );
++        let serial = std::env::var("CARGO_BUILD_JOBS").as_deref() == Ok("1");
++        let ui = generator.interface_units(serial.then_some(256 * 1024));
++        let mut component_units = Vec::new();
++        let mut component_files = Vec::new();
++        if !ui.groups.is_empty() {
++            component_files.push(GeneratedFile::text("app/app_components.inl", ui.declarations));
++            for (index, group) in ui.groups.into_iter().enumerate() {
++                let body = format!("app_views_{index}.inl");
++                component_files.push(GeneratedFile::text(format!("app/{body}"), group));
++                for (namespace, enabled, winui) in [
++                    ("winui", frontends.winui, 1),
++                    ("islands", frontends.islands, 0),
++                ] {
++                    if !enabled {
++                        continue;
++                    }
++                    let name = format!("bern_{namespace}_{index}");
++                    let source = format!(
++                        "#include \"bern_pch.h\"\n#define BERN_WINUI {winui}\n\
++                         namespace bern::{namespace} {{\n#include \"app_components.inl\"\n\
++                         #include \"{body}\"\n}}\n#undef BERN_WINUI\n"
++                    );
++                    component_files.push(GeneratedFile::text(
++                        format!("app/runtime/{name}.cpp"),
++                        source,
++                    ));
++                    component_units.push(name);
++                }
++            }
++            // Only generated ASCII file names enter the linker response file.
++            // Link from the object directory to keep user paths out of it.
++            let objects: String = component_units
++                .iter()
++                .map(|name| format!("{name}.obj\r\n"))
++                .collect();
++            component_files.push(GeneratedFile::text("app/app_components.rsp", objects));
++        }
+         let mut files = vec![
+             GeneratedFile::text("glue/Cargo.toml", glue::cargo_toml(context, app)),
+             GeneratedFile::text("glue/.cargo/config.toml", glue::cargo_config()),
+@@ -515,6 +552,7 @@ impl Target for WinUi3Windows {
+                     cache: &cache,
+                     release: context.release,
+                     precompiled: &svg_identity,
++                    component_units: &component_units,
+                     frontends,
+                 }),
+             ),
+@@ -533,8 +571,9 @@ impl Target for WinUi3Windows {
+                 "app/app_catalog.cpp",
+                 generator.catalog(app.protocol.fingerprint()),
+             ),
+-            GeneratedFile::text("app/app_ui.inl", generator.interface()),
++            GeneratedFile::text("app/app_ui.inl", ui.entry),
+         ];
++        files.extend(component_files);
+         for (rel, content) in generator.native_generated_files() {
+             files.push(GeneratedFile::text(rel, content));
+         }
 diff --git a/crates/bern-backend-winui3/templates/cpp/bern_base.cpp b/crates/bern-backend-winui3/templates/cpp/bern_base.cpp
-index 1035703b..82d552e7 100644
+index 9e7969cb..8a989845 100644
 --- a/crates/bern-backend-winui3/templates/cpp/bern_base.cpp
 +++ b/crates/bern-backend-winui3/templates/cpp/bern_base.cpp
 @@ -10,6 +10,9 @@
@@ -184,7 +595,7 @@ index 1035703b..82d552e7 100644
  #include <shellapi.h>
  #include <shlobj.h>
  #include <shlwapi.h>
-@@ -1039,9 +1042,18 @@ static void Drain() {
+@@ -1046,9 +1049,18 @@ static void Drain() {
  static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
      switch (message) {
      case kRun:
@@ -203,7 +614,7 @@ index 1035703b..82d552e7 100644
          if ((InSendMessageEx(nullptr) & ISMEX_SEND) == 0) {
              if (onActivate) {
                  try { onActivate(); } catch (...) { ReportCurrent("activate"); }
-@@ -1986,14 +1998,79 @@ std::vector<uint8_t> ServedBytes(std::string const& url) {
+@@ -1993,14 +2005,79 @@ std::vector<uint8_t> ServedBytes(std::string const& url) {
      return {bytes.begin(), bytes.end()};
  }
  
@@ -287,7 +698,7 @@ index 1035703b..82d552e7 100644
          auto bytes = Take(error);
          return std::string(bytes.begin(), bytes.end());
 diff --git a/crates/bern-backend-winui3/templates/cpp/bern_base.h b/crates/bern-backend-winui3/templates/cpp/bern_base.h
-index 94133f57..654081ae 100644
+index 63f17d23..7db797fa 100644
 --- a/crates/bern-backend-winui3/templates/cpp/bern_base.h
 +++ b/crates/bern-backend-winui3/templates/cpp/bern_base.h
 @@ -25,6 +25,7 @@
@@ -308,7 +719,7 @@ index 94133f57..654081ae 100644
  #include <variant>
  #include <vector>
  
-@@ -680,6 +684,21 @@ winrt::hstring Label(char const* enumName, uint32_t variant);
+@@ -682,6 +686,21 @@ winrt::hstring Label(char const* enumName, uint32_t variant);
  // in arrival order.
  
  namespace Host {
@@ -330,7 +741,7 @@ index 94133f57..654081ae 100644
  inline Catalog const* catalog = nullptr;
  inline BernApp* handle = nullptr;
  
-@@ -722,6 +741,23 @@ std::vector<uint8_t> ServedBytes(std::string const& url);
+@@ -724,6 +743,23 @@ std::vector<uint8_t> ServedBytes(std::string const& url);
  std::string FileUrl(std::wstring const& path);
  std::optional<std::wstring> FilePath(std::string const& url);
  
@@ -355,10 +766,10 @@ index 94133f57..654081ae 100644
  std::optional<std::string> Start(Catalog const& app, std::string const& resources);
  void Stop();
 diff --git a/crates/bern-backend-winui3/templates/cpp/bern_main.cpp b/crates/bern-backend-winui3/templates/cpp/bern_main.cpp
-index b0ac9292..1f8588a9 100644
+index 77a346a5..ea3be924 100644
 --- a/crates/bern-backend-winui3/templates/cpp/bern_main.cpp
 +++ b/crates/bern-backend-winui3/templates/cpp/bern_main.cpp
-@@ -143,6 +143,9 @@ static std::optional<int> RunWinUI() {
+@@ -153,6 +153,9 @@ static std::optional<int> RunWinUI() {
      bool bootstrapped = UseInstalledRuntime();
      bool inbox = !bootstrapped && UseInboxRuntime();
      if (!bootstrapped && !inbox) return std::nullopt;
@@ -369,10 +780,43 @@ index b0ac9292..1f8588a9 100644
      bern::Report("interface: WinUI 3 on " + winrt::to_string(folder.substr(folder.find_last_of(L'\\') + 1)));
      // The copy that comes with Windows does not lead WinUI to its own
 diff --git a/crates/bern-backend-winui3/templates/cpp/bern_ui_core.inl b/crates/bern-backend-winui3/templates/cpp/bern_ui_core.inl
-index dec958f1..8ec4c18b 100644
+index 5d184243..e415000b 100644
 --- a/crates/bern-backend-winui3/templates/cpp/bern_ui_core.inl
 +++ b/crates/bern-backend-winui3/templates/cpp/bern_ui_core.inl
-@@ -2183,6 +2183,20 @@ struct Win {
+@@ -1959,10 +1959,20 @@ struct Win {
+     xaml::FrameworkElement failures{nullptr};
+     controls::TextBlock failureText{nullptr};
+     Cell<std::optional<PendingClose>> pending;
++    // A save may finish after another close request or a draft edit.
++    std::shared_ptr<bool> closeAfterSave;
++    // Includes edits and superseding requests during reentrant UI callbacks.
++    uint64_t closeRevision = 0;
+     bool allowClose = false;
+     std::unique_ptr<Scope> scope = std::make_unique<Scope>();
+     bool command = false;
+-    std::vector<std::pair<std::function<bool(Facts const&)>, std::function<void(std::optional<Failure> const&)>>> waits;
++    struct PresentationRequest {
++        std::function<bool(Facts const&)> satisfied;
++        std::function<void(std::optional<Failure> const&)> complete;
++        uint64_t id;
++    };
++    uint64_t nextPresentation = 0;
++    std::vector<PresentationRequest> waits;
+     controls::ContentDialog dialog{nullptr};
+     std::string dialogConfirmation;
+     bool reportQueued = false;
+@@ -2040,6 +2050,10 @@ struct Win {
+ 
+     /// `window.idle`: no input for the window's `idle_after` seconds.
+     Cell<bool> fullscreen{false};
++    bool changingFullscreen = false;
++    // An inactive host may need to be maximized on activation after full screen.
++    bool maximizeOnFullscreenRestore = false;
++    std::optional<std::pair<double, double>> initialPlacement;
+     Cell<bool> touch{winrt::Windows::Devices::Input::TouchCapabilities().TouchPresent() != 0};
+     Cell<bool> idle{false};
+     /// `window.hovered`: pointer is inside this window (debounced by `hover_leave_delay`).
+@@ -2213,6 +2227,20 @@ struct Win {
      std::string appearanceMode;
      /// `WindowSet(icon:)` as last chosen, and the loaded non-shared HICONs.
      std::wstring iconFile;
@@ -393,11 +837,23 @@ index dec958f1..8ec4c18b 100644
      HICON bigIcon = nullptr, smallIcon = nullptr;
      uint64_t iconGeneration = 0;
      /// Last applied dark-mode state (-1 unset, 0 light, 1 dark) for the
+@@ -2317,8 +2345,9 @@ inline std::function<void(Failure const&)> ShowIn(Ctx const& ctx) {
+     auto win = ctx.win;
+     // The reply may come after the window ended.
+     std::weak_ptr<bool> alive = win ? std::weak_ptr<bool>(win->life) : std::weak_ptr<bool>();
+-    return [win, alive](Failure const& failure) {
+-        if (!alive.expired()) win->Fail(failure);
++    return [win, alive, generation = win ? win->generation : 0](Failure const& failure) {
++        if (!alive.expired() && !win->closed && !win->hiddenReusable && win->generation == generation)
++            win->Fail(failure);
+     };
+ }
+ 
 diff --git a/crates/bern-backend-winui3/templates/cpp/bern_ui_features.inl b/crates/bern-backend-winui3/templates/cpp/bern_ui_features.inl
-index f53309ea..434d72f8 100644
+index 3c543b88..9005436c 100644
 --- a/crates/bern-backend-winui3/templates/cpp/bern_ui_features.inl
 +++ b/crates/bern-backend-winui3/templates/cpp/bern_ui_features.inl
-@@ -4080,7 +4080,13 @@ inline void Swipe(Parent const& p, Ctx const& ctx, GestureProps props, Build con
+@@ -4147,7 +4147,13 @@ inline void Swipe(Parent const& p, Ctx const& ctx, GestureProps props, Build con
      auto run = Run(ctx, props.action);
      auto commit = Run(ctx, props.onCommit);
      auto set = [ctx, field, low, high](double value) { SetDraft(ctx, field, Value::Float((std::clamp)(value, low, high))); };
@@ -412,7 +868,7 @@ index f53309ea..434d72f8 100644
      active(false);
      auto drag = std::make_shared<SwipeDrag>();
      auto live = std::make_shared<bool>(true);
-@@ -4208,7 +4214,11 @@ inline void Swipe(Parent const& p, Ctx const& ctx, GestureProps props, Build con
+@@ -4275,7 +4281,11 @@ inline void Swipe(Parent const& p, Ctx const& ctx, GestureProps props, Build con
          root.AddHandler(xaml::UIElement::PointerReleasedEvent(), winrt::box_value(events->released), true);
          root.AddHandler(xaml::UIElement::PointerCanceledEvent(), winrt::box_value(events->canceled), true);
      });
@@ -426,10 +882,10 @@ index f53309ea..434d72f8 100644
      auto text = Bound(ctx, props.label);
      BindName(area, text);
 diff --git a/crates/bern-backend-winui3/templates/cpp/bern_ui_widgets.inl b/crates/bern-backend-winui3/templates/cpp/bern_ui_widgets.inl
-index c488325b..a5b885ad 100644
+index e2453a85..11884d1e 100644
 --- a/crates/bern-backend-winui3/templates/cpp/bern_ui_widgets.inl
 +++ b/crates/bern-backend-winui3/templates/cpp/bern_ui_widgets.inl
-@@ -2279,6 +2279,8 @@ inline std::function<void()> FocusOf(controls::Control const& control) {
+@@ -2538,6 +2538,8 @@ inline std::function<void()> FocusOf(controls::Control const& control) {
  /// is on screen, unless something in its window has it.
  inline void DefaultFocus(Ctx const& ctx, char const* id) {
      if (!ctx.win || !ctx.win->root) return;
@@ -438,7 +894,7 @@ index c488325b..a5b885ad 100644
      auto target = ctx.Target(id);
      Host::After(std::chrono::milliseconds(0), [target, root = winrt::make_weak(ctx.win->root)] {
          auto element = root.get();
-@@ -10542,6 +10544,11 @@ inline void SplitPane(Parent const& p, Ctx const& ctx, SplitPaneProps props, Bui
+@@ -10803,6 +10805,11 @@ inline void SplitPane(Parent const& p, Ctx const& ctx, SplitPaneProps props, Bui
      };
      attachPaneClip(pane1);
      attachPaneClip(pane2);
@@ -450,7 +906,7 @@ index c488325b..a5b885ad 100644
      first(Parent::Aligned(pane1, xaml::HorizontalAlignment::Stretch, xaml::VerticalAlignment::Stretch), ctx);
      second(Parent::Aligned(pane2, xaml::HorizontalAlignment::Stretch, xaml::VerticalAlignment::Stretch), ctx);
  
-@@ -10595,11 +10602,30 @@ inline void SplitPane(Parent const& p, Ctx const& ctx, SplitPaneProps props, Bui
+@@ -10856,11 +10863,30 @@ inline void SplitPane(Parent const& p, Ctx const& ctx, SplitPaneProps props, Bui
          controls::Grid::SetColumn(splitter, 1);
          controls::Grid::SetColumn(pane2, 2);
      }
@@ -460,9 +916,9 @@ index c488325b..a5b885ad 100644
 -
      auto weakGrid = winrt::make_weak(grid);
 +#if BERN_WINUI && BERN_FIRST_FRAME
-+    // Let the native menu and surrounding controls lay out with the real
-+    // splitter and track sizes. A synchronous window action in either
-+    // builder consumes initialChromePending and requires the whole tree now.
++    // Build the native title bar with the splitter in place. Insert the
++    // panels during Loading. A synchronous window action in either builder
++    // consumes initialChromePending and requires the whole tree now.
 +    if (stage && ctx.win->initialChromePending && !ctx.win->closed) {
 +        grid.Children().Append(splitter);
 +        ctx.win->attachInitialPanes = [weakGrid, pane1, pane2] {
@@ -486,20 +942,178 @@ index c488325b..a5b885ad 100644
      auto applySplit = [weakGrid, vertical, minFirstCell, minSecondCell, lastAppliedEff](double r) {
          auto g = weakGrid.get();
 diff --git a/crates/bern-backend-winui3/templates/cpp/bern_ui_windows.inl b/crates/bern-backend-winui3/templates/cpp/bern_ui_windows.inl
-index 7ca22239..3a2feb3e 100644
+index 59a089b6..a0675a48 100644
 --- a/crates/bern-backend-winui3/templates/cpp/bern_ui_windows.inl
 +++ b/crates/bern-backend-winui3/templates/cpp/bern_ui_windows.inl
-@@ -164,7 +164,8 @@ inline void Win::Report() {
+@@ -61,6 +61,10 @@ inline bool Win::Write(Field field, Value const& written) {
+         bern::Report(failure->code + ": " + failure->message);
+         return false;
+     }
++    if (!(CellOf(field).Peek() == value)) {
++        ++closeRevision;
++        closeAfterSave.reset();
++    }
+     Reactive::Batch([&] { CellOf(field).Set(value); });
+     Snapshot::Schedule();
+     return true;
+@@ -125,7 +129,10 @@ inline Facts Win::CurrentFacts() {
+     }
+     LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+     uint8_t visibility = !IsWindowVisible(hwnd) ? 2 : IsIconic(hwnd) ? 1 : 0;
+-    uint8_t size = IsZoomed(hwnd) ? 1 : 0;
++    // The FFI reserves size 2 and Restore for fullscreen. A borderless
++    // presenter need not be zoomed and has no ordinary sizing commands.
++    uint8_t size = fullscreen.Peek() ? 2 : IsZoomed(hwnd) ? 1 : 0;
++    if (!size && visibility == 1 && maximizeOnFullscreenRestore) size = 1;
+     auto scale = Scale();
+     RECT rect{};
+     GetWindowRect(hwnd, &rect);
+@@ -144,11 +151,50 @@ inline Facts Win::CurrentFacts() {
+     return Facts{visibility, size, frame[0], frame[1], frame[2], frame[3], focused, actions};
+ }
+ 
+-#if BERN_WINUI
+ namespace WindowManager {
++#if BERN_WINUI
+ inline void RestoreTitleBar(Win& win);
+-}
+ #endif
++inline std::shared_ptr<Win> Find(Win const* win);
++
++// Both presenter changes and deferred placement may dispatch synchronous
++// WM_SIZE or WM_ACTIVATE callbacks. Only report the final presentation.
++struct FullscreenChange {
++    Win& target;
++    bool previous;
++    explicit FullscreenChange(Win& win) : target(win), previous(win.changingFullscreen) {
++        target.changingFullscreen = true;
++    }
++    ~FullscreenChange() { target.changingFullscreen = previous; }
++};
++
++// Neither SW_SHOWNOACTIVATE nor SW_SHOWMINNOACTIVE can request a maximized
++// restore. Do it only when the host is active. A failed placement keeps the
++// saved bounds for the next report, including across a second toggle.
++inline void RestoreFullscreenPlacement(std::shared_ptr<Win> const& win) {
++    HWND hwnd = win->hwnd;
++    if (!win->maximizeOnFullscreenRestore || !hwnd || !IsWindowVisible(hwnd)
++        || IsIconic(hwnd) || GetForegroundWindow() != hwnd) return;
++    auto const generation = win->generation;
++    FullscreenChange guard(*win);
++    auto current = [&] {
++        return !win->closed && !win->hiddenReusable && win->generation == generation && win->hwnd == hwnd;
++    };
++    if (!IsZoomed(hwnd)) ShowWindow(hwnd, SW_MAXIMIZE);
++    if (!current() || !IsZoomed(hwnd) || !IsWindowVisible(hwnd) || IsIconic(hwnd) || GetForegroundWindow() != hwnd) return;
++#if BERN_WINUI
++    if (win->hasFullscreenNormalRect) {
++        WINDOWPLACEMENT wp{sizeof(wp)};
++        if (!GetWindowPlacement(hwnd, &wp)) return;
++        wp.rcNormalPosition = win->fullscreenNormalRect;
++        wp.showCmd = SW_SHOWMAXIMIZED;
++        if (GetForegroundWindow() != hwnd || !SetWindowPlacement(hwnd, &wp) || !current()) return;
++        win->hasFullscreenNormalRect = false;
++    }
++#endif
++    win->maximizeOnFullscreenRestore = false;
++}
++}
+ 
+ namespace StatusArea {
+ inline bool IsStatusPanelKind(std::string_view kind);
+@@ -158,18 +204,27 @@ inline void NotePanelDeactivateDismissed();
+ /// Report the current facts to the session runtime, then finish the
+ /// presentation commands they satisfy.
+ inline void Win::Report() {
+-    if (closed || hiddenReusable || !Host::handle || !hwnd || attachedHost) return;
++    if (closed || hiddenReusable || !Host::handle || !hwnd || attachedHost || changingFullscreen) return;
+ #if BERN_WINUI
+     if (presenterDirty) {
          presenterDirty = false;
          bool full = !owner && window
              && window.AppWindow().Presenter().Kind() == winrt::Microsoft::UI::Windowing::AppWindowPresenterKind::FullScreen;
 -        if (!full && !owner && !Def().borderless && window && !window.ExtendsContentIntoTitleBar()) {
++        fullscreen.Set(full);
++        if (closed || hiddenReusable) return;
 +        // A hidden window still attaching its title bar has not left fullscreen.
-+        if (!initialChromePending && !full && !owner && !Def().borderless && window && !window.ExtendsContentIntoTitleBar()) {
++        if (!initialChromePending && !full && !owner && !attachedHost && window && !window.ExtendsContentIntoTitleBar()) {
              WindowManager::RestoreTitleBar(*this);
          }
-         fullscreen.Set(full);
-@@ -750,6 +751,9 @@ inline std::wstring FrameRegPath(std::string const& windowId, std::string const&
+-        fullscreen.Set(full);
+     }
+ #endif
++    if (maximizeOnFullscreenRestore && !fullscreen.Peek()) {
++        auto live = WindowManager::Find(this);
++        if (!live) return;
++        auto const before = generation;
++        WindowManager::RestoreFullscreenPlacement(live);
++        if (closed || hiddenReusable || before != generation || !hwnd) return;
++    }
+     bool zoomed = IsZoomed(hwnd) != 0;
+     if (maximized.Peek() != zoomed) maximized.Set(zoomed);
+     auto facts = CurrentFacts();
+@@ -177,12 +232,12 @@ inline void Win::Report() {
+         facts.width, facts.height, facts.focused ? 1 : 0, facts.actions);
+     decltype(waits) done;
+     std::erase_if(waits, [&](auto& wait) {
+-        if (!wait.first(facts)) return false;
++        if (!wait.satisfied(facts)) return false;
+         done.push_back(std::move(wait));
+         return true;
+     });
+-    for (auto& wait : done) wait.second(std::nullopt);
+     if (waits.empty()) command = false;
++    for (auto& wait : done) wait.complete(std::nullopt);
+ }
+ 
+ inline void Win::ScheduleReport() {
+@@ -199,19 +254,28 @@ inline void Win::ScheduleReport() {
+ /// Perform a presentation change and finish once the facts show it, or with
+ /// `ui_timeout` after five seconds.
+ inline void Win::Perform(std::function<void()> change, std::function<bool(Facts const&)> satisfied, std::function<void(std::optional<Failure> const&)> complete) {
++    auto alive = std::weak_ptr<bool>(life);
++    auto const instance = generation;
++    auto const id = ++nextPresentation;
+     command = true;
+-    waits.emplace_back(std::move(satisfied), std::move(complete));
++    waits.push_back({std::move(satisfied), std::move(complete), id});
+     change();
++    if (alive.expired() || closed || hiddenReusable || generation != instance) return;
+     ScheduleReport();
+-    auto alive = std::weak_ptr<bool>(life);
+-    Host::After(std::chrono::seconds(5), [this, alive] {
+-        if (alive.expired()) return;
++    // An earlier timer cannot expire a later command. The same Win may
++    // also have been parked and opened for an entirely new session.
++    Host::After(std::chrono::seconds(5), [this, alive, instance, id] {
++        if (alive.expired() || closed || hiddenReusable || generation != instance) return;
++        auto matches = [id](auto const& wait) { return wait.id == id; };
++        if (std::none_of(waits.begin(), waits.end(), matches)) return;
+         Report();
+-        auto expired = std::move(waits);
+-        waits.clear();
+-        for (auto& wait : expired)
+-            wait.second(Failure{"ui_timeout", "the window system did not report the change in time; the outcome is unknown"});
+-        command = false;
++        if (alive.expired() || closed || hiddenReusable || generation != instance) return;
++        auto it = std::find_if(waits.begin(), waits.end(), matches);
++        if (it == waits.end()) return;
++        auto timeout = std::move(it->complete);
++        waits.erase(it);
++        command = !waits.empty();
++        timeout(Failure{"ui_timeout", "the window system did not report the change in time; the outcome is unknown"});
+     });
+ }
+ 
+@@ -223,7 +287,6 @@ inline std::vector<std::shared_ptr<Win>> all;
+ /// completely when the primary window closes or the application exits.
+ inline std::vector<std::shared_ptr<Win>> hiddenReusable;
+ inline bool quitting = false;
+-inline bool quitPending = false;
+ 
+ inline std::shared_ptr<Win> Find(Win const* win) {
+     for (auto const& candidate : all)
+@@ -751,8 +814,11 @@ inline std::wstring FrameRegPath(std::string const& windowId, std::string const&
  }
  
  inline void SavePersistedFrame(Win const& win) {
@@ -507,9 +1121,12 @@ index 7ca22239..3a2feb3e 100644
 +    if (win.initialOpenFailed) return;
 +#endif
      if (!win.Def().persistFrame || !win.hwnd || win.owner || win.attachedHost) return;
-     if (IsIconic(win.hwnd)) return;
+-    if (IsIconic(win.hwnd)) return;
++    if (IsIconic(win.hwnd) || win.changingFullscreen || win.fullscreen.Peek() || win.maximizeOnFullscreenRestore) return;
      RECT wr{};
-@@ -2201,7 +2205,7 @@ inline void SetWindowIcons(Win& win, std::wstring const& file = {}) {
+     if (!GetWindowRect(win.hwnd, &wr)) return;
+     double scale = win.Scale();
+@@ -2202,7 +2268,7 @@ inline void SetWindowIcons(Win& win, std::wstring const& file = {}) {
  }
  
  inline void SyncDarkWindowIcons(Win& win) {
@@ -518,7 +1135,7 @@ index 7ca22239..3a2feb3e 100644
      bool hasDarkApp = HasDarkAppIcon();
      bool hasDarkTitle = HasDarkTitleBarIcon();
      if (!hasDarkApp && !hasDarkTitle) return;
-@@ -3797,7 +3801,8 @@ inline bool UnifiedHeader(Win const& win) { return win.titleBar && !win.owner &&
+@@ -3930,7 +3996,8 @@ inline bool UnifiedHeader(Win const& win) { return win.titleBar && !win.owner &&
  /// holds page header content or trailing tools, and standard (32 DIP) when
  /// it holds only the window title or a merged menu bar.
  inline void FitCaptionHeight(Win& win) {
@@ -528,7 +1145,159 @@ index 7ca22239..3a2feb3e 100644
      using winrt::Microsoft::UI::Windowing::TitleBarHeightOption;
      try {
          auto bar = win.window.AppWindow().TitleBar();
-@@ -5432,7 +5437,242 @@ inline void OpenAttachedWindows(std::shared_ptr<Win> const& host) {
+@@ -4192,6 +4259,30 @@ inline void PlaceHeader(Win& win) {
+ }
+ 
+ #if BERN_WINUI
++// A replacement OverlappedPresenter has default chrome. A parked HWND
++// must return to its declared frame before it can be reused.
++inline void ApplyBorderlessFrame(Win& win) {
++    try {
++        if (auto presenter = win.window.AppWindow().Presenter().try_as<winrt::Microsoft::UI::Windowing::OverlappedPresenter>()) {
++            presenter.IsMaximizable(false);
++            presenter.IsMinimizable(false);
++            presenter.IsResizable(false);
++            presenter.SetBorderAndTitleBar(false, false);
++            if (win.Def().utility) presenter.IsAlwaysOnTop(win.alwaysOnTopActive);
++        }
++    } catch (winrt::hresult_error const&) {
++    }
++    {
++        LONG_PTR bStyle = GetWindowLongPtrW(win.hwnd, GWL_STYLE);
++        SetWindowLongPtrW(win.hwnd, GWL_STYLE,
++            (bStyle & ~(WS_CAPTION | WS_BORDER | WS_DLGFRAME | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU)) | WS_POPUP);
++        LONG_PTR bEx = GetWindowLongPtrW(win.hwnd, GWL_EXSTYLE);
++        SetWindowLongPtrW(win.hwnd, GWL_EXSTYLE, bEx & ~(WS_EX_DLGMODALFRAME | WS_EX_WINDOWEDGE));
++        SetWindowPos(win.hwnd, nullptr, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
++    }
++    ApplyBorderlessCorners(win.hwnd);
++}
++
+ /// Restore custom title-bar extension and its chrome after leaving `FullScreen`.
+ /// Entering `FullScreen` turns `ExtendsContentIntoTitleBar` off to work around
+ /// WinUI 3's 1px top gap (`microsoft-ui-xaml#12138`) and caption-button
+@@ -4199,13 +4290,22 @@ inline void PlaceHeader(Win& win) {
+ /// WinUI's first-time transparent caption-button background, cached drag
+ /// region/insets, or non-default `OverlappedPresenter` flags.
+ inline void RestoreTitleBar(Win& win) {
+-    if (!win.window || win.owner || IsBorderless(win)) return;
++    if (!win.window || win.owner || win.attachedHost || win.closed || win.hiddenReusable || !win.hwnd) return;
+     auto const& def = win.Def();
+-    if (def.settings || def.utility) {
++    if (def.borderless) {
++        if (!win.window.ExtendsContentIntoTitleBar()) win.window.ExtendsContentIntoTitleBar(true);
++        ApplyBorderlessFrame(win);
++        SyncBorderlessResizeRegions(win);
++        return;
++    }
++    if (def.settings || def.utility || def.resizable == 3) {
+         try {
+             if (auto presenter = win.window.AppWindow().Presenter().try_as<winrt::Microsoft::UI::Windowing::OverlappedPresenter>()) {
+-                presenter.IsMaximizable(false);
+-                presenter.IsMinimizable(false);
++                if (def.settings || def.utility) {
++                    presenter.IsMaximizable(false);
++                    presenter.IsMinimizable(false);
++                }
++                if (def.resizable == 3) presenter.IsResizable(false);
+                 if (def.utility) {
+                     presenter.IsAlwaysOnTop(win.alwaysOnTopActive);
+                     presenter.IsResizable(def.minWidth.has_value() || def.minHeight.has_value());
+@@ -5135,14 +5235,42 @@ inline void Mount(std::shared_ptr<Win> const& win, controls::Grid const& host, s
+     });
+ }
+ 
++// A sheet already owns its XamlRoot's native dialog slot. Keep its
++// content mounted and use the same dialog for a close decision.
++inline void QueueSheetDecision(std::shared_ptr<Win> const& win, PendingClose const& pending, controls::ContentDialogResult result);
++
++inline void SheetConfirmation(controls::ContentDialog const& dialog, controls::TextBlock const& title, std::optional<PendingClose> const& pending) {
++    using Button = controls::ContentDialogButton;
++    if (!pending) {
++        dialog.DefaultButton(Button::None);
++        dialog.PrimaryButtonText(L"");
++        dialog.SecondaryButtonText(L"");
++        dialog.CloseButtonText(L"");
++        return;
++    }
++    auto detail = bern::Text::Tr(pending->canSave ? "bern.close.save_detail" : "bern.close.discard_detail");
++    title.Text(pending->message + L"\n" + detail);
++    title.TextWrapping(xaml::TextWrapping::Wrap);
++    dialog.CloseButtonText(bern::Text::Tr("bern.close.cancel"));
++    dialog.PrimaryButtonText(bern::Text::Tr(pending->canSave ? "bern.close.save" : "bern.close.discard"));
++    dialog.SecondaryButtonText(pending->canSave ? bern::Text::Tr("bern.close.dont_save") : winrt::hstring{});
++    dialog.DefaultButton(pending->canSave ? Button::Primary : Button::Close);
++}
++
++inline void SheetUnavailable(std::shared_ptr<Win> const& win, uint64_t instance, controls::ContentDialog const& dialog, bool opened);
++
+ /// Show a dialog window's content dialog; it stays until the window closes.
+ inline winrt::fire_and_forget ShowSheet(std::shared_ptr<Win> win) {
+     auto dialog = win->sheet;
+     if (!dialog) co_return;
++    auto const instance = win->generation;
++    auto opened = std::make_shared<bool>(false);
+     try {
++        dialog.Opened([opened](auto&&, auto&&) { *opened = true; });
+         co_await dialog.ShowAsync();
+     } catch (winrt::hresult_error const& error) {
+         Report("dialog window " + win->id + ": " + Utf8(error.message()));
++        SheetUnavailable(win, instance, dialog, *opened);
+     }
+ }
+ 
+@@ -5157,6 +5285,15 @@ inline std::string OpenDialog(std::shared_ptr<Win> const& win) {
+         std::erase(all, win);
+         throw Fault{"target_unavailable", "`" + def.id + "` shows over a window, and none is open"};
+     }
++    // A second content dialog would fail ShowAsync on this root. Reject
++    // the new instance before mounting it or touching the existing sheet.
++    bool occupied = owner->dialog || std::any_of(all.begin(), all.end(), [&](auto const& other) {
++        return other && !other->closed && other->owner == owner.get() && other->sheet;
++    });
++    if (occupied) {
++        std::erase(all, win);
++        throw Fault{"target_unavailable", "the window already has a dialog"};
++    }
+     win->owner = owner.get();
+     win->hwnd = owner->hwnd;
+     controls::Grid root;
+@@ -5184,9 +5321,12 @@ inline std::string OpenDialog(std::shared_ptr<Win> const& win) {
+     win->sheet = dialog;
+     auto titleKey = def.title;
+     win->scope->Run([&] {
+-        Reactive::Run([dialog, titleKey] {
++        Reactive::Run([dialog, titleKey, weak = std::weak_ptr<Win>(win)] {
+             controls::TextBlock title;
+             title.Text(bern::Text::Tr(titleKey));
++            if (auto sheet = weak.lock(); sheet && sheet->Def().close) {
++                SheetConfirmation(dialog, title, sheet->pending.Get());
++            }
+             if (auto style = Styles::TextStyle("title2")) title.Style(style);
+             title.Margin(xaml::Thickness{24, 20, 24, 0});
+             dialog.Title(title);
+@@ -5207,7 +5347,11 @@ inline std::string OpenDialog(std::shared_ptr<Win> const& win) {
+         auto win = weak.lock();
+         if (!win || win->allowClose) return;
+         args.Cancel(true);
+-        RequestCloseSafely(win);
++        if (auto pending = win->pending.Peek()) {
++            QueueSheetDecision(win, *pending, args.Result());
++        } else {
++            RequestCloseSafely(win);
++        }
+     });
+ #if !BERN_WINUI
+     std::weak_ptr<Win> weakOwner = owner;
+@@ -5237,6 +5381,7 @@ inline std::string OpenDialog(std::shared_ptr<Win> const& win) {
+     }
+ #endif
+     ShowSheet(win);
++    if (win->closed) throw Fault{"target_unavailable", "the dialog could not open"};
+     win->ScheduleReport();
+     Snapshot::Schedule();
+     return win->id;
+@@ -5568,7 +5713,295 @@ inline void OpenAttachedWindows(std::shared_ptr<Win> const& host) {
      }
  }
  
@@ -633,10 +1402,14 @@ index 7ca22239..3a2feb3e 100644
 +    auto token = std::make_shared<winrt::event_token>();
 +    *token = win->root.Loading([weak, token, generation = win->generation](auto&&, auto&&) {
 +        auto current = weak.lock();
-+        if (!current || current->closed || current->generation != generation) return;
++        if (!current || current->closed || current->hiddenReusable || current->generation != generation) return;
 +        try {
 +            current->root.Loading(*token);
 +            FinishInitialChrome(current.get(), true);
++            // Insert both panels in the first layout, once the native
++            // title bar has the menu. Extending the bar can reenter us.
++            if (!current->closed && !current->hiddenReusable && current->generation == generation)
++                current->AttachInitialPanes();
 +        } catch (...) {
 +            ReportCurrent("initial window chrome");
 +            if (current->generation == generation) AbortInitialWindow(current);
@@ -718,24 +1491,30 @@ index 7ca22239..3a2feb3e 100644
 +}
 +
 +#if BERN_WINUI && BERN_FIRST_FRAME
-+/// The first completed composition or a low-priority dispatcher turn wins.
-+/// This also works if the compositor is paused. Neither owns the window.
-+inline void AfterInitialFrame(std::shared_ptr<Win> const& win, void (*work)(std::shared_ptr<Win> const&)) {
++// Rendering runs after layout, while Rendered completes a composition.
++// Each subscription races a low-priority dispatcher turn so a paused
++// compositor cannot strand a window. Neither callback owns the window.
++enum class InitialPass { Composed, Arranged };
++inline void AfterInitialFrame(std::shared_ptr<Win> const& win, InitialPass pass,
++    void (*work)(std::shared_ptr<Win> const&)) {
 +    struct Pending {
 +        winrt::event_token token{};
 +        bool active = true;
 +    };
 +    auto state = std::make_shared<Pending>();
-+    auto detach = [state] {
++    auto detach = [state, pass] {
 +        if (!std::exchange(state->active, false)) return false;
-+        if (state->token.value) media::CompositionTarget::Rendered(state->token);
++        if (state->token.value) {
++            if (pass == InitialPass::Arranged) media::CompositionTarget::Rendering(state->token);
++            else media::CompositionTarget::Rendered(state->token);
++        }
 +        return true;
 +    };
 +    auto run = [weak = std::weak_ptr<Win>(win), generation = win->generation, work, detach] {
 +        if (!detach()) return;
 +        auto current = weak.lock();
 +        if (!current || current->closed || current->hiddenReusable || current->generation != generation
-+            || !current->hwnd) return;
++            || !current->hwnd || current->shownOnce) return;
 +        try { work(current); }
 +        catch (...) {
 +            ReportCurrent("initial window frame");
@@ -745,7 +1524,10 @@ index 7ca22239..3a2feb3e 100644
 +    win->scope->OnDispose([detach] { detach(); });
 +    if (!state->active) return;
 +    try {
-+        state->token = media::CompositionTarget::Rendered([run](auto&&, auto&&) { run(); });
++        if (pass == InitialPass::Arranged)
++            state->token = media::CompositionTarget::Rendering([run](auto&&, auto&&) { run(); });
++        else
++            state->token = media::CompositionTarget::Rendered([run](auto&&, auto&&) { run(); });
 +        if (win->window.DispatcherQueue().TryEnqueue(dispatching::DispatcherQueuePriority::Low, run)) return;
 +    } catch (winrt::hresult_error const&) {
 +        // Fall through to synchronous display on older runtimes.
@@ -756,23 +1538,69 @@ index 7ca22239..3a2feb3e 100644
 +
 +inline void RevealOnFirstFrame(std::shared_ptr<Win> const& win) {
 +#if BERN_WINUI && BERN_FIRST_FRAME
-+    AfterInitialFrame(win, [](std::shared_ptr<Win> const& current) {
-+        // Loading may already have installed the title bar. In either
-+        // order, attach both panes before exposing the window to input.
++    AfterInitialFrame(win, InitialPass::Composed, [](std::shared_ptr<Win> const& current) {
++        // The dispatcher can run before Loading. Complete the tree even
++        // when the compositor is suspended or Loading did not fire.
 +        auto const generation = current->generation;
 +        FinishInitialChrome(current.get());
 +        if (current->closed || current->hiddenReusable || current->generation != generation
 +            || !current->hwnd || current->shownOnce) return;
-+        RevealMountedWindow(current);
++        // Extending the title bar can change the client height. The
++        // split surface must arrange at that new size before activation.
++        if (current->initialSplitClaimed)
++            AfterInitialFrame(current, InitialPass::Arranged, RevealMountedWindow);
++        else
++            RevealMountedWindow(current);
 +    });
 +#endif
++}
++
++// A synchronous action during mount can enter fullscreen before Open
++// normally positions the window. Apply the normal bounds exactly once
++// so the native presenter can remember them for a later restore.
++inline void ApplyInitialPlacement(std::shared_ptr<Win> const& win) {
++    if (win->closed || win->hiddenReusable || !win->initialPlacement) return;
++    auto [width, height] = *win->initialPlacement;
++    win->initialPlacement.reset();
++    auto const& def = win->Def();
++    if (win->targetHeightDip > 0.5) height = win->targetHeightDip;
++    if (!RestorePersistedFrame(*win, width, height)) {
++        SetOuterSize(*win, width, height);
++        if (def.borderless && def.overlay.empty() && win->hwnd) {
++            RECT wr{};
++            if (GetWindowRect(win->hwnd, &wr)) {
++                int pxW = wr.right - wr.left;
++                int pxH = wr.bottom - wr.top;
++                POINT origin{0, 0};
++                HMONITOR mon = MonitorFromPoint(origin, MONITOR_DEFAULTTOPRIMARY);
++                MONITORINFO mi{sizeof(MONITORINFO)};
++                if (mon && GetMonitorInfoW(mon, &mi)) {
++                    RECT const& work = mi.rcWork;
++                    int workW = work.right - work.left;
++                    int workH = work.bottom - work.top;
++                    int pxX = work.left + (std::max)(0, (workW - pxW) / 2);
++                    int pxY = work.top + (std::max)(64, (workH - pxH) / 3);
++                    SetWindowPos(win->hwnd, nullptr, pxX, pxY, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
++                }
++            }
++        }
++    } else {
++        SizeBeforeLayout(*win, width, height);
++    }
++    if (!def.overlay.empty()) PlaceBesideOverlay(*win);
 +}
 +
 +inline std::string Open(std::string const& kindId, std::string const& key = {}, bool initial = false) {
      auto const& windows = app->windows;
      int kind = FindKind(kindId);
      if (kind < 0) throw Fault{"target_not_found", "no window kind `" + kindId + "`"};
-@@ -5533,18 +5773,34 @@ inline std::string Open(std::string const& kindId, std::string const& key = {})
+@@ -5664,23 +6097,39 @@ inline std::string Open(std::string const& kindId, std::string const& key = {})
+         try {
+             return OpenDialog(win);
+         } catch (Fault const&) {
+-            if (Host::handle) bern_window_closed(Host::handle, static_cast<uint32_t>(win->kind), win->generation);
++            if (!win->closed && Host::handle) bern_window_closed(Host::handle, static_cast<uint32_t>(win->kind), win->generation);
+             throw;
          }
      }
  
@@ -807,16 +1635,41 @@ index 7ca22239..3a2feb3e 100644
      }
      auto activatedToken = window.Activated([weakWin = std::weak_ptr<Win>(win)](auto&&, xaml::WindowActivatedEventArgs const& args) {
          auto current = weakWin.lock();
-@@ -5620,7 +5876,7 @@ inline std::string Open(std::string const& kindId, std::string const& key = {})
-         }
-         ApplyBorderlessCorners(win->hwnd);
+@@ -5733,30 +6182,10 @@ inline std::string Open(std::string const& kindId, std::string const& key = {})
+             }
+         });
+         originals[win->hwnd] = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(win->hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(Subclass)));
+-        try {
+-            if (auto presenter = window.AppWindow().Presenter().try_as<winrt::Microsoft::UI::Windowing::OverlappedPresenter>()) {
+-                presenter.IsMaximizable(false);
+-                presenter.IsMinimizable(false);
+-                presenter.IsResizable(false);
+-                presenter.SetBorderAndTitleBar(false, false);
+-                if (def.utility && !def.overlay.empty()) {
+-                    win->alwaysOnTopActive = true;
+-                    presenter.IsAlwaysOnTop(true);
+-                }
+-            }
+-        } catch (winrt::hresult_error const&) {
+-        }
+-        {
+-            LONG_PTR bStyle = GetWindowLongPtrW(win->hwnd, GWL_STYLE);
+-            SetWindowLongPtrW(win->hwnd, GWL_STYLE,
+-                (bStyle & ~(WS_CAPTION | WS_BORDER | WS_DLGFRAME | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU)) | WS_POPUP);
+-            LONG_PTR bEx = GetWindowLongPtrW(win->hwnd, GWL_EXSTYLE);
+-            SetWindowLongPtrW(win->hwnd, GWL_EXSTYLE, bEx & ~(WS_EX_DLGMODALFRAME | WS_EX_WINDOWEDGE));
+-            SetWindowPos(win->hwnd, nullptr, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+-        }
+-        ApplyBorderlessCorners(win->hwnd);
++        if (def.utility && !def.overlay.empty()) win->alwaysOnTopActive = true;
++        ApplyBorderlessFrame(*win);
      } else {
 -        window.ExtendsContentIntoTitleBar(true);
 +        if (!firstFrame) window.ExtendsContentIntoTitleBar(true);
          controls::TitleBar titleBar;
          win->titleBar = titleBar;
          xaml::ScalarTransition fade;
-@@ -5661,8 +5917,10 @@ inline std::string Open(std::string const& kindId, std::string const& key = {})
+@@ -5797,8 +6226,10 @@ inline std::string Open(std::string const& kindId, std::string const& key = {})
          win->hostRow = (hasMenuBar && !unifiedMenuBar) ? 2 : 1;
          controls::Grid::SetRow(host, win->hostRow);
          root.Children().Append(host);
@@ -829,7 +1682,7 @@ index 7ca22239..3a2feb3e 100644
          // A window without its bar keeps the drag strip fitted to the controls
          // standing in it, coalesced per layout pass.
          auto rootLayoutToken = root.LayoutUpdated([weakWin = std::weak_ptr<Win>(win)](auto&&, auto&&) {
-@@ -5688,8 +5946,10 @@ inline std::string Open(std::string const& kindId, std::string const& key = {})
+@@ -5824,8 +6255,10 @@ inline std::string Open(std::string const& kindId, std::string const& key = {})
              if (auto r = weakRoot.get()) r.LayoutUpdated(rootLayoutToken);
              if (auto tb = weakTitleBar.get()) tb.LayoutUpdated(titleBarLayoutToken);
          });
@@ -842,7 +1695,7 @@ index 7ca22239..3a2feb3e 100644
                  double h = raw->titleBar.ActualHeight();
                  if (h > 0 && std::abs(raw->captionHeight.Peek() - h) > 0.5) raw->captionHeight.Set(h);
              }
-@@ -5797,7 +6057,7 @@ inline std::string Open(std::string const& kindId, std::string const& key = {})
+@@ -5933,7 +6366,7 @@ inline std::string Open(std::string const& kindId, std::string const& key = {})
          }
      });
  #endif
@@ -851,25 +1704,59 @@ index 7ca22239..3a2feb3e 100644
      auto appearance = Dev::Appearance();
      if (appearance == "dark") root.RequestedTheme(xaml::ElementTheme::Dark);
      else if (appearance == "light") root.RequestedTheme(xaml::ElementTheme::Light);
-@@ -5850,6 +6110,7 @@ inline std::string Open(std::string const& kindId, std::string const& key = {})
+@@ -5985,14 +6418,15 @@ inline std::string Open(std::string const& kindId, std::string const& key = {})
+     double height = def.height.value_or(def.minHeight.value_or(def.utility ? 360 : (def.settings ? 560 : 680)));
      win->targetHeightDip = height;
      SizeBeforeLayout(*win, width, height);
++    win->initialPlacement.emplace(width, height);
      Mount(win, host, page);
 +    if (firstFrame && win->closed) return win->id;
      SyncUtilityOwner(*win);
      if (def.id == app->catalog.primary) {
          for (auto const& other : all) {
-@@ -5870,6 +6131,9 @@ inline std::string Open(std::string const& kindId, std::string const& key = {})
+             if (other && other.get() != win.get()) SyncUtilityOwner(*other);
+         }
+     }
+-    if (win->targetHeightDip > 0.5) height = win->targetHeightDip;
+     if (win->menuBar) {
+         Win* raw = win.get();
+         std::weak_ptr<bool> alive = win->life;
+@@ -6006,30 +6440,10 @@ inline std::string Open(std::string const& kindId, std::string const& key = {})
          });
          win->scope->Run([&] { MenuBarArea::Mount(*win, win->menuBar); });
      }
+-    if (!RestorePersistedFrame(*win, width, height)) {
+-        SetOuterSize(*win, width, height);
+-        if (def.borderless && def.overlay.empty() && win->hwnd) {
+-            RECT wr{};
+-            if (GetWindowRect(win->hwnd, &wr)) {
+-                int pxW = wr.right - wr.left;
+-                int pxH = wr.bottom - wr.top;
+-                POINT origin{0, 0};
+-                HMONITOR mon = MonitorFromPoint(origin, MONITOR_DEFAULTTOPRIMARY);
+-                MONITORINFO mi{sizeof(MONITORINFO)};
+-                if (mon && GetMonitorInfoW(mon, &mi)) {
+-                    RECT const& work = mi.rcWork;
+-                    int workW = work.right - work.left;
+-                    int workH = work.bottom - work.top;
+-                    int pxX = work.left + (std::max)(0, (workW - pxW) / 2);
+-                    int pxY = work.top + (std::max)(64, (workH - pxH) / 3);
+-                    SetWindowPos(win->hwnd, nullptr, pxX, pxY, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+-                }
+-            }
+-        }
+-    } else {
+-        SizeBeforeLayout(*win, width, height);
+-    }
+-    if (!def.overlay.empty()) PlaceBesideOverlay(*win);
 +    // A window action during mount may have attached the root already.
 +    bool const composeFirst = BeginInitialChrome(win);
 +    if (firstFrame && win->closed) return win->id;
-     if (!RestorePersistedFrame(*win, width, height)) {
-         SetOuterSize(*win, width, height);
-         if (def.borderless && def.overlay.empty() && win->hwnd) {
-@@ -5913,27 +6177,7 @@ inline std::string Open(std::string const& kindId, std::string const& key = {})
++    ApplyInitialPlacement(win);
+ 
+     std::weak_ptr<Win> weak = win;
+     auto closeNow = [weak](auto&&, xaml::Input::KeyboardAcceleratorInvokedEventArgs const& args) {
+@@ -6049,27 +6463,7 @@ inline std::string Open(std::string const& kindId, std::string const& key = {})
      root.KeyboardAccelerators().Append(closeKey);
      root.KeyboardAcceleratorPlacementMode(xaml::Input::KeyboardAcceleratorPlacementMode::Hidden);
  
@@ -898,7 +1785,7 @@ index 7ca22239..3a2feb3e 100644
      if (UsesUnifiedBar(*win)) {
          SetWindowPos(win->hwnd, nullptr, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
          SyncUnifiedChrome(*win);
-@@ -5944,39 +6188,23 @@ inline std::string Open(std::string const& kindId, std::string const& key = {})
+@@ -6080,39 +6474,23 @@ inline std::string Open(std::string const& kindId, std::string const& key = {})
              SetWindowPos(win->island, nullptr, 0, 0, client.right, client.bottom, SWP_SHOWWINDOW | SWP_NOZORDER | SWP_NOACTIVATE);
          }
      }
@@ -950,7 +1837,485 @@ index 7ca22239..3a2feb3e 100644
      if (win.owner) {
          Show(*win.owner);
          return;
-@@ -6626,7 +6854,7 @@ inline void OpenInitial() {
+@@ -6173,9 +6551,9 @@ inline void Show(Win& win) {
+ void Ended(std::shared_ptr<Win> const& win);
+ void DestroyHiddenReusable();
+ 
+-/// End the application: its windows close without their close checks, as
+-/// quitting from the menu of a status item does.
++/// Terminate after the last close or a completed quit request.
+ inline void Quit() {
++    if (quitting) return;
+     quitting = true;
+     DestroyHiddenReusable();
+     DeferredDispose::FlushAll();
+@@ -6338,9 +6716,12 @@ inline void HideReusable(std::shared_ptr<Win> const& win) {
+     }
+     auto waits = std::move(win->waits);
+     win->waits.clear();
+-    for (auto& wait : waits) wait.second(Failure{"stale_window", "`" + win->id + "` closed while the command ran"});
++    win->command = false;
++    for (auto& wait : waits) wait.complete(Failure{"stale_window", "`" + win->id + "` closed while the command ran"});
+     std::erase(all, win);
+     win->hiddenReusable = true;
++    win->closeAfterSave.reset();
++    win->pending.Set(std::nullopt);
+     win->hiddenByDeactivate = false;
+     win->focused = false;
+     win->allowClose = false;
+@@ -6479,7 +6860,8 @@ inline void Ended(std::shared_ptr<Win> const& win) {
+     B::AllProbes().erase(win.get());
+     auto waits = std::move(win->waits);
+     win->waits.clear();
+-    for (auto& wait : waits) wait.second(Failure{"stale_window", "`" + win->id + "` closed while the command ran"});
++    win->command = false;
++    for (auto& wait : waits) wait.complete(Failure{"stale_window", "`" + win->id + "` closed while the command ran"});
+     if (!wasHidden && Host::handle) bern_window_closed(Host::handle, static_cast<uint32_t>(win->kind), win->generation);
+ #if !BERN_WINUI
+     if (win->source) {
+@@ -6515,7 +6897,37 @@ inline std::optional<CloseCheck> Evaluate(Win& win) {
+ void DismissDialog(Win& win);
+ winrt::fire_and_forget ShowDialog(std::shared_ptr<Win> win, PendingClose pending);
+ 
+-inline void FinishClose(std::shared_ptr<Win> const& win) {
++inline void ChangeFullscreen(std::shared_ptr<Win> const& win, bool leaveOnly);
++
++inline void FinishClose(std::shared_ptr<Win> const& win, CloseResult& result) {
++    // Only after confirmation. Never release a fullscreen input site or
++    // cache a fullscreen window. Keep close checks enabled on failure.
++    if (win->closed || win->hiddenReusable) return;
++    if (win->fullscreen.Peek() || win->changingFullscreen) {
++        // Presenter changes can synchronously run a watch that edits the
++        // draft or asks to close it again. Neither belongs to this decision.
++        auto const generation = win->generation;
++        auto const revision = win->closeRevision;
++        try {
++            if (!win->changingFullscreen) ChangeFullscreen(win, true);
++        } catch (...) {
++            ReportCurrent("restore presenter before close");
++            result.outcome = CloseResult::Rejected;
++            result.reason = "window_restore_failed";
++            return;
++        }
++        if (win->closed || win->hiddenReusable) return;
++        if (win->generation != generation || win->changingFullscreen || win->fullscreen.Peek()) {
++            result.outcome = CloseResult::Rejected;
++            result.reason = "window_restore_failed";
++            return;
++        }
++        if (win->closeRevision != revision || win->pending.Peek().has_value()) {
++            result.outcome = CloseResult::Rejected;
++            result.reason = "stale_confirmation";
++            return;
++        }
++    }
+     win->allowClose = true;
+     DismissDialog(*win);
+     if (win->owner) {
+@@ -6551,20 +6963,52 @@ inline void FinishClose(std::shared_ptr<Win> const& win) {
+ #endif
+ }
+ 
++// Associate a quit with one generation and, if necessary, one save.
++// A callback from an earlier draft must never advance a later request.
++struct QuitStep {
++    std::weak_ptr<Win> window;
++    uint64_t generation = 0;
++    std::shared_ptr<bool> save;
++    std::optional<std::string> confirmation;
++    bool selected = false;
++
++    bool Matches(std::shared_ptr<Win> const& win) const {
++        return win && window.lock() == win && generation == win->generation;
++    }
++};
++inline std::shared_ptr<QuitStep> quitPending;
++inline void ContinueQuit();
++
++inline void NextQuitStep(std::shared_ptr<QuitStep> const& step, CloseResult const& result) {
++    if (!step || step != quitPending) return;
++    quitPending.reset();
++    if (!quitting && result.outcome == CloseResult::Closed) ContinueQuit();
++}
++
+ /// Run the window's close check and ask the session runtime whether to close
+ /// now or wait for a decision. A pending confirmation is returned again
+ /// rather than asked twice.
+-inline CloseResult RequestClose(std::shared_ptr<Win> const& win, bool close) {
++inline CloseResult RequestClose(std::shared_ptr<Win> const& win, bool close, std::shared_ptr<QuitStep> const& quit = {}) {
+     auto check = Evaluate(*win);
+     bool needs = check && check->needsConfirmation;
+     bool canSave = check && static_cast<bool>(check->save);
+     auto reply = Host::Take(bern_window_request_close(Host::handle, static_cast<uint32_t>(win->kind), win->generation, needs ? 1 : 0, canSave ? 1 : 0));
+     Reader reader(reply);
+     if (auto failure = Host::Status(reply, reader)) throw Fault{failure->code, failure->message};
++    ++win->closeRevision;
++    win->closeAfterSave.reset();
+     CloseResult result;
+     result.window = win->id;
+     if (reader.U8() == 0) {
+-        if (close) FinishClose(win);
++        if (quitPending && quitPending != quit && quitPending->Matches(win)) quitPending.reset();
++        // The runtime may have invalidated a prompt after the draft
++        // became clean. Remove its input block even if restoration fails.
++        if (win->pending.Peek().has_value()) {
++            win->pending.Set(std::nullopt);
++            DismissDialog(*win);
++            Snapshot::Schedule();
++        }
++        if (close) FinishClose(win, result);
+         return result;
+     }
+     PendingClose pending;
+@@ -6572,9 +7016,23 @@ inline CloseResult RequestClose(std::shared_ptr<Win> const& win, bool close) {
+     pending.message = check ? check->message : winrt::hstring();
+     pending.canSave = canSave;
+     pending.draftRevision = reader.U64();
++    // Repeating an unchanged request returns the same ID. After an edit
++    // a new single-window confirmation must not resume the old app quit.
++    if (quit && quit == quitPending && quit->Matches(win)) {
++        quit->confirmation = pending.id;
++    } else if (quitPending && quitPending->Matches(win) && quitPending->confirmation != pending.id) {
++        quitPending.reset();
++    }
+     win->pending.Set(pending);
+     ShowDialog(win, pending);
+     Snapshot::Schedule();
++    // ShowAsync can fail synchronously if another native dialog owns the root.
++    auto presented = win->pending.Peek();
++    if (!presented || presented->id != pending.id) {
++        result.outcome = CloseResult::Rejected;
++        result.reason = "confirmation_unavailable";
++        return result;
++    }
+     result.outcome = CloseResult::ConfirmationRequired;
+     result.confirmation = pending.id;
+     result.draftRevision = pending.draftRevision;
+@@ -6600,8 +7058,6 @@ inline void DismissDialog(Win& win) {
+ 
+ using CloseOutcome = std::function<void(std::optional<CloseResult> const&, std::optional<Failure> const&)>;
+ 
+-inline void ContinueQuit();
+-
+ /// Apply a decision from the dialog or from an external entry. A save that
+ /// fails keeps the window open.
+ inline void ConfirmClose(std::shared_ptr<Win> const& win, std::string const& confirmation, uint32_t decision, CloseOutcome completion) {
+@@ -6611,6 +7067,9 @@ inline void ConfirmClose(std::shared_ptr<Win> const& win, std::string const& con
+     auto reply = Host::Take(bern_window_confirm_close(Host::handle, static_cast<uint32_t>(win->kind), win->generation, writer.bytes.data(), writer.bytes.size()));
+     auto current = win->pending.Peek();
+     uint64_t revision = current ? current->draftRevision : 0;
++    auto quit = quitPending && quitPending->Matches(win) && !quitPending->save
++        && quitPending->confirmation == confirmation && current && current->id == confirmation
++        ? quitPending : nullptr;
+     Reader reader(reply);
+     if (auto failure = Host::Status(reply, reader)) {
+         // A stale confirmation no longer describes the window.
+@@ -6618,7 +7077,7 @@ inline void ConfirmClose(std::shared_ptr<Win> const& win, std::string const& con
+             win->pending.Set(std::nullopt);
+             DismissDialog(*win);
+         }
+-        quitPending = false;
++        if (quit == quitPending) quitPending.reset();
+         completion(std::nullopt, failure);
+         return;
+     }
+@@ -6631,26 +7090,44 @@ inline void ConfirmClose(std::shared_ptr<Win> const& win, std::string const& con
+     result.draftRevision = revision;
+     switch (step) {
+     case 0:
+-        FinishClose(win);
++        FinishClose(win, result);
+         completion(result, std::nullopt);
+-        if (quitPending) ContinueQuit();
++        NextQuitStep(quit, result);
+         break;
+     case 1: {
+         auto check = Evaluate(*win);
+         if (!check || !check->save) {
+-            quitPending = false;
++            if (quit == quitPending) quitPending.reset();
+             completion(std::nullopt, Failure{"invalid_params", "no save command"});
+             return;
+         }
+         Ctx ctx;
+         ctx.win = win.get();
+-        check->save(ctx, [win, result, completion](std::optional<Failure> const& failure) mutable {
++        // An auxiliary window can be parked and reopened using the same
++        // Win object. Only the latest save of this exact draft may close it.
++        auto ticket = std::make_shared<bool>(true);
++        win->closeAfterSave = ticket;
++        if (quit) quit->save = ticket;
++        check->save(ctx, [win, result, completion, ticket, generation = win->generation](std::optional<Failure> const& failure) mutable {
++            auto waiting = quitPending && quitPending->save == ticket ? quitPending : nullptr;
++            if (win->closed || win->hiddenReusable || win->generation != generation) {
++                if (waiting) quitPending.reset();
++                completion(std::nullopt, Failure{"stale_window", "the window closed while saving"});
++                return;
++            }
++            if (win->closeAfterSave != ticket) {
++                if (waiting) quitPending.reset();
++                completion(std::nullopt, Failure{"stale_confirmation", "the close request changed while saving"});
++                return;
++            }
+             if (!failure) {
+-                FinishClose(win);
++                FinishClose(win, result);
++                if (win->closeAfterSave == ticket) win->closeAfterSave.reset();
+                 completion(result, std::nullopt);
+-                if (quitPending) ContinueQuit();
++                NextQuitStep(waiting, result);
+             } else {
+-                quitPending = false;
++                if (waiting) quitPending.reset();
++                win->closeAfterSave.reset();
+                 result.outcome = CloseResult::Rejected;
+                 result.reason = "save_failed: " + failure->code + ": " + failure->message;
+                 completion(result, std::nullopt);
+@@ -6659,23 +7136,36 @@ inline void ConfirmClose(std::shared_ptr<Win> const& win, std::string const& con
+         break;
+     }
+     default:
+-        quitPending = false;
+         result.outcome = CloseResult::Rejected;
++        if (quit == quitPending) quitPending.reset();
+         result.reason = "cancelled";
+         completion(result, std::nullopt);
+         break;
+     }
+ }
+ 
++inline void RevealQuitTarget(std::shared_ptr<Win> const& target) {
++    HWND hwnd = target->hwnd;
++    if (!hwnd || !IsWindow(hwnd)) return;
++    if (!IsWindowVisible(hwnd)) ShowWindow(hwnd, SW_SHOW);
++    if (IsIconic(hwnd)) ShowWindow(hwnd, SW_RESTORE);
++    SetForegroundWindow(hwnd);
++}
++
+ /// Walk open windows requiring close confirmation before terminating the app.
+ inline void ContinueQuit() {
+-    while (quitPending) {
++    while (!quitting && !quitPending) {
++        auto step = std::make_shared<QuitStep>();
++        quitPending = step;
+         std::shared_ptr<Win> target;
+-        for (auto const& candidate : all) {
++        // A sheet closes with its owner. Settle child drafts first.
++        auto windows = all;
++        for (auto it = windows.rbegin(); it != windows.rend(); ++it) {
++            auto const& candidate = *it;
+             if (!candidate || candidate->closed || candidate->hiddenReusable || candidate->allowClose || candidate->attachedHost) {
+                 continue;
+             }
+-            if (candidate->pending.Peek().has_value()) {
++            if (candidate->closeAfterSave || candidate->pending.Peek().has_value()) {
+                 target = candidate;
+                 break;
+             }
+@@ -6686,48 +7176,83 @@ inline void ContinueQuit() {
+             }
+         }
+         if (!target) {
+-            quitPending = false;
++            // Shutdown releases input sites too. Leave full screen only after
++            // all confirmations, then recheck after synchronous callbacks.
++            for (auto const& win : windows) {
++                if (!win || win->closed || win->hiddenReusable || win->attachedHost) continue;
++                if (win->changingFullscreen) {
++                    quitPending.reset();
++                    return;
++                }
++                if (!win->fullscreen.Peek()) continue;
++                try {
++                    ChangeFullscreen(win, true);
++                } catch (...) {
++                    quitPending.reset();
++                    ReportCurrent("restore presenter before quit");
++                    return;
++                }
++                quitPending.reset();
++                if (win->fullscreen.Peek()) return;
++                break;
++            }
++            if (!quitPending) continue;
++            quitPending.reset();
+             Quit();
+             return;
+         }
+-        if (target->hwnd && IsWindow(target->hwnd)) {
+-            if (!IsWindowVisible(target->hwnd)) ShowWindow(target->hwnd, SW_SHOW);
+-            if (IsIconic(target->hwnd)) ShowWindow(target->hwnd, SW_RESTORE);
+-            SetForegroundWindow(target->hwnd);
+-        }
+-        if (target->pending.Peek().has_value()) {
++        step->window = target;
++        step->generation = target->generation;
++        step->selected = true;
++        step->save = target->closeAfterSave;
++        if (step->save) return;
++        if (auto pending = target->pending.Peek()) step->confirmation = pending->id;
++        RevealQuitTarget(target);
++        if (quitPending != step) return;
++        if (!step->Matches(target) || target->closed || target->hiddenReusable) {
++            quitPending.reset();
+             return;
+         }
++        if (step->save || target->pending.Peek().has_value()) return;
+         try {
+-            auto result = RequestClose(target, true);
+-            if (result.outcome == CloseResult::ConfirmationRequired) {
+-                return;
+-            }
++            auto result = RequestClose(target, true, step);
++            if (quitPending != step || result.outcome == CloseResult::ConfirmationRequired) return;
++            quitPending.reset();
++            if (result.outcome != CloseResult::Closed) return;
+         } catch (Fault const& fault) {
+-            quitPending = false;
++            if (quitPending == step) quitPending.reset();
+             target->Fail(Failure{fault.code, fault.message});
+             return;
+         }
+     }
+ }
+ 
+-/// Request quitting the application after honoring any window `confirm_close` checks.
++/// Honor the window close checks for an application quit request.
+ inline void RequestQuit() {
+     if (quitPending) {
+-        for (auto const& candidate : all) {
+-            if (candidate && candidate->pending.Peek().has_value() && candidate->hwnd && IsWindow(candidate->hwnd)) {
+-                if (IsIconic(candidate->hwnd)) ShowWindow(candidate->hwnd, SW_RESTORE);
+-                SetForegroundWindow(candidate->hwnd);
+-                break;
++        if (!quitPending->selected) return;
++        auto target = quitPending->window.lock();
++        if (quitPending->Matches(target) && !target->closed && !target->hiddenReusable) {
++            if (target->pending.Peek().has_value()) {
++                RevealQuitTarget(target);
++                return;
+             }
++            if (!quitPending->save || target->closeAfterSave == quitPending->save) return;
+         }
+-        return;
++        quitPending.reset();
+     }
+-    quitPending = true;
+     ContinueQuit();
+ }
+ 
+ inline winrt::fire_and_forget ShowDialog(std::shared_ptr<Win> win, PendingClose pending) {
++    // A sheet renders the pending decision in its own native buttons.
++    // No invisible prompt while the native presentation is still starting.
++    if (win->sheet) {
++        if (!win->root || !win->root.IsLoaded()) {
++            ConfirmClose(win, pending.id, 2u, [](auto const&, auto const&) {});
++        }
++        co_return;
++    }
+     // The same confirmation is already on screen.
+     if (win->dialog && win->dialogConfirmation == pending.id) co_return;
+     DismissDialog(*win);
+@@ -6736,8 +7261,9 @@ inline winrt::fire_and_forget ShowDialog(std::shared_ptr<Win> win, PendingClose
+     dialog.Title(winrt::box_value(pending.message));
+     dialog.Content(winrt::box_value(bern::Text::Tr(pending.canSave ? "bern.close.save_detail" : "bern.close.discard_detail")));
+     dialog.CloseButtonText(bern::Text::Tr("bern.close.cancel"));
+-    dialog.XamlRoot(win->root.XamlRoot());
+-    dialog.RequestedTheme(win->root.ActualTheme());
++    auto root = win->owner ? win->owner->root : win->root;
++    dialog.XamlRoot(root.XamlRoot());
++    dialog.RequestedTheme(root.ActualTheme());
+ #if !BERN_WINUI
+     B::ApplySystemDialogChrome(dialog, B::IsDark(win->root));
+     std::weak_ptr<Win> weakWin = win;
+@@ -6767,7 +7293,17 @@ inline winrt::fire_and_forget ShowDialog(std::shared_ptr<Win> win, PendingClose
+     try {
+         result = co_await dialog.ShowAsync();
+     } catch (...) {
+-        quitPending = false;
++        // Cancel the exact request through the session protocol. Clearing
++        // only the local block would leave the session reporting Closing.
++        if (win->dialog == dialog && win->dialogConfirmation == pending.id) {
++            win->dialog = nullptr;
++            win->dialogConfirmation.clear();
++            auto current = win->pending.Peek();
++            if (!win->closed && !win->hiddenReusable && current && current->id == pending.id) {
++                ConfirmClose(win, pending.id, 2u, [](auto const&, auto const&) {});
++            }
++            Snapshot::Schedule();
++        }
+         co_return;
+     }
+     // Answered elsewhere, for example by an external entry.
+@@ -6780,6 +7316,35 @@ inline winrt::fire_and_forget ShowDialog(std::shared_ptr<Win> win, PendingClose
+     ConfirmClose(win, pending.id, decision, [](auto const&, auto const&) {});
+ }
+ 
++inline void SheetUnavailable(std::shared_ptr<Win> const& win, uint64_t instance, controls::ContentDialog const& dialog, bool opened) {
++    if (win->closed || win->generation != instance || win->sheet != dialog) return;
++    win->sheet = nullptr;
++    // A mount or an external command can write before the first Opened.
++    // Roll back only a fresh registration. Keep existing drafts and saves
++    // reachable through the session and use the owner's root on a retry.
++    if (!opened && !win->closeRevision && !win->closeAfterSave && !win->pending.Peek()) {
++        Ended(win);
++    } else if (auto pending = win->pending.Peek()) {
++        ConfirmClose(win, pending->id, 2u, [](auto const&, auto const&) {});
++    }
++    Snapshot::Schedule();
++}
++
++inline void QueueSheetDecision(std::shared_ptr<Win> const& win, PendingClose const& pending, controls::ContentDialogResult result) {
++    using Result = controls::ContentDialogResult;
++    auto decision = result == Result::Primary ? (pending.canSave ? 0u : 1u)
++        : (result == Result::Secondary && pending.canSave) ? 1u : 2u;
++    // Let Closing unwind before a save or discard can call sheet.Hide().
++    // An external answer or a newer prompt can win the race.
++    Host::Post([weak = std::weak_ptr<Win>(win), instance = win->generation, id = pending.id, decision] {
++        auto target = weak.lock();
++        if (!target || target->generation != instance || target->closed || target->hiddenReusable || !target->sheet) return;
++        auto current = target->pending.Peek();
++        if (!current || current->id != id) return;
++        ConfirmClose(target, id, decision, [](auto const&, auto const&) {});
++    });
++}
++
+ using Complete = std::function<void(std::optional<Failure> const&)>;
+ 
+ inline void Minimize(Win& win, Complete done) {
+@@ -6789,6 +7354,31 @@ inline void Minimize(Win& win, Complete done) {
+ 
+ inline void Restore(Win& win, Complete done) {
+     auto facts = win.CurrentFacts();
++    if (facts.size == 2 && facts.visibility != 1) {
++        // Restore can return to either a normal or a maximized presenter.
++        // A minimized window first restores to its prior size, as usual.
++        auto live = Find(&win);
++        if (!live || win.changingFullscreen) {
++            done(Failure{"window_unavailable", "cannot restore this presentation"});
++            return;
++        }
++        auto const instance = win.generation;
++        try {
++            ChangeFullscreen(live, true);
++        } catch (...) {
++            ReportCurrent("restore fullscreen");
++            done(Failure{"window_restore_failed", "cannot leave fullscreen"});
++            return;
++        }
++        if (win.closed || win.hiddenReusable || win.generation != instance || win.fullscreen.Peek()) {
++            done(Failure{"window_restore_failed", "cannot leave fullscreen"});
++            return;
++        }
++        win.Perform([live] {
++            if (!IsWindowVisible(live->hwnd)) ShowWindow(live->hwnd, SW_SHOWNOACTIVATE);
++        }, [](Facts const& f) { return f.visibility == 0 && f.size != 2; }, std::move(done));
++        return;
++    }
+     HWND hwnd = win.hwnd;
+     win.Perform(
+         [hwnd] {
+@@ -6831,7 +7421,7 @@ inline void OpenInitial() {
      for (auto const& def : app->windows) {
          if (!def.initialOpen || !def.attachTo.empty()) continue;
          try {
@@ -959,7 +2324,190 @@ index 7ca22239..3a2feb3e 100644
          } catch (Fault const& fault) {
              Report("cannot open `" + def.id + "`: " + fault.message);
          } catch (winrt::hresult_error const& error) {
-@@ -6797,13 +7025,15 @@ inline void ToggleFullscreen(std::string const& kindId, std::string const& key =
+@@ -6875,9 +7465,18 @@ inline void ToggleFullscreen(std::string const& kindId, std::string const& key =
+     auto const& def = app->windows[kind];
+     std::string const effectiveKey = def.multi ? key : std::string();
+     auto win = FindKeyed(kind, effectiveKey);
+-    if (!win) return;
++    if (!win || win->owner || win->changingFullscreen) return;
++    // A command can address a different window which is still mounting.
++    FinishInitialChrome(win.get());
++    ApplyInitialPlacement(win);
++    ChangeFullscreen(win, false);
++}
++
++inline void ChangeFullscreen(std::shared_ptr<Win> const& win, bool leaveOnly) {
++    if (!win || win->closed || win->hiddenReusable || win->owner || !win->hwnd || win->changingFullscreen) return;
++    FullscreenChange transition(*win);
+ #if BERN_WINUI
+-    if (!win->window || win->owner) return;
++    if (!win->window) return;
+     auto app = win->window.AppWindow();
+     using winrt::Microsoft::UI::Windowing::AppWindowPresenterKind;
+     HWND hwnd = win->hwnd;
+@@ -6907,12 +7506,21 @@ inline void ToggleFullscreen(std::string const& kindId, std::string const& key =
+         }
+     };
+     if (app.Presenter().Kind() != AppWindowPresenterKind::FullScreen) {
+-        bool wasMaximized = hwnd && IsZoomed(hwnd) != 0;
++        if (leaveOnly) {
++            win->fullscreen.Set(false);
++            if (!win->closed && !win->hiddenReusable && !win->window.ExtendsContentIntoTitleBar())
++                WindowManager::RestoreTitleBar(*win);
++            win->presenterDirty = true;
++            win->ScheduleReport();
++            return;
++        }
++        bool const pending = win->maximizeOnFullscreenRestore;
++        bool const wasMaximized = pending || IsZoomed(hwnd) != 0;
+         win->fullscreenWasMaximized = wasMaximized;
+-        win->hasFullscreenNormalRect = false;
++        if (!pending) win->hasFullscreenNormalRect = false;
+         if (wasMaximized) {
+             WINDOWPLACEMENT wp{sizeof(wp)};
+-            if (GetWindowPlacement(hwnd, &wp)) {
++            if (!pending && GetWindowPlacement(hwnd, &wp)) {
+                 win->fullscreenNormalRect = wp.rcNormalPosition;
+                 win->hasFullscreenNormalRect = true;
+             }
+@@ -6923,28 +7531,38 @@ inline void ToggleFullscreen(std::string const& kindId, std::string const& key =
+             }
+         }
+         FullscreenTransitionGuard guard(*win, hwnd,
+-            wasMaximized ? Win::FullscreenTransition::EnteringFromMaximized : Win::FullscreenTransition::None);
++            wasMaximized && !IsIconic(hwnd) ? Win::FullscreenTransition::EnteringFromMaximized : Win::FullscreenTransition::None);
+         // Work around WinUI 3 reserving a 1px top border row above the
+         // XAML bridge in FullScreen while ExtendsContentIntoTitleBar is
+         // enabled (`microsoft-ui-xaml#12138`, also `WindowsAppSDK#6981`).
+-        if (win->window.ExtendsContentIntoTitleBar()) {
+-            win->window.ExtendsContentIntoTitleBar(false);
+-        }
+         try {
++            if (win->window.ExtendsContentIntoTitleBar()) {
++                // Unregister the custom drag element before disabling its
++                // non-client input site. RestoreTitleBar reattaches it.
++                if (win->titleBar) {
++                    win->window.SetTitleBar(nullptr);
++                    win->titleBar.Visibility(xaml::Visibility::Collapsed);
++                }
++                win->window.ExtendsContentIntoTitleBar(false);
++            }
+             app.SetPresenter(AppWindowPresenterKind::FullScreen);
+         } catch (...) {
+             win->fullscreenWasMaximized = false;
+-            win->hasFullscreenNormalRect = false;
++            if (!pending) win->hasFullscreenNormalRect = false;
+             WindowManager::RestoreTitleBar(*win);
+             throw;
+         }
+         if (app.Presenter().Kind() != AppWindowPresenterKind::FullScreen) {
+             win->fullscreenWasMaximized = false;
+-            win->hasFullscreenNormalRect = false;
++            if (!pending) win->hasFullscreenNormalRect = false;
+             WindowManager::RestoreTitleBar(*win);
++        } else {
++            win->maximizeOnFullscreenRestore = false;
+         }
+     } else {
+-        bool returnMaximized = win->fullscreenWasMaximized && hwnd != nullptr;
++        bool const minimized = IsIconic(hwnd) != 0;
++        bool const returnMaximized = win->fullscreenWasMaximized && IsWindowVisible(hwnd) && !minimized
++            && GetForegroundWindow() == hwnd;
+         if (returnMaximized) {
+             MONITORINFO mi{sizeof(mi)};
+             if (GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mi)) {
+@@ -6955,19 +7573,28 @@ inline void ToggleFullscreen(std::string const& kindId, std::string const& key =
+         FullscreenTransitionGuard guard(*win, hwnd,
+             returnMaximized ? Win::FullscreenTransition::LeavingToMaximized : Win::FullscreenTransition::None);
+         app.SetPresenter(AppWindowPresenterKind::Overlapped);
+-        if (returnMaximized) {
+-            if (!IsZoomed(hwnd)) ShowWindow(hwnd, SW_MAXIMIZE);
+-            if (IsZoomed(hwnd) && win->hasFullscreenNormalRect) {
++        if (win->closed || win->hiddenReusable || app.Presenter().Kind() == AppWindowPresenterKind::FullScreen) return;
++        win->maximizeOnFullscreenRestore = std::exchange(win->fullscreenWasMaximized, false);
++        if (minimized && IsWindowVisible(hwnd) && !IsIconic(hwnd)) {
++            // SetPresenter may restore an iconic window. ShowWindow returns
++            // the previous visibility, so check the actual state afterwards.
++            ShowWindow(hwnd, SW_SHOWMINNOACTIVE);
++            if (win->closed || win->hiddenReusable || win->hwnd != hwnd) return;
++            if (IsWindowVisible(hwnd) && !IsIconic(hwnd)) {
+                 WINDOWPLACEMENT wp{sizeof(wp)};
+                 if (GetWindowPlacement(hwnd, &wp)) {
+-                    wp.rcNormalPosition = win->fullscreenNormalRect;
+-                    wp.showCmd = SW_SHOWMAXIMIZED;
++                    wp.flags &= ~WPF_RESTORETOMAXIMIZED;
++                    wp.showCmd = SW_SHOWMINNOACTIVE;
+                     SetWindowPlacement(hwnd, &wp);
+                 }
+             }
+         }
+-        win->fullscreenWasMaximized = false;
+-        win->hasFullscreenNormalRect = false;
++        if (win->closed || win->hiddenReusable || !win->hwnd) return;
++        if (returnMaximized) RestoreFullscreenPlacement(win);
++        if (win->closed || win->hiddenReusable || !win->hwnd) return;
++        // ShowChrome consults this flag when restoring the immersive drag strip.
++        win->fullscreen.Set(false);
++        if (win->closed || win->hiddenReusable) return;
+         WindowManager::RestoreTitleBar(*win);
+     }
+     win->fullscreen.Set(app.Presenter().Kind() == AppWindowPresenterKind::FullScreen);
+@@ -6977,38 +7604,63 @@ inline void ToggleFullscreen(std::string const& kindId, std::string const& key =
+     // its monitor, then back where it was.
+     HWND hwnd = win->hwnd;
+     if (!win->fullscreen.Get()) {
++        if (leaveOnly) return;
+         win->restoreStyle = GetWindowLongPtrW(hwnd, GWL_STYLE);
+-        GetWindowPlacement(hwnd, &win->restorePlacement);
+         MONITORINFO info{sizeof(MONITORINFO)};
+-        GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &info);
++        if (!GetWindowPlacement(hwnd, &win->restorePlacement)
++            || !GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &info)) return;
+         win->fullscreen.Set(true);
+         SetWindowLongPtrW(hwnd, GWL_STYLE, win->restoreStyle & ~WS_OVERLAPPEDWINDOW);
+         auto const& r = info.rcMonitor;
+-        SetWindowPos(hwnd, HWND_TOP, r.left, r.top, r.right - r.left, r.bottom - r.top,
+-            SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
++        const auto flags = SWP_NOOWNERZORDER | SWP_FRAMECHANGED
++            | (GetForegroundWindow() == hwnd ? 0 : SWP_NOACTIVATE | SWP_NOZORDER);
++        SetWindowPos(hwnd, HWND_TOP, r.left, r.top, r.right - r.left, r.bottom - r.top, flags);
+         WindowManager::SyncUnifiedChrome(*win);
+     } else {
++        // Restore only the frame bits removed on entry. Preserve any
++        // changes in WS_VISIBLE, WS_MINIMIZE and WS_DISABLED made since.
++        auto placement = win->restorePlacement;
++        bool const maximized = win->maximizeOnFullscreenRestore || placement.showCmd == SW_SHOWMAXIMIZED
++            || (placement.flags & WPF_RESTORETOMAXIMIZED);
++        bool const background = GetForegroundWindow() != hwnd;
++        bool const maximizeOnRestore = maximized && (!IsWindowVisible(hwnd) || IsIconic(hwnd) || background);
++        placement.flags &= ~WPF_RESTORETOMAXIMIZED;
++        if (!IsWindowVisible(hwnd)) placement.showCmd = SW_HIDE;
++        else if (IsIconic(hwnd)) placement.showCmd = SW_SHOWMINNOACTIVE;
++        else if (background) placement.showCmd = SW_SHOWNOACTIVATE;
++        else placement.showCmd = maximized ? SW_SHOWMAXIMIZED : SW_SHOWNORMAL;
++        LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
++        LONG_PTR frame = (style & ~WS_OVERLAPPEDWINDOW) | (win->restoreStyle & WS_OVERLAPPEDWINDOW);
++        SetLastError(ERROR_SUCCESS);
++        if (!SetWindowLongPtrW(hwnd, GWL_STYLE, frame) && GetLastError() != ERROR_SUCCESS) return;
++        if (!SetWindowPlacement(hwnd, &placement)) {
++            SetWindowLongPtrW(hwnd, GWL_STYLE, style);
++            return;
++        }
++        win->maximizeOnFullscreenRestore = maximizeOnRestore;
+         win->fullscreen.Set(false);
+-        SetWindowLongPtrW(hwnd, GWL_STYLE, win->restoreStyle);
+-        SetWindowPlacement(hwnd, &win->restorePlacement);
++        if (win->closed || win->hiddenReusable || !win->hwnd) return;
+         SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
+-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
++            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+         WindowManager::SyncUnifiedChrome(*win);
+         WindowManager::ShowZoom(*win);
+     }
+ #endif
++    if (!win->closed) win->ScheduleReport();
+ }
+ 
  }
  
  namespace WindowOps {
@@ -976,7 +2524,7 @@ index 7ca22239..3a2feb3e 100644
          WindowManager::Open(kind, key);
      } catch (Fault const& fault) {
          if (ctx.win) ctx.win->Fail(Failure{fault.code, fault.message});
-@@ -6813,6 +7043,7 @@ inline void Open(Ctx const& ctx, std::string const& kind, std::string const& key
+@@ -7018,6 +7670,7 @@ inline void Open(Ctx const& ctx, std::string const& kind, std::string const& key
  /// `windows.<kind>.activate()` in declarations.
  inline void Activate(Ctx const& ctx, std::string const& kind, std::string const& key) {
      try {
@@ -984,7 +2532,7 @@ index 7ca22239..3a2feb3e 100644
          WindowManager::Activate(kind, key);
      } catch (Fault const& fault) {
          if (ctx.win) ctx.win->Fail(Failure{fault.code, fault.message});
-@@ -6823,6 +7054,7 @@ inline void Activate(Ctx const& ctx, std::string const& kind, std::string const&
+@@ -7028,6 +7681,7 @@ inline void Activate(Ctx const& ctx, std::string const& kind, std::string const&
  /// title bar.
  inline void Close(Ctx const& ctx, std::string const& kind, std::string const& key) {
      try {
@@ -992,7 +2540,7 @@ index 7ca22239..3a2feb3e 100644
          WindowManager::Close(kind, key);
      } catch (Fault const& fault) {
          if (ctx.win) ctx.win->Fail(Failure{fault.code, fault.message});
-@@ -7084,6 +7316,21 @@ inline void Handle(uint64_t request, Bytes const& bytes) {
+@@ -7289,6 +7943,21 @@ inline void Handle(uint64_t request, Bytes const& bytes) {
          return;
      }
      try {
@@ -1014,7 +2562,7 @@ index 7ca22239..3a2feb3e 100644
          Run(request, index, reader);
      } catch (Fault const& fault) {
          Fail(request, fault.code, fault.message);
-@@ -8313,6 +8560,13 @@ inline void Remove() {
+@@ -8507,6 +9176,13 @@ inline void Remove() {
  
  }
  
@@ -1028,7 +2576,7 @@ index 7ca22239..3a2feb3e 100644
  /// Install resources, start the engine and open the initial windows. False
  /// when the engine could not start; the user has been told why.
  inline bool Launch(xaml::ResourceDictionary const& resources) {
-@@ -8323,14 +8577,22 @@ inline bool Launch(xaml::ResourceDictionary const& resources) {
+@@ -8517,14 +9193,22 @@ inline bool Launch(xaml::ResourceDictionary const& resources) {
  #endif
      if (app->catalog.brandSeed) ApplyBrand(resources, *app->catalog.brandSeed);
      Styles::Install(resources);
@@ -1056,7 +2604,7 @@ index 7ca22239..3a2feb3e 100644
          auto title = bern::Text::Tr("bern.startup.failed");
          MessageBoxW(nullptr, Wide(*problem).c_str(), title.c_str(), MB_OK | MB_ICONERROR);
          return false;
-@@ -8389,7 +8651,18 @@ struct BernApplication : xaml::ApplicationT<BernApplication, xaml::Markup::IXaml
+@@ -8583,7 +9267,18 @@ struct BernApplication : xaml::ApplicationT<BernApplication, xaml::Markup::IXaml
              bern::Report("cannot load the WinUI control styles: " + winrt::to_string(error.message()));
              throw;
          }
@@ -1076,7 +2624,7 @@ index 7ca22239..3a2feb3e 100644
      }
  
      xaml::Markup::IXamlType GetXamlType(winrt::Windows::UI::Xaml::Interop::TypeName const& type) { return provider.GetXamlType(type); }
-@@ -8402,6 +8675,15 @@ struct BernApplication : xaml::ApplicationT<BernApplication, xaml::Markup::IXaml
+@@ -8596,6 +9291,15 @@ struct BernApplication : xaml::ApplicationT<BernApplication, xaml::Markup::IXaml
  inline int Run(AppDef const& definition, std::wstring const& resources) {
      app = &definition;
      resourceIndex = resources;
@@ -1093,7 +2641,7 @@ index 7ca22239..3a2feb3e 100644
      Finish();
      return 0;
 diff --git a/crates/bern-backend-winui3/tests/generate.rs b/crates/bern-backend-winui3/tests/generate.rs
-index d814e544..580d0eee 100644
+index 826939e3..a535ec27 100644
 --- a/crates/bern-backend-winui3/tests/generate.rs
 +++ b/crates/bern-backend-winui3/tests/generate.rs
 @@ -376,6 +376,23 @@ fn a_target_can_build_one_front_end() {
@@ -1120,7 +2668,227 @@ index d814e544..580d0eee 100644
      let key = |script: &str| {
          script
              .lines()
-@@ -8434,6 +8451,249 @@ fn winui3_lazy_row_tracks_scrollviewer_viewport_through_ancestor_transitions() {
+@@ -386,6 +403,118 @@ fn a_target_can_build_one_front_end() {
+     assert_ne!(key(&both), key(&script));
+ }
+ 
++/// Keep the process-wide build setting local to this test.
++#[test]
++fn serial_components_are_built_once_for_each_selected_front_end() {
++    if std::env::var("CARGO_BUILD_JOBS").as_deref() != Ok("1") {
++        let result = std::process::Command::new(std::env::current_exe().unwrap())
++            .args([
++                "--exact",
++                "serial_components_are_built_once_for_each_selected_front_end",
++            ])
++            .env("CARGO_BUILD_JOBS", "1")
++            .output()
++            .unwrap();
++        assert!(
++            result.status.success() && String::from_utf8_lossy(&result.stdout).contains("1 passed"),
++            "{result:?}"
++        );
++        return;
++    }
++
++    let (config, compiled) = showcase();
++    let root = workspace();
++    let mut app = bern_target_api::svg::prepare(&compiled.app, &windows_target(&config));
++    // Enlarge reachable components. Unreferenced copies would be pruned.
++    for component in &mut app.components {
++        if let bern_ir::Node::Element(root) = &mut component.body
++            && root.kind == "Form"
++        {
++            for _ in 0..5 {
++                root.children.extend_from_within(..);
++            }
++        }
++    }
++    let plain = bern_backend_winui3::Generator::new(&app).interface();
++    assert!(plain.contains("static void c_"));
++    assert!(!plain.contains("app_components.inl"));
++    for frontends in [vec![], vec!["winui3"], vec!["xaml-islands"]] {
++        let context = BuildContext {
++            project_dir: config.dir.clone(),
++            workspace_dir: root.clone(),
++            output_dir: root.join("target/bern-test/winui3-serial"),
++            target: TargetConfig {
++                frontends: frontends.iter().map(|name| name.to_string()).collect(),
++                ..windows_target(&config)
++            },
++            protocol_package: config.protocol_package.name.clone(),
++            protocol_path: config.protocol_package.dir.clone(),
++            protocol_module: compiled.protocol_module.clone(),
++            engine_package: config.engine_package.name.clone(),
++            engine_path: config.engine_package.dir.clone(),
++            engine_type: config.engine_type.clone(),
++            modules: Vec::new(),
++            framework: Framework::Path(root.join("crates")),
++            release: true,
++        };
++        let files = WinUi3Windows.generate(&app, &context).unwrap();
++        let read = |name: &str| {
++            files
++                .iter()
++                .find(|file| file.path == Path::new(name))
++                .map(|file| std::str::from_utf8(&file.contents).unwrap())
++        };
++        let script = read("app/build.bat").unwrap();
++        let header = read("app/app_components.inl").unwrap();
++        let objects = read("app/app_components.rsp").unwrap();
++        assert!(script.contains(r#"pushd "%OBJ%" || goto failed"#));
++        assert!(script.contains(r#"@"%APP%\app_components.rsp""#));
++        assert!(script.contains("|| (popd & goto failed)\r\npopd\r\n"));
++        let entry = read("app/app_ui.inl").unwrap();
++        assert!(entry.contains("#include \"app_components.inl\""));
++        assert!(entry.contains("B::Motion const M_press{"));
++        assert!(header.contains("extern B::Motion const M_press;"));
++        assert!(!header.contains("static void c_"));
++        assert_eq!(
++            entry.split_once("// Windows.").unwrap().1,
++            plain.split_once("// Windows.").unwrap().1
++        );
++        let mut bodies = entry.to_owned();
++        let mut groups = 0;
++        while let Some(group) = read(&format!("app/app_views_{groups}.inl")) {
++            assert!(!group.contains("#include") && !group.contains("B::Motion const"));
++            bodies.push_str(group);
++            for (name, frontend) in [("winui", "winui3"), ("islands", "xaml-islands")] {
++                let stem = format!("bern_{name}_{groups}");
++                let enabled = frontends.is_empty() || frontends.contains(&frontend);
++                let source = read(&format!("app/runtime/{stem}.cpp"));
++                assert_eq!(source.is_some(), enabled);
++                assert_eq!(
++                    script.matches(&format!("{stem}.cpp\"")).count(),
++                    usize::from(enabled)
++                );
++                assert_eq!(
++                    objects.lines().filter(|s| *s == format!("{stem}.obj")).count(),
++                    usize::from(enabled)
++                );
++                if let Some(source) = source {
++                    assert!(source.contains(&format!("namespace bern::{name} {{")));
++                    assert!(source.contains("#include \"app_components.inl\""));
++                    assert!(source.contains(&format!("#include \"app_views_{groups}.inl\"")));
++                }
++            }
++            groups += 1;
++        }
++        assert!(groups >= 2);
++        assert_eq!(objects.lines().count(), groups * if frontends.is_empty() { 2 } else { 1 });
++        for component in &app.components {
++            let function = format!("void c_{}(Parent const& p, Ctx const& c)", component.name);
++            assert_eq!(header.matches(&format!("{function};")).count(), 1);
++            assert_eq!(bodies.matches(&format!("{function} {{")).count(), 1);
++        }
++    }
++}
++
+ /// Compile the generated sources on Windows where the Visual Studio C++
+ /// tools are installed. Linking needs the engine library, which `bern
+ /// build` makes; compiling both front ends checks the generator.
+@@ -2543,21 +2672,100 @@ fn content_in_a_window_starts_at_its_top_leading_corner() {
+         .split_once("inline void ToggleFullscreen(")
+         .expect("ToggleFullscreen in bern_ui_windows.inl")
+         .1;
++    let detach = toggle.find("win->window.SetTitleBar(nullptr);").unwrap();
++    let collapse = toggle.find("win->titleBar.Visibility(xaml::Visibility::Collapsed);").unwrap();
+     let disable_title_bar = toggle
+         .find("win->window.ExtendsContentIntoTitleBar(false);")
+         .expect("disable extended title bar before entering FullScreen");
++    assert!(detach < collapse && collapse < disable_title_bar);
++    assert!(toggle.find("FinishInitialChrome(win.get());").unwrap()
++        < toggle.find("ChangeFullscreen(win, false);").unwrap());
+     let enter_fullscreen = toggle
+         .find("app.SetPresenter(AppWindowPresenterKind::FullScreen);")
+         .expect("switch to FullScreen presenter");
+     let leave_fullscreen = toggle
+         .find("app.SetPresenter(AppWindowPresenterKind::Overlapped);")
+         .expect("switch back to Overlapped presenter");
++    let left = &toggle[leave_fullscreen..];
++    assert!(left.find("win->fullscreen.Set(false);").unwrap()
++        < left.find("WindowManager::RestoreTitleBar(*win);").unwrap());
++    assert!(left.find("if (!IsWindowVisible(hwnd)) placement.showCmd = SW_HIDE;").unwrap()
++        < left.find("SetWindowLongPtrW(hwnd, GWL_STYLE, frame)").unwrap());
++    assert!(left.contains("(style & ~WS_OVERLAPPEDWINDOW) | (win->restoreStyle & WS_OVERLAPPEDWINDOW)"));
++    assert!(left.contains("placement.flags &= ~WPF_RESTORETOMAXIMIZED;"));
++    assert!(left.contains("placement.showCmd = SW_SHOWMINNOACTIVE;"));
++    assert!(!left.contains("placement.flags |= WPF_RESTORETOMAXIMIZED;"));
++    assert!(left.find("if (!SetWindowPlacement(hwnd, &placement))").unwrap()
++        < left.find("win->maximizeOnFullscreenRestore = maximizeOnRestore;").unwrap());
++    assert!(windows.contains("visibility == 1 && maximizeOnFullscreenRestore"));
++    let report = windows.split_once("inline void Win::Report()").unwrap().1
++        .split_once("inline void Win::ScheduleReport()").unwrap().0;
++    assert!(left.contains("bool const background = GetForegroundWindow() != hwnd;"));
++    assert!(left.contains("maximizeOnRestore = maximized && (!IsWindowVisible(hwnd) || IsIconic(hwnd) || background)"));
++    assert!(left.contains("else if (background) placement.showCmd = SW_SHOWNOACTIVATE;"));
++    assert!(toggle.contains("SWP_NOACTIVATE | SWP_NOZORDER"));
++    assert!(windows.contains("win->initialPlacement.emplace(width, height);\n    Mount(win, host, page);"));
++    assert!(toggle.contains("ApplyInitialPlacement(win);\n    ChangeFullscreen(win, false);"));
++    assert!(windows.contains("if (firstFrame && win->closed) return win->id;\n    ApplyInitialPlacement(win);"));
++    let pending = left.find("win->maximizeOnFullscreenRestore = std::exchange(win->fullscreenWasMaximized, false);").unwrap();
++    let defer = left.find("if (returnMaximized) RestoreFullscreenPlacement(win);").unwrap();
++    assert!(pending < defer);
++    let minimize = left.find("ShowWindow(hwnd, SW_SHOWMINNOACTIVE);").unwrap();
++    let retry = left.find("wp.showCmd = SW_SHOWMINNOACTIVE;").unwrap();
++    assert!(pending < minimize && minimize < retry && retry < defer);
++    assert!(left[minimize..retry].contains("win->hwnd != hwnd"));
++    assert!(left[minimize..retry].contains("IsWindowVisible(hwnd) && !IsIconic(hwnd)"));
++    assert!(!left[..defer].contains("win->hasFullscreenNormalRect = false;"));
++    assert!(toggle.contains("if (!pending && GetWindowPlacement(hwnd, &wp))"));
++    assert!(report.contains("WindowManager::RestoreFullscreenPlacement(live);"));
++    let resume = windows.split_once("inline void RestoreFullscreenPlacement(").unwrap().1
++        .split_once("namespace StatusArea").unwrap().0;
++    let focus = resume.find("IsIconic(hwnd) || GetForegroundWindow() != hwnd) return;").unwrap();
++    let maximize = resume.find("ShowWindow(hwnd, SW_MAXIMIZE);").unwrap();
++    let restore = resume.find("wp.rcNormalPosition = win->fullscreenNormalRect;").unwrap();
++    assert!(focus < maximize && maximize < restore);
++    assert!(resume[..maximize].contains("win->generation == generation"));
++    assert!(resume[maximize..restore].contains("GetForegroundWindow() != hwnd"));
++    let placed = resume.find("!SetWindowPlacement(hwnd, &wp) || !current()").unwrap();
++    assert!(placed < resume.find("win->hasFullscreenNormalRect = false;").unwrap());
++    assert!(placed < resume.find("win->maximizeOnFullscreenRestore = false;").unwrap());
++    let save = windows.split_once("check->save(ctx, [").unwrap().1
++        .split_once("FinishClose(win, result);").unwrap().0;
++    for check in ["generation = win->generation", "win->closed || win->hiddenReusable || win->generation != generation",
++                  "win->closeAfterSave != ticket", "stale_window", "stale_confirmation"] {
++        assert!(save.contains(check), "missing async save guard: {check}");
++    }
++    assert!(windows.contains("if (!(CellOf(field).Peek() == value)) {\n        ++closeRevision;\n        closeAfterSave.reset();"));
++    assert!(windows.contains("win->closeAfterSave.reset();\n    CloseResult result;"));
+     let restore_after_leave = toggle[leave_fullscreen..]
+         .find("WindowManager::RestoreTitleBar(*win);")
+         .expect("restore title bar after returning to Overlapped");
+     assert!(disable_title_bar < enter_fullscreen);
+     assert!(restore_after_leave > 0);
+     assert!(windows.contains("inline void RestoreTitleBar(Win& win)"));
++    let closing = windows.split_once("inline void FinishClose(").unwrap().1
++        .split_once("inline CloseResult RequestClose(").unwrap().0;
++    let restore_first = closing.find("ChangeFullscreen(win, true);").unwrap();
++    let allow = closing.find("win->allowClose = true;").unwrap();
++    assert!(restore_first < allow && allow < closing.find("CanHideReusable(*win)").unwrap());
++    let revision = closing.find("auto const revision = win->closeRevision;").unwrap();
++    let validate = closing.find("win->closeRevision != revision || win->pending.Peek().has_value()").unwrap();
++    assert!(revision < restore_first && restore_first < validate && validate < allow);
++    assert!(windows.contains("if (win->closeAfterSave == ticket) win->closeAfterSave.reset();"));
++    assert!(closing[..allow].contains("result.outcome = CloseResult::Rejected;"));
++    assert_eq!(windows.matches("FinishClose(win, result);").count(), 3);
++    for part in [
++        "uint8_t size = fullscreen.Peek() ? 2",
++        "win.changingFullscreen || win.fullscreen.Peek()",
++        "if (facts.size == 2 && facts.visibility != 1)",
++        "return f.visibility == 0 && f.size != 2;",
++        "target.changingFullscreen = true;",
++        "target.changingFullscreen = previous;",
++        "if (!IsWindowVisible(hwnd)) placement.showCmd = SW_HIDE;",
++        "IsWindowVisible(hwnd) && !IsIconic(hwnd)",
++    ] {
++        assert!(windows.contains(part), "missing fullscreen handling: {part}");
++    }
+     let restore = windows
+         .split_once("inline void RestoreTitleBar(Win& win) {")
+         .expect("RestoreTitleBar in bern_ui_windows.inl")
+@@ -8434,6 +8642,281 @@ fn winui3_lazy_row_tracks_scrollviewer_viewport_through_ancestor_transitions() {
      );
  }
  
@@ -1244,7 +3012,7 @@ index d814e544..580d0eee 100644
 +    let activate = reveal.find("RevealMountedWindow(current);").unwrap();
 +    let recheck = reveal.find("current->generation != generation").unwrap();
 +    assert!(attach < recheck && recheck < activate);
-+    assert_eq!(reveal.matches("AfterInitialFrame(").count(), 1);
++    assert_eq!(reveal.matches("AfterInitialFrame(").count(), 2);
 +    assert!(!reveal[activate..].contains("AttachInitialPanes"));
 +    assert!(windows.contains("DispatcherQueuePriority::Low, run"));
 +    assert!(windows.contains("CompositionTarget::Rendered(state->token)"));
@@ -1255,6 +3023,38 @@ index d814e544..580d0eee 100644
 +    let session = windows.split_once("inline void Handle(uint64_t request,").unwrap().1;
 +    let attach = session.find("WindowManager::FinishInitialChrome(primary.get());").unwrap();
 +    assert!(attach < session.find("Run(request, index, reader);").unwrap());
++}
++
++#[test]
++fn winui_initial_split_joins_loading_and_rechecks_before_reveal() {
++    let windows = include_str!("../templates/cpp/bern_ui_windows.inl");
++    let loading = windows.split_once("*token = win->root.Loading(").unwrap().1;
++    let loading = loading.split_once("win->initialContentSet = true;").unwrap().0;
++    let finish = loading.find("FinishInitialChrome(current.get(), true);").unwrap();
++    let attach = loading.find("current->AttachInitialPanes();").unwrap();
++    assert!(loading[finish..attach].contains("!current->closed && !current->hiddenReusable && current->generation == generation"));
++    let frame = windows.split_once("inline void AfterInitialFrame(").unwrap().1;
++    let (frame, reveal) = frame.split_once("inline void RevealOnFirstFrame(").unwrap();
++    for guard in [
++        "if (!std::exchange(state->active, false)) return false;",
++        "if (!detach()) return;",
++        "current->closed || current->hiddenReusable || current->generation != generation",
++        "|| !current->hwnd || current->shownOnce) return;",
++        "win->scope->OnDispose([detach] { detach(); });",
++        "DispatcherQueuePriority::Low, run",
++    ] {
++        assert!(frame.contains(guard), "missing frame guard {guard}");
++    }
++    for event in ["Rendering", "Rendered"] {
++        assert!(frame.contains(&format!("CompositionTarget::{event}(state->token);")));
++        assert!(frame.contains(&format!("state->token = media::CompositionTarget::{event}([run]")));
++    }
++    let first = reveal.find("AfterInitialFrame(win, InitialPass::Composed,").unwrap();
++    let guard = reveal.find("if (current->initialSplitClaimed)").unwrap();
++    let next = reveal.find("AfterInitialFrame(current, InitialPass::Arranged, RevealMountedWindow);").unwrap();
++    assert!(first < guard && guard < next);
++    assert!(reveal[next..].contains("else
++            RevealMountedWindow(current);"));
 +}
 +
 +#[test]
@@ -1370,6 +3170,104 @@ index d814e544..580d0eee 100644
  #[test]
  fn status_item_source_template_title_and_panel_generate_for_winui3() {
      let protocol = r#"
+@@ -8946,3 +9429,97 @@ fn modal_dismiss_covers_container_border_smoke_layer_and_escape_without_focusabl
+         );
+     }
+ }
++
++#[test]
++fn quit_waits_for_the_current_save_and_fullscreen_restore() {
++    let windows = include_str!("../templates/cpp/bern_ui_windows.inl");
++    let body = windows.split_once("inline void ContinueQuit() {").unwrap().1;
++    assert!(body.contains("WindowManager::RequestQuit();"));
++    assert!(body.find("ChangeFullscreen(win, true);").unwrap() < body.find("Quit();").unwrap());
++    assert!(body.contains("step->save = target->closeAfterSave;"));
++    assert!(body.contains("if (result.outcome != CloseResult::Closed) return;"));
++    assert!(windows.contains("quitPending->save == ticket"));
++    assert!(windows.contains("quitPending->confirmation == confirmation"));
++    assert!(windows.contains("quitPending->confirmation != pending.id"));
++    assert!(body.contains("step->confirmation = pending->id;"));
++    assert!(windows.contains("quit->confirmation = pending.id;"));
++    assert!(windows.contains("step != quitPending"));
++    assert!(windows.contains("if (waiting) quitPending.reset();"));
++    assert!(windows.contains("NextQuitStep(waiting, result);"));
++    assert!(!windows.contains("if (quitPending) ContinueQuit();"));
++}
++
++#[test]
++fn presentation_timeout_is_scoped_to_one_command_and_generation() {
++    let windows = include_str!("../templates/cpp/bern_ui_windows.inl");
++    let perform = windows.split_once("inline void Win::Perform(").unwrap().1
++        .split_once("namespace WindowManager {").unwrap().0;
++    assert!(perform.contains("auto const id = ++nextPresentation;"));
++    assert!(perform.contains("wait.id == id"));
++    assert!(perform.contains("waits.erase(it);"));
++    assert!(perform.contains("generation != instance"));
++    assert!(!perform.contains("std::move(waits)"));
++    assert!(!perform.contains("waits.clear()"));
++}
++
++#[test]
++fn superseded_or_failed_close_dialog_does_not_lock_a_reopened_window() {
++    let windows = include_str!("../templates/cpp/bern_ui_windows.inl");
++    let close = windows.split_once("inline CloseResult RequestClose(").unwrap().1;
++    let immediate = close.split_once("if (close) FinishClose(win, result);").unwrap().0;
++    assert!(immediate.contains("win->pending.Set(std::nullopt);"));
++    assert!(immediate.contains("DismissDialog(*win);"));
++    let failed = close.split_once("result = co_await dialog.ShowAsync();").unwrap().1
++        .split_once("co_return;").unwrap().0;
++    assert!(failed.contains("win->dialog == dialog && win->dialogConfirmation == pending.id"));
++    assert!(failed.contains("win->dialog = nullptr;"));
++    assert!(failed.contains("win->dialogConfirmation.clear();"));
++    assert!(failed.contains("current && current->id == pending.id"));
++    assert!(failed.contains("ConfirmClose(win, pending.id, 2u,"));
++    assert!(!failed.contains("win->pending.Set(std::nullopt);"));
++    assert!(close.contains("if (!presented || presented->id != pending.id)"));
++    let parked = windows.split_once("win->hiddenReusable = true;").unwrap().1
++        .split_once("win->windowShown.Set(false);").unwrap().0;
++    assert!(parked.contains("win->pending.Set(std::nullopt);"));
++}
++
++#[test]
++fn restore_reapplies_the_declared_frame_before_reuse() {
++    let windows = include_str!("../templates/cpp/bern_ui_windows.inl");
++    let frame = windows.split_once("inline void ApplyBorderlessFrame(Win& win) {").unwrap().1
++        .split_once("inline void RestoreTitleBar(Win& win) {").unwrap();
++    assert!(frame.0.contains("presenter.SetBorderAndTitleBar(false, false);"));
++    assert!(frame.0.contains("presenter.IsAlwaysOnTop(win.alwaysOnTopActive)"));
++    assert!(frame.0.contains("WS_POPUP"));
++    assert!(frame.0.contains("SWP_NOACTIVATE"));
++    assert!(frame.1.contains("ApplyBorderlessFrame(*win);"));
++    let restore = frame.1.split_once("win.titleBar.UpdateLayout();").unwrap().0;
++    assert!(restore.contains("if (def.borderless) {"));
++    assert!(restore.contains("ApplyBorderlessFrame(win);"));
++    assert!(restore.contains("SyncBorderlessResizeRegions(win);"));
++    assert!(restore.contains("if (def.resizable == 3) presenter.IsResizable(false);"));
++}
++
++#[test]
++fn sheet_decisions_share_the_original_native_dialog_and_close_protocol() {
++    let windows = include_str!("../templates/cpp/bern_ui_windows.inl");
++    assert!(windows.contains("SheetConfirmation(dialog, title, sheet->pending.Get());"));
++    assert!(windows.contains("QueueSheetDecision(win, *pending, args.Result());"));
++    let show = windows.split_once("inline winrt::fire_and_forget ShowDialog(").unwrap().1;
++    let guard = show.find("if (win->sheet) {").unwrap();
++    assert!(show.contains("!win->root.IsLoaded()"));
++    assert!(windows.contains("other->owner == owner.get() && other->sheet"));
++    assert!(windows.contains("if (!win->closed && Host::handle) bern_window_closed("));
++    assert!(windows.contains("SheetUnavailable(win, instance, dialog, *opened);"));
++    assert!(show.contains("win->generation != instance || win->sheet != dialog"));
++    assert!(show.contains("!opened && !win->closeRevision && !win->closeAfterSave"));
++    assert!(show.contains("ConfirmClose(win, pending->id, 2u,"));
++    assert!(show.contains("win->owner ? win->owner->root : win->root"));
++    assert!(guard < show.find("dialog.ShowAsync()").unwrap());
++    let post = show.split_once("inline void QueueSheetDecision(").unwrap().1
++        .split_once("using Complete").unwrap().0;
++    assert!(post.contains("Host::Post("));
++    assert!(post.contains("target->generation != instance"));
++    assert!(post.contains("!current || current->id != id"));
++    assert!(post.contains("ConfirmClose(target, id, decision,"));
++}
 diff --git a/crates/bern-backend-winui3/tests/gestures.rs b/crates/bern-backend-winui3/tests/gestures.rs
 index 1f540fe7..626c3c3e 100644
 --- a/crates/bern-backend-winui3/tests/gestures.rs

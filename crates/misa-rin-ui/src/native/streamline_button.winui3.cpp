@@ -185,7 +185,7 @@ inline xaml::UIElement strokeSwitch(Props const& props, Actions const& actions, 
         stopAndHideTip();
     });
 
-    constexpr int64_t kDetailDelayMs = 500;
+    static constexpr int64_t kDetailDelayMs = 500;
     input.AddHandler(xaml::UIElement::PointerEnteredEvent(),
         winrt::box_value(PointerHandler([live, tip, tipDetail, hasTitleText, hasDetailText, inside, expanded, tipTimer, tipToken, stopAndHideTip, relayoutTip](
             winrt::Windows::Foundation::IInspectable const& sender, xaml::Input::PointerRoutedEventArgs const&) {

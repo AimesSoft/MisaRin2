@@ -681,6 +681,8 @@ pub(crate) struct BrushCopy {
     // A spare must not keep the original layer shared after a snapshot ends.
     source: std::sync::Weak<Vec<u32>>,
     scheduled: std::sync::atomic::AtomicBool,
+    #[cfg(target_os = "windows")]
+    finishing: std::sync::atomic::AtomicBool,
     ready: std::sync::OnceLock<Mutex<Vec<u32>>>,
 }
 
@@ -703,7 +705,7 @@ impl BrushCopy {
         };
         self.ready.get_or_init(|| {
             #[cfg(target_os = "windows")]
-            let pixels = windows_brush_copy::copy(&source);
+            let pixels = windows_brush_copy::copy(&source, &self.finishing);
             #[cfg(not(target_os = "windows"))]
             let pixels = source.to_vec();
             Mutex::new(pixels)
@@ -716,6 +718,7 @@ impl BrushCopy {
 #[cfg(target_os = "windows")]
 mod windows_brush_copy {
     use rayon::prelude::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     // processthreadsapi.h: ThreadPowerThrottling in THREAD_INFORMATION_CLASS
     // and the v1 layout of THREAD_POWER_THROTTLING_STATE.
@@ -770,24 +773,44 @@ mod windows_brush_copy {
         }
     }
 
-    pub(super) fn copy(src: &[u32]) -> Vec<u32> {
-        // Large allocations fault on first write. Use at most four chunks,
-        // with at least 512 KiB per full chunk. Let small copies use normal QoS.
-        let chunk = src.len().div_ceil(4).max(131_072);
+    pub(super) fn copy(src: &[u32], finishing: &AtomicBool) -> Vec<u32> {
+        // Four chunks leave bandwidth for the ink and presentation threads.
+        // For layers of 64 MiB and up, check once per STEP pixels whether a
+        // tap has ended and commit is waiting for the remaining pixels.
+        const LARGE: usize = 16_777_216;
+        const STEP: usize = 524_288;
+        const MIN_CHUNK: usize = 131_072;
+        let chunk = src.len().div_ceil(4).max(MIN_CHUNK);
         let mut result = Vec::with_capacity(src.len());
         result.spare_capacity_mut()[..src.len()]
             .par_chunks_mut(chunk)
             .zip_eq(src.par_chunks(chunk))
             .for_each(|(dst, data)| {
-                let _restore = if src.len() >= 16_777_216 {
-                    request_speed()
-                } else {
-                    None
-                };
-                dst.write_copy_of_slice(data);
+                if src.len() < LARGE {
+                    dst.write_copy_of_slice(data);
+                    return;
+                }
+                let _restore = request_speed();
+                let mut offset = 0;
+                // This is just a scheduling hint. OnceLock publishes the data.
+                while offset < data.len() && !finishing.load(Ordering::Relaxed) {
+                    let end = (offset + STEP).min(data.len());
+                    dst[offset..end].write_copy_of_slice(&data[offset..end]);
+                    offset = end;
+                }
+                if offset < data.len() {
+                    let part = (data.len() - offset).div_ceil(4).max(MIN_CHUNK);
+                    dst[offset..]
+                        .par_chunks_mut(part)
+                        .zip_eq(data[offset..].par_chunks(part))
+                        .for_each(|(out, pixels)| {
+                            let _restore = request_speed();
+                            out.write_copy_of_slice(pixels);
+                        });
+                }
             });
-        // SAFETY: zip_eq covers exactly src.len() slots, each initialized
-        // by write_copy_of_slice. A panicking task cannot reach set_len.
+        // SAFETY: the paired chunks and disjoint prefix/suffix cover all
+        // src.len() slots. A panicking task cannot reach set_len.
         unsafe { result.set_len(src.len()) };
         result
     }
@@ -2215,6 +2238,8 @@ impl LiveDocument {
                 Arc::new(BrushCopy {
                     source,
                     scheduled: std::sync::atomic::AtomicBool::new(false),
+                    #[cfg(target_os = "windows")]
+                    finishing: std::sync::atomic::AtomicBool::new(false),
                     ready: std::sync::OnceLock::new(),
                 })
             });
@@ -2298,6 +2323,12 @@ impl LiveDocument {
         }
         #[cfg(not(target_family = "wasm"))]
         {
+            // Only a consumer that needs the entire layer can increase the
+            // copy's parallelism. Moving the pen never waits on this hint.
+            #[cfg(target_os = "windows")]
+            if shared.copy.ready.get().is_none() {
+                shared.copy.finishing.store(true, Ordering::Relaxed);
+            }
             // Never occupy the last pool thread waiting on a queued copy.
             if !shared.copy.scheduled.load(Ordering::Relaxed) {
                 // Offline action replay can complete before a display pull.
@@ -11346,6 +11377,25 @@ mod tests {
         // Explicitly try the abandoned job too, even if it has not run yet.
         discarded.prepare();
         assert!(discarded.ready.get().is_none());
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn shared_brush_copy_preserves_odd_tails_and_transparent_rgb_at_commit() {
+        use std::sync::atomic::AtomicBool;
+
+        // No full-sized chunk divides this layer evenly. Include nonzero
+        // color under zero alpha, which must survive a later undo.
+        let source: Vec<_> = (0..16_777_217u32)
+            .map(|i| i.wrapping_mul(0x91f1_742d))
+            .collect();
+        assert!(source.iter().any(|&p| p != 0 && p >> 24 == 0));
+        for finishing in [false, true] {
+            let mut result = windows_brush_copy::copy(&source, &AtomicBool::new(finishing));
+            assert!(result == source);
+            result[16_777_216] ^= 1;
+            assert_ne!(source[16_777_216], result[16_777_216]);
+        }
     }
 
     #[cfg(not(target_family = "wasm"))]

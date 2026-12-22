@@ -276,7 +276,7 @@ pub fn desktop_workspace_body(
                     in_app_menu_bar(app: app, windows: windows)
                     Divider
                 }
-                document_tab_bar(app: app)
+                document_tab_bar(app: app, windows: windows)
                 Divider
                 if app.panels.layout == WorkspaceLayout::Floating {
                     tool_options_bar(app: app)
@@ -431,6 +431,8 @@ pub fn tablet_workspace(
                     Row(gap: 4, padding_x: 6, padding_y: 0, height: 32, align: center) {
                         if !window.fullscreen {
                             WindowButtons(edge: leading)
+                        } else if window.menu_bar && !app.is_macos {
+                            exit_fullscreen_button(windows: windows)
                         }
                         tablet_document_tab_bar(app: app)
                         Tooltip(
@@ -630,7 +632,11 @@ pub fn phone_workspace(
                         ) {
                             compact_main_menu(app: app, windows: windows)
                         }
-                        Text(content: app.document_title, style: caption, bold: true, lines: 1)
+                        if window.fullscreen && window.menu_bar && !app.is_macos {
+                            exit_fullscreen_button(windows: windows)
+                        } else {
+                            Text(content: app.document_title, style: caption, bold: true, lines: 1)
+                        }
                         Spacer
                         Tooltip(
                             content: tr! {

@@ -812,6 +812,7 @@ pub struct ActiveBatch {
 pub struct StrokeRecordMeta {
     pub brush_id: Option<String>,
     pub stabilizer_strength: Option<f64>,
+    pub stabilizer_curve: Option<u8>,
     pub streamline_strength: Option<f64>,
     pub spray_mode: Option<String>,
     pub smudge_strength: Option<f64>,
@@ -844,6 +845,9 @@ pub struct ActionsRuntime {
     pub is_recording: bool,
     pub recording_action_id: String,
     pub is_replaying: bool,
+    /// Flow and curve revision apply only to the recorded down packet.
+    /// A paused action can still accept live input.
+    pub(crate) replay_smoothing: Option<(bool, u8)>,
     pub active_playback: Option<ActivePlayback>,
     pub active_batch: Option<ActiveBatch>,
     pub panel_open_revision: i64,
@@ -886,6 +890,7 @@ impl ActionsRuntime {
             is_recording: false,
             recording_action_id: String::new(),
             is_replaying: false,
+            replay_smoothing: None,
             active_playback: None,
             active_batch: None,
             panel_open_revision: 0,
@@ -2298,6 +2303,7 @@ impl ActionsRuntime {
                 erase,
                 brush_id: meta.brush_id,
                 stabilizer_strength: meta.stabilizer_strength,
+                stabilizer_curve: meta.stabilizer_curve,
                 streamline_strength: meta.streamline_strength,
                 spray_mode: meta.spray_mode,
                 smudge_strength: meta.smudge_strength,
@@ -3616,6 +3622,7 @@ fn execute_single_step(core: &mut CoreState, action_name: &str, step: &ActionSte
             erase,
             brush_id,
             stabilizer_strength,
+            stabilizer_curve,
             streamline_strength,
             spray_mode,
             smudge_strength,
@@ -3629,6 +3636,7 @@ fn execute_single_step(core: &mut CoreState, action_name: &str, step: &ActionSte
             let meta = StrokeRecordMeta {
                 brush_id: brush_id.clone(),
                 stabilizer_strength: *stabilizer_strength,
+                stabilizer_curve: *stabilizer_curve,
                 streamline_strength: *streamline_strength,
                 spray_mode: spray_mode.clone(),
                 smudge_strength: *smudge_strength,
@@ -5715,7 +5723,6 @@ impl CoreState {
         let prev_stylus_pressure = self.prefs.stylus_pressure_enabled;
         let prev_sim_pressure = self.prefs.simulate_pen_pressure;
         let prev_stab = self.prefs.stroke_stabilizer_strength;
-        let prev_stream = self.prefs.streamline_strength;
         let prev_spray_mode = self.prefs.spray_mode;
         let prev_smudge_strength = self.prefs.smudge_strength;
         let prev_smudge_softness = self.prefs.smudge_softness;
@@ -5735,7 +5742,6 @@ impl CoreState {
         };
         self.prefs.stroke_stabilizer_strength =
             meta.stabilizer_strength.unwrap_or(0.0).clamp(0.0, 1.0);
-        self.prefs.streamline_strength = meta.streamline_strength.unwrap_or(0.0).clamp(0.0, 1.0);
         self.prefs.stylus_pressure_enabled = true;
         self.prefs.simulate_pen_pressure = false;
 
@@ -5816,6 +5822,12 @@ impl CoreState {
 
         let mut ts = 0.0_f64;
         let first = points[0];
+        // A recorded stroke carries the actual flow used when drawn. Keep both
+        // the user's optional-feature switch and their saved strength untouched.
+        let previous = self.actions.replay_smoothing.replace((
+            meta.streamline_strength.unwrap_or(0.0) > 0.0,
+            meta.stabilizer_curve.unwrap_or(0),
+        ));
         let _ = self.handle_pointer_event_detailed(
             POINTER_DOWN,
             first.x,
@@ -5827,6 +5839,7 @@ impl CoreState {
             0,
             ts,
         );
+        self.actions.replay_smoothing = previous;
         // Match live stabilization at high report rates, including coalesced
         // timestamps. Untimed legacy strokes and other tools retain the 4 ms floor.
         let timed_brush = matches!(tool, CanvasTool::Pen | CanvasTool::Eraser)
@@ -5894,7 +5907,6 @@ impl CoreState {
         self.prefs.stylus_pressure_enabled = prev_stylus_pressure;
         self.prefs.simulate_pen_pressure = prev_sim_pressure;
         self.prefs.stroke_stabilizer_strength = prev_stab;
-        self.prefs.streamline_strength = prev_stream;
         self.prefs.spray_mode = prev_spray_mode;
         self.prefs.smudge_strength = prev_smudge_strength;
         self.prefs.smudge_softness = prev_smudge_softness;
@@ -6599,9 +6611,11 @@ mod tests {
         let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
         let shared = engine.shared_core();
         for (tool, strength, flow, untimed, moves) in [
+            (CanvasTool::Pen, 0.0, 1.0, false, 80),
             (CanvasTool::Pen, 0.20, 0.0, false, 80),
             (CanvasTool::Pen, 0.53, 1.0, false, 80),
             (CanvasTool::Eraser, 0.04, 0.0, false, 80),
+            (CanvasTool::Eraser, 0.52, 1.0, false, 80),
             (CanvasTool::Pen, 0.20, 0.0, true, 80),
             (CanvasTool::Pen, 0.52, 0.0, false, 640),
             (CanvasTool::Eraser, 0.20, 1.0, false, 640),
@@ -6671,9 +6685,20 @@ mod tests {
                 let mut core = shared.lock().unwrap();
                 core.actions = ActionsRuntime::load(&dir);
                 let action = core.actions.find_action_mut(&id).unwrap();
-                let ActionStepKind::BrushStroke { points, .. } = &mut action.steps[0].kind else {
+                let ActionStepKind::BrushStroke {
+                    points,
+                    stabilizer_curve,
+                    stabilizer_strength,
+                    ..
+                } = &mut action.steps[0].kind
+                else {
                     panic!("missing recorded stroke");
                 };
+                assert_eq!(*stabilizer_strength, Some(strength));
+                assert_eq!(
+                    *stabilizer_curve,
+                    Some(misa_rin_creative::StrokeStabilizer::CURVE_VERSION)
+                );
                 assert_eq!(points.len(), moves as usize + 1);
                 if untimed {
                     // A legacy action can omit every dt_ms. Its historical cadence is 4 ms.
@@ -6686,7 +6711,8 @@ mod tests {
             assert!(direct != before);
             blank(&mut engine);
             engine.set_stabilizer_pct(17.0).unwrap();
-            engine.play_action(id).unwrap();
+            engine.set_streamline_pct(37.0).unwrap();
+            engine.play_action(id.clone()).unwrap();
             assert!(engine.state().actions.last_error.is_empty());
             assert_eq!(engine.state().tools.stabilizer_pct, 17);
             let replay = pixels();
@@ -6694,6 +6720,49 @@ mod tests {
                 direct == replay,
                 "{tool:?} at {strength} / {flow} changed during replay"
             );
+
+            if untimed {
+                // A missing curve revision has a different meaning from missing
+                // packet timings. Check the legacy branch on this same stroke.
+                let set_curve = |revision| {
+                    let mut core = shared.lock().unwrap();
+                    let action = core.actions.find_action_mut(&id).unwrap();
+                    let ActionStepKind::BrushStroke {
+                        stabilizer_curve, ..
+                    } = &mut action.steps[0].kind
+                    else {
+                        unreachable!()
+                    };
+                    *stabilizer_curve = revision;
+                };
+                set_curve(None);
+                blank(&mut engine);
+                engine.play_action(id.clone()).unwrap();
+                assert!(engine.state().actions.last_error.is_empty());
+                assert!(
+                    pixels() != direct,
+                    "unversioned stroke must use the original response"
+                );
+                set_curve(Some(misa_rin_creative::StrokeStabilizer::CURVE_VERSION));
+            }
+
+            blank(&mut engine);
+            engine
+                .set_optional_feature("streamline".into(), false)
+                .unwrap();
+            engine.play_action(id).unwrap();
+            assert!(engine.state().actions.last_error.is_empty());
+            assert!(
+                direct == pixels(),
+                "{tool:?} at {strength} / {flow} changed with flow hidden"
+            );
+            assert!(!engine.state().tools.streamline_enabled);
+            assert_eq!(engine.state().tools.stabilizer_pct, 17);
+            assert!(shared.lock().unwrap().actions.replay_smoothing.is_none());
+            engine
+                .set_optional_feature("streamline".into(), true)
+                .unwrap();
+            assert_eq!(engine.state().tools.streamline_pct, 37);
         }
         drop(shared);
         drop(engine);
@@ -7517,6 +7586,7 @@ mod tests {
                             erase: false,
                             brush_id: None,
                             stabilizer_strength: None,
+                            stabilizer_curve: None,
                             streamline_strength: None,
                             spray_mode: None,
                             smudge_strength: None,

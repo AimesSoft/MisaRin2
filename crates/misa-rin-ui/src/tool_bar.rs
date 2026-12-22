@@ -4,6 +4,7 @@
 //! crisp single-column left tool rail (52px, 32×32 cells) with foreground/background color controls,
 //! plus homologous iPad (50px) and iPhone (46px) tool rails.
 
+use crate::AppWindows;
 use crate::panels::{brush_quick_panel, brush_quick_panel_props};
 use crate::state::StudioDraft;
 use bern::prelude::*;
@@ -455,6 +456,27 @@ pub fn document_global_actions(app: misarin::Client, bar_height: f64) -> impl Vi
     }
 }
 
+/// A unified Windows menu is inside the title bar and disappears in fullscreen.
+/// Keep the way back in the document strip, reachable with just the pen.
+#[component]
+pub fn exit_fullscreen_button(windows: AppWindows) -> impl View {
+    ui! {
+        Button(
+            id: exit_fullscreen,
+            label: tr! {
+                "zh-Hans" => "退出全屏",
+                "zh-Hant" => "退出全螢幕",
+                "en" => "Exit Fullscreen",
+                "ja" => "フルスクリーンを終了",
+                "ko" => "전체 화면 종료"
+            },
+            height: 24,
+            prominence: plain,
+            variant: topbar_doc_action,
+        ) => windows.main.toggle_fullscreen()
+    }
+}
+
 /// Desktop document tab & global action strip:
 /// - macOS: lifted into the system traffic-light bar (`WindowButtons(edge: leading)` inset)
 /// - Windows / Linux: compact 30px strip directly beneath the native horizontal `MenuBar`
@@ -462,23 +484,29 @@ pub fn document_global_actions(app: misarin::Client, bar_height: f64) -> impl Vi
 /// - Middle: clean empty `Spacer` window drag region
 /// - Right: document-level actions (`撤销`, `重做`, `Divider`, `保存`, sharp outlined `导出`)
 #[component]
-pub fn document_tab_bar(app: misarin::Client) -> impl View {
+pub fn document_tab_bar(app: misarin::Client, windows: AppWindows) -> impl View {
     ui! {
         if app.is_macos {
-            document_tab_bar_row(app: app, bar_height: 32.0)
+            document_tab_bar_row(app: app, windows: windows, bar_height: 32.0)
         } else {
-            document_tab_bar_row(app: app, bar_height: 30.0)
+            document_tab_bar_row(app: app, windows: windows, bar_height: 30.0)
         }
     }
 }
 
 #[component(cached)]
-pub fn document_tab_bar_row(app: misarin::Client, bar_height: f64) -> impl View {
+pub fn document_tab_bar_row(
+    app: misarin::Client,
+    windows: AppWindows,
+    bar_height: f64,
+) -> impl View {
     ui! {
         Stack(variant: tab_strip, height: bar_height) {
             Row(gap: 0, padding_x: 0, padding_y: 0, height: bar_height, align: center) {
                 if !window.fullscreen {
                     WindowButtons(edge: leading)
+                } else if window.menu_bar && !app.is_macos {
+                    exit_fullscreen_button(windows: windows)
                 }
 
                 document_tab_items(app: app, tab_height: bar_height)

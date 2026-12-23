@@ -2,7 +2,7 @@
 //! only the remaining Hermite spans and the predicted tip are drawn for a frame.
 use super::{
     ActiveStrokeSession, BrushDrawParams, CoreState, CubicSmoothSample, LiveDocument,
-    MonotonicInstant, Point2, StrokeStabilizer,
+    MonotonicInstant, Point2,
 };
 use std::ops::Range;
 
@@ -84,50 +84,30 @@ impl PacketClock {
             (self.elapsed_ms / self.packets).max(1.0)
         }
     }
+
+    fn steady_interval(&self) -> f64 {
+        if self.packets > 0.0 {
+            (self.elapsed_ms / self.packets).clamp(1.0, 140.0)
+        } else {
+            4.0
+        }
+    }
 }
 
 #[derive(Clone)]
 pub(crate) struct LiveStreamline {
     points: Vec<CubicSmoothSample>,
     fixed: usize,
-    // The three vertices shared by adjacent Hermite spans can be reused as
-    // soon as their full fitting windows are closed. Indexed around fixed.
-    sealed: Option<[Point2; 3]>,
     zoom: f64,
-    radius_ms: f64,
-    stabilize: bool,
-    streamline: bool,
-    pixel: bool,
     arrival: MonotonicInstant,
     clock: PacketClock,
 }
 
 impl LiveStreamline {
-    #[cfg(test)]
-    fn new(zoom: f64) -> Self {
-        Self::with_radius(zoom, 0.0, true, false)
-    }
-
-    pub(super) fn with_radius(zoom: f64, radius: f64, streamline: bool, pixel: bool) -> Self {
-        // Both controls shape one fit of the raw samples. No second pass on a
-        // lagging output. Leave the original streamline-only window unchanged.
-        let radius_ms = if streamline && radius > 0.0 {
-            // Normalize the support of the C4 kernel to the effective smoothing
-            // of the 44 ms local regression before combining the two widths.
-            radius.hypot(1.55 * WINDOW_MS)
-        } else if streamline {
-            WINDOW_MS
-        } else {
-            radius
-        };
+    pub(super) fn new(zoom: f64) -> Self {
         Self {
-            radius_ms,
-            stabilize: radius > 0.0,
-            streamline,
-            pixel,
             points: Vec::new(),
             fixed: 0,
-            sealed: None,
             zoom: zoom.clamp(0.05, 64.0),
             arrival: MonotonicInstant::now(),
             clock: PacketClock::default(),
@@ -136,6 +116,10 @@ impl LiveStreamline {
 
     pub(super) fn packet_interval(&mut self, raw_ms: f64) -> f64 {
         self.clock.step(raw_ms)
+    }
+
+    pub(super) fn steady_interval(&self) -> f64 {
+        self.clock.steady_interval()
     }
 
     pub(super) fn update_contact(&mut self, sample: CubicSmoothSample) {
@@ -167,9 +151,8 @@ impl LiveStreamline {
             }
         }
         // Cover local regression correction (<= 12/zoom), streamline prediction
-        // ahead (<= 20/zoom or 4/zoom), and Hermite cubic arm bulge (<= seg/3).
-        let ahead = if self.stabilize { 4.0 } else { 20.0 };
-        let extra_margin = (ahead + 12.0) / self.zoom + max_seg / 3.0;
+        // ahead (<= 20/zoom), and Hermite cubic arm bulge (<= seg/3).
+        let extra_margin = (20.0 + 12.0) / self.zoom + max_seg / 3.0;
         core.stroke_samples_may_touch_canvas(session, params, &self.points, extra_margin)
     }
 
@@ -218,50 +201,34 @@ impl LiveStreamline {
         }
     }
 
-    fn fitted(&self, i: usize, stabilizer: &StrokeStabilizer) -> CubicSmoothSample {
-        if !self.stabilize {
-            return self.fit(i);
-        }
-        let pos = match self.sealed {
-            Some(saved) if i + 1 >= self.fixed && i <= self.fixed + 1 => saved[i + 1 - self.fixed],
-            _ => stabilizer.fitted_point(i, self.radius_ms, self.zoom, self.streamline),
-        };
-        CubicSmoothSample {
-            pos,
-            ..self.points[i]
-        }
-    }
-
     fn stable_end(&self) -> usize {
         let mut end = self.fixed;
         let latest = self.points.last().unwrap().timestamp_ms;
-        while end + 3 < self.points.len()
-            && self.points[end + 2].timestamp_ms + self.radius_ms < latest
+        while end + 3 < self.points.len() && self.points[end + 2].timestamp_ms + WINDOW_MS < latest
         {
             end += 1;
         }
         end
     }
 
-    fn advance(&mut self, end: usize) -> usize {
+    fn advance(&mut self, end: usize) {
         self.fixed = end;
         if end < 2 {
-            return 0;
+            return;
         }
         // The first tangent needs knot end-1, and its first time weight needs
         // one sample outside the left edge of that knot's fitting window.
-        let earliest = self.points[end - 1].timestamp_ms - self.radius_ms;
+        let earliest = self.points[end - 1].timestamp_ms - WINDOW_MS;
         let remove = self
             .points
             .partition_point(|p| p.timestamp_ms <= earliest)
             .saturating_sub(1);
         self.points.drain(..remove);
         self.fixed -= remove;
-        remove
     }
 
     fn prediction(&self, age_ms: f64) -> Option<CubicSmoothSample> {
-        if !self.streamline || self.points.len() < 2 || age_ms >= PREDICTION_LIFETIME_MS {
+        if self.points.len() < 2 || age_ms >= PREDICTION_LIFETIME_MS {
             return None;
         }
         let end = *self.points.last()?;
@@ -276,8 +243,7 @@ impl LiveStreamline {
         if !(1.0..=40.0).contains(&ms) || length < 0.3 || end.pressure <= 0.0 {
             return None;
         }
-        let ahead = if self.stabilize { 4.0 } else { 20.0 };
-        let fraction = (10.0 / ms).min(ahead / length) * (1.0 - age_ms / PREDICTION_LIFETIME_MS);
+        let fraction = (10.0 / ms).min(20.0 / length) * (1.0 - age_ms / PREDICTION_LIFETIME_MS);
         Some(CubicSmoothSample {
             pos: end.pos.add(delta.scale(fraction)),
             ..end
@@ -309,38 +275,15 @@ impl LiveStreamline {
         session: &mut ActiveStrokeSession,
         range: Range<usize>,
         params: BrushDrawParams,
-    ) -> [Point2; 3] {
+    ) {
         debug_assert!(!range.is_empty());
         let last = self.points.len() - 1;
-        let tail = if self.stabilize && range.len() >= 32 && core.active_doc().in_brush_preview() {
-            session
-                .stabilizer
-                .fitted_tail(self.fixed, self.radius_ms, self.zoom, self.streamline)
-        } else {
-            Vec::new()
-        };
-        let tail_start = self.points.len() - tail.len();
-        let sample = |i: usize, stabilizer: &StrokeStabilizer| {
-            if i >= tail_start && i > self.fixed + 1 {
-                CubicSmoothSample {
-                    pos: tail[i - tail_start],
-                    ..self.points[i]
-                }
-            } else {
-                self.fitted(i, stabilizer)
-            }
-        };
-        let mut a = sample(range.start.saturating_sub(1), &session.stabilizer);
-        let mut b = sample(range.start, &session.stabilizer);
-        let mut c = sample(range.start + 1, &session.stabilizer);
+        let mut a = self.fit(range.start.saturating_sub(1));
+        let mut b = self.fit(range.start);
+        let mut c = self.fit(range.start + 1);
         let hollow = session.begin_hollow_batch(params);
         for i in range {
-            let d = sample((i + 2).min(last), &session.stabilizer);
-            if self.pixel && !self.streamline {
-                core.draw_segment_with_residual(session, b.pos, c.pos, b.radius, c.radius, params);
-                (a, b, c) = (b, c, d);
-                continue;
-            }
+            let d = self.fit((i + 2).min(last));
             let arm = b.pos.distance(c.pos) / 3.0;
             let c1 = b.pos.add(self.tangent(a.pos, b.pos, c.pos).scale(arm));
             let c2 = c.pos.sub(self.tangent(b.pos, c.pos, d.pos).scale(arm));
@@ -348,7 +291,6 @@ impl LiveStreamline {
             (a, b, c) = (b, c, d);
         }
         core.finish_hollow_batch(session, params, hollow);
-        [a.pos, b.pos, c.pos]
     }
 }
 
@@ -364,58 +306,24 @@ impl CoreState {
         }
         let mut line = session.streamline.take().unwrap();
         if line.points.is_empty() {
-            let first = self.stroke_smoother.smooth_previous.unwrap();
-            if line.stabilize {
-                session
-                    .stabilizer
-                    .start_with_pressure(first.pos, first.pressure);
-            }
-            line.points.push(first);
+            line.points
+                .push(self.stroke_smoother.smooth_previous.unwrap());
         }
-        let previous = *line.points.last().unwrap();
-        if line.stabilize {
-            session.stabilizer.push_point(
-                sample.pos,
-                sample.pressure,
-                sample.timestamp_ms - previous.timestamp_ms,
-            );
-        }
-        self.stroke_smoother.smooth_older = Some(previous);
+        self.stroke_smoother.smooth_older = line.points.last().copied();
         self.stroke_smoother.smooth_previous = Some(sample);
         line.points.push(sample);
         line.arrival = MonotonicInstant::now();
-        // Virtual contacts replayed for one frame already have an explicit
-        // final draw. Collect them first when sample size is independent of
-        // the previously stamped distance and index. Pixel segments consume
-        // live pressure state, so keep their original order.
-        let defer = line.stabilize
-            && self.active_doc().in_brush_preview()
-            && !line.pixel
-            && !params.smudge_enabled
-            && !params.is_hollow_active(session.is_erase)
-            && session
-                .brush_dynamics
-                .size
-                .sensors
-                .iter()
-                .all(|s| s.sensor == misa_rin_engine::brush_math::DynamicsSensorId::Pressure);
         let may_touch =
             !self.active_doc().in_brush_preview() && line.may_touch_canvas(self, session, params);
-        let end = if defer { line.fixed } else { line.stable_end() };
+        let end = line.stable_end();
         if end > line.fixed {
-            let sealed = line.draw(self, session, line.fixed..end, params);
-            if line.stabilize {
-                line.sealed = Some(sealed);
-            }
+            line.draw(self, session, line.fixed..end, params);
             if self.active_doc().in_brush_preview() {
                 // A provisional batch is discarded at the end of this frame.
                 // Avoid sliding its whole sample array for every contact.
                 line.fixed = end;
             } else {
-                let removed = line.advance(end);
-                if line.stabilize && removed != 0 {
-                    session.stabilizer.discard_prefix(removed);
-                }
+                line.advance(end);
             }
         }
         session.last_point = sample.pos;
@@ -590,15 +498,17 @@ impl CoreState {
         let continuous = session.pressure_source.enabled()
             && !params.snap_to_pixel
             && !params.is_hollow_active(session.is_erase);
+        let tip_r = preview_tip_radius(params);
+        let widened = continuous && session.last_radius < tip_r;
         if continuous {
-            session.last_radius = session.last_radius.max(preview_tip_radius(params));
+            session.last_radius = session.last_radius.max(tip_r);
         }
         let actual = session.last_mapped_pressure;
         if continuous && awaiting_pressure {
             session.last_radius = session.last_radius.max(0.75);
             session.last_mapped_pressure = actual.max(0.05);
         }
-        let force = continuous && (session.dab_index == 0 || awaiting_pressure);
+        let force = continuous && (session.dab_index == 0 || awaiting_pressure || widened);
         self.flush_stroke_end_stamp(session, params, force);
         session.last_mapped_pressure = actual;
     }

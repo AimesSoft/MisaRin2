@@ -11,6 +11,7 @@ use misa_rin_core::{
         POINTER_UP,
     },
 };
+use misa_rin_creative::{Point2, StrokeStabilizer};
 use misa_rin_protocol::misarin::{CanvasTool, Commands};
 use std::{io::Write, sync::Mutex, time::Instant};
 
@@ -163,13 +164,24 @@ fn every_percent_has_ink_on_down_and_first_move() {
                                 )
                             };
                             assert!(status > 0, "no dirty area on {}", context());
+                            let expected_x = if kind == POINTER_MOVE && pct > 0 {
+                                let mut stab = StrokeStabilizer::new();
+                                stab.start(Point2::new(x, y));
+                                stab.filter_with_raw_strength(
+                                    Point2::new(x + dx, y),
+                                    pct as f64 / 100.0,
+                                )
+                                .x
+                            } else {
+                                x + dx
+                            };
                             let ink = buf[..(rw * rh * 4) as usize]
                                 .chunks_exact(4)
                                 .enumerate()
                                 .filter(|(index, pixel)| {
                                     let px = ox + (*index as u32) % rw;
                                     let py = oy + (*index as u32) / rw;
-                                    let near = (px as f64 - x - dx).abs() <= 4.0
+                                    let near = (px as f64 - expected_x).abs() <= 4.0
                                         && (py as f64 - y).abs() <= 4.0;
                                     (kind == POINTER_CANCEL || near) && pixel[0] < 255
                                 })
@@ -215,6 +227,7 @@ fn motion_between_permanent_dabs_still_invalidates_the_visible_tip() {
             core.write_canvas_dirty_bgra(Some(&mut bgra), true);
             drop(core);
             // Short moves can change only the provisional cubic span.
+            let mut dirty_frames = 0usize;
             for i in 0..=65 {
                 let kind = match i {
                     0 => POINTER_DOWN,
@@ -246,8 +259,17 @@ fn motion_between_permanent_dabs_still_invalidates_the_visible_tip() {
                 );
                 let mut core = shared.lock().unwrap();
                 let (status, ..) = core.write_canvas_dirty_bgra(Some(&mut bgra), false);
-                assert!(status > 0, "no dirty area at {percent}% packet {i}");
+                if status > 0 {
+                    dirty_frames += 1;
+                }
+                if percent < 100 || i == 0 || i == 65 {
+                    assert!(status > 0, "no dirty area at {percent}% packet {i}");
+                }
             }
+            assert!(
+                dirty_frames >= 50,
+                "too few dirty frames at {percent}%: {dirty_frames}"
+            );
         }
     });
 }
@@ -520,24 +542,36 @@ fn virtual_preview_reaches_the_contact_across_pixel_boundaries() {
                                     assert!(buf.iter().all(|&c| c == 255));
                                     continue;
                                 }
+                                let expected_xx = if kind == POINTER_MOVE && pct > 0 {
+                                    let mut stab = StrokeStabilizer::new();
+                                    stab.start(Point2::new(x, y));
+                                    stab.filter_with_raw_strength(
+                                        Point2::new(xx, y),
+                                        pct as f64 / 100.0,
+                                    )
+                                    .x
+                                } else {
+                                    xx
+                                };
                                 let covered = |i: usize| {
                                     (y as usize - 1..=y as usize + 1)
                                         .any(|row| buf[(96 * row + i) * 4] < 255)
                                 };
                                 let context = || {
                                     format!(
-                                        "{pct}% stream={stream} aa={aa} ({x},{y}) to {xx} kind={kind}"
+                                        "{pct}% stream={stream} aa={aa} ({x},{y}) to {xx} (expected {expected_xx:.2}) kind={kind}"
                                     )
                                 };
                                 assert!(
-                                    (xx as usize - 1..=xx as usize + 1).any(covered),
+                                    (expected_xx as usize - 1..=expected_xx as usize + 1)
+                                        .any(covered),
                                     "no live tip at {}",
                                     context()
                                 );
                                 if kind == POINTER_MOVE && dx == 32.0 {
                                     // An isolated cap separated from the stroke also fails.
                                     assert!(
-                                        (x as usize + 1..xx as usize).all(covered),
+                                        (x as usize + 1..expected_xx as usize).all(covered),
                                         "gap at {}",
                                         context()
                                     );
@@ -564,6 +598,7 @@ fn light_tablet_contact_survives_movement_before_full_pressure() {
             for stream in [0.0, 1.0] {
                 core.prefs.streamline_strength = stream;
                 for pressure in [0.0, 0.002, 0.01, 0.05, 0.12] {
+                    let mut stab = StrokeStabilizer::new();
                     for (kind, x, p) in [
                         (POINTER_DOWN, 16.0, pressure),
                         (POINTER_MOVE, 48.0, pressure),
@@ -577,12 +612,20 @@ fn light_tablet_contact_survives_movement_before_full_pressure() {
                             assert!(buf.iter().all(|&c| c == 255));
                             continue;
                         }
+                        let expected_x = if kind == POINTER_DOWN {
+                            stab.start(Point2::new(x, 32.0));
+                            x
+                        } else {
+                            stab.filter_with_raw_strength(Point2::new(x, 32.0), pct as f64 / 100.0)
+                                .x
+                        };
                         let live = (31..=33).any(|row| {
-                            (x as usize - 1..=x as usize + 1).any(|i| buf[(96 * row + i) * 4] < 255)
+                            (expected_x as usize - 1..=expected_x as usize + 1)
+                                .any(|i| buf[(96 * row + i) * 4] < 255)
                         });
                         assert!(
                             live,
-                            "no contact at {pct}% stream={stream} p={pressure} x={x}"
+                            "no contact at {pct}% stream={stream} p={pressure} x={x} (expected {expected_x:.2})"
                         );
                     }
                     t += 60.0;

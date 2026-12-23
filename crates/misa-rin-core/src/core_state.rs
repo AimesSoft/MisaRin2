@@ -11853,22 +11853,16 @@ impl CoreState {
                 session.masked_custom_mask = cached_masked_custom_mask;
                 session.pattern_raster = cached_pattern_raster;
                 session.tile_undo_active = tile_undo_started;
-                let (streamline, curve) = self.actions.replay_smoothing.unwrap_or((
-                    self.appearance_tuning.feature_streamline
-                        && self.prefs.streamline_strength > 0.0,
-                    StrokeStabilizer::CURVE_VERSION,
-                ));
-                let stabilizer = self.prefs.stroke_stabilizer_strength;
-                if matches!(tool, CanvasTool::Pen | CanvasTool::Eraser)
-                    && (streamline || stabilizer > 0.0001)
-                {
-                    let radius = StrokeStabilizer::radius_ms_for_curve(stabilizer, curve);
-                    session.streamline = Some(LiveStreamline::with_radius(
-                        self.active_doc().view_zoom,
-                        radius,
-                        streamline,
-                        params.snap_to_pixel,
-                    ));
+                let streamline = self
+                    .actions
+                    .replay_smoothing
+                    .map(|(enabled, _)| enabled)
+                    .unwrap_or(
+                        self.appearance_tuning.feature_streamline
+                            && self.prefs.streamline_strength > 0.0,
+                    );
+                if matches!(tool, CanvasTool::Pen | CanvasTool::Eraser) && streamline {
+                    session.streamline = Some(LiveStreamline::new(self.active_doc().view_zoom));
                 }
                 session.last_tilt_x = tilt_x;
                 session.last_tilt_y = tilt_y;
@@ -12460,6 +12454,37 @@ impl CoreState {
                     self.stroke_smoother.pending_mouse_pos = None;
                 }
 
+                let (stabilized, stab_pressure) = if session.pending_start_stamp
+                    && pos.distance(session.anchor_point) < 0.05
+                {
+                    // Preserve live stationary pressure ramps without smoothing against
+                    // a zero-pressure pointerdown placeholder.
+                    (pos, pressure.clamp(0.0, 1.0))
+                } else {
+                    if session.pending_start_stamp
+                        && (session.start_raw_pressure <= 0.001
+                            || ((session.start_raw_pressure - 0.5).abs() < 0.015
+                                && raw_pressure > 0.001
+                                && raw_pressure < 0.48))
+                    {
+                        // Seed initial stabilizer pressure from the first real pressure sample
+                        // rather than dragging a bogus 0.0 / 0.5 pointerdown placeholder.
+                        session
+                            .stabilizer
+                            .start_with_pressure(session.anchor_point, pressure.clamp(0.0, 1.0));
+                    }
+                    session.stabilizer.filter_with_pressure_and_raw_strength(
+                        pos,
+                        pressure,
+                        self.prefs.stroke_stabilizer_strength,
+                    )
+                };
+                // Global perspective ruler snapping when perspective guide is active.
+                let target = self
+                    .active_doc_mut()
+                    .perspective
+                    .snap_stroke_point(stabilized, Some(session.anchor_point));
+
                 let raw_dt = timestamp_ms - session.last_timestamp_ms;
                 let advanced = raw_dt.is_finite() && raw_dt > 0.05;
                 if advanced {
@@ -12485,12 +12510,6 @@ impl CoreState {
                 let sample_ts = self.stroke_smoother.effective_ts_ms;
 
                 let view_zoom = self.active_doc().view_zoom;
-                // Fit the snapped trajectory once, after pressure and timing have been resolved.
-                let target = self
-                    .active_doc_mut()
-                    .perspective
-                    .snap_stroke_point(pos, Some(session.anchor_point));
-
                 let canvas_rot = self.active_doc().view_rotation_deg;
                 let cur_speed = session.speed_smoother.next_speed(
                     target.x * view_zoom,
@@ -12506,7 +12525,11 @@ impl CoreState {
                 };
 
                 let (target_r, sample_pressure) = if session.pressure_source.enabled() {
-                    let effective_p = {
+                    let effective_p = if self.prefs.stroke_stabilizer_strength > 0.0001 {
+                        // Stabilizer already smoothed position & pressure in lockstep.
+                        session.smoothed_stylus_pressure = Some(stab_pressure);
+                        stab_pressure
+                    } else {
                         // Distance- & gradient-adaptive hardware pressure filter (distance-domain
                         // smoothing): stays ultra-responsive for normal continuous pressure curves while
                         // unfolding abrupt single-frame pressure cliffs (e.g. rapid flick / nib-switch
@@ -12605,6 +12628,10 @@ impl CoreState {
                                 crate::native_bridge::bump_pixel_revision();
                             }
                             session.smoothed_stylus_pressure = Some(pressure.clamp(0.0, 1.0));
+                            session.stabilizer.start_with_pressure(
+                                session.anchor_point,
+                                pressure.clamp(0.0, 1.0),
+                            );
                             session.last_radius = target_r;
                             session.prev_control_radius = target_r;
                             if let Some(prev) = self.stroke_smoother.smooth_previous.as_mut() {
@@ -13577,7 +13604,11 @@ impl CoreState {
                 } else {
                     let up_dt = timestamp_ms - session.last_timestamp_ms;
                     let dt_fallback = if let Some(line) = session.streamline.as_mut() {
-                        line.packet_interval(up_dt)
+                        if self.prefs.stroke_stabilizer_strength > 0.0001 {
+                            line.steady_interval()
+                        } else {
+                            line.packet_interval(up_dt)
+                        }
                     } else if self.stroke_smoother.last_valid_dt_ms > 0.0 {
                         self.stroke_smoother.last_valid_dt_ms.max(1.0)
                     } else {

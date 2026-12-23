@@ -6722,8 +6722,7 @@ mod tests {
             );
 
             if untimed {
-                // A missing curve revision has a different meaning from missing
-                // packet timings. Check the legacy branch on this same stroke.
+                // Legacy actions without `stabilizer_curve` must still deserialize and replay cleanly.
                 let set_curve = |revision| {
                     let mut core = shared.lock().unwrap();
                     let action = core.actions.find_action_mut(&id).unwrap();
@@ -6740,8 +6739,8 @@ mod tests {
                 engine.play_action(id.clone()).unwrap();
                 assert!(engine.state().actions.last_error.is_empty());
                 assert!(
-                    pixels() != direct,
-                    "unversioned stroke must use the original response"
+                    pixels() == direct,
+                    "unversioned stroke should replay cleanly with restored stabilizer"
                 );
                 set_curve(Some(misa_rin_creative::StrokeStabilizer::CURVE_VERSION));
             }

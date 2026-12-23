@@ -47,6 +47,39 @@ pub struct PluginMenuManifest {
     pub menu: Option<String>,
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct PluginModelManifest {
+    pub id: String,
+    #[serde(default)]
+    pub label: String,
+    pub asset_rel_path: String,
+    #[serde(default)]
+    pub meta_rel_path: String,
+    #[serde(default)]
+    pub default: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct PluginScene3dModelOption {
+    pub id: String,
+    pub label: String,
+    pub asset_rel_path: String,
+    pub meta_rel_path: String,
+}
+
+/// Normalize a plugin-relative asset path for comparison (forward slashes, no leading `./` or `assets/`).
+pub fn normalize_plugin_asset_rel(raw: &str) -> String {
+    let mut s = raw.trim().replace('\\', "/");
+    while let Some(rest) = s.strip_prefix("./") {
+        s = rest.to_string();
+    }
+    if let Some(rest) = s.strip_prefix("assets/") {
+        rest.to_string()
+    } else {
+        s
+    }
+}
+
 pub fn normalize_target_menu(raw: Option<&str>) -> &'static str {
     match raw.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
         Some("file") => "file",
@@ -118,6 +151,8 @@ pub struct PluginManifest {
     #[serde(default)]
     pub menus: Vec<PluginMenuManifest>,
     #[serde(default)]
+    pub models: Vec<PluginModelManifest>,
+    #[serde(default)]
     pub i18n: BTreeMap<String, LocalizedPluginMeta>,
     #[serde(default)]
     pub brush_i18n: Option<String>,
@@ -164,6 +199,12 @@ impl PluginManifest {
 
     pub(crate) fn localized_i18n_media_caption(&self, src: &str, locale: &str) -> Option<&str> {
         find_localized_field(&self.i18n, locale, |m| lookup_media_caption_in_meta(m, src))
+    }
+
+    pub(crate) fn localized_i18n_model_label(&self, model_id: &str, locale: &str) -> Option<&str> {
+        find_localized_field(&self.i18n, locale, |m| {
+            m.models.get(model_id).map(String::as_str)
+        })
     }
 
     pub fn localized_title(&self, locale: &str) -> &str {
@@ -302,6 +343,7 @@ struct LoadedPlugin {
     source: PluginSource,
     root_dir: Option<PathBuf>,
     assets_vfs: Option<Arc<HashMap<String, Vec<u8>>>>,
+    scene3d_models: Vec<PluginModelManifest>,
     brush_lang_json: Option<Vec<u8>>,
     entry_source: String,
     icon_url: MediaSource,
@@ -961,6 +1003,41 @@ impl PluginManager {
             }
         }
         None
+    }
+
+    /// Return cached switchable 3D models exposed by a plugin (manifest `models` or auto-discovered `.glb` files),
+    /// with labels localized for `locale` and zero per-frame disk I/O.
+    pub fn list_scene3d_models(
+        &self,
+        plugin_id: &str,
+        locale: &str,
+    ) -> Vec<PluginScene3dModelOption> {
+        let Some(plugin) = self.plugins.iter().find(|p| p.manifest.id == plugin_id) else {
+            return Vec::new();
+        };
+        plugin
+            .scene3d_models
+            .iter()
+            .map(|m| {
+                let label = plugin
+                    .manifest
+                    .localized_i18n_model_label(&m.id, locale)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .or_else(|| {
+                        let trimmed = m.label.trim();
+                        (!trimmed.is_empty()).then(|| trimmed.to_string())
+                    })
+                    .unwrap_or_else(|| m.id.clone());
+                PluginScene3dModelOption {
+                    id: m.id.clone(),
+                    label,
+                    asset_rel_path: m.asset_rel_path.clone(),
+                    meta_rel_path: m.meta_rel_path.clone(),
+                }
+            })
+            .collect()
     }
 
     pub fn is_enabled(&self, plugin_id: &str) -> bool {
@@ -2399,11 +2476,14 @@ fn scan_plugin_dir(
             })
             .and_then(|p| std::fs::read(&p).ok());
 
+        let scene3d_models = discover_plugin_scene3d_models(&manifest, Some(&dir), None);
+
         out.push(LoadedPlugin {
             manifest,
             source: source.clone(),
             root_dir: Some(dir),
             assets_vfs: None,
+            scene3d_models,
             brush_lang_json,
             entry_source,
             icon_url,
@@ -2652,12 +2732,15 @@ fn load_plugin_and_files_from_zip_bytes(
         Some(Arc::new(assets_map))
     };
 
+    let scene3d_models = discover_plugin_scene3d_models(&manifest, None, assets_vfs.as_deref());
+
     Ok((
         LoadedPlugin {
             manifest,
             source: PluginSource::User,
             root_dir: None,
             assets_vfs,
+            scene3d_models,
             brush_lang_json,
             entry_source,
             icon_url,
@@ -2668,6 +2751,227 @@ fn load_plugin_and_files_from_zip_bytes(
         },
         extracted_files,
     ))
+}
+
+fn read_meta_display_name(bytes: &[u8]) -> Option<String> {
+    let val: Value = serde_json::from_slice(bytes).ok()?;
+    val.get("name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn collect_glb_rel_paths_in_dir(base: &Path, dir: &Path, out: &mut Vec<String>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name();
+        if name.to_string_lossy().starts_with('.') {
+            continue;
+        }
+        if path.is_dir() {
+            collect_glb_rel_paths_in_dir(base, &path, out);
+        } else if path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("glb"))
+        {
+            if let Ok(rel) = path.strip_prefix(base) {
+                let rel_str = rel.to_string_lossy().replace('\\', "/");
+                if !rel_str.is_empty() {
+                    out.push(rel_str);
+                }
+            }
+        }
+    }
+}
+
+fn discover_plugin_scene3d_models(
+    manifest: &PluginManifest,
+    root_dir: Option<&Path>,
+    assets_vfs: Option<&HashMap<String, Vec<u8>>>,
+) -> Vec<PluginModelManifest> {
+    let has_asset = |rel: &str| -> bool {
+        let trimmed = normalize_plugin_asset_rel(rel);
+        if trimmed.is_empty()
+            || trimmed
+                .split('/')
+                .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+        {
+            return false;
+        }
+        if let Some(vfs) = assets_vfs {
+            if vfs.contains_key(&trimmed) || vfs.contains_key(&format!("assets/{trimmed}")) {
+                return true;
+            }
+        }
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(dir) = root_dir {
+            if dir.join("assets").join(&trimmed).is_file() {
+                return true;
+            }
+        }
+        false
+    };
+
+    let read_small_asset = |rel: &str| -> Option<Vec<u8>> {
+        let trimmed = normalize_plugin_asset_rel(rel);
+        if trimmed.is_empty()
+            || trimmed
+                .split('/')
+                .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+        {
+            return None;
+        }
+        if let Some(vfs) = assets_vfs {
+            if let Some(b) = vfs
+                .get(&trimmed)
+                .or_else(|| vfs.get(&format!("assets/{trimmed}")))
+            {
+                return Some(b.clone());
+            }
+        }
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(dir) = root_dir {
+            let candidate = dir.join("assets").join(&trimmed);
+            if candidate.is_file() {
+                return std::fs::read(candidate).ok();
+            }
+        }
+        None
+    };
+
+    // 1. Prefer explicit `models` declared in `pack.json`.
+    if !manifest.models.is_empty() {
+        let mut out = Vec::new();
+        for m in &manifest.models {
+            if !has_asset(&m.asset_rel_path) {
+                continue;
+            }
+            let asset_norm = normalize_plugin_asset_rel(&m.asset_rel_path);
+            let meta_rel = if !m.meta_rel_path.trim().is_empty() {
+                let norm = normalize_plugin_asset_rel(&m.meta_rel_path);
+                if has_asset(&norm) {
+                    format!("assets/{norm}")
+                } else {
+                    String::new()
+                }
+            } else {
+                let stem = asset_norm.strip_suffix(".glb").unwrap_or(&asset_norm);
+                let guess = format!("{stem}_meta.json");
+                if has_asset(&guess) {
+                    format!("assets/{guess}")
+                } else {
+                    String::new()
+                }
+            };
+            let id = if !m.id.trim().is_empty() {
+                m.id.trim().to_string()
+            } else {
+                Path::new(&asset_norm)
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("model")
+                    .to_string()
+            };
+            let label = if !m.label.trim().is_empty() {
+                m.label.trim().to_string()
+            } else if !meta_rel.is_empty() {
+                read_small_asset(&meta_rel)
+                    .as_deref()
+                    .and_then(read_meta_display_name)
+                    .unwrap_or_else(|| id.clone())
+            } else {
+                id.clone()
+            };
+            out.push(PluginModelManifest {
+                id,
+                label,
+                asset_rel_path: format!("assets/{asset_norm}"),
+                meta_rel_path: meta_rel,
+                default: m.default,
+            });
+        }
+        if !out.is_empty() {
+            return out;
+        }
+    }
+
+    // 2. Fallback: auto-discover `.glb` files in `assets/` (works for existing v2.0.0 packs too).
+    let mut glbs = Vec::new();
+    if let Some(vfs) = assets_vfs {
+        for key in vfs.keys() {
+            let norm = normalize_plugin_asset_rel(key);
+            if norm.to_ascii_lowercase().ends_with(".glb") && !glbs.contains(&norm) {
+                glbs.push(norm);
+            }
+        }
+    }
+    #[cfg(not(target_family = "wasm"))]
+    if let Some(dir) = root_dir {
+        let assets_dir = dir.join("assets");
+        if assets_dir.is_dir() {
+            let mut disk_glbs = Vec::new();
+            collect_glb_rel_paths_in_dir(&assets_dir, &assets_dir, &mut disk_glbs);
+            for rel in disk_glbs {
+                if !glbs.contains(&rel) {
+                    glbs.push(rel);
+                }
+            }
+        }
+    }
+
+    // Put classic anime head first when present so default ordering stays intuitive.
+    glbs.sort_by(|a, b| {
+        let a_pri = if a.to_ascii_lowercase().contains("anime_female_head") {
+            0u8
+        } else {
+            1u8
+        };
+        let b_pri = if b.to_ascii_lowercase().contains("anime_female_head") {
+            0u8
+        } else {
+            1u8
+        };
+        a_pri.cmp(&b_pri).then_with(|| a.cmp(b))
+    });
+
+    glbs.into_iter()
+        .enumerate()
+        .map(|(idx, rel)| {
+            let stem = rel.strip_suffix(".glb").unwrap_or(&rel);
+            let id = Path::new(&rel)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("model")
+                .to_string();
+            let guess_meta = format!("{stem}_meta.json");
+            let meta_rel = if has_asset(&guess_meta) {
+                format!("assets/{guess_meta}")
+            } else {
+                String::new()
+            };
+            let label = if !meta_rel.is_empty() {
+                read_small_asset(&meta_rel)
+                    .as_deref()
+                    .and_then(read_meta_display_name)
+                    .unwrap_or_else(|| id.clone())
+            } else {
+                id.clone()
+            };
+            PluginModelManifest {
+                id,
+                label,
+                asset_rel_path: format!("assets/{rel}"),
+                meta_rel_path: meta_rel,
+                default: idx == 0,
+            }
+        })
+        .collect()
 }
 
 pub fn sanitize_brush_pack_id(raw: &str) -> String {

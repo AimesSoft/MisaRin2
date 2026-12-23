@@ -11305,6 +11305,17 @@ impl misarin::Commands for MisaRinEngine {
         })
     }
 
+    fn scene3d_switch_plugin_model(
+        &mut self,
+        asset_rel_path: String,
+        meta_rel_path: String,
+    ) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            core.scene3d_switch_plugin_model(&asset_rel_path, &meta_rel_path)
+                .map_err(|e| CommandError::new("scene3d_switch_model_failed", e))
+        })
+    }
+
     fn scene3d_set_orbit_mode(&mut self, enabled: bool) -> Result<(), CommandError> {
         self.with_core(false, |core| {
             core.scene3d_set_orbit_mode(enabled);
@@ -13127,6 +13138,12 @@ fn dispatch_plugin_cli_on_core(
                 &str_param("layer_name"),
             )
             .map(|id| json!({ "ok": true, "layer_id": id })),
+        "misarin.scene3d_switch_plugin_model" => core
+            .scene3d_switch_plugin_model(
+                &str_param("asset_rel_path"),
+                &str_param("meta_rel_path"),
+            )
+            .map(|()| json!({ "ok": true })),
         "misarin.scene3d_set_orbit_mode" => {
             core.scene3d_set_orbit_mode(bool_param("enabled", false));
             Ok(json!({ "ok": true }))

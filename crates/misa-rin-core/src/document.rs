@@ -3003,7 +3003,13 @@ impl LiveDocument {
                             || a.record.transform != b.record.transform
                             || a.record.parent_id != b.record.parent_id
                     });
-            let need_gbuffer = scene_graph_changed
+            let asset_changed = s3d.asset_id != delta.meta.asset_id
+                || s3d.plugin_id != delta.meta.plugin_id
+                || s3d.asset_rel_path != delta.meta.asset_rel_path
+                || s3d.asset_sha256 != delta.meta.asset_sha256
+                || s3d.missing_asset != delta.meta.missing_asset;
+            let need_gbuffer = asset_changed
+                || scene_graph_changed
                 || params_require_gbuffer_rebuild(&s3d.params, &delta.meta.params);
             let paint_stack_changed = s3d.paint_layers.len() != delta.meta.paint_layers.len()
                 || s3d
@@ -3017,6 +3023,21 @@ impl LiveDocument {
                             || !Arc::ptr_eq(&a.pixels, &b.pixels)
                     });
 
+            std::mem::swap(&mut s3d.asset_id, &mut delta.meta.asset_id);
+            std::mem::swap(&mut s3d.plugin_id, &mut delta.meta.plugin_id);
+            std::mem::swap(&mut s3d.asset_rel_path, &mut delta.meta.asset_rel_path);
+            std::mem::swap(&mut s3d.asset_sha256, &mut delta.meta.asset_sha256);
+            std::mem::swap(
+                &mut s3d.asset_display_name,
+                &mut delta.meta.asset_display_name,
+            );
+            std::mem::swap(&mut s3d.embedded_glb, &mut delta.meta.embedded_glb);
+            std::mem::swap(
+                &mut s3d.embedded_meta_json,
+                &mut delta.meta.embedded_meta_json,
+            );
+            std::mem::swap(&mut s3d.asset, &mut delta.meta.asset);
+            std::mem::swap(&mut s3d.missing_asset, &mut delta.meta.missing_asset);
             std::mem::swap(&mut s3d.params, &mut delta.meta.params);
             std::mem::swap(&mut s3d.paint_layers, &mut delta.meta.paint_layers);
             std::mem::swap(

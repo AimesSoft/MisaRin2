@@ -1954,3 +1954,188 @@ fn scene3d_v2_lt_conversion_vector_lines_tone_and_undo() {
         .unwrap();
     assert!(restored_line.is_vector && restored_line.vector_stroke_count > 0);
 }
+
+#[test]
+fn scene3d_anime_head_plugin_default_and_workbench_model_switch_with_undo() {
+    let msr_path = plugin_repo_root().join("dist/anime-head-3d-2.1.0.msr");
+    if !msr_path.is_file() {
+        eprintln!(
+            "skipping test: packaged plugin not found at {}",
+            msr_path.display()
+        );
+        return;
+    }
+    let _cli_lock = CLI_HOST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = SCENE3D_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = temp_dir("head-default-and-switch");
+    let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+    let _cli_reg = engine.install_in_process_cli_host();
+
+    engine.new_canvas(320, 320).unwrap();
+    engine
+        .install_plugin_from_path(msr_path.to_string_lossy().into_owned())
+        .expect("install anime-head-3d v2.1.0");
+
+    // 1. 默认参考入口应加载二次元人头，并在工作台暴露两个可切换模型
+    engine
+        .invoke_plugin_menu(
+            "anime-head-3d".into(),
+            "insert_head_reference".into(),
+            "{}".into(),
+        )
+        .expect("invoke default reference menu");
+    assert!(
+        wait_until(&mut engine, Duration::from_secs(6), |e| {
+            e.state().active_layer_is_3d
+        }),
+        "默认入口应插入 3D 人头图层"
+    );
+
+    let st_default = engine.state().active_scene3d.clone();
+    assert!(st_default.active);
+    assert!(
+        st_default.has_view_morphs,
+        "默认人头应恢复为二次元 6×7 视角形变人头，当前: {} ({})",
+        st_default.asset_display_name, st_default.asset_rel_path
+    );
+    assert!(st_default.has_model_switcher);
+    assert_eq!(st_default.model_options.len(), 2);
+    assert_eq!(st_default.model_options[0].id, "anime_female_head");
+    assert!(st_default.model_options[0].active);
+    assert_eq!(st_default.model_options[1].id, "cleanroom_head_v2");
+    assert!(!st_default.model_options[1].active);
+
+    let pixels_anime: Vec<u32> = {
+        let core = engine.shared_core();
+        let guard = core.lock().unwrap();
+        (*guard.active_doc().selected_layer().unwrap().pixels).clone()
+    };
+
+    // 2. 在工作台一键切换至净室九风格人头
+    let alt = st_default.model_options[1].clone();
+    engine
+        .scene3d_switch_plugin_model(alt.asset_rel_path.clone(), alt.meta_rel_path.clone())
+        .expect("switch to cleanroom head");
+
+    let st_switched = engine.state().active_scene3d.clone();
+    assert!(st_switched.has_style_morphs);
+    assert!(!st_switched.model_options[0].active);
+    assert!(st_switched.model_options[1].active);
+
+    let pixels_cleanroom: Vec<u32> = {
+        let core = engine.shared_core();
+        let guard = core.lock().unwrap();
+        (*guard.active_doc().selected_layer().unwrap().pixels).clone()
+    };
+    assert_ne!(
+        pixels_anime, pixels_cleanroom,
+        "切换人头模型后画布渲染像素应立即更新"
+    );
+
+    // 3. Undo / Redo 完整支持模型切换
+    engine.undo().unwrap();
+    let st_undone = engine.state().active_scene3d.clone();
+    assert!(st_undone.has_view_morphs);
+    assert!(st_undone.model_options[0].active);
+    assert!(!st_undone.model_options[1].active);
+
+    engine.redo().unwrap();
+    let st_redone = engine.state().active_scene3d.clone();
+    assert!(st_redone.has_style_morphs);
+    assert!(!st_redone.model_options[0].active);
+    assert!(st_redone.model_options[1].active);
+
+    // 4. 保存 `.rin` 并在新引擎中重载，保持切换后的模型状态
+    let rin_path = dir.join("switched_head.rin");
+    engine
+        .save_project_as(rin_path.to_string_lossy().into_owned())
+        .expect("save switched head .rin");
+    drop(engine);
+
+    let mut engine2 = MisaRinEngine::with_user_data_dir(Some(dir));
+    engine2
+        .open_file(rin_path.to_string_lossy().into_owned())
+        .expect("reopen switched head .rin");
+    let st_reloaded = engine2.state().active_scene3d.clone();
+    assert!(st_reloaded.active);
+    assert!(st_reloaded.has_style_morphs);
+    assert!(st_reloaded.has_model_switcher);
+    assert!(st_reloaded.model_options[1].active);
+}
+
+#[test]
+fn scene3d_legacy_plugin_without_models_manifest_auto_discovers_variants() {
+    require_head_plugin_assets!();
+    let cleanroom_glb = anime_head_assets_dir().join("cleanroom_head_v2.glb");
+    let cleanroom_meta = anime_head_assets_dir().join("cleanroom_head_v2_meta.json");
+    if !cleanroom_glb.is_file() || !cleanroom_meta.is_file() {
+        eprintln!("skipping test: cleanroom head assets not found");
+        return;
+    }
+    let _guard = SCENE3D_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = temp_dir("legacy-auto-discover");
+    let msr_path = dir.join("legacy-head-2.0.0.msr");
+    {
+        let file = fs::File::create(&msr_path).unwrap();
+        let mut zw = zip::ZipWriter::new(file);
+        let opts = zip::write::SimpleFileOptions::default();
+        let pack_json = r#"{
+  "schema_version": 1,
+  "id": "legacy-head-3d",
+  "name": "旧版人头插件",
+  "version": "2.0.0",
+  "main": "main.js",
+  "permissions": ["canvas.scene3d"]
+}"#;
+        zw.start_file("pack.json", opts).unwrap();
+        zw.write_all(pack_json.as_bytes()).unwrap();
+        zw.start_file("main.js", opts).unwrap();
+        zw.write_all(b"function onMenuAction() {}").unwrap();
+        zw.start_file("assets/anime_female_head.glb", opts).unwrap();
+        zw.write_all(&fs::read(anime_head_glb_path()).unwrap())
+            .unwrap();
+        zw.start_file("assets/anime_female_head_meta.json", opts)
+            .unwrap();
+        zw.write_all(&fs::read(anime_head_meta_path()).unwrap())
+            .unwrap();
+        zw.start_file("assets/cleanroom_head_v2.glb", opts).unwrap();
+        zw.write_all(&fs::read(&cleanroom_glb).unwrap()).unwrap();
+        zw.start_file("assets/cleanroom_head_v2_meta.json", opts)
+            .unwrap();
+        zw.write_all(&fs::read(&cleanroom_meta).unwrap()).unwrap();
+        zw.finish().unwrap();
+    }
+
+    let mut engine = MisaRinEngine::with_user_data_dir(Some(dir));
+    engine.new_canvas(256, 256).unwrap();
+    engine
+        .install_plugin_from_path(msr_path.to_string_lossy().into_owned())
+        .expect("install legacy head plugin");
+    engine
+        .scene3d_insert_layer_from_plugin(
+            "legacy-head-3d".into(),
+            "assets/cleanroom_head_v2.glb".into(),
+            "assets/cleanroom_head_v2_meta.json".into(),
+            "旧版默认层".into(),
+        )
+        .expect("insert cleanroom head from legacy plugin");
+
+    let st = engine.state().active_scene3d.clone();
+    assert!(st.has_model_switcher);
+    assert_eq!(st.model_options.len(), 2);
+    assert_eq!(
+        st.model_options[0].asset_rel_path, "assets/anime_female_head.glb",
+        "自动扫描兜底应优先把二次元人头排在第一位"
+    );
+    assert!(st.model_options[1].active);
+
+    engine
+        .scene3d_switch_plugin_model(
+            st.model_options[0].asset_rel_path.clone(),
+            st.model_options[0].meta_rel_path.clone(),
+        )
+        .expect("switch legacy plugin to anime head");
+    let st2 = engine.state().active_scene3d.clone();
+    assert!(st2.has_view_morphs);
+    assert!(st2.model_options[0].active);
+}

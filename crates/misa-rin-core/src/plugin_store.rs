@@ -274,6 +274,8 @@ pub struct LocalizedPluginMeta {
     pub menus: BTreeMap<String, String>,
     #[serde(default)]
     pub media: BTreeMap<String, String>,
+    #[serde(default)]
+    pub models: BTreeMap<String, String>,
 }
 
 pub fn parse_plugin_locale(raw: &str) -> Option<&'static str> {

@@ -1531,6 +1531,20 @@ pub mod misarin {
         pub sz: f64,
     }
 
+    /// Summary of a switchable 3D model variant exposed by a 3D plugin.
+    #[value]
+    pub struct Scene3dModelOption {
+        #[content]
+        pub id: String,
+        #[content]
+        pub label: String,
+        #[content]
+        pub asset_rel_path: String,
+        #[content]
+        pub meta_rel_path: String,
+        pub active: bool,
+    }
+
     /// Mirrored state of the currently active 3D layer (for canvas floating HUD & controls).
     #[value]
     pub struct ActiveScene3dState {
@@ -1539,6 +1553,10 @@ pub mod misarin {
         pub layer_id: String,
         #[content]
         pub asset_display_name: String,
+        #[content]
+        pub asset_rel_path: String,
+        pub has_model_switcher: bool,
+        pub model_options: Vec<Scene3dModelOption>,
         pub missing_asset: bool,
         #[content]
         pub missing_plugin_id: String,
@@ -5019,6 +5037,12 @@ pub mod misarin {
             asset_rel_path: String,
             meta_rel_path: String,
             layer_name: String,
+        ) -> Result<(), CommandError>;
+        /// Hot-swap the active 3D layer's primary model to another `.glb` asset within the same plugin.
+        fn scene3d_switch_plugin_model(
+            &mut self,
+            asset_rel_path: String,
+            meta_rel_path: String,
         ) -> Result<(), CommandError>;
         /// Toggle 3D floating toolbar orbit mode (`true` = orbit/pan/zoom camera, `false` = paint).
         #[idempotent]

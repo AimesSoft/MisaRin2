@@ -539,6 +539,37 @@ fn scene3d_inspector_panel(app: misarin::Client, #[session] draft: StudioDraft) 
                 }
                 Divider
 
+                if app.active_scene3d.has_model_switcher {
+                    Column(gap: 4, padding_x: 10, padding_y: 6) {
+                        Text(
+                            content: tr! { "zh-Hans" => "模型", "zh-Hant" => "模型", "en" => "Model", "ja" => "モデル", "ko" => "모델" },
+                            style: caption,
+                            bold: true,
+                            lines: 1,
+                        )
+                        Flow(gap: 4) {
+                            ForEach(items: app.active_scene3d.model_options, key: id) |opt| {
+                                if opt.active {
+                                    Button(
+                                        id: s3d_model_opt_on,
+                                        label: opt.label,
+                                        height: 22,
+                                        variant: view_toggle_active,
+                                    ) => app.scene3d_switch_plugin_model(opt.asset_rel_path, opt.meta_rel_path)
+                                } else {
+                                    Button(
+                                        id: s3d_model_opt_off,
+                                        label: opt.label,
+                                        height: 22,
+                                        variant: sharp_micro,
+                                    ) => app.scene3d_switch_plugin_model(opt.asset_rel_path, opt.meta_rel_path)
+                                }
+                            }
+                        }
+                    }
+                    Divider
+                }
+
                 ScrollView(indicators: hidden) {
                     Column(gap: 10, padding_x: 10, padding_y: 8) {
                         match draft.scene3d_tab {

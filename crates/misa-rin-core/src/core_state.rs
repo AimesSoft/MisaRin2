@@ -17605,10 +17605,20 @@ impl CoreState {
         let active_layer_is_text = active_layer.map(|l| l.is_text).unwrap_or(false);
         let active_layer_is_3d = active_layer.map(|l| l.is_3d).unwrap_or(false);
         let is_zh = self.last_ui_language.starts_with("zh") || self.last_ui_language.is_empty();
+        let plugin_locale = if self.last_ui_language.is_empty() {
+            self.plugins.locale()
+        } else {
+            self.last_ui_language.as_str()
+        };
         let active_scene3d = doc
             .selected_layer()
             .and_then(|l| {
                 l.scene_3d.as_deref().map(|s| {
+                    let plugin_models = s
+                        .plugin_id
+                        .as_deref()
+                        .map(|pid| self.plugins.list_scene3d_models(pid, plugin_locale))
+                        .unwrap_or_default();
                     s.build_active_state(
                         &l.id,
                         self.scene3d_orbit_mode,
@@ -17621,6 +17631,7 @@ impl CoreState {
                         &self.scene3d_quad_view_urls,
                         self.scene3d_gizmo_mode,
                         self.scene3d_templates.clone(),
+                        plugin_models,
                     )
                 })
             })

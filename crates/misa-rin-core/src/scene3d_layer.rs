@@ -18,13 +18,14 @@ use misa_rin_creative::{
 };
 use misa_rin_formats::rin::{CanvasScene3dData, CanvasScene3dPaintLayer};
 use misa_rin_protocol::misarin::{
-    ActiveScene3dState, Scene3dCameraPresetSummary, Scene3dNodeSummary,
+    ActiveScene3dState, Scene3dCameraPresetSummary, Scene3dModelOption, Scene3dNodeSummary,
     Scene3dPaintSublayerSummary, Scene3dTemplateSummary,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::document::{SavedTile, UNDO_TILE_SIZE};
+use crate::plugin_manager::{PluginScene3dModelOption, normalize_plugin_asset_rel};
 
 /// 默认 3D 自绘子层 UV 贴图分辨率（2048×2048）。
 pub const DEFAULT_SCENE3D_PAINT_RESOLUTION: u32 = 2048;
@@ -804,9 +805,18 @@ pub struct Scene3dGizmoDragSession {
     pub moved: bool,
 }
 
-/// 3D 图层元信息、子层结构与多节点场景图快照（供轻量 `Scene3dMetaDelta` 撤销/重做使用，内部像素 `Arc` 零拷贝）。
+/// 3D 图层元信息、资产绑定、子层结构与多节点场景图快照（供轻量 `Scene3dMetaDelta` 撤销/重做使用，内部像素与资产均 `Arc` 零拷贝）。
 #[derive(Clone)]
 pub struct Scene3dMetaSnapshot {
+    pub asset_id: String,
+    pub plugin_id: Option<String>,
+    pub asset_rel_path: Option<String>,
+    pub asset_sha256: Option<String>,
+    pub asset_display_name: String,
+    pub embedded_glb: Option<Arc<Vec<u8>>>,
+    pub embedded_meta_json: Option<Arc<Vec<u8>>>,
+    pub asset: Option<Arc<Scene3dAsset>>,
+    pub missing_asset: bool,
     pub params: Scene3dRenderParams,
     pub paint_layers: Vec<Scene3dPaintSublayer>,
     pub active_paint_layer_id: String,
@@ -991,6 +1001,15 @@ impl Scene3dLayerState {
 
     pub fn meta_snapshot(&self) -> Scene3dMetaSnapshot {
         Scene3dMetaSnapshot {
+            asset_id: self.asset_id.clone(),
+            plugin_id: self.plugin_id.clone(),
+            asset_rel_path: self.asset_rel_path.clone(),
+            asset_sha256: self.asset_sha256.clone(),
+            asset_display_name: self.asset_display_name.clone(),
+            embedded_glb: self.embedded_glb.clone(),
+            embedded_meta_json: self.embedded_meta_json.clone(),
+            asset: self.asset.clone(),
+            missing_asset: self.missing_asset,
             params: self.params.clone(),
             paint_layers: self.paint_layers.clone(),
             active_paint_layer_id: self.active_paint_layer_id.clone(),
@@ -1715,6 +1734,7 @@ impl Scene3dLayerState {
         quad_view_urls: &[MediaSource; 4],
         gizmo_mode: Scene3dGizmoMode,
         templates: Vec<Scene3dTemplateSummary>,
+        plugin_models: Vec<PluginScene3dModelOption>,
     ) -> ActiveScene3dState {
         let paint_layers = self
             .paint_layers
@@ -1841,10 +1861,34 @@ impl Scene3dLayerState {
         let facial_features_json =
             serde_json::to_string(&self.params.facial_features).unwrap_or_default();
 
+        let current_rel_norm = self
+            .asset_rel_path
+            .as_deref()
+            .map(normalize_plugin_asset_rel)
+            .unwrap_or_default();
+        let model_options: Vec<Scene3dModelOption> = plugin_models
+            .into_iter()
+            .map(|opt| {
+                let opt_norm = normalize_plugin_asset_rel(&opt.asset_rel_path);
+                let active = !current_rel_norm.is_empty() && opt_norm == current_rel_norm;
+                Scene3dModelOption {
+                    id: opt.id,
+                    label: opt.label,
+                    asset_rel_path: opt.asset_rel_path,
+                    meta_rel_path: opt.meta_rel_path,
+                    active,
+                }
+            })
+            .collect();
+        let has_model_switcher = model_options.len() > 1;
+
         ActiveScene3dState {
             active: true,
             layer_id: layer_id.to_string(),
             asset_display_name: self.asset_display_name.clone(),
+            asset_rel_path: self.asset_rel_path.clone().unwrap_or_default(),
+            has_model_switcher,
+            model_options,
             missing_asset: self.missing_asset,
             missing_plugin_id: if self.missing_asset {
                 self.plugin_id.clone().unwrap_or_default()
@@ -1964,6 +2008,9 @@ pub fn empty_active_scene3d_state(
         active: false,
         layer_id: String::new(),
         asset_display_name: String::new(),
+        asset_rel_path: String::new(),
+        has_model_switcher: false,
+        model_options: Vec::new(),
         missing_asset: false,
         missing_plugin_id: String::new(),
         orbit_mode,
@@ -2436,6 +2483,133 @@ impl crate::core_state::CoreState {
         self.schedule_thumbnail_refresh();
         self.status_notice = format!("已插入 3D 图层: {final_layer_name}");
         Ok(layer_id)
+    }
+
+    /// 在 3D 工作台内热切换当前 3D 图层的主模型到同一插件内的另一个 `.glb` 资产，
+    /// 保留当前镜头、光照、参考线与自绘 UV 子层，并写入可撤销/重做的轻量快照。
+    pub fn scene3d_switch_plugin_model(
+        &mut self,
+        asset_rel_path: &str,
+        meta_rel_path: &str,
+    ) -> Result<(), String> {
+        let layer_id = self.require_editable_active_scene3d_layer()?;
+        let target_asset_rel = asset_rel_path.trim();
+        if target_asset_rel.is_empty() {
+            return Err("目标模型路径不能为空".to_string());
+        }
+
+        let (plugin_id, current_rel, before) = {
+            let doc = self.active_doc();
+            let idx = doc.layer_index(&layer_id).ok_or("未找到 3D 图层")?;
+            let s3d = doc.layers[idx]
+                .scene_3d
+                .as_deref()
+                .ok_or("图层不是 3D 图层")?;
+            let pid = s3d
+                .plugin_id
+                .clone()
+                .filter(|s| !s.trim().is_empty())
+                .ok_or("当前 3D 图层不是插件模型，无法在插件内切换")?;
+            (pid, s3d.asset_rel_path.clone(), s3d.meta_snapshot())
+        };
+
+        let target_norm = normalize_plugin_asset_rel(target_asset_rel);
+        if current_rel
+            .as_deref()
+            .is_some_and(|cur| normalize_plugin_asset_rel(cur) == target_norm)
+        {
+            return Ok(());
+        }
+
+        let glb_bytes = self
+            .plugins
+            .read_plugin_asset_bytes(&plugin_id, target_asset_rel)
+            .ok_or_else(|| format!("未在插件「{plugin_id}」中找到 3D 资产: {target_asset_rel}"))?;
+
+        let meta_bytes = if !meta_rel_path.trim().is_empty() {
+            self.plugins
+                .read_plugin_asset_bytes(&plugin_id, meta_rel_path.trim())
+        } else {
+            let stem = target_asset_rel
+                .strip_suffix(".glb")
+                .unwrap_or(target_asset_rel);
+            self.plugins
+                .read_plugin_asset_bytes(&plugin_id, &format!("{stem}_meta.json"))
+        };
+
+        let (extras, structure_png, planes_png) = if let Some(ref mb) = meta_bytes {
+            let (_, extras) = normalize_meta_json_bytes(mb);
+            let s_png = extras
+                .guide_structure_rel
+                .as_deref()
+                .and_then(|rel| self.plugins.read_plugin_asset_bytes(&plugin_id, rel));
+            let p_png = extras
+                .guide_planes_rel
+                .as_deref()
+                .and_then(|rel| self.plugins.read_plugin_asset_bytes(&plugin_id, rel));
+            (extras, s_png, p_png)
+        } else {
+            (NormalizedMetaExtras::default(), None, None)
+        };
+
+        let sha = compute_sha256_hex(&glb_bytes);
+        let stored_rel = format!("assets/{target_norm}");
+        let cache_key = format!("plugin:{plugin_id}:{stored_rel}:{sha}");
+        let asset = load_or_cache_scene3d_asset(
+            &cache_key,
+            &glb_bytes,
+            meta_bytes.as_deref(),
+            structure_png.as_deref(),
+            planes_png.as_deref(),
+        )?;
+
+        let fallback_stem = std::path::Path::new(&target_norm)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("3D 模型")
+            .to_string();
+        let display_name = extras
+            .display_name
+            .clone()
+            .or_else(|| asset.meta.name.clone())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(fallback_stem);
+        let asset_id = extras
+            .asset_id
+            .unwrap_or_else(|| format!("{plugin_id}:{stored_rel}"));
+
+        let history_limit = self.prefs.history_limit as usize;
+        self.scene3d_preview_initial_meta = None;
+        {
+            let doc = self.active_doc_mut();
+            if let Some(idx) = doc.layer_index(&layer_id) {
+                if let Some(s3d) = doc.layers[idx].scene_3d.as_deref_mut() {
+                    s3d.asset_id = asset_id;
+                    s3d.asset_rel_path = Some(stored_rel);
+                    s3d.asset_sha256 = Some(sha);
+                    s3d.asset_display_name = display_name.clone();
+                    s3d.embedded_glb = None;
+                    s3d.embedded_meta_json = meta_bytes.map(Arc::new);
+                    if asset.has_view_morphs
+                        && before
+                            .asset
+                            .as_ref()
+                            .is_some_and(|prev| !prev.has_view_morphs && !prev.head_info.has_head)
+                    {
+                        s3d.params.view_morph_enabled = true;
+                    }
+                    s3d.asset = Some(asset);
+                    s3d.missing_asset = false;
+                }
+            }
+            doc.rerender_3d_layer_full(&layer_id, true);
+            doc.push_scene3d_meta_undo(layer_id, before, history_limit);
+        }
+        self.maybe_refresh_scene3d_quad_view();
+        self.schedule_thumbnail_refresh();
+        self.status_notice = format!("已切换 3D 模型: {display_name}");
+        Ok(())
     }
 
     pub fn scene3d_set_orbit_mode(&mut self, enabled: bool) {

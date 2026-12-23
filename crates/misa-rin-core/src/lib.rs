@@ -27,7 +27,7 @@ pub mod vector_pen;
 #[cfg(target_family = "wasm")]
 pub(crate) mod web_plugin_bridge;
 
-pub use core_state::build_runtime_palette_json;
+pub use core_state::{build_runtime_palette_json, resolve_runtime_palette_json};
 pub use engine::MisaRinEngine;
 pub use native_bridge::{
     misarin_bridge_canvas_dimensions, misarin_bridge_card_drag, misarin_bridge_card_focus,

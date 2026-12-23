@@ -3391,8 +3391,10 @@ impl CoreState {
             (prefs, appearance_tuning)
         };
         let cached_runtime_palette_brightness = appearance_tuning.dark_brightness;
-        let cached_runtime_palette_json =
-            build_runtime_palette_json(cached_runtime_palette_brightness);
+        let cached_runtime_palette_json = resolve_runtime_palette_json(
+            appearance_tuning.use_system_dynamic_color,
+            cached_runtime_palette_brightness,
+        );
 
         let project_store =
             ProjectStore::new(user_data_dir.join("projects")).unwrap_or_else(|_| {
@@ -4963,14 +4965,34 @@ impl CoreState {
         updated
     }
 
-    /// Rebuild cached darkroom runtime palette JSON whenever `dark_brightness` changes.
+    /// Rebuild cached runtime palette JSON whenever `use_system_dynamic_color` or `dark_brightness` changes.
     pub fn refresh_runtime_palette_cache(&mut self) {
         let b = self.appearance_tuning.dark_brightness;
+        if self.appearance_tuning.use_system_dynamic_color {
+            self.cached_runtime_palette_brightness = b;
+            self.cached_runtime_palette_json.clear();
+            return;
+        }
         if (self.cached_runtime_palette_brightness - b).abs() > 1e-9
             || self.cached_runtime_palette_json.is_empty()
         {
             self.cached_runtime_palette_brightness = b;
-            self.cached_runtime_palette_json = build_runtime_palette_json(b);
+            self.cached_runtime_palette_json = resolve_runtime_palette_json(false, b);
+        }
+    }
+
+    /// Return the active `WindowSet(palette:)` JSON for the current appearance preferences.
+    pub fn effective_runtime_palette_json(&self) -> String {
+        if self.appearance_tuning.use_system_dynamic_color {
+            return String::new();
+        }
+        if (self.cached_runtime_palette_brightness - self.appearance_tuning.dark_brightness).abs()
+            <= 1e-9
+            && !self.cached_runtime_palette_json.is_empty()
+        {
+            self.cached_runtime_palette_json.clone()
+        } else {
+            resolve_runtime_palette_json(false, self.appearance_tuning.dark_brightness)
         }
     }
 
@@ -17880,6 +17902,7 @@ impl CoreState {
                     active_tab: self.preferences_tab.clone(),
                     locale: locale_from_pref(self.prefs.locale_override),
                     theme: theme_from_pref(self.prefs.theme_mode),
+                    use_system_dynamic_color: self.appearance_tuning.use_system_dynamic_color,
                     dark_tone: dark_tone_from_pref(self.appearance_tuning.dark_tone),
                     dark_brightness: (self.appearance_tuning.dark_brightness * 100.0).round()
                         / 100.0,
@@ -17887,16 +17910,7 @@ impl CoreState {
                         self.appearance_tuning.canvas_filter_mode,
                     ),
                     canvas_filter_mode_code: self.appearance_tuning.canvas_filter_mode.as_code(),
-                    runtime_palette_json: if (self.cached_runtime_palette_brightness
-                        - self.appearance_tuning.dark_brightness)
-                        .abs()
-                        <= 1e-9
-                        && !self.cached_runtime_palette_json.is_empty()
-                    {
-                        self.cached_runtime_palette_json.clone()
-                    } else {
-                        build_runtime_palette_json(self.appearance_tuning.dark_brightness)
-                    },
+                    runtime_palette_json: self.effective_runtime_palette_json(),
                     history_limit: self.prefs.history_limit as i64,
                     autosave_cleanup_threshold_mb: self.prefs.auto_save_cleanup_threshold_mb as i64,
                     autosave_total_bytes,
@@ -20018,6 +20032,20 @@ pub fn dark_ruler_bg_rgb(brightness: f64) -> u32 {
     ))
 }
 
+/// 根据偏好设置生成 Bern `WindowSet(palette:)` 绑定字符串：
+/// - `use_system_dynamic_color == true`：返回 `""`，清空运行时覆写，交由 Bern `[theme].dynamic_color = true` 接管；
+/// - `use_system_dynamic_color == false`（默认）：返回与 `dark_brightness` 对应的暗房中性色板 JSON。
+pub fn resolve_runtime_palette_json(
+    use_system_dynamic_color: bool,
+    dark_brightness: f64,
+) -> String {
+    if use_system_dynamic_color {
+        String::new()
+    } else {
+        build_runtime_palette_json(dark_brightness)
+    }
+}
+
 /// 生成 Bern `WindowSet(palette:)` 实时语义色板 JSON。
 ///
 /// 深色一侧全部为 100% 纯中性无彩色（`R=G=B`，零蓝偏）：
@@ -20393,6 +20421,59 @@ mod view_color_bridge_tests {
             DarkThemeTone::DeepGraphite
         );
         assert!((reloaded.state().preferences.dark_brightness - 0.25).abs() < 1e-9);
+        assert!(!reloaded.state().preferences.use_system_dynamic_color);
+        assert!(!reloaded.state().preferences.runtime_palette_json.is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn system_dynamic_color_toggles_runtime_palette_json_and_persists() {
+        use super::resolve_runtime_palette_json;
+
+        // Pure helper contract: off -> neutral darkroom JSON, on -> empty string
+        let neutral = resolve_runtime_palette_json(false, 0.50);
+        let parsed: serde_json::Value = serde_json::from_str(&neutral).unwrap();
+        assert_eq!(parsed["surface.canvas"]["dark"], "#282828");
+        assert_eq!(resolve_runtime_palette_json(true, 0.50), "");
+
+        let dir = std::env::temp_dir().join(format!(
+            "misarin2-dynamic-color-pref-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::create_dir_all(&dir);
+
+        let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+        assert!(!engine.state().preferences.use_system_dynamic_color);
+        assert_eq!(
+            engine.state().preferences.runtime_palette_json,
+            resolve_runtime_palette_json(false, 0.50)
+        );
+
+        // Enable system dynamic color -> runtime_palette_json clears to ""
+        engine.set_use_system_dynamic_color(true).unwrap();
+        assert!(engine.state().preferences.use_system_dynamic_color);
+        assert!(engine.state().preferences.runtime_palette_json.is_empty());
+
+        // Persists across reload
+        let mut reloaded = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+        assert!(reloaded.state().preferences.use_system_dynamic_color);
+        assert!(reloaded.state().preferences.runtime_palette_json.is_empty());
+
+        // Disable restores neutral darkroom palette JSON
+        reloaded.set_use_system_dynamic_color(false).unwrap();
+        assert!(!reloaded.state().preferences.use_system_dynamic_color);
+        assert_eq!(
+            reloaded.state().preferences.runtime_palette_json,
+            resolve_runtime_palette_json(false, 0.50)
+        );
+
+        // Reset defaults returns to false with neutral palette
+        reloaded.set_use_system_dynamic_color(true).unwrap();
+        reloaded.reset_preferences_to_default().unwrap();
+        assert!(!reloaded.state().preferences.use_system_dynamic_color);
+        assert!(!reloaded.state().preferences.runtime_palette_json.is_empty());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

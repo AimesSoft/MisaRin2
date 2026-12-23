@@ -111,6 +111,9 @@ pub struct AppearanceTuning {
     pub dark_tone: DarkThemeTone,
     #[serde(default = "default_dark_brightness")]
     pub dark_brightness: f64,
+    /// 是否启用系统动态配色（默认关闭，维持暗房中性灰阶；开启后清空运行时色板覆写交由系统/MD3E 动态配色接管）。
+    #[serde(default)]
+    pub use_system_dynamic_color: bool,
     #[serde(default)]
     pub canvas_filter_mode: CanvasFilterMode,
     /// 新建画布是否默认自动开启作画过程录制（默认开启）。
@@ -182,6 +185,7 @@ impl Default for AppearanceTuning {
         Self {
             dark_tone: DarkThemeTone::BalancedGray,
             dark_brightness: DarkThemeTone::BalancedGray.default_brightness(),
+            use_system_dynamic_color: false,
             canvas_filter_mode: CanvasFilterMode::Smart,
             timelapse_auto_record: default_timelapse_auto_record(),
             timelapse_default_resolution: default_timelapse_resolution(),

@@ -1,6 +1,7 @@
 //! MisaRin2 Bern declarative UI root:
-//! - Pure monochrome darkroom sharp-geometry `style!` (zero blue accents, 2px crisp geometry)
-//! - `WindowSet` with runtime appearance binding and complete 11-group native `MenuBar`
+//! - Sharp-geometry `style!` (2px crisp geometry) supporting both default monochrome darkroom
+//!   runtime palettes and opt-in system dynamic color (`[theme].dynamic_color = true`)
+//! - `WindowSet` with runtime appearance/palette binding and complete 11-group native `MenuBar`
 //!   (App / File / Edit / Image / Layer / Selection / Filter / Tools / View / Workspace / Window)
 //! - Unified PC (`expanded`) / iPad (`medium`) / iPhone (`compact`) workspace shell.
 
@@ -205,8 +206,8 @@ style! {
         foreground: on_accent,
         corner: 2,
         padding: 6,
-        hover: background(selection.foreground) + foreground(on_accent),
-        pressed: background(text.primary) + foreground(on_accent),
+        hover: background(accent) + foreground(on_accent) + opacity(0.88),
+        pressed: background(accent) + foreground(on_accent) + opacity(0.76),
         disabled: background(disabled.surface) + foreground(disabled.foreground),
     }
     Button.swatch_btn {
@@ -222,7 +223,7 @@ style! {
         border: control.border,
         corner: 2,
         padding: 6,
-        hover: background(fill.strong) + foreground(selection.foreground) + border(control.border),
+        hover: background(fill.strong) + foreground(text.primary) + border(control.border),
         pressed: background(selection.background) + foreground(selection.foreground),
         disabled: background(disabled.surface) + foreground(disabled.foreground) + border(control.border),
     }
@@ -231,8 +232,8 @@ style! {
         foreground: on_accent,
         corner: 2,
         padding: 6,
-        hover: background(selection.foreground) + foreground(on_accent),
-        pressed: background(text.primary) + foreground(on_accent),
+        hover: background(accent) + foreground(on_accent) + opacity(0.88),
+        pressed: background(accent) + foreground(on_accent) + opacity(0.76),
         disabled: background(disabled.surface) + foreground(disabled.foreground),
     }
     Button.export_sharp {
@@ -241,7 +242,7 @@ style! {
         corner: 2,
         padding: 6,
         hover: background(accent) + foreground(on_accent) + border(accent),
-        pressed: background(text.primary) + foreground(on_accent) + border(text.primary),
+        pressed: background(accent) + foreground(on_accent) + border(accent) + opacity(0.78),
         disabled: foreground(disabled.foreground) + border(control.border),
     }
     Button.sharp_micro {
@@ -250,7 +251,7 @@ style! {
         border: control.border,
         corner: 2,
         padding: 4,
-        hover: background(fill.strong) + foreground(selection.foreground) + border(control.border),
+        hover: background(fill.strong) + foreground(text.primary) + border(control.border),
         pressed: background(selection.background) + foreground(selection.foreground),
         disabled: background(disabled.surface) + foreground(disabled.foreground) + border(control.border),
     }
@@ -258,7 +259,7 @@ style! {
         foreground: text.primary,
         corner: 0,
         padding: 3,
-        hover: background(fill.strong) + foreground(selection.foreground),
+        hover: background(fill.strong) + foreground(text.primary),
         pressed: background(selection.background) + foreground(selection.foreground),
         disabled: foreground(disabled.foreground),
     }
@@ -266,7 +267,7 @@ style! {
         foreground: text.secondary,
         corner: 0,
         padding: 3,
-        hover: background(fill.strong) + foreground(selection.foreground),
+        hover: background(fill.strong) + foreground(text.primary),
         pressed: background(selection.background) + foreground(selection.foreground),
         disabled: foreground(disabled.foreground),
     }
@@ -274,7 +275,7 @@ style! {
         foreground: text.primary,
         corner: 0,
         padding: 3,
-        hover: background(fill.strong) + foreground(selection.foreground),
+        hover: background(fill.strong) + foreground(text.primary),
         pressed: background(selection.background) + foreground(selection.foreground),
         disabled: foreground(disabled.foreground),
     }
@@ -282,7 +283,7 @@ style! {
         foreground: text.secondary,
         corner: 0,
         padding: 3,
-        hover: background(fill.strong) + foreground(selection.foreground),
+        hover: background(fill.strong) + foreground(text.primary),
         pressed: background(selection.background) + foreground(selection.foreground),
         disabled: foreground(disabled.foreground),
     }
@@ -290,7 +291,7 @@ style! {
         foreground: text.primary,
         corner: 0,
         padding: 2,
-        hover: background(fill.strong) + foreground(selection.foreground),
+        hover: background(fill.strong) + foreground(text.primary),
         pressed: background(selection.background) + foreground(selection.foreground),
         disabled: foreground(disabled.foreground),
     }
@@ -298,7 +299,7 @@ style! {
         foreground: text.secondary,
         corner: 0,
         padding: 2,
-        hover: background(fill.strong) + foreground(selection.foreground),
+        hover: background(fill.strong) + foreground(text.primary),
         pressed: background(selection.background) + foreground(selection.foreground),
         disabled: foreground(disabled.foreground),
     }
@@ -314,7 +315,7 @@ style! {
         foreground: text.secondary,
         corner: 0,
         padding: 4,
-        hover: background(fill.strong) + foreground(selection.foreground),
+        hover: background(fill.strong) + foreground(text.primary),
         pressed: background(selection.background) + foreground(selection.foreground),
         disabled: foreground(disabled.foreground),
     }
@@ -322,7 +323,7 @@ style! {
         foreground: text.primary,
         corner: 0,
         padding: 4,
-        hover: background(fill.strong) + foreground(selection.foreground),
+        hover: background(fill.strong) + foreground(text.primary),
         pressed: background(selection.background) + foreground(selection.foreground),
         disabled: foreground(disabled.foreground),
     }
@@ -339,8 +340,8 @@ style! {
         foreground: on_accent,
         corner: 0,
         padding: 6,
-        hover: background(selection.foreground) + foreground(on_accent),
-        pressed: background(text.primary) + foreground(on_accent),
+        hover: background(accent) + foreground(on_accent) + opacity(0.88),
+        pressed: background(accent) + foreground(on_accent) + opacity(0.76),
         disabled: background(disabled.surface) + foreground(disabled.foreground),
     }
     Button.topbar_doc_action {
@@ -364,8 +365,8 @@ style! {
         foreground: on_accent,
         corner: 2,
         padding: 6,
-        hover: background(selection.foreground) + foreground(on_accent),
-        pressed: background(text.primary) + foreground(on_accent),
+        hover: background(accent) + foreground(on_accent) + opacity(0.88),
+        pressed: background(accent) + foreground(on_accent) + opacity(0.76),
         disabled: background(disabled.surface) + foreground(disabled.foreground),
     }
     PopoverButton {
@@ -385,8 +386,8 @@ style! {
         foreground: on_accent,
         corner: 2,
         padding: 4,
-        hover: background(selection.foreground) + foreground(on_accent),
-        pressed: background(text.primary) + foreground(on_accent),
+        hover: background(accent) + foreground(on_accent) + opacity(0.88),
+        pressed: background(accent) + foreground(on_accent) + opacity(0.76),
         disabled: background(disabled.surface) + foreground(disabled.foreground),
     }
     IconButton.layer_vis_off {
@@ -411,7 +412,7 @@ style! {
         border: control.border,
         corner: 2,
         padding: 2,
-        hover: background(fill.strong) + foreground(selection.foreground) + border(control.border),
+        hover: background(fill.strong) + foreground(text.primary) + border(control.border),
         pressed: background(selection.background) + foreground(selection.foreground),
         disabled: background(disabled.surface) + foreground(disabled.foreground) + border(control.border),
     }
@@ -421,7 +422,7 @@ style! {
         border: accent,
         corner: 2,
         padding: 2,
-        hover: background(fill.strong) + foreground(selection.foreground) + border(accent),
+        hover: background(fill.strong) + foreground(text.primary) + border(accent),
         pressed: background(selection.background) + foreground(selection.foreground) + border(accent),
         disabled: background(disabled.surface) + foreground(disabled.foreground),
     }
@@ -441,8 +442,8 @@ style! {
         border: accent,
         corner: 2,
         padding: 3,
-        hover: background(selection.foreground) + foreground(on_accent) + border(accent),
-        pressed: background(text.primary) + foreground(on_accent),
+        hover: background(accent) + foreground(on_accent) + border(accent) + opacity(0.88),
+        pressed: background(accent) + foreground(on_accent) + border(accent) + opacity(0.76),
         disabled: background(disabled.surface) + foreground(disabled.foreground),
     }
 
@@ -531,7 +532,7 @@ style! {
         border: icon.secondary,
         corner: 2,
         padding: 1,
-        hover: background(selection.background) + foreground(icon.primary) + border(icon.primary),
+        hover: background(selection.background) + foreground(selection.foreground) + border(selection.foreground),
         pressed: background(selection.background) + foreground(selection.foreground) + border(selection.foreground),
         disabled: background(disabled.surface) + foreground(disabled.foreground) + border(control.border),
     }
@@ -539,7 +540,7 @@ style! {
         foreground: icon.primary,
         corner: 2,
         padding: 1,
-        hover: background(fill.strong) + foreground(selection.foreground),
+        hover: background(fill.strong) + foreground(icon.primary),
         pressed: background(selection.background) + foreground(selection.foreground),
         disabled: foreground(disabled.foreground),
     }
@@ -565,7 +566,7 @@ style! {
         border: control.border,
         corner: 2,
         padding: 5,
-        hover: background(fill.strong) + foreground(selection.foreground) + border(control.border),
+        hover: background(fill.strong) + foreground(text.primary) + border(control.border),
         pressed: background(selection.background) + foreground(selection.foreground),
         disabled: background(disabled.surface) + foreground(disabled.foreground),
     }
@@ -792,8 +793,8 @@ style! {
         foreground: on_accent,
         corner: 0,
         padding: 4,
-        hover: background(selection.foreground) + foreground(on_accent),
-        pressed: background(text.primary) + foreground(on_accent),
+        hover: background(accent) + foreground(on_accent) + opacity(0.88),
+        pressed: background(accent) + foreground(on_accent) + opacity(0.76),
         disabled: background(disabled.surface) + foreground(disabled.foreground),
     }
     Button.pref_seg_idle {
@@ -948,6 +949,7 @@ pub fn app(
             handle: AppWindows,
             primary: main,
             appearance: app.preferences.theme,
+            palette: app.preferences.runtime_palette_json,
         ) {
             Window(
                 id: main,

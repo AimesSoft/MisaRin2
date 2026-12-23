@@ -623,6 +623,8 @@ pub mod misarin {
         InterfaceLanguage,
         #[label(tr! { "zh-Hans" => "主题模式", "zh-Hant" => "主題模式", "en" => "Theme Mode", "ja" => "テーマモード", "ko" => "테마 모드" })]
         ThemeMode,
+        #[label(tr! { "zh-Hans" => "系统动态配色", "zh-Hant" => "系統動態配色", "en" => "System Dynamic Color", "ja" => "システム動的配色", "ko" => "시스템 동적 색상" })]
+        SystemDynamicColor,
         #[label(tr! { "zh-Hans" => "深色明度预设", "zh-Hant" => "深色明度預設", "en" => "Dark Preset", "ja" => "ダーク明度", "ko" => "다크 명도 프리셋" })]
         DarkThemeTone,
         #[label(tr! { "zh-Hans" => "深色界面亮度", "zh-Hant" => "深色介面亮度", "en" => "Dark Brightness", "ja" => "ダーク UI 明度", "ko" => "다크 UI 밝기" })]
@@ -2385,6 +2387,7 @@ pub mod misarin {
         pub can_reassign_shortcut: bool,
         pub locale: AppLocale,
         pub theme: AppThemeMode,
+        pub use_system_dynamic_color: bool,
         pub dark_tone: DarkThemeTone,
         pub dark_brightness: f64,
         pub canvas_filter_mode: CanvasFilterMode,
@@ -4295,6 +4298,8 @@ pub mod misarin {
         fn set_locale(&mut self, locale: AppLocale) -> Result<(), CommandError>;
         #[idempotent]
         fn set_theme_mode(&mut self, theme: AppThemeMode) -> Result<(), CommandError>;
+        #[idempotent]
+        fn set_use_system_dynamic_color(&mut self, enabled: bool) -> Result<(), CommandError>;
         #[idempotent]
         fn set_dark_theme_tone(&mut self, tone: DarkThemeTone) -> Result<(), CommandError>;
         #[idempotent]

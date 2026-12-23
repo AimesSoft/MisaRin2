@@ -91,7 +91,7 @@ fn sanitize_finite(v: f32) -> f64 {
     if v.is_finite() { v } else { 0.0 }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug)]
 struct PointerDetails {
     pressure: f64,
     tilt_x: f64,
@@ -160,155 +160,14 @@ pub(super) enum ResolvedCursor {
     },
 }
 
-const MOUSE_FAST_FLICK_THRESHOLD_PX: f64 = 6.0;
-const MOUSE_ARC_STEP_PX: f64 = 3.0;
-const MOUSE_MIN_END_GAP_PX: f64 = 0.5 * MOUSE_ARC_STEP_PX;
-
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy)]
 struct PendingMouseMove {
     kind: u32,
-    vx: f64,
-    vy: f64,
     cx_pos: f64,
     cy_pos: f64,
     pointer: PointerDetails,
     mods: u32,
     ts: f64,
-    freehand: bool,
-}
-
-fn coalesce_freehand_mouse_run(
-    run: &[PendingMouseMove],
-    last_stroke_view_pos: &mut Option<(f64, f64)>,
-    out: &mut Vec<PendingMouseMove>,
-) {
-    let last = *run.last().unwrap();
-    let (mut anchor_x, mut anchor_y) = last_stroke_view_pos.unwrap_or((run[0].vx, run[0].vy));
-
-    let mut prev_x = anchor_x;
-    let mut prev_y = anchor_y;
-    let mut total_arc = 0.0;
-    let mut max_reach_sq = 0.0_f64;
-    for pt in run {
-        if !pt.vx.is_finite() || !pt.vy.is_finite() {
-            continue;
-        }
-        let seg_dx = pt.vx - prev_x;
-        let seg_dy = pt.vy - prev_y;
-        total_arc += seg_dx.hypot(seg_dy);
-        prev_x = pt.vx;
-        prev_y = pt.vy;
-        let rdx = pt.vx - anchor_x;
-        let rdy = pt.vy - anchor_y;
-        max_reach_sq = max_reach_sq.max(rdx * rdx + rdy * rdy);
-    }
-
-    let fast_flick_sq = MOUSE_FAST_FLICK_THRESHOLD_PX * MOUSE_FAST_FLICK_THRESHOLD_PX;
-    if total_arc <= MOUSE_FAST_FLICK_THRESHOLD_PX || max_reach_sq <= fast_flick_sq {
-        out.push(last);
-        if last.vx.is_finite() && last.vy.is_finite() {
-            *last_stroke_view_pos = Some((last.vx, last.vy));
-        }
-        return;
-    }
-
-    let arc_step_sq = MOUSE_ARC_STEP_PX * MOUSE_ARC_STEP_PX;
-    let min_end_gap_sq = MOUSE_MIN_END_GAP_PX * MOUSE_MIN_END_GAP_PX;
-    let end_x = last.vx;
-    let end_y = last.vy;
-
-    let mut walk_x = anchor_x;
-    let mut walk_y = anchor_y;
-    let mut accum_arc = 0.0;
-
-    for &cand in &run[..run.len() - 1] {
-        if !cand.vx.is_finite() || !cand.vy.is_finite() {
-            continue;
-        }
-        let seg_dx = cand.vx - walk_x;
-        let seg_dy = cand.vy - walk_y;
-        accum_arc += seg_dx.hypot(seg_dy);
-        walk_x = cand.vx;
-        walk_y = cand.vy;
-
-        if accum_arc < MOUSE_ARC_STEP_PX {
-            continue;
-        }
-        let anchor_dx = cand.vx - anchor_x;
-        let anchor_dy = cand.vy - anchor_y;
-        if (anchor_dx * anchor_dx + anchor_dy * anchor_dy) < arc_step_sq {
-            continue;
-        }
-        let end_dx = end_x - cand.vx;
-        let end_dy = end_y - cand.vy;
-        if (end_dx * end_dx + end_dy * end_dy) < min_end_gap_sq {
-            continue;
-        }
-        out.push(cand);
-        anchor_x = cand.vx;
-        anchor_y = cand.vy;
-        accum_arc = 0.0;
-    }
-
-    out.push(last);
-    if end_x.is_finite() && end_y.is_finite() {
-        *last_stroke_view_pos = Some((end_x, end_y));
-    }
-}
-
-/// Coalesce a frame's queued mouse events without fabricating averaged points:
-/// - Split runs at every `(kind, mods, freehand)` boundary so modifiers and
-///   tool/event transitions dispatch in strict chronological order.
-/// - `POINTER_HOVER`: keep only the last real event in each run.
-/// - Non-freehand `POINTER_MOVE` (eyedropper, transform, vector/curve pen,
-///   shape/selection preview, text handles, brush resize): keep only the last
-///   real sample and timestamp.
-/// - Freehand `POINTER_MOVE`: dispatch only the last real sample for short
-///   movements (`<= 6.0` logical px); for fast flicks, sample original points
-///   at `>= 3.0` logical px arc-length spacing while always preserving the real
-///   final sample and its timestamp.
-fn coalesce_pending_mouse_moves(
-    pending: &[PendingMouseMove],
-    last_stroke_view_pos: &mut Option<(f64, f64)>,
-    out: &mut Vec<PendingMouseMove>,
-) {
-    out.clear();
-    if pending.is_empty() {
-        return;
-    }
-
-    let mut run_start = 0usize;
-    while run_start < pending.len() {
-        let first = pending[run_start];
-        let mut run_end = run_start + 1;
-        while run_end < pending.len() {
-            let item = pending[run_end];
-            if item.kind != first.kind || item.mods != first.mods || item.freehand != first.freehand
-            {
-                break;
-            }
-            run_end += 1;
-        }
-
-        let run = &pending[run_start..run_end];
-        if first.kind == POINTER_HOVER {
-            out.push(*run.last().unwrap());
-        } else if first.kind == POINTER_MOVE {
-            let last = *run.last().unwrap();
-            if !first.freehand || run.len() <= 1 {
-                out.push(last);
-                if last.vx.is_finite() && last.vy.is_finite() {
-                    *last_stroke_view_pos = Some((last.vx, last.vy));
-                }
-            } else {
-                coalesce_freehand_mouse_run(run, last_stroke_view_pos, out);
-            }
-        } else {
-            out.extend_from_slice(run);
-        }
-
-        run_start = run_end;
-    }
 }
 
 pub(self) struct CanvasState {
@@ -355,10 +214,13 @@ pub(self) struct CanvasState {
     active_button: Option<MouseButton>,
     pub(self) active_drawing: bool,
     last_contact_canvas_pos: Option<(f64, f64)>,
+    /// Last time a pointer event was delivered to the canvas. While a drawing
+    /// or navigation gesture is active and this is recent, paint keeps
+    /// requesting animation frames instead of stopping after one coalesced
+    /// pointer event, so low-rate devices do not cap the uncapped frame rate.
+    last_pointer_input_at: std::cell::Cell<Option<Instant>>,
     pending_mouse_moves: Vec<PendingMouseMove>,
-    /// Last dispatched logical view position for an active mouse drag, used as
-    /// the display-space anchor for fast-flick arc-length sampling.
-    last_mouse_stroke_view_pos: Option<(f64, f64)>,
+    frame_chain_active: bool,
     /// Owning window paired with `redraw_view`, captured during paint so
     /// tracked notifications only fire on the matching window.
     redraw_window_id: Option<gpui::WindowId>,
@@ -431,8 +293,9 @@ impl CanvasState {
             active_button: None,
             active_drawing: false,
             last_contact_canvas_pos: None,
+            last_pointer_input_at: std::cell::Cell::new(None),
             pending_mouse_moves: Vec::new(),
-            last_mouse_stroke_view_pos: None,
+            frame_chain_active: false,
             redraw_window_id: None,
             redraw_view: None,
             view_panning: false,
@@ -466,101 +329,76 @@ impl CanvasState {
         self.redraw_view = Some(view);
     }
 
-    fn clear_pending_mouse_moves(&mut self) {
-        self.pending_mouse_moves.clear();
-    }
-
-    fn is_freehand_mouse_move(&self, mods: u32) -> bool {
-        if !native_bridge::is_freehand_stroke_active() {
-            return false;
-        }
-        if (mods & MOD_SPACE) != 0 {
-            return false;
-        }
-        let alt_or_secondary = (mods & (MOD_ALT | MOD_SECONDARY)) != 0;
-        if alt_or_secondary && !self.active_tool_is("selection_pen") {
-            return false;
-        }
-        if let Some(ov) = self.overlay.as_ref() {
-            if ov.cursor_resizing || ov.free_transform_corners.is_some() {
-                return false;
-            }
-            if !matches!(
-                ov.active_tool.as_str(),
-                "pen" | "eraser" | "spray" | "smudge" | "liquify" | "selection_pen"
-            ) {
-                return false;
-            }
-        }
-        true
-    }
-
-    fn flush_pending_mouse_moves_with(&mut self, mut dispatch: impl FnMut(PendingMouseMove)) {
-        if self.pending_mouse_moves.is_empty() {
+    fn flush_pending_mouse_moves(&mut self) {
+        let pending = std::mem::take(&mut self.pending_mouse_moves);
+        if pending.is_empty() {
             return;
         }
-        let pending = std::mem::take(&mut self.pending_mouse_moves);
-        let mut coalesced = Vec::with_capacity(pending.len().min(16));
-        coalesce_pending_mouse_moves(
-            &pending,
-            &mut self.last_mouse_stroke_view_pos,
-            &mut coalesced,
-        );
-        for item in coalesced {
-            dispatch(item);
-        }
-    }
-
-    fn flush_pending_mouse_moves(&mut self) {
-        self.flush_pending_mouse_moves_with(|item| {
-            let pressure = if item.kind == POINTER_HOVER {
-                0.0
+        // Resample active-drag mouse motion to one sample per painted frame
+        // (the output cadence) by averaging the raw 1000 Hz reports inside the
+        // frame. Forwarding every report made the cubic knot tangents follow
+        // sensor/position ticks; averaging is a box prefilter before the
+        // per-frame sample and keeps tablet input on its immediate path.
+        let mut motion_count = 0usize;
+        let mut sum_x = 0.0;
+        let mut sum_y = 0.0;
+        let mut last_motion: Option<PendingMouseMove> = None;
+        for item in pending {
+            if item.kind == POINTER_MOVE {
+                motion_count += 1;
+                sum_x += item.cx_pos;
+                sum_y += item.cy_pos;
+                last_motion = Some(item);
             } else {
-                item.pointer.pressure
-            };
-            let _ = native_bridge::dispatch_pointer_event_ext(
-                item.kind,
-                item.cx_pos,
-                item.cy_pos,
-                pressure,
-                item.pointer.tilt_x,
-                item.pointer.tilt_y,
-                item.pointer.rotation_deg,
-                item.pointer.device,
-                item.mods,
-                item.ts,
-            );
-        });
-    }
-
-    fn invalidate_pending_mouse_moves_on_bridge_change(
-        &mut self,
-        bridge_rev_changed: bool,
-        tool_changed: bool,
-        dims_changed: bool,
-    ) {
-        if tool_changed
-            || dims_changed
-            || (bridge_rev_changed && !self.pending_mouse_moves.is_empty())
-        {
-            self.clear_pending_mouse_moves();
-            self.last_mouse_stroke_view_pos = None;
-        }
-    }
-
-    fn set_modal_open(&mut self, open: bool) {
-        if open != self.modal_open {
-            self.modal_open = open;
-            if self.modal_open {
-                self.clear_pending_mouse_moves();
-                self.last_mouse_stroke_view_pos = None;
-                self.hover_view_pos = None;
-                self.hover_canvas_pos = None;
-                self.space_pressed = false;
-                self.view_panning = false;
-                self.view_rotating = false;
+                let _ = native_bridge::dispatch_pointer_event_ext(
+                    item.kind,
+                    item.cx_pos,
+                    item.cy_pos,
+                    item.pointer.pressure,
+                    item.pointer.tilt_x,
+                    item.pointer.tilt_y,
+                    item.pointer.rotation_deg,
+                    item.pointer.device,
+                    item.mods,
+                    item.ts,
+                );
             }
         }
+        if let Some(last) = last_motion {
+            let inv = 1.0 / motion_count as f64;
+            let _ = native_bridge::dispatch_pointer_event_ext(
+                POINTER_MOVE,
+                sum_x * inv,
+                sum_y * inv,
+                last.pointer.pressure,
+                last.pointer.tilt_x,
+                last.pointer.tilt_y,
+                last.pointer.rotation_deg,
+                last.pointer.device,
+                last.mods,
+                last.ts,
+            );
+        }
+    }
+
+    fn note_pointer_input(&self) {
+        self.last_pointer_input_at.set(Some(Instant::now()));
+    }
+
+    fn pointer_gesture_is_active(&self) -> bool {
+        self.active_drawing || self.view_panning || self.view_rotating
+    }
+
+    fn pointer_input_is_recent(&self) -> bool {
+        const CONTINUOUS_INPUT_WINDOW: Duration = Duration::from_millis(120);
+        self.last_pointer_input_at
+            .get()
+            .is_some_and(|at| at.elapsed() <= CONTINUOUS_INPUT_WINDOW)
+    }
+
+    fn continuous_input_active(&self) -> bool {
+        self.pointer_input_is_recent()
+            && (self.pointer_gesture_is_active() || self.hover_view_pos.is_some())
     }
 
     /// Resolve whether `window_id` has a registered tracked view target.
@@ -607,6 +445,7 @@ impl CanvasState {
     /// `InputRateTracker` (ProMotion/VRR) ramps normally and redraws can never
     /// wedge permanently if a paint is skipped.
     fn request_canvas_redraw(&self, window: &mut Window, cx: &mut gpui::App) {
+        self.note_pointer_input();
         self.dispatch_canvas_redraw(
             window.window_handle().window_id(),
             |view| cx.notify_tracked(view),
@@ -628,8 +467,6 @@ impl CanvasState {
     /// Clear hover state on stylus proximity-out and notify core so any
     /// residual cursor/hover overlay is dismissed cleanly.
     fn dispatch_proximity_cancel(&mut self, pointer: PointerDetails) {
-        self.clear_pending_mouse_moves();
-        self.last_mouse_stroke_view_pos = None;
         self.hover_view_pos = None;
         self.hover_canvas_pos = None;
         let ts = self.now_ms();
@@ -900,7 +737,16 @@ impl CanvasState {
         self.stylus_pressure_enabled = props.stylus_pressure_enabled;
         self.block_ui_touch_while_drawing = props.block_ui_touch_while_drawing;
         self.canvas_filter_mode = props.canvas_filter_mode;
-        self.set_modal_open(props.modal_open);
+        if props.modal_open != self.modal_open {
+            self.modal_open = props.modal_open;
+            if self.modal_open {
+                self.hover_view_pos = None;
+                self.hover_canvas_pos = None;
+                self.space_pressed = false;
+                self.view_panning = false;
+                self.view_rotating = false;
+            }
+        }
         let _ = props.dark_brightness;
 
         // `sync_from_bridge` already tracks independent document, overlay, and
@@ -999,10 +845,6 @@ impl CanvasState {
         let rev = native_bridge::current_revision();
         let ov_rev = native_bridge::current_overlay_revision();
         let vp_rev = native_bridge::current_viewport_revision();
-        let prev_tool = self.overlay.as_ref().map(|o| o.active_tool.clone());
-        let prev_dims = (self.canvas_width, self.canvas_height);
-        let bridge_rev_changed =
-            rev != self.last_bridge_rev && (self.last_bridge_rev != 0 || self.overlay.is_some());
         let cur_canvas_rgb = native_bridge::dark_canvas_bg_rgb();
         let cur_ruler_rgb = native_bridge::dark_ruler_bg_rgb();
         self.last_dark_canvas_rgb = cur_canvas_rgb;
@@ -1019,14 +861,6 @@ impl CanvasState {
         if force || rev != self.last_bridge_rev || vp_rev != self.last_viewport_rev {
             self.sync_viewport_if_dirty(force);
         }
-        let next_tool = self.overlay.as_ref().map(|o| o.active_tool.as_str());
-        let tool_changed = prev_tool.is_some() && prev_tool.as_deref() != next_tool;
-        let dims_changed = prev_dims != (self.canvas_width, self.canvas_height);
-        self.invalidate_pending_mouse_moves_on_bridge_change(
-            bridge_rev_changed,
-            tool_changed,
-            dims_changed,
-        );
         self.last_bridge_rev = rev;
     }
 
@@ -1434,6 +1268,7 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                 if !window_active {
                     st.space_pressed = false;
                 }
+                st.frame_chain_active = false;
                 st.begin_canvas_frame(window.window_handle().window_id(), window.current_view());
                 st.flush_pending_mouse_moves();
                 let ts = st.now_ms();
@@ -1473,12 +1308,13 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                 } = *st;
                 let tiles = compositor.ensure_tiles(source, &params, window);
                 let cursor = st.resolve_cursor(vw, vh);
+                let continuous_input = st.continuous_input_active();
                 (
                     tiles,
                     cursor,
                     ants_active,
                     needs_caret_blink,
-                    spraying,
+                    spraying || continuous_input,
                     needs_text_focus,
                 )
             };
@@ -1490,7 +1326,11 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                 window.focus(fh, cx);
             }
             if request_raf {
-                state_paint.borrow().request_tracked_animation_frame(window);
+                let mut st = state_paint.borrow_mut();
+                st.frame_chain_active = true;
+                st.request_tracked_animation_frame(window);
+            } else {
+                state_paint.borrow_mut().frame_chain_active = false;
             }
             if schedule_ants {
                 schedule_marching_ants_timer(&state_paint, cx);
@@ -1574,8 +1414,7 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                     }
 
                     let mut st = state.borrow_mut();
-                    st.clear_pending_mouse_moves();
-                    st.last_mouse_stroke_view_pos = None;
+                    st.note_pointer_input();
                     st.modifiers = modifiers_to_core_bits(event.modifiers);
                     st.hover_view_pos = Some((lx, ly));
                     st.last_drag_x = lx;
@@ -1665,9 +1504,8 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                         st.sync_from_bridge(false);
                         let _ = st.sync_text_editing_state();
                     }
-                    if pointer.device == DEVICE_MOUSE {
-                        st.last_mouse_stroke_view_pos = Some((lx, ly));
-                    }
+                    st.pending_mouse_moves.clear();
+                    st.frame_chain_active = false;
                     if st.active_tool_is("spray") {
                         st.request_tracked_animation_frame(window);
                     }
@@ -1687,11 +1525,10 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                     let pointer = PointerDetails::from_window(window);
                     let (lx, ly) = local_pos(bounds, event.position);
                     let mut st = state.borrow_mut();
+                    st.note_pointer_input();
                     st.modifiers = modifiers_to_core_bits(event.modifiers);
 
                     if pointer.is_proximity_end() && st.active_button.is_none() {
-                        st.clear_pending_mouse_moves();
-                        st.last_mouse_stroke_view_pos = None;
                         if st.hover_view_pos.is_some() || st.hover_canvas_pos.is_some() {
                             st.dispatch_proximity_cancel(pointer);
                             st.request_canvas_redraw(window, cx);
@@ -1719,8 +1556,6 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                                 st.hover_canvas_pos = None;
                             }
                             if was_nav {
-                                st.clear_pending_mouse_moves();
-                                st.last_mouse_stroke_view_pos = None;
                                 let _ = native_bridge::dispatch_gesture_at(
                                     GESTURE_PINCH_PAN_ROTATE,
                                     1.0,
@@ -1733,7 +1568,6 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                                 st.sync_from_bridge(false);
                             } else if was_drawing {
                                 st.flush_pending_mouse_moves();
-                                st.last_mouse_stroke_view_pos = None;
                                 let (cx_pos, cy_pos) = last_contact
                                     .unwrap_or_else(|| st.view_to_canvas(lx, ly, vw, vh));
                                 let ts = st.now_ms();
@@ -1756,9 +1590,6 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                                     st.sync_from_bridge(false);
                                     let _ = st.sync_text_editing_state();
                                 }
-                            } else {
-                                st.clear_pending_mouse_moves();
-                                st.last_mouse_stroke_view_pos = None;
                             }
                             if proximity_end {
                                 st.dispatch_proximity_cancel(pointer);
@@ -1826,27 +1657,21 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                             st.last_contact_canvas_pos = Some((cx_pos, cy_pos));
                             let ts = st.now_ms();
                             if pointer.device == DEVICE_MOUSE {
-                                let freehand = st.is_freehand_mouse_move(mods);
                                 st.pending_mouse_moves.push(PendingMouseMove {
                                     kind: POINTER_MOVE,
-                                    vx: lx,
-                                    vy: ly,
                                     cx_pos,
                                     cy_pos,
                                     pointer,
                                     mods,
                                     ts,
-                                    freehand,
                                 });
                                 cx.stop_propagation();
-                                st.request_canvas_redraw(window, cx);
+                                if !st.frame_chain_active {
+                                    st.request_canvas_redraw(window, cx);
+                                }
                                 return;
                             }
-                            if !st.pending_mouse_moves.is_empty() {
-                                st.flush_pending_mouse_moves();
-                            }
-                            st.last_mouse_stroke_view_pos = None;
-                            let _ = native_bridge::dispatch_pointer_event_ext(
+                            let changed = native_bridge::dispatch_pointer_event_ext(
                                 POINTER_MOVE,
                                 cx_pos,
                                 cy_pos,
@@ -1859,7 +1684,9 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                                 ts,
                             );
                             cx.stop_propagation();
-                            st.request_canvas_redraw(window, cx);
+                            if changed {
+                                st.request_canvas_redraw(window, cx);
+                            }
                             return;
                         }
                     }
@@ -1874,18 +1701,16 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                         if pointer.device == DEVICE_MOUSE {
                             st.pending_mouse_moves.push(PendingMouseMove {
                                 kind: POINTER_HOVER,
-                                vx: lx,
-                                vy: ly,
                                 cx_pos,
                                 cy_pos,
                                 pointer,
                                 mods,
                                 ts,
-                                freehand: false,
                             });
-                            st.request_canvas_redraw(window, cx);
+                            if !st.frame_chain_active {
+                                st.request_canvas_redraw(window, cx);
+                            }
                         } else {
-                            st.clear_pending_mouse_moves();
                             let _ = native_bridge::dispatch_pointer_event_ext(
                                 POINTER_HOVER,
                                 cx_pos,
@@ -1902,8 +1727,6 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                             st.request_canvas_redraw(window, cx);
                         }
                     } else if st.hover_view_pos.is_some() || st.hover_canvas_pos.is_some() {
-                        st.clear_pending_mouse_moves();
-                        st.last_mouse_stroke_view_pos = None;
                         st.hover_view_pos = None;
                         st.hover_canvas_pos = None;
                         let ts = st.now_ms();
@@ -1921,8 +1744,6 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                         );
                         st.sync_overlay_if_dirty(false);
                         st.request_canvas_redraw(window, cx);
-                    } else if !st.pending_mouse_moves.is_empty() {
-                        st.clear_pending_mouse_moves();
                     }
                 });
             }
@@ -1936,6 +1757,7 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                     }
                     let pointer = PointerDetails::from_window(window);
                     let mut st = state.borrow_mut();
+                    st.note_pointer_input();
                     let Some(active_btn) = st.active_button else {
                         return;
                     };
@@ -1943,12 +1765,7 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                         return;
                     }
                     st.modifiers = modifiers_to_core_bits(event.modifiers);
-                    if st.active_drawing {
-                        st.flush_pending_mouse_moves();
-                    } else {
-                        st.clear_pending_mouse_moves();
-                    }
-                    st.last_mouse_stroke_view_pos = None;
+                    st.flush_pending_mouse_moves();
                     st.active_button = None;
                     st.active_drawing = false;
                     st.last_contact_canvas_pos = None;
@@ -2058,9 +1875,6 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                     ) {
                         {
                             let mut st = state.borrow_mut();
-                            if !st.active_drawing {
-                                st.clear_pending_mouse_moves();
-                            }
                             st.hover_view_pos = hover_pos_in_paint_area(lx, ly, vw, vh);
                             st.sync_viewport_if_dirty(true);
                         }
@@ -2111,9 +1925,6 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                                     ly - center_y,
                                 ) {
                                     let mut st = state.borrow_mut();
-                                    if !st.active_drawing {
-                                        st.clear_pending_mouse_moves();
-                                    }
                                     st.sync_viewport_if_dirty(true);
                                     cx.stop_propagation();
                                     st.request_canvas_redraw(window, cx);
@@ -2323,264 +2134,31 @@ mod tests {
         ));
     }
 
-    fn mouse_pending(
-        kind: u32,
-        vx: f64,
-        vy: f64,
-        mods: u32,
-        ts: f64,
-        freehand: bool,
-    ) -> PendingMouseMove {
-        PendingMouseMove {
-            kind,
-            vx,
-            vy,
-            cx_pos: vx * 2.0,
-            cy_pos: vy * 2.0,
-            pointer: PointerDetails::from_sample(sample(StylusDevice::Mouse, StylusPhase::Move)),
-            mods,
-            ts,
-            freehand,
-        }
-    }
-
     #[test]
-    fn hover_coalescing_keeps_only_last_real_event() {
+    fn continuous_frames_require_active_gesture_and_recent_input() {
         let mut st = CanvasState::new();
-        for i in 1..=12 {
-            let x = i as f64 * 5.0;
-            st.pending_mouse_moves
-                .push(mouse_pending(POINTER_HOVER, x, 10.0, 0, i as f64, false));
-        }
+        assert!(!st.pointer_input_is_recent());
+        st.note_pointer_input();
+        assert!(st.pointer_input_is_recent());
+        assert!(!st.pointer_gesture_is_active());
 
-        let mut dispatched = Vec::new();
-        st.flush_pending_mouse_moves_with(|item| dispatched.push(item));
+        st.active_drawing = true;
+        assert!(st.pointer_gesture_is_active());
+        st.last_pointer_input_at
+            .set(Some(Instant::now() - Duration::from_millis(121)));
+        assert!(!st.pointer_input_is_recent());
 
-        assert_eq!(dispatched.len(), 1);
-        assert_eq!(dispatched[0].kind, POINTER_HOVER);
-        assert_eq!((dispatched[0].cx_pos, dispatched[0].cy_pos), (120.0, 20.0));
-        assert_eq!(dispatched[0].ts, 12.0);
-        assert!(st.pending_mouse_moves.is_empty());
-    }
+        st.active_drawing = false;
+        st.view_panning = true;
+        st.note_pointer_input();
+        assert!(st.pointer_gesture_is_active());
 
-    #[test]
-    fn freehand_short_move_and_jitter_dispatch_last_real_point_without_averaging() {
-        let mut st = CanvasState::new();
-        st.last_mouse_stroke_view_pos = Some((100.0, 100.0));
-        // Short displacement <= 6.0 logical px.
-        for i in 1..=5 {
-            st.pending_mouse_moves.push(mouse_pending(
-                POINTER_MOVE,
-                100.0 + i as f64,
-                100.0,
-                0,
-                10.0 + i as f64,
-                true,
-            ));
-        }
-        let mut dispatched = Vec::new();
-        st.flush_pending_mouse_moves_with(|item| dispatched.push(item));
-        assert_eq!(dispatched.len(), 1);
-        assert_eq!((dispatched[0].vx, dispatched[0].vy), (105.0, 100.0));
-        assert_eq!((dispatched[0].cx_pos, dispatched[0].cy_pos), (210.0, 200.0));
-        assert_eq!(dispatched[0].ts, 15.0);
-        assert_eq!(st.last_mouse_stroke_view_pos, Some((105.0, 100.0)));
-
-        // High-rate micro-jitter around anchor (total_arc > 6.0 but reach <= 6.0).
-        dispatched.clear();
-        for i in 0..16 {
-            let x = if i % 2 == 0 { 106.0 } else { 105.0 };
-            st.pending_mouse_moves.push(mouse_pending(
-                POINTER_MOVE,
-                x,
-                100.0,
-                0,
-                20.0 + i as f64,
-                true,
-            ));
-        }
-        st.flush_pending_mouse_moves_with(|item| dispatched.push(item));
-        assert_eq!(dispatched.len(), 1);
-        assert_eq!(dispatched[0].vx, 105.0);
-        assert_eq!(dispatched[0].ts, 35.0);
-    }
-
-    #[test]
-    fn freehand_fast_flick_arc_samples_real_points_and_keeps_exact_endpoint() {
-        let mut st = CanvasState::new();
-        st.last_mouse_stroke_view_pos = Some((0.0, 0.0));
-        for i in 1..=15 {
-            st.pending_mouse_moves.push(mouse_pending(
-                POINTER_MOVE,
-                i as f64,
-                0.0,
-                0,
-                100.0 + i as f64,
-                true,
-            ));
-        }
-
-        let mut dispatched = Vec::new();
-        st.flush_pending_mouse_moves_with(|item| dispatched.push(item));
-
-        let xs: Vec<f64> = dispatched.iter().map(|p| p.vx).collect();
-        let ts: Vec<f64> = dispatched.iter().map(|p| p.ts).collect();
-        assert_eq!(xs, vec![3.0, 6.0, 9.0, 12.0, 15.0]);
-        assert_eq!(ts, vec![103.0, 106.0, 109.0, 112.0, 115.0]);
-        assert_eq!(st.last_mouse_stroke_view_pos, Some((15.0, 0.0)));
-    }
-
-    #[test]
-    fn freehand_fast_curved_uturn_preserves_apex_and_endpoint() {
-        let mut st = CanvasState::new();
-        st.last_mouse_stroke_view_pos = Some((0.0, 0.0));
-        // Curve out to (12, 12) and return to (2, 0) within a single frame.
-        let path = [
-            (3.0, 3.0, 1.0),
-            (6.0, 6.0, 2.0),
-            (9.0, 9.0, 3.0),
-            (12.0, 12.0, 4.0),
-            (9.0, 8.0, 5.0),
-            (6.0, 4.0, 6.0),
-            (2.0, 0.0, 7.0),
-        ];
-        for (vx, vy, ts) in path {
-            st.pending_mouse_moves
-                .push(mouse_pending(POINTER_MOVE, vx, vy, 0, ts, true));
-        }
-
-        let mut dispatched = Vec::new();
-        st.flush_pending_mouse_moves_with(|item| dispatched.push(item));
-
-        assert!(dispatched.iter().any(|p| (p.vx, p.vy) == (12.0, 12.0)));
-        let last = dispatched.last().unwrap();
-        assert_eq!((last.vx, last.vy, last.ts), (2.0, 0.0, 7.0));
-    }
-
-    #[test]
-    fn non_freehand_move_always_dispatches_only_last_real_point() {
-        let mut st = CanvasState::new();
-        st.last_mouse_stroke_view_pos = Some((0.0, 0.0));
-        for i in 1..=20 {
-            st.pending_mouse_moves.push(mouse_pending(
-                POINTER_MOVE,
-                i as f64 * 4.0,
-                i as f64 * 2.0,
-                0,
-                50.0 + i as f64,
-                false,
-            ));
-        }
-
-        let mut dispatched = Vec::new();
-        st.flush_pending_mouse_moves_with(|item| dispatched.push(item));
-
-        assert_eq!(dispatched.len(), 1);
-        assert_eq!((dispatched[0].vx, dispatched[0].vy), (80.0, 40.0));
-        assert_eq!((dispatched[0].cx_pos, dispatched[0].cy_pos), (160.0, 80.0));
-        assert_eq!(dispatched[0].ts, 70.0);
-    }
-
-    #[test]
-    fn modifier_and_kind_changes_split_into_ordered_segments() {
-        let mut st = CanvasState::new();
-        st.last_mouse_stroke_view_pos = Some((0.0, 0.0));
-        st.pending_mouse_moves
-            .push(mouse_pending(POINTER_MOVE, 2.0, 0.0, 0, 1.0, true));
-        st.pending_mouse_moves
-            .push(mouse_pending(POINTER_MOVE, 4.0, 0.0, 0, 2.0, true));
-        st.pending_mouse_moves
-            .push(mouse_pending(POINTER_MOVE, 6.0, 0.0, MOD_SHIFT, 3.0, true));
-        st.pending_mouse_moves
-            .push(mouse_pending(POINTER_MOVE, 8.0, 0.0, MOD_SHIFT, 4.0, true));
-        st.pending_mouse_moves.push(mouse_pending(
-            POINTER_HOVER,
-            10.0,
-            0.0,
-            MOD_SHIFT,
-            5.0,
-            false,
-        ));
-        st.pending_mouse_moves.push(mouse_pending(
-            POINTER_HOVER,
-            12.0,
-            0.0,
-            MOD_SHIFT,
-            6.0,
-            false,
-        ));
-
-        let mut dispatched = Vec::new();
-        st.flush_pending_mouse_moves_with(|item| dispatched.push(item));
-
-        assert_eq!(dispatched.len(), 3);
-        assert_eq!(
-            (
-                dispatched[0].kind,
-                dispatched[0].mods,
-                dispatched[0].vx,
-                dispatched[0].ts
-            ),
-            (POINTER_MOVE, 0, 4.0, 2.0)
-        );
-        assert_eq!(
-            (
-                dispatched[1].kind,
-                dispatched[1].mods,
-                dispatched[1].vx,
-                dispatched[1].ts
-            ),
-            (POINTER_MOVE, MOD_SHIFT, 8.0, 4.0)
-        );
-        assert_eq!(
-            (
-                dispatched[2].kind,
-                dispatched[2].mods,
-                dispatched[2].vx,
-                dispatched[2].ts
-            ),
-            (POINTER_HOVER, MOD_SHIFT, 12.0, 6.0)
-        );
-    }
-
-    #[test]
-    fn queue_clears_on_modal_proximity_cancel_and_bridge_invalidation() {
-        let mut st = CanvasState::new();
-        st.last_mouse_stroke_view_pos = Some((10.0, 20.0));
-        st.pending_mouse_moves
-            .push(mouse_pending(POINTER_HOVER, 12.0, 24.0, 0, 1.0, false));
-
-        st.set_modal_open(true);
-        assert!(st.pending_mouse_moves.is_empty());
-        assert_eq!(st.last_mouse_stroke_view_pos, None);
-
-        // Proximity cancel clears queued events and anchor.
-        st.set_modal_open(false);
-        st.last_mouse_stroke_view_pos = Some((15.0, 25.0));
-        st.pending_mouse_moves
-            .push(mouse_pending(POINTER_MOVE, 16.0, 26.0, 0, 2.0, true));
-        let pen_out =
-            PointerDetails::from_sample(sample(StylusDevice::Pen, StylusPhase::ProximityOut));
-        st.dispatch_proximity_cancel(pen_out);
-        assert!(st.pending_mouse_moves.is_empty());
-        assert_eq!(st.last_mouse_stroke_view_pos, None);
-
-        // Normal post-flush bridge rev bump keeps anchor intact when queue is empty.
-        st.last_mouse_stroke_view_pos = Some((30.0, 40.0));
-        st.invalidate_pending_mouse_moves_on_bridge_change(true, false, false);
-        assert_eq!(st.last_mouse_stroke_view_pos, Some((30.0, 40.0)));
-
-        // External rev bump while queue is non-empty clears stale events and anchor.
-        st.pending_mouse_moves
-            .push(mouse_pending(POINTER_MOVE, 32.0, 42.0, 0, 3.0, true));
-        st.invalidate_pending_mouse_moves_on_bridge_change(true, false, false);
-        assert!(st.pending_mouse_moves.is_empty());
-        assert_eq!(st.last_mouse_stroke_view_pos, None);
-
-        // Tool or dimension change clears queue and anchor even when queue was empty.
-        st.last_mouse_stroke_view_pos = Some((50.0, 60.0));
-        st.invalidate_pending_mouse_moves_on_bridge_change(false, true, false);
-        assert_eq!(st.last_mouse_stroke_view_pos, None);
+        st.view_panning = false;
+        st.hover_view_pos = Some((10.0, 20.0));
+        assert!(st.continuous_input_active());
+        st.last_pointer_input_at
+            .set(Some(Instant::now() - Duration::from_millis(121)));
+        assert!(!st.continuous_input_active());
     }
 
     #[test]

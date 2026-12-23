@@ -2794,9 +2794,11 @@ impl ActiveStrokeSmootherState {
         self.mouse_filter_pos = None;
     }
 
-    fn enable_mouse_filter(&mut self, pos: Point2) {
+    fn enable_mouse_filter(&mut self) {
+        // Seed on the first move instead of pointer-down so the live tip
+        // reaches the first reported contact exactly, without a start-up lag.
         self.mouse_filter_enabled = true;
-        self.mouse_filter_pos = Some(pos);
+        self.mouse_filter_pos = None;
     }
 
     fn disable_mouse_filter(&mut self) {
@@ -2808,6 +2810,9 @@ impl ActiveStrokeSmootherState {
         if !self.mouse_filter_enabled {
             return pos;
         }
+        // Filtering starts from the second sample of the stroke. The first
+        // move establishes the actual motion anchor at the raw contact, so
+        // quick initial moves never trail behind the pointer.
         let Some(prev) = self.mouse_filter_pos else {
             self.mouse_filter_pos = Some(pos);
             return pos;
@@ -11898,10 +11903,11 @@ impl CoreState {
                         self.stroke_smoother
                             .begin(pos, start_r, !params.snap_to_pixel);
                         if device_type == DEVICE_MOUSE
+                            && !uses_pressure
                             && !params.snap_to_pixel
                             && session.streamline.is_none()
                         {
-                            self.stroke_smoother.enable_mouse_filter(pos);
+                            self.stroke_smoother.enable_mouse_filter();
                         }
                         if let Some(prev) = self.stroke_smoother.smooth_previous.as_mut() {
                             prev.pressure = session.last_mapped_pressure;

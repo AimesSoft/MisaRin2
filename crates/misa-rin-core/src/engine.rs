@@ -8762,6 +8762,18 @@ impl misarin::Commands for MisaRinEngine {
         })
     }
 
+    fn set_use_system_dynamic_color(&mut self, enabled: bool) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.appearance_tuning.use_system_dynamic_color = enabled;
+            core.refresh_runtime_palette_cache();
+            core.save_preferences_best_effort();
+            core.refresh_brush_previews();
+            native_bridge::bump_overlay_revision();
+            native_bridge::bump_revision();
+            Ok(())
+        })
+    }
+
     fn set_dark_theme_tone(&mut self, tone: DarkThemeTone) -> Result<(), CommandError> {
         self.with_core(false, |core| {
             core.appearance_tuning.set_tone(dark_tone_to_pref(tone));

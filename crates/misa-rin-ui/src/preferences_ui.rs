@@ -736,8 +736,19 @@ pub fn preferences_search_results(
                         match hit.item {
                             PreferenceItemId::InterfaceLanguage => { pref_row_language(app: app) }
                             PreferenceItemId::ThemeMode => { pref_row_theme_mode(app: app) }
-                            PreferenceItemId::DarkThemeTone => { pref_row_dark_tone(app: app) }
-                            PreferenceItemId::DarkBrightness => { pref_row_dark_brightness(app: app) }
+                            PreferenceItemId::SystemDynamicColor => {
+                                pref_row_system_dynamic_color(app: app)
+                            }
+                            PreferenceItemId::DarkThemeTone => {
+                                if !app.preferences.use_system_dynamic_color {
+                                    pref_row_dark_tone(app: app)
+                                }
+                            }
+                            PreferenceItemId::DarkBrightness => {
+                                if !app.preferences.use_system_dynamic_color {
+                                    pref_row_dark_brightness(app: app)
+                                }
+                            }
                             PreferenceItemId::ExitConfirmMode => { pref_row_exit_confirm_mode(app: app) }
                             PreferenceItemId::PerfOverlay => { pref_row_perf_hud(app: app) }
                             PreferenceItemId::PluginManager => {
@@ -990,6 +1001,57 @@ pub fn pref_row_theme_mode(app: misarin::Client) -> impl View {
                     }
                 }
             }
+            Spacer
+        }
+    }
+}
+
+#[component]
+pub fn pref_row_system_dynamic_color(app: misarin::Client) -> impl View {
+    ui! {
+        Row(gap: 16, padding_y: 8, align: center) {
+            Stack(width: 156, align: leading) {
+                Row(gap: 8, align: center) {
+                    if app.preferences.highlighted_item == PreferenceItemId::SystemDynamicColor {
+                        Stack(variant: active_accent_line, width: 3, height: 18) {}
+                        Text(
+                            content: tr! {
+                                "zh-Hans" => "系统动态配色",
+                                "zh-Hant" => "系統動態配色",
+                                "en" => "System Dynamic Color",
+                                "ja" => "システム動的配色",
+                                "ko" => "시스템 동적 색상"
+                            },
+                            bold: true,
+                            color: accent,
+                            lines: 1,
+                        )
+                    } else {
+                        Text(
+                            content: tr! {
+                                "zh-Hans" => "系统动态配色",
+                                "zh-Hant" => "系統動態配色",
+                                "en" => "System Dynamic Color",
+                                "ja" => "システム動的配色",
+                                "ko" => "시스템 동적 색상"
+                            },
+                            lines: 1,
+                        )
+                    }
+                }
+            }
+            Switch(
+                id: pref_system_dynamic_color,
+                label: tr! {
+                    "zh-Hans" => "系统动态配色",
+                    "zh-Hant" => "系統動態配色",
+                    "en" => "System Dynamic Color",
+                    "ja" => "システム動的配色",
+                    "ko" => "시스템 동적 색상"
+                },
+                label_hidden: true,
+                checked: app.preferences.use_system_dynamic_color,
+            ) => app.set_use_system_dynamic_color(app.preferences.use_system_dynamic_color)
             Spacer
         }
     }
@@ -1610,9 +1672,13 @@ pub fn preferences_general_tab(app: misarin::Client) -> impl View {
             Divider
             pref_row_theme_mode(app: app)
             Divider
-            pref_row_dark_tone(app: app)
-            Divider
-            pref_row_dark_brightness(app: app)
+            pref_row_system_dynamic_color(app: app)
+            if !app.preferences.use_system_dynamic_color {
+                Divider
+                pref_row_dark_tone(app: app)
+                Divider
+                pref_row_dark_brightness(app: app)
+            }
 
             Stack(height: 10) {}
             Row(gap: 10, padding_y: 6, align: center) {

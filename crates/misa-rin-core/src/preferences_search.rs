@@ -106,6 +106,19 @@ const SETTING_CATALOG: &[SettingCatalogEntry] = &[
         keywords: "语言与外观 語言與外觀 跟随系统 跟隨系統 浅色 淺色 深色 暗色 亮色 夜间 日间 配色 外观 theme appearance system light dark mode システム ライト ダーク 시스템 라이트 다크",
     },
     SettingCatalogEntry {
+        id: "general.system_dynamic_color",
+        item: PreferenceItemId::SystemDynamicColor,
+        tab: PreferencesTab::General,
+        titles: [
+            "系统动态配色",
+            "系統動態配色",
+            "System Dynamic Color",
+            "システム動的配色",
+            "시스템 동적 색상",
+        ],
+        keywords: "语言与外观 語言與外觀 动态配色 動態配色 系统配色 系統配色 主题色 主題色 壁纸 壁紙 暗房 灰阶 material md3 dynamic color wallpaper accent theme system 動的配色 ダイナミックカラー 동적 색상 시스템 색상",
+    },
+    SettingCatalogEntry {
         id: "general.dark_tone",
         item: PreferenceItemId::DarkThemeTone,
         tab: PreferencesTab::General,
@@ -743,6 +756,18 @@ mod tests {
 
         let res = search_preferences("zh-Hans", "深色 亮度", &profile);
         assert_eq!(res.setting_hits[0].item, PreferenceItemId::DarkBrightness);
+
+        let res = search_preferences("zh-Hans", "动态配色", &profile);
+        assert_eq!(
+            res.setting_hits[0].item,
+            PreferenceItemId::SystemDynamicColor
+        );
+
+        let res = search_preferences("en", "dynamic color", &profile);
+        assert_eq!(
+            res.setting_hits[0].item,
+            PreferenceItemId::SystemDynamicColor
+        );
 
         let res = search_preferences("zh-Hans", "4k", &profile);
         assert!(

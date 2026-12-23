@@ -243,15 +243,29 @@ impl SourceCanvasCache {
     }
 
     fn mark_mips_dirty_rect(&mut self, x: u32, y: u32, w: u32, h: u32) {
+        if w == 0 || h == 0 {
+            return;
+        }
         let mut cx = x;
         let mut cy = y;
         let mut cw = w;
         let mut ch = h;
         for mip in &mut self.mips {
-            let x0 = cx / 2;
-            let y0 = cy / 2;
-            let x1 = (cx.saturating_add(cw)).div_ceil(2).min(mip.width);
-            let y1 = (cy.saturating_add(ch)).div_ceil(2).min(mip.height);
+            if cw == 0 || ch == 0 {
+                break;
+            }
+            let x0 = (cx.saturating_sub(1) / 2).min(mip.width);
+            let y0 = (cy.saturating_sub(1) / 2).min(mip.height);
+            let x1 = cx
+                .saturating_add(cw)
+                .saturating_add(1)
+                .div_ceil(2)
+                .min(mip.width);
+            let y1 = cy
+                .saturating_add(ch)
+                .saturating_add(1)
+                .div_ceil(2)
+                .min(mip.height);
             let mw = x1.saturating_sub(x0);
             let mh = y1.saturating_sub(y0);
             if mw > 0 && mh > 0 && !mip.full_dirty {
@@ -352,6 +366,11 @@ impl SourceCanvasCache {
     }
 }
 
+/// Downsample `[rx..rx+rw, ry..ry+rh)` of `dst` (`dw × dh`) from `src` (`sw × sh`).
+/// Uses an exact 2×2 box filter on even dimensions and a pure-integer 3-tap
+/// polyphase filter on odd dimensions (`sw = 2*dw + 1`, weights `(dw-x, dw, x+1)`)
+/// so `[0, dw)` covers `[0, sw)` with no dropped trailing column/row and
+/// premultiplied `C <= A` holds.
 #[allow(clippy::too_many_arguments)]
 fn downsample_box_2x(
     src: &[u8],
@@ -365,34 +384,297 @@ fn downsample_box_2x(
     rw: u32,
     rh: u32,
 ) {
+    if sw == 0 || sh == 0 || dw == 0 || dh == 0 || rw == 0 || rh == 0 {
+        return;
+    }
+    let Some(src_len) = (sw as usize)
+        .checked_mul(sh as usize)
+        .and_then(|px| px.checked_mul(4))
+    else {
+        return;
+    };
+    let Some(dst_len) = (dw as usize)
+        .checked_mul(dh as usize)
+        .and_then(|px| px.checked_mul(4))
+    else {
+        return;
+    };
+    if src.len() < src_len || dst.len() < dst_len {
+        return;
+    }
+
+    let x_start = rx.min(dw);
+    let y_start = ry.min(dh);
+    let x_end = rx.saturating_add(rw).min(dw);
+    let y_end = ry.saturating_add(rh).min(dh);
+    if x_start >= x_end || y_start >= y_end {
+        return;
+    }
+
     let sw_us = sw as usize;
     let sh_us = sh as usize;
     let dw_us = dw as usize;
-    let x_end = rx.saturating_add(rw).min(dw) as usize;
-    let y_end = ry.saturating_add(rh).min(dh) as usize;
-
-    for y in (ry as usize)..y_end {
-        let sy0 = (y * 2).min(sh_us - 1);
-        let sy1 = (sy0 + 1).min(sh_us - 1);
-        let row0 = sy0 * sw_us * 4;
-        let row1 = sy1 * sw_us * 4;
-        let dst_row = y * dw_us * 4;
-        for x in (rx as usize)..x_end {
-            let sx0 = (x * 2).min(sw_us - 1);
-            let sx1 = (sx0 + 1).min(sw_us - 1);
-            let i00 = row0 + sx0 * 4;
-            let i10 = row0 + sx1 * 4;
-            let i01 = row1 + sx0 * 4;
-            let i11 = row1 + sx1 * 4;
-            let d = dst_row + x * 4;
-            for c in 0..4 {
-                let sum = src[i00 + c] as u32
-                    + src[i10 + c] as u32
-                    + src[i01 + c] as u32
-                    + src[i11 + c] as u32;
-                dst[d + c] = ((sum + 2) >> 2) as u8;
+    let even_x = sw > 1 && sw % 2 == 0 && sw == dw.saturating_mul(2);
+    let even_y = sh > 1 && sh % 2 == 0 && sh == dh.saturating_mul(2);
+    if even_x && even_y {
+        for y in y_start..y_end {
+            let row0 = (y as usize * 2) * sw_us;
+            let row1 = row0 + sw_us;
+            let dst_row = y as usize * dw_us;
+            for x in x_start..x_end {
+                let sx0 = x as usize * 2;
+                let i00 = (row0 + sx0) * 4;
+                let i10 = i00 + 4;
+                let i01 = (row1 + sx0) * 4;
+                let i11 = i01 + 4;
+                let d = (dst_row + x as usize) * 4;
+                for c in 0..4 {
+                    let sum = src[i00 + c] as u32
+                        + src[i10 + c] as u32
+                        + src[i01 + c] as u32
+                        + src[i11 + c] as u32;
+                    dst[d + c] = ((sum + 2) >> 2) as u8;
+                }
             }
         }
+        return;
+    }
+
+    let odd_x = sw > 1 && sw % 2 == 1 && sw == dw.saturating_mul(2).saturating_add(1);
+    let odd_y = sh > 1 && sh % 2 == 1 && sh == dh.saturating_mul(2).saturating_add(1);
+    for y in y_start..y_end {
+        let (sy_taps, sy_count, wy_sum): ([(usize, u64); 3], usize, u64) = if odd_y {
+            let base = y as usize * 2;
+            (
+                [
+                    (base, (dh - y) as u64),
+                    (base + 1, dh as u64),
+                    (base + 2, (y + 1) as u64),
+                ],
+                3,
+                sh as u64,
+            )
+        } else if sh == 1 {
+            ([(0, 1), (0, 0), (0, 0)], 1, 1)
+        } else {
+            let base = (y as usize * 2).min(sh_us - 1);
+            let next = (base + 1).min(sh_us - 1);
+            ([(base, 1), (next, 1), (0, 0)], 2, 2)
+        };
+        let dst_row = y as usize * dw_us;
+        for x in x_start..x_end {
+            let (sx_taps, sx_count, wx_sum): ([(usize, u64); 3], usize, u64) = if odd_x {
+                let base = x as usize * 2;
+                (
+                    [
+                        (base, (dw - x) as u64),
+                        (base + 1, dw as u64),
+                        (base + 2, (x + 1) as u64),
+                    ],
+                    3,
+                    sw as u64,
+                )
+            } else if sw == 1 {
+                ([(0, 1), (0, 0), (0, 0)], 1, 1)
+            } else {
+                let base = (x as usize * 2).min(sw_us - 1);
+                let next = (base + 1).min(sw_us - 1);
+                ([(base, 1), (next, 1), (0, 0)], 2, 2)
+            };
+            let total_w = wx_sum * wy_sum;
+            let half_w = total_w / 2;
+            let mut sums = [0u64; 4];
+            for &(sy, wy) in &sy_taps[..sy_count] {
+                let row_off = sy * sw_us;
+                for &(sx, wx) in &sx_taps[..sx_count] {
+                    let w_ij = wx * wy;
+                    let idx = (row_off + sx) * 4;
+                    sums[0] += src[idx] as u64 * w_ij;
+                    sums[1] += src[idx + 1] as u64 * w_ij;
+                    sums[2] += src[idx + 2] as u64 * w_ij;
+                    sums[3] += src[idx + 3] as u64 * w_ij;
+                }
+            }
+            let d = (dst_row + x as usize) * 4;
+            dst[d] = ((sums[0] + half_w) / total_w) as u8;
+            dst[d + 1] = ((sums[1] + half_w) / total_w) as u8;
+            dst[d + 2] = ((sums[2] + half_w) / total_w) as u8;
+            dst[d + 3] = ((sums[3] + half_w) / total_w) as u8;
+        }
+    }
+}
+
+struct MipView<'a> {
+    pixels: &'a [u8],
+    scale_x: f64,
+    scale_y: f64,
+    max_x: i32,
+    max_y: i32,
+    stride: usize,
+}
+
+impl<'a> MipView<'a> {
+    fn new(pixels: &'a [u8], width: u32, height: u32, cw: f64, ch: f64) -> Option<Self> {
+        if width == 0 || height == 0 || !cw.is_finite() || !ch.is_finite() || cw <= 0.0 || ch <= 0.0
+        {
+            return None;
+        }
+        let max_x = i32::try_from(width - 1).ok()?;
+        let max_y = i32::try_from(height - 1).ok()?;
+        let stride = (width as usize).checked_mul(4)?;
+        let len = stride.checked_mul(height as usize)?;
+        if pixels.len() < len {
+            return None;
+        }
+        let scale_x = width as f64 / cw;
+        let scale_y = height as f64 / ch;
+        if !scale_x.is_finite() || !scale_y.is_finite() {
+            return None;
+        }
+        Some(Self {
+            pixels,
+            scale_x,
+            scale_y,
+            max_x,
+            max_y,
+            stride,
+        })
+    }
+
+    #[inline]
+    fn sample_bilinear(&self, cx: f64, cy: f64) -> (u32, u32, u32, u32) {
+        let sx = cx * self.scale_x - 0.5;
+        let sy = cy * self.scale_y - 0.5;
+        let x_i = sx.floor() as i32;
+        let y_i = sy.floor() as i32;
+        let fx = ((sx - x_i as f64) * 256.0).clamp(0.0, 256.0) as u32;
+        let fy = ((sy - y_i as f64) * 256.0).clamp(0.0, 256.0) as u32;
+        let ifx = 256 - fx;
+        let ify = 256 - fy;
+
+        let sx0 = x_i.clamp(0, self.max_x) as usize;
+        let sx1 = x_i.saturating_add(1).clamp(0, self.max_x) as usize;
+        let sy0 = y_i.clamp(0, self.max_y) as usize;
+        let sy1 = y_i.saturating_add(1).clamp(0, self.max_y) as usize;
+
+        let r0 = sy0 * self.stride;
+        let r1 = sy1 * self.stride;
+        let p00 = r0 + sx0 * 4;
+        let p10 = r0 + sx1 * 4;
+        let p01 = r1 + sx0 * 4;
+        let p11 = r1 + sx1 * 4;
+
+        let w00 = ifx * ify;
+        let w10 = fx * ify;
+        let w01 = ifx * fy;
+        let w11 = fx * fy;
+        let pixels = self.pixels;
+
+        let b = ((pixels[p00] as u32 * w00
+            + pixels[p10] as u32 * w10
+            + pixels[p01] as u32 * w01
+            + pixels[p11] as u32 * w11
+            + 32768)
+            >> 16) as u32;
+        let g = ((pixels[p00 + 1] as u32 * w00
+            + pixels[p10 + 1] as u32 * w10
+            + pixels[p01 + 1] as u32 * w01
+            + pixels[p11 + 1] as u32 * w11
+            + 32768)
+            >> 16) as u32;
+        let r = ((pixels[p00 + 2] as u32 * w00
+            + pixels[p10 + 2] as u32 * w10
+            + pixels[p01 + 2] as u32 * w01
+            + pixels[p11 + 2] as u32 * w11
+            + 32768)
+            >> 16) as u32;
+        let a = ((pixels[p00 + 3] as u32 * w00
+            + pixels[p10 + 3] as u32 * w10
+            + pixels[p01 + 3] as u32 * w01
+            + pixels[p11 + 3] as u32 * w11
+            + 32768)
+            >> 16) as u32;
+        (b, g, r, a)
+    }
+
+    #[inline]
+    fn sample_nearest(&self, cx: f64, cy: f64) -> (u32, u32, u32, u32) {
+        let sx = ((cx * self.scale_x).floor() as i32).clamp(0, self.max_x) as usize;
+        let sy = ((cy * self.scale_y).floor() as i32).clamp(0, self.max_y) as usize;
+        let idx = sy * self.stride + sx * 4;
+        (
+            self.pixels[idx] as u32,
+            self.pixels[idx + 1] as u32,
+            self.pixels[idx + 2] as u32,
+            self.pixels[idx + 3] as u32,
+        )
+    }
+}
+
+/// Select the two adjacent mip levels and blend weight for trilinear sampling.
+/// Returns `(lo, hi, frac)` where `frac` is the weight of `hi`; scales >= 1.0
+/// stay on mip 0 with no blend, and exact power-of-two scales return `(lo, lo, 0.0)`.
+fn mip_lod_levels(effective_scale: f64) -> (usize, usize, f64) {
+    if !effective_scale.is_finite() || effective_scale <= 0.0 || effective_scale >= 1.0 {
+        return (0, 0, 0.0);
+    }
+    let lod = (1.0 / effective_scale)
+        .log2()
+        .clamp(0.0, MAX_MIP_LEVEL as f64);
+    let lo = lod.floor() as usize;
+    let frac = lod - lo as f64;
+    if frac <= 1e-9 || lo >= MAX_MIP_LEVEL {
+        return (lo, lo, 0.0);
+    }
+    let hi = (lo + 1).min(MAX_MIP_LEVEL);
+    (lo, hi, frac)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct MipSamplePlan {
+    primary_level: usize,
+    secondary_level: Option<usize>,
+    hi_weight: u32,
+}
+
+fn resolve_mip_sample_plan(effective_scale: f64) -> MipSamplePlan {
+    let (lo, hi, frac) = mip_lod_levels(effective_scale);
+    let hi_weight = (frac * 256.0 + 0.5).clamp(0.0, 256.0) as u32;
+    if hi_weight == 0 || hi <= lo {
+        MipSamplePlan {
+            primary_level: lo,
+            secondary_level: None,
+            hi_weight: 0,
+        }
+    } else if hi_weight >= 256 {
+        MipSamplePlan {
+            primary_level: hi,
+            secondary_level: None,
+            hi_weight: 0,
+        }
+    } else {
+        MipSamplePlan {
+            primary_level: lo,
+            secondary_level: Some(hi),
+            hi_weight,
+        }
+    }
+}
+
+fn mip_view_for<'a>(
+    source: &'a SourceCanvasCache,
+    level: usize,
+    cw: f64,
+    ch: f64,
+) -> Option<MipView<'a>> {
+    if !source.has_pixels {
+        return None;
+    }
+    if level == 0 {
+        MipView::new(&source.bgra_premul, source.width, source.height, cw, ch)
+    } else {
+        let mip = source.mips.get(level - 1)?;
+        MipView::new(&mip.bgra_premul, mip.width, mip.height, cw, ch)
     }
 }
 
@@ -471,8 +753,12 @@ pub(super) fn composite_output_dimensions(
     } else {
         1.0
     };
-    let out_w = (raw_w * cap_scale).round().clamp(1.0, MAX_COMPOSITE_DIM as f64) as u32;
-    let out_h = (raw_h * cap_scale).round().clamp(1.0, MAX_COMPOSITE_DIM as f64) as u32;
+    let out_w = (raw_w * cap_scale)
+        .round()
+        .clamp(1.0, MAX_COMPOSITE_DIM as f64) as u32;
+    let out_h = (raw_h * cap_scale)
+        .round()
+        .clamp(1.0, MAX_COMPOSITE_DIM as f64) as u32;
     (out_w, out_h)
 }
 
@@ -637,8 +923,7 @@ impl ViewportCompositor {
         if p.paint_w < 1.0 || p.paint_h < 1.0 {
             return Vec::new();
         }
-        let (out_w, out_h) =
-            composite_output_dimensions(p.paint_w, p.paint_h, p.scale_factor);
+        let (out_w, out_h) = composite_output_dimensions(p.paint_w, p.paint_h, p.scale_factor);
 
         let z = p.zoom.max(0.05);
         let base_key = ViewportBaseKey {
@@ -914,42 +1199,25 @@ impl ViewportCompositor {
             p.canvas_h.max(1),
             p.rotation_deg,
         );
-        let mut mip_level = 0usize;
-        if tier == 2 && source.has_pixels && effective_scale > 0.0 {
-            let mut rem = effective_scale;
-            while rem <= 0.5 && mip_level < MAX_MIP_LEVEL {
-                rem *= 2.0;
-                mip_level += 1;
+        let mut plan = MipSamplePlan {
+            primary_level: 0,
+            secondary_level: None,
+            hi_weight: 0,
+        };
+        if tier == 2 && source.has_pixels && effective_scale > 0.0 && effective_scale < 1.0 {
+            let candidate = resolve_mip_sample_plan(effective_scale);
+            let needed = candidate.secondary_level.unwrap_or(candidate.primary_level);
+            if needed == 0 || source.ensure_mip_level(needed).is_some() {
+                plan = candidate;
             }
         }
-        let mip_ready = if mip_level > 0 {
-            source.ensure_mip_level(mip_level).is_some()
-        } else {
-            false
-        };
-        let (samp_w, samp_h, samp_scale_x, samp_scale_y, samp_pixels): (u32, u32, f64, f64, &[u8]) =
-            if mip_ready {
-                let m = &source.mips[mip_level - 1];
-                (
-                    m.width,
-                    m.height,
-                    m.width as f64 / cw,
-                    m.height as f64 / ch,
-                    m.bgra_premul.as_slice(),
-                )
-            } else if source.has_pixels && source.width > 0 && source.height > 0 {
-                (
-                    source.width,
-                    source.height,
-                    source.width as f64 / cw,
-                    source.height as f64 / ch,
-                    source.bgra_premul.as_slice(),
-                )
-            } else {
-                (0, 0, 1.0, 1.0, &[])
-            };
-        let has_samples = samp_w > 0 && samp_h > 0 && samp_pixels.len() >= (samp_w as usize) * (samp_h as usize) * 4;
+        let primary = mip_view_for(source, plan.primary_level, cw, ch);
+        let secondary = plan
+            .secondary_level
+            .and_then(|level| mip_view_for(source, level, cw, ch));
         let use_bilinear = tier != 0;
+        let hi_weight = plan.hi_weight;
+        let lo_weight = 256 - hi_weight;
 
         // Precompute shadow, checker, grid, and border constants
         let pad1 = 4.0 * inv_z;
@@ -979,10 +1247,6 @@ impl ViewportCompositor {
         let start_ly = (y0 as f64 + 0.5) * inv_dpr_y - center_y;
         let mut row_cx = (start_lx * rot_cos + start_ly * rot_sin) * inv_z + half_cw;
         let mut row_cy = (-start_lx * rot_sin + start_ly * rot_cos) * inv_z + half_ch;
-
-        let samp_w_max = samp_w.saturating_sub(1) as i32;
-        let samp_h_max = samp_h.saturating_sub(1) as i32;
-        let samp_stride = (samp_w as usize) * 4;
 
         for by in y0..y1 {
             let mut cx = row_cx;
@@ -1023,69 +1287,22 @@ impl ViewportCompositor {
                         checker_b
                     };
 
-                    if has_samples {
+                    if let Some(primary) = primary.as_ref() {
                         let (sb, sg, sr, sa) = if use_bilinear {
-                            let sx = cx * samp_scale_x - 0.5;
-                            let sy = cy * samp_scale_y - 0.5;
-                            let x_i = sx.floor() as i32;
-                            let y_i = sy.floor() as i32;
-                            let fx = ((sx - x_i as f64) * 256.0).clamp(0.0, 256.0) as u32;
-                            let fy = ((sy - y_i as f64) * 256.0).clamp(0.0, 256.0) as u32;
-                            let ifx = 256 - fx;
-                            let ify = 256 - fy;
-
-                            let sx0 = x_i.clamp(0, samp_w_max) as usize;
-                            let sx1 = (x_i + 1).clamp(0, samp_w_max) as usize;
-                            let sy0 = y_i.clamp(0, samp_h_max) as usize;
-                            let sy1 = (y_i + 1).clamp(0, samp_h_max) as usize;
-
-                            let r0 = sy0 * samp_stride;
-                            let r1 = sy1 * samp_stride;
-                            let p00 = r0 + sx0 * 4;
-                            let p10 = r0 + sx1 * 4;
-                            let p01 = r1 + sx0 * 4;
-                            let p11 = r1 + sx1 * 4;
-
-                            let w00 = ifx * ify;
-                            let w10 = fx * ify;
-                            let w01 = ifx * fy;
-                            let w11 = fx * fy;
-
-                            let b = ((samp_pixels[p00] as u32 * w00
-                                + samp_pixels[p10] as u32 * w10
-                                + samp_pixels[p01] as u32 * w01
-                                + samp_pixels[p11] as u32 * w11
-                                + 32768)
-                                >> 16) as u32;
-                            let g = ((samp_pixels[p00 + 1] as u32 * w00
-                                + samp_pixels[p10 + 1] as u32 * w10
-                                + samp_pixels[p01 + 1] as u32 * w01
-                                + samp_pixels[p11 + 1] as u32 * w11
-                                + 32768)
-                                >> 16) as u32;
-                            let r = ((samp_pixels[p00 + 2] as u32 * w00
-                                + samp_pixels[p10 + 2] as u32 * w10
-                                + samp_pixels[p01 + 2] as u32 * w01
-                                + samp_pixels[p11 + 2] as u32 * w11
-                                + 32768)
-                                >> 16) as u32;
-                            let a = ((samp_pixels[p00 + 3] as u32 * w00
-                                + samp_pixels[p10 + 3] as u32 * w10
-                                + samp_pixels[p01 + 3] as u32 * w01
-                                + samp_pixels[p11 + 3] as u32 * w11
-                                + 32768)
-                                >> 16) as u32;
-                            (b, g, r, a)
+                            let (b0, g0, r0, a0) = primary.sample_bilinear(cx, cy);
+                            if let Some(secondary) = secondary.as_ref() {
+                                let (b1, g1, r1, a1) = secondary.sample_bilinear(cx, cy);
+                                (
+                                    (b0 * lo_weight + b1 * hi_weight + 128) >> 8,
+                                    (g0 * lo_weight + g1 * hi_weight + 128) >> 8,
+                                    (r0 * lo_weight + r1 * hi_weight + 128) >> 8,
+                                    (a0 * lo_weight + a1 * hi_weight + 128) >> 8,
+                                )
+                            } else {
+                                (b0, g0, r0, a0)
+                            }
                         } else {
-                            let sx = ((cx * samp_scale_x).floor() as i32).clamp(0, samp_w_max) as usize;
-                            let sy = ((cy * samp_scale_y).floor() as i32).clamp(0, samp_h_max) as usize;
-                            let idx = sy * samp_stride + sx * 4;
-                            (
-                                samp_pixels[idx] as u32,
-                                samp_pixels[idx + 1] as u32,
-                                samp_pixels[idx + 2] as u32,
-                                samp_pixels[idx + 3] as u32,
-                            )
+                            primary.sample_nearest(cx, cy)
                         };
 
                         // Premultiplied BGRA8 source over opaque checkerboard
@@ -1198,14 +1415,14 @@ mod tests {
             Some((14, 0, 46, 31))
         );
 
-        let unrotated = dirty_output_rect(&params(), 100, 100, 10, 40, 60, 10)
-            .expect("unrotated rect");
+        let unrotated =
+            dirty_output_rect(&params(), 100, 100, 10, 40, 60, 10).expect("unrotated rect");
         let rotated_p = CompositeParams {
             rotation_deg: 90.0,
             ..params()
         };
-        let rotated = dirty_output_rect(&rotated_p, 100, 100, 10, 40, 60, 10)
-            .expect("rotated rect");
+        let rotated =
+            dirty_output_rect(&rotated_p, 100, 100, 10, 40, 60, 10).expect("rotated rect");
         assert!(rotated.0 < rotated.2 && rotated.1 < rotated.3);
         assert!(rotated.2 <= 100 && rotated.3 <= 100);
         let (unrotated_w, unrotated_h) = (unrotated.2 - unrotated.0, unrotated.3 - unrotated.1);
@@ -1267,6 +1484,382 @@ mod tests {
                 logical_rect_for_output_rect(x1, 0, w1, TILE_SIZE, frac_w, frac_h, fout_w, fout_h);
             assert_eq!(lx0 + ltw0, lx1);
         }
+    }
+
+    #[test]
+    fn low_zoom_selects_trilinear_mip_blend() {
+        // 0.4x minification sits between mip 1 and mip 2.
+        let (lo, hi, frac) = mip_lod_levels(0.4);
+        assert_eq!((lo, hi), (1, 2));
+        assert!((frac - ((1.0 / 0.4f64).log2() - 1.0)).abs() < 1e-12);
+
+        // 0.28x was previously clamped to a single mip level; it must keep a
+        // nonzero secondary weight so low-zoom curves do not alias.
+        let (lo, hi, frac) = mip_lod_levels(0.28);
+        assert_eq!((lo, hi), (1, 2));
+        assert!(frac > 0.75 && frac < 1.0);
+
+        // Exact power-of-two minification uses the matching mip only.
+        assert_eq!(mip_lod_levels(1.0), (0, 0, 0.0));
+        assert_eq!(mip_lod_levels(0.5), (1, 1, 0.0));
+        assert_eq!(mip_lod_levels(0.25), (2, 2, 0.0));
+        assert_eq!(mip_lod_levels(0.125), (3, 3, 0.0));
+
+        // Very small scales clamp to the deepest mip.
+        let (lo, hi, frac) = mip_lod_levels(1.0 / 64.0);
+        assert_eq!(lo, MAX_MIP_LEVEL);
+        assert_eq!(hi, MAX_MIP_LEVEL);
+        assert_eq!(frac, 0.0);
+        assert_eq!(mip_lod_levels(0.0), (0, 0, 0.0));
+    }
+
+    fn make_source(w: u32, h: u32, pixels: Vec<u8>) -> SourceCanvasCache {
+        let mut src = SourceCanvasCache::new();
+        src.width = w;
+        src.height = h;
+        src.bgra_premul = pixels;
+        src.has_pixels = true;
+        src
+    }
+
+    fn set_px(buf: &mut [u8], w: u32, x: u32, y: u32, bgra: [u8; 4]) {
+        let i = (y as usize * w as usize + x as usize) * 4;
+        buf[i..i + 4].copy_from_slice(&bgra);
+    }
+
+    #[test]
+    fn odd_dimension_downsampling_preserves_trailing_edges_and_alignment() {
+        // 5x3 canvas with bright pixels ONLY on the trailing right column (x=4)
+        // and trailing bottom row (y=2), which naive 2x2 box filtering drops.
+        let (w, h) = (5u32, 3u32);
+        let mut base = vec![0u8; (w * h * 4) as usize];
+        for y in 0..h {
+            set_px(&mut base, w, w - 1, y, [0, 0, 200, 200]);
+        }
+        for x in 0..w {
+            set_px(&mut base, w, x, h - 1, [0, 180, 0, 180]);
+        }
+        set_px(&mut base, w, w - 1, h - 1, [200, 200, 200, 240]);
+
+        let mut src = make_source(w, h, base);
+        let (m1_w, m1_h, m1) = src.ensure_mip_level(1).expect("mip 1");
+        assert_eq!((m1_w, m1_h), (2, 1));
+        // Both mip 1 pixels must see the trailing bottom row; pixel (1,0) must
+        // also capture the trailing right column (x=4).
+        assert!(m1[1] > 0 && m1[3] > 0, "left mip pixel lost bottom row");
+        assert!(m1[6] > 0 && m1[7] > 0, "right mip pixel lost right column");
+        for px in m1.chunks_exact(4) {
+            assert!(px[0] <= px[3] && px[1] <= px[3] && px[2] <= px[3]);
+        }
+
+        let (m2_w, m2_h, m2) = src.ensure_mip_level(2).expect("mip 2");
+        assert_eq!((m2_w, m2_h), (1, 1));
+        assert!(m2[3] > 0);
+        assert!(m2[0] <= m2[3] && m2[1] <= m2[3] && m2[2] <= m2[3]);
+
+        // 19x11 multi-level odd chain: 19x11 -> 9x5 -> 4x2 -> 2x1 -> 1x1.
+        let (w19, h11) = (19u32, 11u32);
+        let mut edge_only = vec![0u8; (w19 * h11 * 4) as usize];
+        set_px(&mut edge_only, w19, w19 - 1, h11 - 1, [255, 128, 64, 255]);
+        let mut src19 = make_source(w19, h11, edge_only);
+        for level in 1..=4 {
+            let (mw, mh, data) = src19.ensure_mip_level(level).expect("mip level");
+            let last = ((mh as usize - 1) * mw as usize + (mw as usize - 1)) * 4;
+            assert!(
+                data[last + 3] > 0,
+                "bottom-right corner vanished at mip level {level}"
+            );
+            for px in data.chunks_exact(4) {
+                assert!(px[0] <= px[3] && px[1] <= px[3] && px[2] <= px[3]);
+            }
+        }
+
+        // 1000x1000 canvas hits odd halving at level 3 -> 4 (125x125 -> 62x62)
+        // and level 4 -> 5 (62x62 -> 31x31). Verify spatial alignment across
+        // mip 3 and mip 4 for a bright bar near the right edge.
+        let (w1k, h1k) = (1000u32, 1000u32);
+        let mut canvas = vec![0u8; (w1k * h1k * 4) as usize];
+        for y in 400..600 {
+            for x in 960..1000 {
+                set_px(&mut canvas, w1k, x, y, [240, 240, 240, 240]);
+            }
+        }
+        let mut src1k = make_source(w1k, h1k, canvas);
+        let (m3w, m3h, _) = src1k.ensure_mip_level(3).expect("mip 3");
+        assert_eq!((m3w, m3h), (125, 125));
+        let (m4w, m4h, _) = src1k.ensure_mip_level(4).expect("mip 4");
+        assert_eq!((m4w, m4h), (62, 62));
+        let (m5w, m5h, _) = src1k.ensure_mip_level(5).expect("mip 5");
+        assert_eq!((m5w, m5h), (31, 31));
+
+        let v3 = mip_view_for(&src1k, 3, w1k as f64, h1k as f64).expect("view 3");
+        let v4 = mip_view_for(&src1k, 4, w1k as f64, h1k as f64).expect("view 4");
+        // Rightmost canvas edge (cx=999.5, cy=500.0) must remain bright in both
+        // mip 3 and mip 4 without right-edge dropout or coordinate drift.
+        let (_, _, _, a3_edge) = v3.sample_bilinear(999.5, 500.0);
+        let (_, _, _, a4_edge) = v4.sample_bilinear(999.5, 500.0);
+        assert_eq!(a3_edge, 240);
+        assert_eq!(a4_edge, 240);
+        // Far left of the bar (cx=940.0, cy=500.0) must stay transparent in both.
+        let (_, _, _, a3_out) = v3.sample_bilinear(940.0, 500.0);
+        let (_, _, _, a4_out) = v4.sample_bilinear(940.0, 500.0);
+        assert_eq!(a3_out, 0);
+        assert_eq!(a4_out, 0);
+    }
+
+    #[test]
+    fn dirty_rect_mip_updates_match_full_rebuild_on_odd_sizes() {
+        for &(w, h) in &[(5u32, 3u32), (19u32, 11u32), (17u32, 17u32)] {
+            let mut initial = vec![0u8; (w * h * 4) as usize];
+            for y in 0..h {
+                for x in 0..w {
+                    let a = (((x * 37 + y * 53) % 200) + 55) as u8;
+                    let r = ((x * 29) % (a as u32 + 1)) as u8;
+                    let g = ((y * 41) % (a as u32 + 1)) as u8;
+                    let b = (((x + y) * 19) % (a as u32 + 1)) as u8;
+                    set_px(&mut initial, w, x, y, [b, g, r, a]);
+                }
+            }
+            let mut incremental = make_source(w, h, initial.clone());
+            // Materialize all mip levels up front.
+            assert!(incremental.ensure_mip_level(MAX_MIP_LEVEL).is_some());
+
+            // Test single-pixel updates at corners, odd/even junctions, and
+            // trailing edges, plus a multi-rect stroke before rebuilding.
+            let rects = [
+                (0, 0, 1, 1),
+                (2, 1, 1, 1),
+                (w - 1, h - 1, 1, 1),
+                (w - 2, 0, 2, 1),
+                (w / 2, h / 2, 2.min(w - w / 2), 2.min(h - h / 2)),
+            ];
+            let mut updated = initial;
+            for (step, &(rx, ry, rw, rh)) in rects.iter().enumerate() {
+                for dy in 0..rh {
+                    for dx in 0..rw {
+                        let px = [
+                            ((step as u8).wrapping_mul(43)).min(220),
+                            ((step as u8).wrapping_mul(71)).min(220),
+                            ((step as u8).wrapping_mul(97)).min(220),
+                            220,
+                        ];
+                        set_px(&mut updated, w, rx + dx, ry + dy, px);
+                        set_px(&mut incremental.bgra_premul, w, rx + dx, ry + dy, px);
+                    }
+                }
+                incremental.mark_mips_dirty_rect(rx, ry, rw, rh);
+
+                let mut fresh = make_source(w, h, updated.clone());
+                assert!(fresh.ensure_mip_level(MAX_MIP_LEVEL).is_some());
+                assert!(incremental.ensure_mip_level(MAX_MIP_LEVEL).is_some());
+                for level in 1..=MAX_MIP_LEVEL {
+                    let (fw, fh, fdata) = fresh.ensure_mip_level(level).expect("fresh mip");
+                    let (iw, ih, idata) = incremental
+                        .ensure_mip_level(level)
+                        .expect("incremental mip");
+                    assert_eq!((iw, ih), (fw, fh));
+                    assert_eq!(
+                        idata, fdata,
+                        "mip {level} mismatch on {w}x{h} after dirty rect ({rx},{ry},{rw},{rh})"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn mip_view_validation_and_sampling_boundaries() {
+        let empty = SourceCanvasCache::new();
+        assert!(mip_view_for(&empty, 0, 10.0, 10.0).is_none());
+
+        // Guard must reject `!has_pixels` even when backing buffers are populated.
+        let mut stale = make_source(2, 2, vec![255u8; 16]);
+        stale.has_pixels = false;
+        assert!(mip_view_for(&stale, 0, 2.0, 2.0).is_none());
+
+        // MipView::new rejects invalid dimensions, non-finite canvas extents, and short buffers.
+        let one_px = [10u8, 20, 30, 200];
+        assert!(MipView::new(&one_px, 0, 1, 1.0, 1.0).is_none());
+        assert!(MipView::new(&one_px, 1, 0, 1.0, 1.0).is_none());
+        assert!(MipView::new(&one_px, 1, 1, f64::NAN, 1.0).is_none());
+        assert!(MipView::new(&one_px, 1, 1, 1.0, f64::INFINITY).is_none());
+        assert!(MipView::new(&one_px, 1, 1, -1.0, 1.0).is_none());
+        assert!(MipView::new(&one_px, 1, 1, 0.0, 1.0).is_none());
+        assert!(MipView::new(&one_px[..3], 1, 1, 1.0, 1.0).is_none());
+
+        // 1x1 boundary sampling returns the sole pixel everywhere without panic.
+        let v1 = MipView::new(&one_px, 1, 1, 10.0, 10.0).expect("1x1 view");
+        assert_eq!(v1.sample_nearest(-5.0, -5.0), (10, 20, 30, 200));
+        assert_eq!(v1.sample_nearest(5.0, 5.0), (10, 20, 30, 200));
+        assert_eq!(v1.sample_nearest(999.0, 999.0), (10, 20, 30, 200));
+        assert_eq!(v1.sample_bilinear(-5.0, -5.0), (10, 20, 30, 200));
+        assert_eq!(v1.sample_bilinear(5.0, 5.0), (10, 20, 30, 200));
+        assert_eq!(v1.sample_bilinear(999.0, 999.0), (10, 20, 30, 200));
+
+        // 2x2 view bilinear midpoint equals exact average of all four texels.
+        let two_by_two = [
+            0, 0, 0, 0, // (0,0)
+            100, 0, 0, 100, // (1,0)
+            0, 200, 0, 200, // (0,1)
+            100, 200, 200, 200, // (1,1)
+        ];
+        let v2 = MipView::new(&two_by_two, 2, 2, 2.0, 2.0).expect("2x2 view");
+        assert_eq!(v2.sample_nearest(0.25, 0.25), (0, 0, 0, 0));
+        assert_eq!(v2.sample_nearest(1.75, 1.75), (100, 200, 200, 200));
+        assert_eq!(v2.sample_bilinear(0.5, 0.5), (0, 0, 0, 0));
+        assert_eq!(v2.sample_bilinear(1.5, 1.5), (100, 200, 200, 200));
+        assert_eq!(v2.sample_bilinear(1.0, 1.0), (50, 100, 50, 125));
+    }
+
+    #[test]
+    fn trilinear_weight_quantization_boundaries_avoid_redundant_mips() {
+        // Exact power-of-two scales snap to single level with hi_weight = 0.
+        assert_eq!(
+            resolve_mip_sample_plan(0.5),
+            MipSamplePlan {
+                primary_level: 1,
+                secondary_level: None,
+                hi_weight: 0,
+            }
+        );
+        assert_eq!(
+            resolve_mip_sample_plan(0.25),
+            MipSamplePlan {
+                primary_level: 2,
+                secondary_level: None,
+                hi_weight: 0,
+            }
+        );
+
+        // Just below 1.0: hi_weight quantizes to 0 -> stay on mip 0 only.
+        assert_eq!(
+            resolve_mip_sample_plan(0.9999),
+            MipSamplePlan {
+                primary_level: 0,
+                secondary_level: None,
+                hi_weight: 0,
+            }
+        );
+        // Just below 0.5: hi_weight quantizes to 0 -> stay on mip 1 only.
+        assert_eq!(
+            resolve_mip_sample_plan(0.4999),
+            MipSamplePlan {
+                primary_level: 1,
+                secondary_level: None,
+                hi_weight: 0,
+            }
+        );
+
+        // Just above 0.5: hi_weight quantizes to 256 -> promote to single mip 1.
+        assert_eq!(
+            resolve_mip_sample_plan(0.5001),
+            MipSamplePlan {
+                primary_level: 1,
+                secondary_level: None,
+                hi_weight: 0,
+            }
+        );
+        // Just above 0.25: hi_weight quantizes to 256 -> promote to single mip 2.
+        assert_eq!(
+            resolve_mip_sample_plan(0.25005),
+            MipSamplePlan {
+                primary_level: 2,
+                secondary_level: None,
+                hi_weight: 0,
+            }
+        );
+
+        // Intermediate scale blends lo and hi with weight strictly inside 1..=255.
+        let mid = resolve_mip_sample_plan(0.4);
+        assert_eq!(mid.primary_level, 1);
+        assert_eq!(mid.secondary_level, Some(2));
+        assert!((1..=255).contains(&mid.hi_weight));
+
+        // Verify render_tile_region respects quantized boundaries when allocating mips:
+        // at 0.9999x (hi_weight == 0, lo == 0), zero mip levels are allocated.
+        let mut src = make_source(16, 16, vec![200u8; 16 * 16 * 4]);
+        let mut tile = vec![0u8; 32 * 32 * 4];
+        let mut p = CompositeParams {
+            paint_w: 32.0,
+            paint_h: 32.0,
+            scale_factor: 1.0,
+            canvas_w: 16,
+            canvas_h: 16,
+            zoom: 0.9999,
+            pan_x: 0.0,
+            pan_y: 0.0,
+            rotation_deg: 0.0,
+            show_pixel_grid: false,
+            filter_mode: 1,
+            is_dark: false,
+            dark_canvas_rgb: 0,
+        };
+        ViewportCompositor::render_tile_region(
+            &mut src,
+            &p,
+            32,
+            32,
+            0,
+            0,
+            32,
+            32,
+            &mut tile,
+            (0, 0, 32, 32),
+            true,
+        );
+        assert_eq!(src.mips.len(), 0);
+
+        // At 0.5x (exact power of two), only mip 1 is allocated.
+        p.zoom = 0.5;
+        ViewportCompositor::render_tile_region(
+            &mut src,
+            &p,
+            32,
+            32,
+            0,
+            0,
+            32,
+            32,
+            &mut tile,
+            (0, 0, 32, 32),
+            true,
+        );
+        assert_eq!(src.mips.len(), 1);
+
+        // At 0.5001x (hi_weight == 256), mip 1 is allocated and used as primary.
+        let mut src_hi = make_source(16, 16, vec![200u8; 16 * 16 * 4]);
+        p.zoom = 0.5001;
+        ViewportCompositor::render_tile_region(
+            &mut src_hi,
+            &p,
+            32,
+            32,
+            0,
+            0,
+            32,
+            32,
+            &mut tile,
+            (0, 0, 32, 32),
+            true,
+        );
+        assert_eq!(src_hi.mips.len(), 1);
+
+        // At 0.4x (1..=255), both mip 1 and mip 2 are materialized.
+        p.zoom = 0.4;
+        ViewportCompositor::render_tile_region(
+            &mut src,
+            &p,
+            32,
+            32,
+            0,
+            0,
+            32,
+            32,
+            &mut tile,
+            (0, 0, 32, 32),
+            true,
+        );
+        assert_eq!(src.mips.len(), 2);
     }
 
     #[test]

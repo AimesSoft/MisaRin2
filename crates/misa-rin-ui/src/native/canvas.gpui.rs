@@ -160,6 +160,16 @@ pub(super) enum ResolvedCursor {
     },
 }
 
+#[derive(Clone, Copy)]
+struct PendingMouseMove {
+    kind: u32,
+    cx_pos: f64,
+    cy_pos: f64,
+    pointer: PointerDetails,
+    mods: u32,
+    ts: f64,
+}
+
 pub(self) struct CanvasState {
     source: SourceCanvasCache,
     compositor: ViewportCompositor,
@@ -204,6 +214,13 @@ pub(self) struct CanvasState {
     active_button: Option<MouseButton>,
     pub(self) active_drawing: bool,
     last_contact_canvas_pos: Option<(f64, f64)>,
+    /// Last time a pointer event was delivered to the canvas. While a drawing
+    /// or navigation gesture is active and this is recent, paint keeps
+    /// requesting animation frames instead of stopping after one coalesced
+    /// pointer event, so low-rate devices do not cap the uncapped frame rate.
+    last_pointer_input_at: std::cell::Cell<Option<Instant>>,
+    pending_mouse_moves: Vec<PendingMouseMove>,
+    frame_chain_active: bool,
     /// Owning window paired with `redraw_view`, captured during paint so
     /// tracked notifications only fire on the matching window.
     redraw_window_id: Option<gpui::WindowId>,
@@ -276,6 +293,9 @@ impl CanvasState {
             active_button: None,
             active_drawing: false,
             last_contact_canvas_pos: None,
+            last_pointer_input_at: std::cell::Cell::new(None),
+            pending_mouse_moves: Vec::new(),
+            frame_chain_active: false,
             redraw_window_id: None,
             redraw_view: None,
             view_panning: false,
@@ -307,6 +327,78 @@ impl CanvasState {
     fn begin_canvas_frame(&mut self, window_id: gpui::WindowId, view: gpui::EntityId) {
         self.redraw_window_id = Some(window_id);
         self.redraw_view = Some(view);
+    }
+
+    fn flush_pending_mouse_moves(&mut self) {
+        let pending = std::mem::take(&mut self.pending_mouse_moves);
+        if pending.is_empty() {
+            return;
+        }
+        // Resample active-drag mouse motion to one sample per painted frame
+        // (the output cadence) by averaging the raw 1000 Hz reports inside the
+        // frame. Forwarding every report made the cubic knot tangents follow
+        // sensor/position ticks; averaging is a box prefilter before the
+        // per-frame sample and keeps tablet input on its immediate path.
+        let mut motion_count = 0usize;
+        let mut sum_x = 0.0;
+        let mut sum_y = 0.0;
+        let mut last_motion: Option<PendingMouseMove> = None;
+        for item in pending {
+            if item.kind == POINTER_MOVE {
+                motion_count += 1;
+                sum_x += item.cx_pos;
+                sum_y += item.cy_pos;
+                last_motion = Some(item);
+            } else {
+                let _ = native_bridge::dispatch_pointer_event_ext(
+                    item.kind,
+                    item.cx_pos,
+                    item.cy_pos,
+                    item.pointer.pressure,
+                    item.pointer.tilt_x,
+                    item.pointer.tilt_y,
+                    item.pointer.rotation_deg,
+                    item.pointer.device,
+                    item.mods,
+                    item.ts,
+                );
+            }
+        }
+        if let Some(last) = last_motion {
+            let inv = 1.0 / motion_count as f64;
+            let _ = native_bridge::dispatch_pointer_event_ext(
+                POINTER_MOVE,
+                sum_x * inv,
+                sum_y * inv,
+                last.pointer.pressure,
+                last.pointer.tilt_x,
+                last.pointer.tilt_y,
+                last.pointer.rotation_deg,
+                last.pointer.device,
+                last.mods,
+                last.ts,
+            );
+        }
+    }
+
+    fn note_pointer_input(&self) {
+        self.last_pointer_input_at.set(Some(Instant::now()));
+    }
+
+    fn pointer_gesture_is_active(&self) -> bool {
+        self.active_drawing || self.view_panning || self.view_rotating
+    }
+
+    fn pointer_input_is_recent(&self) -> bool {
+        const CONTINUOUS_INPUT_WINDOW: Duration = Duration::from_millis(120);
+        self.last_pointer_input_at
+            .get()
+            .is_some_and(|at| at.elapsed() <= CONTINUOUS_INPUT_WINDOW)
+    }
+
+    fn continuous_input_active(&self) -> bool {
+        self.pointer_input_is_recent()
+            && (self.pointer_gesture_is_active() || self.hover_view_pos.is_some())
     }
 
     /// Resolve whether `window_id` has a registered tracked view target.
@@ -353,6 +445,7 @@ impl CanvasState {
     /// `InputRateTracker` (ProMotion/VRR) ramps normally and redraws can never
     /// wedge permanently if a paint is skipped.
     fn request_canvas_redraw(&self, window: &mut Window, cx: &mut gpui::App) {
+        self.note_pointer_input();
         self.dispatch_canvas_redraw(
             window.window_handle().window_id(),
             |view| cx.notify_tracked(view),
@@ -1163,12 +1256,21 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
 
             // 1. Frame tick, viewport sync, spray tick, dirty BGRA8 pull & tiled composite RenderImage
             let window_active = window.is_window_active();
-            let (render_tiles, resolved_cursor, schedule_ants, schedule_caret, request_raf, focus_for_text) = {
+            let (
+                render_tiles,
+                resolved_cursor,
+                schedule_ants,
+                schedule_caret,
+                request_raf,
+                focus_for_text,
+            ) = {
                 let mut st = state_paint.borrow_mut();
                 if !window_active {
                     st.space_pressed = false;
                 }
+                st.frame_chain_active = false;
                 st.begin_canvas_frame(window.window_handle().window_id(), window.current_view());
+                st.flush_pending_mouse_moves();
                 let ts = st.now_ms();
                 native_bridge::frame_tick(ts);
                 st.maybe_auto_fit_viewport(vw, vh);
@@ -1206,7 +1308,15 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                 } = *st;
                 let tiles = compositor.ensure_tiles(source, &params, window);
                 let cursor = st.resolve_cursor(vw, vh);
-                (tiles, cursor, ants_active, needs_caret_blink, spraying, needs_text_focus)
+                let continuous_input = st.continuous_input_active();
+                (
+                    tiles,
+                    cursor,
+                    ants_active,
+                    needs_caret_blink,
+                    spraying || continuous_input,
+                    needs_text_focus,
+                )
             };
 
             if let Some(ref fh) = focus_handle
@@ -1216,7 +1326,11 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                 window.focus(fh, cx);
             }
             if request_raf {
-                state_paint.borrow().request_tracked_animation_frame(window);
+                let mut st = state_paint.borrow_mut();
+                st.frame_chain_active = true;
+                st.request_tracked_animation_frame(window);
+            } else {
+                state_paint.borrow_mut().frame_chain_active = false;
             }
             if schedule_ants {
                 schedule_marching_ants_timer(&state_paint, cx);
@@ -1300,6 +1414,7 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                     }
 
                     let mut st = state.borrow_mut();
+                    st.note_pointer_input();
                     st.modifiers = modifiers_to_core_bits(event.modifiers);
                     st.hover_view_pos = Some((lx, ly));
                     st.last_drag_x = lx;
@@ -1389,11 +1504,13 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                         st.sync_from_bridge(false);
                         let _ = st.sync_text_editing_state();
                     }
+                    st.pending_mouse_moves.clear();
+                    st.frame_chain_active = false;
                     if st.active_tool_is("spray") {
                         st.request_tracked_animation_frame(window);
                     }
                     cx.stop_propagation();
-                    window.refresh();
+                    st.request_canvas_redraw(window, cx);
                 });
             }
 
@@ -1408,6 +1525,7 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                     let pointer = PointerDetails::from_window(window);
                     let (lx, ly) = local_pos(bounds, event.position);
                     let mut st = state.borrow_mut();
+                    st.note_pointer_input();
                     st.modifiers = modifiers_to_core_bits(event.modifiers);
 
                     if pointer.is_proximity_end() && st.active_button.is_none() {
@@ -1449,6 +1567,7 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                                 );
                                 st.sync_from_bridge(false);
                             } else if was_drawing {
+                                st.flush_pending_mouse_moves();
                                 let (cx_pos, cy_pos) = last_contact
                                     .unwrap_or_else(|| st.view_to_canvas(lx, ly, vw, vh));
                                 let ts = st.now_ms();
@@ -1537,7 +1656,22 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                             st.hover_canvas_pos = Some((cx_pos, cy_pos));
                             st.last_contact_canvas_pos = Some((cx_pos, cy_pos));
                             let ts = st.now_ms();
-                            let _ = native_bridge::dispatch_pointer_event_ext(
+                            if pointer.device == DEVICE_MOUSE {
+                                st.pending_mouse_moves.push(PendingMouseMove {
+                                    kind: POINTER_MOVE,
+                                    cx_pos,
+                                    cy_pos,
+                                    pointer,
+                                    mods,
+                                    ts,
+                                });
+                                cx.stop_propagation();
+                                if !st.frame_chain_active {
+                                    st.request_canvas_redraw(window, cx);
+                                }
+                                return;
+                            }
+                            let changed = native_bridge::dispatch_pointer_event_ext(
                                 POINTER_MOVE,
                                 cx_pos,
                                 cy_pos,
@@ -1550,7 +1684,9 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                                 ts,
                             );
                             cx.stop_propagation();
-                            st.request_canvas_redraw(window, cx);
+                            if changed {
+                                st.request_canvas_redraw(window, cx);
+                            }
                             return;
                         }
                     }
@@ -1562,20 +1698,34 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                         st.hover_canvas_pos = st.hover_view_pos.map(|_| (cx_pos, cy_pos));
                         let mods = st.current_modifiers();
                         let ts = st.now_ms();
-                        let _ = native_bridge::dispatch_pointer_event_ext(
-                            POINTER_HOVER,
-                            cx_pos,
-                            cy_pos,
-                            0.0,
-                            pointer.tilt_x,
-                            pointer.tilt_y,
-                            pointer.rotation_deg,
-                            pointer.device,
-                            mods,
-                            ts,
-                        );
-                        st.sync_overlay_if_dirty(false);
-                        st.request_canvas_redraw(window, cx);
+                        if pointer.device == DEVICE_MOUSE {
+                            st.pending_mouse_moves.push(PendingMouseMove {
+                                kind: POINTER_HOVER,
+                                cx_pos,
+                                cy_pos,
+                                pointer,
+                                mods,
+                                ts,
+                            });
+                            if !st.frame_chain_active {
+                                st.request_canvas_redraw(window, cx);
+                            }
+                        } else {
+                            let _ = native_bridge::dispatch_pointer_event_ext(
+                                POINTER_HOVER,
+                                cx_pos,
+                                cy_pos,
+                                0.0,
+                                pointer.tilt_x,
+                                pointer.tilt_y,
+                                pointer.rotation_deg,
+                                pointer.device,
+                                mods,
+                                ts,
+                            );
+                            st.sync_overlay_if_dirty(false);
+                            st.request_canvas_redraw(window, cx);
+                        }
                     } else if st.hover_view_pos.is_some() || st.hover_canvas_pos.is_some() {
                         st.hover_view_pos = None;
                         st.hover_canvas_pos = None;
@@ -1607,6 +1757,7 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                     }
                     let pointer = PointerDetails::from_window(window);
                     let mut st = state.borrow_mut();
+                    st.note_pointer_input();
                     let Some(active_btn) = st.active_button else {
                         return;
                     };
@@ -1614,6 +1765,7 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                         return;
                     }
                     st.modifiers = modifiers_to_core_bits(event.modifiers);
+                    st.flush_pending_mouse_moves();
                     st.active_button = None;
                     st.active_drawing = false;
                     st.last_contact_canvas_pos = None;
@@ -1636,7 +1788,7 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                             st.dispatch_proximity_cancel(pointer);
                         }
                         cx.stop_propagation();
-                        window.refresh();
+                        st.request_canvas_redraw(window, cx);
                         return;
                     }
 
@@ -1980,6 +2132,33 @@ mod tests {
             resizing.resolve_cursor(800.0, 600.0),
             ResolvedCursor::System(CursorStyle::Arrow)
         ));
+    }
+
+    #[test]
+    fn continuous_frames_require_active_gesture_and_recent_input() {
+        let mut st = CanvasState::new();
+        assert!(!st.pointer_input_is_recent());
+        st.note_pointer_input();
+        assert!(st.pointer_input_is_recent());
+        assert!(!st.pointer_gesture_is_active());
+
+        st.active_drawing = true;
+        assert!(st.pointer_gesture_is_active());
+        st.last_pointer_input_at
+            .set(Some(Instant::now() - Duration::from_millis(121)));
+        assert!(!st.pointer_input_is_recent());
+
+        st.active_drawing = false;
+        st.view_panning = true;
+        st.note_pointer_input();
+        assert!(st.pointer_gesture_is_active());
+
+        st.view_panning = false;
+        st.hover_view_pos = Some((10.0, 20.0));
+        assert!(st.continuous_input_active());
+        st.last_pointer_input_at
+            .set(Some(Instant::now() - Duration::from_millis(121)));
+        assert!(!st.continuous_input_active());
     }
 
     #[test]

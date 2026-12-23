@@ -2747,9 +2747,9 @@ pub(crate) struct ActiveStrokeSmootherState {
     smooth_have_tangent: bool,
     /// True for `Pen` / `Eraser` when `!params.snap_to_pixel`.
     cubic_enabled: bool,
-    /// Fixed-time-constant low-pass filter for raw mouse samples. A 1000 Hz
-    /// mouse feeds micro-jitter and 1/256 px Wayland ticks straight into the
-    /// cubic knot tangents; filtering only the mouse path keeps tablet strokes
+    /// Fixed-alpha low-pass filter for raw mouse samples. A high-rate mouse
+    /// feeds micro-jitter and quantized Wayland ticks straight into the cubic
+    /// knot tangents; filtering only the mouse path keeps tablet strokes
     /// untouched.
     mouse_filter_enabled: bool,
     mouse_filter_pos: Option<Point2>,
@@ -2806,7 +2806,7 @@ impl ActiveStrokeSmootherState {
         self.mouse_filter_pos = None;
     }
 
-    fn filter_mouse_position(&mut self, pos: Point2, dt_ms: f64) -> Point2 {
+    fn filter_mouse_position(&mut self, pos: Point2) -> Point2 {
         if !self.mouse_filter_enabled {
             return pos;
         }
@@ -2821,13 +2821,13 @@ impl ActiveStrokeSmootherState {
             self.mouse_filter_pos = Some(pos);
             return pos;
         }
-        // Fixed-time-constant low-pass, independent of zoom, event spacing and
-        // step size. Scaling alpha by the raw step turns 1/256 px Wayland ticks
-        // and repeated events into visible waves; this linear lag smooths the
-        // 1000 Hz mouse path without adding a speed-dependent wobble.
-        const MOUSE_FILTER_TAU_MS: f64 = 3.5;
-        let dt = dt_ms.clamp(0.1, 16.0);
-        let alpha = 1.0 - (-dt / MOUSE_FILTER_TAU_MS).exp();
+        // Per-sample low-pass, independent of timestamps, zoom and raw step
+        // size. Scaling alpha by step size turns quantized ticks into visible
+        // waves; making it time-based breaks pixel-identical replay at a
+        // different packet cadence. A fixed sample alpha smooths the dense
+        // mouse path without either wobble.
+        const MOUSE_FILTER_ALPHA: f64 = 0.55;
+        let alpha = MOUSE_FILTER_ALPHA;
         let smoothed = Point2::new(
             prev.x + (pos.x - prev.x) * alpha,
             prev.y + (pos.y - prev.y) * alpha,
@@ -11902,10 +11902,16 @@ impl CoreState {
                     CanvasTool::Pen | CanvasTool::Eraser => {
                         self.stroke_smoother
                             .begin(pos, start_r, !params.snap_to_pixel);
+                        // Only when the view minifies canvas content: at <1:1
+                        // each whole logical screen pixel spans several canvas
+                        // pixels, so raw mouse samples trace a visible pixel
+                        // staircase. At >=1:1 input pixels map to <=1 canvas
+                        // pixel and timestamp-invariant replay must stay exact.
                         if device_type == DEVICE_MOUSE
                             && !uses_pressure
                             && !params.snap_to_pixel
                             && session.streamline.is_none()
+                            && self.active_doc().view_zoom < 0.999
                         {
                             self.stroke_smoother.enable_mouse_filter();
                         }
@@ -12485,7 +12491,7 @@ impl CoreState {
                 let sample_ts = self.stroke_smoother.effective_ts_ms;
 
                 let view_zoom = self.active_doc().view_zoom;
-                let filtered_pos = self.stroke_smoother.filter_mouse_position(pos, dt);
+                let filtered_pos = self.stroke_smoother.filter_mouse_position(pos);
                 // Fit the snapped trajectory once, after pressure and timing have been resolved.
                 let target = self
                     .active_doc_mut()
@@ -13479,17 +13485,7 @@ impl CoreState {
 
         match tool {
             CanvasTool::Pen | CanvasTool::Eraser => {
-                let end_pos = if self.stroke_smoother.mouse_filter_enabled {
-                    let dt = if self.stroke_smoother.last_valid_dt_ms > 0.0 {
-                        self.stroke_smoother.last_valid_dt_ms.max(1.0)
-                    } else {
-                        16.0
-                    };
-                    self.stroke_smoother
-                        .filter_mouse_position(pos, dt.max(16.0))
-                } else {
-                    pos
-                };
+                let end_pos = self.stroke_smoother.filter_mouse_position(pos);
                 let end_pt = self
                     .active_doc_mut()
                     .perspective

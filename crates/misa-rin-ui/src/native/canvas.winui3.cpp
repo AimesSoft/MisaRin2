@@ -500,6 +500,7 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
     // -------------------------------------------------------------------------
     controls::ContentControl host;
     controls::SwapChainPanel panel;
+    controls::Border hitLayer{nullptr};
     controls::Canvas imeCanvas;
     controls::TextBox imeProxy;
     dispatching::DispatcherQueue dispatcherQueue{nullptr};
@@ -536,7 +537,10 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
 #if BERN_WINUI
     static constexpr int kCursorShapeHidden = -2;
     int lastAppliedCursorShape = -1;
+    winrt::Microsoft::UI::Input::InputCursor hiddenInputCursor{nullptr};
 #endif
+    uint64_t uiHiddenCursorProbeToken = 0;
+    DWORD uiHiddenCursorProbeThreadId = 0;
     bool uiCursorHidden = false;
     bool uiModalOpen = false;
     bool uiHoverValid = false;
@@ -777,6 +781,7 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
     }
 
     ~CanvasSurfaceState() {
+        UnregisterHiddenCursorProbe();
         if (uiCursorHidden) {
             uiCursorHidden = false;
             ::SetCursor(::LoadCursorW(nullptr, IDC_ARROW));
@@ -1008,7 +1013,15 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
         auto xr = host.XamlRoot();
         if (!xr) return false;
         auto popups = media::VisualTreeHelper::GetOpenPopupsForXamlRoot(xr);
-        return popups && popups.Size() > 0;
+        if (!popups) return false;
+        for (auto const& popup : popups) {
+            if (!popup || !popup.IsOpen()) continue;
+            auto child = popup.Child();
+            if (!child) continue;
+            if (child.try_as<controls::ToolTip>()) continue;
+            if (child.IsHitTestVisible()) return true;
+        }
+        return false;
     }
 
     bool IsImeProxyNode(winrt::Windows::Foundation::IInspectable const& obj) const {
@@ -1133,6 +1146,22 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
     }
 
 #if BERN_WINUI
+    winrt::Microsoft::UI::Input::InputCursor EnsureHiddenInputCursor() {
+        if (!hiddenInputCursor) {
+            hiddenInputCursor = BernCreateHiddenInputCursor();
+        }
+        return hiddenInputCursor;
+    }
+
+    void ApplyWinUiCursor(winrt::Microsoft::UI::Input::InputCursor const& cursor) {
+        if (hitLayer) {
+            hitLayer.as<xaml::IUIElementProtected>().ProtectedCursor(cursor);
+        }
+        if (panel) {
+            panel.as<xaml::IUIElementProtected>().ProtectedCursor(cursor);
+        }
+    }
+
     static LPCWSTR Win32CursorForInputShape(winrt::Microsoft::UI::Input::InputSystemCursorShape shape) {
         using Shape = winrt::Microsoft::UI::Input::InputSystemCursorShape;
         switch (shape) {
@@ -1148,12 +1177,92 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
     }
 #endif
 
+    void UnregisterHiddenCursorProbe() {
+        if (uiHiddenCursorProbeToken != 0 && uiHiddenCursorProbeThreadId == ::GetCurrentThreadId()) {
+            bern::BernUnregisterHiddenCursorProbe(uiHiddenCursorProbeToken);
+            uiHiddenCursorProbeToken = 0;
+            uiHiddenCursorProbeThreadId = 0;
+        }
+    }
+
+    bool ShouldHideCursorForSetCursor(HWND targetHwnd) {
+        if (uiDisposed.load(std::memory_order_acquire) || !uiCursorHidden || uiModalOpen || HasOpenPopupOrDialog()) {
+            return false;
+        }
+        HWND root = targetHwnd ? ::GetAncestor(targetHwnd, GA_ROOT) : nullptr;
+        HWND primary = WindowManager::PrimaryHwnd();
+        if (primary && root && root != primary) {
+            return false;
+        }
+        bool isResizing = false;
+        {
+            SrwGuard g(sharedLock);
+            isResizing = shared.uiBrushResizing;
+        }
+        if (pointerDown || isResizing) {
+            return true;
+        }
+        if (!root || !panel || !host || host.Visibility() != xaml::Visibility::Visible) {
+            return false;
+        }
+        try {
+            auto xr = panel.XamlRoot();
+            if (!xr || xr.RasterizationScale() <= 0.0) return false;
+            auto rootEl = xr.Content().try_as<xaml::UIElement>();
+            if (!rootEl) return false;
+            POINT pt{};
+            if (!::GetCursorPos(&pt)) return false;
+            POINT clientPt = pt;
+            if (!::ScreenToClient(root, &clientPt)) return false;
+            double scale = xr.RasterizationScale();
+            winrt::Windows::Foundation::Point dip{
+                static_cast<float>(static_cast<double>(clientPt.x) / scale),
+                static_cast<float>(static_cast<double>(clientPt.y) / scale)
+            };
+            auto local = rootEl.TransformToVisual(panel).TransformPoint(dip);
+            if (!IsPointInPaintAreaUi(local.X, local.Y)) {
+                return false;
+            }
+            auto hits = media::VisualTreeHelper::FindElementsInHostCoordinates(dip, rootEl, false);
+            if (hits) {
+                auto first = hits.First();
+                if (first && first.HasCurrent() && !IsElementInsideHost(first.Current())) {
+                    return false;
+                }
+            }
+            return true;
+        } catch (winrt::hresult_error const&) {
+            return false;
+        }
+    }
+
+    void SyncHiddenCursorProbe(bool active) {
+        if (active) {
+            if (uiHiddenCursorProbeToken == 0) {
+                auto weak = selfWeak;
+                uiHiddenCursorProbeThreadId = ::GetCurrentThreadId();
+                uiHiddenCursorProbeToken = bern::BernRegisterHiddenCursorProbe(
+                    WindowManager::PrimaryHwnd(),
+                    [weak](HWND targetHwnd) {
+                        if (auto s = weak.lock()) {
+                            return s->ShouldHideCursorForSetCursor(targetHwnd);
+                        }
+                        return false;
+                    }
+                );
+            }
+        } else {
+            UnregisterHiddenCursorProbe();
+        }
+    }
+
     void UpdateCursor() {
         bool occluded = uiModalOpen || HasOpenPopupOrDialog();
         if (occluded) {
             bool wasHidden = uiCursorHidden;
             uiHoverValid = false;
             uiCursorHidden = false;
+            SyncHiddenCursorProbe(false);
             {
                 SrwGuard g(sharedLock);
                 shared.hoverValid = false;
@@ -1163,11 +1272,7 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
             int arrowVal = static_cast<int>(arrowShape);
             if (lastAppliedCursorShape != arrowVal || wasHidden) {
                 lastAppliedCursorShape = arrowVal;
-                if (panel) {
-                    panel.as<xaml::IUIElementProtected>().ProtectedCursor(
-                        winrt::Microsoft::UI::Input::InputSystemCursor::Create(arrowShape)
-                    );
-                }
+                ApplyWinUiCursor(winrt::Microsoft::UI::Input::InputSystemCursor::Create(arrowShape));
                 ::SetCursor(::LoadCursorW(nullptr, IDC_ARROW));
             }
 #else
@@ -1198,11 +1303,12 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
                                 (uiHoverValid || pointerDown || isResizing);
         bool wasHiddenBefore = uiCursorHidden;
         uiCursorHidden = hideSystemCursor;
+        SyncHiddenCursorProbe(hideSystemCursor);
 #if BERN_WINUI
         if (hideSystemCursor) {
             if (lastAppliedCursorShape != kCursorShapeHidden) {
                 lastAppliedCursorShape = kCursorShapeHidden;
-                panel.as<xaml::IUIElementProtected>().ProtectedCursor(nullptr);
+                ApplyWinUiCursor(EnsureHiddenInputCursor());
             }
             bern::BernApplyNativeHiddenCursor();
             return;
@@ -1237,9 +1343,7 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
         bool wasHidden = wasHiddenBefore || (lastAppliedCursorShape == kCursorShapeHidden);
         if (shapeVal != lastAppliedCursorShape || wasHidden) {
             lastAppliedCursorShape = shapeVal;
-            panel.as<xaml::IUIElementProtected>().ProtectedCursor(
-                winrt::Microsoft::UI::Input::InputSystemCursor::Create(shape)
-            );
+            ApplyWinUiCursor(winrt::Microsoft::UI::Input::InputSystemCursor::Create(shape));
             if (wasHidden) {
                 ::SetCursor(::LoadCursorW(nullptr, Win32CursorForInputShape(shape)));
             }
@@ -5684,6 +5788,7 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
         activePointerDeviceType = kDevMouse;
         uiHoverValid = false;
         uiCursorHidden = false;
+        UnregisterHiddenCursorProbe();
         {
             SrwGuard g(sharedLock);
             shared.pointerDown = false;
@@ -5704,16 +5809,17 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
         if (wasCursorHidden) {
 #if BERN_WINUI
             lastAppliedCursorShape = static_cast<int>(winrt::Microsoft::UI::Input::InputSystemCursorShape::Arrow);
-            if (panel) {
-                panel.as<xaml::IUIElementProtected>().ProtectedCursor(
-                    winrt::Microsoft::UI::Input::InputSystemCursor::Create(
-                        winrt::Microsoft::UI::Input::InputSystemCursorShape::Arrow
-                    )
-                );
-            }
+            ApplyWinUiCursor(
+                winrt::Microsoft::UI::Input::InputSystemCursor::Create(
+                    winrt::Microsoft::UI::Input::InputSystemCursorShape::Arrow
+                )
+            );
 #endif
             ::SetCursor(::LoadCursorW(nullptr, IDC_ARROW));
         }
+#if BERN_WINUI
+        hiddenInputCursor = nullptr;
+#endif
         imeComposing = false;
         uiLastTextSessionActive = false;
         uiLastTextSessionSeq = 0;
@@ -5747,11 +5853,11 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
     state->panel.VerticalAlignment(xaml::VerticalAlignment::Stretch);
     // WinUI 3 forbids setting Background directly on SwapChainPanel (throws E_INVALIDARG).
     // A full-bleed transparent child Border guarantees 100% hit-test delivery.
-    controls::Border hitLayer;
-    hitLayer.HorizontalAlignment(xaml::HorizontalAlignment::Stretch);
-    hitLayer.VerticalAlignment(xaml::VerticalAlignment::Stretch);
-    hitLayer.Background(media::SolidColorBrush(winrt::Windows::UI::Color{0, 0, 0, 0}));
-    state->panel.Children().Append(hitLayer);
+    state->hitLayer = controls::Border();
+    state->hitLayer.HorizontalAlignment(xaml::HorizontalAlignment::Stretch);
+    state->hitLayer.VerticalAlignment(xaml::VerticalAlignment::Stretch);
+    state->hitLayer.Background(media::SolidColorBrush(winrt::Windows::UI::Color{0, 0, 0, 0}));
+    state->panel.Children().Append(state->hitLayer);
 
     // Hidden 2x20 transparent TextBox proxy inside a pass-through Canvas overlay.
     // Anchored dynamically to the live canvas caret DIP position so native Windows IME
@@ -5932,6 +6038,7 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
         state->uiHoverValid = false;
         state->pointerDown = false;
         state->uiCursorHidden = false;
+        state->UnregisterHiddenCursorProbe();
         state->hasLastContactCanvasPos = false;
         {
             CanvasSurfaceState::SrwGuard g(state->sharedLock);

@@ -948,7 +948,6 @@ pub fn app(
             handle: AppWindows,
             primary: main,
             appearance: app.preferences.theme,
-            palette: app.preferences.runtime_palette_json,
         ) {
             Window(
                 id: main,

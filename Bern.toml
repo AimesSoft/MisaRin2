@@ -37,6 +37,7 @@ strict = true
 [theme]
 mode = "dark"
 brand_seed = "#EAEAEA"
+dynamic_color = true
 
 [layouts]
 compact_below = 700

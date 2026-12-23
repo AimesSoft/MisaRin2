@@ -17,8 +17,8 @@ license = "MIT"
 rust-version = "1.100"
 
 [workspace.dependencies]
-bern = { git = "https://github.com/AimesSoft/Bern.git", rev = "b1c580e1bbae506e15a25bc16ab720096f6368c6" }
-bern-script = { git = "https://github.com/AimesSoft/Bern.git", rev = "b1c580e1bbae506e15a25bc16ab720096f6368c6" }
+bern = { git = "https://github.com/NoDoFes/Bern.git", rev = "f27d0df66e143579e13b1fcb90d26ff43ab6018b" }
+bern-script = { git = "https://github.com/NoDoFes/Bern.git", rev = "f27d0df66e143579e13b1fcb90d26ff43ab6018b" }
 aimes-plugin-mirror-client = { git = "https://github.com/AimesSoft/plugin-mirror.git", rev = "cf426735c8641c9a2baa5f5e07642fe189754782" }
 misa-rin-engine = { path = "crates/misa-rin-engine" }
 misa-rin-formats = { path = "crates/misa-rin-formats" }

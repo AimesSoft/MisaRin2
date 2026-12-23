@@ -221,6 +221,7 @@ pub(self) struct CanvasState {
     last_pointer_input_at: std::cell::Cell<Option<Instant>>,
     pending_mouse_moves: Vec<PendingMouseMove>,
     frame_chain_active: bool,
+    last_pointer_was_mouse: bool,
     /// Owning window paired with `redraw_view`, captured during paint so
     /// tracked notifications only fire on the matching window.
     redraw_window_id: Option<gpui::WindowId>,
@@ -296,6 +297,7 @@ impl CanvasState {
             last_pointer_input_at: std::cell::Cell::new(None),
             pending_mouse_moves: Vec::new(),
             frame_chain_active: false,
+            last_pointer_was_mouse: false,
             redraw_window_id: None,
             redraw_view: None,
             view_panning: false,
@@ -343,12 +345,19 @@ impl CanvasState {
         let mut sum_x = 0.0;
         let mut sum_y = 0.0;
         let mut last_motion: Option<PendingMouseMove> = None;
+        // Hover is positional state, not stroke geometry: only the last raw
+        // sample in the frame matters. Dispatching every 1000 Hz hover event
+        // made the core rebuild the hover overlay multiple times per frame
+        // and dropped idle/hover frame rate.
+        let mut last_hover: Option<PendingMouseMove> = None;
         for item in pending {
             if item.kind == POINTER_MOVE {
                 motion_count += 1;
                 sum_x += item.cx_pos;
                 sum_y += item.cy_pos;
                 last_motion = Some(item);
+            } else if item.kind == POINTER_HOVER {
+                last_hover = Some(item);
             } else {
                 let _ = native_bridge::dispatch_pointer_event_ext(
                     item.kind,
@@ -379,6 +388,20 @@ impl CanvasState {
                 last.ts,
             );
         }
+        if let Some(hover) = last_hover {
+            let _ = native_bridge::dispatch_pointer_event_ext(
+                POINTER_HOVER,
+                hover.cx_pos,
+                hover.cy_pos,
+                0.0,
+                hover.pointer.tilt_x,
+                hover.pointer.tilt_y,
+                hover.pointer.rotation_deg,
+                hover.pointer.device,
+                hover.mods,
+                hover.ts,
+            );
+        }
     }
 
     fn note_pointer_input(&self) {
@@ -397,7 +420,12 @@ impl CanvasState {
     }
 
     fn continuous_input_active(&self) -> bool {
-        self.pointer_input_is_recent()
+        // Mouse input already arrives at up to 1000 Hz, so its own tracked
+        // redraw invalidations keep the canvas at the output cadence while
+        // allowing GPUI's cached panel subtrees to stay intact. Only low-rate
+        // stylus/touch input needs the extra animation-frame chain.
+        !self.last_pointer_was_mouse
+            && self.pointer_input_is_recent()
             && (self.pointer_gesture_is_active() || self.hover_view_pos.is_some())
     }
 
@@ -1414,6 +1442,7 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                     }
 
                     let mut st = state.borrow_mut();
+                    st.last_pointer_was_mouse = pointer.device == DEVICE_MOUSE;
                     st.note_pointer_input();
                     st.modifiers = modifiers_to_core_bits(event.modifiers);
                     st.hover_view_pos = Some((lx, ly));
@@ -1525,6 +1554,7 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                     let pointer = PointerDetails::from_window(window);
                     let (lx, ly) = local_pos(bounds, event.position);
                     let mut st = state.borrow_mut();
+                    st.last_pointer_was_mouse = pointer.device == DEVICE_MOUSE;
                     st.note_pointer_input();
                     st.modifiers = modifiers_to_core_bits(event.modifiers);
 
@@ -1757,6 +1787,7 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                     }
                     let pointer = PointerDetails::from_window(window);
                     let mut st = state.borrow_mut();
+                    st.last_pointer_was_mouse = pointer.device == DEVICE_MOUSE;
                     st.note_pointer_input();
                     let Some(active_btn) = st.active_button else {
                         return;

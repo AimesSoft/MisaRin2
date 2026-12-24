@@ -107,13 +107,15 @@ jobs:
         if: matrix.target == 'ios'
         run: rustup target add aarch64-apple-ios-sim aarch64-apple-ios
 
-      # WebAssembly target, host dbus/pkg-config for bern-cli, and matching wasm-bindgen CLI.
+      # WebAssembly target, host dbus/pkg-config for bern-cli, matching wasm-bindgen CLI,
+      # and modern Binaryen (Ubuntu 24.04 apt ships legacy binaryen 108 which emits obsolete
+      # GC opcodes and takes ~1 hour).
       - name: WebAssembly toolchain
         if: matrix.target == 'web'
         shell: bash
         run: |
           sudo apt-get update
-          sudo apt-get install -y pkg-config libdbus-1-dev binaryen
+          sudo apt-get install -y pkg-config libdbus-1-dev
           rustup target add wasm32-unknown-unknown
           wb_ver=$(awk '
             /^\[\[package\]\]/ { pkg="" }
@@ -134,6 +136,15 @@ jobs:
             cargo install --locked --force wasm-bindgen-cli --version "$wb_ver"
           fi
           "$HOME/.cargo/bin/wasm-bindgen" --version
+          binaryen_ver="version_134.a"
+          mkdir -p "$HOME/.local/binaryen"
+          if curl -fsSL "https://github.com/WebAssembly/binaryen/releases/download/${binaryen_ver}/binaryen-${binaryen_ver}-x86_64-linux.tar.gz" \
+            | tar -xz --strip-components=1 -C "$HOME/.local/binaryen"; then
+            echo "$HOME/.local/binaryen/bin" >> "$GITHUB_PATH"
+            "$HOME/.local/binaryen/bin/wasm-opt" --version
+          else
+            echo "::warning::Failed to download Binaryen ${binaryen_ver}; skipping wasm-opt."
+          fi
 
       # Keep bern-cli on the exact framework revision pinned by Cargo.toml.
       - name: Bern
@@ -148,6 +159,19 @@ jobs:
       - name: Package
         if: runner.os != 'Windows'
         run: bern package --target ${{ matrix.target }}
+
+      - name: Validate WebAssembly module
+        if: matrix.target == 'web'
+        shell: bash
+        run: |
+          node -e '
+            const fs = require("fs");
+            const buf = fs.readFileSync("target/bern/web/app.wasm");
+            WebAssembly.compile(buf).then(
+              () => console.log("Validated target/bern/web/app.wasm (" + buf.length + " bytes)"),
+              (err) => { console.error("WebAssembly.compile failed:", err); process.exit(1); }
+            );
+          '
 
       # Run from cmd so Windows' built-in tar unpacks the Windows App SDK
       # instead of Git's tar (which misinterprets drive letters like "D:").
@@ -427,6 +451,30 @@ jobs:
                   if resp.status != 200:
                       print(f"::error::{site}{path} returned HTTP {resp.status}", flush=True)
                       sys.exit(1)
+
+          wasm_req = urllib.request.Request(
+              f"{site}/app.wasm?t={int(time.time())}",
+              headers={
+                  "User-Agent": "misarin-release-verify/1.0",
+                  "Cache-Control": "no-cache",
+              },
+          )
+          with urllib.request.urlopen(wasm_req, timeout=60) as resp:
+              wasm_bytes = resp.read()
+          with open("/tmp/deployed-app.wasm", "wb") as f:
+              f.write(wasm_bytes)
+          import subprocess
+          res = subprocess.run(
+              [
+                  "node",
+                  "-e",
+                  'const fs=require("fs");WebAssembly.compile(fs.readFileSync("/tmp/deployed-app.wasm")).then(()=>console.log("Live app.wasm compiled cleanly"),e=>{console.error(e);process.exit(1)})',
+              ],
+              check=False,
+          )
+          if res.returncode != 0:
+              print("::error::Deployed app.wasm failed WebAssembly.compile()", flush=True)
+              sys.exit(1)
 
           print(f"Verified live web deployment at {site} for {expected_tag}.", flush=True)
           PY

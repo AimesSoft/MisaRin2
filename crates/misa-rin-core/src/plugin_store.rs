@@ -1487,13 +1487,92 @@ fn sanitize_cache_filename(raw: &str) -> String {
 static SHARED_HTTP_AGENT: OnceLock<ureq::Agent> = OnceLock::new();
 
 #[cfg(not(target_family = "wasm"))]
+fn normalize_proxy_url(raw: &str) -> String {
+    let raw = raw.trim();
+    if raw.len() >= 10 && raw.as_bytes()[..10].eq_ignore_ascii_case(b"socks5h://") {
+        format!("socks5://{}", &raw[10..])
+    } else {
+        raw.to_string()
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn env_proxy_value<F>(lookup: &F, names: &[&str]) -> Option<String>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    names.iter().find_map(|name| {
+        lookup(name)
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+    })
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn build_proxy(raw: &str, no_proxy: Option<&str>) -> Option<ureq::Proxy> {
+    let parsed = ureq::Proxy::new(&normalize_proxy_url(raw)).ok()?;
+    let mut builder = ureq::Proxy::builder(parsed.protocol())
+        .host(parsed.host())
+        .port(parsed.port());
+    if let Some(username) = parsed.username() {
+        builder = builder.username(username);
+    }
+    if let Some(password) = parsed.password() {
+        builder = builder.password(password);
+    }
+    if let Some(entries) = no_proxy {
+        for entry in entries.split(',').map(str::trim).filter(|e| !e.is_empty()) {
+            builder = builder.no_proxy(entry);
+        }
+    }
+    builder.build().ok()
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn proxy_from_env_vars<F>(lookup: F) -> Option<ureq::Proxy>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    // Prefer HTTP(S) CONNECT proxies over ALL_PROXY. ureq's default env lookup gives
+    // ALL_PROXY top priority, so a FLClash-style `all_proxy=socks5h://...` would shadow
+    // the working `http(s)_proxy` and break every store request.
+    let raw = env_proxy_value(&lookup, &["HTTPS_PROXY", "https_proxy"])
+        .or_else(|| env_proxy_value(&lookup, &["HTTP_PROXY", "http_proxy"]))
+        .or_else(|| env_proxy_value(&lookup, &["ALL_PROXY", "all_proxy"]))?;
+    let no_proxy = env_proxy_value(&lookup, &["NO_PROXY", "no_proxy"]);
+    build_proxy(&raw, no_proxy.as_deref())
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn proxy_from_env() -> Option<ureq::Proxy> {
+    proxy_from_env_vars(|name| std::env::var(name).ok())
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn select_http_proxy() -> Option<ureq::Proxy> {
+    if let Some(proxy) = proxy_from_env() {
+        return Some(proxy);
+    }
+    // Keep the Windows registry system-proxy fallback when no proxy env is configured.
+    #[cfg(windows)]
+    {
+        ureq::Proxy::try_from_env()
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
 pub(crate) fn shared_http_agent() -> &'static ureq::Agent {
     SHARED_HTTP_AGENT.get_or_init(|| {
         let mut builder = ureq::Agent::config_builder()
             .timeout_connect(Some(std::time::Duration::from_millis(2500)))
             .timeout_global(Some(std::time::Duration::from_secs(20)))
             .http_status_as_error(false)
-            .https_only(false);
+            .https_only(false)
+            .proxy(select_http_proxy());
         #[cfg(not(target_os = "android"))]
         {
             builder = builder.tls_config(
@@ -2844,5 +2923,66 @@ mod tests {
             4,
             "5 个节点应以 4 个中文分号拼接: {msg}"
         );
+    }
+
+    #[test]
+    #[cfg(not(target_family = "wasm"))]
+    fn proxy_env_prefers_http_proxy_over_socks_all_proxy() {
+        let proxy = proxy_from_env_vars(|name| match name {
+            "http_proxy" | "https_proxy" => Some("http://127.0.0.1:7890".to_string()),
+            "all_proxy" => Some("socks5h://127.0.0.1:7890".to_string()),
+            _ => None,
+        })
+        .expect("should select HTTP proxy");
+        assert_eq!(proxy.protocol(), ureq::ProxyProtocol::Http);
+        assert_eq!(proxy.host(), "127.0.0.1");
+        assert_eq!(proxy.port(), 7890);
+    }
+
+    #[test]
+    #[cfg(not(target_family = "wasm"))]
+    fn proxy_env_normalizes_socks5h_fallback() {
+        let proxy = proxy_from_env_vars(|name| match name {
+            "all_proxy" => Some("SOCKS5H://127.0.0.1:7890".to_string()),
+            _ => None,
+        })
+        .expect("should fall back to normalized SOCKS5 proxy");
+        assert_eq!(proxy.protocol(), ureq::ProxyProtocol::Socks5);
+        assert_eq!(proxy.host(), "127.0.0.1");
+        assert_eq!(proxy.port(), 7890);
+    }
+
+    #[test]
+    #[cfg(not(target_family = "wasm"))]
+    fn proxy_env_is_none_without_valid_proxy() {
+        assert!(proxy_from_env_vars(|_| None).is_none());
+        assert!(
+            proxy_from_env_vars(|name| match name {
+                "https_proxy" => Some("  ".to_string()),
+                "http_proxy" => Some("not a proxy".to_string()),
+                _ => None,
+            })
+            .is_none()
+        );
+    }
+
+    #[test]
+    #[cfg(not(target_family = "wasm"))]
+    fn proxy_env_preserves_no_proxy_bypass() {
+        let proxy = proxy_from_env_vars(|name| match name {
+            "https_proxy" => Some("http://127.0.0.1:7890".to_string()),
+            "no_proxy" => Some("localhost, 127.0.0.1, *.local".to_string()),
+            _ => None,
+        })
+        .expect("should select HTTP proxy with NO_PROXY entries");
+
+        let local: ureq::http::Uri = "http://localhost:8080/".parse().unwrap();
+        let lan: ureq::http::Uri = "https://studio.local/health".parse().unwrap();
+        let remote: ureq::http::Uri = "https://plugins.aimes-soft.com/misarin2/v1/bootstrap.json"
+            .parse()
+            .unwrap();
+        assert!(proxy.is_no_proxy(&local));
+        assert!(proxy.is_no_proxy(&lan));
+        assert!(!proxy.is_no_proxy(&remote));
     }
 }

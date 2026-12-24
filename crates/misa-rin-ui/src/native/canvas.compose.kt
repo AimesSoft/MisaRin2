@@ -319,6 +319,26 @@ internal object MisaRinCanvasBridge {
         }
     }
 
+    fun gesture(
+        kind: Int,
+        scale: Double = 1.0,
+        rotationRad: Double = 0.0,
+        dx: Double = 0.0,
+        dy: Double = 0.0,
+    ): Int = runCatching {
+        nativeGesture(kind, scale, rotationRad, dx, dy)
+    }.getOrDefault(0)
+
+    fun revision(): Long = runCatching {
+        nativeRevision()
+    }.getOrDefault(0L)
+
+    fun pixelRevision(): Long = runCatching {
+        nativePixelRevision()
+    }.getOrElse {
+        revision()
+    }
+
     /**
      * Invoke `nativeOverlayRevision` when exported by `native_bridge.rs`; returns `null` if
      * not yet linked so the caller can fall back to fast byte-equality gating on `nativeOverlayJson`.
@@ -697,6 +717,74 @@ private class SprayTickState {
     var pressure: Double = 1.0
     var deviceType: Int = DEV_TOUCH
     var lastFallbackMs: Double = 0.0
+}
+
+private const val SINGLE_TAP_MAX_DURATION_MS = 260.0
+private const val SINGLE_TAP_MAX_MOVE_DP = 20f
+private const val DOUBLE_TAP_MAX_GAP_MS = 320.0
+private const val DOUBLE_TAP_MAX_DIST_DP = 44f
+
+private class SingleFingerDoubleTapState {
+    var hasLastTap: Boolean = false
+    var lastTapUpMs: Double = 0.0
+    var lastTapDownPos: Offset = Offset.Zero
+    var tap1CommittedUndo: Boolean = false
+
+    fun reset() {
+        hasLastTap = false
+        lastTapUpMs = 0.0
+        lastTapDownPos = Offset.Zero
+        tap1CommittedUndo = false
+    }
+}
+
+private fun isSingleFingerDoubleTapBlocked(
+    activeTool: String,
+    touchDrawingEnabled: Boolean,
+    isTextEditing: Boolean,
+): Boolean {
+    if (isTextEditing) return true
+    if (touchDrawingEnabled) {
+        return activeTool == "text" ||
+            activeTool == "curve_pen" ||
+            activeTool == "vector_pen" ||
+            activeTool == "perspective_pen" ||
+            activeTool == "selection"
+    }
+    return false
+}
+
+private fun didSingleTapCommitUndo(
+    tool: String,
+    touchDrawingEnabled: Boolean,
+    startPixelRev: Long,
+    startOverlayRev: Long,
+    endPixelRev: Long,
+    endOverlayRev: Long,
+): Boolean {
+    if (!touchDrawingEnabled) return false
+    return when (tool) {
+        "selection_pen", "magic_wand" -> endOverlayRev != startOverlayRev
+        "pen", "eraser", "spray", "smudge", "liquify", "bucket", "shape", "layer_adjust" ->
+            endPixelRev != startPixelRev
+        else -> false
+    }
+}
+
+private fun didInstantToolCommitOnDown(
+    tool: String,
+    touchDrawingEnabled: Boolean,
+    beforePixelRev: Long,
+    beforeOverlayRev: Long,
+    afterPixelRev: Long,
+    afterOverlayRev: Long,
+): Boolean {
+    if (!touchDrawingEnabled) return false
+    return when (tool) {
+        "bucket" -> afterPixelRev != beforePixelRev
+        "magic_wand" -> afterOverlayRev != beforeOverlayRev
+        else -> false
+    }
 }
 
 private const val UI_TOUCH_GUARD_COOLDOWN_MS = 220L
@@ -1356,6 +1444,7 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
     val holder = remember { CanvasSurfaceHolder() }
     val sprayState = remember { SprayTickState() }
     val uiTouchGuard = remember { UiTouchGuardState() }
+    val singleFingerDoubleTap = remember { SingleFingerDoubleTapState() }
     uiTouchGuard.blockUiTouchWhileDrawing = props.blockUiTouchWhileDrawing
     val screenLoc = remember { IntArray(2) }
     val windowLoc = remember { IntArray(2) }
@@ -1500,6 +1589,7 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
                     lifecycleResumed = false
                     uiTouchGuard.drawingActive = false
                     uiTouchGuard.penHoverActive = false
+                    singleFingerDoubleTap.reset()
                     MisaRinCanvasBridge.resetFrameClock()
                 }
                 else -> {}
@@ -1997,12 +2087,54 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
                     var prevSpan = 0f
                     var prevAngle = 0f
 
+                    // Single-finger double-tap undo tracking (pure PointerType.Touch only).
+                    val densityScale = density.density.coerceAtLeast(1f)
+                    val singleTapMaxMovePx = SINGLE_TAP_MAX_MOVE_DP * densityScale
+                    val doubleTapMaxDistPx = DOUBLE_TAP_MAX_DIST_DP * densityScale
+                    var singleTapTrackId: Long? = null
+                    var singleTapDownMs = 0.0
+                    var singleTapDownPos = Offset.Zero
+                    var singleTapMaxDistPx = 0f
+                    var singleTapMaxTouchCount = 0
+                    var singleTapStartPixelRev = 0L
+                    var singleTapStartOverlayRev = 0L
+                    var singleTapTool = "pen"
+                    var singleTapTouchDrawing = true
+                    var pendingSingleFingerDoubleTap = false
+                    var tap2DownPixelRev = 0L
+                    var tap2DownOverlayRev = 0L
+                    var gestureEndedNormally = false
+
+                    fun clearSingleTapTracking(clearHistory: Boolean) {
+                        singleTapTrackId = null
+                        singleTapDownMs = 0.0
+                        singleTapDownPos = Offset.Zero
+                        singleTapMaxDistPx = 0f
+                        singleTapMaxTouchCount = 0
+                        singleTapStartPixelRev = 0L
+                        singleTapStartOverlayRev = 0L
+                        pendingSingleFingerDoubleTap = false
+                        tap2DownPixelRev = 0L
+                        tap2DownOverlayRev = 0L
+                        if (clearHistory) {
+                            singleFingerDoubleTap.reset()
+                        }
+                    }
+
+                    fun readOverlayOrRevision(): Long =
+                        MisaRinCanvasBridge.overlayRevision() ?: MisaRinCanvasBridge.revision()
+
                     try {
                         while (true) {
                             val event = awaitPointerEvent()
                             val changes = event.changes
                             val pressed = changes.filter { it.pressed }
                             val nowMs = System.nanoTime() / 1_000_000.0
+                            val isSystemCancel =
+                                ComposeMotionEventAccessor.extract(event)?.actionMasked == MotionEvent.ACTION_CANCEL
+                            if (isSystemCancel) {
+                                clearSingleTapTracking(clearHistory = true)
+                            }
                             val paintW = max(1.0, viewSize.width - rulerPx.toDouble())
                             val paintH = max(1.0, viewSize.height - rulerPx.toDouble())
                             val centerX = rulerPx.toDouble() + paintW * 0.5
@@ -2010,6 +2142,7 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
 
                             // Mouse wheel focal zoom anchored at pointer relative to viewport center.
                             if (event.type == PointerEventType.Scroll) {
+                                clearSingleTapTracking(clearHistory = true)
                                 val first = changes.firstOrNull()
                                 val scrollY = first?.scrollDelta?.y?.toDouble() ?: 0.0
                                 if (first != null && abs(scrollY) > 1e-4) {
@@ -2033,11 +2166,15 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
                                     }
                                     first.consume()
                                 }
-                                if (pressed.isEmpty()) break
+                                if (pressed.isEmpty()) {
+                                    gestureEndedNormally = true
+                                    break
+                                }
                                 continue
                             }
 
                             if (pressed.size >= 2) {
+                                clearSingleTapTracking(clearHistory = true)
                                 // Ignore accidental multi-point palm touches on canvas while stylus is hovering.
                                 if (latestProps.blockUiTouchWhileDrawing &&
                                     uiTouchGuard.penHoverActive &&
@@ -2141,12 +2278,14 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
                                         }
                                         if (holder.syncIfNeeded(force = false)) frameCounter++
                                     }
+                                    gestureEndedNormally = true
                                     break
                                 }
                                 continue
                             }
 
                             val primary = changes.firstOrNull() ?: break
+                            val isPureFingerTouch = primary.type == PointerType.Touch
                             val dev = when (primary.type) {
                                 PointerType.Stylus -> DEV_STYLUS
                                 PointerType.Eraser -> DEV_STYLUS_ERASER
@@ -2162,9 +2301,14 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
                             if (event.buttons.isSecondaryPressed) pointerMods = pointerMods or MOD_ALT or MOD_SECONDARY
                             val activeTool = holder.overlay.activeTool
                             val isTextEditing = MisaRinCanvasBridge.textIsEditing()
+                            val touchDrawingEnabled = latestProps.touchDrawingEnabled
                             val effectiveSpace = spacePressed && !isTextEditing
                             val isHandTool = effectiveSpace || activeTool == "hand"
                             val isRotateTool = !effectiveSpace && activeTool == "rotate"
+
+                            if (!isPureFingerTouch && primary.pressed) {
+                                clearSingleTapTracking(clearHistory = true)
+                            }
 
                             // Reject accidental finger/palm touch on the canvas while a stylus is hovering above it.
                             if (dev == DEV_TOUCH &&
@@ -2172,13 +2316,117 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
                                 uiTouchGuard.penHoverActive &&
                                 activeStrokeId == null
                             ) {
-                                if (pressed.isEmpty()) break
+                                clearSingleTapTracking(clearHistory = true)
+                                if (pressed.isEmpty()) {
+                                    gestureEndedNormally = true
+                                    break
+                                }
                                 continue
                             }
 
-                            // Respect touchDrawingEnabled palm/finger rejection toggle (except Hand/Rotate pan/rotate).
-                            if (dev == DEV_TOUCH && !latestProps.touchDrawingEnabled && !isHandTool && !isRotateTool) {
-                                if (pressed.isEmpty()) break
+                            // Respect touchDrawingEnabled palm/finger rejection toggle (except Hand/Rotate pan/rotate),
+                            // while still allowing pure single-finger double-tap undo when not editing text.
+                            if (dev == DEV_TOUCH && !touchDrawingEnabled && !isHandTool && !isRotateTool) {
+                                if (isPureFingerTouch && !isSystemCancel) {
+                                    if (primary.pressed) {
+                                        if (singleTapTrackId == null) {
+                                            if (primary.position.x < rulerPx ||
+                                                primary.position.y < rulerPx ||
+                                                isSingleFingerDoubleTapBlocked(
+                                                    activeTool = activeTool,
+                                                    touchDrawingEnabled = false,
+                                                    isTextEditing = isTextEditing,
+                                                )
+                                            ) {
+                                                clearSingleTapTracking(clearHistory = true)
+                                            } else {
+                                                val dt = nowMs - singleFingerDoubleTap.lastTapUpMs
+                                                val dPos = hypot(
+                                                    primary.position.x - singleFingerDoubleTap.lastTapDownPos.x,
+                                                    primary.position.y - singleFingerDoubleTap.lastTapDownPos.y,
+                                                )
+                                                val matchesTap1 = singleFingerDoubleTap.hasLastTap &&
+                                                    dt >= 0.0 &&
+                                                    dt <= DOUBLE_TAP_MAX_GAP_MS &&
+                                                    dPos <= doubleTapMaxDistPx
+                                                if (!matchesTap1) {
+                                                    singleFingerDoubleTap.reset()
+                                                }
+                                                singleTapTrackId = primary.id.value
+                                                singleTapDownMs = nowMs
+                                                singleTapDownPos = primary.position
+                                                singleTapMaxDistPx = 0f
+                                                singleTapMaxTouchCount = 1
+                                                singleTapStartPixelRev = 0L
+                                                singleTapStartOverlayRev = 0L
+                                                singleTapTool = activeTool
+                                                singleTapTouchDrawing = false
+                                                pendingSingleFingerDoubleTap = matchesTap1
+                                                tap2DownPixelRev = 0L
+                                                tap2DownOverlayRev = 0L
+                                            }
+                                        } else if (singleTapTrackId == primary.id.value) {
+                                            for (hist in primary.historical) {
+                                                val hd = hypot(
+                                                    hist.position.x - singleTapDownPos.x,
+                                                    hist.position.y - singleTapDownPos.y,
+                                                )
+                                                if (hd > singleTapMaxDistPx) singleTapMaxDistPx = hd
+                                            }
+                                            val curDist = hypot(
+                                                primary.position.x - singleTapDownPos.x,
+                                                primary.position.y - singleTapDownPos.y,
+                                            )
+                                            if (curDist > singleTapMaxDistPx) singleTapMaxDistPx = curDist
+                                            if (singleTapMaxDistPx > singleTapMaxMovePx ||
+                                                (nowMs - singleTapDownMs) > SINGLE_TAP_MAX_DURATION_MS
+                                            ) {
+                                                clearSingleTapTracking(clearHistory = true)
+                                            }
+                                        }
+                                    } else if (singleTapTrackId == primary.id.value) {
+                                        val endDist = hypot(
+                                            primary.position.x - singleTapDownPos.x,
+                                            primary.position.y - singleTapDownPos.y,
+                                        )
+                                        val maxDist = max(singleTapMaxDistPx, endDist)
+                                        val duration = nowMs - singleTapDownMs
+                                        val isValidSingleTap = !multiActive &&
+                                            singleTapMaxTouchCount == 1 &&
+                                            duration >= 0.0 &&
+                                            duration <= SINGLE_TAP_MAX_DURATION_MS &&
+                                            maxDist <= singleTapMaxMovePx &&
+                                            !isSingleFingerDoubleTapBlocked(
+                                                activeTool = singleTapTool,
+                                                touchDrawingEnabled = false,
+                                                isTextEditing = MisaRinCanvasBridge.textIsEditing(),
+                                            )
+                                        if (isValidSingleTap && pendingSingleFingerDoubleTap) {
+                                            val hadTap1Undo = singleFingerDoubleTap.tap1CommittedUndo
+                                            clearSingleTapTracking(clearHistory = true)
+                                            if (hadTap1Undo) {
+                                                MisaRinCanvasBridge.gesture(GESTURE_TWO_FINGER_TAP_UNDO, 1.0, 0.0, 0.0, 0.0)
+                                            }
+                                            latestActions.undo()
+                                            holder.syncIfNeeded(force = false)
+                                            frameCounter++
+                                        } else if (isValidSingleTap) {
+                                            singleFingerDoubleTap.hasLastTap = true
+                                            singleFingerDoubleTap.lastTapUpMs = nowMs
+                                            singleFingerDoubleTap.lastTapDownPos = singleTapDownPos
+                                            singleFingerDoubleTap.tap1CommittedUndo = false
+                                            clearSingleTapTracking(clearHistory = false)
+                                        } else {
+                                            clearSingleTapTracking(clearHistory = true)
+                                        }
+                                    }
+                                } else {
+                                    clearSingleTapTracking(clearHistory = true)
+                                }
+                                if (pressed.isEmpty()) {
+                                    gestureEndedNormally = true
+                                    break
+                                }
                                 continue
                             }
 
@@ -2199,7 +2447,53 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
 
                             if (activeStrokeId == null && primary.pressed) {
                                 if (primary.position.x < rulerPx || primary.position.y < rulerPx) {
+                                    clearSingleTapTracking(clearHistory = true)
+                                    gestureEndedNormally = true
                                     break
+                                }
+                                val effectiveTapTool = when {
+                                    isHandTool -> "hand"
+                                    isRotateTool -> "rotate"
+                                    else -> activeTool
+                                }
+                                if (isPureFingerTouch) {
+                                    if (isSingleFingerDoubleTapBlocked(
+                                            activeTool = effectiveTapTool,
+                                            touchDrawingEnabled = touchDrawingEnabled,
+                                            isTextEditing = isTextEditing,
+                                        )
+                                    ) {
+                                        clearSingleTapTracking(clearHistory = true)
+                                    } else {
+                                        val pixRevBefore = MisaRinCanvasBridge.pixelRevision()
+                                        val ovRevBefore = readOverlayOrRevision()
+                                        val dt = nowMs - singleFingerDoubleTap.lastTapUpMs
+                                        val dPos = hypot(
+                                            primary.position.x - singleFingerDoubleTap.lastTapDownPos.x,
+                                            primary.position.y - singleFingerDoubleTap.lastTapDownPos.y,
+                                        )
+                                        val matchesTap1 = singleFingerDoubleTap.hasLastTap &&
+                                            dt >= 0.0 &&
+                                            dt <= DOUBLE_TAP_MAX_GAP_MS &&
+                                            dPos <= doubleTapMaxDistPx
+                                        if (!matchesTap1) {
+                                            singleFingerDoubleTap.reset()
+                                        }
+                                        singleTapTrackId = primary.id.value
+                                        singleTapDownMs = nowMs
+                                        singleTapDownPos = primary.position
+                                        singleTapMaxDistPx = 0f
+                                        singleTapMaxTouchCount = 1
+                                        singleTapStartPixelRev = pixRevBefore
+                                        singleTapStartOverlayRev = ovRevBefore
+                                        singleTapTool = effectiveTapTool
+                                        singleTapTouchDrawing = touchDrawingEnabled
+                                        pendingSingleFingerDoubleTap = matchesTap1
+                                        tap2DownPixelRev = if (matchesTap1) pixRevBefore else 0L
+                                        tap2DownOverlayRev = if (matchesTap1) ovRevBefore else 0L
+                                    }
+                                } else {
+                                    clearSingleTapTracking(clearHistory = true)
                                 }
                                 if (dev != DEV_STYLUS_ERASER && isHandTool) {
                                     activeStrokeId = primary.id.value
@@ -2296,10 +2590,90 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
                                         activeStrokeId = null
                                         uiTouchGuard.drawingActive = false
                                         uiTouchGuard.armCooldown()
+                                        gestureEndedNormally = true
                                         break
                                     }
                                     continue
                                 }
+
+                                var triggerDoubleTapUndo = false
+                                var dtTool = "pen"
+                                var dtTouchDrawing = false
+                                var dtTap1CommittedUndo = false
+                                var dtTap2BeforePixelRev = 0L
+                                var dtTap2BeforeOverlayRev = 0L
+
+                                var recordAsTap1 = false
+                                var tap1DownPos = Offset.Zero
+                                var tap1UpMs = 0.0
+                                var tap1Tool = "pen"
+                                var tap1TouchDrawing = false
+                                var tap1StartPixelRev = 0L
+                                var tap1StartOverlayRev = 0L
+
+                                if (primary.pressed) {
+                                    if (singleTapTrackId == primary.id.value) {
+                                        for (hist in primary.historical) {
+                                            val hd = hypot(
+                                                hist.position.x - singleTapDownPos.x,
+                                                hist.position.y - singleTapDownPos.y,
+                                            )
+                                            if (hd > singleTapMaxDistPx) singleTapMaxDistPx = hd
+                                        }
+                                        val curDist = hypot(
+                                            primary.position.x - singleTapDownPos.x,
+                                            primary.position.y - singleTapDownPos.y,
+                                        )
+                                        if (curDist > singleTapMaxDistPx) singleTapMaxDistPx = curDist
+                                        if (singleTapMaxDistPx > singleTapMaxMovePx ||
+                                            (nowMs - singleTapDownMs) > SINGLE_TAP_MAX_DURATION_MS
+                                        ) {
+                                            clearSingleTapTracking(clearHistory = true)
+                                        }
+                                    }
+                                } else {
+                                    if (!isSystemCancel && singleTapTrackId == primary.id.value) {
+                                        val endDist = hypot(
+                                            primary.position.x - singleTapDownPos.x,
+                                            primary.position.y - singleTapDownPos.y,
+                                        )
+                                        val maxDist = max(singleTapMaxDistPx, endDist)
+                                        val duration = nowMs - singleTapDownMs
+                                        val isValidSingleTap = !multiActive &&
+                                            singleTapMaxTouchCount == 1 &&
+                                            duration >= 0.0 &&
+                                            duration <= SINGLE_TAP_MAX_DURATION_MS &&
+                                            maxDist <= singleTapMaxMovePx &&
+                                            !isSingleFingerDoubleTapBlocked(
+                                                activeTool = singleTapTool,
+                                                touchDrawingEnabled = singleTapTouchDrawing,
+                                                isTextEditing = MisaRinCanvasBridge.textIsEditing(),
+                                            )
+                                        if (isValidSingleTap && pendingSingleFingerDoubleTap) {
+                                            triggerDoubleTapUndo = true
+                                            dtTool = singleTapTool
+                                            dtTouchDrawing = singleTapTouchDrawing
+                                            dtTap1CommittedUndo = singleFingerDoubleTap.tap1CommittedUndo
+                                            dtTap2BeforePixelRev = tap2DownPixelRev
+                                            dtTap2BeforeOverlayRev = tap2DownOverlayRev
+                                            clearSingleTapTracking(clearHistory = true)
+                                        } else if (isValidSingleTap) {
+                                            recordAsTap1 = true
+                                            tap1DownPos = singleTapDownPos
+                                            tap1UpMs = nowMs
+                                            tap1Tool = singleTapTool
+                                            tap1TouchDrawing = singleTapTouchDrawing
+                                            tap1StartPixelRev = singleTapStartPixelRev
+                                            tap1StartOverlayRev = singleTapStartOverlayRev
+                                            clearSingleTapTracking(clearHistory = false)
+                                        } else {
+                                            clearSingleTapTracking(clearHistory = true)
+                                        }
+                                    } else {
+                                        clearSingleTapTracking(clearHistory = true)
+                                    }
+                                }
+
                                 if (viewPanning) {
                                     if (primary.pressed) {
                                         val dx = (primary.position.x - lastPanPos.x).toDouble()
@@ -2342,7 +2716,23 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
                                                 holder.overlay.zoom,
                                             )
                                         }
-                                        if (holder.syncIfNeeded(force = false)) frameCounter++
+                                        if (triggerDoubleTapUndo) {
+                                            if (dtTap1CommittedUndo) {
+                                                MisaRinCanvasBridge.gesture(GESTURE_TWO_FINGER_TAP_UNDO, 1.0, 0.0, 0.0, 0.0)
+                                            }
+                                            latestActions.undo()
+                                            holder.syncIfNeeded(force = false)
+                                            frameCounter++
+                                        } else if (recordAsTap1) {
+                                            singleFingerDoubleTap.hasLastTap = true
+                                            singleFingerDoubleTap.lastTapUpMs = tap1UpMs
+                                            singleFingerDoubleTap.lastTapDownPos = tap1DownPos
+                                            singleFingerDoubleTap.tap1CommittedUndo = false
+                                            if (holder.syncIfNeeded(force = false)) frameCounter++
+                                        } else {
+                                            if (holder.syncIfNeeded(force = false)) frameCounter++
+                                        }
+                                        gestureEndedNormally = true
                                         primary.consume()
                                         break
                                     }
@@ -2400,11 +2790,71 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
                                                 holder.overlay.zoom,
                                             )
                                         }
-                                        if (holder.syncIfNeeded(force = false)) frameCounter++
+                                        if (triggerDoubleTapUndo) {
+                                            if (dtTap1CommittedUndo) {
+                                                MisaRinCanvasBridge.gesture(GESTURE_TWO_FINGER_TAP_UNDO, 1.0, 0.0, 0.0, 0.0)
+                                            }
+                                            latestActions.undo()
+                                            holder.syncIfNeeded(force = false)
+                                            frameCounter++
+                                        } else if (recordAsTap1) {
+                                            singleFingerDoubleTap.hasLastTap = true
+                                            singleFingerDoubleTap.lastTapUpMs = tap1UpMs
+                                            singleFingerDoubleTap.lastTapDownPos = tap1DownPos
+                                            singleFingerDoubleTap.tap1CommittedUndo = false
+                                            if (holder.syncIfNeeded(force = false)) frameCounter++
+                                        } else {
+                                            if (holder.syncIfNeeded(force = false)) frameCounter++
+                                        }
+                                        gestureEndedNormally = true
                                         primary.consume()
                                         break
                                     }
                                     continue
+                                }
+                                if (!primary.pressed && triggerDoubleTapUndo) {
+                                    // Roll back Tap 2's in-progress stroke via PTR_CANCEL without pushing an undo snapshot.
+                                    sprayState.active = false
+                                    hoverViewPos = null
+                                    runCatching {
+                                        MisaRinCanvasBridge.pointerEventExt(
+                                            PTR_CANCEL,
+                                            0.0,
+                                            0.0,
+                                            0.0,
+                                            0.0,
+                                            0.0,
+                                            0.0,
+                                            activeStrokeDev,
+                                            0,
+                                            nowMs,
+                                        )
+                                    }
+                                    val afterTap2PixelRev = MisaRinCanvasBridge.pixelRevision()
+                                    val afterTap2OverlayRev = readOverlayOrRevision()
+                                    if (didInstantToolCommitOnDown(
+                                            tool = dtTool,
+                                            touchDrawingEnabled = dtTouchDrawing,
+                                            beforePixelRev = dtTap2BeforePixelRev,
+                                            beforeOverlayRev = dtTap2BeforeOverlayRev,
+                                            afterPixelRev = afterTap2PixelRev,
+                                            afterOverlayRev = afterTap2OverlayRev,
+                                        )
+                                    ) {
+                                        MisaRinCanvasBridge.gesture(GESTURE_TWO_FINGER_TAP_UNDO, 1.0, 0.0, 0.0, 0.0)
+                                    }
+                                    if (dtTap1CommittedUndo) {
+                                        MisaRinCanvasBridge.gesture(GESTURE_TWO_FINGER_TAP_UNDO, 1.0, 0.0, 0.0, 0.0)
+                                    }
+                                    latestActions.undo()
+                                    holder.syncIfNeeded(force = false)
+                                    frameCounter++
+                                    activeStrokeId = null
+                                    uiTouchGuard.drawingActive = false
+                                    uiTouchGuard.armCooldown()
+                                    gestureEndedNormally = true
+                                    primary.consume()
+                                    break
                                 }
                                 // Drain high-rate historical coalesced stylus samples.
                                 val histList = primary.historical
@@ -2460,12 +2910,32 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
                                 if (holder.syncIfNeeded(force = false)) frameCounter++
                                 primary.consume()
                                 if (!primary.pressed) {
+                                    if (recordAsTap1) {
+                                        if (MisaRinCanvasBridge.textIsEditing()) {
+                                            singleFingerDoubleTap.reset()
+                                        } else {
+                                            val endPixelRev = MisaRinCanvasBridge.pixelRevision()
+                                            val endOverlayRev = readOverlayOrRevision()
+                                            singleFingerDoubleTap.hasLastTap = true
+                                            singleFingerDoubleTap.lastTapUpMs = tap1UpMs
+                                            singleFingerDoubleTap.lastTapDownPos = tap1DownPos
+                                            singleFingerDoubleTap.tap1CommittedUndo = didSingleTapCommitUndo(
+                                                tool = tap1Tool,
+                                                touchDrawingEnabled = tap1TouchDrawing,
+                                                startPixelRev = tap1StartPixelRev,
+                                                startOverlayRev = tap1StartOverlayRev,
+                                                endPixelRev = endPixelRev,
+                                                endOverlayRev = endOverlayRev,
+                                            )
+                                        }
+                                    }
                                     activeStrokeId = null
                                     uiTouchGuard.drawingActive = false
                                     if (activeStrokeDev == DEV_STYLUS || activeStrokeDev == DEV_STYLUS_ERASER) {
                                         uiTouchGuard.penHoverActive = false
                                     }
                                     uiTouchGuard.armCooldown()
+                                    gestureEndedNormally = true
                                     break
                                 }
                             } else if (!primary.pressed) {
@@ -2505,10 +2975,14 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
                                     holder.syncOverlayIfNeeded(force = false)
                                 }
                                 frameCounter++
+                                gestureEndedNormally = true
                                 break
                             }
                         }
                     } finally {
+                        if (!gestureEndedNormally && (activeStrokeId != null || singleTapTrackId != null)) {
+                            singleFingerDoubleTap.reset()
+                        }
                         if (activeStrokeId != null && !viewPanning && !viewRotating && !multiClickHold) {
                             MisaRinCanvasBridge.nativePointerEvent(PTR_CANCEL, 0.0, 0.0, 0.0, 0.0, 0.0,
                                 activeStrokeDev, 0, System.nanoTime() / 1_000_000.0)

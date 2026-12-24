@@ -7682,6 +7682,30 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
     private let pencilTapFeedback = UISelectionFeedbackGenerator()
     private let pencilSqueezeFeedback = UIImpactFeedbackGenerator(style: .light)
 
+    // Single-finger double-tap undo state (pure direct touch only; zero-residue rollback when touchDrawingEnabled).
+    private static let singleTapMaxDuration: TimeInterval = 0.26
+    private static let singleTapMaxMovePt: CGFloat = 20.0
+    private static let doubleTapMaxGap: TimeInterval = 0.32
+    private static let doubleTapMaxDistPt: CGFloat = 44.0
+
+    private var hasLastSingleTap: Bool = false
+    private var lastSingleTapUpTime: TimeInterval = 0.0
+    private var lastSingleTapDownLoc: CGPoint = .zero
+    private var tap1CommittedUndo: Bool = false
+
+    private var trackingSingleTapTouch: UITouch?
+    private var trackingSingleTapDownTime: TimeInterval = 0.0
+    private var trackingSingleTapDownLoc: CGPoint = .zero
+    private var trackingSingleTapMaxDist: CGFloat = 0.0
+    private var trackingSingleTapMaxTouchCount: Int = 0
+    private var trackingSingleTapStartPixelRev: UInt64 = 0
+    private var trackingSingleTapStartOverlayRev: UInt64 = 0
+    private var trackingSingleTapTool: String = "pen"
+    private var trackingSingleTapTouchDrawing: Bool = true
+    private var pendingSingleFingerDoubleTap: Bool = false
+    private var tap2DownPixelRev: UInt64 = 0
+    private var tap2DownOverlayRev: UInt64 = 0
+
     private var currentDisplayScale: CGFloat {
         let s = traitCollection.displayScale
         return s > 0 ? s : UIScreen.main.scale
@@ -7965,6 +7989,7 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
         if newWindow == nil {
             isPencilHoverActive = false
             uiTouchGuardCooldownUntil = 0.0
+            resetSingleFingerTapTracking(clearHistory: true)
         }
     }
 
@@ -7981,6 +8006,7 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
             detachOuterUiTouchBlocker()
             isPencilHoverActive = false
             uiTouchGuardCooldownUntil = 0.0
+            resetSingleFingerTapTracking(clearHistory: true)
             detachLifecycleObservers()
             displayLink?.invalidate()
             displayLink = nil
@@ -8725,6 +8751,82 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
         requestRedraw(metal: true, overlay: false, ruler: false, cursor: false)
     }
 
+    private func resetSingleFingerDoubleTapHistory() {
+        hasLastSingleTap = false
+        lastSingleTapUpTime = 0.0
+        lastSingleTapDownLoc = .zero
+        tap1CommittedUndo = false
+    }
+
+    private func resetSingleFingerTapTracking(clearHistory: Bool) {
+        trackingSingleTapTouch = nil
+        trackingSingleTapDownTime = 0.0
+        trackingSingleTapDownLoc = .zero
+        trackingSingleTapMaxDist = 0.0
+        trackingSingleTapMaxTouchCount = 0
+        trackingSingleTapStartPixelRev = 0
+        trackingSingleTapStartOverlayRev = 0
+        pendingSingleFingerDoubleTap = false
+        tap2DownPixelRev = 0
+        tap2DownOverlayRev = 0
+        if clearHistory {
+            resetSingleFingerDoubleTapHistory()
+        }
+    }
+
+    private func isSingleFingerDoubleTapBlocked(activeTool: String, touchDrawingEnabled: Bool) -> Bool {
+        if isCanvasTextEditingActive() {
+            return true
+        }
+        if touchDrawingEnabled {
+            switch activeTool {
+            case "text", "curve_pen", "vector_pen", "perspective_pen", "selection":
+                return true
+            default:
+                return false
+            }
+        }
+        return false
+    }
+
+    private func didTapCommitUndo(
+        tool: String,
+        touchDrawingEnabled: Bool,
+        startPixelRev: UInt64,
+        startOverlayRev: UInt64,
+        endPixelRev: UInt64,
+        endOverlayRev: UInt64
+    ) -> Bool {
+        guard touchDrawingEnabled else { return false }
+        switch tool {
+        case "selection_pen", "magic_wand":
+            return endOverlayRev != startOverlayRev
+        case "pen", "eraser", "spray", "smudge", "liquify", "bucket", "shape", "layer_adjust":
+            return endPixelRev != startPixelRev
+        default:
+            return false
+        }
+    }
+
+    private func didInstantToolCommitOnDown(
+        tool: String,
+        touchDrawingEnabled: Bool,
+        beforePixelRev: UInt64,
+        beforeOverlayRev: UInt64,
+        afterPixelRev: UInt64,
+        afterOverlayRev: UInt64
+    ) -> Bool {
+        guard touchDrawingEnabled else { return false }
+        switch tool {
+        case "bucket":
+            return afterPixelRev != beforePixelRev
+        case "magic_wand":
+            return afterOverlayRev != beforeOverlayRev
+        default:
+            return false
+        }
+    }
+
     private func multiTouchMetrics() -> (centroid: CGPoint, span: CGFloat, angle: CGFloat)? {
         guard activeTouchOrder.count >= 2 else { return nil }
         let p0 = activeTouchOrder[0].location(in: self)
@@ -8752,6 +8854,7 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
         // 2) Apple Pencil (240Hz coalesced, or screen-space Hand/Rotate when active tool is hand/rotate).
         //    If an accidental finger/palm stroke or gesture was already active, cancel it cleanly first.
         if let pencil = incomingPencil {
+            resetSingleFingerTapTracking(clearHistory: true)
             if let prevStroke = activeStrokeTouch, prevStroke.type != .pencil {
                 dispatchTouchSample(prevStroke, kind: BridgePointerKind.cancel, event: event)
                 activeStrokeTouch = nil
@@ -8809,6 +8912,7 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
         if renderer.blockUiTouchWhileDrawing && isPencilHoverActive && !isMultiTouchGestureActive {
             incomingTouches = touches.filter { $0.type != .direct }
             if incomingTouches.isEmpty {
+                resetSingleFingerTapTracking(clearHistory: true)
                 return
             }
         } else {
@@ -8825,6 +8929,7 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
 
         // Two or more finger touches -> cancel any accidental finger stroke / tool nav and begin multi-touch gesture.
         if activeTouchOrder.count >= 2 {
+            resetSingleFingerTapTracking(clearHistory: true)
             if let stroke = activeStrokeTouch, stroke.type != .pencil {
                 dispatchTouchSample(stroke, kind: BridgePointerKind.cancel, event: event)
                 activeStrokeTouch = nil
@@ -8856,8 +8961,49 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
         if let finger = activeTouchOrder.first {
             let fLoc = finger.preciseLocation(in: self)
             if fLoc.x < CanvasSurfaceRenderer.rulerThickness || fLoc.y < CanvasSurfaceRenderer.rulerThickness {
+                resetSingleFingerTapTracking(clearHistory: true)
                 return
             }
+
+            let activeTool = renderer.activeTool
+            let canDirectTouchDraw = renderer.touchDrawingEnabled
+            if finger.type == .direct {
+                if isSingleFingerDoubleTapBlocked(
+                    activeTool: activeTool,
+                    touchDrawingEnabled: canDirectTouchDraw
+                ) {
+                    resetSingleFingerTapTracking(clearHistory: true)
+                } else {
+                    let now = CACurrentMediaTime()
+                    let pixelRevBefore = misarin_bridge_pixel_revision()
+                    let overlayRevBefore = misarin_bridge_overlay_revision()
+                    let dt = now - lastSingleTapUpTime
+                    let dist = hypot(fLoc.x - lastSingleTapDownLoc.x, fLoc.y - lastSingleTapDownLoc.y)
+                    let matchesTap1 = hasLastSingleTap
+                        && dt >= 0.0
+                        && dt <= Self.doubleTapMaxGap
+                        && dist <= Self.doubleTapMaxDistPt
+                    if !matchesTap1 {
+                        resetSingleFingerDoubleTapHistory()
+                    }
+                    trackingSingleTapTouch = finger
+                    trackingSingleTapDownTime = now
+                    trackingSingleTapDownLoc = fLoc
+                    trackingSingleTapMaxDist = 0.0
+                    trackingSingleTapMaxTouchCount = 1
+                    trackingSingleTapStartPixelRev = pixelRevBefore
+                    trackingSingleTapStartOverlayRev = overlayRevBefore
+                    trackingSingleTapTool = activeTool
+                    trackingSingleTapTouchDrawing = canDirectTouchDraw
+                    pendingSingleFingerDoubleTap = matchesTap1
+                    tap2DownPixelRev = matchesTap1 ? pixelRevBefore : 0
+                    tap2DownOverlayRev = matchesTap1 ? overlayRevBefore : 0
+                }
+            } else {
+                // Non-direct touch (indirectPointer / mouse): never intercept for single-finger double-tap.
+                resetSingleFingerTapTracking(clearHistory: true)
+            }
+
             if isScreenHand || isScreenRotate {
                 activeToolTouch = finger
                 toolPanning = isScreenHand
@@ -8869,7 +9015,6 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
                 }
                 return
             }
-            let canDirectTouchDraw = renderer.touchDrawingEnabled
             if finger.type == .indirectPointer || canDirectTouchDraw || renderer.activeTool == "text" {
                 if isCanvasTextEditingActive() && finger.tapCount >= 2 {
                     let canvasPt = renderer.viewToCanvas(fLoc, viewSize: bounds.size)
@@ -8899,6 +9044,22 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if let tracked = trackingSingleTapTouch, touches.contains(tracked) {
+            let samples = event?.coalescedTouches(for: tracked) ?? [tracked]
+            for sample in samples {
+                let pt = sample.preciseLocation(in: self)
+                let dist = hypot(pt.x - trackingSingleTapDownLoc.x, pt.y - trackingSingleTapDownLoc.y)
+                if dist > trackingSingleTapMaxDist {
+                    trackingSingleTapMaxDist = dist
+                }
+            }
+            if trackingSingleTapMaxDist > Self.singleTapMaxMovePt
+                || (CACurrentMediaTime() - trackingSingleTapDownTime) > Self.singleTapMaxDuration
+            {
+                resetSingleFingerTapTracking(clearHistory: true)
+            }
+        }
+
         if let toolTouch = activeToolTouch, touches.contains(toolTouch) {
             let cur = toolTouch.preciseLocation(in: self)
             let dx = Double(cur.x - lastToolTouchPoint.x)
@@ -8963,6 +9124,59 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        var shouldTriggerSingleFingerDoubleTapUndo = false
+        var doubleTapTool = "pen"
+        var doubleTapTouchDrawing = false
+        var doubleTapTap1CommittedUndo = false
+        var doubleTap2BeforePixelRev: UInt64 = 0
+        var doubleTap2BeforeOverlayRev: UInt64 = 0
+
+        var recordAsTap1Candidate = false
+        var tap1DownLoc: CGPoint = .zero
+        var tap1UpTime: TimeInterval = 0.0
+        var tap1Tool = "pen"
+        var tap1TouchDrawing = false
+        var tap1StartPixelRev: UInt64 = 0
+        var tap1StartOverlayRev: UInt64 = 0
+
+        if let tracked = trackingSingleTapTouch, touches.contains(tracked) {
+            let endTime = CACurrentMediaTime()
+            let endLoc = tracked.preciseLocation(in: self)
+            let endDist = hypot(endLoc.x - trackingSingleTapDownLoc.x, endLoc.y - trackingSingleTapDownLoc.y)
+            let maxDist = max(trackingSingleTapMaxDist, endDist)
+            let duration = endTime - trackingSingleTapDownTime
+            let isValidSingleTap = !isMultiTouchGestureActive
+                && trackingSingleTapMaxTouchCount == 1
+                && duration >= 0.0
+                && duration <= Self.singleTapMaxDuration
+                && maxDist <= Self.singleTapMaxMovePt
+                && !isSingleFingerDoubleTapBlocked(
+                    activeTool: trackingSingleTapTool,
+                    touchDrawingEnabled: trackingSingleTapTouchDrawing
+                )
+
+            if isValidSingleTap && pendingSingleFingerDoubleTap {
+                shouldTriggerSingleFingerDoubleTapUndo = true
+                doubleTapTool = trackingSingleTapTool
+                doubleTapTouchDrawing = trackingSingleTapTouchDrawing
+                doubleTapTap1CommittedUndo = tap1CommittedUndo
+                doubleTap2BeforePixelRev = tap2DownPixelRev
+                doubleTap2BeforeOverlayRev = tap2DownOverlayRev
+                resetSingleFingerTapTracking(clearHistory: true)
+            } else if isValidSingleTap {
+                recordAsTap1Candidate = true
+                tap1DownLoc = trackingSingleTapDownLoc
+                tap1UpTime = endTime
+                tap1Tool = trackingSingleTapTool
+                tap1TouchDrawing = trackingSingleTapTouchDrawing
+                tap1StartPixelRev = trackingSingleTapStartPixelRev
+                tap1StartOverlayRev = trackingSingleTapStartOverlayRev
+                resetSingleFingerTapTracking(clearHistory: false)
+            } else {
+                resetSingleFingerTapTracking(clearHistory: true)
+            }
+        }
+
         if let toolTouch = activeToolTouch, touches.contains(toolTouch) {
             activeToolTouch = nil
             uiTouchGuardCooldownUntil = CACurrentMediaTime() + Self.uiTouchGuardCooldownDuration
@@ -8975,7 +9189,10 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
         }
 
         if let stroke = activeStrokeTouch, touches.contains(stroke) {
-            if misarin_bridge_is_scene3d_camera_dragging() != 0 {
+            if shouldTriggerSingleFingerDoubleTapUndo {
+                // Cancel Tap 2's in-progress stroke in-place so the core rolls back pixels without pushing undo.
+                dispatchTouchSample(stroke, kind: BridgePointerKind.cancel, event: event)
+            } else if misarin_bridge_is_scene3d_camera_dragging() != 0 {
                 dispatchTouchSample(stroke, kind: BridgePointerKind.up, event: event)
             } else {
                 let samples = event?.coalescedTouches(for: stroke) ?? [stroke]
@@ -8989,12 +9206,58 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
             if renderer.hasMetalBackend {
                 cursorController.sync(renderer: renderer, viewSize: bounds.size)
             }
-            if renderer.activeTool == "text" || isCanvasTextEditingActive() {
+            if !shouldTriggerSingleFingerDoubleTapUndo
+                && (renderer.activeTool == "text" || isCanvasTextEditingActive())
+            {
                 _ = renderer.refreshOverlayDetailed(force: false)
                 syncTextEditingStateFromOverlay()
             }
             pendingBridgeSync = true
             requestRedraw(metal: true, overlay: false, ruler: false, cursor: false)
+        }
+
+        if recordAsTap1Candidate {
+            if isCanvasTextEditingActive() {
+                resetSingleFingerDoubleTapHistory()
+            } else {
+                let endPixelRev = misarin_bridge_pixel_revision()
+                let endOverlayRev = misarin_bridge_overlay_revision()
+                hasLastSingleTap = true
+                lastSingleTapUpTime = tap1UpTime
+                lastSingleTapDownLoc = tap1DownLoc
+                tap1CommittedUndo = didTapCommitUndo(
+                    tool: tap1Tool,
+                    touchDrawingEnabled: tap1TouchDrawing,
+                    startPixelRev: tap1StartPixelRev,
+                    startOverlayRev: tap1StartOverlayRev,
+                    endPixelRev: endPixelRev,
+                    endOverlayRev: endOverlayRev
+                )
+            }
+        } else if shouldTriggerSingleFingerDoubleTapUndo {
+            let afterTap2PixelRev = misarin_bridge_pixel_revision()
+            let afterTap2OverlayRev = misarin_bridge_overlay_revision()
+            if didInstantToolCommitOnDown(
+                tool: doubleTapTool,
+                touchDrawingEnabled: doubleTapTouchDrawing,
+                beforePixelRev: doubleTap2BeforePixelRev,
+                beforeOverlayRev: doubleTap2BeforeOverlayRev,
+                afterPixelRev: afterTap2PixelRev,
+                afterOverlayRev: afterTap2OverlayRev
+            ) {
+                _ = misarin_bridge_gesture(BridgeGestureKind.twoFingerTapUndo, 1.0, 0.0, 0.0, 0.0)
+            }
+            if doubleTapTap1CommittedUndo {
+                _ = misarin_bridge_gesture(BridgeGestureKind.twoFingerTapUndo, 1.0, 0.0, 0.0, 0.0)
+            }
+            if let onUndo {
+                onUndo()
+            } else {
+                _ = misarin_bridge_gesture(BridgeGestureKind.twoFingerTapUndo, 1.0, 0.0, 0.0, 0.0)
+            }
+            resetSingleFingerTapTracking(clearHistory: true)
+            pendingBridgeSync = true
+            requestRedraw(metal: true, overlay: true, ruler: false, cursor: true)
         }
 
         activeTouchOrder.removeAll { touches.contains($0) }
@@ -9034,6 +9297,7 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        resetSingleFingerTapTracking(clearHistory: true)
         if let toolTouch = activeToolTouch, touches.contains(toolTouch) {
             activeToolTouch = nil
             uiTouchGuardCooldownUntil = CACurrentMediaTime() + Self.uiTouchGuardCooldownDuration

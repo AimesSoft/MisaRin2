@@ -3,7 +3,7 @@
 export function mount({ host, props, actions, effect, onCleanup }) {
   const button = document.createElement("button");
   button.type = "button";
-  button.style.cssText = "display:block;width:100%;height:100%;padding:0;margin:0;border:0;border-radius:2px;background:transparent;cursor:pointer;touch-action:manipulation;user-select:none;";
+  button.style.cssText = "display:block;width:100%;height:100%;padding:0;margin:0;border:0;border-radius:2px;background:transparent;cursor:pointer;touch-action:manipulation;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;";
   host.append(button);
 
   let press = null;

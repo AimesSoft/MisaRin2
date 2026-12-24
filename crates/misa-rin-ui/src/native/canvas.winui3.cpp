@@ -590,6 +590,50 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
     double lastDispatchTsMs = 0.0;
     double lastDispatchNowMs = 0.0;
 
+    // Bern UI action callbacks for touch undo/redo (UI thread only; actions do not own state).
+    std::function<void()> onUndoAction;
+    std::function<void()> onRedoAction;
+
+    // Pure finger touch (`kDevTouch`) multi-touch & single-finger double-tap undo state (UI thread only).
+    struct ActiveTouchPoint {
+        uint32_t pointerId = 0;
+        double startX = 0.0;
+        double startY = 0.0;
+        double curX = 0.0;
+        double curY = 0.0;
+    };
+    std::vector<ActiveTouchPoint> activeTouches;
+    bool multiTouchActive = false;
+    bool multiTouchCanceled = false;
+    double multiTouchStartMs = 0.0;
+    uint32_t multiTouchMaxCount = 0;
+    double multiTouchMaxTravel = 0.0;
+    bool pinchHasPrev = false;
+    double pinchPrevCx = 0.0;
+    double pinchPrevCy = 0.0;
+    double pinchPrevDist = 0.0;
+    double pinchPrevAngle = 0.0;
+
+    bool singleTouchTracking = false;
+    uint32_t singleTouchPointerId = 0;
+    double singleTouchStartMs = 0.0;
+    double singleTouchStartX = 0.0;
+    double singleTouchStartY = 0.0;
+    double singleTouchMaxTravel = 0.0;
+    bool singleTouchEligible = false;
+    bool singleTouchDispatchedStroke = false;
+    bool singleTouchTouchDrawingAtDown = false;
+    std::wstring singleTouchToolAtDown;
+    uint64_t singleTouchPixelRevBefore = 0;
+    uint64_t singleTouchOverlayRevBefore = 0;
+    bool singleTouchPairedWithTap1 = false;
+
+    bool hasLastSingleTouchTap = false;
+    double lastSingleTouchTapUpMs = 0.0;
+    double lastSingleTouchTapDownX = 0.0;
+    double lastSingleTouchTapDownY = 0.0;
+    bool tap1CommittedUndo = false;
+
     // Window-level key & outer-UI touch hooks (UI thread only, unregistered in Unloaded).
     winrt::weak_ref<xaml::UIElement> keyRootWeak;
     winrt::event_token previewKeyDownToken{};
@@ -764,6 +808,15 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
     static constexpr uint32_t kModSecondary = 32;
 
     static constexpr uint32_t kGesturePinchPanRotate = 0;
+    static constexpr uint32_t kGestureTwoFingerTapUndo = 1;
+    static constexpr uint32_t kGestureThreeFingerTapRedo = 4;
+
+    static constexpr double kMultiTouchTapMaxMs = 280.0;
+    static constexpr double kMultiTouchTapMaxTravelDip = 24.0;
+    static constexpr double kSingleTapMaxMs = 260.0;
+    static constexpr double kSingleTapMaxTravelDip = 20.0;
+    static constexpr double kSingleDoubleTapGapMaxMs = 320.0;
+    static constexpr double kSingleDoubleTapDistMaxDip = 44.0;
 
     static constexpr double kUiTouchGuardCooldownMs = 220.0;
     static constexpr UINT kWmPointerUpdate = 0x0245u;
@@ -1299,7 +1352,7 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
                               curKind == L"eyedropper" || curKind == L"bucket" ||
                               curKind == L"wand");
         bool hideSystemCursor = !spacePressed && !middlePanning && !toolPanning &&
-                                !toolRotating && !textActive && selfDrawnTool &&
+                                !toolRotating && !multiTouchActive && !textActive && selfDrawnTool &&
                                 (uiHoverValid || pointerDown || isResizing);
         bool wasHiddenBefore = uiCursorHidden;
         uiCursorHidden = hideSystemCursor;
@@ -5221,8 +5274,10 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
                 return false;
             }
             if (kind == kPtrDown) {
+                state->ClearSingleTouchTapState(true);
                 if (state->pointerDown || state->middlePanning || state->toolPanning ||
-                    state->toolRotating || state->spacePressed || misarin_bridge_text_is_editing())
+                    state->toolRotating || state->multiTouchActive || state->spacePressed ||
+                    misarin_bridge_text_is_editing())
                     return false;
                 {
                     SrwGuard g(state->sharedLock);
@@ -5658,10 +5713,209 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
         }
     }
 
+    // -------------------------------------------------------------------------
+    // Pure Finger Touch (`kDevTouch`) Multi-Touch & Single-Finger Double-Tap Undo
+    // -------------------------------------------------------------------------
+
+    static bool IsSingleTouchDoubleTapSkippedTool(std::wstring const& tool) {
+        return tool == L"text" ||
+               tool == L"curve_pen" ||
+               tool == L"vector_pen" ||
+               tool == L"perspective_pen" ||
+               tool == L"selection";
+    }
+
+    static bool IsImmediateCommitTouchTool(std::wstring const& tool) {
+        return tool == L"bucket" || tool == L"magic_wand";
+    }
+
+    static bool IsOverlayRevisionTouchTool(std::wstring const& tool) {
+        return tool == L"selection_pen" || tool == L"magic_wand";
+    }
+
+    static bool IsNonUndoTouchTool(std::wstring const& tool) {
+        return tool == L"hand" || tool == L"rotate" || tool == L"eyedropper";
+    }
+
+    ActiveTouchPoint* FindActiveTouch(uint32_t pointerId) {
+        for (auto& tp : activeTouches) {
+            if (tp.pointerId == pointerId) {
+                return &tp;
+            }
+        }
+        return nullptr;
+    }
+
+    bool RemoveActiveTouch(uint32_t pointerId) {
+        for (auto it = activeTouches.begin(); it != activeTouches.end(); ++it) {
+            if (it->pointerId == pointerId) {
+                activeTouches.erase(it);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    void ClearSingleTouchTapState(bool clearLastTap) {
+        singleTouchTracking = false;
+        singleTouchPointerId = 0;
+        singleTouchStartMs = 0.0;
+        singleTouchStartX = 0.0;
+        singleTouchStartY = 0.0;
+        singleTouchMaxTravel = 0.0;
+        singleTouchEligible = false;
+        singleTouchDispatchedStroke = false;
+        singleTouchTouchDrawingAtDown = false;
+        singleTouchToolAtDown.clear();
+        singleTouchPixelRevBefore = 0;
+        singleTouchOverlayRevBefore = 0;
+        singleTouchPairedWithTap1 = false;
+        if (clearLastTap) {
+            hasLastSingleTouchTap = false;
+            lastSingleTouchTapUpMs = 0.0;
+            lastSingleTouchTapDownX = 0.0;
+            lastSingleTouchTapDownY = 0.0;
+            tap1CommittedUndo = false;
+        }
+    }
+
+    void ResetMultiTouchState() {
+        activeTouches.clear();
+        multiTouchActive = false;
+        multiTouchCanceled = false;
+        multiTouchStartMs = 0.0;
+        multiTouchMaxCount = 0;
+        multiTouchMaxTravel = 0.0;
+        pinchHasPrev = false;
+        pinchPrevCx = 0.0;
+        pinchPrevCy = 0.0;
+        pinchPrevDist = 0.0;
+        pinchPrevAngle = 0.0;
+    }
+
+    void ResetAllTouchGestureState(bool flushIfMultiTouch) {
+        bool wasMultiTouch = multiTouchActive;
+        ResetMultiTouchState();
+        ClearSingleTouchTapState(true);
+        if (flushIfMultiTouch && wasMultiTouch) {
+            misarin_bridge_gesture_at(kGesturePinchPanRotate, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+            WakeRenderThread();
+        }
+    }
+
+    void ReanchorPinchFromActiveTouches() {
+        if (activeTouches.size() == 2) {
+            auto const& p0 = activeTouches[0];
+            auto const& p1 = activeTouches[1];
+            pinchPrevCx = (p0.curX + p1.curX) * 0.5;
+            pinchPrevCy = (p0.curY + p1.curY) * 0.5;
+            pinchPrevDist = (std::max)(1.0, std::hypot(p1.curX - p0.curX, p1.curY - p0.curY));
+            pinchPrevAngle = std::atan2(p1.curY - p0.curY, p1.curX - p0.curX);
+            pinchHasPrev = true;
+        } else {
+            pinchHasPrev = false;
+        }
+    }
+
+    void CancelInFlightTouchPointerForMultiTouch() {
+        bool canceledSomething = false;
+        if (pointerDown && activePointerDev == kDevTouch) {
+            pointerDown = false;
+            awaitingFirstMove = false;
+            lastStrokeTs = 0;
+            lastStrokePressure = 1.0;
+            hasLastStrokePt = false;
+            hasLastContactCanvasPos = false;
+            activePointerId = 0;
+            activePointerDev = kDevMouse;
+            activePointerDeviceType = kDevMouse;
+            {
+                SrwGuard g(sharedLock);
+                shared.pointerDown = false;
+                shared.isSpraying = false;
+                shared.hoverValid = false;
+            }
+            misarin_bridge_pointer_event(
+                kPtrCancel, 0.0, 0.0, 0.0, 0.0, 0.0, kDevTouch, 0, NowMs()
+            );
+            canceledSomething = true;
+        }
+        if ((middlePanning || toolPanning || toolRotating) && activePointerDev == kDevTouch) {
+            middlePanning = false;
+            toolPanning = false;
+            toolRotating = false;
+            activePointerId = 0;
+            activePointerDev = kDevMouse;
+            canceledSomething = true;
+        }
+        if (canceledSomething) {
+            uiHoverValid = false;
+            RefreshUiTouchGuardCooldown();
+            WakeRenderThread();
+        }
+    }
+
+    void TriggerTouchUndo() {
+        if (uiDisposed.load(std::memory_order_acquire)) return;
+        if (onUndoAction) {
+            auto cb = onUndoAction;
+            cb();
+        } else {
+            misarin_bridge_gesture(kGestureTwoFingerTapUndo, 1.0, 0.0, 0.0, 0.0);
+        }
+        WakeRenderThread();
+    }
+
+    void TriggerTouchRedo() {
+        if (uiDisposed.load(std::memory_order_acquire)) return;
+        if (onRedoAction) {
+            auto cb = onRedoAction;
+            cb();
+        } else {
+            misarin_bridge_gesture(kGestureThreeFingerTapRedo, 1.0, 0.0, 0.0, 0.0);
+        }
+        WakeRenderThread();
+    }
+
+    void FinishMultiTouchGesture(double nowMs) {
+        bool canceled = multiTouchCanceled;
+        double elapsed = nowMs - multiTouchStartMs;
+        uint32_t maxCount = multiTouchMaxCount;
+        double maxTravel = multiTouchMaxTravel;
+
+        multiTouchActive = false;
+        multiTouchCanceled = false;
+        multiTouchStartMs = 0.0;
+        multiTouchMaxCount = 0;
+        multiTouchMaxTravel = 0.0;
+        pinchHasPrev = false;
+        pinchPrevCx = 0.0;
+        pinchPrevCy = 0.0;
+        pinchPrevDist = 0.0;
+        pinchPrevAngle = 0.0;
+
+        RefreshUiTouchGuardCooldown();
+        SyncNavOverlayHiddenToShared(false);
+
+        if (!canceled && elapsed >= 0.0 && elapsed <= kMultiTouchTapMaxMs &&
+            maxTravel <= kMultiTouchTapMaxTravelDip) {
+            if (maxCount == 2u) {
+                TriggerTouchUndo();
+            } else if (maxCount >= 3u) {
+                TriggerTouchRedo();
+            }
+        } else {
+            misarin_bridge_gesture_at(kGesturePinchPanRotate, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+            WakeRenderThread();
+        }
+        UpdateCursor();
+    }
+
     void SyncNavOverlayHiddenToShared(bool requestEndFlush) {
         {
             SrwGuard g(sharedLock);
-            shared.navOverlayHidden = (spacePressed || middlePanning || toolPanning || toolRotating);
+            shared.navOverlayHidden =
+                (spacePressed || middlePanning || toolPanning || toolRotating || multiTouchActive);
             if (requestEndFlush) {
                 shared.pendingGestureEndFlush = true;
             }
@@ -5788,6 +6042,7 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
         activePointerDeviceType = kDevMouse;
         uiHoverValid = false;
         uiCursorHidden = false;
+        ResetAllTouchGestureState(false);
         UnregisterHiddenCursorProbe();
         {
             SrwGuard g(sharedLock);
@@ -5841,6 +6096,8 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
 inline xaml::UIElement build(Props const& props, Actions const& actions, Theme const& theme) {
     auto state = std::make_shared<CanvasSurfaceState>();
     state->selfWeak = state;
+    state->onUndoAction = actions.undo;
+    state->onRedoAction = actions.redo;
 
     state->host.IsTabStop(true);
     state->host.UseSystemFocusVisuals(false);
@@ -6030,6 +6287,7 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
         double endY = state->lastContactCanvasY;
         bool hadActiveState = state->spacePressed || state->middlePanning ||
                               state->toolPanning || state->toolRotating ||
+                              state->multiTouchActive || !state->activeTouches.empty() ||
                               state->uiHoverValid || wasPointerDown || wasCursorHidden;
         state->spacePressed = false;
         state->middlePanning = false;
@@ -6038,6 +6296,7 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
         state->uiHoverValid = false;
         state->pointerDown = false;
         state->uiCursorHidden = false;
+        state->ResetAllTouchGestureState(true);
         state->UnregisterHiddenCursorProbe();
         state->hasLastContactCanvasPos = false;
         {
@@ -6109,6 +6368,9 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
         if (baseDev == CanvasSurfaceState::kDevStylus) {
             state->uiPenHoverActive = true;
         }
+        if (baseDev != CanvasSurfaceState::kDevTouch) {
+            state->ClearSingleTouchTapState(true);
+        }
 
         std::wstring activeToolSnapshot;
         double currentRotDeg = 0.0;
@@ -6119,18 +6381,13 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
         }
 
         // Guard against stray palm/finger touch hijacking activePointerId / CapturePointer
-        // while stylus/mouse is active, while stylus is hovering, or when touch drawing is off.
+        // while stylus/mouse is active or while stylus is hovering.
         if (baseDev == CanvasSurfaceState::kDevTouch) {
             bool hasActiveNonTouch =
                 (state->pointerDown || state->middlePanning || state->toolPanning || state->toolRotating) &&
                 state->activePointerDev != CanvasSurfaceState::kDevTouch;
             bool blockedByPenHover = state->uiBlockUiTouchWhileDrawing && state->uiPenHoverActive;
-            bool blockedByTouchDrawOff =
-                !state->uiTouchDrawingEnabled &&
-                activeToolSnapshot != L"hand" &&
-                activeToolSnapshot != L"rotate" &&
-                activeToolSnapshot != L"text";
-            if (hasActiveNonTouch || blockedByPenHover || blockedByTouchDrawOff) {
+            if (hasActiveNonTouch || blockedByPenHover) {
                 e.Handled(true);
                 return;
             }
@@ -6145,7 +6402,111 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
         // Ultra-fast 72-byte POD viewport sync (0 JSON!) before mapping input coordinates.
         state->SyncUiViewportFromBridgeFast();
         double r = state->UiEffectiveRulerSize();
-        if (pos.X < r || pos.Y < r) {
+        bool inPaintArea = (pos.X >= r && pos.Y >= r);
+
+        if (baseDev == CanvasSurfaceState::kDevTouch) {
+            if (!inPaintArea && state->activeTouches.empty() && !state->multiTouchActive) {
+                state->ClearSingleTouchTapState(true);
+                return;
+            }
+
+            uint32_t pid = e.Pointer().PointerId();
+            double nowMs = CanvasSurfaceState::NowMs();
+            if (auto* existing = state->FindActiveTouch(pid)) {
+                existing->startX = pos.X;
+                existing->startY = pos.Y;
+                existing->curX = pos.X;
+                existing->curY = pos.Y;
+            } else {
+                state->activeTouches.push_back(CanvasSurfaceState::ActiveTouchPoint{
+                    pid,
+                    static_cast<double>(pos.X),
+                    static_cast<double>(pos.Y),
+                    static_cast<double>(pos.X),
+                    static_cast<double>(pos.Y)
+                });
+            }
+
+            // 2+ fingers down -> cancel any in-flight single-finger stroke, enter multi-touch
+            // pinch/pan/rotate + 2-finger tap undo / 3-finger tap redo mode.
+            if (state->activeTouches.size() >= 2 || state->multiTouchActive) {
+                state->panel.CapturePointer(e.Pointer());
+                uint32_t curCount = static_cast<uint32_t>(state->activeTouches.size());
+                if (!state->multiTouchActive) {
+                    state->CancelInFlightTouchPointerForMultiTouch();
+                    state->ClearSingleTouchTapState(true);
+                    state->multiTouchActive = true;
+                    state->multiTouchCanceled = false;
+                    state->multiTouchStartMs = nowMs;
+                    state->multiTouchMaxCount = curCount;
+                    state->multiTouchMaxTravel = 0.0;
+                    for (auto const& tp : state->activeTouches) {
+                        double travel = std::hypot(tp.curX - tp.startX, tp.curY - tp.startY);
+                        if (travel > state->multiTouchMaxTravel) {
+                            state->multiTouchMaxTravel = travel;
+                        }
+                    }
+                    state->SyncNavOverlayHiddenToShared(false);
+                } else if (curCount > state->multiTouchMaxCount) {
+                    state->multiTouchMaxCount = curCount;
+                }
+                state->ReanchorPinchFromActiveTouches();
+                state->UpdateCursor();
+                e.Handled(true);
+                return;
+            }
+
+            // Single finger touch down: track for single-finger double-tap undo (even when
+            // touch drawing is off so finger double-tap undo & 2nd-finger upgrade both work).
+            bool textEditing = (misarin_bridge_text_is_editing() != 0);
+            bool eligible = inPaintArea && !textEditing && !state->spacePressed;
+            if (eligible && state->uiTouchDrawingEnabled &&
+                CanvasSurfaceState::IsSingleTouchDoubleTapSkippedTool(activeToolSnapshot)) {
+                eligible = false;
+            }
+
+            bool paired = false;
+            if (eligible && state->hasLastSingleTouchTap) {
+                double gapMs = nowMs - state->lastSingleTouchTapUpMs;
+                double distDip = std::hypot(
+                    static_cast<double>(pos.X) - state->lastSingleTouchTapDownX,
+                    static_cast<double>(pos.Y) - state->lastSingleTouchTapDownY
+                );
+                if (gapMs >= 0.0 && gapMs <= CanvasSurfaceState::kSingleDoubleTapGapMaxMs &&
+                    distDip <= CanvasSurfaceState::kSingleDoubleTapDistMaxDip) {
+                    paired = true;
+                } else {
+                    state->hasLastSingleTouchTap = false;
+                    state->tap1CommittedUndo = false;
+                }
+            } else if (!eligible) {
+                state->hasLastSingleTouchTap = false;
+                state->tap1CommittedUndo = false;
+            }
+
+            state->singleTouchTracking = true;
+            state->singleTouchPointerId = pid;
+            state->singleTouchStartMs = nowMs;
+            state->singleTouchStartX = pos.X;
+            state->singleTouchStartY = pos.Y;
+            state->singleTouchMaxTravel = 0.0;
+            state->singleTouchEligible = eligible;
+            state->singleTouchDispatchedStroke = false;
+            state->singleTouchTouchDrawingAtDown = state->uiTouchDrawingEnabled;
+            state->singleTouchToolAtDown = activeToolSnapshot;
+            state->singleTouchPairedWithTap1 = paired;
+            state->singleTouchPixelRevBefore = misarin_bridge_pixel_revision();
+            state->singleTouchOverlayRevBefore = misarin_bridge_overlay_revision();
+
+            // When touch drawing is disabled (except hand/rotate tools), do not start drawing,
+            // but capture the pointer so single-finger double-tap undo and 2nd-finger multi-touch work.
+            if (!state->uiTouchDrawingEnabled && !state->spacePressed &&
+                activeToolSnapshot != L"hand" && activeToolSnapshot != L"rotate") {
+                state->panel.CapturePointer(e.Pointer());
+                e.Handled(true);
+                return;
+            }
+        } else if (!inPaintArea) {
             return;
         }
 
@@ -6244,6 +6605,11 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
             state->shared.isSpraying = (activeToolSnapshot == L"spray");
         }
         state->panel.CapturePointer(e.Pointer());
+        if (baseDev == CanvasSurfaceState::kDevTouch &&
+            state->singleTouchTracking &&
+            state->singleTouchPointerId == e.Pointer().PointerId()) {
+            state->singleTouchDispatchedStroke = true;
+        }
         state->DispatchSinglePoint(CanvasSurfaceState::kPtrDown, e, pt);
         if (misarin_bridge_text_is_editing() != 0) {
             state->SyncTextImeFocusAndPositionOnUi(true);
@@ -6262,6 +6628,88 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
             state->uiPenHoverActive = true;
         }
         auto pt = e.GetCurrentPoint(state->panel);
+        if (baseDev == CanvasSurfaceState::kDevTouch) {
+            uint32_t pid = e.Pointer().PointerId();
+            if (auto* tp = state->FindActiveTouch(pid)) {
+                auto pos = pt.Position();
+                tp->curX = pos.X;
+                tp->curY = pos.Y;
+                double fingerTravel = std::hypot(tp->curX - tp->startX, tp->curY - tp->startY);
+                if (state->multiTouchActive) {
+                    if (fingerTravel > state->multiTouchMaxTravel) {
+                        state->multiTouchMaxTravel = fingerTravel;
+                    }
+                    if (state->activeTouches.size() == 2) {
+                        auto const& p0 = state->activeTouches[0];
+                        auto const& p1 = state->activeTouches[1];
+                        double cx = (p0.curX + p1.curX) * 0.5;
+                        double cy = (p0.curY + p1.curY) * 0.5;
+                        double dist = (std::max)(1.0, std::hypot(p1.curX - p0.curX, p1.curY - p0.curY));
+                        double angle = std::atan2(p1.curY - p0.curY, p1.curX - p0.curX);
+
+                        if (!state->pinchHasPrev) {
+                            state->pinchPrevCx = cx;
+                            state->pinchPrevCy = cy;
+                            state->pinchPrevDist = dist;
+                            state->pinchPrevAngle = angle;
+                            state->pinchHasPrev = true;
+                        } else {
+                            double panDx = cx - state->pinchPrevCx;
+                            double panDy = cy - state->pinchPrevCy;
+                            double scale = (std::clamp)(
+                                dist / (std::max)(1.0, state->pinchPrevDist), 0.25, 4.0
+                            );
+                            double dAngle = angle - state->pinchPrevAngle;
+                            while (dAngle > CanvasSurfaceState::kPi) dAngle -= 2.0 * CanvasSurfaceState::kPi;
+                            while (dAngle < -CanvasSurfaceState::kPi) dAngle += 2.0 * CanvasSurfaceState::kPi;
+
+                            state->pinchPrevCx = cx;
+                            state->pinchPrevCy = cy;
+                            state->pinchPrevDist = dist;
+                            state->pinchPrevAngle = angle;
+
+                            double vw = state->uiCachedPanelWidth;
+                            double vh = state->uiCachedPanelHeight;
+                            if (vw < 1.0 || vh < 1.0) {
+                                vw = state->panel.ActualWidth();
+                                vh = state->panel.ActualHeight();
+                                if (vw > 0.0) state->uiCachedPanelWidth = vw;
+                                if (vh > 0.0) state->uiCachedPanelHeight = vh;
+                            }
+                            double r = state->UiEffectiveRulerSize();
+                            double paintW = (std::max)(1.0, vw - r);
+                            double paintH = (std::max)(1.0, vh - r);
+                            double focalDx = cx - (r + paintW * 0.5);
+                            double focalDy = cy - (r + paintH * 0.5);
+
+                            if (std::fabs(scale - 1.0) > 1e-4 || std::fabs(dAngle) > 1e-4 ||
+                                std::fabs(panDx) > 1e-4 || std::fabs(panDy) > 1e-4) {
+                                misarin_bridge_gesture_at(
+                                    CanvasSurfaceState::kGesturePinchPanRotate,
+                                    scale, dAngle, panDx, panDy, focalDx, focalDy
+                                );
+                                state->WakeRenderThread();
+                            }
+                        }
+                    }
+                    e.Handled(true);
+                    return;
+                }
+                if (state->singleTouchTracking && state->singleTouchPointerId == pid) {
+                    if (fingerTravel > state->singleTouchMaxTravel) {
+                        state->singleTouchMaxTravel = fingerTravel;
+                    }
+                }
+                if (!state->pointerDown && !state->middlePanning &&
+                    !state->toolPanning && !state->toolRotating) {
+                    e.Handled(true);
+                    return;
+                }
+            } else if (state->multiTouchActive) {
+                e.Handled(true);
+                return;
+            }
+        }
         if ((state->middlePanning || state->toolPanning) && e.Pointer().PointerId() == state->activePointerId) {
             // Zero-JSON, zero-Core-Mutex panning: only accumulate delta and wake 240Hz render thread!
             auto pos = pt.Position();
@@ -6388,6 +6836,193 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
             e.Handled(true);
             return;
         }
+        uint32_t baseDev = state->ResolveBaseDeviceType(e);
+        if (baseDev == CanvasSurfaceState::kDevTouch) {
+            uint32_t pid = e.Pointer().PointerId();
+            auto pt = e.GetCurrentPoint(state->panel);
+            auto pos = pt.Position();
+            double nowMs = CanvasSurfaceState::NowMs();
+
+            double fingerTravel = 0.0;
+            bool wasInActiveTouches = false;
+            if (auto* tp = state->FindActiveTouch(pid)) {
+                wasInActiveTouches = true;
+                fingerTravel = std::hypot(
+                    static_cast<double>(pos.X) - tp->startX,
+                    static_cast<double>(pos.Y) - tp->startY
+                );
+            }
+
+            if (state->multiTouchActive) {
+                if (wasInActiveTouches) {
+                    if (fingerTravel > state->multiTouchMaxTravel) {
+                        state->multiTouchMaxTravel = fingerTravel;
+                    }
+                    state->RemoveActiveTouch(pid);
+                }
+                state->panel.ReleasePointerCapture(e.Pointer());
+                if (state->activeTouches.empty()) {
+                    state->FinishMultiTouchGesture(nowMs);
+                } else {
+                    state->ReanchorPinchFromActiveTouches();
+                }
+                e.Handled(true);
+                return;
+            }
+
+            if (wasInActiveTouches) {
+                if (state->singleTouchTracking && state->singleTouchPointerId == pid &&
+                    fingerTravel > state->singleTouchMaxTravel) {
+                    state->singleTouchMaxTravel = fingerTravel;
+                }
+                state->RemoveActiveTouch(pid);
+
+                bool isTrackedSingle =
+                    (state->singleTouchTracking && state->singleTouchPointerId == pid);
+                double elapsedMs = isTrackedSingle ? (nowMs - state->singleTouchStartMs) : 999999.0;
+                bool isSingleTap =
+                    isTrackedSingle &&
+                    state->singleTouchEligible &&
+                    misarin_bridge_text_is_editing() == 0 &&
+                    elapsedMs >= 0.0 &&
+                    elapsedMs <= CanvasSurfaceState::kSingleTapMaxMs &&
+                    state->singleTouchMaxTravel <= CanvasSurfaceState::kSingleTapMaxTravelDip;
+                bool isDoubleTapUndo = isSingleTap && state->singleTouchPairedWithTap1;
+
+                if (isDoubleTapUndo) {
+                    bool hadTap1Undo = state->tap1CommittedUndo;
+                    bool wasTouchDrawing = state->singleTouchTouchDrawingAtDown;
+                    bool dispatchedStroke = state->singleTouchDispatchedStroke;
+                    std::wstring toolAtDown = state->singleTouchToolAtDown;
+                    uint64_t pixelRevBefore = state->singleTouchPixelRevBefore;
+                    uint64_t overlayRevBefore = state->singleTouchOverlayRevBefore;
+                    state->ClearSingleTouchTapState(true);
+
+                    if ((state->middlePanning || state->toolPanning || state->toolRotating) &&
+                        pid == state->activePointerId) {
+                        state->middlePanning = false;
+                        state->toolPanning = false;
+                        state->toolRotating = false;
+                        state->RefreshUiTouchGuardCooldown();
+                        state->panel.ReleasePointerCapture(e.Pointer());
+                        state->SyncNavOverlayHiddenToShared(false);
+                    } else if (state->pointerDown && pid == state->activePointerId) {
+                        state->pointerDown = false;
+                        state->awaitingFirstMove = false;
+                        state->lastStrokeTs = 0;
+                        state->lastStrokePressure = 1.0;
+                        state->hasLastStrokePt = false;
+                        state->hasLastContactCanvasPos = false;
+                        state->uiHoverValid = false;
+                        state->RefreshUiTouchGuardCooldown();
+                        {
+                            CanvasSurfaceState::SrwGuard g(state->sharedLock);
+                            state->shared.pointerDown = false;
+                            state->shared.isSpraying = false;
+                            state->shared.hoverValid = false;
+                        }
+                        state->panel.ReleasePointerCapture(e.Pointer());
+                        // Roll back tap 2's in-flight stroke in place via kPtrCancel instead of kPtrUp.
+                        misarin_bridge_pointer_event(
+                            CanvasSurfaceState::kPtrCancel, 0.0, 0.0, 0.0, 0.0, 0.0,
+                            CanvasSurfaceState::kDevTouch, 0, nowMs
+                        );
+                    } else {
+                        state->RefreshUiTouchGuardCooldown();
+                        state->panel.ReleasePointerCapture(e.Pointer());
+                    }
+
+                    // Roll back immediate-commit tools (bucket/magic_wand) if tap 2 already mutated state.
+                    if (wasTouchDrawing && dispatchedStroke &&
+                        CanvasSurfaceState::IsImmediateCommitTouchTool(toolAtDown)) {
+                        bool tap2Changed = CanvasSurfaceState::IsOverlayRevisionTouchTool(toolAtDown)
+                            ? (misarin_bridge_overlay_revision() != overlayRevBefore)
+                            : (misarin_bridge_pixel_revision() != pixelRevBefore);
+                        if (tap2Changed) {
+                            misarin_bridge_gesture(
+                                CanvasSurfaceState::kGestureTwoFingerTapUndo, 1.0, 0.0, 0.0, 0.0
+                            );
+                        }
+                    }
+
+                    // Roll back tap 1's accidental mark if tap 1 committed an undo step.
+                    if (hadTap1Undo) {
+                        misarin_bridge_gesture(
+                            CanvasSurfaceState::kGestureTwoFingerTapUndo, 1.0, 0.0, 0.0, 0.0
+                        );
+                    }
+
+                    // Perform the real user undo through Bern UI action and redraw.
+                    state->TriggerTouchUndo();
+                    state->UpdateCursor();
+                    e.Handled(true);
+                    return;
+                }
+
+                // Normal single-finger release (either Tap 1 or a normal stroke/pan/rotate).
+                if ((state->middlePanning || state->toolPanning) && pid == state->activePointerId) {
+                    state->uiHoverValid = state->IsPointInPaintAreaUi(pos.X, pos.Y);
+                    state->middlePanning = false;
+                    state->toolPanning = false;
+                    state->RefreshUiTouchGuardCooldown();
+                    state->panel.ReleasePointerCapture(e.Pointer());
+                    state->UpdateCursor();
+                    state->SyncNavOverlayHiddenToShared(true);
+                } else if (state->toolRotating && pid == state->activePointerId) {
+                    state->uiHoverValid = state->IsPointInPaintAreaUi(pos.X, pos.Y);
+                    state->toolRotating = false;
+                    state->RefreshUiTouchGuardCooldown();
+                    state->panel.ReleasePointerCapture(e.Pointer());
+                    state->UpdateCursor();
+                    state->SyncNavOverlayHiddenToShared(true);
+                } else if (state->pointerDown && pid == state->activePointerId) {
+                    state->pointerDown = false;
+                    state->hasLastContactCanvasPos = false;
+                    state->RefreshUiTouchGuardCooldown();
+                    {
+                        CanvasSurfaceState::SrwGuard g(state->sharedLock);
+                        state->shared.pointerDown = false;
+                        state->shared.isSpraying = false;
+                    }
+                    state->panel.ReleasePointerCapture(e.Pointer());
+                    state->DispatchSinglePoint(CanvasSurfaceState::kPtrUp, e, pt);
+                    if (misarin_bridge_text_is_editing() != 0) {
+                        state->SyncTextImeFocusAndPositionOnUi(true);
+                    } else if (state->uiLastTextSessionActive) {
+                        state->SyncTextImeFocusAndPositionOnUi(false);
+                    }
+                    state->UpdateCursor();
+                } else {
+                    state->RefreshUiTouchGuardCooldown();
+                    state->panel.ReleasePointerCapture(e.Pointer());
+                }
+
+                if (isSingleTap) {
+                    bool committedUndo = false;
+                    if (state->singleTouchTouchDrawingAtDown &&
+                        state->singleTouchDispatchedStroke &&
+                        !CanvasSurfaceState::IsNonUndoTouchTool(state->singleTouchToolAtDown)) {
+                        if (CanvasSurfaceState::IsOverlayRevisionTouchTool(state->singleTouchToolAtDown)) {
+                            committedUndo =
+                                (misarin_bridge_overlay_revision() != state->singleTouchOverlayRevBefore);
+                        } else {
+                            committedUndo =
+                                (misarin_bridge_pixel_revision() != state->singleTouchPixelRevBefore);
+                        }
+                    }
+                    state->hasLastSingleTouchTap = true;
+                    state->lastSingleTouchTapUpMs = nowMs;
+                    state->lastSingleTouchTapDownX = state->singleTouchStartX;
+                    state->lastSingleTouchTapDownY = state->singleTouchStartY;
+                    state->tap1CommittedUndo = committedUndo;
+                    state->ClearSingleTouchTapState(false);
+                } else {
+                    state->ClearSingleTouchTapState(true);
+                }
+                e.Handled(true);
+                return;
+            }
+        }
         if ((state->middlePanning || state->toolPanning) && e.Pointer().PointerId() == state->activePointerId) {
             auto pos = e.GetCurrentPoint(state->panel).Position();
             state->uiHoverValid = state->IsPointInPaintAreaUi(pos.X, pos.Y);
@@ -6441,6 +7076,21 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
         if (baseDev == CanvasSurfaceState::kDevStylus && state->uiPenHoverActive) {
             state->uiPenHoverActive = false;
             state->RefreshUiTouchGuardCooldown();
+        }
+        if (baseDev == CanvasSurfaceState::kDevTouch) {
+            uint32_t pid = e.Pointer().PointerId();
+            if (state->RemoveActiveTouch(pid)) {
+                if (state->multiTouchActive) {
+                    state->multiTouchCanceled = true;
+                    if (state->activeTouches.empty()) {
+                        state->FinishMultiTouchGesture(CanvasSurfaceState::NowMs());
+                    } else {
+                        state->ReanchorPinchFromActiveTouches();
+                    }
+                    return;
+                }
+                state->ClearSingleTouchTapState(true);
+            }
         }
         bool wasNav = state->middlePanning || state->toolPanning || state->toolRotating;
         bool wasActive = wasNav || state->pointerDown;
@@ -6497,6 +7147,21 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
         if (state->wintabStroke) {
             e.Handled(true);
             return;
+        }
+        if (state->ResolveBaseDeviceType(e) == CanvasSurfaceState::kDevTouch) {
+            uint32_t pid = e.Pointer().PointerId();
+            if (state->RemoveActiveTouch(pid)) {
+                if (state->multiTouchActive) {
+                    state->multiTouchCanceled = true;
+                    if (state->activeTouches.empty()) {
+                        state->FinishMultiTouchGesture(CanvasSurfaceState::NowMs());
+                    } else {
+                        state->ReanchorPinchFromActiveTouches();
+                    }
+                    return;
+                }
+                state->ClearSingleTouchTapState(true);
+            }
         }
         bool wasNav = state->middlePanning || state->toolPanning || state->toolRotating;
         bool wasActive = wasNav || state->pointerDown;
@@ -6562,7 +7227,8 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
             if (wasHoverValid) state->shared.renderDirty = true;
         }
         state->UpdateCursor();
-        if (!state->pointerDown && !state->middlePanning && !state->toolPanning && !state->toolRotating) {
+        if (!state->pointerDown && !state->middlePanning && !state->toolPanning &&
+            !state->toolRotating && !state->multiTouchActive && state->activeTouches.empty()) {
             int32_t changed = misarin_bridge_pointer_event(
                 CanvasSurfaceState::kPtrCancel, 0, 0, 0, 0, 0,
                 CanvasSurfaceState::kDevMouse, 0, CanvasSurfaceState::NowMs()
@@ -6665,6 +7331,7 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
         if (ctrl && !alt) {
             auto key = e.Key();
             if (key == winrt::Windows::System::VirtualKey::Z) {
+                state->ClearSingleTouchTapState(true);
                 if (shift) {
                     if (actions.redo) actions.redo();
                 } else {
@@ -6672,6 +7339,7 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
                 }
                 e.Handled(true);
             } else if (key == winrt::Windows::System::VirtualKey::Y && !shift) {
+                state->ClearSingleTouchTapState(true);
                 if (actions.redo) actions.redo();
                 e.Handled(true);
             } else if (key == winrt::Windows::System::VirtualKey::Number0) {
@@ -6724,6 +7392,7 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
                 state->middlePanning = false;
                 state->toolPanning = false;
                 state->toolRotating = false;
+                state->ResetAllTouchGestureState(true);
                 {
                     CanvasSurfaceState::SrwGuard g(state->sharedLock);
                     state->shared.hoverValid = false;

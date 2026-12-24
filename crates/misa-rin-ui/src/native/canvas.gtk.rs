@@ -6,8 +6,8 @@ use bern_gtk::{gio, glib};
 use bern_gtk::gtk::{self, cairo, gdk, prelude::*};
 use misa_rin_core::core_state::{
     DEVICE_MOUSE, DEVICE_STYLUS, DEVICE_STYLUS_ERASER, DEVICE_TOUCH, GESTURE_PINCH_PAN_ROTATE,
-    MOD_ALT, MOD_SECONDARY, MOD_CTRL, MOD_META, MOD_SHIFT, MOD_SPACE, POINTER_CANCEL, POINTER_DOWN,
-    POINTER_HOVER, POINTER_MOVE, POINTER_UP,
+    GESTURE_TWO_FINGER_TAP_UNDO, MOD_ALT, MOD_CTRL, MOD_META, MOD_SECONDARY, MOD_SHIFT, MOD_SPACE,
+    POINTER_CANCEL, POINTER_DOWN, POINTER_HOVER, POINTER_MOVE, POINTER_UP,
 };
 use misa_rin_core::native_bridge;
 use misa_rin_core::native_bridge::gtk_input::{
@@ -39,13 +39,83 @@ use gl_crop::{
 use gl_renderer::GlCanvasRenderer;
 use overlay_model::OverlayData;
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 const RULER_SIZE: f64 = 18.0;
 const CARET_BLINK_INTERVAL: Duration = Duration::from_millis(530);
 const UI_TOUCH_GUARD_COOLDOWN: Duration = Duration::from_millis(220);
+const MULTI_FINGER_TAP_MAX_MS: f64 = 280.0;
+const MULTI_FINGER_TAP_MAX_TRAVEL_PX: f64 = 24.0;
+const SINGLE_TAP_MAX_MS: f64 = 260.0;
+const SINGLE_TAP_MAX_TRAVEL_PX: f64 = 20.0;
+const DOUBLE_TAP_GAP_MAX_MS: f64 = 320.0;
+const DOUBLE_TAP_MAX_DIST_PX: f64 = 44.0;
+
+struct SingleTapCandidate {
+    seq: gdk::EventSequence,
+    down_ms: f64,
+    down_x: f64,
+    down_y: f64,
+    max_travel: f64,
+    paired_tap1: bool,
+    tap1_committed_undo: bool,
+    tool: String,
+    start_pixel_rev: u64,
+    start_overlay_rev: u64,
+}
+
+struct PrevSingleTap {
+    up_ms: f64,
+    down_x: f64,
+    down_y: f64,
+    committed_undo: bool,
+}
+
+struct PendingTap1Finalize {
+    up_ms: f64,
+    down_x: f64,
+    down_y: f64,
+    tool: String,
+    start_pixel_rev: u64,
+    start_overlay_rev: u64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TouchGestureAction {
+    None,
+    Undo,
+    Redo,
+}
+
+fn is_single_tap_undo_skipped_tool(tool: &str) -> bool {
+    matches!(
+        tool,
+        "text" | "curve_pen" | "vector_pen" | "perspective_pen" | "selection"
+    )
+}
+
+fn is_instant_commit_touch_tool(tool: &str) -> bool {
+    matches!(tool, "bucket" | "magic_wand")
+}
+
+fn touch_event_widget_pos(canvas: &gtk::Overlay, ev: &gdk::Event) -> Option<(f64, f64)> {
+    let (sx, sy) = ev.position()?;
+    let (tx, ty) = canvas
+        .native()
+        .map(|n| n.surface_transform())
+        .unwrap_or((0.0, 0.0));
+    let Some(win_root) = canvas.root() else {
+        return Some((sx - tx, sy - ty));
+    };
+    let root_widget: gtk::Widget = win_root.upcast();
+    let pt = root_widget.compute_point(
+        canvas,
+        &gtk::graphene::Point::new((sx - tx) as f32, (sy - ty) as f32),
+    )?;
+    Some((f64::from(pt.x()), f64::from(pt.y())))
+}
 
 fn wrap_angle_rad(mut rad: f64) -> f64 {
     while rad > std::f64::consts::PI {
@@ -323,6 +393,15 @@ struct CanvasState {
     pen_hover_active: bool,
     ui_touch_guard_cooldown_until: Option<Instant>,
     blocked_touch_sequences: HashSet<gdk::EventSequence>,
+    touch_active_points: HashMap<gdk::EventSequence, (f64, f64)>,
+    touch_multitouch_active: bool,
+    touch_gesture_cancelled: bool,
+    touch_max_fingers: usize,
+    touch_gesture_start_ms: f64,
+    touch_max_travel: f64,
+    single_tap_candidate: Option<SingleTapCandidate>,
+    prev_single_tap: Option<PrevSingleTap>,
+    pending_tap1_finalize: Option<PendingTap1Finalize>,
     is_dark: bool,
     last_dark_canvas_rgb: u32,
     last_dark_ruler_rgb: u32,
@@ -420,6 +499,15 @@ impl CanvasState {
             pen_hover_active: false,
             ui_touch_guard_cooldown_until: None,
             blocked_touch_sequences: HashSet::new(),
+            touch_active_points: HashMap::new(),
+            touch_multitouch_active: false,
+            touch_gesture_cancelled: false,
+            touch_max_fingers: 0,
+            touch_gesture_start_ms: 0.0,
+            touch_max_travel: 0.0,
+            single_tap_candidate: None,
+            prev_single_tap: None,
+            pending_tap1_finalize: None,
             is_dark: true,
             last_dark_canvas_rgb: 0x282828,
             last_dark_ruler_rgb: 0x323232,
@@ -725,6 +813,102 @@ impl CanvasState {
         self.overlay.as_ref().is_some_and(|o| o.active_tool == tool)
     }
 
+    fn active_tool_name(&self) -> &str {
+        self.overlay
+            .as_ref()
+            .map(|o| o.active_tool.as_str())
+            .unwrap_or("pen")
+    }
+
+    fn clear_single_tap_state(&mut self, clear_prev: bool) {
+        self.single_tap_candidate = None;
+        self.pending_tap1_finalize = None;
+        if clear_prev {
+            self.prev_single_tap = None;
+        }
+    }
+
+    fn reset_touch_tracking(&mut self) {
+        self.touch_active_points.clear();
+        self.touch_multitouch_active = false;
+        self.touch_gesture_cancelled = false;
+        self.touch_max_fingers = 0;
+        self.touch_gesture_start_ms = 0.0;
+        self.touch_max_travel = 0.0;
+        self.clear_single_tap_state(true);
+    }
+
+    fn is_single_tap_undo_allowed_at(&self, x: f64, y: f64) -> bool {
+        if self.modal_open || native_bridge::text_is_editing() {
+            return false;
+        }
+        if x < RULER_SIZE || y < RULER_SIZE {
+            return false;
+        }
+        if self.touch_drawing_enabled && is_single_tap_undo_skipped_tool(self.active_tool_name()) {
+            return false;
+        }
+        true
+    }
+
+    fn did_touch_tap_commit_undo(
+        &self,
+        tool: &str,
+        start_pixel_rev: u64,
+        start_overlay_rev: u64,
+    ) -> bool {
+        if !self.touch_drawing_enabled {
+            return false;
+        }
+        if matches!(tool, "hand" | "rotate" | "eyedropper") {
+            return false;
+        }
+        if matches!(tool, "selection_pen" | "magic_wand") {
+            return native_bridge::current_overlay_revision() != start_overlay_rev;
+        }
+        native_bridge::current_pixel_revision() != start_pixel_rev
+    }
+
+    fn cancel_active_touch_drag_for_gesture(&mut self, root_widget: &impl IsA<gtk::Widget>) {
+        if self.stylus_contact.is_live_contact() || !self.drag_gesture_active {
+            return;
+        }
+        self.text_multiclick_active = false;
+        self.drag_gesture_active = false;
+        let was_nav = self.view_panning || self.view_rotating;
+        self.view_panning = false;
+        self.view_rotating = false;
+        self.rotate_last_angle = None;
+        let was_drawing = self.active_drawing;
+        self.active_drawing = false;
+        self.arm_ui_touch_guard_cooldown();
+        let fallback_pos = self.hover_canvas_pos.unwrap_or((0.0, 0.0));
+        let (cx, cy) = self.last_drag_canvas_pos.take().unwrap_or(fallback_pos);
+        if was_drawing && !was_nav {
+            let mods = self.current_modifiers();
+            let ts = self.now_ms();
+            if native_bridge::dispatch_pointer_event(
+                POINTER_CANCEL,
+                cx,
+                cy,
+                0.0,
+                0.0,
+                0.0,
+                DEVICE_TOUCH,
+                mods,
+                ts,
+            ) {
+                self.sync_metadata_from_bridge(false);
+            }
+        }
+        self.pending_dirty.canvas = true;
+        self.pending_dirty.rulers = true;
+        if self.has_vector_overlay() {
+            self.pending_dirty.overlay = true;
+        }
+        self.sync_widget_cursor(root_widget);
+    }
+
     fn viewport_paint_center(vw: f64, vh: f64) -> (f64, f64) {
         let paint_w = (vw - RULER_SIZE).max(1.0);
         let paint_h = (vh - RULER_SIZE).max(1.0);
@@ -754,6 +938,7 @@ impl CanvasState {
         }
         self.modal_open = open;
         if open {
+            self.clear_single_tap_state(true);
             self.hover_view_pos = None;
             self.hover_canvas_pos = None;
             self.space_pressed = false;
@@ -3084,7 +3269,7 @@ fn report_gtk_render_backend(
     native_bridge::set_render_backend_info("Linux", &backend);
 }
 
-pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Widget> {
+pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widget> {
     let root = gtk::Overlay::new();
     root.set_hexpand(true);
     root.set_vexpand(true);
@@ -3644,6 +3829,7 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
             }
             g.set_state(gtk::EventSequenceState::Claimed);
             let mut st = state.borrow_mut();
+            st.clear_single_tap_state(true);
             let btn = controller_event_button(g);
             let is_eraser = g
                 .device_tool()
@@ -4245,10 +4431,16 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
             let touch = source == Some(gdk::InputSource::Touchscreen)
                 || g.current_event()
                     .is_some_and(|ev| ev.event_type() == gdk::EventType::TouchBegin);
+            if !touch {
+                st.clear_single_tap_state(true);
+            } else if st.touch_multitouch_active {
+                return;
+            }
             if touch
                 && st.block_ui_touch_while_drawing
                 && (st.stylus_contact.is_live_contact() || st.pen_hover_active)
             {
+                st.clear_single_tap_state(true);
                 g.set_state(gtk::EventSequenceState::Denied);
                 return;
             }
@@ -4557,6 +4749,23 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
                 }
                 widgets_c.apply_dirty(&mut st);
             }
+            if dev == DEVICE_TOUCH {
+                if let Some(pending) = st.pending_tap1_finalize.take() {
+                    let committed_undo = st.did_touch_tap_commit_undo(
+                        &pending.tool,
+                        pending.start_pixel_rev,
+                        pending.start_overlay_rev,
+                    );
+                    st.prev_single_tap = Some(PrevSingleTap {
+                        up_ms: pending.up_ms,
+                        down_x: pending.down_x,
+                        down_y: pending.down_y,
+                        committed_undo,
+                    });
+                }
+            } else {
+                st.pending_tap1_finalize = None;
+            }
             st.sync_widget_cursor(&widgets_c.root);
         });
     }
@@ -4571,6 +4780,7 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
             st.text_multiclick_active = false;
             st.drag_gesture_active = false;
             st.active_drawing = false;
+            st.clear_single_tap_state(true);
             st.arm_ui_touch_guard_cooldown();
             st.hover_view_pos = None;
             let fallback_pos = st.hover_canvas_pos.take().unwrap_or((0.0, 0.0));
@@ -4611,6 +4821,366 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
         });
     }
     root.add_controller(drag);
+
+    // 2c. Canvas-level touchscreen gesture tracker (Capture phase):
+    // - Two-finger quick tap -> Undo (`actions.undo`), Three-finger+ quick tap -> Redo (`actions.redo`)
+    // - Single-finger double-tap canvas Undo (touch-only, with zero-residue rollback when touch drawing is on)
+    let touch_ctrl = gtk::EventControllerLegacy::new();
+    touch_ctrl.set_propagation_phase(gtk::PropagationPhase::Capture);
+    {
+        let state = state.clone();
+        let widgets_c = widgets.clone();
+        let im_c = im.clone();
+        let on_undo = actions.undo.clone();
+        let on_redo = actions.redo.clone();
+        touch_ctrl.connect_event(move |_, ev| {
+            let ev_type = ev.event_type();
+            if !matches!(
+                ev_type,
+                gdk::EventType::TouchBegin
+                    | gdk::EventType::TouchUpdate
+                    | gdk::EventType::TouchEnd
+                    | gdk::EventType::TouchCancel
+            ) {
+                return glib::Propagation::Proceed;
+            }
+            if ev.device_tool().is_some()
+                || !ev
+                    .device()
+                    .map_or(true, |d| d.source() == gdk::InputSource::Touchscreen)
+            {
+                return glib::Propagation::Proceed;
+            }
+
+            let seq = ev.event_sequence();
+            let pos = touch_event_widget_pos(&widgets_c.root, ev);
+            let gesture_action = {
+                let mut st = state.borrow_mut();
+                let now_ms = st.now_ms();
+                let mut action = TouchGestureAction::None;
+
+                if st.block_ui_touch_while_drawing
+                    && (st.stylus_contact.is_live_contact() || st.pen_hover_active)
+                {
+                    st.touch_active_points.remove(&seq);
+                    if st.touch_active_points.is_empty() {
+                        st.reset_touch_tracking();
+                    } else {
+                        st.touch_gesture_cancelled = true;
+                        st.clear_single_tap_state(true);
+                    }
+                    return glib::Propagation::Proceed;
+                }
+
+                match ev_type {
+                    gdk::EventType::TouchBegin => {
+                        let (x, y) = match pos {
+                            Some(p) => p,
+                            None => {
+                                st.clear_single_tap_state(true);
+                                return glib::Propagation::Proceed;
+                            }
+                        };
+                        let was_empty = st.touch_active_points.is_empty();
+                        st.touch_active_points.insert(seq.clone(), (x, y));
+                        let count = st.touch_active_points.len();
+                        if was_empty {
+                            st.touch_multitouch_active = false;
+                            st.touch_gesture_cancelled = false;
+                            st.touch_max_fingers = 1;
+                            st.touch_gesture_start_ms = now_ms;
+                            st.touch_max_travel = 0.0;
+                            st.pending_tap1_finalize = None;
+                        } else {
+                            st.touch_max_fingers = st.touch_max_fingers.max(count);
+                        }
+
+                        if count >= 2 {
+                            let rollback_instant_finger1 = if st.touch_drawing_enabled
+                                && st.drag_gesture_active
+                                && st.active_drawing
+                                && !st.view_panning
+                                && !st.view_rotating
+                            {
+                                st.single_tap_candidate.as_ref().is_some_and(|cand| {
+                                    is_instant_commit_touch_tool(&cand.tool)
+                                        && if cand.tool == "magic_wand" {
+                                            native_bridge::current_overlay_revision()
+                                                != cand.start_overlay_rev
+                                        } else {
+                                            native_bridge::current_pixel_revision()
+                                                != cand.start_pixel_rev
+                                        }
+                                })
+                            } else {
+                                false
+                            };
+                            st.touch_multitouch_active = true;
+                            st.clear_single_tap_state(true);
+                            st.cancel_active_touch_drag_for_gesture(&widgets_c.root);
+                            if rollback_instant_finger1 {
+                                let _ = native_bridge::dispatch_gesture(
+                                    GESTURE_TWO_FINGER_TAP_UNDO,
+                                    1.0,
+                                    0.0,
+                                    0.0,
+                                    0.0,
+                                );
+                                st.sync_metadata_from_bridge(false);
+                                st.pending_dirty.canvas = true;
+                                st.pending_dirty.rulers = true;
+                                if st.has_vector_overlay() {
+                                    st.pending_dirty.overlay = true;
+                                }
+                            }
+                            widgets_c.apply_dirty(&mut st);
+                        } else if was_empty && !st.touch_multitouch_active {
+                            if st.is_single_tap_undo_allowed_at(x, y) {
+                                let (paired_tap1, tap1_committed_undo) =
+                                    if let Some(prev) = st.prev_single_tap.as_ref() {
+                                        let gap_ms = now_ms - prev.up_ms;
+                                        let dist_px = (x - prev.down_x).hypot(y - prev.down_y);
+                                        if gap_ms >= 0.0
+                                            && gap_ms <= DOUBLE_TAP_GAP_MAX_MS
+                                            && dist_px <= DOUBLE_TAP_MAX_DIST_PX
+                                        {
+                                            (true, prev.committed_undo)
+                                        } else {
+                                            (false, false)
+                                        }
+                                    } else {
+                                        (false, false)
+                                    };
+                                if !paired_tap1 {
+                                    st.prev_single_tap = None;
+                                }
+                                let tool = st.active_tool_name().to_string();
+                                st.single_tap_candidate = Some(SingleTapCandidate {
+                                    seq,
+                                    down_ms: now_ms,
+                                    down_x: x,
+                                    down_y: y,
+                                    max_travel: 0.0,
+                                    paired_tap1,
+                                    tap1_committed_undo,
+                                    tool,
+                                    start_pixel_rev: native_bridge::current_pixel_revision(),
+                                    start_overlay_rev: native_bridge::current_overlay_revision(),
+                                });
+                            } else {
+                                st.clear_single_tap_state(true);
+                            }
+                        }
+                    }
+                    gdk::EventType::TouchUpdate => {
+                        if let Some((x, y)) = pos {
+                            if let Some(&(sx, sy)) = st.touch_active_points.get(&seq) {
+                                let travel = (x - sx).hypot(y - sy);
+                                st.touch_max_travel = st.touch_max_travel.max(travel);
+                            }
+                            let invalidate_single =
+                                if let Some(cand) = st.single_tap_candidate.as_mut() {
+                                    if cand.seq == seq {
+                                        let travel = (x - cand.down_x).hypot(y - cand.down_y);
+                                        cand.max_travel = cand.max_travel.max(travel);
+                                        cand.max_travel > SINGLE_TAP_MAX_TRAVEL_PX
+                                            || (now_ms - cand.down_ms) > SINGLE_TAP_MAX_MS
+                                    } else {
+                                        true
+                                    }
+                                } else {
+                                    false
+                                };
+                            if invalidate_single {
+                                st.clear_single_tap_state(true);
+                            }
+                        }
+                    }
+                    gdk::EventType::TouchEnd => {
+                        if let Some((sx, sy)) = st.touch_active_points.remove(&seq) {
+                            if let Some((x, y)) = pos {
+                                let travel = (x - sx).hypot(y - sy);
+                                st.touch_max_travel = st.touch_max_travel.max(travel);
+                            }
+                        }
+                        if st.touch_active_points.is_empty() {
+                            if st.touch_multitouch_active {
+                                let elapsed = now_ms - st.touch_gesture_start_ms;
+                                let max_fingers = st.touch_max_fingers;
+                                let max_travel = st.touch_max_travel;
+                                let cancelled = st.touch_gesture_cancelled;
+                                st.touch_multitouch_active = false;
+                                st.touch_gesture_cancelled = false;
+                                st.touch_max_fingers = 0;
+                                st.touch_max_travel = 0.0;
+                                st.clear_single_tap_state(true);
+
+                                if !cancelled
+                                    && !st.modal_open
+                                    && !native_bridge::text_is_editing()
+                                    && elapsed <= MULTI_FINGER_TAP_MAX_MS
+                                    && max_travel <= MULTI_FINGER_TAP_MAX_TRAVEL_PX
+                                {
+                                    if max_fingers == 2 {
+                                        action = TouchGestureAction::Undo;
+                                    } else if max_fingers >= 3 {
+                                        action = TouchGestureAction::Redo;
+                                    }
+                                }
+                            } else {
+                                let cand_opt = st.single_tap_candidate.take();
+                                let max_fingers = st.touch_max_fingers;
+                                let cancelled = st.touch_gesture_cancelled;
+                                st.touch_gesture_cancelled = false;
+                                st.touch_max_fingers = 0;
+                                st.touch_max_travel = 0.0;
+
+                                if let Some(mut cand) = cand_opt {
+                                    if cand.seq == seq {
+                                        if let Some((x, y)) = pos {
+                                            let travel = (x - cand.down_x).hypot(y - cand.down_y);
+                                            cand.max_travel = cand.max_travel.max(travel);
+                                        }
+                                        let valid_quick_tap = !cancelled
+                                            && max_fingers == 1
+                                            && (now_ms - cand.down_ms) <= SINGLE_TAP_MAX_MS
+                                            && cand.max_travel <= SINGLE_TAP_MAX_TRAVEL_PX
+                                            && st.is_single_tap_undo_allowed_at(
+                                                cand.down_x,
+                                                cand.down_y,
+                                            );
+                                        if valid_quick_tap && cand.paired_tap1 {
+                                            st.prev_single_tap = None;
+                                            st.pending_tap1_finalize = None;
+
+                                            // 1. Roll back active tap-2 stroke in-place via POINTER_CANCEL
+                                            //    instead of letting GestureDrag dispatch POINTER_UP.
+                                            st.cancel_active_touch_drag_for_gesture(&widgets_c.root);
+
+                                            // 2. Roll back tap-2 instant commit (bucket / magic_wand) if revision changed.
+                                            if st.touch_drawing_enabled
+                                                && is_instant_commit_touch_tool(&cand.tool)
+                                            {
+                                                let tap2_instant_changed =
+                                                    if cand.tool == "magic_wand" {
+                                                        native_bridge::current_overlay_revision()
+                                                            != cand.start_overlay_rev
+                                                    } else {
+                                                        native_bridge::current_pixel_revision()
+                                                            != cand.start_pixel_rev
+                                                    };
+                                                if tap2_instant_changed {
+                                                    let _ = native_bridge::dispatch_gesture(
+                                                        GESTURE_TWO_FINGER_TAP_UNDO,
+                                                        1.0,
+                                                        0.0,
+                                                        0.0,
+                                                        0.0,
+                                                    );
+                                                }
+                                            }
+
+                                            // 3. Roll back tap 1 if tap 1 committed an undo entry.
+                                            if cand.tap1_committed_undo {
+                                                let _ = native_bridge::dispatch_gesture(
+                                                    GESTURE_TWO_FINGER_TAP_UNDO,
+                                                    1.0,
+                                                    0.0,
+                                                    0.0,
+                                                    0.0,
+                                                );
+                                            }
+
+                                            // 4. Invoke Bern `actions.undo` after releasing RefCell borrow.
+                                            action = TouchGestureAction::Undo;
+                                        } else if valid_quick_tap && !cand.paired_tap1 {
+                                            if st.drag_gesture_active
+                                                && st.active_drawing
+                                                && !st.view_panning
+                                                && !st.view_rotating
+                                            {
+                                                // Defer revision check until GestureDrag::drag_end dispatches POINTER_UP.
+                                                st.pending_tap1_finalize =
+                                                    Some(PendingTap1Finalize {
+                                                        up_ms: now_ms,
+                                                        down_x: cand.down_x,
+                                                        down_y: cand.down_y,
+                                                        tool: cand.tool,
+                                                        start_pixel_rev: cand.start_pixel_rev,
+                                                        start_overlay_rev: cand.start_overlay_rev,
+                                                    });
+                                            } else {
+                                                st.prev_single_tap = Some(PrevSingleTap {
+                                                    up_ms: now_ms,
+                                                    down_x: cand.down_x,
+                                                    down_y: cand.down_y,
+                                                    committed_undo: false,
+                                                });
+                                            }
+                                        } else {
+                                            st.clear_single_tap_state(true);
+                                        }
+                                    } else {
+                                        st.clear_single_tap_state(true);
+                                    }
+                                } else {
+                                    st.clear_single_tap_state(true);
+                                }
+                            }
+                        }
+                    }
+                    gdk::EventType::TouchCancel => {
+                        st.touch_active_points.remove(&seq);
+                        st.touch_gesture_cancelled = true;
+                        st.clear_single_tap_state(true);
+                        if st.touch_active_points.is_empty() {
+                            st.reset_touch_tracking();
+                        }
+                    }
+                    _ => {}
+                }
+
+                action
+            };
+
+            match gesture_action {
+                TouchGestureAction::Undo => {
+                    on_undo();
+                    let mut st = state.borrow_mut();
+                    st.sync_metadata_from_bridge(true);
+                    if st.sync_text_editing_state(&widgets_c.root, &im_c) {
+                        st.pending_dirty.overlay = true;
+                    }
+                    st.sync_widget_cursor(&widgets_c.root);
+                    st.pending_dirty.canvas = true;
+                    st.pending_dirty.rulers = true;
+                    if st.has_vector_overlay() {
+                        st.pending_dirty.overlay = true;
+                    }
+                    widgets_c.apply_dirty(&mut st);
+                }
+                TouchGestureAction::Redo => {
+                    on_redo();
+                    let mut st = state.borrow_mut();
+                    st.sync_metadata_from_bridge(true);
+                    if st.sync_text_editing_state(&widgets_c.root, &im_c) {
+                        st.pending_dirty.overlay = true;
+                    }
+                    st.sync_widget_cursor(&widgets_c.root);
+                    st.pending_dirty.canvas = true;
+                    st.pending_dirty.rulers = true;
+                    if st.has_vector_overlay() {
+                        st.pending_dirty.overlay = true;
+                    }
+                    widgets_c.apply_dirty(&mut st);
+                }
+                TouchGestureAction::None => {}
+            }
+
+            glib::Propagation::Proceed
+        });
+    }
+    root.add_controller(touch_ctrl);
 
     // 3. Hover motion controller (GPU cursor & 18px cached ruler hairlines — zero full-viewport Cairo redraw)
     let motion = gtk::EventControllerMotion::new();
@@ -4721,6 +5291,7 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
             if dy.abs() < 1e-4 {
                 return glib::Propagation::Proceed;
             }
+            state.borrow_mut().clear_single_tap_state(true);
             let factor = 1.12f64.powf(-dy.clamp(-3.0, 3.0));
             let (center_x, center_y) = CanvasState::viewport_paint_center(
                 widgets_c.width() as f64,
@@ -4941,7 +5512,9 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
             if mod_state.contains(gdk::ModifierType::CONTROL_MASK) { m |= MOD_CTRL; }
             if mod_state.contains(gdk::ModifierType::SUPER_MASK) { m |= MOD_META; }
             {
-                state.borrow_mut().modifiers = m;
+                let mut st = state.borrow_mut();
+                st.modifiers = m;
+                st.clear_single_tap_state(true);
             }
 
             if native_bridge::text_is_editing() {
@@ -5222,7 +5795,9 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
             if mod_state.contains(gdk::ModifierType::CONTROL_MASK) { m |= MOD_CTRL; }
             if mod_state.contains(gdk::ModifierType::SUPER_MASK) { m |= MOD_META; }
             {
-                state.borrow_mut().modifiers = m;
+                let mut st = state.borrow_mut();
+                st.modifiers = m;
+                st.clear_single_tap_state(true);
             }
             if native_bridge::text_is_editing() {
                 if let Some(ev) = ctrl.current_event() {
@@ -5496,6 +6071,7 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
                 s.pen_hover_active = false;
                 s.ui_touch_guard_cooldown_until = None;
                 s.blocked_touch_sequences.clear();
+                s.reset_touch_tracking();
                 s.drag_gesture_active = false;
                 s.last_drag_canvas_pos = None;
                 s.hover_view_pos = None;
@@ -5571,7 +6147,11 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
                 st.pending_dirty.canvas = true;
                 st.pending_dirty.rulers = true;
             }
-            st.touch_drawing_enabled = (props.touch_drawing_enabled)();
+            let next_touch_draw = (props.touch_drawing_enabled)();
+            if next_touch_draw != st.touch_drawing_enabled {
+                st.touch_drawing_enabled = next_touch_draw;
+                st.clear_single_tap_state(true);
+            }
             st.stylus_pressure_enabled = (props.stylus_pressure_enabled)();
             st.block_ui_touch_while_drawing = (props.block_ui_touch_while_drawing)();
             let _ = (props.dark_brightness)();
@@ -5586,9 +6166,12 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
             let changed = rev != st.last_prop_rev;
             st.last_prop_rev = rev;
             st.sync_metadata_from_bridge(changed || view_prop_changed);
+            let next_tool = st.overlay.as_ref().map(|o| o.active_tool.as_str());
+            let tool_changed = prev_tool.as_deref() != next_tool;
+            if tool_changed {
+                st.clear_single_tap_state(true);
+            }
             if st.stylus_contact.is_cancelled() {
-                let next_tool = st.overlay.as_ref().map(|o| o.active_tool.as_str());
-                let tool_changed = prev_tool.as_deref() != next_tool;
                 if !native_bridge::is_freehand_stroke_active() {
                     st.stylus_contact.reset();
                     st.active_drawing = false;

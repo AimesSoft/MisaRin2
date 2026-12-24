@@ -63,9 +63,118 @@ const TEXT_ACTION_DECREASE_LINE_HEIGHT = 26;
 
 const RULER_SIZE = 18;
 const CARET_BLINK_MS = 530;
+const SINGLE_TAP_MAX_DURATION_MS = 260;
+const SINGLE_TAP_MAX_TRAVEL_PX = 20;
+const DOUBLE_TAP_MAX_GAP_MS = 320;
+const DOUBLE_TAP_MAX_DIST_PX = 44;
+const MULTI_TAP_MAX_DURATION_MS = 280;
+const MULTI_TAP_MAX_TRAVEL_PX = 24;
 const RULER_STEPS = [
   1, 2, 5, 10, 20, 25, 50, 100, 200, 400, 500, 800, 1000, 2000, 4000, 8000,
 ];
+
+// ===========================================================================
+// Global Web Text-Selection & Copy Shield (installed once on module load)
+// ===========================================================================
+// Prevents mobile/tablet browsers (iOS/iPadOS Safari, Android Chrome/WebView)
+// from initiating text selection or popping up the native Copy/Callout menu
+// during touch drawing or UI interaction, and completely disables web text
+// copying across the app without breaking form inputs or canvas Cmd/Ctrl+C.
+let __webCopyShieldInstalled = false;
+
+function isWebFormInputElement(el) {
+  if (!el) return false;
+  const elem = el instanceof Element ? el : el.parentElement;
+  if (!elem || !(elem instanceof Element)) return false;
+  if (elem.hasAttribute("data-misarin-ime-proxy")) return false;
+  const tag = elem.tagName;
+  if (tag === "INPUT" || tag === "TEXTAREA") return true;
+  if (elem.isContentEditable) return true;
+  return false;
+}
+
+function clearNonInputSelection() {
+  try {
+    if (isWebFormInputElement(document.activeElement)) return;
+    const sel = window.getSelection ? window.getSelection() : null;
+    if (sel && !sel.isCollapsed) {
+      sel.removeAllRanges();
+    }
+  } catch {
+    // Ignore selection API errors
+  }
+}
+
+function installWebNoTextCopyShield() {
+  if (__webCopyShieldInstalled) return;
+  if (typeof window === "undefined" || typeof document === "undefined") return;
+  __webCopyShieldInstalled = true;
+
+  const STYLE_ID = "misarin-web-no-text-copy-style";
+  if (!document.getElementById(STYLE_ID)) {
+    const style = document.createElement("style");
+    style.id = STYLE_ID;
+    style.textContent = [
+      "html, body, body *, body *::before, body *::after {",
+      "  -webkit-user-select: none !important;",
+      "  -moz-user-select: none !important;",
+      "  -ms-user-select: none !important;",
+      "  user-select: none !important;",
+      "  -webkit-touch-callout: none !important;",
+      "  -webkit-tap-highlight-color: transparent !important;",
+      "}",
+      'input:not([data-misarin-ime-proxy]), textarea:not([data-misarin-ime-proxy]), [contenteditable="true"]:not([data-misarin-ime-proxy]) {',
+      "  -webkit-user-select: text !important;",
+      "  user-select: text !important;",
+      "  -webkit-touch-callout: none !important;",
+      "}",
+      'textarea[data-misarin-ime-proxy="editing"] {',
+      "  -webkit-user-select: text !important;",
+      "  user-select: text !important;",
+      "  -webkit-touch-callout: none !important;",
+      "}",
+    ].join("\n");
+    (document.head || document.documentElement).appendChild(style);
+  }
+
+  const blockCopyOrCut = (e) => {
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    try {
+      if (e.clipboardData && typeof e.clipboardData.setData === "function") {
+        e.clipboardData.setData("text/plain", "");
+      }
+    } catch {
+      // Ignore clipboard errors
+    }
+  };
+
+  const blockSelectStart = (e) => {
+    if (isWebFormInputElement(e.target)) return;
+    e.preventDefault();
+    clearNonInputSelection();
+  };
+
+  const blockSelectionChange = () => {
+    clearNonInputSelection();
+  };
+
+  const blockDragStart = (e) => {
+    if (isWebFormInputElement(e.target)) return;
+    if (e.target instanceof Element && e.target.closest("[draggable='true']")) return;
+    e.preventDefault();
+  };
+
+  document.addEventListener("selectstart", blockSelectStart, true);
+  document.addEventListener("selectionchange", blockSelectionChange, true);
+  document.addEventListener("copy", blockCopyOrCut, true);
+  document.addEventListener("cut", blockCopyOrCut, true);
+  window.addEventListener("copy", blockCopyOrCut, true);
+  window.addEventListener("cut", blockCopyOrCut, true);
+  document.addEventListener("dragstart", blockDragStart, true);
+}
+
+installWebNoTextCopyShield();
 
 function clamp(v, lo, hi) {
   return v < lo ? lo : v > hi ? hi : v;
@@ -572,9 +681,11 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
   imeProxy.setAttribute("autocomplete", "off");
   imeProxy.setAttribute("autocorrect", "off");
   imeProxy.setAttribute("spellcheck", "false");
+  imeProxy.setAttribute("data-misarin-ime-proxy", "idle");
+  imeProxy.readOnly = true;
   imeProxy.tabIndex = -1;
   imeProxy.style.cssText =
-    "position:absolute;left:0;top:0;width:1px;height:1px;opacity:0;pointer-events:none;border:0;padding:0;margin:0;resize:none;overflow:hidden;background:transparent;color:transparent;";
+    "position:absolute;left:0;top:0;width:1px;height:1px;opacity:0;pointer-events:none;border:0;padding:0;margin:0;resize:none;overflow:hidden;background:transparent;color:transparent;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;";
 
   if (overlayCanvas) {
     container.append(glCanvas, overlayCanvas, cursorLayer, imeProxy);
@@ -678,9 +789,15 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
     pinchPrevCy: 0,
     pinchPrevDist: 0,
     pinchPrevAngle: 0,
-    touchGestureMoved: false,
-    touchStartTime: 0,
+    touchMultiActive: false,
+    touchMultiStartTime: 0,
+    touchMultiMaxTravel: 0,
+    touchMultiCancelled: false,
     maxTouchCount: 0,
+
+    // Single-finger double-tap undo tracking
+    singleTouchTrack: null,
+    lastSingleTouchTap: null,
 
     // Text editing & IME state
     caretVisible: true,
@@ -1257,6 +1374,8 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
         state.lastTextCaretRev = caretRev;
         resetCaretBlink();
         updateImeProxyPosition();
+        imeProxy.setAttribute("data-misarin-ime-proxy", "editing");
+        imeProxy.readOnly = false;
         if (document.activeElement !== imeProxy) {
           imeProxy.focus({ preventScroll: true });
         }
@@ -1284,6 +1403,8 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
       state.lastTextCaretRev = 0;
       state.imeComposing = false;
       imeProxy.value = "";
+      imeProxy.setAttribute("data-misarin-ime-proxy", "idle");
+      imeProxy.readOnly = true;
       if (document.activeElement === imeProxy) {
         container.focus({ preventScroll: true });
       }
@@ -3146,6 +3267,94 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
     }
   }
 
+  function readPixelRev(bridge) {
+    return bridge && typeof bridge.pixelRevision === "function"
+      ? Number(bridge.pixelRevision())
+      : -1;
+  }
+
+  function readOverlayRev(bridge) {
+    return bridge && typeof bridge.overlayRevision === "function"
+      ? Number(bridge.overlayRevision())
+      : -1;
+  }
+
+  function canTriggerSingleFingerDoubleTapUndo(bridge, touchDrawEnabled, tool) {
+    if (state.modalOpen || isTextEditing(bridge)) return false;
+    if (!touchDrawEnabled) return true;
+    return (
+      tool !== "text" &&
+      tool !== "curve_pen" &&
+      tool !== "vector_pen" &&
+      tool !== "perspective_pen" &&
+      tool !== "selection"
+    );
+  }
+
+  function didSingleTapCommitUndo(bridge, track) {
+    if (!bridge || !track || !track.touchDrawAtDown) return false;
+    const tool = track.toolAtDown;
+    if (tool === "selection_pen" || tool === "magic_wand") {
+      return readOverlayRev(bridge) !== track.overlayRevBefore;
+    }
+    if (
+      tool === "pen" ||
+      tool === "eraser" ||
+      tool === "spray" ||
+      tool === "smudge" ||
+      tool === "liquify" ||
+      tool === "bucket" ||
+      tool === "shape" ||
+      tool === "layer_adjust"
+    ) {
+      return readPixelRev(bridge) !== track.pixelRevBefore;
+    }
+    return false;
+  }
+
+  function triggerUnifiedUndo(bridge) {
+    if (actions && typeof actions.undo === "function") {
+      actions.undo();
+    } else if (bridge) {
+      bridge.gesture(GESTURE_TWO_FINGER_TAP_UNDO, 1, 0, 0, 0);
+    }
+    state.needsSync = true;
+    state.needsGlDraw = true;
+    state.needsOverlayDraw = true;
+    scheduleThumbnailFlush();
+  }
+
+  function triggerUnifiedRedo(bridge) {
+    if (actions && typeof actions.redo === "function") {
+      actions.redo();
+    } else if (bridge) {
+      bridge.gesture(GESTURE_THREE_FINGER_TAP_REDO, 1, 0, 0, 0);
+    }
+    state.needsSync = true;
+    state.needsGlDraw = true;
+    state.needsOverlayDraw = true;
+    scheduleThumbnailFlush();
+  }
+
+  const onCanvasTouchStart = (e) => {
+    const bridge = getBridge();
+    if (!isTextEditing(bridge) && activeTool() !== "text") {
+      e.preventDefault();
+    }
+    clearNonInputSelection();
+  };
+
+  const onCanvasTouchMove = (e) => {
+    const bridge = getBridge();
+    if (!isTextEditing(bridge) && activeTool() !== "text") {
+      e.preventDefault();
+    }
+  };
+
+  const onSafariGesture = (e) => {
+    e.preventDefault();
+  };
+
   const onPointerDown = (e) => {
     if (canPrepareBrush) stopBrushPreparation();
     const initialInfo = pointerDeviceInfo(e);
@@ -3166,19 +3375,72 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
 
     if (!isTextEditing(bridge)) {
       container.focus({ preventScroll: true });
+      clearNonInputSelection();
     } else {
+      imeProxy.setAttribute("data-misarin-ime-proxy", "editing");
+      imeProxy.readOnly = false;
       imeProxy.focus({ preventScroll: true });
     }
 
-    // Track multi-touch pointers for 2-finger pinch/pan/rotate & 2/3-finger tap undo/redo
+    if (e.pointerType !== "touch") {
+      state.singleTouchTrack = null;
+      state.lastSingleTouchTap = null;
+    }
+
+    // Track touch pointers for 2-finger pinch/pan/rotate, 2/3-finger tap undo/redo,
+    // and single-finger double-tap undo
     if (e.pointerType === "touch") {
-      state.activeTouches.set(e.pointerId, { x: vx, y: vy });
+      const now = performance.now();
+      state.activeTouches.set(e.pointerId, { startX: vx, startY: vy, x: vx, y: vy });
       state.maxTouchCount = Math.max(state.maxTouchCount, state.activeTouches.size);
       if (state.activeTouches.size === 1) {
-        state.touchStartTime = performance.now();
-        state.touchGestureMoved = false;
+        state.touchMultiActive = false;
+        state.touchMultiCancelled = false;
+        state.touchMultiMaxTravel = 0;
+        state.touchMultiStartTime = now;
+        const tool = activeTool();
+        const inPaintArea = vx >= r && vy >= r;
+        const allowDoubleTap =
+          inPaintArea &&
+          canTriggerSingleFingerDoubleTapUndo(bridge, state.touchDrawingEnabled, tool);
+        if (allowDoubleTap) {
+          const prevTap = state.lastSingleTouchTap;
+          const pendingDoubleTap =
+            prevTap !== null &&
+            now - prevTap.upTime <= DOUBLE_TAP_MAX_GAP_MS &&
+            Math.hypot(vx - prevTap.x, vy - prevTap.y) <= DOUBLE_TAP_MAX_DIST_PX;
+          state.singleTouchTrack = {
+            pointerId: e.pointerId,
+            startX: vx,
+            startY: vy,
+            downTime: now,
+            maxTravel: 0,
+            pixelRevBefore: readPixelRev(bridge),
+            overlayRevBefore: readOverlayRev(bridge),
+            pendingDoubleTap,
+            toolAtDown: tool,
+            touchDrawAtDown: state.touchDrawingEnabled,
+          };
+        } else {
+          state.singleTouchTrack = null;
+          state.lastSingleTouchTap = null;
+        }
       }
       if (state.activeTouches.size >= 2) {
+        state.singleTouchTrack = null;
+        state.lastSingleTouchTap = null;
+        if (!state.touchMultiActive) {
+          state.touchMultiActive = true;
+          state.touchMultiStartTime = now;
+          state.touchMultiMaxTravel = 0;
+          state.touchMultiCancelled = false;
+          for (const t of state.activeTouches.values()) {
+            const distFromStart = Math.hypot(t.x - t.startX, t.y - t.startY);
+            if (distFromStart > state.touchMultiMaxTravel) {
+              state.touchMultiMaxTravel = distFromStart;
+            }
+          }
+        }
         // Cancel any in-flight single-finger stroke
         if (state.activeDrawing && bridge) {
           bridge.pointerEvent(POINTER_CANCEL, 0, 0, 0, 0, 0, DEVICE_TOUCH, 0, nowMs());
@@ -3207,6 +3469,7 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
         return;
       }
       if (!state.touchDrawingEnabled) {
+        e.preventDefault();
         try {
           container.setPointerCapture(e.pointerId);
         } catch {
@@ -3344,47 +3607,60 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
       }
     }
 
-    // Update active touch map for pinch/pan/rotate
+    // Update active touch map for pinch/pan/rotate & single-finger tap travel tracking
     if (e.pointerType === "touch" && state.activeTouches.has(e.pointerId)) {
-      state.activeTouches.set(e.pointerId, { x: vx, y: vy });
-      if (state.pinchActive && state.activeTouches.size >= 2) {
-        const stats = computeTouchStats();
-        if (stats && bridge) {
-          const dx = stats.cx - state.pinchPrevCx;
-          const dy = stats.cy - state.pinchPrevCy;
-          const scale = stats.dist / Math.max(1, state.pinchPrevDist);
-          const dAngle = wrapAngleRad(stats.angle - state.pinchPrevAngle);
-          if (
-            Math.hypot(dx, dy) > 2 ||
-            Math.abs(scale - 1) > 0.015 ||
-            Math.abs(dAngle) > 0.02
-          ) {
-            state.touchGestureMoved = true;
+      const entry = state.activeTouches.get(e.pointerId);
+      entry.x = vx;
+      entry.y = vy;
+      const travel = Math.hypot(vx - entry.startX, vy - entry.startY);
+      if (state.touchMultiActive) {
+        if (travel > state.touchMultiMaxTravel) {
+          state.touchMultiMaxTravel = travel;
+        }
+        if (state.pinchActive && state.activeTouches.size >= 2) {
+          const stats = computeTouchStats();
+          if (stats && bridge) {
+            const dx = stats.cx - state.pinchPrevCx;
+            const dy = stats.cy - state.pinchPrevCy;
+            const scale = stats.dist / Math.max(1, state.pinchPrevDist);
+            const dAngle = wrapAngleRad(stats.angle - state.pinchPrevAngle);
+            const [centerX, centerY] = viewportPaintCenter();
+            const focalDx = stats.cx - centerX;
+            const focalDy = stats.cy - centerY;
+            bridge.gestureAt(
+              GESTURE_PINCH_PAN_ROTATE,
+              scale,
+              dAngle,
+              dx,
+              dy,
+              focalDx,
+              focalDy
+            );
+            state.pinchPrevCx = stats.cx;
+            state.pinchPrevCy = stats.cy;
+            state.pinchPrevDist = stats.dist;
+            state.pinchPrevAngle = stats.angle;
+            state.needsSync = true;
+            state.needsGlDraw = true;
+            state.needsOverlayDraw = true;
           }
-          const [centerX, centerY] = viewportPaintCenter();
-          const focalDx = stats.cx - centerX;
-          const focalDy = stats.cy - centerY;
-          bridge.gestureAt(
-            GESTURE_PINCH_PAN_ROTATE,
-            scale,
-            dAngle,
-            dx,
-            dy,
-            focalDx,
-            focalDy
-          );
-          state.pinchPrevCx = stats.cx;
-          state.pinchPrevCy = stats.cy;
-          state.pinchPrevDist = stats.dist;
-          state.pinchPrevAngle = stats.angle;
-          state.needsSync = true;
-          state.needsGlDraw = true;
-          state.needsOverlayDraw = true;
         }
         e.preventDefault();
         return;
       }
-      if (!state.touchDrawingEnabled) return;
+      if (state.singleTouchTrack && state.singleTouchTrack.pointerId === e.pointerId) {
+        if (travel > state.singleTouchTrack.maxTravel) {
+          state.singleTouchTrack.maxTravel = travel;
+        }
+        if (state.singleTouchTrack.maxTravel > SINGLE_TAP_MAX_TRAVEL_PX) {
+          state.singleTouchTrack.pendingDoubleTap = false;
+          state.lastSingleTouchTap = null;
+        }
+      }
+      if (!state.touchDrawingEnabled) {
+        e.preventDefault();
+        return;
+      }
     }
 
     const nextHover = hoverPosInPaintArea(vx, vy);
@@ -3577,37 +3853,172 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
       }
     }
 
+    let singleTouchTrack = null;
+    let isQuickSingleTap = false;
+    let singleTapUpTime = 0;
+
     if (e.pointerType === "touch") {
+      const entry = state.activeTouches.get(e.pointerId);
+      const finalTravel = entry ? Math.hypot(vx - entry.startX, vy - entry.startY) : 0;
       state.activeTouches.delete(e.pointerId);
-      if (state.pinchActive) {
+
+      if (state.touchMultiActive) {
+        if (finalTravel > state.touchMultiMaxTravel) {
+          state.touchMultiMaxTravel = finalTravel;
+        }
+        if (isCancel) {
+          state.touchMultiCancelled = true;
+        }
         if (state.activeTouches.size < 2) {
           state.pinchActive = false;
-          if (bridge) {
-            const elapsed = performance.now() - state.touchStartTime;
-            if (!state.touchGestureMoved && elapsed < 300) {
-              if (state.maxTouchCount === 2) {
-                bridge.gesture(GESTURE_TWO_FINGER_TAP_UNDO, 1, 0, 0, 0);
-                scheduleThumbnailFlush();
-              } else if (state.maxTouchCount >= 3) {
-                bridge.gesture(GESTURE_THREE_FINGER_TAP_REDO, 1, 0, 0, 0);
-                scheduleThumbnailFlush();
-              }
-            } else {
-              bridge.gestureAt(GESTURE_PINCH_PAN_ROTATE, 1, 0, 0, 0, 0, 0);
+        }
+        try {
+          if (container.hasPointerCapture(e.pointerId)) {
+            container.releasePointerCapture(e.pointerId);
+          }
+        } catch {
+          // Ignore
+        }
+        if (state.activeTouches.size === 0) {
+          const elapsed = performance.now() - state.touchMultiStartTime;
+          const count = state.maxTouchCount;
+          const maxTravel = state.touchMultiMaxTravel;
+          const cancelled = state.touchMultiCancelled;
+          state.touchMultiActive = false;
+          state.maxTouchCount = 0;
+          state.touchMultiMaxTravel = 0;
+          state.touchMultiCancelled = false;
+          state.singleTouchTrack = null;
+          state.lastSingleTouchTap = null;
+          if (!cancelled && maxTravel <= MULTI_TAP_MAX_TRAVEL_PX && elapsed <= MULTI_TAP_MAX_DURATION_MS) {
+            if (count === 2) {
+              triggerUnifiedUndo(bridge);
+            } else if (count >= 3) {
+              triggerUnifiedRedo(bridge);
             }
+          } else if (bridge) {
+            bridge.gestureAt(GESTURE_PINCH_PAN_ROTATE, 1, 0, 0, 0, 0, 0);
             state.needsSync = true;
             state.needsGlDraw = true;
             state.needsOverlayDraw = true;
-          }
-          if (state.activeTouches.size === 0) {
-            state.maxTouchCount = 0;
           }
           updateCompositorCursorAndHairlines();
         }
         return;
       }
+
+      if (state.singleTouchTrack && state.singleTouchTrack.pointerId === e.pointerId) {
+        singleTouchTrack = state.singleTouchTrack;
+        state.singleTouchTrack = null;
+      }
+      singleTapUpTime = performance.now();
+      const tapTravel = singleTouchTrack
+        ? Math.max(singleTouchTrack.maxTravel, finalTravel)
+        : Infinity;
+      const tapDuration = singleTouchTrack
+        ? singleTapUpTime - singleTouchTrack.downTime
+        : Infinity;
+      isQuickSingleTap =
+        !isCancel &&
+        singleTouchTrack !== null &&
+        state.maxTouchCount === 1 &&
+        state.activeTouches.size === 0 &&
+        tapDuration <= SINGLE_TAP_MAX_DURATION_MS &&
+        tapTravel <= SINGLE_TAP_MAX_TRAVEL_PX;
+      const triggeredDoubleTapUndo =
+        isQuickSingleTap &&
+        singleTouchTrack.pendingDoubleTap &&
+        canTriggerSingleFingerDoubleTapUndo(
+          bridge,
+          singleTouchTrack.touchDrawAtDown,
+          activeTool()
+        );
+
       if (state.activeTouches.size === 0) {
         state.maxTouchCount = 0;
+      }
+
+      if (triggeredDoubleTapUndo) {
+        const prevTap = state.lastSingleTouchTap;
+        state.lastSingleTouchTap = null;
+        try {
+          if (container.hasPointerCapture(e.pointerId)) {
+            container.releasePointerCapture(e.pointerId);
+          }
+        } catch {
+          // Ignore
+        }
+        if (e.pointerId === state.activePointerId) {
+          state.activePointerId = null;
+        }
+        state.hoverViewPos = hoverPosInPaintArea(vx, vy);
+        if (state.hoverViewPos === null) {
+          state.hoverCanvasPos = null;
+        }
+        if (state.viewPanning || state.viewRotating) {
+          state.viewPanning = false;
+          state.viewRotating = false;
+          state.rotateLastAngle = null;
+          state.lastContactCanvasPos = null;
+          if (bridge) {
+            bridge.gestureAt(GESTURE_PINCH_PAN_ROTATE, 1, 0, 0, 0, 0, 0);
+          }
+        }
+        if (state.activeDrawing) {
+          state.activeDrawing = false;
+          state.lastPenPressure = null;
+          state.lastContactCanvasPos = null;
+          armUiTouchGuardCooldown();
+          if (bridge) {
+            const [cx, cy] = viewToCanvas(vx, vy);
+            dispatchPointer(bridge, POINTER_CANCEL, cx, cy, 0, 0, 0, 0, DEVICE_TOUCH, 0, nowMs());
+          }
+        }
+        if (
+          bridge &&
+          singleTouchTrack.touchDrawAtDown &&
+          ((singleTouchTrack.toolAtDown === "bucket" &&
+            readPixelRev(bridge) !== singleTouchTrack.pixelRevBefore) ||
+            (singleTouchTrack.toolAtDown === "magic_wand" &&
+              readOverlayRev(bridge) !== singleTouchTrack.overlayRevBefore))
+        ) {
+          bridge.gesture(GESTURE_TWO_FINGER_TAP_UNDO, 1, 0, 0, 0);
+        }
+        if (bridge && prevTap && prevTap.committedUndo) {
+          bridge.gesture(GESTURE_TWO_FINGER_TAP_UNDO, 1, 0, 0, 0);
+        }
+        triggerUnifiedUndo(bridge);
+        syncCursorStyle(bridge);
+        updateCompositorCursorAndHairlines();
+        return;
+      }
+
+      if (e.pointerId !== state.activePointerId) {
+        try {
+          if (container.hasPointerCapture(e.pointerId)) {
+            container.releasePointerCapture(e.pointerId);
+          }
+        } catch {
+          // Ignore
+        }
+        if (
+          isQuickSingleTap &&
+          canTriggerSingleFingerDoubleTapUndo(
+            bridge,
+            singleTouchTrack.touchDrawAtDown,
+            activeTool()
+          )
+        ) {
+          state.lastSingleTouchTap = {
+            x: singleTouchTrack.startX,
+            y: singleTouchTrack.startY,
+            upTime: singleTapUpTime,
+            committedUndo: false,
+          };
+        } else {
+          state.lastSingleTouchTap = null;
+        }
+        return;
       }
     }
 
@@ -3649,6 +4060,25 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
       if (bridge) {
         bridge.gestureAt(GESTURE_PINCH_PAN_ROTATE, 1, 0, 0, 0, 0, 0);
         state.needsSync = true;
+      }
+      if (e.pointerType === "touch") {
+        if (
+          isQuickSingleTap &&
+          canTriggerSingleFingerDoubleTapUndo(
+            bridge,
+            singleTouchTrack.touchDrawAtDown,
+            activeTool()
+          )
+        ) {
+          state.lastSingleTouchTap = {
+            x: singleTouchTrack.startX,
+            y: singleTouchTrack.startY,
+            upTime: singleTapUpTime,
+            committedUndo: false,
+          };
+        } else {
+          state.lastSingleTouchTap = null;
+        }
       }
       syncCursorStyle(bridge);
       updateCompositorCursorAndHairlines();
@@ -3698,8 +4128,29 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
         state.needsGlDraw = true;
         scheduleThumbnailFlush();
       }
+      if (e.pointerType === "touch") {
+        if (
+          isQuickSingleTap &&
+          canTriggerSingleFingerDoubleTapUndo(
+            bridge,
+            singleTouchTrack.touchDrawAtDown,
+            activeTool()
+          )
+        ) {
+          state.lastSingleTouchTap = {
+            x: singleTouchTrack.startX,
+            y: singleTouchTrack.startY,
+            upTime: singleTapUpTime,
+            committedUndo: didSingleTapCommitUndo(bridge, singleTouchTrack),
+          };
+        } else {
+          state.lastSingleTouchTap = null;
+        }
+      }
       syncCursorStyle(bridge);
       updateCompositorCursorAndHairlines();
+    } else if (e.pointerType === "touch") {
+      state.lastSingleTouchTap = null;
     }
   }
 
@@ -4052,6 +4503,12 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
     }
     state.activeTouches.clear();
     state.pinchActive = false;
+    state.touchMultiActive = false;
+    state.touchMultiMaxTravel = 0;
+    state.touchMultiCancelled = false;
+    state.maxTouchCount = 0;
+    state.singleTouchTrack = null;
+    state.lastSingleTouchTap = null;
   };
 
   // Capture-phase window guard: suppress finger/palm touch on non-canvas UI while drawing,
@@ -4131,6 +4588,11 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
   };
 
   container.addEventListener("contextmenu", onContextMenu);
+  container.addEventListener("touchstart", onCanvasTouchStart, { passive: false });
+  container.addEventListener("touchmove", onCanvasTouchMove, { passive: false });
+  container.addEventListener("gesturestart", onSafariGesture, { passive: false });
+  container.addEventListener("gesturechange", onSafariGesture, { passive: false });
+  container.addEventListener("gestureend", onSafariGesture, { passive: false });
   container.addEventListener("pointerenter", onPointerEnter);
   container.addEventListener("pointerdown", onPointerDown);
   container.addEventListener("pointermove", onPointerMove);
@@ -4450,6 +4912,11 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
       }
     }
     container.removeEventListener("contextmenu", onContextMenu);
+    container.removeEventListener("touchstart", onCanvasTouchStart);
+    container.removeEventListener("touchmove", onCanvasTouchMove);
+    container.removeEventListener("gesturestart", onSafariGesture);
+    container.removeEventListener("gesturechange", onSafariGesture);
+    container.removeEventListener("gestureend", onSafariGesture);
     container.removeEventListener("pointerenter", onPointerEnter);
     container.removeEventListener("pointerdown", onPointerDown);
     container.removeEventListener("pointermove", onPointerMove);

@@ -444,13 +444,15 @@ impl CanvasState {
     }
 
     fn continuous_input_active(&self) -> bool {
-        // Mouse input already arrives at up to 1000 Hz, so its own tracked
-        // redraw invalidations keep the canvas at the output cadence while
-        // allowing GPUI's cached panel subtrees to stay intact. Only low-rate
-        // stylus/touch input needs the extra animation-frame chain.
-        !self.last_pointer_was_mouse
-            && self.pointer_input_is_recent()
-            && (self.pointer_gesture_is_active() || self.hover_view_pos.is_some())
+        // While an active gesture (drawing, panning, rotating) is in flight,
+        // keep a tracked next-frame chain so both mouse and stylus drags
+        // present every frame even across high-rate input gaps. Mouse hover
+        // stays event-driven so its own tracked invalidations keep the canvas
+        // at output cadence without burning idle frames or breaking cached
+        // panel subtrees.
+        let gesture_active = self.active_drawing || self.view_panning || self.view_rotating;
+        self.pointer_input_is_recent()
+            && (gesture_active || (!self.last_pointer_was_mouse && self.hover_view_pos.is_some()))
     }
 
     /// Resolve whether `window_id` has a registered tracked view target.
@@ -2220,21 +2222,31 @@ mod tests {
     }
 
     #[test]
-    fn mouse_navigation_stays_event_driven_while_stylus_pan_uses_frame_chain() {
+    fn mouse_hover_stays_event_driven_while_gestures_use_frame_chain() {
         let mut st = CanvasState::new();
         st.last_pointer_was_mouse = true;
         st.note_pointer_input();
         st.view_panning = true;
+        assert!(st.continuous_input_active());
+
+        st.view_panning = false;
+        st.hover_view_pos = Some((10.0, 20.0));
         assert!(!st.continuous_input_active());
 
+        st.hover_view_pos = None;
+        st.active_drawing = true;
+        assert!(st.continuous_input_active());
+        st.last_pointer_input_at
+            .set(Some(Instant::now() - Duration::from_millis(121)));
+        assert!(!st.continuous_input_active());
+
+        st.note_pointer_input();
+        st.active_drawing = false;
         st.hover_view_pos = Some((10.0, 20.0));
         assert!(!st.continuous_input_active());
 
         st.last_pointer_was_mouse = false;
         assert!(st.continuous_input_active());
-        st.last_pointer_input_at
-            .set(Some(Instant::now() - Duration::from_millis(121)));
-        assert!(!st.continuous_input_active());
     }
 
     #[test]

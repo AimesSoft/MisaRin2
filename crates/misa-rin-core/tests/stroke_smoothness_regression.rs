@@ -2948,3 +2948,236 @@ fn test_ipad_calibrated_pressure_and_legacy_185_curve_migration() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_low_zoom_mouse_filter_reaches_exact_pointer_up_and_skips_when_stabilizer_active() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = temp_dir("low_zoom_mouse_filter");
+    let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+    engine
+        .new_canvas_with_options("低缩放鼠标滤波测试".into(), 256, 256, 0x0000_0000)
+        .unwrap();
+    engine
+        .set_primary_color_argb(0xFFFF_0000u32 as i64)
+        .unwrap();
+    engine.set_pen_size(4.0).unwrap();
+    engine.set_pen_antialias_level(2).unwrap();
+    engine.set_streamline_strength(0.0).unwrap();
+    engine.select_tool(CanvasTool::Pen).unwrap();
+
+    // 1. At zoom < 1.0 with stabilizer == 0, pointer-up must reach the exact
+    // release coordinate instead of stopping 45% short via EMA truncation.
+    {
+        let core = engine.shared_core();
+        let mut g = core.lock().unwrap();
+        g.prefs.stroke_stabilizer_strength = 0.0;
+        g.prefs.simulate_pen_pressure = false;
+        g.active_doc_mut().view_zoom = 0.5;
+        let _ = g.handle_pointer_event(
+            POINTER_DOWN,
+            20.0,
+            60.0,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            10.0,
+        );
+        for i in 1..=8 {
+            let x = 20.0 + i as f64 * 10.0;
+            let _ = g.handle_pointer_event(
+                POINTER_MOVE,
+                x,
+                60.0,
+                1.0,
+                0.0,
+                0.0,
+                DEVICE_MOUSE,
+                0,
+                10.0 + i as f64 * 8.0,
+            );
+        }
+        // Final release leaps to x = 140 (40px past the last move at x = 100).
+        // With 0.55 EMA on pointer-up, ink would stop around x ~= 118 instead of 140.
+        let _ = g.handle_pointer_event(
+            POINTER_UP,
+            140.0,
+            60.0,
+            0.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            90.0,
+        );
+        let doc = g.active_doc();
+        let w = doc.width as usize;
+        let layer = doc.selected_layer().unwrap();
+        let end_alpha = (layer.pixels[60 * w + 140] >> 24) & 0xff;
+        assert!(
+            end_alpha >= 180,
+            "低缩放鼠标抬笔必须直达真实松手坐标 x=140，不得被 0.55 EMA 截短: end_alpha={end_alpha}"
+        );
+    }
+
+    // 2. When stabilizer > 0, low-zoom mouse EMA must stay disabled so it never
+    // stacks double lag on top of the stabilizer. Drawing the same mouse path
+    // with stabilizer = 0.4 at zoom = 0.5 vs zoom = 1.0 must produce identical pixels.
+    let mut draw_with_stabilizer = |zoom: f64| -> Vec<u32> {
+        engine
+            .new_canvas_with_options("防抖不叠加测试".into(), 256, 256, 0x0000_0000)
+            .unwrap();
+        let core = engine.shared_core();
+        let mut g = core.lock().unwrap();
+        g.prefs.stroke_stabilizer_strength = 0.4;
+        g.prefs.simulate_pen_pressure = false;
+        g.active_doc_mut().view_zoom = zoom;
+        let _ = g.handle_pointer_event(
+            POINTER_DOWN,
+            20.0,
+            100.0,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            10.0,
+        );
+        for i in 1..=12 {
+            let t = i as f64;
+            let _ = g.handle_pointer_event(
+                POINTER_MOVE,
+                20.0 + t * 12.0,
+                100.0 + (t * 0.6).sin() * 20.0,
+                1.0,
+                0.0,
+                0.0,
+                DEVICE_MOUSE,
+                0,
+                10.0 + t * 8.0,
+            );
+        }
+        let _ = g.handle_pointer_event(
+            POINTER_UP,
+            164.0,
+            100.0 + (12.0 * 0.6_f64).sin() * 20.0,
+            0.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            120.0,
+        );
+        g.active_doc().selected_layer().unwrap().pixels.to_vec()
+    };
+    let px_zoom_half = draw_with_stabilizer(0.5);
+    let px_zoom_one = draw_with_stabilizer(1.0);
+    assert!(
+        px_zoom_half.iter().any(|&p| (p >> 24) > 0),
+        "stabilized stroke must render ink"
+    );
+    assert_eq!(
+        px_zoom_half, px_zoom_one,
+        "防抖开启时 zoom < 0.999 不得再叠加鼠标 EMA 双重平滑"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_low_zoom_mouse_stroke_capture_and_replay_matches_pixels() {
+    use misa_rin_protocol::misarin::{ActionLabelColor, Engine};
+
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = temp_dir("low_zoom_mouse_replay");
+    let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+    engine
+        .new_canvas_with_options("低缩放录制回放测试".into(), 256, 256, 0x0000_0000)
+        .unwrap();
+    engine
+        .set_primary_color_argb(0xFF11_2233u32 as i64)
+        .unwrap();
+    engine.set_pen_size(6.0).unwrap();
+    engine.set_pen_antialias_level(2).unwrap();
+    engine.set_streamline_strength(0.0).unwrap();
+    engine.select_tool(CanvasTool::Pen).unwrap();
+
+    let set_id = engine.state().actions.sets[0].id.clone();
+    engine
+        .create_action(
+            set_id,
+            "低缩放鼠标笔划".to_string(),
+            String::new(),
+            ActionLabelColor::None,
+            true,
+        )
+        .unwrap();
+    let action_id = engine.state().actions.selected_action_id.clone();
+
+    let direct_pixels = {
+        let core = engine.shared_core();
+        let mut g = core.lock().unwrap();
+        g.prefs.stroke_stabilizer_strength = 0.0;
+        g.prefs.simulate_pen_pressure = false;
+        g.active_doc_mut().view_zoom = 0.5;
+        let pts = [
+            (20.0, 40.0, 10.0),
+            (38.0, 46.0, 18.0),
+            (56.0, 58.0, 26.0),
+            (80.0, 62.0, 34.0),
+            (108.0, 54.0, 42.0),
+            (136.0, 64.0, 50.0),
+        ];
+        let _ = g.handle_pointer_event(
+            POINTER_DOWN,
+            pts[0].0,
+            pts[0].1,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            pts[0].2,
+        );
+        for &(x, y, ts) in &pts[1..] {
+            let _ = g.handle_pointer_event(POINTER_MOVE, x, y, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, ts);
+        }
+        let last = *pts.last().unwrap();
+        let _ = g.handle_pointer_event(
+            POINTER_UP,
+            last.0,
+            last.1,
+            0.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            last.2 + 8.0,
+        );
+        g.active_doc().selected_layer().unwrap().pixels.to_vec()
+    };
+    engine.stop_action_recording().unwrap();
+    assert!(direct_pixels.iter().any(|&p| (p >> 24) > 0));
+
+    engine
+        .new_canvas_with_options("低缩放录制回放目标".into(), 256, 256, 0x0000_0000)
+        .unwrap();
+    {
+        let core = engine.shared_core();
+        let mut g = core.lock().unwrap();
+        g.active_doc_mut().view_zoom = 0.5;
+    }
+    engine.play_action(action_id).unwrap();
+    let replayed_pixels = {
+        let core = engine.shared_core();
+        let g = core.lock().unwrap();
+        g.active_doc().selected_layer().unwrap().pixels.to_vec()
+    };
+    assert_eq!(
+        direct_pixels, replayed_pixels,
+        "zoom < 0.999 鼠标笔划录制与回放必须逐像素一致"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}

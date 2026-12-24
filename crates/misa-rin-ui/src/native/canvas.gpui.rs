@@ -7,8 +7,8 @@ use bern_gpui::gpui::{
     self, Bounds, ClipboardItem, Corners, CursorStyle, DispatchPhase, FocusHandle, HitboxBehavior,
     InteractiveElement as _, IntoElement, KeyDownEvent, KeyUpEvent, Modifiers,
     ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement as _, PinchEvent, Pixels, ScrollDelta, ScrollEvent, StylusDevice, StylusPhase,
-    Styled as _, Subscription, TouchPhase, Window, div, point, px, size,
+    ParentElement as _, PinchEvent, Pixels, ScrollDelta, ScrollEvent, Styled as _, StylusDevice,
+    StylusPhase, Subscription, TouchPhase, Window, div, point, px, size,
 };
 use misa_rin_core::core_state::{
     DEVICE_MOUSE, DEVICE_STYLUS, DEVICE_STYLUS_ERASER, GESTURE_PINCH_PAN_ROTATE, MOD_ALT, MOD_CTRL,
@@ -261,8 +261,8 @@ fn coalesce_freehand_mouse_run(
 ///   tool/event transitions dispatch in strict chronological order.
 /// - `POINTER_HOVER`: keep only the last real event in each run.
 /// - Non-freehand `POINTER_MOVE` (eyedropper, transform, vector/curve pen,
-///   shape/selection preview, text handles, brush resize): keep only the last
-///   real sample and timestamp.
+///   shape/selection preview, text handles, brush resize, 3D gizmo): keep only
+///   the last real sample and timestamp.
 /// - Freehand `POINTER_MOVE`: dispatch only the last real sample for short
 ///   movements (`<= 6.0` logical px); for fast flicks, sample original points
 ///   at `>= 3.0` logical px arc-length spacing while always preserving the real
@@ -355,10 +355,21 @@ pub(self) struct CanvasState {
     active_button: Option<MouseButton>,
     pub(self) active_drawing: bool,
     last_contact_canvas_pos: Option<(f64, f64)>,
+    /// Last time a pointer event was delivered to the canvas. While a drawing
+    /// or navigation gesture is active and this is recent, paint keeps
+    /// requesting animation frames instead of stopping after one coalesced
+    /// pointer event, so low-rate devices do not cap the uncapped frame rate.
+    last_pointer_input_at: std::cell::Cell<Option<Instant>>,
     pending_mouse_moves: Vec<PendingMouseMove>,
     /// Last dispatched logical view position for an active mouse drag, used as
     /// the display-space anchor for fast-flick arc-length sampling.
     last_mouse_stroke_view_pos: Option<(f64, f64)>,
+    /// Pointer pan deltas coalesced into one gesture update per painted frame.
+    pending_pan_dx: f64,
+    pending_pan_dy: f64,
+    /// Pointer rotation delta (radians) coalesced into one gesture update per painted frame.
+    pending_rotate_rad: f64,
+    last_pointer_was_mouse: bool,
     /// Owning window paired with `redraw_view`, captured during paint so
     /// tracked notifications only fire on the matching window.
     redraw_window_id: Option<gpui::WindowId>,
@@ -431,8 +442,13 @@ impl CanvasState {
             active_button: None,
             active_drawing: false,
             last_contact_canvas_pos: None,
+            last_pointer_input_at: std::cell::Cell::new(None),
             pending_mouse_moves: Vec::new(),
             last_mouse_stroke_view_pos: None,
+            pending_pan_dx: 0.0,
+            pending_pan_dy: 0.0,
+            pending_rotate_rad: 0.0,
+            last_pointer_was_mouse: false,
             redraw_window_id: None,
             redraw_view: None,
             view_panning: false,
@@ -559,8 +575,80 @@ impl CanvasState {
                 self.space_pressed = false;
                 self.view_panning = false;
                 self.view_rotating = false;
+                self.rotate_last_angle = None;
+                self.clear_pending_pan();
+                self.clear_pending_rotate();
             }
         }
+    }
+
+    /// Dispatch accumulated mouse pan movement once per painted frame instead
+    /// of forwarding every 1000 Hz pointer report to the core.
+    fn flush_pending_pan(&mut self) {
+        let dx = std::mem::take(&mut self.pending_pan_dx);
+        let dy = std::mem::take(&mut self.pending_pan_dy);
+        if dx == 0.0 && dy == 0.0 {
+            return;
+        }
+        if native_bridge::dispatch_gesture_at(GESTURE_PINCH_PAN_ROTATE, 1.0, 0.0, dx, dy, 0.0, 0.0)
+        {
+            self.sync_viewport_if_dirty(true);
+        }
+    }
+
+    fn clear_pending_pan(&mut self) {
+        self.pending_pan_dx = 0.0;
+        self.pending_pan_dy = 0.0;
+    }
+
+    /// Dispatch accumulated canvas rotation delta once per painted frame.
+    fn flush_pending_rotate(&mut self) {
+        let d_angle = std::mem::take(&mut self.pending_rotate_rad);
+        if d_angle.abs() <= 1e-6 {
+            return;
+        }
+        if native_bridge::dispatch_gesture_at(
+            GESTURE_PINCH_PAN_ROTATE,
+            1.0,
+            d_angle,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+        ) {
+            self.sync_viewport_if_dirty(true);
+        }
+    }
+
+    fn clear_pending_rotate(&mut self) {
+        self.pending_rotate_rad = 0.0;
+    }
+
+    fn note_pointer_input(&self) {
+        self.last_pointer_input_at.set(Some(Instant::now()));
+    }
+
+    fn pointer_gesture_is_active(&self) -> bool {
+        self.active_drawing || self.view_panning || self.view_rotating
+    }
+
+    fn pointer_input_is_recent(&self) -> bool {
+        const CONTINUOUS_INPUT_WINDOW: Duration = Duration::from_millis(120);
+        self.last_pointer_input_at
+            .get()
+            .is_some_and(|at| at.elapsed() <= CONTINUOUS_INPUT_WINDOW)
+    }
+
+    fn continuous_input_active(&self) -> bool {
+        // While an active gesture (drawing, panning, rotating) is in flight,
+        // keep a tracked next-frame chain so both mouse and stylus drags
+        // present every frame even across high-rate input gaps. Mouse hover
+        // stays event-driven so its own tracked invalidations keep the canvas
+        // at output cadence without burning idle frames or breaking cached
+        // panel subtrees.
+        let gesture_active = self.pointer_gesture_is_active();
+        self.pointer_input_is_recent()
+            && (gesture_active || (!self.last_pointer_was_mouse && self.hover_view_pos.is_some()))
     }
 
     /// Resolve whether `window_id` has a registered tracked view target.
@@ -1031,9 +1119,9 @@ impl CanvasState {
     }
 
     fn has_marching_ants(&self) -> bool {
-        self.overlay.as_ref().is_some_and(|o| {
-            !o.selection_polygons.is_empty() || o.selection_preview.is_some()
-        })
+        self.overlay
+            .as_ref()
+            .is_some_and(|o| !o.selection_polygons.is_empty() || o.selection_preview.is_some())
     }
 
     fn advance_marching_ants(&mut self) -> bool {
@@ -1152,7 +1240,8 @@ fn schedule_caret_blink_timer(state: &Rc<RefCell<CanvasState>>, cx: &mut gpui::A
     let state_c = Rc::clone(state);
     cx.spawn(async move |cx| {
         cx.background_executor().timer(remaining).await;
-        let still_valid = state_c.borrow().caret_timer_gen == token && native_bridge::text_is_editing();
+        let still_valid =
+            state_c.borrow().caret_timer_gen == token && native_bridge::text_is_editing();
         if still_valid {
             cx.update(|_| bern_gpui::redraw());
         }
@@ -1251,7 +1340,8 @@ fn handle_text_key_down(
         } else {
             match key {
                 "a" => {
-                    let changed = native_bridge::dispatch_text_key_action(TEXT_ACTION_SELECT_ALL, m);
+                    let changed =
+                        native_bridge::dispatch_text_key_action(TEXT_ACTION_SELECT_ALL, m);
                     finish_text_mutation(state, changed, window);
                     return true;
                 }
@@ -1266,12 +1356,14 @@ fn handle_text_key_down(
                     return true;
                 }
                 "b" => {
-                    let changed = native_bridge::dispatch_text_key_action(TEXT_ACTION_TOGGLE_BOLD, m);
+                    let changed =
+                        native_bridge::dispatch_text_key_action(TEXT_ACTION_TOGGLE_BOLD, m);
                     finish_text_mutation(state, changed, window);
                     return true;
                 }
                 "i" => {
-                    let changed = native_bridge::dispatch_text_key_action(TEXT_ACTION_TOGGLE_ITALIC, m);
+                    let changed =
+                        native_bridge::dispatch_text_key_action(TEXT_ACTION_TOGGLE_ITALIC, m);
                     finish_text_mutation(state, changed, window);
                     return true;
                 }
@@ -1417,8 +1509,6 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
             let paint_w = (vw - RULER_SIZE).max(1.0);
             let paint_h = (vh - RULER_SIZE).max(1.0);
             let scale = (window.scale_factor() as f64).max(1.0);
-            let (output_w, output_h) =
-                compositor::composite_output_dimensions(paint_w, paint_h, scale);
 
             // 1. Frame tick, viewport sync, spray tick, dirty BGRA8 pull & tiled composite RenderImage
             let window_active = window.is_window_active();
@@ -1438,6 +1528,8 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                 st.flush_pending_mouse_moves();
                 let ts = st.now_ms();
                 native_bridge::frame_tick(ts);
+                st.flush_pending_pan();
+                st.flush_pending_rotate();
                 st.maybe_auto_fit_viewport(vw, vh);
 
                 let spraying = st.active_drawing && st.active_tool_is("spray");
@@ -1449,8 +1541,8 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                 let ants_active = st.advance_marching_ants();
                 let (needs_text_focus, needs_caret_blink) = st.sync_text_editing_state();
 
-                let show_grid = st.show_pixel_grid
-                    || st.overlay.as_ref().is_some_and(|o| o.pixel_grid_visible);
+                let show_grid =
+                    st.show_pixel_grid || st.overlay.as_ref().is_some_and(|o| o.pixel_grid_visible);
                 let params = CompositeParams {
                     paint_w,
                     paint_h,
@@ -1473,12 +1565,13 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                 } = *st;
                 let tiles = compositor.ensure_tiles(source, &params, window);
                 let cursor = st.resolve_cursor(vw, vh);
+                let continuous_input = st.continuous_input_active();
                 (
                     tiles,
                     cursor,
                     ants_active,
                     needs_caret_blink,
-                    spraying,
+                    spraying || continuous_input,
                     needs_text_focus,
                 )
             };
@@ -1514,21 +1607,11 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                 }),
                 |window| {
                     for tile in render_tiles {
-                        let (tx, ty, tw, th) = compositor::logical_rect_for_output_rect(
-                            tile.x,
-                            tile.y,
-                            tile.w,
-                            tile.h,
-                            paint_w,
-                            paint_h,
-                            output_w,
-                            output_h,
-                        );
                         let tile_origin = point(
-                            paint_bounds.origin.x + px(tx),
-                            paint_bounds.origin.y + px(ty),
+                            paint_bounds.origin.x + px(tile.x),
+                            paint_bounds.origin.y + px(tile.y),
                         );
-                        let tile_bounds = Bounds::new(tile_origin, size(px(tw), px(th)));
+                        let tile_bounds = Bounds::new(tile_origin, size(px(tile.w), px(tile.h)));
                         let _ = window.paint_image(
                             tile_bounds,
                             tile_bounds,
@@ -1576,6 +1659,8 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                     let mut st = state.borrow_mut();
                     st.clear_pending_mouse_moves();
                     st.last_mouse_stroke_view_pos = None;
+                    st.last_pointer_was_mouse = pointer.device == DEVICE_MOUSE;
+                    st.note_pointer_input();
                     st.modifiers = modifiers_to_core_bits(event.modifiers);
                     st.hover_view_pos = Some((lx, ly));
                     st.last_drag_x = lx;
@@ -1612,25 +1697,24 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                     if is_middle
                         || (!alt_held
                             && event.button == MouseButton::Left
-                            && ((st.space_pan_active())
-                                || st.active_tool_is("hand")))
+                            && ((st.space_pan_active()) || st.active_tool_is("hand")))
                     {
                         st.active_button = Some(event.button);
                         st.view_panning = true;
+                        st.clear_pending_pan();
                         cx.stop_propagation();
-                        window.refresh();
+                        st.request_canvas_redraw(window, cx);
                         return;
                     }
-                    if !alt_held
-                        && event.button == MouseButton::Left
-                        && st.active_tool_is("rotate")
+                    if !alt_held && event.button == MouseButton::Left && st.active_tool_is("rotate")
                     {
                         st.active_button = Some(event.button);
                         st.view_rotating = true;
+                        st.clear_pending_rotate();
                         let (pcx, pcy) = CanvasState::viewport_paint_center(vw, vh);
                         st.rotate_last_angle = Some((ly - pcy).atan2(lx - pcx));
                         cx.stop_propagation();
-                        window.refresh();
+                        st.request_canvas_redraw(window, cx);
                         return;
                     }
 
@@ -1687,6 +1771,8 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                     let pointer = PointerDetails::from_window(window);
                     let (lx, ly) = local_pos(bounds, event.position);
                     let mut st = state.borrow_mut();
+                    st.last_pointer_was_mouse = pointer.device == DEVICE_MOUSE;
+                    st.note_pointer_input();
                     st.modifiers = modifiers_to_core_bits(event.modifiers);
 
                     if pointer.is_proximity_end() && st.active_button.is_none() {
@@ -1705,6 +1791,10 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                         // or the stylus left digitizer proximity mid-stroke/nav.
                         let proximity_end = pointer.is_proximity_end();
                         if event.pressed_button != Some(active_btn) || proximity_end {
+                            st.flush_pending_pan();
+                            st.clear_pending_pan();
+                            st.flush_pending_rotate();
+                            st.clear_pending_rotate();
                             st.active_button = None;
                             let was_drawing = st.active_drawing;
                             let was_nav = st.view_panning || st.view_rotating;
@@ -1775,17 +1865,10 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                             let dy = ly - st.last_drag_y;
                             st.last_drag_x = lx;
                             st.last_drag_y = ly;
-                            if native_bridge::dispatch_gesture_at(
-                                GESTURE_PINCH_PAN_ROTATE,
-                                1.0,
-                                0.0,
-                                dx,
-                                dy,
-                                0.0,
-                                0.0,
-                            ) {
-                                st.sync_viewport_if_dirty(true);
-                            }
+                            // Coalesce both high-rate mouse and tablet pan
+                            // deltas into one gesture update per painted frame.
+                            st.pending_pan_dx += dx;
+                            st.pending_pan_dy += dy;
                             cx.stop_propagation();
                             st.request_canvas_redraw(window, cx);
                             return;
@@ -1796,18 +1879,8 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                                 let angle = (ly - pcy).atan2(lx - pcx);
                                 if let Some(prev) = st.rotate_last_angle {
                                     let d_angle = wrap_angle_rad(angle - prev);
-                                    if d_angle.abs() > 1e-6
-                                        && native_bridge::dispatch_gesture_at(
-                                            GESTURE_PINCH_PAN_ROTATE,
-                                            1.0,
-                                            d_angle,
-                                            0.0,
-                                            0.0,
-                                            0.0,
-                                            0.0,
-                                        )
-                                    {
-                                        st.sync_viewport_if_dirty(true);
+                                    if d_angle.abs() > 1e-6 {
+                                        st.pending_rotate_rad += d_angle;
                                     }
                                 }
                                 st.rotate_last_angle = Some(angle);
@@ -1936,6 +2009,8 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                     }
                     let pointer = PointerDetails::from_window(window);
                     let mut st = state.borrow_mut();
+                    st.last_pointer_was_mouse = pointer.device == DEVICE_MOUSE;
+                    st.note_pointer_input();
                     let Some(active_btn) = st.active_button else {
                         return;
                     };
@@ -1976,6 +2051,10 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                     }
 
                     if st.view_panning || st.view_rotating {
+                        st.flush_pending_pan();
+                        st.clear_pending_pan();
+                        st.flush_pending_rotate();
+                        st.clear_pending_rotate();
                         st.view_panning = false;
                         st.view_rotating = false;
                         st.rotate_last_angle = None;
@@ -1993,7 +2072,7 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                             st.dispatch_proximity_cancel(pointer);
                         }
                         cx.stop_propagation();
-                        window.refresh();
+                        st.request_canvas_redraw(window, cx);
                         return;
                     }
 
@@ -2022,7 +2101,7 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                         st.dispatch_proximity_cancel(pointer);
                     }
                     cx.stop_propagation();
-                    window.refresh();
+                    st.request_canvas_redraw(window, cx);
                 });
             }
 
@@ -2047,6 +2126,17 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                     let focal_dx = lx - center_x;
                     let focal_dy = ly - center_y;
 
+                    {
+                        let mut st = state.borrow_mut();
+                        st.flush_pending_pan();
+                        st.flush_pending_rotate();
+                        if st.active_drawing {
+                            st.flush_pending_mouse_moves();
+                        } else {
+                            st.clear_pending_mouse_moves();
+                        }
+                    }
+
                     if native_bridge::dispatch_gesture_at(
                         GESTURE_PINCH_PAN_ROTATE,
                         factor,
@@ -2058,9 +2148,6 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                     ) {
                         {
                             let mut st = state.borrow_mut();
-                            if !st.active_drawing {
-                                st.clear_pending_mouse_moves();
-                            }
                             st.hover_view_pos = hover_pos_in_paint_area(lx, ly, vw, vh);
                             st.sync_viewport_if_dirty(true);
                         }
@@ -2078,6 +2165,16 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                 window.on_mouse_event(move |event: &PinchEvent, phase, window, cx| {
                     if phase != DispatchPhase::Bubble || !hitbox.is_hovered(window) {
                         return;
+                    }
+                    {
+                        let mut st = state.borrow_mut();
+                        st.flush_pending_pan();
+                        st.flush_pending_rotate();
+                        if st.active_drawing {
+                            st.flush_pending_mouse_moves();
+                        } else {
+                            st.clear_pending_mouse_moves();
+                        }
                     }
                     match event.phase {
                         TouchPhase::Ended | TouchPhase::Cancelled => {
@@ -2100,7 +2197,8 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                             let step = (1.0 + event.delta as f64).clamp(0.5, 2.0);
                             if (step - 1.0).abs() > 1e-5 {
                                 let (lx, ly) = local_pos(bounds, event.position);
-                                let (center_x, center_y) = CanvasState::viewport_paint_center(vw, vh);
+                                let (center_x, center_y) =
+                                    CanvasState::viewport_paint_center(vw, vh);
                                 if native_bridge::dispatch_gesture_at(
                                     GESTURE_PINCH_PAN_ROTATE,
                                     step,
@@ -2111,9 +2209,6 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                                     ly - center_y,
                                 ) {
                                     let mut st = state.borrow_mut();
-                                    if !st.active_drawing {
-                                        st.clear_pending_mouse_moves();
-                                    }
                                     st.sync_viewport_if_dirty(true);
                                     cx.stop_propagation();
                                     st.request_canvas_redraw(window, cx);
@@ -2149,23 +2244,26 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                 if handle_text_key_down(&key_state, event, m, window, cx) {
                     cx.stop_propagation();
                 }
-            } else if event.keystroke.key == "space"
-                && !mods.control
-                && !mods.alt
-                && !mods.platform
+            } else if event.keystroke.key == "space" && !mods.control && !mods.alt && !mods.platform
             {
-                key_state.borrow_mut().space_pressed = true;
+                // Key repeat delivers repeated space-down events while panning.
+                // Only the first press changes state; refreshing for every repeat
+                // steals frame time from Space + drag.
+                let mut st = key_state.borrow_mut();
+                if !st.space_pressed {
+                    st.space_pressed = true;
+                    st.request_canvas_redraw(window, cx);
+                }
                 cx.stop_propagation();
-                window.refresh();
             }
         })
-        .on_key_up(move |event: &KeyUpEvent, window, _cx| {
+        .on_key_up(move |event: &KeyUpEvent, window, cx| {
             let m = modifiers_to_core_bits(event.keystroke.modifiers);
             let mut st = key_up_state.borrow_mut();
             st.modifiers = m;
             if event.keystroke.key == "space" {
                 st.sync_space_pan(false);
-                window.refresh();
+                st.request_canvas_redraw(window, cx);
             }
         })
         .on_modifiers_changed(move |event: &ModifiersChangedEvent, _, _| {
@@ -2227,7 +2325,12 @@ mod tests {
     fn only_stylus_proximity_out_ends_proximity() {
         let out = PointerDetails::from_sample(sample(StylusDevice::Pen, StylusPhase::ProximityOut));
         assert!(out.is_proximity_end());
-        for phase in [StylusPhase::Hover, StylusPhase::Down, StylusPhase::Move, StylusPhase::Up] {
+        for phase in [
+            StylusPhase::Hover,
+            StylusPhase::Down,
+            StylusPhase::Move,
+            StylusPhase::Up,
+        ] {
             let pen = PointerDetails::from_sample(sample(StylusDevice::Pen, phase));
             assert!(!pen.is_proximity_end());
         }
@@ -2237,7 +2340,12 @@ mod tests {
             PointerDetails::from_sample(sample(StylusDevice::Mouse, StylusPhase::ProximityOut));
         assert_eq!(mouse_out.device, DEVICE_MOUSE);
         assert!(mouse_out.is_proximity_end());
-        for phase in [StylusPhase::Hover, StylusPhase::Down, StylusPhase::Move, StylusPhase::Up] {
+        for phase in [
+            StylusPhase::Hover,
+            StylusPhase::Down,
+            StylusPhase::Move,
+            StylusPhase::Up,
+        ] {
             let mouse = PointerDetails::from_sample(sample(StylusDevice::Mouse, phase));
             assert!(!mouse.is_proximity_end());
         }
@@ -2245,9 +2353,7 @@ mod tests {
 
     fn brush_cursor_state() -> CanvasState {
         let mut st = CanvasState::new();
-        st.overlay = OverlayData::parse_json(
-            r#"{"cursor_kind":"brush","cursor":{"diameter":20}}"#,
-        );
+        st.overlay = OverlayData::parse_json(r#"{"cursor_kind":"brush","cursor":{"diameter":20}}"#);
         st.hover_view_pos = Some((100.0, 120.0));
         st.zoom = 2.0;
         st
@@ -2367,7 +2473,6 @@ mod tests {
     fn freehand_short_move_and_jitter_dispatch_last_real_point_without_averaging() {
         let mut st = CanvasState::new();
         st.last_mouse_stroke_view_pos = Some((100.0, 100.0));
-        // Short displacement <= 6.0 logical px.
         for i in 1..=5 {
             st.pending_mouse_moves.push(mouse_pending(
                 POINTER_MOVE,
@@ -2434,7 +2539,6 @@ mod tests {
     fn freehand_fast_curved_uturn_preserves_apex_and_endpoint() {
         let mut st = CanvasState::new();
         st.last_mouse_stroke_view_pos = Some((0.0, 0.0));
-        // Curve out to (12, 12) and return to (2, 0) within a single frame.
         let path = [
             (3.0, 3.0, 1.0),
             (6.0, 6.0, 2.0),
@@ -2547,12 +2651,16 @@ mod tests {
     fn queue_clears_on_modal_proximity_cancel_and_bridge_invalidation() {
         let mut st = CanvasState::new();
         st.last_mouse_stroke_view_pos = Some((10.0, 20.0));
+        st.pending_pan_dx = 5.0;
+        st.pending_rotate_rad = 0.25;
         st.pending_mouse_moves
             .push(mouse_pending(POINTER_HOVER, 12.0, 24.0, 0, 1.0, false));
 
         st.set_modal_open(true);
         assert!(st.pending_mouse_moves.is_empty());
         assert_eq!(st.last_mouse_stroke_view_pos, None);
+        assert_eq!(st.pending_pan_dx, 0.0);
+        assert_eq!(st.pending_rotate_rad, 0.0);
 
         // Proximity cancel clears queued events and anchor.
         st.set_modal_open(false);
@@ -2584,6 +2692,61 @@ mod tests {
     }
 
     #[test]
+    fn continuous_frames_require_active_gesture_and_recent_input() {
+        let mut st = CanvasState::new();
+        assert!(!st.pointer_input_is_recent());
+        st.note_pointer_input();
+        assert!(st.pointer_input_is_recent());
+        assert!(!st.pointer_gesture_is_active());
+
+        st.active_drawing = true;
+        assert!(st.pointer_gesture_is_active());
+        st.last_pointer_input_at
+            .set(Some(Instant::now() - Duration::from_millis(121)));
+        assert!(!st.pointer_input_is_recent());
+
+        st.active_drawing = false;
+        st.view_panning = true;
+        st.note_pointer_input();
+        assert!(st.pointer_gesture_is_active());
+
+        st.view_panning = false;
+        st.hover_view_pos = Some((10.0, 20.0));
+        assert!(st.continuous_input_active());
+        st.last_pointer_input_at
+            .set(Some(Instant::now() - Duration::from_millis(121)));
+        assert!(!st.continuous_input_active());
+    }
+
+    #[test]
+    fn mouse_hover_stays_event_driven_while_gestures_use_frame_chain() {
+        let mut st = CanvasState::new();
+        st.last_pointer_was_mouse = true;
+        st.note_pointer_input();
+        st.view_panning = true;
+        assert!(st.continuous_input_active());
+
+        st.view_panning = false;
+        st.hover_view_pos = Some((10.0, 20.0));
+        assert!(!st.continuous_input_active());
+
+        st.hover_view_pos = None;
+        st.active_drawing = true;
+        assert!(st.continuous_input_active());
+        st.last_pointer_input_at
+            .set(Some(Instant::now() - Duration::from_millis(121)));
+        assert!(!st.continuous_input_active());
+
+        st.note_pointer_input();
+        st.active_drawing = false;
+        st.hover_view_pos = Some((10.0, 20.0));
+        assert!(!st.continuous_input_active());
+
+        st.last_pointer_was_mouse = false;
+        assert!(st.continuous_input_active());
+    }
+
+    #[test]
     fn canvas_redraw_falls_back_to_window_refresh_before_first_paint() {
         let st = CanvasState::new();
         let win_a = gpui::WindowId::from(1);
@@ -2595,6 +2758,9 @@ mod tests {
         assert!(notified.is_empty());
         assert_eq!(refreshed, 1);
         assert_eq!(st.tracked_redraw_view_for(win_a), None);
+        // Generic redraw scheduling must NOT refresh `last_pointer_input_at`,
+        // otherwise non-pointer events (Space/wheel) would keep the 120ms frame chain alive.
+        assert!(!st.pointer_input_is_recent());
     }
 
     #[test]
@@ -2636,6 +2802,31 @@ mod tests {
         st.dispatch_canvas_redraw(win_a, |view| notified.push(view), || refreshed += 1);
         assert_eq!(notified, vec![view_b]);
         assert_eq!(refreshed, 1);
+    }
+
+    #[test]
+    fn pending_pan_and_rotate_deltas_accumulate_and_clear_coalesced_motion() {
+        let mut st = CanvasState::new();
+        st.pending_pan_dx += 3.5;
+        st.pending_pan_dy -= 1.25;
+        st.pending_pan_dx += -0.5;
+        st.pending_pan_dy += 2.0;
+        st.pending_rotate_rad += 0.15;
+        st.pending_rotate_rad -= 0.05;
+        assert_eq!(st.pending_pan_dx, 3.0);
+        assert_eq!(st.pending_pan_dy, 0.75);
+        assert!((st.pending_rotate_rad - 0.10).abs() < 1e-12);
+        st.clear_pending_pan();
+        st.clear_pending_rotate();
+        assert_eq!(st.pending_pan_dx, 0.0);
+        assert_eq!(st.pending_pan_dy, 0.0);
+        assert_eq!(st.pending_rotate_rad, 0.0);
+        // Zero pending delta is a no-op and must not touch bridge state.
+        st.flush_pending_pan();
+        st.flush_pending_rotate();
+        assert_eq!(st.pending_pan_dx, 0.0);
+        assert_eq!(st.pending_pan_dy, 0.0);
+        assert_eq!(st.pending_rotate_rad, 0.0);
     }
 
     #[test]

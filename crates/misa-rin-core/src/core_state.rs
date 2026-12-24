@@ -2738,7 +2738,7 @@ pub(crate) struct ActiveStrokeSmootherState {
     last_valid_dt_ms: f64,
     /// Monotonically advancing effective timestamp (ms) for stable cubic tangents.
     effective_ts_ms: f64,
-    /// Last raw mouse position accepted past the spatial stair-step gate.
+    /// Last raw mouse position accepted past the spatial stair-step gate (`zoom >= 1.0`).
     last_accepted_raw_pos: Option<Point2>,
     /// Deferred mouse position suppressed below the stair-step threshold (flushed on `POINTER_UP`).
     pending_mouse_pos: Option<Point2>,
@@ -2751,8 +2751,13 @@ pub(crate) struct ActiveStrokeSmootherState {
     smooth_have_tangent: bool,
     /// True for `Pen` / `Eraser` when `!params.snap_to_pixel`.
     cubic_enabled: bool,
-    /// True when the stroke originated from `DEVICE_MOUSE`.
+    /// True when the stroke originated from plain `DEVICE_MOUSE` without simulated pressure.
     is_mouse: bool,
+    /// Fixed-alpha low-pass filter for raw mouse samples when zoomed out (`< 1:1`)
+    /// with stabilizer disabled. Keeps tablet strokes untouched and avoids
+    /// double-filtering when the stabilizer is active.
+    mouse_filter_enabled: bool,
+    mouse_filter_pos: Option<Point2>,
 }
 
 impl ActiveStrokeSmootherState {
@@ -2780,6 +2785,8 @@ impl ActiveStrokeSmootherState {
         self.smooth_have_tangent = false;
         self.cubic_enabled = cubic_enabled;
         self.is_mouse = is_mouse;
+        self.mouse_filter_enabled = false;
+        self.mouse_filter_pos = None;
     }
 
     fn reset(&mut self) {
@@ -2794,6 +2801,50 @@ impl ActiveStrokeSmootherState {
         self.smooth_have_tangent = false;
         self.cubic_enabled = false;
         self.is_mouse = false;
+        self.mouse_filter_enabled = false;
+        self.mouse_filter_pos = None;
+    }
+
+    fn enable_mouse_filter(&mut self) {
+        // Seed on the first move instead of pointer-down so the live tip
+        // reaches the first reported contact exactly, without a start-up lag.
+        self.mouse_filter_enabled = true;
+        self.mouse_filter_pos = None;
+    }
+
+    fn disable_mouse_filter(&mut self) {
+        self.mouse_filter_enabled = false;
+        self.mouse_filter_pos = None;
+    }
+
+    fn filter_mouse_position(&mut self, pos: Point2) -> Point2 {
+        if !self.mouse_filter_enabled {
+            return pos;
+        }
+        // Filtering starts from the second sample of the stroke. The first
+        // move establishes the actual motion anchor at the raw contact, so
+        // quick initial moves never trail behind the pointer.
+        let Some(prev) = self.mouse_filter_pos else {
+            self.mouse_filter_pos = Some(pos);
+            return pos;
+        };
+        if !pos.x.is_finite() || !pos.y.is_finite() || !prev.x.is_finite() || !prev.y.is_finite() {
+            self.mouse_filter_pos = Some(pos);
+            return pos;
+        }
+        // Per-sample low-pass, independent of timestamps, zoom and raw step
+        // size. Scaling alpha by step size turns quantized ticks into visible
+        // waves; making it time-based breaks pixel-identical replay at a
+        // different packet cadence. A fixed sample alpha smooths the dense
+        // mouse path without either wobble.
+        const MOUSE_FILTER_ALPHA: f64 = 0.55;
+        let alpha = MOUSE_FILTER_ALPHA;
+        let smoothed = Point2::new(
+            prev.x + (pos.x - prev.x) * alpha,
+            prev.y + (pos.y - prev.y) * alpha,
+        );
+        self.mouse_filter_pos = Some(smoothed);
+        smoothed
     }
 }
 
@@ -11876,12 +11927,26 @@ impl CoreState {
 
                 match tool {
                     CanvasTool::Pen | CanvasTool::Eraser => {
+                        let is_plain_mouse = device_type == DEVICE_MOUSE && !uses_pressure;
                         self.stroke_smoother.begin(
                             pos,
                             start_r,
                             !params.snap_to_pixel,
-                            device_type == DEVICE_MOUSE && !uses_pressure,
+                            is_plain_mouse,
                         );
+                        // Only when the view minifies canvas content (< 1:1) and
+                        // the user stabilizer is off: each whole logical screen
+                        // pixel spans several canvas pixels, so raw mouse samples
+                        // trace a visible staircase. At >= 1:1 the spatial
+                        // stair-step gate handles Windows 150% DPI staircases.
+                        if is_plain_mouse
+                            && !params.snap_to_pixel
+                            && session.streamline.is_none()
+                            && self.prefs.stroke_stabilizer_strength <= 0.0001
+                            && self.active_doc().view_zoom < 0.999
+                        {
+                            self.stroke_smoother.enable_mouse_filter();
+                        }
                         if let Some(prev) = self.stroke_smoother.smooth_previous.as_mut() {
                             prev.pressure = session.last_mapped_pressure;
                             prev.speed = session.last_drawing_speed;
@@ -12378,6 +12443,7 @@ impl CoreState {
                 {
                     self.stroke_smoother.is_mouse = false;
                     self.stroke_smoother.pending_mouse_pos = None;
+                    self.stroke_smoother.disable_mouse_filter();
                     let init_p = self.map_pressure(start_raw);
                     if let Some(first) = self
                         .actions
@@ -12434,32 +12500,44 @@ impl CoreState {
                     }
                 }
 
-                // Spatial stair-step suppression for raw mouse input when stabilizer == 0
-                // and brush is NOT snap_to_pixel (eliminates Windows 150% DPI 0.67px 90-degree stairs).
-                let use_mouse_stair_filter = session.streamline.is_none()
+                // Spatial stair-step suppression for raw mouse input at zoom >= 1:1 when
+                // stabilizer == 0 and brush is NOT snap_to_pixel (eliminates Windows 150% DPI
+                // 0.67px 90-degree stairs). At zoom < 1:1, the per-sample low-pass filter below
+                // takes over instead.
+                let use_mouse_stair_filter = !self.stroke_smoother.mouse_filter_enabled
+                    && session.streamline.is_none()
                     && self.stroke_smoother.cubic_enabled
                     && self.stroke_smoother.is_mouse
                     && self.prefs.stroke_stabilizer_strength <= 0.0001;
                 if use_mouse_stair_filter {
                     let zoom = self.active_doc().view_zoom.clamp(0.05, 64.0);
                     let min_step = (1.5 / zoom).max(0.35);
-                    if let Some(last_raw) = self.stroke_smoother.last_accepted_raw_pos {
-                        if pos.distance(last_raw) < min_step {
-                            self.stroke_smoother.pending_mouse_pos = Some(pos);
-                            self.active_doc_mut().active_stroke = Some(session);
-                            return false;
-                        }
+                    if let Some(last_raw) = self.stroke_smoother.last_accepted_raw_pos
+                        && pos.distance(last_raw) < min_step
+                    {
+                        self.stroke_smoother.pending_mouse_pos = Some(pos);
+                        self.active_doc_mut().active_stroke = Some(session);
+                        return false;
                     }
                     self.stroke_smoother.last_accepted_raw_pos = Some(pos);
                     self.stroke_smoother.pending_mouse_pos = None;
                 }
 
+                let filtered_pos = if self.stroke_smoother.mouse_filter_enabled
+                    && self.prefs.stroke_stabilizer_strength <= 0.0001
+                    && session.streamline.is_none()
+                {
+                    self.stroke_smoother.filter_mouse_position(pos)
+                } else {
+                    pos
+                };
+
                 let (stabilized, stab_pressure) = if session.pending_start_stamp
-                    && pos.distance(session.anchor_point) < 0.05
+                    && filtered_pos.distance(session.anchor_point) < 0.05
                 {
                     // Preserve live stationary pressure ramps without smoothing against
                     // a zero-pressure pointerdown placeholder.
-                    (pos, pressure.clamp(0.0, 1.0))
+                    (filtered_pos, pressure.clamp(0.0, 1.0))
                 } else {
                     if session.pending_start_stamp
                         && (session.start_raw_pressure <= 0.001
@@ -12474,7 +12552,7 @@ impl CoreState {
                             .start_with_pressure(session.anchor_point, pressure.clamp(0.0, 1.0));
                     }
                     session.stabilizer.filter_with_pressure_and_raw_strength(
-                        pos,
+                        filtered_pos,
                         pressure,
                         self.prefs.stroke_stabilizer_strength,
                     )
@@ -12484,7 +12562,6 @@ impl CoreState {
                     .active_doc_mut()
                     .perspective
                     .snap_stroke_point(stabilized, Some(session.anchor_point));
-
                 let raw_dt = timestamp_ms - session.last_timestamp_ms;
                 let advanced = raw_dt.is_finite() && raw_dt > 0.05;
                 if advanced {
@@ -13505,6 +13582,8 @@ impl CoreState {
 
         match tool {
             CanvasTool::Pen | CanvasTool::Eraser => {
+                // On pointer-up, always target the true release point rather than
+                // truncating 45% short through the low-pass EMA filter.
                 let end_pt = self
                     .active_doc_mut()
                     .perspective

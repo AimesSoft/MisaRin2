@@ -1,5 +1,6 @@
 use bern_gpui::gpui;
 use misa_rin_core::native_bridge;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 /// Maximum pixel dimension along either axis for the CPU viewport composite
@@ -713,6 +714,11 @@ pub(super) fn resolve_canvas_filter_tier(
 /// Maximum output dimension of a single cached viewport tile.
 const TILE_SIZE: u32 = 256;
 
+/// Bounded tile retention. Keeping recently exposed tiles beyond the visible
+/// ring prevents back-and-forth pans from evicting and re-rasterizing the same
+/// edge column on every swing, while still capping CPU+GPU cache memory.
+const MAX_CACHED_TILES: usize = 64;
+
 fn mark_dirty_tile_flags(
     flags: &mut [bool],
     cols: u32,
@@ -776,6 +782,22 @@ pub(super) fn logical_rect_for_output_rect(
     out_w: u32,
     out_h: u32,
 ) -> (f32, f32, f32, f32) {
+    logical_rect_for_local_output_rect(x as i64, y as i64, w, h, paint_w, paint_h, out_w, out_h)
+}
+
+/// Map a signed local-output rectangle (local output pixels are independent of
+/// pan; the pan translation is applied afterwards) into logical paint-space
+/// coordinates. Adjacent tile edges share exact f32 boundaries.
+fn logical_rect_for_local_output_rect(
+    x: i64,
+    y: i64,
+    w: u32,
+    h: u32,
+    paint_w: f64,
+    paint_h: f64,
+    out_w: u32,
+    out_h: u32,
+) -> (f32, f32, f32, f32) {
     let scale_x = out_w as f64 / paint_w.max(1.0);
     let scale_y = out_h as f64 / paint_h.max(1.0);
     let x0 = (x as f64 / scale_x) as f32;
@@ -785,7 +807,9 @@ pub(super) fn logical_rect_for_output_rect(
     (x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0))
 }
 
-fn dirty_output_rect(
+/// Unclamped dirty rectangle in output pixels. Used for the pan-independent
+/// local tile cache, where tiles can extend to negative local coordinates.
+fn dirty_local_output_rect(
     p: &CompositeParams,
     out_w: u32,
     out_h: u32,
@@ -793,7 +817,7 @@ fn dirty_output_rect(
     ry: u32,
     rw: u32,
     rh: u32,
-) -> Option<(u32, u32, u32, u32)> {
+) -> Option<(i64, i64, i64, i64)> {
     if rw == 0 || rh == 0 {
         return None;
     }
@@ -829,10 +853,30 @@ fn dirty_output_rect(
         max_by = max_by.max(by);
     }
     let screen_margin = 4.0;
-    let sx0 = (min_bx.floor() - screen_margin).clamp(0.0, out_w as f64) as u32;
-    let sy0 = (min_by.floor() - screen_margin).clamp(0.0, out_h as f64) as u32;
-    let sx1 = (max_bx.ceil() + screen_margin).clamp(0.0, out_w as f64) as u32;
-    let sy1 = (max_by.ceil() + screen_margin).clamp(0.0, out_h as f64) as u32;
+    let sx0 = (min_bx.floor() - screen_margin) as i64;
+    let sy0 = (min_by.floor() - screen_margin) as i64;
+    let sx1 = (max_bx.ceil() + screen_margin) as i64;
+    let sy1 = (max_by.ceil() + screen_margin) as i64;
+    if sx0 >= sx1 || sy0 >= sy1 {
+        return None;
+    }
+    Some((sx0, sy0, sx1, sy1))
+}
+
+fn dirty_output_rect(
+    p: &CompositeParams,
+    out_w: u32,
+    out_h: u32,
+    rx: u32,
+    ry: u32,
+    rw: u32,
+    rh: u32,
+) -> Option<(u32, u32, u32, u32)> {
+    let (sx0, sy0, sx1, sy1) = dirty_local_output_rect(p, out_w, out_h, rx, ry, rw, rh)?;
+    let sx0 = sx0.clamp(0, out_w as i64) as u32;
+    let sy0 = sy0.clamp(0, out_h as i64) as u32;
+    let sx1 = sx1.clamp(0, out_w as i64) as u32;
+    let sy1 = sy1.clamp(0, out_h as i64) as u32;
     if sx0 >= sx1 || sy0 >= sy1 {
         return None;
     }
@@ -849,8 +893,6 @@ struct ViewportBaseKey {
     canvas_h: u32,
     has_pixels: bool,
     zoom_bits: u64,
-    pan_x_bits: u64,
-    pan_y_bits: u64,
     rot_bits: u64,
     show_pixel_grid: bool,
     filter_mode: i64,
@@ -858,6 +900,7 @@ struct ViewportBaseKey {
     dark_canvas_rgb: u32,
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct CompositeParams {
     pub(super) paint_w: f64,
     pub(super) paint_h: f64,
@@ -875,42 +918,78 @@ pub(super) struct CompositeParams {
 }
 
 pub(super) struct PaintTile {
-    pub(super) x: u32,
-    pub(super) y: u32,
-    pub(super) w: u32,
-    pub(super) h: u32,
+    /// Screen-space logical bounds relative to the paintable canvas origin.
+    pub(super) x: f32,
+    pub(super) y: f32,
+    pub(super) w: f32,
+    pub(super) h: f32,
     pub(super) image: Arc<gpui::RenderImage>,
 }
 
+/// Visible local output tile range for a pan-independent tile cache. The
+/// screen always covers `out_w x out_h` output pixels; with pan the local
+/// coordinates visible on screen are shifted by `-pan * effective_dpr`.
+fn visible_local_tile_range(
+    p: &CompositeParams,
+    out_w: u32,
+    out_h: u32,
+) -> Option<(i64, i64, i64, i64)> {
+    let dpr_x = out_w as f64 / p.paint_w.max(1.0);
+    let dpr_y = out_h as f64 / p.paint_h.max(1.0);
+    let x0 = -p.pan_x * dpr_x;
+    let y0 = -p.pan_y * dpr_y;
+    let x1 = x0 + out_w as f64;
+    let y1 = y0 + out_h as f64;
+    let tile = TILE_SIZE as i64;
+    let col0 = (x0.floor() as i64).div_euclid(tile);
+    let row0 = (y0.floor() as i64).div_euclid(tile);
+    let col1 = ((x1.ceil() as i64) - 1).div_euclid(tile);
+    let row1 = ((y1.ceil() as i64) - 1).div_euclid(tile);
+    if col0 > col1 || row0 > row1 {
+        return None;
+    }
+    Some((col0, row0, col1, row1))
+}
+
 struct CachedTile {
-    x: u32,
-    y: u32,
-    w: u32,
-    h: u32,
-    /// Persistent locally-composited pixels for this tile so a stroke only
-    /// repaints the dirty sub-rectangle instead of re-rasterizing all 256x256
-    /// pixels with floating-point inverse transforms.
+    col: i64,
+    row: i64,
+    /// Persistent locally-composited pixels for this tile in pan-independent
+    /// local output coordinates so panning only translates the cached image.
     buf: Vec<u8>,
     image: Arc<gpui::RenderImage>,
+    /// Monotonic frame usage stamp for bounded LRU retention.
+    last_used: u64,
 }
 
 /// Tiled CPU viewport compositor producing cached opaque Straight BGRA8
 /// `Arc<gpui::RenderImage>` tiles for the paintable canvas viewport.
 ///
-/// Stroke updates only rebuild and upload tiles intersecting the dirty canvas
-/// rectangle instead of re-rasterizing and uploading the whole viewport every
-/// frame. Replaced tiles are dropped from the GPUI sprite atlas via
-/// `window.drop_image`.
+/// Tiles are composited in a pan-independent local output space (always as if
+/// `pan == 0`) and only translated on screen. Panning therefore never
+/// re-rasterizes or re-uploads tiles: it merely draws the cached images at a
+/// shifted position, lazily compositing only newly exposed local tiles.
+/// Stroke updates still repaint and upload only cached tiles intersecting the
+/// dirty canvas rectangle. Replaced tiles are dropped from the GPUI sprite
+/// atlas via `window.drop_image`.
 pub(super) struct ViewportCompositor {
     base_key: Option<ViewportBaseKey>,
-    tiles: Vec<CachedTile>,
+    tiles: BTreeMap<(i64, i64), CachedTile>,
+    generation: u64,
 }
 
 impl ViewportCompositor {
     pub(super) fn new() -> Self {
         Self {
             base_key: None,
-            tiles: Vec::new(),
+            tiles: BTreeMap::new(),
+            generation: 0,
+        }
+    }
+
+    fn drop_all_tiles(&mut self, window: &mut gpui::Window) {
+        for (_, tile) in std::mem::take(&mut self.tiles) {
+            let _ = window.drop_image(tile.image);
         }
     }
 
@@ -924,6 +1003,11 @@ impl ViewportCompositor {
             return Vec::new();
         }
         let (out_w, out_h) = composite_output_dimensions(p.paint_w, p.paint_h, p.scale_factor);
+        let local_p = CompositeParams {
+            pan_x: 0.0,
+            pan_y: 0.0,
+            ..*p
+        };
 
         let z = p.zoom.max(0.05);
         let base_key = ViewportBaseKey {
@@ -935,8 +1019,6 @@ impl ViewportCompositor {
             canvas_h: p.canvas_h.max(1),
             has_pixels: source.has_pixels,
             zoom_bits: z.to_bits(),
-            pan_x_bits: p.pan_x.to_bits(),
-            pan_y_bits: p.pan_y.to_bits(),
             rot_bits: p.rotation_deg.to_bits(),
             show_pixel_grid: p.show_pixel_grid,
             filter_mode: p.filter_mode,
@@ -945,151 +1027,147 @@ impl ViewportCompositor {
         };
 
         let dirty = source.take_dirty();
-        let cols = out_w.div_ceil(TILE_SIZE);
-        let rows = out_h.div_ceil(TILE_SIZE);
-        let expected_tiles = (cols as usize).saturating_mul(rows as usize);
-        let base_changed = self.base_key != Some(base_key);
-        let grid_changed = self.tiles.len() != expected_tiles;
-        let rebuild_grid = base_changed || grid_changed;
-
-        let mut dirty_flags = vec![false; expected_tiles];
-        let mut dirty_full = false;
-        let mut dirty_screen_rect = None;
-        if rebuild_grid {
-            dirty_flags.fill(true);
-            dirty_full = true;
+        if self.base_key != Some(base_key) {
+            self.drop_all_tiles(window);
+            self.base_key = Some(base_key);
         } else if let Some((rect, full)) = dirty {
             if full {
-                dirty_flags.fill(true);
-                dirty_full = true;
+                self.drop_all_tiles(window);
             } else if let Some((rx, ry, rw, rh)) = rect {
-                if let Some((sx0, sy0, sx1, sy1)) =
-                    dirty_output_rect(p, out_w, out_h, rx, ry, rw, rh)
-                {
-                    dirty_screen_rect = Some((sx0, sy0, sx1, sy1));
-                    mark_dirty_tile_flags(&mut dirty_flags, cols, rows, sx0, sy0, sx1, sy1);
+                // Dirty rects are mapped in the same pan-independent local
+                // output space used to rasterize the cache.
+                let dirty_rect = dirty_local_output_rect(&local_p, out_w, out_h, rx, ry, rw, rh);
+                if let Some((dx0, dy0, dx1, dy1)) = dirty_rect {
+                    let mut upload_failed = false;
+                    for tile in self.tiles.values_mut() {
+                        let tx0 = tile.col * TILE_SIZE as i64;
+                        let ty0 = tile.row * TILE_SIZE as i64;
+                        let tx1 = tx0 + TILE_SIZE as i64;
+                        let ty1 = ty0 + TILE_SIZE as i64;
+                        let ix0 = dx0.max(tx0);
+                        let iy0 = dy0.max(ty0);
+                        let ix1 = dx1.min(tx1);
+                        let iy1 = dy1.min(ty1);
+                        if ix0 >= ix1 || iy0 >= iy1 {
+                            continue;
+                        }
+                        let region = (
+                            (ix0 - tx0) as u32,
+                            (iy0 - ty0) as u32,
+                            (ix1 - ix0) as u32,
+                            (iy1 - iy0) as u32,
+                        );
+                        Self::render_tile_region(
+                            source,
+                            &local_p,
+                            out_w,
+                            out_h,
+                            tx0,
+                            ty0,
+                            TILE_SIZE,
+                            TILE_SIZE,
+                            &mut tile.buf,
+                            region,
+                            false,
+                        );
+                        let Some(image) =
+                            bern_gpui::bgra_render_image(TILE_SIZE, TILE_SIZE, tile.buf.clone())
+                        else {
+                            upload_failed = true;
+                            continue;
+                        };
+                        let old = std::mem::replace(&mut tile.image, image);
+                        let _ = window.drop_image(old);
+                    }
+                    if upload_failed {
+                        self.base_key = None;
+                    }
                 }
             }
         }
 
-        if rebuild_grid {
-            let mut reusable = if !grid_changed {
-                std::mem::take(&mut self.tiles)
-            } else {
-                for old in self.tiles.drain(..) {
-                    let _ = window.drop_image(old.image);
-                }
-                Vec::new()
-            };
-            let mut reusable_iter = reusable.drain(..);
-            self.base_key = Some(base_key);
-            self.tiles.reserve(expected_tiles);
-            for row in 0..rows {
-                for col in 0..cols {
-                    let x = col * TILE_SIZE;
-                    let y = row * TILE_SIZE;
-                    let w = (out_w - x).min(TILE_SIZE);
-                    let h = (out_h - y).min(TILE_SIZE);
-                    let needed_bytes = w as usize * h as usize * 4;
-                    let mut buf = if let Some(mut old) = reusable_iter.next() {
-                        let _ = window.drop_image(old.image);
-                        old.buf.resize(needed_bytes, 0);
-                        old.buf
-                    } else {
-                        vec![0u8; needed_bytes]
-                    };
-                    Self::render_tile_region(
-                        source,
-                        p,
-                        out_w,
-                        out_h,
-                        x,
-                        y,
-                        w,
-                        h,
-                        &mut buf,
-                        (0, 0, w, h),
-                        true,
-                    );
-                    let Some(image) = bern_gpui::bgra_render_image(w, h, buf.clone()) else {
-                        self.base_key = None;
-                        continue;
-                    };
-                    self.tiles.push(CachedTile {
-                        x,
-                        y,
-                        w,
-                        h,
-                        buf,
-                        image,
-                    });
-                }
-            }
-            for leftover in reusable_iter {
-                let _ = window.drop_image(leftover.image);
-            }
-        } else {
-            for (idx, dirty_tile) in dirty_flags.into_iter().enumerate() {
-                if !dirty_tile {
+        let Some((col0, row0, col1, row1)) = visible_local_tile_range(p, out_w, out_h) else {
+            return Vec::new();
+        };
+        self.generation = self.generation.wrapping_add(1);
+        let generation = self.generation;
+
+        for row in row0..=row1 {
+            for col in col0..=col1 {
+                if self.tiles.contains_key(&(col, row)) {
                     continue;
                 }
-                let row = idx / cols as usize;
-                let col = idx % cols as usize;
-                let x = col as u32 * TILE_SIZE;
-                let y = row as u32 * TILE_SIZE;
-                let w = (out_w - x).min(TILE_SIZE);
-                let h = (out_h - y).min(TILE_SIZE);
-                let Some(tile) = self.tiles.get_mut(idx) else {
-                    continue;
-                };
-                if tile.x != x || tile.y != y || tile.w != w || tile.h != h {
-                    continue;
-                }
-                let region = if dirty_full || dirty_screen_rect.is_none() {
-                    (0, 0, w, h)
-                } else {
-                    let (sx0, sy0, sx1, sy1) = dirty_screen_rect.unwrap();
-                    let ix0 = sx0.max(x);
-                    let iy0 = sy0.max(y);
-                    let ix1 = sx1.min(x + w);
-                    let iy1 = sy1.min(y + h);
-                    if ix0 >= ix1 || iy0 >= iy1 {
-                        continue;
-                    }
-                    (ix0 - x, iy0 - y, ix1 - ix0, iy1 - iy0)
-                };
+                let tx0 = col * TILE_SIZE as i64;
+                let ty0 = row * TILE_SIZE as i64;
+                let mut buf = vec![0u8; (TILE_SIZE * TILE_SIZE * 4) as usize];
                 Self::render_tile_region(
                     source,
-                    p,
+                    &local_p,
                     out_w,
                     out_h,
-                    x,
-                    y,
-                    w,
-                    h,
-                    &mut tile.buf,
-                    region,
-                    dirty_full,
+                    tx0,
+                    ty0,
+                    TILE_SIZE,
+                    TILE_SIZE,
+                    &mut buf,
+                    (0, 0, TILE_SIZE, TILE_SIZE),
+                    true,
                 );
-                let Some(image) = bern_gpui::bgra_render_image(w, h, tile.buf.clone()) else {
+                let Some(image) = bern_gpui::bgra_render_image(TILE_SIZE, TILE_SIZE, buf.clone())
+                else {
                     self.base_key = None;
                     continue;
                 };
-                let old = std::mem::replace(&mut tile.image, image);
-                let _ = window.drop_image(old);
+                self.tiles.insert(
+                    (col, row),
+                    CachedTile {
+                        col,
+                        row,
+                        buf,
+                        image,
+                        last_used: generation,
+                    },
+                );
             }
         }
 
-        self.tiles
-            .iter()
-            .map(|tile| PaintTile {
-                x: tile.x,
-                y: tile.y,
-                w: tile.w,
-                h: tile.h,
-                image: Arc::clone(&tile.image),
-            })
-            .collect()
+        let mut out = Vec::with_capacity(((col1 - col0 + 1) * (row1 - row0 + 1)) as usize);
+        for row in row0..=row1 {
+            for col in col0..=col1 {
+                let Some(tile) = self.tiles.get_mut(&(col, row)) else {
+                    continue;
+                };
+                tile.last_used = generation;
+                let tx0 = col * TILE_SIZE as i64;
+                let ty0 = row * TILE_SIZE as i64;
+                let (lx, ly, lw, lh) = logical_rect_for_local_output_rect(
+                    tx0, ty0, TILE_SIZE, TILE_SIZE, p.paint_w, p.paint_h, out_w, out_h,
+                );
+                out.push(PaintTile {
+                    x: (lx as f64 + p.pan_x) as f32,
+                    y: (ly as f64 + p.pan_y) as f32,
+                    w: lw,
+                    h: lh,
+                    image: Arc::clone(&tile.image),
+                });
+            }
+        }
+
+        while self.tiles.len() > MAX_CACHED_TILES {
+            let Some(oldest_key) = self
+                .tiles
+                .iter()
+                .min_by_key(|(_, tile)| tile.last_used)
+                .map(|(key, _)| *key)
+            else {
+                break;
+            };
+            if let Some(tile) = self.tiles.remove(&oldest_key) {
+                let _ = window.drop_image(tile.image);
+            }
+        }
+
+        out
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1098,8 +1176,8 @@ impl ViewportCompositor {
         p: &CompositeParams,
         out_w: u32,
         out_h: u32,
-        tx: u32,
-        ty: u32,
+        tx: i64,
+        ty: i64,
         tw: u32,
         th: u32,
         buf: &mut [u8],
@@ -1178,17 +1256,21 @@ impl ViewportCompositor {
             max_by = max_by.max(by);
         }
         let (rx, ry, rw, rh) = region;
-        let region_x0 = tx.saturating_add(rx);
-        let region_y0 = ty.saturating_add(ry);
-        let region_x1 = region_x0.saturating_add(rw).min(tx + tw);
-        let region_y1 = region_y0.saturating_add(rh).min(ty + th);
-        let x0 = (min_bx.floor() as isize).clamp(region_x0 as isize, region_x1 as isize) as usize;
-        let y0 = (min_by.floor() as isize).clamp(region_y0 as isize, region_y1 as isize) as usize;
-        let x1 = (max_bx.ceil() as isize).clamp(region_x0 as isize, region_x1 as isize) as usize;
-        let y1 = (max_by.ceil() as isize).clamp(region_y0 as isize, region_y1 as isize) as usize;
+        let region_x0 = tx.saturating_add(rx as i64);
+        let region_y0 = ty.saturating_add(ry as i64);
+        let region_x1 = region_x0.saturating_add(rw as i64).min(tx + tw as i64);
+        let region_y1 = region_y0.saturating_add(rh as i64).min(ty + th as i64);
+        let x0 = (min_bx.floor() as i64).clamp(region_x0, region_x1);
+        let y0 = (min_by.floor() as i64).clamp(region_y0, region_y1);
+        let x1 = (max_bx.ceil() as i64).clamp(region_x0, region_x1);
+        let y1 = (max_by.ceil() as i64).clamp(region_y0, region_y1);
         if x0 >= x1 || y0 >= y1 {
             return;
         }
+        let x0 = x0 as usize;
+        let y0 = y0 as usize;
+        let x1 = x1 as usize;
+        let y1 = y1 as usize;
 
         // Select filter tier & optional mip level for crisp downscaling
         let effective_scale = z * dpr_x.max(dpr_y);
@@ -1243,6 +1325,8 @@ impl ViewportCompositor {
         let dcx_dy = (rot_sin * inv_z) * inv_dpr_y;
         let dcy_dy = (rot_cos * inv_z) * inv_dpr_y;
 
+        let tx_us = tx as isize;
+        let ty_us = ty as isize;
         let start_lx = (x0 as f64 + 0.5) * inv_dpr_x - center_x;
         let start_ly = (y0 as f64 + 0.5) * inv_dpr_y - center_y;
         let mut row_cx = (start_lx * rot_cos + start_ly * rot_sin) * inv_z + half_cw;
@@ -1251,7 +1335,7 @@ impl ViewportCompositor {
         for by in y0..y1 {
             let mut cx = row_cx;
             let mut cy = row_cy;
-            let row_off = (by - ty as usize) * row_bytes;
+            let row_off = (by as isize - ty_us) as usize * row_bytes;
 
             for bx in x0..x1 {
                 let mut col = [backdrop_bgra[0], backdrop_bgra[1], backdrop_bgra[2]];
@@ -1343,7 +1427,7 @@ impl ViewportCompositor {
                     col = [border_bgra[0], border_bgra[1], border_bgra[2]];
                 }
 
-                let dst = row_off + (bx - tx as usize) * 4;
+                let dst = row_off + (bx as isize - tx_us) as usize * 4;
                 buf[dst] = col[0];
                 buf[dst + 1] = col[1];
                 buf[dst + 2] = col[2];
@@ -1860,6 +1944,76 @@ mod tests {
             true,
         );
         assert_eq!(src.mips.len(), 2);
+    }
+
+    #[test]
+    fn local_tile_range_tracks_pan_without_rescaling_tiles() {
+        let mut p = CompositeParams {
+            paint_w: 1024.0,
+            paint_h: 768.0,
+            scale_factor: 1.0,
+            canvas_w: 2048,
+            canvas_h: 1536,
+            zoom: 1.0,
+            pan_x: 0.0,
+            pan_y: 0.0,
+            rotation_deg: 0.0,
+            show_pixel_grid: false,
+            filter_mode: 1,
+            is_dark: false,
+            dark_canvas_rgb: 0,
+        };
+        assert_eq!(visible_local_tile_range(&p, 1024, 768), Some((0, 0, 3, 2)));
+
+        // Panning shifts which local tiles are visible, including negative
+        // local coordinates, without changing the local 256px tile grid.
+        p.pan_x = 300.0;
+        p.pan_y = -100.0;
+        assert_eq!(visible_local_tile_range(&p, 1024, 768), Some((-2, 0, 2, 3)));
+
+        p.pan_x = 512.0;
+        p.pan_y = 256.0;
+        assert_eq!(
+            visible_local_tile_range(&p, 1024, 768),
+            Some((-2, -1, 1, 1))
+        );
+    }
+
+    #[test]
+    fn dirty_local_output_rect_keeps_signed_coordinates_for_cache_updates() {
+        let p = CompositeParams {
+            paint_w: 512.0,
+            paint_h: 512.0,
+            scale_factor: 1.0,
+            canvas_w: 1024,
+            canvas_h: 1024,
+            zoom: 1.0,
+            pan_x: 900.0,
+            pan_y: 900.0,
+            rotation_deg: 0.0,
+            show_pixel_grid: false,
+            filter_mode: 1,
+            is_dark: false,
+            dark_canvas_rgb: 0,
+        };
+        let local = CompositeParams {
+            pan_x: 0.0,
+            pan_y: 0.0,
+            ..p
+        };
+        let full = dirty_local_output_rect(&local, 512, 512, 0, 0, 1024, 1024).unwrap();
+        let shifted = dirty_local_output_rect(&p, 512, 512, 0, 0, 1024, 1024).unwrap();
+        // The dirty canvas rectangle maps through pan in output space, while
+        // local rasterization itself stays anchored at pan == 0.
+        assert_ne!(full, shifted);
+        assert!(full.0 <= -4 && full.2 >= 516);
+        assert!(shifted.0 > 300 && shifted.2 > 1400);
+        assert_eq!(dirty_local_output_rect(&p, 512, 512, 0, 0, 0, 10), None);
+        assert!(logical_rect_for_output_rect(0, 0, 256, 256, 512.0, 512.0, 512, 512).0 == 0.0);
+        assert_eq!(
+            logical_rect_for_local_output_rect(-256, -256, 256, 256, 512.0, 512.0, 512, 512),
+            (-256.0, -256.0, 256.0, 256.0)
+        );
     }
 
     #[test]

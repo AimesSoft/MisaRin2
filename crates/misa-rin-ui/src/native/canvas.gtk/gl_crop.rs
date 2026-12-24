@@ -12,13 +12,12 @@ pub(super) fn next_canvas_backdrop_class() -> String {
     )
 }
 
-pub(super) fn canvas_backdrop_rgb(rgb: u32, is_dark: bool) -> (u8, u8, u8) {
-    if is_dark {
-        let g = (rgb & 0xFF) as u8;
-        (g, g, g)
-    } else {
-        (236, 236, 239)
-    }
+pub(super) fn canvas_backdrop_rgb(rgb: u32, _is_dark: bool) -> (u8, u8, u8) {
+    (
+        ((rgb >> 16) & 0xFF) as u8,
+        ((rgb >> 8) & 0xFF) as u8,
+        (rgb & 0xFF) as u8,
+    )
 }
 
 pub(super) fn canvas_backdrop_css(class_name: &str, rgb: u32, is_dark: bool) -> String {
@@ -118,12 +117,9 @@ pub(super) fn desired_gl_area_rect(
     };
 
     let (x0, y0, x1, y1) = match (paper_visible, cursor_rect) {
-        (true, Some((cx0, cy0, cx1, cy1))) => (
-            px0.min(cx0),
-            py0.min(cy0),
-            px1.max(cx1),
-            py1.max(cy1),
-        ),
+        (true, Some((cx0, cy0, cx1, cy1))) => {
+            (px0.min(cx0), py0.min(cy0), px1.max(cx1), py1.max(cy1))
+        }
         (true, None) => (px0, py0, px1, py1),
         (false, Some((cx0, cy0, cx1, cy1))) => (cx0, cy0, cx1, cy1),
         (false, None) => return (r, r, 1, 1),
@@ -269,9 +265,9 @@ mod backdrop_tests {
     fn backdrop_css_uses_theme_and_canvas_color_with_its_class() {
         let dark = canvas_backdrop_css("misarin-canvas-backdrop-7", 0x123456, true);
         assert!(dark.contains(".misarin-canvas-backdrop-7 {"));
-        assert!(dark.contains("rgb(86, 86, 86)"));
+        assert!(dark.contains("rgb(18, 52, 86)"));
 
-        let light = canvas_backdrop_css("misarin-canvas-backdrop-8", 0x123456, false);
+        let light = canvas_backdrop_css("misarin-canvas-backdrop-8", 0xECECEF, false);
         assert!(light.contains(".misarin-canvas-backdrop-8 {"));
         assert!(light.contains("rgb(236, 236, 239)"));
     }

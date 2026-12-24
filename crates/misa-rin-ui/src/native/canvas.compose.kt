@@ -46,6 +46,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.KeyEventType
@@ -1439,6 +1440,72 @@ private fun neutralGrayArgb(v: Int): Int {
     return (0xFF shl 24) or (c shl 16) or (c shl 8) or c
 }
 
+private data class CanvasChrome(
+    val backdrop: Int,
+    val paperBorder: Int,
+    val rulerBg: Int,
+    val rulerBorder: Int,
+    val rulerMajor: Int,
+    val rulerMinor: Int,
+    val rulerText: Int,
+) {
+    companion object {
+        private fun gray(v: Int): Int = neutralGrayArgb(v)
+
+        private fun mix(a: Int, b: Int, t: Double): Int {
+            fun channel(shift: Int): Int {
+                val x = (a ushr shift) and 0xFF
+                val y = (b ushr shift) and 0xFF
+                return (x + (y - x) * t).roundToInt().coerceIn(0, 255)
+            }
+            return (0xFF shl 24) or (channel(16) shl 16) or (channel(8) shl 8) or channel(0)
+        }
+
+        fun neutral(dark: Boolean, canvasGray: Int, rulerGray: Int): CanvasChrome = if (dark) {
+            CanvasChrome(
+                backdrop = gray(canvasGray),
+                paperBorder = gray(canvasGray + 46),
+                rulerBg = gray(rulerGray),
+                rulerBorder = gray(rulerGray + 36),
+                rulerMajor = gray(rulerGray + 64),
+                rulerMinor = gray(rulerGray + 30),
+                rulerText = gray(rulerGray + 128),
+            )
+        } else {
+            CanvasChrome(
+                backdrop = 0xFFECECEF.toInt(),
+                paperBorder = 0xFFBCBCC6.toInt(),
+                rulerBg = 0xFFE5E5E9.toInt(),
+                rulerBorder = 0xFFBCBCC6.toInt(),
+                rulerMajor = 0xFF8E8E98.toInt(),
+                rulerMinor = 0xFFB8B8C2.toInt(),
+                rulerText = 0xFF52525C.toInt(),
+            )
+        }
+
+        fun fromTheme(theme: Theme): CanvasChrome {
+            val panel = theme.role("surface.panel").toArgb()
+            val accent = theme.role("accent").toArgb()
+            val border = theme.role("control.border").toArgb()
+            val textPrimary = theme.role("text.primary").toArgb()
+            val text = theme.role("text.secondary").toArgb()
+            val dark = theme.dark
+            val backdrop = mix(panel, accent, if (dark) 0.06 else 0.05)
+            val paperBorder = mix(border, text, 0.15)
+            val rulerBg = mix(panel, textPrimary, if (dark) 0.12 else 0.07)
+            return CanvasChrome(
+                backdrop = backdrop,
+                paperBorder = paperBorder,
+                rulerBg = rulerBg,
+                rulerBorder = paperBorder,
+                rulerMajor = mix(rulerBg, text, 0.55),
+                rulerMinor = mix(rulerBg, paperBorder, 0.82),
+                rulerText = text,
+            )
+        }
+    }
+}
+
 @Composable
 fun NativeContent(props: Props, actions: Actions, theme: Theme) {
     val holder = remember { CanvasSurfaceHolder() }
@@ -1462,7 +1529,12 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
     val cornerFontPx = with(density) { 8.dp.toPx() }
     val darkCanvasGray = interpolateNeutralGray(props.darkBrightness, intArrayOf(0x14, 0x1E, 0x28, 0x34, 0x3C))
     val darkRulerGray = interpolateNeutralGray(props.darkBrightness, intArrayOf(0x1C, 0x27, 0x32, 0x3F, 0x48))
-    val rulerTextArgb = if (theme.dark) neutralGrayArgb((darkRulerGray + 128).coerceAtMost(255)) else 0xFF52525C.toInt()
+    val chrome = if (props.systemDynamicColor) {
+        CanvasChrome.fromTheme(theme)
+    } else {
+        CanvasChrome.neutral(theme.dark, darkCanvasGray, darkRulerGray)
+    }
+    val rulerTextArgb = chrome.rulerText
     val rulerPaint = remember(rulerFontPx, rulerTextArgb) {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
             typeface = Typeface.MONOSPACE
@@ -3003,7 +3075,7 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
         val _tick = frameCounter
         viewSize = IntSize(size.width.toInt().coerceAtLeast(1), size.height.toInt().coerceAtLeast(1))
 
-        val backdrop = if (theme.dark) neutralGrayColor(darkCanvasGray) else Color(0xFFECECEF)
+        val backdrop = Color(chrome.backdrop)
         drawRect(color = backdrop, size = size)
 
         val ov = holder.overlay
@@ -3090,7 +3162,7 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
                     }
                 }
                 drawRect(
-                    color = if (theme.dark) neutralGrayColor((darkCanvasGray + 46).coerceAtMost(255)) else Color(0xFFBCBCC6),
+                    color = Color(chrome.paperBorder),
                     topLeft = Offset.Zero,
                     size = Size(cw, ch),
                     style = Stroke(width = 1f / z),
@@ -3944,10 +4016,10 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
 
         // 18dp Studio Darkroom Pixel Rulers (top + left + "px" corner + hover indicator hairlines)
         if (size.width > rulerPx && size.height > rulerPx) {
-            val rulerBg = if (theme.dark) neutralGrayColor(darkRulerGray) else Color(0xFFE5E5E9)
-            val rulerBorder = if (theme.dark) neutralGrayColor((darkRulerGray + 36).coerceAtMost(255)) else Color(0xFFBCBCC6)
-            val majorTick = if (theme.dark) neutralGrayColor((darkRulerGray + 64).coerceAtMost(255)) else Color(0xFF8E8E98)
-            val minorTick = if (theme.dark) neutralGrayColor((darkRulerGray + 30).coerceAtMost(255)) else Color(0xFFB8B8C2)
+            val rulerBg = Color(chrome.rulerBg)
+            val rulerBorder = Color(chrome.rulerBorder)
+            val majorTick = Color(chrome.rulerMajor)
+            val minorTick = Color(chrome.rulerMinor)
             val indicatorColor = if (theme.dark) Color(0xF0FFFFFF) else Color(0xEB111115)
             val step = selectRulerStep(ov.zoom, d)
             val subCount = if (step >= 4.0) (if (step.toInt() % 4 == 0) 4 else 5) else 1

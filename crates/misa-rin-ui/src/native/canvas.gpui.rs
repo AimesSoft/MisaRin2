@@ -40,6 +40,112 @@ use compositor::{CompositeParams, SourceCanvasCache, ViewportCompositor};
 use overlay_model::OverlayData;
 
 pub(self) const RULER_SIZE: f64 = 18.0;
+
+/// Resolved chrome colors for the painter viewport and its rulers.
+///
+/// When system dynamic color is disabled these reproduce the historical
+/// neutral grayscale formula exactly. When enabled they follow the active
+/// Bern theme roles so the canvas stage matches the surrounding shell.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(self) struct CanvasChrome {
+    pub(self) backdrop: [u8; 3],
+    pub(self) paper_border: [u8; 3],
+    pub(self) ruler_bg: [u8; 3],
+    pub(self) ruler_border: [u8; 3],
+    pub(self) ruler_major: [u8; 3],
+    pub(self) ruler_minor: [u8; 3],
+    pub(self) ruler_text: [u8; 3],
+}
+
+impl CanvasChrome {
+    pub(self) fn backdrop_rgb(&self) -> u32 {
+        rgb24(self.backdrop)
+    }
+
+    pub(self) fn paper_border_rgb(&self) -> u32 {
+        rgb24(self.paper_border)
+    }
+
+    fn neutral(is_dark: bool) -> Self {
+        if is_dark {
+            let canvas = (native_bridge::dark_canvas_bg_rgb() & 0xFF) as u8;
+            let ruler = (native_bridge::dark_ruler_bg_rgb() & 0xFF) as u8;
+            let border = canvas.saturating_add(46);
+            let gray = |v: u8| [v, v, v];
+            Self {
+                backdrop: gray(canvas),
+                paper_border: gray(border),
+                ruler_bg: gray(ruler),
+                ruler_border: gray(ruler.saturating_add(36)),
+                ruler_major: gray(ruler.saturating_add(64)),
+                ruler_minor: gray(ruler.saturating_add(30)),
+                ruler_text: gray(ruler.saturating_add(128)),
+            }
+        } else {
+            Self {
+                backdrop: [236, 236, 239],
+                paper_border: [188, 188, 198],
+                ruler_bg: [229, 229, 233],
+                ruler_border: [188, 188, 198],
+                ruler_major: [142, 142, 152],
+                ruler_minor: [184, 184, 194],
+                ruler_text: [82, 82, 92],
+            }
+        }
+    }
+
+    fn from_theme(theme: &Theme) -> Self {
+        let surface = rgba_to_rgb(theme.surface);
+        let accent = rgba_to_rgb(theme.accent);
+        let border = rgba_to_rgb(theme.border);
+        let text_primary = rgba_to_rgb(theme.text_primary);
+        let text_secondary = rgba_to_rgb(theme.text_secondary);
+        // GPUI's generated Theme exposes the core roles only; approximate the
+        // elevated panel color used by the surrounding chrome.
+        let panel = mix_rgb(surface, text_primary, if theme.dark { 0.06 } else { 0.045 });
+        // The raw canvas role is the window background (near black in dark
+        // dynamic palettes). Build a slightly tinted canvas from the panel
+        // tone, and keep rulers one visible elevation step lighter/darker.
+        let backdrop = mix_rgb(panel, accent, if theme.dark { 0.06 } else { 0.05 });
+        let paper_border = mix_rgb(border, text_secondary, 0.15);
+        let ruler_bg = mix_rgb(panel, text_primary, if theme.dark { 0.12 } else { 0.07 });
+        let ruler_major = mix_rgb(ruler_bg, text_secondary, 0.55);
+        let ruler_minor = mix_rgb(ruler_bg, paper_border, 0.82);
+        Self {
+            backdrop,
+            paper_border,
+            ruler_bg,
+            ruler_border: paper_border,
+            ruler_major,
+            ruler_minor,
+            ruler_text: text_secondary,
+        }
+    }
+}
+
+fn rgb24(rgb: [u8; 3]) -> u32 {
+    ((rgb[0] as u32) << 16) | ((rgb[1] as u32) << 8) | rgb[2] as u32
+}
+
+fn rgba_to_rgb(color: gpui::Rgba) -> [u8; 3] {
+    let channel = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    [channel(color.r), channel(color.g), channel(color.b)]
+}
+
+fn mix_rgb(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
+    let t = t.clamp(0.0, 1.0);
+    let channel = |x: u8, y: u8| {
+        (x as f32 + (y as f32 - x as f32) * t)
+            .round()
+            .clamp(0.0, 255.0) as u8
+    };
+    [
+        channel(a[0], b[0]),
+        channel(a[1], b[1]),
+        channel(a[2], b[2]),
+    ]
+}
+
 const CARET_BLINK_INTERVAL: Duration = Duration::from_millis(530);
 const MARCHING_ANTS_INTERVAL: Duration = Duration::from_millis(33);
 const SCROLL_SETTLE_DELAY: Duration = Duration::from_millis(120);
@@ -347,8 +453,7 @@ pub(self) struct CanvasState {
     pub(self) stylus_pressure_enabled: bool,
     pub(self) block_ui_touch_while_drawing: bool,
     pub(self) is_dark: bool,
-    last_dark_canvas_rgb: u32,
-    last_dark_ruler_rgb: u32,
+    chrome: CanvasChrome,
 
     pub(self) space_pressed: bool,
     modifiers: u32,
@@ -435,8 +540,7 @@ impl CanvasState {
             stylus_pressure_enabled: true,
             block_ui_touch_while_drawing: true,
             is_dark: true,
-            last_dark_canvas_rgb: 0x282828,
-            last_dark_ruler_rgb: 0x323232,
+            chrome: CanvasChrome::neutral(true),
             space_pressed: false,
             modifiers: 0,
             active_button: None,
@@ -797,31 +901,20 @@ impl CanvasState {
     }
 
     pub(self) fn ruler_colors(&self) -> ([f32; 3], [f32; 3], [f32; 3], [f32; 3], [f32; 3]) {
-        let ruler_rgb = native_bridge::dark_ruler_bg_rgb();
-        let rv = (ruler_rgb & 0xFF) as f32;
-        let d_bg = rv / 255.0;
-        let d_bd = (rv + 36.0).min(255.0) / 255.0;
-        let d_mj = (rv + 64.0).min(255.0) / 255.0;
-        let d_mn = (rv + 30.0).min(255.0) / 255.0;
-        let d_tx = (rv + 128.0).min(255.0) / 255.0;
-
-        if self.is_dark {
-            (
-                [d_bg, d_bg, d_bg],
-                [d_bd, d_bd, d_bd],
-                [d_mj, d_mj, d_mj],
-                [d_mn, d_mn, d_mn],
-                [d_tx, d_tx, d_tx],
-            )
-        } else {
-            (
-                [229.0 / 255.0, 229.0 / 255.0, 233.0 / 255.0],
-                [188.0 / 255.0, 188.0 / 255.0, 198.0 / 255.0],
-                [142.0 / 255.0, 142.0 / 255.0, 152.0 / 255.0],
-                [184.0 / 255.0, 184.0 / 255.0, 194.0 / 255.0],
-                [82.0 / 255.0, 82.0 / 255.0, 92.0 / 255.0],
-            )
-        }
+        let f = |c: [u8; 3]| {
+            [
+                c[0] as f32 / 255.0,
+                c[1] as f32 / 255.0,
+                c[2] as f32 / 255.0,
+            ]
+        };
+        (
+            f(self.chrome.ruler_bg),
+            f(self.chrome.ruler_border),
+            f(self.chrome.ruler_major),
+            f(self.chrome.ruler_minor),
+            f(self.chrome.ruler_text),
+        )
     }
 
     pub(self) fn ruler_indicator_view_pos(&self, vw: f64, vh: f64) -> Option<(f64, f64)> {
@@ -996,6 +1089,11 @@ impl CanvasState {
         // document revision; only force a lightweight viewport sync when view
         // props (zoom/rotation) changed directly.
         self.sync_from_bridge(false);
+        self.chrome = if props.system_dynamic_color {
+            CanvasChrome::from_theme(theme)
+        } else {
+            CanvasChrome::neutral(self.is_dark)
+        };
         if view_prop_changed {
             self.sync_viewport_if_dirty(true);
         }
@@ -1091,10 +1189,6 @@ impl CanvasState {
         let prev_dims = (self.canvas_width, self.canvas_height);
         let bridge_rev_changed =
             rev != self.last_bridge_rev && (self.last_bridge_rev != 0 || self.overlay.is_some());
-        let cur_canvas_rgb = native_bridge::dark_canvas_bg_rgb();
-        let cur_ruler_rgb = native_bridge::dark_ruler_bg_rgb();
-        self.last_dark_canvas_rgb = cur_canvas_rgb;
-        self.last_dark_ruler_rgb = cur_ruler_rgb;
 
         if self.source.pull_dirty_if_needed() {
             self.canvas_width = self.source.width.max(1);
@@ -1556,7 +1650,8 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                     show_pixel_grid: show_grid,
                     filter_mode: st.canvas_filter_mode,
                     is_dark: st.is_dark,
-                    dark_canvas_rgb: native_bridge::dark_canvas_bg_rgb(),
+                    backdrop_rgb: st.chrome.backdrop_rgb(),
+                    paper_border_rgb: st.chrome.paper_border_rgb(),
                 };
                 let CanvasState {
                     ref mut source,

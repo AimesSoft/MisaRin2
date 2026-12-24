@@ -1,10 +1,9 @@
 use super::overlay_model::OverlayData;
-use super::{CanvasState, ResolvedCursor, RULER_SIZE, VectorCursorKind};
+use super::{CanvasChrome, CanvasState, RULER_SIZE, ResolvedCursor, VectorCursorKind};
 use bern_gpui::gpui::{
     self, Bounds, ContentMask, Corners, FillOptions, FillRule, Hsla, LineCap, LineJoin,
     PathBuilder, PathStyle, Pixels, Point, Rgba, StrokeOptions, Window, fill, point, px, size,
 };
-use misa_rin_core::native_bridge;
 use std::sync::Arc;
 
 #[inline]
@@ -154,12 +153,7 @@ fn stroke_dashed_polyline(
     }
 }
 
-fn fill_polygon(
-    window: &mut Window,
-    origin: Point<Pixels>,
-    pts: &[(f64, f64)],
-    color: Hsla,
-) {
+fn fill_polygon(window: &mut Window, origin: Point<Pixels>, pts: &[(f64, f64)], color: Hsla) {
     if pts.len() < 3 {
         return;
     }
@@ -261,19 +255,24 @@ pub(super) fn paint_vector_overlays_and_cursor(
         size(px(paint_w as f32), px(paint_h as f32)),
     );
 
-    window.with_content_mask(Some(ContentMask { bounds: paint_bounds }), |window| {
-        if let Some(ref ov) = st.overlay {
-            paint_overlay_layers(st, ov, origin, vw, vh, window);
-        }
-        if let ResolvedCursor::Vector {
-            kind,
-            pos: (vx, vy),
-            diameter,
-        } = cursor
-        {
-            paint_canvas_cursor(kind, vx, vy, diameter, origin, window);
-        }
-    });
+    window.with_content_mask(
+        Some(ContentMask {
+            bounds: paint_bounds,
+        }),
+        |window| {
+            if let Some(ref ov) = st.overlay {
+                paint_overlay_layers(st, ov, origin, vw, vh, window);
+            }
+            if let ResolvedCursor::Vector {
+                kind,
+                pos: (vx, vy),
+                diameter,
+            } = cursor
+            {
+                paint_canvas_cursor(kind, vx, vy, diameter, origin, window);
+            }
+        },
+    );
 }
 
 fn paint_overlay_layers(
@@ -357,7 +356,15 @@ fn paint_overlay_layers(
         }
         if let Some((ax, ay)) = ov.symmetry_axis {
             let (vx, vy) = st.canvas_to_view(ax, ay, vw, vh);
-            stroke_circle(window, origin, vx, vy, 5.0, 2.6, rgba(0.04, 0.06, 0.09, 0.35));
+            stroke_circle(
+                window,
+                origin,
+                vx,
+                vy,
+                5.0,
+                2.6,
+                rgba(0.04, 0.06, 0.09, 0.35),
+            );
             stroke_circle(
                 window,
                 origin,
@@ -368,8 +375,28 @@ fn paint_overlay_layers(
                 rgba(56.0 / 255.0, 189.0 / 255.0, 248.0 / 255.0, 0.92),
             );
             let cyan = rgba(56.0 / 255.0, 189.0 / 255.0, 248.0 / 255.0, 0.92);
-            stroke_line(window, origin, vx - 3.0, vy, vx + 3.0, vy, 1.25, LineCap::Butt, cyan);
-            stroke_line(window, origin, vx, vy - 3.0, vx, vy + 3.0, 1.25, LineCap::Butt, cyan);
+            stroke_line(
+                window,
+                origin,
+                vx - 3.0,
+                vy,
+                vx + 3.0,
+                vy,
+                1.25,
+                LineCap::Butt,
+                cyan,
+            );
+            stroke_line(
+                window,
+                origin,
+                vx,
+                vy - 3.0,
+                vx,
+                vy + 3.0,
+                1.25,
+                LineCap::Butt,
+                cyan,
+            );
         }
     }
 
@@ -647,7 +674,15 @@ fn paint_overlay_layers(
             let (vx, vy) = st.canvas_to_view(hx, hy, vw, vh);
             if is_rot {
                 fill_circle(window, origin, vx, vy, 6.0, rgba(1.0, 1.0, 1.0, 1.0));
-                stroke_circle(window, origin, vx, vy, 6.0, 1.5, rgba(0.16, 0.52, 0.98, 1.0));
+                stroke_circle(
+                    window,
+                    origin,
+                    vx,
+                    vy,
+                    6.0,
+                    1.5,
+                    rgba(0.16, 0.52, 0.98, 1.0),
+                );
             } else {
                 fill_and_stroke_square(
                     window,
@@ -678,8 +713,24 @@ fn paint_overlay_layers(
             let ry = (yx - cx).hypot(yy - cy);
             let rz = (zx - cx).hypot(zy - cy);
             let ring_r = 24.0_f64.max(rx.max(ry.max(rz)));
-            stroke_circle(window, origin, cx, cy, ring_r, 2.8, rgba(0.04, 0.04, 0.06, 0.45));
-            stroke_circle(window, origin, cx, cy, ring_r, 1.25, rgba(1.0, 1.0, 1.0, 0.35));
+            stroke_circle(
+                window,
+                origin,
+                cx,
+                cy,
+                ring_r,
+                2.8,
+                rgba(0.04, 0.04, 0.06, 0.45),
+            );
+            stroke_circle(
+                window,
+                origin,
+                cx,
+                cy,
+                ring_r,
+                1.25,
+                rgba(1.0, 1.0, 1.0, 0.35),
+            );
         }
 
         let axes = [
@@ -718,7 +769,11 @@ fn paint_overlay_layers(
             let dx = ex - cx;
             let dy = ey - cy;
             let len = dx.hypot(dy);
-            let (ux, uy) = if len > 1e-3 { (dx / len, dy / len) } else { (1.0, 0.0) };
+            let (ux, uy) = if len > 1e-3 {
+                (dx / len, dy / len)
+            } else {
+                (1.0, 0.0)
+            };
             let (nx, ny) = (-uy, ux);
 
             if is_scale {
@@ -728,7 +783,16 @@ fn paint_overlay_layers(
                 } else {
                     rgba(0.05, 0.05, 0.08, 0.95)
                 };
-                fill_and_stroke_square(window, origin, ex, ey, hs, rgba(r, g, b, alpha), border_c, 1.4);
+                fill_and_stroke_square(
+                    window,
+                    origin,
+                    ex,
+                    ey,
+                    hs,
+                    rgba(r, g, b, alpha),
+                    border_c,
+                    1.4,
+                );
             } else if is_translate {
                 let ah_len = if is_active { 13.0 } else { 10.5 };
                 let ah_hw = if is_active { 5.8 } else { 4.6 };
@@ -804,7 +868,15 @@ fn paint_overlay_layers(
         );
         for &(vx, vy) in &pts {
             fill_circle(window, origin, vx, vy, 3.8, rgba(1.0, 1.0, 1.0, 1.0));
-            stroke_circle(window, origin, vx, vy, 3.8, 1.4, rgba(0.98, 0.48, 0.18, 1.0));
+            stroke_circle(
+                window,
+                origin,
+                vx,
+                vy,
+                3.8,
+                1.4,
+                rgba(0.98, 0.48, 0.18, 1.0),
+            );
         }
     }
     if ov.curve_pen.active || ov.curve_pen.placing || !ov.curve_pen.preview_points.is_empty() {
@@ -882,7 +954,15 @@ fn paint_overlay_layers(
         }
         for pt in [anchor_v, end_v].into_iter().flatten() {
             fill_circle(window, origin, pt.0, pt.1, 4.5, rgba(1.0, 1.0, 1.0, 1.0));
-            stroke_circle(window, origin, pt.0, pt.1, 4.5, 1.6, rgba(0.98, 0.48, 0.18, 1.0));
+            stroke_circle(
+                window,
+                origin,
+                pt.0,
+                pt.1,
+                4.5,
+                1.6,
+                rgba(0.98, 0.48, 0.18, 1.0),
+            );
         }
     }
 
@@ -958,7 +1038,15 @@ fn paint_overlay_layers(
                     rgba(ps_r, ps_g, ps_b, 0.85),
                 );
                 fill_circle(window, origin, hx, hy, 3.2, rgba(1.0, 1.0, 1.0, 1.0));
-                stroke_circle(window, origin, hx, hy, 3.2, 1.3, rgba(ps_r, ps_g, ps_b, 1.0));
+                stroke_circle(
+                    window,
+                    origin,
+                    hx,
+                    hy,
+                    3.2,
+                    1.3,
+                    rgba(ps_r, ps_g, ps_b, 1.0),
+                );
             }
         }
 
@@ -993,14 +1081,50 @@ fn paint_overlay_layers(
             let (hx, hy) = st.canvas_to_view(hcx, hcy, vw, vh);
             match ov.vector_pen.hover_kind.as_str() {
                 "close" => {
-                    stroke_circle(window, origin, hx, hy, 7.5, 1.8, rgba(ps_r, ps_g, ps_b, 1.0));
+                    stroke_circle(
+                        window,
+                        origin,
+                        hx,
+                        hy,
+                        7.5,
+                        1.8,
+                        rgba(ps_r, ps_g, ps_b, 1.0),
+                    );
                 }
                 "add" => {
                     fill_circle(window, origin, hx, hy, 4.5, rgba(1.0, 1.0, 1.0, 1.0));
-                    stroke_circle(window, origin, hx, hy, 4.5, 1.3, rgba(ps_r, ps_g, ps_b, 1.0));
+                    stroke_circle(
+                        window,
+                        origin,
+                        hx,
+                        hy,
+                        4.5,
+                        1.3,
+                        rgba(ps_r, ps_g, ps_b, 1.0),
+                    );
                     let blue = rgba(ps_r, ps_g, ps_b, 1.0);
-                    stroke_line(window, origin, hx - 2.2, hy, hx + 2.2, hy, 1.2, LineCap::Round, blue);
-                    stroke_line(window, origin, hx, hy - 2.2, hx, hy + 2.2, 1.2, LineCap::Round, blue);
+                    stroke_line(
+                        window,
+                        origin,
+                        hx - 2.2,
+                        hy,
+                        hx + 2.2,
+                        hy,
+                        1.2,
+                        LineCap::Round,
+                        blue,
+                    );
+                    stroke_line(
+                        window,
+                        origin,
+                        hx,
+                        hy - 2.2,
+                        hx,
+                        hy + 2.2,
+                        1.2,
+                        LineCap::Round,
+                        blue,
+                    );
                 }
                 "delete" => {
                     stroke_circle(
@@ -1026,7 +1150,15 @@ fn paint_overlay_layers(
                 }
                 "select" => {
                     fill_circle(window, origin, hx, hy, 6.5, rgba(ps_r, ps_g, ps_b, 0.28));
-                    stroke_circle(window, origin, hx, hy, 6.5, 1.2, rgba(ps_r, ps_g, ps_b, 0.85));
+                    stroke_circle(
+                        window,
+                        origin,
+                        hx,
+                        hy,
+                        6.5,
+                        1.2,
+                        rgba(ps_r, ps_g, ps_b, 0.85),
+                    );
                 }
                 _ => {}
             }
@@ -1340,12 +1472,36 @@ fn paint_canvas_cursor(
             let outer_r = r + 1.0;
             let inner_r = (r - 1.0).max(0.0);
 
-            stroke_circle(window, origin, vx, vy, outer_r, 1.0, rgba(1.0, 1.0, 1.0, 0.96));
+            stroke_circle(
+                window,
+                origin,
+                vx,
+                vy,
+                outer_r,
+                1.0,
+                rgba(1.0, 1.0, 1.0, 0.96),
+            );
             stroke_circle(window, origin, vx, vy, r, 1.0, rgba(0.0, 0.0, 0.0, 0.96));
             if inner_r > 0.5 {
-                stroke_circle(window, origin, vx, vy, inner_r, 1.0, rgba(1.0, 1.0, 1.0, 0.96));
+                stroke_circle(
+                    window,
+                    origin,
+                    vx,
+                    vy,
+                    inner_r,
+                    1.0,
+                    rgba(1.0, 1.0, 1.0, 0.96),
+                );
             } else {
-                fill_rect(window, origin, vx - 0.5, vy - 0.5, 1.0, 1.0, rgba(1.0, 1.0, 1.0, 0.96));
+                fill_rect(
+                    window,
+                    origin,
+                    vx - 0.5,
+                    vy - 0.5,
+                    1.0,
+                    1.0,
+                    rgba(1.0, 1.0, 1.0, 0.96),
+                );
             }
         }
         VectorCursorKind::Crosshair => {
@@ -1355,10 +1511,50 @@ fn paint_canvas_cursor(
                 (rgba(0.0, 0.0, 0.0, 0.78), 2.5_f32),
                 (rgba(1.0, 1.0, 1.0, 0.96), 1.1_f32),
             ] {
-                stroke_line(window, origin, vx - arm, vy, vx - gap, vy, w, LineCap::Butt, color);
-                stroke_line(window, origin, vx + gap, vy, vx + arm, vy, w, LineCap::Butt, color);
-                stroke_line(window, origin, vx, vy - arm, vx, vy - gap, w, LineCap::Butt, color);
-                stroke_line(window, origin, vx, vy + gap, vx, vy + arm, w, LineCap::Butt, color);
+                stroke_line(
+                    window,
+                    origin,
+                    vx - arm,
+                    vy,
+                    vx - gap,
+                    vy,
+                    w,
+                    LineCap::Butt,
+                    color,
+                );
+                stroke_line(
+                    window,
+                    origin,
+                    vx + gap,
+                    vy,
+                    vx + arm,
+                    vy,
+                    w,
+                    LineCap::Butt,
+                    color,
+                );
+                stroke_line(
+                    window,
+                    origin,
+                    vx,
+                    vy - arm,
+                    vx,
+                    vy - gap,
+                    w,
+                    LineCap::Butt,
+                    color,
+                );
+                stroke_line(
+                    window,
+                    origin,
+                    vx,
+                    vy + gap,
+                    vx,
+                    vy + arm,
+                    w,
+                    LineCap::Butt,
+                    color,
+                );
             }
             fill_circle(window, origin, vx, vy, 1.25, rgba(1.0, 1.0, 1.0, 0.96));
         }
@@ -1404,19 +1600,45 @@ fn micro_glyph_3x5(ch: u8) -> [u8; 5] {
 /// 5x7 pixel glyphs for the horizontal top-ruler numerals and corner label.
 fn ruler_glyph_5x7(ch: u8) -> [u8; 7] {
     match ch {
-        b'0' => [0b01110, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b01110],
-        b'1' => [0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110],
-        b'2' => [0b01110, 0b10001, 0b00001, 0b00010, 0b00100, 0b01000, 0b11111],
-        b'3' => [0b11110, 0b00001, 0b00001, 0b01110, 0b00001, 0b00001, 0b11110],
-        b'4' => [0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010],
-        b'5' => [0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110],
-        b'6' => [0b00110, 0b01000, 0b10000, 0b11110, 0b10001, 0b10001, 0b01110],
-        b'7' => [0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000],
-        b'8' => [0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110],
-        b'9' => [0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00010, 0b01100],
-        b'-' => [0b00000, 0b00000, 0b00000, 0b11111, 0b00000, 0b00000, 0b00000],
-        b'p' => [0b00000, 0b00000, 0b11110, 0b10001, 0b11110, 0b10000, 0b10000],
-        b'x' => [0b00000, 0b00000, 0b10001, 0b01010, 0b00100, 0b01010, 0b10001],
+        b'0' => [
+            0b01110, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b01110,
+        ],
+        b'1' => [
+            0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110,
+        ],
+        b'2' => [
+            0b01110, 0b10001, 0b00001, 0b00010, 0b00100, 0b01000, 0b11111,
+        ],
+        b'3' => [
+            0b11110, 0b00001, 0b00001, 0b01110, 0b00001, 0b00001, 0b11110,
+        ],
+        b'4' => [
+            0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010,
+        ],
+        b'5' => [
+            0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110,
+        ],
+        b'6' => [
+            0b00110, 0b01000, 0b10000, 0b11110, 0b10001, 0b10001, 0b01110,
+        ],
+        b'7' => [
+            0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000,
+        ],
+        b'8' => [
+            0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110,
+        ],
+        b'9' => [
+            0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00010, 0b01100,
+        ],
+        b'-' => [
+            0b00000, 0b00000, 0b00000, 0b11111, 0b00000, 0b00000, 0b00000,
+        ],
+        b'p' => [
+            0b00000, 0b00000, 0b11110, 0b10001, 0b11110, 0b10000, 0b10000,
+        ],
+        b'x' => [
+            0b00000, 0b00000, 0b10001, 0b01010, 0b00100, 0b01010, 0b10001,
+        ],
         _ => [0; 7],
     }
 }
@@ -1504,14 +1726,7 @@ impl RasterRgb {
         self.fill_rect(x0, y0, (x1 - x0).max(1), (y1 - y0).max(1), color);
     }
 
-    fn draw_text(
-        &mut self,
-        x: i32,
-        y: i32,
-        text: &str,
-        color: [u8; 4],
-        scale: f64,
-    ) {
+    fn draw_text(&mut self, x: i32, y: i32, text: &str, color: [u8; 4], scale: f64) {
         let s = ruler_glyph_scale(scale);
         let mut cursor_x = x;
         for byte in text.bytes() {
@@ -1542,7 +1757,7 @@ pub(super) struct RulerCacheKey {
     pan_y_bits: u64,
     canvas_w: u32,
     canvas_h: u32,
-    ruler_rgb: u32,
+    chrome: CanvasChrome,
     is_dark: bool,
     mirror_preview: bool,
 }
@@ -1576,15 +1791,7 @@ fn build_ruler_images(
     // Top strip (including the 18x18 corner box).
     let mut top = RasterRgb::new(top_w, top_h, bg);
     let top_glyph_s = ruler_glyph_scale(top_scale);
-    top.fill_logical(
-        RULER_SIZE,
-        0.0,
-        paint_w,
-        RULER_SIZE,
-        bg,
-        top_scale,
-        0.0,
-    );
+    top.fill_logical(RULER_SIZE, 0.0, paint_w, RULER_SIZE, bg, top_scale, 0.0);
     let origin_x = RULER_SIZE + paint_w * 0.5 + st.pan_x - st.canvas_width as f64 * 0.5 * z;
     let min_cx = (RULER_SIZE - origin_x) / z;
     let max_cx = (vw - origin_x) / z;
@@ -1628,15 +1835,7 @@ fn build_ruler_images(
         }
         cx_val += step;
     }
-    top.fill_logical(
-        RULER_SIZE - 1.0,
-        0.0,
-        1.0,
-        RULER_SIZE,
-        bd,
-        top_scale,
-        0.0,
-    );
+    top.fill_logical(RULER_SIZE - 1.0, 0.0, 1.0, RULER_SIZE, bd, top_scale, 0.0);
     top.fill_logical(0.0, RULER_SIZE - 1.0, vw, 1.0, bd, top_scale, 0.0);
     let corner_inner = ((RULER_SIZE - 1.0) * top_scale).round() as i32;
     let px_w = 11 * top_glyph_s;
@@ -1645,11 +1844,8 @@ fn build_ruler_images(
         let px_x = ((corner_inner - px_w) / 2).max(0);
         let px_y = ((corner_inner - px_h) / 2 - top_glyph_s).max(0);
         top.draw_text(
-            px_x,
-            px_y,
-            "px", // bern-ignore-l10n
-            tx,
-            top_scale,
+            px_x, px_y, "px", // bern-ignore-l10n
+            tx, top_scale,
         );
     }
 
@@ -1721,8 +1917,8 @@ fn build_ruler_images(
         RULER_SIZE,
     );
 
-    let top_image = bern_gpui::bgra_render_image(top_w, top_h, top.buf)
-        .expect("top ruler strip is non-empty");
+    let top_image =
+        bern_gpui::bgra_render_image(top_w, top_h, top.buf).expect("top ruler strip is non-empty");
     let left_image = bern_gpui::bgra_render_image(left_w, left_h, left.buf)
         .expect("left ruler strip is non-empty");
     (top_image, left_image)
@@ -1743,7 +1939,6 @@ pub(super) fn paint_rulers(
     let scale = (f64::from(window.scale_factor())).max(1.0);
     let (top_w, top_h, _) = ruler_strip_layout(vw, RULER_SIZE, scale);
     let (left_w, left_h, _) = ruler_strip_layout(RULER_SIZE, paint_h, scale);
-    let ruler_rgb = native_bridge::dark_ruler_bg_rgb();
     let key = RulerCacheKey {
         top_w,
         top_h,
@@ -1757,7 +1952,7 @@ pub(super) fn paint_rulers(
         pan_y_bits: st.pan_y.to_bits(),
         canvas_w: st.canvas_width,
         canvas_h: st.canvas_height,
-        ruler_rgb,
+        chrome: st.chrome,
         is_dark: st.is_dark,
         mirror_preview: st.mirror_preview,
     };
@@ -1775,19 +1970,9 @@ pub(super) fn paint_rulers(
         st.ruler_cache_key = Some(key);
     }
 
-    let top_bounds = Bounds::new(
-        origin,
-        size(px(vw as f32), px(RULER_SIZE as f32)),
-    );
+    let top_bounds = Bounds::new(origin, size(px(vw as f32), px(RULER_SIZE as f32)));
     if let Some(image) = st.ruler_top_image.as_ref().map(Arc::clone) {
-        let _ = window.paint_image(
-            top_bounds,
-            top_bounds,
-            Corners::default(),
-            image,
-            0,
-            false,
-        );
+        let _ = window.paint_image(top_bounds, top_bounds, Corners::default(), image, 0, false);
     }
     let left_bounds = Bounds::new(
         win_pt(origin, 0.0, RULER_SIZE),

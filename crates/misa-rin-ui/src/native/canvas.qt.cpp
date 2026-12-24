@@ -552,6 +552,86 @@ public:
     int reportedGraphicsApi = -1;
 };
 
+struct CanvasChrome {
+    QColor backdrop;
+    QColor paperBorder;
+    QColor rulerBg;
+    QColor rulerBorder;
+    QColor rulerMajor;
+    QColor rulerMinor;
+    QColor rulerText;
+
+    bool operator==(CanvasChrome const& other) const {
+        return backdrop == other.backdrop &&
+            paperBorder == other.paperBorder &&
+            rulerBg == other.rulerBg &&
+            rulerBorder == other.rulerBorder &&
+            rulerMajor == other.rulerMajor &&
+            rulerMinor == other.rulerMinor &&
+            rulerText == other.rulerText;
+    }
+    bool operator!=(CanvasChrome const& other) const { return !(*this == other); }
+
+    static QColor role(Theme const& theme, char const* name) {
+        QColor c = theme.role(name);
+        c.setAlpha(255);
+        return c;
+    }
+
+    static QColor mix(QColor const& a, QColor const& b, double t) {
+        auto channel = [t](int x, int y) {
+            return static_cast<int>(std::lround(x + (y - x) * t));
+        };
+        return QColor(
+            std::clamp(channel(a.red(), b.red()), 0, 255),
+            std::clamp(channel(a.green(), b.green()), 0, 255),
+            std::clamp(channel(a.blue(), b.blue()), 0, 255),
+            255
+        );
+    }
+
+    static CanvasChrome FromTheme(Theme const& theme) {
+        CanvasChrome c;
+        QColor panel = role(theme, "surface.panel");
+        QColor accent = role(theme, "accent");
+        QColor border = role(theme, "control.border");
+        bool dark = theme.is_dark();
+        c.backdrop = mix(panel, accent, dark ? 0.06 : 0.05);
+        c.paperBorder = mix(border, role(theme, "text.secondary"), 0.15);
+        c.rulerBg = mix(panel, role(theme, "text.primary"), dark ? 0.12 : 0.07);
+        c.rulerBorder = c.paperBorder;
+        c.rulerText = role(theme, "text.secondary");
+        c.rulerMajor = mix(c.rulerBg, c.rulerText, 0.55);
+        c.rulerMinor = mix(c.rulerBg, c.paperBorder, 0.82);
+        return c;
+    }
+
+    static CanvasChrome Neutral(bool dark) {
+        CanvasChrome c;
+        if (dark) {
+            int canvas = static_cast<int>(misarin_bridge_dark_canvas_bg_rgb() & 0xFFu);
+            int ruler = static_cast<int>(misarin_bridge_dark_ruler_bg_rgb() & 0xFFu);
+            auto gray = [](int v) { return QColor(v, v, v, 255); };
+            c.backdrop = gray(canvas);
+            c.paperBorder = gray(std::min(255, canvas + 46));
+            c.rulerBg = gray(ruler);
+            c.rulerBorder = gray(std::min(255, ruler + 36));
+            c.rulerMajor = gray(std::min(255, ruler + 64));
+            c.rulerMinor = gray(std::min(255, ruler + 30));
+            c.rulerText = gray(std::min(255, ruler + 128));
+        } else {
+            c.backdrop = QColor(236, 236, 239, 255);
+            c.paperBorder = QColor(188, 188, 198, 255);
+            c.rulerBg = QColor(229, 229, 233, 255);
+            c.rulerBorder = QColor(188, 188, 198, 255);
+            c.rulerMajor = QColor(142, 142, 152, 255);
+            c.rulerMinor = QColor(184, 184, 194, 255);
+            c.rulerText = QColor(82, 82, 92, 255);
+        }
+        return c;
+    }
+};
+
 class SpaceKeyFilter final : public QObject {
 public:
     explicit SpaceKeyFilter(CanvasSurfaceItem* owner, QObject* parent = nullptr)
@@ -802,6 +882,7 @@ public:
 
     void SyncProps(
         bool dark,
+        CanvasChrome const& chrome,
         int64_t cw,
         int64_t ch,
         double pz,
@@ -820,6 +901,10 @@ public:
         bool dirty = (m_lastPropRevision == -1);
         if (dark != m_isDark) {
             m_isDark = dark;
+            dirty = true;
+        }
+        if (chrome != m_chrome) {
+            m_chrome = chrome;
             dirty = true;
         }
         if (touchDraw != m_touchDrawingEnabled) {
@@ -1222,7 +1307,7 @@ public:
         }
     }
 
-    void SyncRulerLayersIfDirty(double vw, double vh, uint32_t darkRulerRgb) {
+    void SyncRulerLayersIfDirty(double vw, double vh, CanvasChrome const& chrome) {
         if (m_cpuFallbackActive) return;
         bool show = m_showRulers && vw > kRulerSize && vh > kRulerSize;
         if (!show) {
@@ -1240,7 +1325,7 @@ public:
             (m_canvasWidth != m_lastRulerCw) ||
             (m_canvasHeight != m_lastRulerCh) ||
             (m_isDark != m_lastRulerDark) ||
-            (darkRulerRgb != m_lastRulerRgb);
+            (chrome != m_lastRulerChrome);
 
         bool topDirty = commonChanged ||
             (m_mirrorPreview != m_lastRulerMirror) ||
@@ -1272,7 +1357,7 @@ public:
             m_lastRulerCh = m_canvasHeight;
             m_lastRulerDark = m_isDark;
             m_lastRulerMirror = m_mirrorPreview;
-            m_lastRulerRgb = darkRulerRgb;
+            m_lastRulerChrome = chrome;
             m_lastRulerHoverX = hoverXRounded;
             m_lastRulerHoverY = hoverYRounded;
         }
@@ -1339,11 +1424,6 @@ public:
         m_currentCaretAlpha = ComputeCaretBlinkAlpha(nowMs, caretTrans);
         m_lastRenderedCaretAlpha = m_currentCaretAlpha;
 
-        uint32_t darkCanvasRgb = misarin_bridge_dark_canvas_bg_rgb();
-        uint32_t darkRulerRgb = misarin_bridge_dark_ruler_bg_rgb();
-        m_lastDarkCanvasRgb = darkCanvasRgb;
-        m_lastDarkRulerRgb = darkRulerRgb;
-
         // Materialize lazy mipmap level on GUI thread only when zoom-out actually needs it
         double dpr = window() ? std::max(1.0, window()->effectiveDevicePixelRatio()) : 1.0;
         double effectiveScale = std::max(0.05, m_zoom) * dpr;
@@ -1369,7 +1449,7 @@ public:
                 m_cpuFallbackItem->update();
             }
         } else {
-            SyncRulerLayersIfDirty(vw, vh, darkRulerRgb);
+            SyncRulerLayersIfDirty(vw, vh, m_chrome);
             SyncOverlayLayerIfDirty(vw, vh);
         }
     }
@@ -1475,10 +1555,7 @@ public:
         double const z = std::max(0.05, m_zoom);
 
         // 1. Backdrop rect
-        int canvasGray = static_cast<int>(m_lastDarkCanvasRgb & 0xFFu);
-        QColor backdrop = m_isDark
-            ? QColor(canvasGray, canvasGray, canvasGray, 255)
-            : QColor(236, 236, 239, 255);
+        QColor backdrop = m_chrome.backdrop;
         root->bgNode->setRect(0.0, 0.0, vw, vh);
         root->bgNode->setColor(backdrop);
 
@@ -1694,10 +1771,7 @@ public:
 
         // 8. Crisp 1px canvas outline border (4 thin rects in canvas world space)
         {
-            int frameG = std::min(255, canvasGray + 46);
-            QColor frameCol = m_isDark
-                ? QColor(frameG, frameG, frameG, 255)
-                : QColor(188, 188, 198, 255);
+            QColor frameCol = m_chrome.paperBorder;
             double t = 1.0 / z;
             root->borderNodes[0]->setRect(QRectF(0.0, 0.0, cw, t));
             root->borderNodes[1]->setRect(QRectF(0.0, ch - t, cw, t));
@@ -1813,16 +1887,11 @@ public:
         int subCount = (step >= 4.0) ? ((static_cast<int>(step) % 4 == 0) ? 4 : 5) : 1;
         double subStep = step / static_cast<double>(subCount);
 
-        int rv = static_cast<int>(m_lastDarkRulerRgb & 0xFFu);
-        QColor bgCol = m_isDark ? QColor(rv, rv, rv, 255) : QColor(229, 229, 233, 255);
-        QColor borderCol = m_isDark ? QColor(std::min(255, rv + 36), std::min(255, rv + 36), std::min(255, rv + 36), 255)
-                                    : QColor(188, 188, 198, 255);
-        QColor majorCol = m_isDark ? QColor(std::min(255, rv + 64), std::min(255, rv + 64), std::min(255, rv + 64), 255)
-                                   : QColor(142, 142, 152, 255);
-        QColor minorCol = m_isDark ? QColor(std::min(255, rv + 30), std::min(255, rv + 30), std::min(255, rv + 30), 255)
-                                   : QColor(184, 184, 194, 255);
-        QColor textCol = m_isDark ? QColor(std::min(255, rv + 128), std::min(255, rv + 128), std::min(255, rv + 128), 255)
-                                  : QColor(82, 82, 92, 255);
+        QColor bgCol = m_chrome.rulerBg;
+        QColor borderCol = m_chrome.rulerBorder;
+        QColor majorCol = m_chrome.rulerMajor;
+        QColor minorCol = m_chrome.rulerMinor;
+        QColor textCol = m_chrome.rulerText;
 
         QFont rulerFont(QStringLiteral("monospace"));
         rulerFont.setStyleHint(QFont::Monospace);
@@ -1896,16 +1965,11 @@ public:
         int subCount = (step >= 4.0) ? ((static_cast<int>(step) % 4 == 0) ? 4 : 5) : 1;
         double subStep = step / static_cast<double>(subCount);
 
-        int rv = static_cast<int>(m_lastDarkRulerRgb & 0xFFu);
-        QColor bgCol = m_isDark ? QColor(rv, rv, rv, 255) : QColor(229, 229, 233, 255);
-        QColor borderCol = m_isDark ? QColor(std::min(255, rv + 36), std::min(255, rv + 36), std::min(255, rv + 36), 255)
-                                    : QColor(188, 188, 198, 255);
-        QColor majorCol = m_isDark ? QColor(std::min(255, rv + 64), std::min(255, rv + 64), std::min(255, rv + 64), 255)
-                                   : QColor(142, 142, 152, 255);
-        QColor minorCol = m_isDark ? QColor(std::min(255, rv + 30), std::min(255, rv + 30), std::min(255, rv + 30), 255)
-                                   : QColor(184, 184, 194, 255);
-        QColor textCol = m_isDark ? QColor(std::min(255, rv + 128), std::min(255, rv + 128), std::min(255, rv + 128), 255)
-                                  : QColor(82, 82, 92, 255);
+        QColor bgCol = m_chrome.rulerBg;
+        QColor borderCol = m_chrome.rulerBorder;
+        QColor majorCol = m_chrome.rulerMajor;
+        QColor minorCol = m_chrome.rulerMinor;
+        QColor textCol = m_chrome.rulerText;
 
         QFont rulerFont(QStringLiteral("monospace"));
         rulerFont.setStyleHint(QFont::Monospace);
@@ -1977,11 +2041,6 @@ public:
         m_currentCaretAlpha = ComputeCaretBlinkAlpha(NowMs(), caretTrans);
         m_lastRenderedCaretAlpha = m_currentCaretAlpha;
 
-        uint32_t darkCanvasRgb = misarin_bridge_dark_canvas_bg_rgb();
-        uint32_t darkRulerRgb = misarin_bridge_dark_ruler_bg_rgb();
-        m_lastDarkCanvasRgb = darkCanvasRgb;
-        m_lastDarkRulerRgb = darkRulerRgb;
-
         double r = EffectiveRulerSize();
         double paintW = std::max(1.0, vw - r);
         double paintH = std::max(1.0, vh - r);
@@ -1991,10 +2050,7 @@ public:
         double dpr = window() ? std::max(1.0, window()->effectiveDevicePixelRatio()) : 1.0;
 
         // 1. Darkroom / light surround backdrop
-        int canvasGray = static_cast<int>(darkCanvasRgb & 0xFFu);
-        QColor backdrop = m_isDark
-            ? QColor(canvasGray, canvasGray, canvasGray, 255)
-            : QColor(236, 236, 239, 255);
+        QColor backdrop = m_chrome.backdrop;
         painter->fillRect(QRectF(0.0, 0.0, vw, vh), backdrop);
 
         // 2. Paintable area (clipped right/below rulers)
@@ -2096,10 +2152,7 @@ public:
 
         // Crisp 1px canvas outline border
         {
-            int frameG = std::min(255, canvasGray + 46);
-            QColor frameCol = m_isDark
-                ? QColor(frameG, frameG, frameG, 255)
-                : QColor(188, 188, 198, 255);
+            QColor frameCol = m_chrome.paperBorder;
             painter->setRenderHint(QPainter::Antialiasing, std::fabs(std::fmod(m_rotationDeg, 90.0)) > 0.05);
             painter->setPen(QPen(frameCol, 1.0 / z));
             painter->setBrush(Qt::NoBrush);
@@ -2115,7 +2168,7 @@ public:
         painter->restore(); // leave paintable clip
 
         // 4. Rulers + live hover hairlines
-        DrawRulers(painter, vw, vh, darkRulerRgb);
+        DrawRulers(painter, vw, vh);
 
         // 5. Optional lightweight FPS badge when perf overlay is enabled
         DrawPerfOverlayBadge(painter, vw, vh);
@@ -3403,16 +3456,12 @@ private:
         uint64_t vpRev = misarin_bridge_viewport_revision();
         uint64_t pixRev = misarin_bridge_pixel_revision();
         uint64_t ovRev = misarin_bridge_overlay_revision();
-        uint32_t curCanvasRgb = misarin_bridge_dark_canvas_bg_rgb();
-        uint32_t curRulerRgb = misarin_bridge_dark_ruler_bg_rgb();
 
         if (vpRev != m_lastViewportRev ||
             pixRev != m_lastPixelRev ||
             ovRev != m_lastOverlayRev ||
             !m_hasSyncedOverlay ||
-            (m_canvasImage.isNull() && !m_triedInitialPixelPull) ||
-            curCanvasRgb != m_lastDarkCanvasRgb ||
-            curRulerRgb != m_lastDarkRulerRgb) {
+            (m_canvasImage.isNull() && !m_triedInitialPixelPull)) {
             needPaint = true;
         }
 
@@ -4690,7 +4739,7 @@ private:
         return 8000.0;
     }
 
-    void DrawRulers(QPainter* p, double vw, double vh, uint32_t rulerRgb) const {
+    void DrawRulers(QPainter* p, double vw, double vh) const {
         if (!m_showRulers || vw <= kRulerSize || vh <= kRulerSize) return;
         double r = kRulerSize;
         double paintW = vw - r;
@@ -4700,16 +4749,11 @@ private:
         int subCount = (step >= 4.0) ? ((static_cast<int>(step) % 4 == 0) ? 4 : 5) : 1;
         double subStep = step / static_cast<double>(subCount);
 
-        int rv = static_cast<int>(rulerRgb & 0xFFu);
-        QColor bgCol = m_isDark ? QColor(rv, rv, rv, 255) : QColor(229, 229, 233, 255);
-        QColor borderCol = m_isDark ? QColor(std::min(255, rv + 36), std::min(255, rv + 36), std::min(255, rv + 36), 255)
-                                    : QColor(188, 188, 198, 255);
-        QColor majorCol = m_isDark ? QColor(std::min(255, rv + 64), std::min(255, rv + 64), std::min(255, rv + 64), 255)
-                                   : QColor(142, 142, 152, 255);
-        QColor minorCol = m_isDark ? QColor(std::min(255, rv + 30), std::min(255, rv + 30), std::min(255, rv + 30), 255)
-                                   : QColor(184, 184, 194, 255);
-        QColor textCol = m_isDark ? QColor(std::min(255, rv + 128), std::min(255, rv + 128), std::min(255, rv + 128), 255)
-                                  : QColor(82, 82, 92, 255);
+        QColor bgCol = m_chrome.rulerBg;
+        QColor borderCol = m_chrome.rulerBorder;
+        QColor majorCol = m_chrome.rulerMajor;
+        QColor minorCol = m_chrome.rulerMinor;
+        QColor textCol = m_chrome.rulerText;
 
         QFont rulerFont(QStringLiteral("monospace"));
         rulerFont.setStyleHint(QFont::Monospace);
@@ -5585,7 +5629,7 @@ private:
     uint32_t m_lastRulerCh = 0;
     bool m_lastRulerDark = true;
     bool m_lastRulerMirror = false;
-    uint32_t m_lastRulerRgb = 0;
+    CanvasChrome m_lastRulerChrome;
     int m_lastRulerHoverX = -999999;
     int m_lastRulerHoverY = -999999;
 
@@ -5629,6 +5673,7 @@ private:
 
     // Reactive props & theme state
     bool m_isDark = true;
+    CanvasChrome m_chrome = CanvasChrome::Neutral(true);
     int64_t m_lastPropRevision = -1;
     double m_lastPropZoom = -1.0;
     double m_lastPropRot = -9999.0;
@@ -5658,8 +5703,6 @@ private:
     bool m_mirrorPreview = false;
     bool m_bridgeIsSpraying = false;
     bool m_perfOverlayEnabled = false;
-    uint32_t m_lastDarkCanvasRgb = 0x282828;
-    uint32_t m_lastDarkRulerRgb = 0x323232;
 
     // Gestures & smooth damped wheel zoom
     double m_pendingPanDx = 0.0;
@@ -5844,8 +5887,12 @@ inline QQuickItem* build(Props const& props, Actions const& actions, Theme const
 
     bern::Reactive::Run([weak = QPointer<CanvasSurfaceItem>(item), props, theme]() {
         if (!weak) return;
+        CanvasChrome chrome = props.system_dynamic_color()
+            ? CanvasChrome::FromTheme(theme)
+            : CanvasChrome::Neutral(theme.is_dark());
         weak->SyncProps(
             theme.is_dark(),
+            chrome,
             props.canvas_width(),
             props.canvas_height(),
             props.zoom(),

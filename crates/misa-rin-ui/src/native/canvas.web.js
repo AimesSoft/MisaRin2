@@ -226,6 +226,100 @@ function rgbFloatsFromPacked(rgb, delta = 0) {
   return [r, g, b];
 }
 
+function packRgb(r, g, b) {
+  return ((clamp(Math.round(r), 0, 255) << 16) |
+    (clamp(Math.round(g), 0, 255) << 8) |
+    clamp(Math.round(b), 0, 255)) >>> 0;
+}
+
+function mixPackedRgb(a, b, t) {
+  const chan = (shift) => {
+    const x = (a >>> shift) & 0xff;
+    const y = (b >>> shift) & 0xff;
+    return x + (y - x) * t;
+  };
+  return packRgb(chan(16), chan(8), chan(0));
+}
+
+function parseCssColorPacked(value, fallback) {
+  if (typeof value === "number" && Number.isFinite(value)) return value >>> 0;
+  const text = String(value || "").trim();
+  if (!text) return fallback;
+  const hex = /^#([0-9a-f]{3,8})$/i.exec(text);
+  if (hex) {
+    let h = hex[1];
+    if (h.length === 3 || h.length === 4) h = h.slice(0, 3).split("").map((c) => c + c).join("");
+    if (h.length >= 6) {
+      return parseInt(h.slice(0, 6), 16) >>> 0;
+    }
+  }
+  const fn = /^rgba?\(([^)]+)\)$/i.exec(text);
+  if (fn) {
+    const parts = fn[1].split(/[\s,/]+/).filter(Boolean);
+    if (parts.length >= 3) {
+      const channel = (part) => part.endsWith("%") ? parseFloat(part) * 2.55 : parseFloat(part);
+      const r = channel(parts[0]);
+      const g = channel(parts[1]);
+      const b = channel(parts[2]);
+      if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) return packRgb(r, g, b);
+    }
+  }
+  return fallback;
+}
+
+function neutralCanvasChrome(isDark, darkCanvasRgb, darkRulerRgb) {
+  if (isDark) {
+    const cv = darkCanvasRgb & 0xff;
+    const rv = darkRulerRgb & 0xff;
+    return {
+      backdrop: packRgb(cv, cv, cv),
+      paperBorder: packRgb(cv + 46, cv + 46, cv + 46),
+      rulerBg: packRgb(rv, rv, rv),
+      rulerBorder: packRgb(rv + 36, rv + 36, rv + 36),
+      rulerMajor: packRgb(rv + 64, rv + 64, rv + 64),
+      rulerMinor: packRgb(rv + 30, rv + 30, rv + 30),
+      rulerText: packRgb(rv + 128, rv + 128, rv + 128),
+    };
+  }
+  return {
+    backdrop: 0xececef,
+    paperBorder: 0xbcbcc6,
+    rulerBg: 0xe5e5e9,
+    rulerBorder: 0xbcbcc6,
+    rulerMajor: 0x8e8e98,
+    rulerMinor: 0xb8b8c2,
+    rulerText: 0x52525c,
+  };
+}
+
+function themeCanvasChrome(theme) {
+  const dark = Boolean(theme.dark());
+  const panel = parseCssColorPacked(theme.role("surface.panel"), 0x1e1f25);
+  const accent = parseCssColorPacked(theme.role("accent"), 0xb6c4ff);
+  const border = parseCssColorPacked(theme.role("control.border"), 0x444444);
+  const textPrimary = parseCssColorPacked(theme.role("text.primary"), 0xe3e1e9);
+  const text = parseCssColorPacked(theme.role("text.secondary"), 0xc6c6d0);
+  const backdrop = mixPackedRgb(panel, accent, dark ? 0.06 : 0.05);
+  const paperBorder = mixPackedRgb(border, text, 0.15);
+  const rulerBg = mixPackedRgb(panel, textPrimary, dark ? 0.12 : 0.07);
+  return {
+    backdrop,
+    paperBorder,
+    rulerBg,
+    rulerBorder: paperBorder,
+    rulerMajor: mixPackedRgb(rulerBg, text, 0.55),
+    rulerMinor: mixPackedRgb(rulerBg, paperBorder, 0.82),
+    rulerText: text,
+  };
+}
+
+function sameCanvasChrome(a, b) {
+  return Boolean(a && b && a.backdrop === b.backdrop && a.paperBorder === b.paperBorder &&
+    a.rulerBg === b.rulerBg && a.rulerBorder === b.rulerBorder &&
+    a.rulerMajor === b.rulerMajor && a.rulerMinor === b.rulerMinor &&
+    a.rulerText === b.rulerText);
+}
+
 const SVG_NS = "http://www.w3.org/2000/svg";
 
 const WEBGL2_VERT_SRC = `#version 300 es
@@ -734,6 +828,8 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
     isDark: true,
     darkCanvasBgRgb: 0x282828,
     darkRulerBgRgb: 0x323232,
+    systemDynamicColor: false,
+    dynamicChrome: null,
     effectInitialized: false,
     lastDarkBrightness: null,
 
@@ -1675,11 +1771,17 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
   // Drawing Routines
   // ===========================================================================
 
+  function currentCanvasChrome() {
+    if (state.systemDynamicColor && state.dynamicChrome) return state.dynamicChrome;
+    return neutralCanvasChrome(state.isDark, state.darkCanvasBgRgb, state.darkRulerBgRgb);
+  }
+
   function ensureRulerCache(vw, vh) {
     if (!topRulerCtx || !leftRulerCtx) return false;
     const dpr = state.dpr;
     const z = Math.max(0.05, state.zoom);
-    const key = `${vw}|${vh}|${dpr}|${z}|${state.panX}|${state.panY}|${state.canvasW}|${state.canvasH}|${state.mirrorPreview ? 1 : 0}|${state.isDark ? 1 : 0}|${state.darkRulerBgRgb}`;
+    const chrome = currentCanvasChrome();
+    const key = `${vw}|${vh}|${dpr}|${z}|${state.panX}|${state.panY}|${state.canvasW}|${state.canvasH}|${state.mirrorPreview ? 1 : 0}|${chrome.rulerBg}|${chrome.rulerBorder}|${chrome.rulerMajor}|${chrome.rulerMinor}|${chrome.rulerText}`;
     if (key === rulerCacheKey) return true;
     rulerCacheKey = key;
 
@@ -1689,21 +1791,11 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
     const subCount = step >= 4 ? (Math.round(step) % 4 === 0 ? 4 : 5) : 1;
     const subStep = step / subCount;
 
-    const bgCss = state.isDark
-      ? rgbCssFromPacked(state.darkRulerBgRgb, 0)
-      : "rgb(229, 229, 233)";
-    const bdCss = state.isDark
-      ? rgbCssFromPacked(state.darkRulerBgRgb, 36)
-      : "rgb(188, 188, 198)";
-    const mjCss = state.isDark
-      ? rgbCssFromPacked(state.darkRulerBgRgb, 64)
-      : "rgb(142, 142, 152)";
-    const mnCss = state.isDark
-      ? rgbCssFromPacked(state.darkRulerBgRgb, 30)
-      : "rgb(184, 184, 194)";
-    const txCss = state.isDark
-      ? rgbCssFromPacked(state.darkRulerBgRgb, 128)
-      : "rgb(82, 82, 92)";
+    const bgCss = rgbCssFromPacked(chrome.rulerBg, 0);
+    const bdCss = rgbCssFromPacked(chrome.rulerBorder, 0);
+    const mjCss = rgbCssFromPacked(chrome.rulerMajor, 0);
+    const mnCss = rgbCssFromPacked(chrome.rulerMinor, 0);
+    const txCss = rgbCssFromPacked(chrome.rulerText, 0);
 
     const originX = RULER_SIZE + paintW * 0.5 + state.panX - state.canvasW * 0.5 * z;
     const originY = RULER_SIZE + paintH * 0.5 + state.panY - state.canvasH * 0.5 * z;
@@ -2818,12 +2910,9 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
       glState.texFilterMode = FILTER_TIER_NEAREST;
     }
 
-    const [bgR, bgG, bgB] = state.isDark
-      ? rgbFloatsFromPacked(state.darkCanvasBgRgb, 0)
-      : [236 / 255, 236 / 255, 239 / 255];
-    const [bdR, bdG, bdB] = state.isDark
-      ? rgbFloatsFromPacked(state.darkCanvasBgRgb, 46)
-      : [188 / 255, 188 / 255, 198 / 255];
+    const chrome = currentCanvasChrome();
+    const [bgR, bgG, bgB] = rgbFloatsFromPacked(chrome.backdrop, 0);
+    const [bdR, bdG, bdB] = rgbFloatsFromPacked(chrome.paperBorder, 0);
     const showGrid =
       state.showPixelGrid ||
       state.propShowPixelGrid ||
@@ -2884,9 +2973,7 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
     ctx2d.setTransform(dpr, 0, 0, dpr, 0, 0);
 
     // 1. Neutral darkroom / light backdrop
-    ctx2d.fillStyle = state.isDark
-      ? rgbCssFromPacked(state.darkCanvasBgRgb, 0)
-      : "rgb(236, 236, 239)";
+    ctx2d.fillStyle = rgbCssFromPacked(currentCanvasChrome().backdrop, 0);
     ctx2d.fillRect(0, 0, vw, vh);
 
     const r = rulerSize();
@@ -2995,9 +3082,7 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
     ctx2d.restore(); // end canvas clip
 
     // Crisp 1px canvas border
-    ctx2d.strokeStyle = state.isDark
-      ? rgbCssFromPacked(state.darkCanvasBgRgb, 46)
-      : "rgb(188, 188, 198)";
+    ctx2d.strokeStyle = rgbCssFromPacked(currentCanvasChrome().paperBorder, 0);
     ctx2d.lineWidth = 1 / z;
     ctx2d.strokeRect(0, 0, cw, ch);
 
@@ -4636,6 +4721,20 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
     const darkChanged = nextDark !== state.isDark;
     state.isDark = nextDark;
 
+    const dynamicColor = Boolean(props.systemDynamicColor());
+    let chromeChanged = false;
+    if (dynamicColor !== state.systemDynamicColor) {
+      state.systemDynamicColor = dynamicColor;
+      chromeChanged = true;
+    }
+    if (dynamicColor) {
+      const nextChrome = themeCanvasChrome(theme);
+      if (!sameCanvasChrome(nextChrome, state.dynamicChrome)) {
+        state.dynamicChrome = nextChrome;
+        chromeChanged = true;
+      }
+    }
+
     const cw = Number(props.canvasWidth());
     const ch = Number(props.canvasHeight());
     let dimsChanged = false;
@@ -4729,6 +4828,7 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
     if (
       firstRun ||
       darkChanged ||
+      chromeChanged ||
       dimsChanged ||
       viewPropChanged ||
       gridChanged ||
@@ -4738,8 +4838,8 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
     ) {
       state.needsGlDraw = true;
     }
-    if (firstRun || darkChanged || dimsChanged || viewPropChanged || mirrorChanged) {
-      if (darkChanged) rulerCacheKey = "";
+    if (firstRun || darkChanged || chromeChanged || dimsChanged || viewPropChanged || mirrorChanged) {
+      if (darkChanged || chromeChanged) rulerCacheKey = "";
       state.needsOverlayDraw = true;
       updateCompositorCursorAndHairlines();
     }

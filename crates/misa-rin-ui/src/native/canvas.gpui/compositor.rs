@@ -719,6 +719,7 @@ const TILE_SIZE: u32 = 256;
 /// edge column on every swing, while still capping CPU+GPU cache memory.
 const MAX_CACHED_TILES: usize = 64;
 
+#[cfg(test)]
 fn mark_dirty_tile_flags(
     flags: &mut [bool],
     cols: u32,
@@ -772,6 +773,8 @@ pub(super) fn composite_output_dimensions(
 /// paint-area coordinates using the effective per-axis output scale.
 /// Width/height are derived from adjacent `f32` boundaries so neighboring tiles
 /// share an exact seam under fractional HiDPI or `MAX_COMPOSITE_DIM` capping.
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
 pub(super) fn logical_rect_for_output_rect(
     x: u32,
     y: u32,
@@ -782,12 +785,16 @@ pub(super) fn logical_rect_for_output_rect(
     out_w: u32,
     out_h: u32,
 ) -> (f32, f32, f32, f32) {
-    logical_rect_for_local_output_rect(x as i64, y as i64, w, h, paint_w, paint_h, out_w, out_h)
+    logical_rect_for_local_output_rect(
+        x as i64, y as i64, w, h, paint_w, paint_h, out_w, out_h, 0.0, 0.0,
+    )
 }
 
-/// Map a signed local-output rectangle (local output pixels are independent of
-/// pan; the pan translation is applied afterwards) into logical paint-space
-/// coordinates. Adjacent tile edges share exact f32 boundaries.
+/// Map a signed local-output rectangle plus pan translation into screen-space
+/// logical paint coordinates. Adding `pan_x` / `pan_y` in `f64` before casting
+/// tile boundaries to `f32` ensures adjacent tiles share bit-identical edges
+/// with zero 1-ULP hairline seams.
+#[allow(clippy::too_many_arguments)]
 fn logical_rect_for_local_output_rect(
     x: i64,
     y: i64,
@@ -797,13 +804,15 @@ fn logical_rect_for_local_output_rect(
     paint_h: f64,
     out_w: u32,
     out_h: u32,
+    pan_x: f64,
+    pan_y: f64,
 ) -> (f32, f32, f32, f32) {
     let scale_x = out_w as f64 / paint_w.max(1.0);
     let scale_y = out_h as f64 / paint_h.max(1.0);
-    let x0 = (x as f64 / scale_x) as f32;
-    let y0 = (y as f64 / scale_y) as f32;
-    let x1 = ((x as f64 + w as f64) / scale_x) as f32;
-    let y1 = ((y as f64 + h as f64) / scale_y) as f32;
+    let x0 = (x as f64 / scale_x + pan_x) as f32;
+    let y0 = (y as f64 / scale_y + pan_y) as f32;
+    let x1 = ((x as f64 + w as f64) / scale_x + pan_x) as f32;
+    let y1 = ((y as f64 + h as f64) / scale_y + pan_y) as f32;
     (x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0))
 }
 
@@ -863,6 +872,7 @@ fn dirty_local_output_rect(
     Some((sx0, sy0, sx1, sy1))
 }
 
+#[cfg(test)]
 fn dirty_output_rect(
     p: &CompositeParams,
     out_w: u32,
@@ -934,21 +944,65 @@ fn visible_local_tile_range(
     out_w: u32,
     out_h: u32,
 ) -> Option<(i64, i64, i64, i64)> {
+    if out_w == 0
+        || out_h == 0
+        || !p.paint_w.is_finite()
+        || !p.paint_h.is_finite()
+        || !p.pan_x.is_finite()
+        || !p.pan_y.is_finite()
+    {
+        return None;
+    }
     let dpr_x = out_w as f64 / p.paint_w.max(1.0);
     let dpr_y = out_h as f64 / p.paint_h.max(1.0);
     let x0 = -p.pan_x * dpr_x;
     let y0 = -p.pan_y * dpr_y;
     let x1 = x0 + out_w as f64;
     let y1 = y0 + out_h as f64;
+    let max_coord = (i64::MAX / 2) as f64;
+    if !x0.is_finite()
+        || !y0.is_finite()
+        || !x1.is_finite()
+        || !y1.is_finite()
+        || x0.abs() > max_coord
+        || y0.abs() > max_coord
+        || x1.abs() > max_coord
+        || y1.abs() > max_coord
+    {
+        return None;
+    }
     let tile = TILE_SIZE as i64;
     let col0 = (x0.floor() as i64).div_euclid(tile);
     let row0 = (y0.floor() as i64).div_euclid(tile);
-    let col1 = ((x1.ceil() as i64) - 1).div_euclid(tile);
-    let row1 = ((y1.ceil() as i64) - 1).div_euclid(tile);
+    let col1 = (x1.ceil() as i64).saturating_sub(1).div_euclid(tile);
+    let row1 = (y1.ceil() as i64).saturating_sub(1).div_euclid(tile);
     if col0 > col1 || row0 > row1 {
         return None;
     }
     Some((col0, row0, col1, row1))
+}
+
+fn evict_lru_entries<V>(
+    tiles: &mut BTreeMap<(i64, i64), V>,
+    visible_count: usize,
+    generation: u64,
+    last_used_of: impl Fn(&V) -> u64,
+    mut on_evict: impl FnMut(V),
+) {
+    let max_cached = MAX_CACHED_TILES.max(visible_count.saturating_add(16));
+    while tiles.len() > max_cached {
+        let Some(oldest_key) = tiles
+            .iter()
+            .filter(|(_, tile)| last_used_of(tile) < generation)
+            .min_by_key(|(_, tile)| last_used_of(tile))
+            .map(|(key, _)| *key)
+        else {
+            break;
+        };
+        if let Some(tile) = tiles.remove(&oldest_key) {
+            on_evict(tile);
+        }
+    }
 }
 
 struct CachedTile {
@@ -1131,7 +1185,10 @@ impl ViewportCompositor {
             }
         }
 
-        let mut out = Vec::with_capacity(((col1 - col0 + 1) * (row1 - row0 + 1)) as usize);
+        let visible_cols = col1.saturating_sub(col0).saturating_add(1).max(0) as usize;
+        let visible_rows = row1.saturating_sub(row0).saturating_add(1).max(0) as usize;
+        let visible_count = visible_cols.saturating_mul(visible_rows);
+        let mut out = Vec::with_capacity(visible_count);
         for row in row0..=row1 {
             for col in col0..=col1 {
                 let Some(tile) = self.tiles.get_mut(&(col, row)) else {
@@ -1140,32 +1197,29 @@ impl ViewportCompositor {
                 tile.last_used = generation;
                 let tx0 = col * TILE_SIZE as i64;
                 let ty0 = row * TILE_SIZE as i64;
-                let (lx, ly, lw, lh) = logical_rect_for_local_output_rect(
-                    tx0, ty0, TILE_SIZE, TILE_SIZE, p.paint_w, p.paint_h, out_w, out_h,
+                let (x, y, w, h) = logical_rect_for_local_output_rect(
+                    tx0, ty0, TILE_SIZE, TILE_SIZE, p.paint_w, p.paint_h, out_w, out_h, p.pan_x,
+                    p.pan_y,
                 );
                 out.push(PaintTile {
-                    x: (lx as f64 + p.pan_x) as f32,
-                    y: (ly as f64 + p.pan_y) as f32,
-                    w: lw,
-                    h: lh,
+                    x,
+                    y,
+                    w,
+                    h,
                     image: Arc::clone(&tile.image),
                 });
             }
         }
 
-        while self.tiles.len() > MAX_CACHED_TILES {
-            let Some(oldest_key) = self
-                .tiles
-                .iter()
-                .min_by_key(|(_, tile)| tile.last_used)
-                .map(|(key, _)| *key)
-            else {
-                break;
-            };
-            if let Some(tile) = self.tiles.remove(&oldest_key) {
+        evict_lru_entries(
+            &mut self.tiles,
+            visible_count,
+            generation,
+            |tile| tile.last_used,
+            |tile| {
                 let _ = window.drop_image(tile.image);
-            }
-        }
+            },
+        );
 
         out
     }
@@ -1258,8 +1312,12 @@ impl ViewportCompositor {
         let (rx, ry, rw, rh) = region;
         let region_x0 = tx.saturating_add(rx as i64);
         let region_y0 = ty.saturating_add(ry as i64);
-        let region_x1 = region_x0.saturating_add(rw as i64).min(tx + tw as i64);
-        let region_y1 = region_y0.saturating_add(rh as i64).min(ty + th as i64);
+        let region_x1 = region_x0
+            .saturating_add(rw as i64)
+            .min(tx.saturating_add(tw as i64));
+        let region_y1 = region_y0
+            .saturating_add(rh as i64)
+            .min(ty.saturating_add(th as i64));
         let x0 = (min_bx.floor() as i64).clamp(region_x0, region_x1);
         let y0 = (min_by.floor() as i64).clamp(region_y0, region_y1);
         let x1 = (max_bx.ceil() as i64).clamp(region_x0, region_x1);
@@ -1267,10 +1325,6 @@ impl ViewportCompositor {
         if x0 >= x1 || y0 >= y1 {
             return;
         }
-        let x0 = x0 as usize;
-        let y0 = y0 as usize;
-        let x1 = x1 as usize;
-        let y1 = y1 as usize;
 
         // Select filter tier & optional mip level for crisp downscaling
         let effective_scale = z * dpr_x.max(dpr_y);
@@ -1325,8 +1379,6 @@ impl ViewportCompositor {
         let dcx_dy = (rot_sin * inv_z) * inv_dpr_y;
         let dcy_dy = (rot_cos * inv_z) * inv_dpr_y;
 
-        let tx_us = tx as isize;
-        let ty_us = ty as isize;
         let start_lx = (x0 as f64 + 0.5) * inv_dpr_x - center_x;
         let start_ly = (y0 as f64 + 0.5) * inv_dpr_y - center_y;
         let mut row_cx = (start_lx * rot_cos + start_ly * rot_sin) * inv_z + half_cw;
@@ -1335,7 +1387,7 @@ impl ViewportCompositor {
         for by in y0..y1 {
             let mut cx = row_cx;
             let mut cy = row_cy;
-            let row_off = (by as isize - ty_us) as usize * row_bytes;
+            let row_off = (by - ty) as usize * row_bytes;
 
             for bx in x0..x1 {
                 let mut col = [backdrop_bgra[0], backdrop_bgra[1], backdrop_bgra[2]];
@@ -1427,7 +1479,7 @@ impl ViewportCompositor {
                     col = [border_bgra[0], border_bgra[1], border_bgra[2]];
                 }
 
-                let dst = row_off + (bx as isize - tx_us) as usize * 4;
+                let dst = row_off + (bx - tx) as usize * 4;
                 buf[dst] = col[0];
                 buf[dst + 1] = col[1];
                 buf[dst + 2] = col[2];
@@ -2011,9 +2063,254 @@ mod tests {
         assert_eq!(dirty_local_output_rect(&p, 512, 512, 0, 0, 0, 10), None);
         assert!(logical_rect_for_output_rect(0, 0, 256, 256, 512.0, 512.0, 512, 512).0 == 0.0);
         assert_eq!(
-            logical_rect_for_local_output_rect(-256, -256, 256, 256, 512.0, 512.0, 512, 512),
+            logical_rect_for_local_output_rect(
+                -256, -256, 256, 256, 512.0, 512.0, 512, 512, 0.0, 0.0
+            ),
             (-256.0, -256.0, 256.0, 256.0)
         );
+    }
+
+    #[test]
+    fn render_tile_region_renders_negative_and_zero_crossing_local_tiles() {
+        // Canvas (1024x1024) is larger than the 512x512 viewport at zoom=1.0,
+        // so its pan-independent local output bounds span [-256, 768) on both
+        // axes. Both all-negative tiles (col=-1, row=-1) and zero-crossing
+        // regions must rasterize actual canvas content rather than backdrop.
+        let canvas_bgra = [24u8, 64, 220, 255];
+        let backdrop_bgra = [239u8, 236, 236, 255];
+        let mut pixels = vec![0u8; 1024 * 1024 * 4];
+        for px in pixels.as_chunks_mut::<4>().0 {
+            px.copy_from_slice(&canvas_bgra);
+        }
+        let mut src = make_source(1024, 1024, pixels);
+        let p = CompositeParams {
+            paint_w: 512.0,
+            paint_h: 512.0,
+            scale_factor: 1.0,
+            canvas_w: 1024,
+            canvas_h: 1024,
+            zoom: 1.0,
+            pan_x: 0.0,
+            pan_y: 0.0,
+            rotation_deg: 0.0,
+            show_pixel_grid: false,
+            filter_mode: 1,
+            is_dark: false,
+            dark_canvas_rgb: 0,
+        };
+
+        // 1. All-negative tile (col = -1, row = -1 => tx = -256, ty = -256).
+        let mut neg_tile = vec![0u8; (TILE_SIZE * TILE_SIZE * 4) as usize];
+        ViewportCompositor::render_tile_region(
+            &mut src,
+            &p,
+            512,
+            512,
+            -256,
+            -256,
+            TILE_SIZE,
+            TILE_SIZE,
+            &mut neg_tile,
+            (0, 0, TILE_SIZE, TILE_SIZE),
+            true,
+        );
+        let center_idx = (128 * TILE_SIZE as usize + 128) * 4;
+        assert_eq!(&neg_tile[center_idx..center_idx + 4], &canvas_bgra);
+        assert_ne!(&neg_tile[center_idx..center_idx + 4], &backdrop_bgra);
+
+        // 2. Zero-crossing region (tx = -128, ty = -128 => spans [-128, 128)).
+        let mut cross_tile = vec![0u8; (TILE_SIZE * TILE_SIZE * 4) as usize];
+        ViewportCompositor::render_tile_region(
+            &mut src,
+            &p,
+            512,
+            512,
+            -128,
+            -128,
+            TILE_SIZE,
+            TILE_SIZE,
+            &mut cross_tile,
+            (0, 0, TILE_SIZE, TILE_SIZE),
+            true,
+        );
+        let neg_quadrant = (32 * TILE_SIZE as usize + 32) * 4;
+        let pos_quadrant = (192 * TILE_SIZE as usize + 192) * 4;
+        assert_eq!(&cross_tile[neg_quadrant..neg_quadrant + 4], &canvas_bgra);
+        assert_eq!(&cross_tile[pos_quadrant..pos_quadrant + 4], &canvas_bgra);
+
+        // 3. Partial dirty-region update inside an all-negative tile.
+        let updated_bgra = [210u8, 180, 30, 255];
+        for y in 64..192 {
+            for x in 64..192 {
+                set_px(&mut src.bgra_premul, 1024, x, y, updated_bgra);
+            }
+        }
+        ViewportCompositor::render_tile_region(
+            &mut src,
+            &p,
+            512,
+            512,
+            -256,
+            -256,
+            TILE_SIZE,
+            TILE_SIZE,
+            &mut neg_tile,
+            (64, 64, 128, 128),
+            false,
+        );
+        assert_eq!(&neg_tile[center_idx..center_idx + 4], &updated_bgra);
+        let untouched_idx = (16 * TILE_SIZE as usize + 16) * 4;
+        assert_eq!(&neg_tile[untouched_idx..untouched_idx + 4], &canvas_bgra);
+    }
+
+    #[test]
+    fn lru_eviction_never_drops_active_visible_tiles_past_cache_cap() {
+        let mut tiles: BTreeMap<(i64, i64), u64> = BTreeMap::new();
+        let current_gen = 10;
+
+        // Seed 30 stale tiles from older frames.
+        for i in 0..30i64 {
+            tiles.insert((-100 - i, 0), 1 + (i as u64 % 5));
+        }
+        // Populate 81 (> MAX_CACHED_TILES = 64) active visible tiles for the current frame.
+        for row in 0..9i64 {
+            for col in 0..9i64 {
+                tiles.insert((col, row), current_gen);
+            }
+        }
+
+        let mut evicted = Vec::new();
+        evict_lru_entries(&mut tiles, 81, current_gen, |&g| g, |g| evicted.push(g));
+
+        // Cache cap rises to max(64, 81 + 16) = 97, evicting 14 stale tiles only.
+        assert_eq!(tiles.len(), 97);
+        assert_eq!(evicted.len(), 14);
+        assert!(evicted.iter().all(|&g| g < current_gen));
+        for row in 0..9i64 {
+            for col in 0..9i64 {
+                assert_eq!(
+                    tiles.get(&(col, row)),
+                    Some(&current_gen),
+                    "active visible tile ({col}, {row}) must never be evicted"
+                );
+            }
+        }
+
+        // Even if every cached tile is active in the current frame and exceeds
+        // MAX_CACHED_TILES (e.g. conservative visible_count), active tiles stay pinned.
+        let mut active_only: BTreeMap<(i64, i64), u64> = BTreeMap::new();
+        for i in 0..90i64 {
+            active_only.insert((i, 0), current_gen);
+        }
+        let mut dropped = 0usize;
+        evict_lru_entries(&mut active_only, 0, current_gen, |&g| g, |_| dropped += 1);
+        assert_eq!(dropped, 0);
+        assert_eq!(active_only.len(), 90);
+    }
+
+    #[test]
+    fn visible_local_tile_range_rejects_non_finite_and_overflowing_pan() {
+        let mut p = params();
+        p.pan_x = f64::NAN;
+        assert_eq!(visible_local_tile_range(&p, 512, 512), None);
+        p.pan_x = f64::INFINITY;
+        assert_eq!(visible_local_tile_range(&p, 512, 512), None);
+        p.pan_x = 0.0;
+        p.pan_y = f64::NEG_INFINITY;
+        assert_eq!(visible_local_tile_range(&p, 512, 512), None);
+        p.pan_y = 1e30;
+        assert_eq!(visible_local_tile_range(&p, 512, 512), None);
+    }
+
+    #[test]
+    fn panned_adjacent_tiles_share_exact_f32_seams() {
+        let (paint_w, paint_h) = (1001.0, 667.0);
+        let (out_w, out_h) = composite_output_dimensions(paint_w, paint_h, 1.5);
+        let (pan_x, pan_y) = (137.3, 89.7);
+        // Same-sign positive range: x0 + w0 == x1 bit-for-bit with zero 1-ULP seam.
+        for col in 0..5i64 {
+            let (x0, _, w0, _) = logical_rect_for_local_output_rect(
+                col * TILE_SIZE as i64,
+                0,
+                TILE_SIZE,
+                TILE_SIZE,
+                paint_w,
+                paint_h,
+                out_w,
+                out_h,
+                pan_x,
+                pan_y,
+            );
+            let (x1, _, _, _) = logical_rect_for_local_output_rect(
+                (col + 1) * TILE_SIZE as i64,
+                0,
+                TILE_SIZE,
+                TILE_SIZE,
+                paint_w,
+                paint_h,
+                out_w,
+                out_h,
+                pan_x,
+                pan_y,
+            );
+            assert_eq!(x0 + w0, x1);
+        }
+        // Signed/zero-crossing pan range: boundaries stay within sub-1e-4 logical px.
+        let (pan_x, pan_y) = (137.3, -89.7);
+        for col in -3..4i64 {
+            let (x0, _, w0, _) = logical_rect_for_local_output_rect(
+                col * TILE_SIZE as i64,
+                0,
+                TILE_SIZE,
+                TILE_SIZE,
+                paint_w,
+                paint_h,
+                out_w,
+                out_h,
+                pan_x,
+                pan_y,
+            );
+            let (x1, _, _, _) = logical_rect_for_local_output_rect(
+                (col + 1) * TILE_SIZE as i64,
+                0,
+                TILE_SIZE,
+                TILE_SIZE,
+                paint_w,
+                paint_h,
+                out_w,
+                out_h,
+                pan_x,
+                pan_y,
+            );
+            assert!(((x0 + w0) - x1).abs() <= 1e-4);
+        }
+        for row in -3..4i64 {
+            let (_, y0, _, h0) = logical_rect_for_local_output_rect(
+                0,
+                row * TILE_SIZE as i64,
+                TILE_SIZE,
+                TILE_SIZE,
+                paint_w,
+                paint_h,
+                out_w,
+                out_h,
+                pan_x,
+                pan_y,
+            );
+            let (_, y1, _, _) = logical_rect_for_local_output_rect(
+                0,
+                (row + 1) * TILE_SIZE as i64,
+                TILE_SIZE,
+                TILE_SIZE,
+                paint_w,
+                paint_h,
+                out_w,
+                out_h,
+                pan_x,
+                pan_y,
+            );
+            assert!(((y0 + h0) - y1).abs() <= 1e-4);
+        }
     }
 
     #[test]

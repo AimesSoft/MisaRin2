@@ -1148,7 +1148,7 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
 #if BERN_WINUI
     winrt::Microsoft::UI::Input::InputCursor EnsureHiddenInputCursor() {
         if (!hiddenInputCursor) {
-            hiddenInputCursor = BernCreateHiddenInputCursor();
+            hiddenInputCursor = ::bern::winui::B::BernCreateHiddenInputCursor();
         }
         return hiddenInputCursor;
     }

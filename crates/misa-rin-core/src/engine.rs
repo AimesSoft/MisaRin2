@@ -2767,6 +2767,18 @@ impl misarin::Commands for MisaRinEngine {
         })
     }
 
+    fn set_brush_cursor_follows_pressure(&mut self, enabled: bool) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            if core.prefs.brush_cursor_follows_pressure != enabled {
+                core.prefs.brush_cursor_follows_pressure = enabled;
+                core.save_preferences_best_effort();
+                native_bridge::bump_overlay_revision();
+                native_bridge::bump_revision();
+            }
+            Ok(())
+        })
+    }
+
     fn set_layer_adjust_crop_outside(&mut self, crop: bool) -> Result<(), CommandError> {
         self.with_core(false, |core| {
             core.prefs.layer_adjust_crop_outside = crop;

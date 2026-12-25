@@ -1,7 +1,7 @@
 //! MisaRin2 Bern declarative UI root:
 //! - Sharp-geometry `style!` (2px crisp geometry) supporting both default monochrome darkroom
 //!   runtime palettes and opt-in system dynamic color (`[theme].dynamic_color = true`)
-//! - `WindowSet` with runtime appearance/palette binding and complete 11-group native `MenuBar`
+//! - `WindowSet` with runtime appearance/palette/dynamic_color binding and complete 11-group native `MenuBar`
 //!   (App / File / Edit / Image / Layer / Selection / Filter / Tools / View / Workspace / Window)
 //! - Unified PC (`expanded`) / iPad (`medium`) / iPhone (`compact`) workspace shell.
 
@@ -951,6 +951,7 @@ pub fn app(
             primary: main,
             appearance: app.preferences.theme,
             palette: app.preferences.runtime_palette_json,
+            dynamic_color: app.preferences.use_system_dynamic_color,
         ) {
             Window(
                 id: main,

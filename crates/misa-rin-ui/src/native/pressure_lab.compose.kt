@@ -42,6 +42,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.PointerEvent
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerType
@@ -69,7 +70,6 @@ import kotlin.math.sin
 import kotlin.math.truncate
 
 private data class PressureLabPalette(
-    val isDark: Boolean,
     val surfaceCanvas: Color,
     val surfacePanel: Color,
     val surfaceRaised: Color,
@@ -82,77 +82,72 @@ private data class PressureLabPalette(
     val textSecondary: Color,
     val textMuted: Color,
 ) {
-    private data class Anchor(
-        val b: Double,
-        val canvas: Double,
-        val panel: Double,
-        val raised: Double,
-        val sel: Double,
-        val border: Double,
-        val divider: Double,
-        val accent: Double,
-        val onAccent: Double,
-        val t1: Double,
-        val t2: Double,
-        val t3: Double,
-    )
-
     companion object {
-        private val anchors = listOf(
-            Anchor(0.00, 16.0, 24.0, 30.0, 52.0, 60.0, 44.0, 230.0, 16.0, 232.0, 170.0, 102.0),
-            Anchor(0.25, 30.0, 39.0, 46.0, 66.0, 74.0, 56.0, 232.0, 24.0, 234.0, 180.0, 112.0),
-            Anchor(0.50, 40.0, 50.0, 58.0, 78.0, 86.0, 66.0, 234.0, 30.0, 236.0, 188.0, 126.0),
-            Anchor(0.80, 52.0, 63.0, 71.0, 93.0, 102.0, 80.0, 239.0, 34.0, 240.0, 200.0, 142.0),
-            Anchor(1.00, 62.0, 73.0, 82.0, 105.0, 114.0, 92.0, 244.0, 36.0, 245.0, 210.0, 154.0),
-        )
-
-        private fun gray(v: Double): Color {
-            val c = (v.coerceIn(0.0, 255.0) / 255.0).toFloat()
-            return Color(c, c, c, 1f)
+        private fun mixRgb(a: Int, b: Int, t: Double): Int {
+            val k = t.coerceIn(0.0, 1.0)
+            fun channel(shift: Int): Int {
+                val x = (a ushr shift) and 0xFF
+                val y = (b ushr shift) and 0xFF
+                return (x + (y - x) * k).roundToInt().coerceIn(0, 255)
+            }
+            return (channel(16) shl 16) or (channel(8) shl 8) or channel(0)
         }
 
-        fun resolve(isDark: Boolean, darkBrightness: Double): PressureLabPalette {
-            if (!isDark) {
-                return PressureLabPalette(
-                    isDark = false,
-                    surfaceCanvas = Color(0xFFECECEF),
-                    surfacePanel = Color(0xFFE5E5E9),
-                    surfaceRaised = Color(0xFFF4F4F6),
-                    selectionBg = Color(0xFFD6D6DF),
-                    controlBorder = Color(0xFFBCBCC6),
-                    divider = Color(0xFFD0D0D8),
-                    accent = Color(0xFF18181C),
-                    onAccent = Color(0xFFF8F8FA),
-                    textPrimary = Color(0xFF141418),
-                    textSecondary = Color(0xFF52525C),
-                    textMuted = Color(0xFF8A8A94),
-                )
+        private fun overRgb(fg: Color, bg: Int): Int =
+            mixRgb(bg, fg.toArgb() and 0xFFFFFF, fg.alpha.toDouble().coerceIn(0.0, 1.0))
+
+        private fun luminance(rgb: Int): Double {
+            fun linear(v: Int): Double {
+                val x = v / 255.0
+                return if (x <= 0.04045) x / 12.92 else ((x + 0.055) / 1.055).pow(2.4)
             }
-            val b = if (darkBrightness.isFinite()) darkBrightness.coerceIn(0.0, 1.0) else 0.50
-            val i0 = when {
-                b <= anchors[1].b -> 0
-                b <= anchors[2].b -> 1
-                b <= anchors[3].b -> 2
-                else -> 3
+            return 0.2126 * linear((rgb shr 16) and 0xFF) +
+                0.7152 * linear((rgb shr 8) and 0xFF) +
+                0.0722 * linear(rgb and 0xFF)
+        }
+
+        private fun contrast(a: Int, b: Int): Double {
+            val x = luminance(a)
+            val y = luminance(b)
+            return (max(x, y) + 0.05) / (min(x, y) + 0.05)
+        }
+
+        private fun colorOf(rgb: Int): Color = Color((0xFF shl 24) or (rgb and 0xFFFFFF))
+
+        fun fromTheme(theme: Theme): PressureLabPalette {
+            val dark = theme.dark
+            val baseBg = if (dark) 0x1E1F25 else 0xF7F7FA
+            val surface = overRgb(theme.role("surface.canvas"), baseBg)
+            val panel = overRgb(theme.role("surface.panel"), surface)
+            val accent = overRgb(theme.role("accent"), panel)
+            val border = overRgb(theme.role("control.border"), panel)
+            val textPrimary = overRgb(theme.role("text.primary"), panel)
+            val textSecondary = overRgb(theme.role("text.secondary"), panel)
+
+            val raised = if (dark) {
+                mixRgb(panel, textPrimary, 0.05)
+            } else {
+                mixRgb(panel, 0xFFFFFF, 0.55)
             }
-            val a = anchors[i0]
-            val z = anchors[i0 + 1]
-            val span = z.b - a.b
-            val t = if (span > 1e-9) (b - a.b) / span else 0.0
-            fun lerp(u: Double, v: Double): Color = gray(u + (v - u) * t)
+            val selection = mixRgb(panel, accent, if (dark) 0.17 else 0.08)
+            val divider = mixRgb(surface, border, 0.55)
+            val muted = mixRgb(textSecondary, surface, 0.35)
+            val onDark = 0x1C1C1E
+            val onLight = 0xF8F8FA
+            val onAccent = if (contrast(accent, onDark) >= contrast(accent, onLight)) onDark else onLight
+
             return PressureLabPalette(
-                isDark = true,
-                surfaceCanvas = lerp(a.canvas, z.canvas),
-                surfacePanel = lerp(a.panel, z.panel),
-                surfaceRaised = lerp(a.raised, z.raised),
-                selectionBg = lerp(a.sel, z.sel),
-                controlBorder = lerp(a.border, z.border),
-                divider = lerp(a.divider, z.divider),
-                accent = lerp(a.accent, z.accent),
-                onAccent = lerp(a.onAccent, z.onAccent),
-                textPrimary = lerp(a.t1, z.t1),
-                textSecondary = lerp(a.t2, z.t2),
-                textMuted = lerp(a.t3, z.t3),
+                surfaceCanvas = colorOf(surface),
+                surfacePanel = colorOf(panel),
+                surfaceRaised = colorOf(raised),
+                selectionBg = colorOf(selection),
+                controlBorder = colorOf(border),
+                divider = colorOf(divider),
+                accent = colorOf(accent),
+                onAccent = colorOf(onAccent),
+                textPrimary = colorOf(textPrimary),
+                textSecondary = colorOf(textSecondary),
+                textMuted = colorOf(muted),
             )
         }
     }
@@ -295,7 +290,7 @@ private fun DrawScope.drawLabStrokeSegment(
 fun NativeContent(props: Props, actions: Actions, theme: Theme) {
     val density = LocalDensity.current
     val d = density.density.coerceAtLeast(1f)
-    val pal = PressureLabPalette.resolve(theme.dark, props.darkBrightness)
+    val pal = PressureLabPalette.fromTheme(theme)
 
     var gamma by remember { mutableDoubleStateOf(PressureLabMath.snapGamma(props.curveGamma)) }
     var selectedNib by remember { mutableStateOf(PressureLabNib.CEL) }

@@ -49,7 +49,7 @@ impl Nib {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct Rgb {
     r: u8,
     g: u8,
@@ -61,9 +61,63 @@ impl Rgb {
         Self { r, g, b }
     }
 
-    fn gray(v: f64) -> Self {
-        let c = v.round().clamp(0.0, 255.0) as u8;
-        Self { r: c, g: c, b: c }
+    fn from_rgba_components(color: Rgba) -> (Self, f64) {
+        let channel = |v: f32| {
+            if v.is_finite() {
+                (v.clamp(0.0, 1.0) * 255.0).round() as u8
+            } else {
+                0
+            }
+        };
+        let alpha = if color.a.is_finite() {
+            f64::from(color.a.clamp(0.0, 1.0))
+        } else {
+            0.0
+        };
+        (
+            Self {
+                r: channel(color.r),
+                g: channel(color.g),
+                b: channel(color.b),
+            },
+            alpha,
+        )
+    }
+
+    fn over(fg: (Self, f64), bg: Self) -> Self {
+        bg.mix(fg.0, fg.1)
+    }
+
+    fn mix(self, other: Self, t: f64) -> Self {
+        let t = t.clamp(0.0, 1.0);
+        let channel = |a: u8, b: u8| {
+            (f64::from(a) + (f64::from(b) - f64::from(a)) * t)
+                .round()
+                .clamp(0.0, 255.0) as u8
+        };
+        Self {
+            r: channel(self.r, other.r),
+            g: channel(self.g, other.g),
+            b: channel(self.b, other.b),
+        }
+    }
+
+    fn luminance(self) -> f64 {
+        let linear = |v: u8| {
+            let c = f64::from(v) / 255.0;
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * linear(self.r) + 0.7152 * linear(self.g) + 0.0722 * linear(self.b)
+    }
+
+    fn contrast(self, other: Self) -> f64 {
+        let a = self.luminance();
+        let b = other.luminance();
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
     }
 
     fn rgba(self, a: f32) -> Rgba {
@@ -80,7 +134,7 @@ impl Rgb {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct Palette {
     surface_canvas: Rgb,
     surface_panel: Rgb,
@@ -96,141 +150,66 @@ struct Palette {
 }
 
 impl Palette {
-    fn resolve(is_dark: bool, dark_brightness: f64) -> Self {
-        if !is_dark {
-            return Self {
-                surface_canvas: Rgb::new(236, 236, 239),
-                surface_panel: Rgb::new(229, 229, 233),
-                surface_raised: Rgb::new(244, 244, 246),
-                selection_bg: Rgb::new(214, 214, 223),
-                control_border: Rgb::new(188, 188, 198),
-                divider: Rgb::new(208, 208, 216),
-                accent: Rgb::new(24, 24, 28),
-                on_accent: Rgb::new(248, 248, 250),
-                text_primary: Rgb::new(20, 20, 24),
-                text_secondary: Rgb::new(82, 82, 92),
-                text_muted: Rgb::new(138, 138, 148),
-            };
-        }
+    fn from_theme(theme: &Theme) -> Self {
+        let dark = theme.dark;
+        let base_bg = if dark {
+            Rgb::new(0x1E, 0x1F, 0x25)
+        } else {
+            Rgb::new(0xF7, 0xF7, 0xFA)
+        };
+        let surface = Rgb::over(Rgb::from_rgba_components(theme.surface), base_bg);
+        let surface_text_primary =
+            Rgb::over(Rgb::from_rgba_components(theme.text_primary), surface);
+        let panel = surface.mix(surface_text_primary, if dark { 0.06 } else { 0.045 });
+        let accent = Rgb::over(Rgb::from_rgba_components(theme.accent), panel);
+        let border = Rgb::over(Rgb::from_rgba_components(theme.border), panel);
+        let text_primary = Rgb::over(Rgb::from_rgba_components(theme.text_primary), panel);
+        let text_secondary = Rgb::over(Rgb::from_rgba_components(theme.text_secondary), panel);
 
-        #[derive(Clone, Copy)]
-        struct Anchor {
-            b: f64,
-            canvas: f64,
-            panel: f64,
-            raised: f64,
-            sel: f64,
-            border: f64,
-            divider: f64,
-            accent: f64,
-            on_accent: f64,
-            t1: f64,
-            t2: f64,
-            t3: f64,
-        }
-        const ANCHORS: [Anchor; 5] = [
-            Anchor {
-                b: 0.00,
-                canvas: 16.0,
-                panel: 24.0,
-                raised: 30.0,
-                sel: 52.0,
-                border: 60.0,
-                divider: 44.0,
-                accent: 230.0,
-                on_accent: 16.0,
-                t1: 232.0,
-                t2: 170.0,
-                t3: 102.0,
-            },
-            Anchor {
-                b: 0.25,
-                canvas: 30.0,
-                panel: 39.0,
-                raised: 46.0,
-                sel: 66.0,
-                border: 74.0,
-                divider: 56.0,
-                accent: 232.0,
-                on_accent: 24.0,
-                t1: 234.0,
-                t2: 180.0,
-                t3: 112.0,
-            },
-            Anchor {
-                b: 0.50,
-                canvas: 40.0,
-                panel: 50.0,
-                raised: 58.0,
-                sel: 78.0,
-                border: 86.0,
-                divider: 66.0,
-                accent: 234.0,
-                on_accent: 30.0,
-                t1: 236.0,
-                t2: 188.0,
-                t3: 126.0,
-            },
-            Anchor {
-                b: 0.80,
-                canvas: 52.0,
-                panel: 63.0,
-                raised: 71.0,
-                sel: 93.0,
-                border: 102.0,
-                divider: 80.0,
-                accent: 239.0,
-                on_accent: 34.0,
-                t1: 240.0,
-                t2: 200.0,
-                t3: 142.0,
-            },
-            Anchor {
-                b: 1.00,
-                canvas: 62.0,
-                panel: 73.0,
-                raised: 82.0,
-                sel: 105.0,
-                border: 114.0,
-                divider: 92.0,
-                accent: 244.0,
-                on_accent: 36.0,
-                t1: 245.0,
-                t2: 210.0,
-                t3: 154.0,
-            },
-        ];
-        let b = if dark_brightness.is_finite() {
-            dark_brightness.clamp(0.0, 1.0)
+        let raised = if dark {
+            panel.mix(text_primary, 0.05)
         } else {
-            0.50
+            panel.mix(Rgb::new(255, 255, 255), 0.55)
         };
-        let i0 = if b <= ANCHORS[1].b {
-            0
-        } else if b <= ANCHORS[2].b {
-            1
-        } else if b <= ANCHORS[3].b {
-            2
+        let selection = panel.mix(accent, if dark { 0.17 } else { 0.08 });
+        let divider = surface.mix(border, 0.55);
+        let muted = text_secondary.mix(surface, 0.35);
+        let on_dark = Rgb::new(28, 28, 30);
+        let on_light = Rgb::new(248, 248, 250);
+        let on_accent = if accent.contrast(on_dark) >= accent.contrast(on_light) {
+            on_dark
         } else {
-            3
+            on_light
         };
-        let a = ANCHORS[i0];
-        let z = ANCHORS[i0 + 1];
-        let span = z.b - a.b;
-        let t = if span > 1e-9 { (b - a.b) / span } else { 0.0 };
-        let lerp = |u: f64, v: f64| Rgb::gray(u + (v - u) * t);
+
         Self {
-            surface_canvas: lerp(a.canvas, z.canvas),
-            surface_panel: lerp(a.panel, z.panel),
-            surface_raised: lerp(a.raised, z.raised),
-            selection_bg: lerp(a.sel, z.sel),
-            control_border: lerp(a.border, z.border),
-            divider: lerp(a.divider, z.divider),
-            accent: lerp(a.accent, z.accent),
-            on_accent: lerp(a.on_accent, z.on_accent),
-            text_primary: lerp(a.t1, z.t1),
-            text_secondary: lerp(a.t2, z.t2),
-            text_muted: lerp(a.t3, z.t3),
+            surface_canvas: surface,
+            surface_panel: panel,
+            surface_raised: raised,
+            selection_bg: selection,
+            control_border: border,
+            divider,
+            accent,
+            on_accent,
+            text_primary,
+            text_secondary,
+            text_muted: muted,
+        }
+    }
+
+    fn initial() -> Self {
+        Self {
+            surface_canvas: Rgb::new(40, 40, 40),
+            surface_panel: Rgb::new(50, 50, 50),
+            surface_raised: Rgb::new(58, 58, 58),
+            selection_bg: Rgb::new(78, 78, 78),
+            control_border: Rgb::new(86, 86, 86),
+            divider: Rgb::new(66, 66, 66),
+            accent: Rgb::new(234, 234, 234),
+            on_accent: Rgb::new(30, 30, 30),
+            text_primary: Rgb::new(236, 236, 236),
+            text_secondary: Rgb::new(188, 188, 188),
+            text_muted: Rgb::new(126, 126, 126),
         }
     }
 }
@@ -324,8 +303,6 @@ fn make_demo_stroke(nib: Nib) -> Stroke {
 }
 
 struct LabState {
-    is_dark: bool,
-    dark_brightness: f64,
     pressure_enabled: bool,
     simulate_pressure: bool,
     gamma: f64,
@@ -369,10 +346,8 @@ fn shared_state() -> Rc<RefCell<LabState>> {
 
 impl LabState {
     fn new() -> Self {
-        let pal = Palette::resolve(true, 0.50);
+        let pal = Palette::initial();
         let mut st = Self {
-            is_dark: true,
-            dark_brightness: 0.50,
             pressure_enabled: true,
             simulate_pressure: false,
             gamma: 1.00,
@@ -863,16 +838,9 @@ pub fn render(props: Props, actions: Actions, theme: Theme) -> impl IntoElement 
     let state = shared_state();
     let (pal, gamma, selected_nib, tel_left_str, tel_right_str, pressure_enabled) = {
         let mut st = state.borrow_mut();
-        let brightness = if props.dark_brightness.is_finite() {
-            props.dark_brightness.clamp(0.0, 1.0)
-        } else {
-            0.50
-        };
         let incoming_gamma = snap_gamma(props.curve_gamma);
-        let pal = Palette::resolve(theme.dark, brightness);
+        let pal = Palette::from_theme(&theme);
 
-        st.is_dark = theme.dark;
-        st.dark_brightness = brightness;
         st.pressure_enabled = props.pressure_enabled;
         st.simulate_pressure = props.simulate_pressure;
         st.pal = pal;

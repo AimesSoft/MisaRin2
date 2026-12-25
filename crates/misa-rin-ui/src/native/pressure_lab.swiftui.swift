@@ -9,10 +9,40 @@ import UIKit
 
 // MARK: - Monochrome Darkroom Palette Interpolation
 
-private struct PressureLabRgb {
+private struct PressureLabRgb: Equatable {
     let r: Double
     let g: Double
     let b: Double
+
+    static func fromPacked(_ rgb: UInt32) -> PressureLabRgb {
+        PressureLabRgb(
+            r: Double((rgb >> 16) & 0xFF) / 255.0,
+            g: Double((rgb >> 8) & 0xFF) / 255.0,
+            b: Double(rgb & 0xFF) / 255.0
+        )
+    }
+
+    func mix(_ other: PressureLabRgb, _ t: Double) -> PressureLabRgb {
+        let k = min(max(t, 0.0), 1.0)
+        return PressureLabRgb(
+            r: r + (other.r - r) * k,
+            g: g + (other.g - g) * k,
+            b: b + (other.b - b) * k
+        )
+    }
+
+    func luminance() -> Double {
+        func linear(_ v: Double) -> Double {
+            v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)
+        }
+        return 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+    }
+
+    func contrast(_ other: PressureLabRgb) -> Double {
+        let a = luminance()
+        let b = other.luminance()
+        return (max(a, b) + 0.05) / (min(a, b) + 0.05)
+    }
 
     var swiftUIColor: Color {
         Color(.sRGB, red: r, green: g, blue: b, opacity: 1.0)
@@ -40,8 +70,65 @@ private struct PressureLabRgb {
     }
 }
 
-private struct PressureLabPalette {
-    let isDark: Bool
+private func pressureLabResolveColorRGBA(_ color: Color, dark: Bool) -> (rgb: UInt32, alpha: Double) {
+    var red = 0.0
+    var green = 0.0
+    var blue = 0.0
+    var alpha = 0.0
+    #if os(macOS)
+    let resolve: () -> Void = {
+        guard let c = NSColor(color).usingColorSpace(.sRGB) else { return }
+        red = Double(c.redComponent)
+        green = Double(c.greenComponent)
+        blue = Double(c.blueComponent)
+        alpha = Double(c.alphaComponent)
+    }
+    if let appearance = NSAppearance(named: dark ? .darkAqua : .aqua) {
+        appearance.performAsCurrentDrawingAppearance { resolve() }
+    } else {
+        resolve()
+    }
+    #elseif os(watchOS)
+    var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+    if UIColor(color).getRed(&r, green: &g, blue: &b, alpha: &a) {
+        red = Double(r)
+        green = Double(g)
+        blue = Double(b)
+        alpha = Double(a)
+    }
+    #else
+    let traits = UITraitCollection(userInterfaceStyle: dark ? .dark : .light)
+    let uiColor = UIColor(color).resolvedColor(with: traits)
+    var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+    if uiColor.getRed(&r, green: &g, blue: &b, alpha: &a) {
+        red = Double(r)
+        green = Double(g)
+        blue = Double(b)
+        alpha = Double(a)
+    }
+    #endif
+    let ri = UInt32((min(max(red, 0.0), 1.0) * 255.0).rounded())
+    let gi = UInt32((min(max(green, 0.0), 1.0) * 255.0).rounded())
+    let bi = UInt32((min(max(blue, 0.0), 1.0) * 255.0).rounded())
+    return ((ri << 16) | (gi << 8) | bi, min(max(alpha, 0.0), 1.0))
+}
+
+private func pressureLabMixPacked(_ a: UInt32, _ b: UInt32, _ t: Double) -> UInt32 {
+    let clampedT = min(max(t, 0.0), 1.0)
+    func channel(_ x: UInt32, _ y: UInt32) -> UInt32 {
+        let value = (Double(x) + (Double(y) - Double(x)) * clampedT).rounded()
+        return min(max(UInt32(max(0.0, value)), 0), 255)
+    }
+    return (channel((a >> 16) & 0xFF, (b >> 16) & 0xFF) << 16)
+        | (channel((a >> 8) & 0xFF, (b >> 8) & 0xFF) << 8)
+        | channel(a & 0xFF, b & 0xFF)
+}
+
+private func pressureLabOverPacked(_ fg: (rgb: UInt32, alpha: Double), over bg: UInt32) -> UInt32 {
+    pressureLabMixPacked(bg, fg.rgb, fg.alpha)
+}
+
+private struct PressureLabPalette: Equatable {
     let surfaceCanvas: PressureLabRgb
     let surfacePanel: PressureLabRgb
     let surfaceRaised: PressureLabRgb
@@ -54,75 +141,73 @@ private struct PressureLabPalette {
     let textSecondary: PressureLabRgb
     let textMuted: PressureLabRgb
 
-    private struct DarkAnchor {
-        let b: Double
-        let canvas: Double
-        let panel: Double
-        let raised: Double
-        let sel: Double
-        let border: Double
-        let divider: Double
-        let accent: Double
-        let onAccent: Double
-        let t1: Double
-        let t2: Double
-        let t3: Double
+    static func fromTheme(_ theme: BernNativeTheme, dark: Bool) -> PressureLabPalette {
+        let baseBg: UInt32 = dark ? 0x1E1F25 : 0xF7F7FA
+        let surfacePacked = pressureLabOverPacked(
+            pressureLabResolveColorRGBA(theme.role("surface.canvas"), dark: dark),
+            over: baseBg
+        )
+        let panelPacked = pressureLabOverPacked(
+            pressureLabResolveColorRGBA(theme.role("surface.panel"), dark: dark),
+            over: surfacePacked
+        )
+        let accentPacked = pressureLabOverPacked(
+            pressureLabResolveColorRGBA(theme.role("accent"), dark: dark),
+            over: panelPacked
+        )
+        let borderPacked = pressureLabOverPacked(
+            pressureLabResolveColorRGBA(theme.role("control.border"), dark: dark),
+            over: panelPacked
+        )
+        let textPrimaryPacked = pressureLabOverPacked(
+            pressureLabResolveColorRGBA(theme.role("text.primary"), dark: dark),
+            over: panelPacked
+        )
+        let textSecondaryPacked = pressureLabOverPacked(
+            pressureLabResolveColorRGBA(theme.role("text.secondary"), dark: dark),
+            over: panelPacked
+        )
+
+        let raisedPacked = dark
+            ? pressureLabMixPacked(panelPacked, textPrimaryPacked, 0.05)
+            : pressureLabMixPacked(panelPacked, 0xFFFFFF, 0.55)
+        let selectionPacked = pressureLabMixPacked(panelPacked, accentPacked, dark ? 0.17 : 0.08)
+        let dividerPacked = pressureLabMixPacked(surfacePacked, borderPacked, 0.55)
+        let mutedPacked = pressureLabMixPacked(textSecondaryPacked, surfacePacked, 0.35)
+
+        let accent = PressureLabRgb.fromPacked(accentPacked)
+        let onDark = PressureLabRgb.rgb255(28, 28, 30)
+        let onLight = PressureLabRgb.rgb255(248, 248, 250)
+        let onAccent = accent.contrast(onDark) >= accent.contrast(onLight) ? onDark : onLight
+
+        return PressureLabPalette(
+            surfaceCanvas: PressureLabRgb.fromPacked(surfacePacked),
+            surfacePanel: PressureLabRgb.fromPacked(panelPacked),
+            surfaceRaised: PressureLabRgb.fromPacked(raisedPacked),
+            selectionBg: PressureLabRgb.fromPacked(selectionPacked),
+            controlBorder: PressureLabRgb.fromPacked(borderPacked),
+            divider: PressureLabRgb.fromPacked(dividerPacked),
+            accent: accent,
+            onAccent: onAccent,
+            textPrimary: PressureLabRgb.fromPacked(textPrimaryPacked),
+            textSecondary: PressureLabRgb.fromPacked(textSecondaryPacked),
+            textMuted: PressureLabRgb.fromPacked(mutedPacked)
+        )
     }
 
-    private static let darkAnchors: [DarkAnchor] = [
-        DarkAnchor(b: 0.00, canvas: 16, panel: 24, raised: 30, sel: 52, border: 60, divider: 44, accent: 230, onAccent: 16, t1: 232, t2: 170, t3: 102),
-        DarkAnchor(b: 0.25, canvas: 30, panel: 39, raised: 46, sel: 66, border: 74, divider: 56, accent: 232, onAccent: 24, t1: 234, t2: 180, t3: 112),
-        DarkAnchor(b: 0.50, canvas: 40, panel: 50, raised: 58, sel: 78, border: 86, divider: 66, accent: 234, onAccent: 30, t1: 236, t2: 188, t3: 126),
-        DarkAnchor(b: 0.80, canvas: 52, panel: 63, raised: 71, sel: 93, border: 102, divider: 80, accent: 239, onAccent: 34, t1: 240, t2: 200, t3: 142),
-        DarkAnchor(b: 1.00, canvas: 62, panel: 73, raised: 82, sel: 105, border: 114, divider: 92, accent: 244, onAccent: 36, t1: 245, t2: 210, t3: 154),
-    ]
-
-    static func resolve(isDark: Bool, darkBrightness: Double) -> PressureLabPalette {
-        if !isDark {
-            return PressureLabPalette(
-                isDark: false,
-                surfaceCanvas: .rgb255(236, 236, 239),
-                surfacePanel: .rgb255(229, 229, 233),
-                surfaceRaised: .rgb255(244, 244, 246),
-                selectionBg: .rgb255(214, 214, 223),
-                controlBorder: .rgb255(188, 188, 198),
-                divider: .rgb255(208, 208, 216),
-                accent: .rgb255(24, 24, 28),
-                onAccent: .rgb255(248, 248, 250),
-                textPrimary: .rgb255(20, 20, 24),
-                textSecondary: .rgb255(82, 82, 92),
-                textMuted: .rgb255(138, 138, 148)
-            )
-        }
-
-        let b = darkBrightness.isFinite ? min(max(darkBrightness, 0.0), 1.0) : 0.50
-        var a = darkAnchors[0]
-        var z = darkAnchors[darkAnchors.count - 1]
-        for i in 0..<(darkAnchors.count - 1) {
-            if b >= darkAnchors[i].b && b <= darkAnchors[i + 1].b {
-                a = darkAnchors[i]
-                z = darkAnchors[i + 1]
-                break
-            }
-        }
-        let span = z.b - a.b
-        let t = span > 1e-9 ? (b - a.b) / span : 0.0
-        func lerp(_ u: Double, _ v: Double) -> PressureLabRgb {
-            PressureLabRgb.gray(u + (v - u) * t)
-        }
-        return PressureLabPalette(
-            isDark: true,
-            surfaceCanvas: lerp(a.canvas, z.canvas),
-            surfacePanel: lerp(a.panel, z.panel),
-            surfaceRaised: lerp(a.raised, z.raised),
-            selectionBg: lerp(a.sel, z.sel),
-            controlBorder: lerp(a.border, z.border),
-            divider: lerp(a.divider, z.divider),
-            accent: lerp(a.accent, z.accent),
-            onAccent: lerp(a.onAccent, z.onAccent),
-            textPrimary: lerp(a.t1, z.t1),
-            textSecondary: lerp(a.t2, z.t2),
-            textMuted: lerp(a.t3, z.t3)
+    static func fallback() -> PressureLabPalette {
+        PressureLabPalette(
+            surfaceCanvas: .rgb255(40, 40, 40),
+            surfacePanel: .rgb255(50, 50, 50),
+            surfaceRaised: .rgb255(58, 58, 58),
+            selectionBg: .rgb255(78, 78, 78),
+            controlBorder: .rgb255(86, 86, 86),
+            divider: .rgb255(66, 66, 66),
+            accent: .rgb255(234, 234, 234),
+            onAccent: .rgb255(30, 30, 30),
+            textPrimary: .rgb255(236, 236, 236),
+            textSecondary: .rgb255(188, 188, 188),
+            textMuted: .rgb255(126, 126, 126)
         )
     }
 }
@@ -271,8 +356,7 @@ private final class PressureLabController: ObservableObject {
     @Published var telWidth: Double = 9.2
     @Published var telTiltDeg: Double = 0.0
 
-    var isDark: Bool = true
-    var darkBrightness: Double = 0.50
+    var palette: PressureLabPalette = PressureLabPalette.fallback()
     var pressureEnabled: Bool = true
     var simulatePressure: Bool = false
 
@@ -299,22 +383,17 @@ private final class PressureLabController: ObservableObject {
         refreshTelemetry(raw: 0.62, tiltDeg: 0.0, force: true)
     }
 
-    var palette: PressureLabPalette {
-        PressureLabPalette.resolve(isDark: isDark, darkBrightness: darkBrightness)
+    func syncPalette(_ next: PressureLabPalette) {
+        if palette != next {
+            palette = next
+            onNeedsRedrawCurve?()
+        }
     }
 
-    func syncFromProps(_ props: PressureLabNativeProps, isDark: Bool) {
+    func syncFromProps(_ props: PressureLabNativeProps) {
         var curveDirty = false
         var paperDirty = false
 
-        if self.isDark != isDark {
-            self.isDark = isDark
-            curveDirty = true
-        }
-        if abs(self.darkBrightness - props.darkBrightness) > 1e-5 {
-            self.darkBrightness = props.darkBrightness
-            curveDirty = true
-        }
         if self.pressureEnabled != props.pressureEnabled {
             self.pressureEnabled = props.pressureEnabled
             curveDirty = true
@@ -716,10 +795,12 @@ private final class MacPressureCurveView: NSView {
 
 private struct MacPressureCurveRepresentable: NSViewRepresentable {
     let controller: PressureLabController
+    let palette: PressureLabPalette
 
     func makeNSView(context: Context) -> MacPressureCurveView {
         let view = MacPressureCurveView(frame: .zero)
         view.controller = controller
+        controller.palette = palette
         controller.onNeedsRedrawCurve = { [weak view] in
             view?.needsDisplay = true
         }
@@ -728,6 +809,7 @@ private struct MacPressureCurveRepresentable: NSViewRepresentable {
 
     func updateNSView(_ view: MacPressureCurveView, context: Context) {
         view.controller = controller
+        controller.palette = palette
         controller.onNeedsRedrawCurve = { [weak view] in
             view?.needsDisplay = true
         }
@@ -1030,16 +1112,19 @@ private final class IOSPressureCurveView: UIView {
 
 private struct IOSPressureCurveRepresentable: UIViewRepresentable {
     let controller: PressureLabController
+    let palette: PressureLabPalette
 
     func makeUIView(context: Context) -> IOSPressureCurveView {
         let view = IOSPressureCurveView(frame: .zero)
         view.controller = controller
+        controller.palette = palette
         controller.onNeedsRedrawCurve = { [weak view] in view?.setNeedsDisplay() }
         return view
     }
 
     func updateUIView(_ view: IOSPressureCurveView, context: Context) {
         view.controller = controller
+        controller.palette = palette
         controller.onNeedsRedrawCurve = { [weak view] in view?.setNeedsDisplay() }
         view.setNeedsDisplay()
     }
@@ -1346,13 +1431,14 @@ struct PressureLabNativeView: View {
     @StateObject private var controller = PressureLabController()
 
     private var palette: PressureLabPalette {
-        PressureLabPalette.resolve(isDark: theme.dark, darkBrightness: props.darkBrightness)
+        PressureLabPalette.fromTheme(theme, dark: theme.dark)
     }
 
     private func syncController() {
         controller.onSetGamma = actions.setCurveGamma
         controller.onDiagEntry = actions.setDiagEntry
-        controller.syncFromProps(props, isDark: theme.dark)
+        controller.syncPalette(palette)
+        controller.syncFromProps(props)
     }
 
     var body: some View {
@@ -1396,9 +1482,9 @@ struct PressureLabNativeView: View {
                 // Middle Curve Stage (200px; 30 + 1 + 200 + 1 + 34 = 266)
                 Group {
                     #if os(macOS)
-                    MacPressureCurveRepresentable(controller: controller)
+                    MacPressureCurveRepresentable(controller: controller, palette: pal)
                     #elseif os(iOS)
-                    IOSPressureCurveRepresentable(controller: controller)
+                    IOSPressureCurveRepresentable(controller: controller, palette: pal)
                     #else
                     pal.surfaceCanvas.swiftUIColor
                     #endif
@@ -1545,8 +1631,8 @@ struct PressureLabNativeView: View {
         .onChange(of: props.curveGamma) { _, _ in syncController() }
         .onChange(of: props.pressureEnabled) { _, _ in syncController() }
         .onChange(of: props.simulatePressure) { _, _ in syncController() }
-        .onChange(of: props.darkBrightness) { _, _ in syncController() }
         .onChange(of: theme.dark) { _, _ in syncController() }
+        .onChange(of: pal) { _, next in controller.syncPalette(next) }
     }
 
     @ViewBuilder

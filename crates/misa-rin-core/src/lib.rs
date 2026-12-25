@@ -12,6 +12,7 @@ pub mod cube3d_host;
 pub mod document;
 pub mod engine;
 pub mod file_io;
+pub mod handref_host;
 pub mod i18n;
 pub mod mem_images;
 pub mod native_bridge;
@@ -43,6 +44,7 @@ pub use native_bridge::{
     misarin_bridge_text_pointer_click, misarin_bridge_text_set_preedit,
     misarin_bridge_text_set_selection_utf16, misarin_bridge_viewport3d_copy_bgra_premul,
     misarin_bridge_viewport3d_copy_rgba, misarin_bridge_viewport3d_orbit,
-    misarin_bridge_viewport3d_reset, misarin_bridge_viewport3d_resize,
-    misarin_bridge_viewport3d_revision, misarin_bridge_viewport3d_zoom,
+    misarin_bridge_viewport3d_pointer, misarin_bridge_viewport3d_reset,
+    misarin_bridge_viewport3d_resize, misarin_bridge_viewport3d_revision,
+    misarin_bridge_viewport3d_zoom,
 };

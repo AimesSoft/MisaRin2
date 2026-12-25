@@ -3002,6 +3002,7 @@ impl LiveDocument {
                             || a.record.attach_anchor != b.record.attach_anchor
                             || a.record.transform != b.record.transform
                             || a.record.parent_id != b.record.parent_id
+                            || a.record.body_pose_json != b.record.body_pose_json
                     });
             let asset_changed = s3d.asset_id != delta.meta.asset_id
                 || s3d.plugin_id != delta.meta.plugin_id

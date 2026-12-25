@@ -41,6 +41,9 @@ struct Viewport3dState {
     dragging: bool,
     last_drag_x: f64,
     last_drag_y: f64,
+    pointer_captured: bool,
+    last_ptr_u: f64,
+    last_ptr_v: f64,
     last_click_time: Option<Instant>,
     last_click_pos: (f64, f64),
 
@@ -86,12 +89,33 @@ impl Viewport3dState {
             dragging: false,
             last_drag_x: 0.0,
             last_drag_y: 0.0,
+            pointer_captured: false,
+            last_ptr_u: 0.5,
+            last_ptr_v: 0.5,
             last_click_time: None,
             last_click_pos: (0.0, 0.0),
             last_reported_w: 0,
             last_reported_h: 0,
             last_poll: Instant::now() - POLL_INTERVAL,
         }
+    }
+
+    fn compute_normalized_uv(&self, x: f64, y: f64, vw: f64, vh: f64) -> (f64, f64) {
+        let vw = vw.max(1.0);
+        let vh = vh.max(1.0);
+        let (dx, dy, dw, dh) = if self.frame_w > 0 && self.frame_h > 0 {
+            let fw = self.frame_w as f64;
+            let fh = self.frame_h as f64;
+            let scale = (vw / fw).min(vh / fh);
+            let dw = (fw * scale).max(1.0);
+            let dh = (fh * scale).max(1.0);
+            ((vw - dw) * 0.5, (vh - dh) * 0.5, dw, dh)
+        } else {
+            (0.0, 0.0, vw, vh)
+        };
+        let u = ((x - dx) / dw).clamp(0.0, 1.0);
+        let v = ((y - dy) / dh).clamp(0.0, 1.0);
+        (u, v)
     }
 
     fn report_resize_if_needed(&mut self, width: i32, height: i32, scale_factor: f32, force: bool) {
@@ -220,6 +244,23 @@ impl Viewport3dState {
     }
 }
 
+fn gpui_modifiers_mask(m: &gpui::Modifiers) -> u32 {
+    let mut mask = 0u32;
+    if m.shift {
+        mask |= 1;
+    }
+    if m.control {
+        mask |= 2;
+    }
+    if m.alt {
+        mask |= 4;
+    }
+    if m.platform {
+        mask |= 8;
+    }
+    mask
+}
+
 fn six_view_overlay() -> impl IntoElement {
     let badge_bg = rgba_f(16.0 / 255.0, 18.0 / 255.0, 24.0 / 255.0, 0.66);
     let badge_fg = rgba_f(245.0 / 255.0, 247.0 / 255.0, 252.0 / 255.0, 0.94);
@@ -308,13 +349,13 @@ pub fn render(props: Props, actions: Actions, theme: Theme) -> impl IntoElement 
                     let st = state_paint.borrow();
                     let cursor = if st.six_view {
                         CursorStyle::Arrow
-                    } else if st.dragging {
+                    } else if st.dragging || st.pointer_captured {
                         CursorStyle::ClosedHand
                     } else {
                         CursorStyle::OpenHand
                     };
                     window.set_cursor_style(cursor, &hitbox);
-                    if st.dragging && !st.six_view {
+                    if (st.dragging || st.pointer_captured) && !st.six_view {
                         window.set_window_cursor_style(CursorStyle::ClosedHand);
                     }
                 }
@@ -354,7 +395,7 @@ pub fn render(props: Props, actions: Actions, theme: Theme) -> impl IntoElement 
                     }
                 });
 
-                // Left mouse down: double-click reset or start orbit drag
+                // Left mouse down: pointer picking first, fallback to double-click reset / orbit drag
                 {
                     let state_down = Rc::clone(&state_paint);
                     let hb = hitbox.clone();
@@ -368,10 +409,40 @@ pub fn render(props: Props, actions: Actions, theme: Theme) -> impl IntoElement 
                         }
                         let x = (f32::from(event.position.x) - ox) as f64;
                         let y = (f32::from(event.position.y) - oy) as f64;
+                        let mods = gpui_modifiers_mask(&event.modifiers);
+
+                        let (vp_id, six_view, uv) = {
+                            let st = state_down.borrow();
+                            (
+                                st.viewport_id.clone(),
+                                st.six_view,
+                                st.compute_normalized_uv(x, y, vw, vh),
+                            )
+                        };
+
+                        if !six_view && !vp_id.is_empty() {
+                            if native_bridge::dispatch_viewport3d_pointer(
+                                &vp_id, 0, uv.0, uv.1, 0, mods,
+                            ) {
+                                let mut st = state_down.borrow_mut();
+                                st.pointer_captured = true;
+                                st.dragging = false;
+                                st.last_click_time = None;
+                                st.last_ptr_u = uv.0;
+                                st.last_ptr_v = uv.1;
+                                let _ = st.refresh_frame_if_needed(false, tile_px, window);
+                                drop(st);
+                                cx.stop_propagation();
+                                window.refresh();
+                                return;
+                            }
+                        }
+
                         let now = Instant::now();
 
                         let (is_double, vp_id, six_view) = {
                             let mut st = state_down.borrow_mut();
+                            st.pointer_captured = false;
                             let manual_double = st
                                 .last_click_time
                                 .is_some_and(|t| now.duration_since(t) <= DOUBLE_CLICK_DURATION)
@@ -407,19 +478,47 @@ pub fn render(props: Props, actions: Actions, theme: Theme) -> impl IntoElement 
                     });
                 }
 
-                // Global mouse move: orbit drag when `!six_view`
+                // Global mouse move: captured pointer drag or orbit drag when `!six_view`
                 {
                     let state_move = Rc::clone(&state_paint);
                     window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
                         if phase != DispatchPhase::Bubble {
                             return;
                         }
+                        let x = (f32::from(event.position.x) - ox) as f64;
+                        let y = (f32::from(event.position.y) - oy) as f64;
+
+                        let captured_info = {
+                            let mut st = state_move.borrow_mut();
+                            if st.pointer_captured {
+                                let uv = st.compute_normalized_uv(x, y, vw, vh);
+                                st.last_ptr_u = uv.0;
+                                st.last_ptr_v = uv.1;
+                                Some((st.viewport_id.clone(), uv))
+                            } else {
+                                None
+                            }
+                        };
+                        if let Some((vp_id, uv)) = captured_info {
+                            let mods = gpui_modifiers_mask(&event.modifiers);
+                            if !vp_id.is_empty()
+                                && native_bridge::dispatch_viewport3d_pointer(
+                                    &vp_id, 1, uv.0, uv.1, 0, mods,
+                                )
+                            {
+                                let _ = state_move
+                                    .borrow_mut()
+                                    .refresh_frame_if_needed(false, tile_px, window);
+                            }
+                            cx.stop_propagation();
+                            window.refresh();
+                            return;
+                        }
+
                         let mut st = state_move.borrow_mut();
                         if !st.dragging {
                             return;
                         }
-                        let x = (f32::from(event.position.x) - ox) as f64;
-                        let y = (f32::from(event.position.y) - oy) as f64;
                         let dx = x - st.last_drag_x;
                         let dy = y - st.last_drag_y;
                         st.last_drag_x = x;
@@ -441,13 +540,44 @@ pub fn render(props: Props, actions: Actions, theme: Theme) -> impl IntoElement 
                     });
                 }
 
-                // Global left mouse up: end orbit drag
+                // Global left mouse up: end captured pointer drag or orbit drag
                 {
                     let state_up = Rc::clone(&state_paint);
                     window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
                         if phase != DispatchPhase::Bubble || event.button != MouseButton::Left {
                             return;
                         }
+                        let x = (f32::from(event.position.x) - ox) as f64;
+                        let y = (f32::from(event.position.y) - oy) as f64;
+
+                        let captured_info = {
+                            let mut st = state_up.borrow_mut();
+                            if st.pointer_captured {
+                                st.pointer_captured = false;
+                                let uv = st.compute_normalized_uv(x, y, vw, vh);
+                                st.last_ptr_u = uv.0;
+                                st.last_ptr_v = uv.1;
+                                Some((st.viewport_id.clone(), uv))
+                            } else {
+                                None
+                            }
+                        };
+                        if let Some((vp_id, uv)) = captured_info {
+                            let mods = gpui_modifiers_mask(&event.modifiers);
+                            if !vp_id.is_empty()
+                                && native_bridge::dispatch_viewport3d_pointer(
+                                    &vp_id, 2, uv.0, uv.1, 0, mods,
+                                )
+                            {
+                                let _ = state_up
+                                    .borrow_mut()
+                                    .refresh_frame_if_needed(false, tile_px, window);
+                            }
+                            cx.stop_propagation();
+                            window.refresh();
+                            return;
+                        }
+
                         let mut st = state_up.borrow_mut();
                         if st.dragging {
                             st.dragging = false;

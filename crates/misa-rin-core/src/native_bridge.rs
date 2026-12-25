@@ -2784,6 +2784,35 @@ pub fn dispatch_viewport3d_resize(viewport_id: &str, width: u32, height: u32) ->
     guard.host3d_viewport_resize(viewport_id, width, height)
 }
 
+/// Dispatch a normalized 3D viewport pointer picking/drag event (`u`, `v` in `0.0..=1.0`,
+/// `phase`: `0=Down, 1=Move, 2=Up, 3=Cancel`).
+/// Returns `true` when the viewport tool consumed the event (e.g., cloth pull or joint gizmo);
+/// returns `false` when unhandled so native viewports naturally fall back to orbit rotation.
+pub fn dispatch_viewport3d_pointer(
+    viewport_id: &str,
+    phase: u32,
+    u: f64,
+    v: f64,
+    button: u32,
+    modifiers: u32,
+) -> bool {
+    let Some(core_arc) = active_core() else {
+        return false;
+    };
+    let consumed = {
+        let mut guard = core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
+        let ok = guard.host3d_viewport_pointer(viewport_id, phase, u, v, button, modifiers);
+        if ok && phase != 1 {
+            guard.bridge_mutated = true;
+        }
+        ok
+    };
+    if consumed && phase != 1 {
+        wake_engine();
+    }
+    consumed
+}
+
 /// Focus (bring to front) a canvas-embedded floating card by `card_id`.
 pub fn dispatch_card_focus(card_id: &str) -> bool {
     let Some(core_arc) = active_core() else {
@@ -2972,6 +3001,26 @@ pub extern "C" fn misarin_bridge_viewport3d_resize(
         return 0;
     };
     i32::from(dispatch_viewport3d_resize(id, width, height))
+}
+
+/// Dispatch a normalized pointer picking/drag event `(u, v in 0..1)` to a 3D viewport.
+/// `phase`: `0=Down, 1=Move, 2=Up, 3=Cancel`. Returns `1` if consumed, `0` to fall back to orbit.
+#[unsafe(no_mangle)]
+pub extern "C" fn misarin_bridge_viewport3d_pointer(
+    id_ptr: *const u8,
+    id_len: usize,
+    phase: u32,
+    u: f64,
+    v: f64,
+    button: u32,
+    modifiers: u32,
+) -> i32 {
+    let Some(id) = (unsafe { read_utf8_id(id_ptr, id_len) }) else {
+        return 0;
+    };
+    i32::from(dispatch_viewport3d_pointer(
+        id, phase, u, v, button, modifiers,
+    ))
 }
 
 /// Focus (bring to front) a canvas floating card by `card_id`. Returns `1` if changed, `0` otherwise.
@@ -3941,7 +3990,8 @@ mod android_jni {
             $orbit_fn:ident,
             $zoom_fn:ident,
             $reset_fn:ident,
-            $resize_fn:ident
+            $resize_fn:ident,
+            $pointer_fn:ident
         ) => {
             #[unsafe(no_mangle)]
             pub unsafe extern "system" fn $rev_fn(
@@ -4028,6 +4078,29 @@ mod android_jni {
                     height.max(0) as u32,
                 )) as jint
             }
+
+            #[unsafe(no_mangle)]
+            pub unsafe extern "system" fn $pointer_fn(
+                env: *mut JNIEnv,
+                _this: jobject,
+                viewport_id_bytes: jbyteArray,
+                phase: jint,
+                u: jdouble,
+                v: jdouble,
+                button: jint,
+                modifiers: jint,
+            ) -> jint {
+                let viewport_id =
+                    unsafe { jni_read_utf8_bytes(env, viewport_id_bytes) }.unwrap_or_default();
+                i32::from(dispatch_viewport3d_pointer(
+                    &viewport_id,
+                    phase.max(0) as u32,
+                    u,
+                    v,
+                    button.max(0) as u32,
+                    modifiers.max(0) as u32,
+                )) as jint
+            }
         };
     }
 
@@ -4039,7 +4112,8 @@ mod android_jni {
         Java_com_misarin_studio_native_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dOrbit,
         Java_com_misarin_studio_native_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dZoom,
         Java_com_misarin_studio_native_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dReset,
-        Java_com_misarin_studio_native_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dResize
+        Java_com_misarin_studio_native_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dResize,
+        Java_com_misarin_studio_native_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dPointer
     );
     export_jni_viewport3d_for_class!(
         Java_com_misarin_studio_native_1cube3d_1text_1modal_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dRevision,
@@ -4048,7 +4122,8 @@ mod android_jni {
         Java_com_misarin_studio_native_1cube3d_1text_1modal_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dOrbit,
         Java_com_misarin_studio_native_1cube3d_1text_1modal_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dZoom,
         Java_com_misarin_studio_native_1cube3d_1text_1modal_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dReset,
-        Java_com_misarin_studio_native_1cube3d_1text_1modal_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dResize
+        Java_com_misarin_studio_native_1cube3d_1text_1modal_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dResize,
+        Java_com_misarin_studio_native_1cube3d_1text_1modal_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dPointer
     );
     export_jni_viewport3d_for_class!(
         Java_com_misarin_studio_native_1bedrock_1bake_1modal_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dRevision,
@@ -4057,7 +4132,8 @@ mod android_jni {
         Java_com_misarin_studio_native_1bedrock_1bake_1modal_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dOrbit,
         Java_com_misarin_studio_native_1bedrock_1bake_1modal_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dZoom,
         Java_com_misarin_studio_native_1bedrock_1bake_1modal_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dReset,
-        Java_com_misarin_studio_native_1bedrock_1bake_1modal_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dResize
+        Java_com_misarin_studio_native_1bedrock_1bake_1modal_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dResize,
+        Java_com_misarin_studio_native_1bedrock_1bake_1modal_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dPointer
     );
     export_jni_viewport3d_for_class!(
         Java_com_misarin_studio_native_1bedrock_1actions_1modal_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dRevision,
@@ -4066,7 +4142,8 @@ mod android_jni {
         Java_com_misarin_studio_native_1bedrock_1actions_1modal_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dOrbit,
         Java_com_misarin_studio_native_1bedrock_1actions_1modal_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dZoom,
         Java_com_misarin_studio_native_1bedrock_1actions_1modal_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dReset,
-        Java_com_misarin_studio_native_1bedrock_1actions_1modal_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dResize
+        Java_com_misarin_studio_native_1bedrock_1actions_1modal_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dResize,
+        Java_com_misarin_studio_native_1bedrock_1actions_1modal_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dPointer
     );
     export_jni_viewport3d_for_class!(
         Java_com_misarin_studio_native_1bedrock_1preview_1modal_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dRevision,
@@ -4075,7 +4152,8 @@ mod android_jni {
         Java_com_misarin_studio_native_1bedrock_1preview_1modal_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dOrbit,
         Java_com_misarin_studio_native_1bedrock_1preview_1modal_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dZoom,
         Java_com_misarin_studio_native_1bedrock_1preview_1modal_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dReset,
-        Java_com_misarin_studio_native_1bedrock_1preview_1modal_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dResize
+        Java_com_misarin_studio_native_1bedrock_1preview_1modal_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dResize,
+        Java_com_misarin_studio_native_1bedrock_1preview_1modal_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dPointer
     );
     export_jni_viewport3d_for_class!(
         Java_com_misarin_studio_native_1reference_1and_13d_1panel_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dRevision,
@@ -4084,7 +4162,8 @@ mod android_jni {
         Java_com_misarin_studio_native_1reference_1and_13d_1panel_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dOrbit,
         Java_com_misarin_studio_native_1reference_1and_13d_1panel_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dZoom,
         Java_com_misarin_studio_native_1reference_1and_13d_1panel_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dReset,
-        Java_com_misarin_studio_native_1reference_1and_13d_1panel_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dResize
+        Java_com_misarin_studio_native_1reference_1and_13d_1panel_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dResize,
+        Java_com_misarin_studio_native_1reference_1and_13d_1panel_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dPointer
     );
     export_jni_viewport3d_for_class!(
         Java_com_misarin_studio_native_1canvas_1stage_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dRevision,
@@ -4093,7 +4172,8 @@ mod android_jni {
         Java_com_misarin_studio_native_1canvas_1stage_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dOrbit,
         Java_com_misarin_studio_native_1canvas_1stage_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dZoom,
         Java_com_misarin_studio_native_1canvas_1stage_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dReset,
-        Java_com_misarin_studio_native_1canvas_1stage_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dResize
+        Java_com_misarin_studio_native_1canvas_1stage_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dResize,
+        Java_com_misarin_studio_native_1canvas_1stage_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dPointer
     );
     export_jni_viewport3d_for_class!(
         Java_com_misarin_studio_native_1floating_1cards_1overlay_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dRevision,
@@ -4102,7 +4182,8 @@ mod android_jni {
         Java_com_misarin_studio_native_1floating_1cards_1overlay_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dOrbit,
         Java_com_misarin_studio_native_1floating_1cards_1overlay_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dZoom,
         Java_com_misarin_studio_native_1floating_1cards_1overlay_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dReset,
-        Java_com_misarin_studio_native_1floating_1cards_1overlay_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dResize
+        Java_com_misarin_studio_native_1floating_1cards_1overlay_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dResize,
+        Java_com_misarin_studio_native_1floating_1cards_1overlay_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dPointer
     );
     export_jni_viewport3d_for_class!(
         Java_com_misarin_studio_native_1floating_1card_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dRevision,
@@ -4111,7 +4192,8 @@ mod android_jni {
         Java_com_misarin_studio_native_1floating_1card_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dOrbit,
         Java_com_misarin_studio_native_1floating_1card_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dZoom,
         Java_com_misarin_studio_native_1floating_1card_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dReset,
-        Java_com_misarin_studio_native_1floating_1card_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dResize
+        Java_com_misarin_studio_native_1floating_1card_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dResize,
+        Java_com_misarin_studio_native_1floating_1card_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dPointer
     );
     export_jni_viewport3d_for_class!(
         Java_com_misarin_studio_native_1floating_1card_1item_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dRevision,
@@ -4120,7 +4202,8 @@ mod android_jni {
         Java_com_misarin_studio_native_1floating_1card_1item_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dOrbit,
         Java_com_misarin_studio_native_1floating_1card_1item_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dZoom,
         Java_com_misarin_studio_native_1floating_1card_1item_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dReset,
-        Java_com_misarin_studio_native_1floating_1card_1item_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dResize
+        Java_com_misarin_studio_native_1floating_1card_1item_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dResize,
+        Java_com_misarin_studio_native_1floating_1card_1item_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dPointer
     );
     export_jni_viewport3d_for_class!(
         Java_com_misarin_studio_native_1floating_1card_1view_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dRevision,
@@ -4129,7 +4212,8 @@ mod android_jni {
         Java_com_misarin_studio_native_1floating_1card_1view_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dOrbit,
         Java_com_misarin_studio_native_1floating_1card_1view_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dZoom,
         Java_com_misarin_studio_native_1floating_1card_1view_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dReset,
-        Java_com_misarin_studio_native_1floating_1card_1view_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dResize
+        Java_com_misarin_studio_native_1floating_1card_1view_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dResize,
+        Java_com_misarin_studio_native_1floating_1card_1view_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dPointer
     );
     export_jni_viewport3d_for_class!(
         Java_com_misarin_studio_native_1bedrock_1card_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dRevision,
@@ -4138,7 +4222,8 @@ mod android_jni {
         Java_com_misarin_studio_native_1bedrock_1card_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dOrbit,
         Java_com_misarin_studio_native_1bedrock_1card_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dZoom,
         Java_com_misarin_studio_native_1bedrock_1card_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dReset,
-        Java_com_misarin_studio_native_1bedrock_1card_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dResize
+        Java_com_misarin_studio_native_1bedrock_1card_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dResize,
+        Java_com_misarin_studio_native_1bedrock_1card_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dPointer
     );
     export_jni_viewport3d_for_class!(
         Java_com_misarin_studio_native_1dialogs_13d_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dRevision,
@@ -4147,7 +4232,8 @@ mod android_jni {
         Java_com_misarin_studio_native_1dialogs_13d_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dOrbit,
         Java_com_misarin_studio_native_1dialogs_13d_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dZoom,
         Java_com_misarin_studio_native_1dialogs_13d_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dReset,
-        Java_com_misarin_studio_native_1dialogs_13d_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dResize
+        Java_com_misarin_studio_native_1dialogs_13d_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dResize,
+        Java_com_misarin_studio_native_1dialogs_13d_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dPointer
     );
     export_jni_viewport3d_for_class!(
         Java_com_misarin_studio_native_1studio_1workspace_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dRevision,
@@ -4156,7 +4242,8 @@ mod android_jni {
         Java_com_misarin_studio_native_1studio_1workspace_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dOrbit,
         Java_com_misarin_studio_native_1studio_1workspace_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dZoom,
         Java_com_misarin_studio_native_1studio_1workspace_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dReset,
-        Java_com_misarin_studio_native_1studio_1workspace_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dResize
+        Java_com_misarin_studio_native_1studio_1workspace_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dResize,
+        Java_com_misarin_studio_native_1studio_1workspace_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dPointer
     );
     export_jni_viewport3d_for_class!(
         Java_com_misarin_studio_native_1viewport_13d_1host_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dRevision,
@@ -4165,7 +4252,18 @@ mod android_jni {
         Java_com_misarin_studio_native_1viewport_13d_1host_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dOrbit,
         Java_com_misarin_studio_native_1viewport_13d_1host_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dZoom,
         Java_com_misarin_studio_native_1viewport_13d_1host_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dReset,
-        Java_com_misarin_studio_native_1viewport_13d_1host_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dResize
+        Java_com_misarin_studio_native_1viewport_13d_1host_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dResize,
+        Java_com_misarin_studio_native_1viewport_13d_1host_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dPointer
+    );
+    export_jni_viewport3d_for_class!(
+        Java_com_misarin_studio_native_1handref_1studio_1modal_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dRevision,
+        Java_com_misarin_studio_native_1handref_1studio_1modal_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dMeta,
+        Java_com_misarin_studio_native_1handref_1studio_1modal_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dRgba,
+        Java_com_misarin_studio_native_1handref_1studio_1modal_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dOrbit,
+        Java_com_misarin_studio_native_1handref_1studio_1modal_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dZoom,
+        Java_com_misarin_studio_native_1handref_1studio_1modal_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dReset,
+        Java_com_misarin_studio_native_1handref_1studio_1modal_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dResize,
+        Java_com_misarin_studio_native_1handref_1studio_1modal_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dPointer
     );
 
     macro_rules! export_jni_card_drag_for_class {
@@ -4460,6 +4558,69 @@ pub fn read_viewport3d_gpu_packet(viewport_id: &str) -> Option<(u64, Arc<Vec<u8>
         .unwrap_or_else(|poison| poison.into_inner())
         .get(key)
         .cloned()
+}
+
+// =============================================================================
+// WebGPU `"MRCL"` Cloth Packet Store (Web Compute -> Host Mesh Readback)
+// =============================================================================
+
+static VIEWPORT3D_CLOTH_PACKETS: OnceLock<RwLock<HashMap<String, (u64, Arc<Vec<u8>>)>>> =
+    OnceLock::new();
+
+static NEXT_VIEWPORT3D_CLOTH_PACKET_REV: AtomicU64 = AtomicU64::new(1);
+
+fn viewport3d_cloth_packet_store() -> &'static RwLock<HashMap<String, (u64, Arc<Vec<u8>>)>> {
+    VIEWPORT3D_CLOTH_PACKETS.get_or_init(|| RwLock::new(HashMap::new()))
+}
+
+/// Publish the latest `"MRCL"` binary cloth topology/state packet for `viewport_id` (WebGPU).
+pub fn publish_viewport3d_cloth_packet(viewport_id: &str, blob: Vec<u8>) {
+    let key = viewport_id.trim();
+    if key.is_empty() || blob.is_empty() {
+        return;
+    }
+    let rev = NEXT_VIEWPORT3D_CLOTH_PACKET_REV.fetch_add(1, Ordering::AcqRel);
+    viewport3d_cloth_packet_store()
+        .write()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .insert(key.to_string(), (rev, Arc::new(blob)));
+}
+
+pub fn viewport3d_cloth_packet_revision(viewport_id: &str) -> u64 {
+    let key = viewport_id.trim();
+    if key.is_empty() {
+        return 0;
+    }
+    viewport3d_cloth_packet_store()
+        .read()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .get(key)
+        .map(|(rev, _)| *rev)
+        .unwrap_or(0)
+}
+
+pub fn read_viewport3d_cloth_packet(viewport_id: &str) -> Option<(u64, Arc<Vec<u8>>)> {
+    let key = viewport_id.trim();
+    if key.is_empty() {
+        return None;
+    }
+    viewport3d_cloth_packet_store()
+        .read()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .get(key)
+        .cloned()
+}
+
+/// Submit WebGPU cloth-compute simulated vertex positions (`[x0,y0,z0, x1,y1,z1, ...]`) back into host state.
+pub fn dispatch_viewport3d_submit_cloth_positions(
+    viewport_id: &str,
+    positions_xyz: &[f32],
+) -> bool {
+    let Some(core_arc) = active_core() else {
+        return false;
+    };
+    let mut guard = core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
+    guard.host3d_viewport_submit_cloth_positions(viewport_id, positions_xyz)
 }
 
 #[cfg(target_family = "wasm")]
@@ -4998,6 +5159,51 @@ pub mod wasm_bridge {
                 viewport_id,
                 width,
                 height,
+            ))
+        }
+
+        #[wasm_bindgen(js_name = "viewport3dPointer")]
+        pub fn viewport3d_pointer(
+            &self,
+            viewport_id: &str,
+            phase: u32,
+            u: f64,
+            v: f64,
+            button: u32,
+            modifiers: u32,
+        ) -> i32 {
+            i32::from(super::dispatch_viewport3d_pointer(
+                viewport_id,
+                phase,
+                u,
+                v,
+                button,
+                modifiers,
+            ))
+        }
+
+        #[wasm_bindgen(js_name = "viewport3dClothPacketRevision")]
+        pub fn viewport3d_cloth_packet_revision(&self, viewport_id: &str) -> f64 {
+            super::viewport3d_cloth_packet_revision(viewport_id) as f64
+        }
+
+        #[wasm_bindgen(js_name = "viewport3dClothPacket")]
+        pub fn viewport3d_cloth_packet(&self, viewport_id: &str) -> js_sys::Uint8Array {
+            let Some((_, blob)) = super::read_viewport3d_cloth_packet(viewport_id) else {
+                return js_sys::Uint8Array::new_with_length(0);
+            };
+            js_sys::Uint8Array::from(blob.as_slice())
+        }
+
+        #[wasm_bindgen(js_name = "viewport3dSubmitClothPositions")]
+        pub fn viewport3d_submit_cloth_positions(
+            &self,
+            viewport_id: &str,
+            positions_xyz: &[f32],
+        ) -> i32 {
+            i32::from(super::dispatch_viewport3d_submit_cloth_positions(
+                viewport_id,
+                positions_xyz,
             ))
         }
 

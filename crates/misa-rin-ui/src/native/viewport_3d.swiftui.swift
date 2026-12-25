@@ -56,6 +56,17 @@ private func misarin_bridge_viewport3d_resize(
     _ height: UInt32
 ) -> Int32
 
+@_silgen_name("misarin_bridge_viewport3d_pointer")
+private func misarin_bridge_viewport3d_pointer(
+    _ idPtr: UnsafePointer<UInt8>?,
+    _ idLen: Int,
+    _ phase: UInt32,
+    _ u: Double,
+    _ v: Double,
+    _ button: UInt32,
+    _ modifiers: UInt32
+) -> Int32
+
 // MARK: - Zero-Copy Retained Pixel Buffer Pool
 
 private final class PixelBufferBox: @unchecked Sendable {
@@ -406,6 +417,33 @@ private final class Viewport3dRenderer {
         return false
     }
 
+    func normalizedUV(point: CGPoint, viewSize: CGSize) -> (Double, Double) {
+        let rect = computeDrawRect(in: viewSize) ?? CGRect(origin: .zero, size: viewSize)
+        let rw = max(Double(rect.width), 1.0)
+        let rh = max(Double(rect.height), 1.0)
+        let u = min(max((Double(point.x) - Double(rect.minX)) / rw, 0.0), 1.0)
+        let v = min(max((Double(point.y) - Double(rect.minY)) / rh, 0.0), 1.0)
+        return (u, v)
+    }
+
+    @discardableResult
+    func pointer(
+        phase: UInt32,
+        u: Double,
+        v: Double,
+        button: UInt32,
+        modifiers: UInt32
+    ) -> (consumed: Bool, frameChanged: Bool) {
+        guard !viewportId.isEmpty, u.isFinite, v.isFinite else { return (false, false) }
+        let handled = withViewportId { ptr, len in
+            misarin_bridge_viewport3d_pointer(ptr, len, phase, u, v, button, modifiers)
+        } ?? 0
+        if handled != 0 {
+            return (true, pollBridgeRevisionIfNeeded())
+        }
+        return (false, false)
+    }
+
     func computeDrawRect(in viewSize: CGSize) -> CGRect? {
         guard srcW > 0, srcH > 0, viewSize.width > 1.0, viewSize.height > 1.0 else {
             return nil
@@ -576,6 +614,8 @@ private final class MacViewport3dNSView: NSView {
     private var lastPresentedHasImage: Bool = false
 
     private var isDragging: Bool = false
+    private var isPointerCaptured: Bool = false
+    private var lastPointerUV: (Double, Double) = (0.5, 0.5)
     private var lastDragPoint: CGPoint = .zero
     private var liveRefreshTimer: Timer?
     private var lastActivityTime: CFTimeInterval = 0
@@ -800,6 +840,17 @@ private final class MacViewport3dNSView: NSView {
                 self.notifyCurrentSize()
             }
         } else {
+            if isPointerCaptured {
+                _ = renderer.pointer(
+                    phase: 3,
+                    u: lastPointerUV.0,
+                    v: lastPointerUV.1,
+                    button: 0,
+                    modifiers: 0
+                )
+                isPointerCaptured = false
+            }
+            isDragging = false
             stopLiveRefreshTimer()
         }
     }
@@ -828,7 +879,7 @@ private final class MacViewport3dNSView: NSView {
                     return
                 }
                 let now = CACurrentMediaTime()
-                let isActive = self.isDragging || (now - self.lastActivityTime) < Self.activeHoldDuration
+                let isActive = self.isDragging || self.isPointerCaptured || (now - self.lastActivityTime) < Self.activeHoldDuration
                 if !isActive {
                     self.idleTickCounter += 1
                     if self.idleTickCounter < Self.idleTickStride {
@@ -855,9 +906,34 @@ private final class MacViewport3dNSView: NSView {
         liveRefreshTimer = nil
     }
 
+    private static func modifierMask(from flags: NSEvent.ModifierFlags) -> UInt32 {
+        var mask: UInt32 = 0
+        if flags.contains(.shift) { mask |= 1 }
+        if flags.contains(.control) { mask |= 2 }
+        if flags.contains(.option) { mask |= 4 }
+        if flags.contains(.command) { mask |= 8 }
+        return mask
+    }
+
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
         markActive()
+        let pt = convert(event.locationInWindow, from: nil)
+        if !renderer.sixView {
+            let uv = renderer.normalizedUV(point: pt, viewSize: bounds.size)
+            let mods = Self.modifierMask(from: event.modifierFlags)
+            let res = renderer.pointer(phase: 0, u: uv.0, v: uv.1, button: 0, modifiers: mods)
+            if res.consumed {
+                isPointerCaptured = true
+                isDragging = false
+                lastPointerUV = uv
+                if res.frameChanged {
+                    presentLatestFrame()
+                }
+                return
+            }
+        }
+        isPointerCaptured = false
         if event.clickCount == 2 {
             isDragging = false
             _ = renderer.reset()
@@ -865,11 +941,23 @@ private final class MacViewport3dNSView: NSView {
             presentLatestFrame()
             return
         }
-        lastDragPoint = convert(event.locationInWindow, from: nil)
+        lastDragPoint = pt
         isDragging = true
     }
 
     override func mouseDragged(with event: NSEvent) {
+        if isPointerCaptured {
+            markActive()
+            let pt = convert(event.locationInWindow, from: nil)
+            let uv = renderer.normalizedUV(point: pt, viewSize: bounds.size)
+            let mods = Self.modifierMask(from: event.modifierFlags)
+            lastPointerUV = uv
+            let res = renderer.pointer(phase: 1, u: uv.0, v: uv.1, button: 0, modifiers: mods)
+            if res.frameChanged {
+                presentLatestFrame()
+            }
+            return
+        }
         guard isDragging else { return }
         markActive()
         let pt = convert(event.locationInWindow, from: nil)
@@ -882,6 +970,19 @@ private final class MacViewport3dNSView: NSView {
     }
 
     override func mouseUp(with event: NSEvent) {
+        if isPointerCaptured {
+            let pt = convert(event.locationInWindow, from: nil)
+            let uv = renderer.normalizedUV(point: pt, viewSize: bounds.size)
+            let mods = Self.modifierMask(from: event.modifierFlags)
+            lastPointerUV = uv
+            let res = renderer.pointer(phase: 2, u: uv.0, v: uv.1, button: 0, modifiers: mods)
+            isPointerCaptured = false
+            if res.frameChanged {
+                presentLatestFrame()
+            }
+            markActive()
+            return
+        }
         isDragging = false
         markActive()
     }
@@ -948,6 +1049,8 @@ private final class IOSViewport3dUIView: UIView {
     var onResetCamera: (@MainActor () -> Void)?
 
     private var isDragging: Bool = false
+    private var isPointerCaptured: Bool = false
+    private var lastPointerUV: (Double, Double) = (0.5, 0.5)
     private var lastTouchPoint: CGPoint = .zero
     private var lastPinchScale: CGFloat = 1.0
     private var liveRefreshTimer: Timer?
@@ -984,6 +1087,17 @@ private final class IOSViewport3dUIView: UIView {
             notifyCurrentSize()
             startLiveRefreshTimerIfNeeded()
         } else {
+            if isPointerCaptured {
+                _ = renderer.pointer(
+                    phase: 3,
+                    u: lastPointerUV.0,
+                    v: lastPointerUV.1,
+                    button: 0,
+                    modifiers: 0
+                )
+                isPointerCaptured = false
+            }
+            isDragging = false
             stopLiveRefreshTimer()
         }
     }
@@ -1021,6 +1135,19 @@ private final class IOSViewport3dUIView: UIView {
     @objc private func handlePinch(_ g: UIPinchGestureRecognizer) {
         if g.state == .began {
             lastPinchScale = 1.0
+            if isPointerCaptured {
+                let res = renderer.pointer(
+                    phase: 3,
+                    u: lastPointerUV.0,
+                    v: lastPointerUV.1,
+                    button: 0,
+                    modifiers: 0
+                )
+                isPointerCaptured = false
+                if res.frameChanged {
+                    setNeedsDisplay()
+                }
+            }
             isDragging = false
         } else if g.state == .changed {
             let factor = Double(g.scale / max(0.01, lastPinchScale))
@@ -1033,6 +1160,20 @@ private final class IOSViewport3dUIView: UIView {
 
     @objc private func handleDoubleTap(_ g: UITapGestureRecognizer) {
         guard g.state == .ended else { return }
+        if isPointerCaptured {
+            let res = renderer.pointer(
+                phase: 3,
+                u: lastPointerUV.0,
+                v: lastPointerUV.1,
+                button: 0,
+                modifiers: 0
+            )
+            isPointerCaptured = false
+            if res.frameChanged {
+                setNeedsDisplay()
+            }
+            return
+        }
         isDragging = false
         _ = renderer.reset()
         onResetCamera?()
@@ -1046,14 +1187,66 @@ private final class IOSViewport3dUIView: UIView {
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard (event?.allTouches?.count ?? 1) == 1, let t = touches.first else {
+            if isPointerCaptured {
+                let res = renderer.pointer(
+                    phase: 3,
+                    u: lastPointerUV.0,
+                    v: lastPointerUV.1,
+                    button: 0,
+                    modifiers: 0
+                )
+                isPointerCaptured = false
+                if res.frameChanged {
+                    setNeedsDisplay()
+                }
+            }
             isDragging = false
             return
         }
-        lastTouchPoint = t.location(in: self)
+        let pt = t.location(in: self)
+        if !renderer.sixView {
+            let uv = renderer.normalizedUV(point: pt, viewSize: bounds.size)
+            let res = renderer.pointer(phase: 0, u: uv.0, v: uv.1, button: 0, modifiers: 0)
+            if res.consumed {
+                isPointerCaptured = true
+                isDragging = false
+                lastPointerUV = uv
+                if res.frameChanged {
+                    setNeedsDisplay()
+                }
+                return
+            }
+        }
+        isPointerCaptured = false
+        lastTouchPoint = pt
         isDragging = true
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if isPointerCaptured {
+            guard (event?.allTouches?.count ?? 1) == 1, let t = touches.first else {
+                let res = renderer.pointer(
+                    phase: 3,
+                    u: lastPointerUV.0,
+                    v: lastPointerUV.1,
+                    button: 0,
+                    modifiers: 0
+                )
+                isPointerCaptured = false
+                if res.frameChanged {
+                    setNeedsDisplay()
+                }
+                return
+            }
+            let pt = t.location(in: self)
+            let uv = renderer.normalizedUV(point: pt, viewSize: bounds.size)
+            lastPointerUV = uv
+            let res = renderer.pointer(phase: 1, u: uv.0, v: uv.1, button: 0, modifiers: 0)
+            if res.frameChanged {
+                setNeedsDisplay()
+            }
+            return
+        }
         guard isDragging, (event?.allTouches?.count ?? 1) == 1, let t = touches.first else {
             isDragging = false
             return
@@ -1068,10 +1261,37 @@ private final class IOSViewport3dUIView: UIView {
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if isPointerCaptured {
+            let uv: (Double, Double)
+            if let t = touches.first {
+                uv = renderer.normalizedUV(point: t.location(in: self), viewSize: bounds.size)
+            } else {
+                uv = lastPointerUV
+            }
+            lastPointerUV = uv
+            let res = renderer.pointer(phase: 2, u: uv.0, v: uv.1, button: 0, modifiers: 0)
+            isPointerCaptured = false
+            if res.frameChanged {
+                setNeedsDisplay()
+            }
+        }
         isDragging = false
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if isPointerCaptured {
+            let res = renderer.pointer(
+                phase: 3,
+                u: lastPointerUV.0,
+                v: lastPointerUV.1,
+                button: 0,
+                modifiers: 0
+            )
+            isPointerCaptured = false
+            if res.frameChanged {
+                setNeedsDisplay()
+            }
+        }
         isDragging = false
     }
 }

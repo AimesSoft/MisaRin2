@@ -804,6 +804,8 @@ pub mod misarin {
         BedrockActions,
         #[label(tr! { "zh-Hans" => "二次元人偶与打光参考", "zh-Hant" => "二次元人偶與打光參考", "en" => "Anime Pose & Lighting", "ja" => "アニメポーズ＆ライティング", "ko" => "애니 포즈 및 조명" })]
         AnimePoseStudio,
+        #[label(tr! { "zh-Hans" => "手部与服装参考", "zh-Hant" => "手部與服裝參考", "en" => "Hand & Cloth Ref", "ja" => "手・衣装リファレンス", "ko" => "손·의상 레퍼런스" })]
+        HandRefStudio,
         #[label(tr! { "zh-Hans" => "作画过程", "zh-Hant" => "作畫過程", "en" => "Timelapse", "ja" => "タイムラプス", "ko" => "타임랩스" })]
         Timelapse,
         #[label(tr! { "zh-Hans" => "欢迎使用 MisaRin2", "zh-Hant" => "歡迎使用 MisaRin2", "en" => "Welcome to MisaRin2", "ja" => "MisaRin2 へようこそ", "ko" => "MisaRin2 시작하기" })]
@@ -953,6 +955,125 @@ pub mod misarin {
         Hd1080,
         #[label(tr! { "zh-Hans" => "2048 × 2048", "zh-Hant" => "2048 × 2048", "en" => "2048 × 2048", "ja" => "2048 × 2048", "ko" => "2048 × 2048" })]
         Uhd2k,
+    }
+
+    /// HandRef active studio subject (Hands / Upper Garments / Lower Garments).
+    #[value]
+    pub enum HandRefSubject {
+        #[label(tr! { "zh-Hans" => "手部", "zh-Hant" => "手部", "en" => "Hands", "ja" => "手", "ko" => "손" })]
+        Hands,
+        #[label(tr! { "zh-Hans" => "上装", "zh-Hant" => "上裝", "en" => "Upper", "ja" => "上半身", "ko" => "상의" })]
+        Upper,
+        #[label(tr! { "zh-Hans" => "下装", "zh-Hant" => "下裝", "en" => "Lower", "ja" => "下半身", "ko" => "하의" })]
+        Lower,
+    }
+
+    /// HandRef single or dual hands display mode.
+    #[value]
+    pub enum HandRefHandsMode {
+        #[label(tr! { "zh-Hans" => "单手", "zh-Hant" => "單手", "en" => "Single", "ja" => "片手", "ko" => "한 손" })]
+        Single,
+        #[label(tr! { "zh-Hans" => "双手", "zh-Hant" => "雙手", "en" => "Both", "ja" => "両手", "ko" => "양손" })]
+        Both,
+    }
+
+    /// HandRef anatomical hand side.
+    #[value]
+    pub enum HandRefHandSide {
+        #[label(tr! { "zh-Hans" => "左手", "zh-Hant" => "左手", "en" => "Left", "ja" => "左手", "ko" => "왼손" })]
+        Left,
+        #[label(tr! { "zh-Hans" => "右手", "zh-Hant" => "右手", "en" => "Right", "ja" => "右手", "ko" => "오른손" })]
+        Right,
+    }
+
+    /// HandRef hand geometry body style.
+    #[value]
+    pub enum HandRefHandStyle {
+        #[label(tr! { "zh-Hans" => "写实", "zh-Hant" => "寫實", "en" => "Realistic", "ja" => "リアル", "ko" => "사실적" })]
+        Realistic,
+        #[label(tr! { "zh-Hans" => "球关节人偶", "zh-Hant" => "球關節人偶", "en" => "Doll", "ja" => "球体関節", "ko" => "구체관절" })]
+        Doll,
+        #[label(tr! { "zh-Hans" => "体块分面", "zh-Hant" => "體塊分面", "en" => "Planar", "ja" => "ブロック面", "ko" => "평면 블록" })]
+        Planar,
+    }
+
+    /// HandRef shading style.
+    #[value]
+    pub enum HandRefShadingMode {
+        #[label(tr! { "zh-Hans" => "写实光照", "zh-Hant" => "寫實光照", "en" => "Skin", "ja" => "スキン", "ko" => "스킨" })]
+        Skin,
+        #[label(tr! { "zh-Hans" => "二分光影", "zh-Hant" => "二分光影", "en" => "Notan", "ja" => "二階調", "ko" => "이분명암" })]
+        Notan,
+        #[label(tr! { "zh-Hans" => "纯净线稿", "zh-Hant" => "純淨線稿", "en" => "Line Art", "ja" => "線画", "ko" => "선화" })]
+        LineArt,
+    }
+
+    /// HandRef upper torso figure proportion.
+    #[value]
+    pub enum HandRefUpperFigure {
+        #[label(tr! { "zh-Hans" => "男性人台", "zh-Hant" => "男性人台", "en" => "Male", "ja" => "男性トルソー", "ko" => "남성 마네킹" })]
+        Male,
+        #[label(tr! { "zh-Hans" => "女性人台", "zh-Hant" => "女性人台", "en" => "Female", "ja" => "女性トルソー", "ko" => "여성 마네킹" })]
+        Female,
+    }
+
+    /// HandRef garment kind across upper and lower bodies.
+    #[value]
+    pub enum HandRefGarmentKind {
+        #[label(tr! { "zh-Hans" => "衬衫", "zh-Hant" => "襯衫", "en" => "Shirt", "ja" => "シャツ", "ko" => "셔츠" })]
+        Shirt,
+        #[label(tr! { "zh-Hans" => "外套", "zh-Hant" => "外套", "en" => "Coat", "ja" => "コート", "ko" => "코트" })]
+        Coat,
+        #[label(tr! { "zh-Hans" => "羽绒服", "zh-Hant" => "羽絨服", "en" => "Down Jacket", "ja" => "ダウン", "ko" => "패딩" })]
+        Down,
+        #[label(tr! { "zh-Hans" => "百褶裙", "zh-Hant" => "百褶裙", "en" => "Pleated Skirt", "ja" => "プリーツスカート", "ko" => "플리츠 스커트" })]
+        Pleated,
+        #[label(tr! { "zh-Hans" => "A字裙", "zh-Hant" => "A字裙", "en" => "Skirt", "ja" => "スカート", "ko" => "스커트" })]
+        Skirt,
+        #[label(tr! { "zh-Hans" => "长裤", "zh-Hant" => "長褲", "en" => "Trousers", "ja" => "パンツ", "ko" => "바지" })]
+        Trousers,
+    }
+
+    /// HandRef shirt fit variant.
+    #[value]
+    pub enum HandRefShirtFit {
+        #[label(tr! { "zh-Hans" => "修身", "zh-Hant" => "修身", "en" => "Slim", "ja" => "スリム", "ko" => "슬림" })]
+        Slim,
+        #[label(tr! { "zh-Hans" => "标准", "zh-Hant" => "標準", "en" => "Regular", "ja" => "レギュラー", "ko" => "레귤러" })]
+        Regular,
+        #[label(tr! { "zh-Hans" => "宽松", "zh-Hant" => "寬鬆", "en" => "Loose", "ja" => "ルーズ", "ko" => "루즈" })]
+        Loose,
+    }
+
+    /// HandRef shirt sleeve length.
+    #[value]
+    pub enum HandRefShirtSleeve {
+        #[label(tr! { "zh-Hans" => "长袖", "zh-Hant" => "長袖", "en" => "Long", "ja" => "長袖", "ko" => "긴팔" })]
+        Long,
+        #[label(tr! { "zh-Hans" => "短袖", "zh-Hant" => "短袖", "en" => "Short", "ja" => "半袖", "ko" => "반팔" })]
+        Short,
+    }
+
+    /// HandRef interactive viewport pointer tool mode.
+    #[value]
+    pub enum HandRefViewportTool {
+        #[label(tr! { "zh-Hans" => "旋转视角", "zh-Hant" => "旋轉視角", "en" => "Orbit", "ja" => "カメラ回転", "ko" => "카메라 회전" })]
+        Orbit,
+        #[label(tr! { "zh-Hans" => "拽布褶皱", "zh-Hant" => "拽布褶皺", "en" => "Pull Cloth", "ja" => "布を引っ張る", "ko" => "천 당기기" })]
+        PullCloth,
+        #[label(tr! { "zh-Hans" => "微调关节", "zh-Hant" => "微調關節", "en" => "Fine-tune Joints", "ja" => "関節微調整", "ko" => "관절 미세조정" })]
+        FineTuneJoints,
+    }
+
+    /// HandRef bake output resolution preset.
+    #[value]
+    pub enum HandRefBakeResolution {
+        #[label(tr! { "zh-Hans" => "512 × 512", "zh-Hant" => "512 × 512", "en" => "512 × 512", "ja" => "512 × 512", "ko" => "512 × 512" })]
+        R512,
+        #[label(tr! { "zh-Hans" => "1024 × 1024", "zh-Hant" => "1024 × 1024", "en" => "1024 × 1024", "ja" => "1024 × 1024", "ko" => "1024 × 1024" })]
+        R1024,
+        #[label(tr! { "zh-Hans" => "2048 × 2048", "zh-Hant" => "2048 × 2048", "en" => "2048 × 2048", "ja" => "2048 × 2048", "ko" => "2048 × 2048" })]
+        R2048,
     }
 
     /// Origin of an external plugin package.
@@ -2077,6 +2198,195 @@ pub mod misarin {
         pub bake_busy: bool,
         #[content]
         pub bake_status: String,
+        // --- IK/FK Gizmo, Undo/Redo & Macro Controls ---
+        pub show_gizmo: bool,
+        pub pin_feet: bool,
+        pub symmetry_mode: bool,
+        pub can_undo_pose: bool,
+        pub can_redo_pose: bool,
+        pub is_custom_pose: bool,
+        pub macro_contrapposto: f64,
+        pub macro_torso_arch: f64,
+        // --- Selected Bone Fine-Tuning ---
+        pub selected_bone_index: i64,
+        #[content]
+        pub selected_bone_label: String,
+        pub selected_bone_has_x: bool,
+        #[content]
+        pub selected_bone_x_label: String,
+        pub selected_bone_x_min: f64,
+        pub selected_bone_x_max: f64,
+        pub selected_bone_x_deg: f64,
+        pub selected_bone_has_y: bool,
+        #[content]
+        pub selected_bone_y_label: String,
+        pub selected_bone_y_min: f64,
+        pub selected_bone_y_max: f64,
+        pub selected_bone_y_deg: f64,
+        pub selected_bone_has_z: bool,
+        #[content]
+        pub selected_bone_z_label: String,
+        pub selected_bone_z_min: f64,
+        pub selected_bone_z_max: f64,
+        pub selected_bone_z_deg: f64,
+        pub selected_limb_has_pole: bool,
+        #[content]
+        pub selected_limb_pole_label: String,
+        pub selected_limb_pole_deg: f64,
+        // --- Custom Saved Pose Library ---
+        pub custom_poses: Vec<AnimePosePresetInfo>,
+        // --- Reference Photo AI Pose Fitting & Onion-Skin Overlay ---
+        pub has_pose_model: bool,
+        pub has_hand_model_linked: bool,
+        pub downloading_pose_model: bool,
+        pub download_pose_progress: f64,
+        pub download_pose_progress_pct: i64,
+        pub photo_fitting: bool,
+        #[content]
+        pub photo_status: String,
+        pub photo_align_camera: bool,
+        pub has_ref_image: bool,
+        pub show_ref_overlay: bool,
+        pub ref_overlay_opacity: f64,
+    }
+
+    /// HandRef single hand articulation DOF slider (one of 23 anatomical DOFs).
+    #[value]
+    pub struct HandRefDofSlider {
+        pub index: i64,
+        #[content]
+        pub finger: String,
+        #[content]
+        pub joint_id: String,
+        #[content]
+        pub joint_label: String,
+        #[content]
+        pub dof_label: String,
+        #[content]
+        pub label: String,
+        pub min_deg: f64,
+        pub max_deg: f64,
+        pub value_deg: f64,
+        pub value_deg_int: i64,
+    }
+
+    /// HandRef single torso articulation DOF slider (one of 27 torso DOFs for fine-tuning).
+    #[value]
+    pub struct HandRefTorsoDofSlider {
+        pub index: i64,
+        #[content]
+        pub part_id: String,
+        #[content]
+        pub part_label: String,
+        pub joint_index: i64,
+        #[content]
+        pub joint_label: String,
+        #[content]
+        pub label: String,
+        pub min_deg: f64,
+        pub max_deg: f64,
+        pub value_deg: f64,
+        pub value_deg_int: i64,
+    }
+
+    /// HandRef preset list item (hand gesture presets or torso pose presets).
+    #[value]
+    pub struct HandRefPresetItem {
+        #[content]
+        pub id: String,
+        #[content]
+        pub label: String,
+    }
+
+    /// HandRef 3D Hands, Photo Pose Fitting & Garment Cloth Studio state.
+    #[value]
+    pub struct HandRefState {
+        pub model_loaded: bool,
+        #[content]
+        pub active_card_id: String,
+        // Viewport
+        pub studio_viewport_revision: i64,
+        pub studio_viewport_url: MediaSource,
+        #[content]
+        pub active_cloth_backend: String,
+        // Subject & interaction
+        pub subject: HandRefSubject,
+        pub viewport_tool: HandRefViewportTool,
+        #[content]
+        pub busy_status: String,
+        #[content]
+        pub error_message: String,
+        // Hands (M1)
+        pub hands_mode: HandRefHandsMode,
+        pub single_side: HandRefHandSide,
+        pub edit_side: HandRefHandSide,
+        pub hand_style: HandRefHandStyle,
+        pub boniness: f64,
+        #[content]
+        pub active_hand_preset_id: String,
+        pub hand_presets: Vec<HandRefPresetItem>,
+        pub hand_dof_sliders: Vec<HandRefDofSlider>,
+        // Photo hand pose external models (M2 / A2)
+        #[content]
+        pub models_dir: String,
+        pub has_task_model: bool,
+        pub has_pose_prior: bool,
+        pub has_order_model: bool,
+        pub downloading_model: bool,
+        pub download_progress: f64,
+        pub photo_fitting: bool,
+        #[content]
+        pub photo_status: String,
+        // Garment & torso (M3)
+        pub upper_figure: HandRefUpperFigure,
+        pub upper_kind: HandRefGarmentKind,
+        pub lower_kind: HandRefGarmentKind,
+        pub shirt_fit: HandRefShirtFit,
+        pub shirt_sleeve: HandRefShirtSleeve,
+        pub shirt_unbuttoned_mask: i64,
+        pub pleated_length_cm: f64,
+        pub pleated_length_int: i64,
+        pub fabric_stiffness: f64,
+        pub fabric_stiffness_log2: f64,
+        #[content]
+        pub fabric_stiffness_label: String,
+        pub fabric_sharpness: f64,
+        pub fabric_sharpness_pct: i64,
+        pub wind_speed: f64,
+        pub wind_azimuth_deg: f64,
+        pub wind_held: bool,
+        #[content]
+        pub active_torso_preset_id: String,
+        pub torso_presets: Vec<HandRefPresetItem>,
+        pub selected_torso_joint: i64,
+        pub torso_dof_sliders: Vec<HandRefTorsoDofSlider>,
+        pub cloth_archive_names: Vec<String>,
+        pub cloth_archives: Vec<HandRefPresetItem>,
+        #[content]
+        pub suggested_archive_name: String,
+        #[content]
+        pub cloth_archive_status: String,
+        pub cloth_sim_running: bool,
+        // Shading & lighting
+        pub shading_mode: HandRefShadingMode,
+        pub skin_tone_index: i64,
+        pub bg_index: i64,
+        pub notan_threshold: f64,
+        pub toon_steps: i64,
+        pub line_width: f64,
+        pub line_threshold_deg: f64,
+        pub line_shade: bool,
+        #[content]
+        pub light_preset_id: String,
+        pub light_azimuth_deg: f64,
+        pub light_elevation_deg: f64,
+        pub light_intensity: f64,
+        pub light_ambient: f64,
+        pub light_rim: f64,
+        pub camera_fov_deg: f64,
+        // Bake output (A1: default bake_include_bg = false -> transparent background)
+        pub bake_resolution: HandRefBakeResolution,
+        pub bake_include_bg: bool,
     }
 
     /// Cube 3D Text single material face slot.
@@ -2926,6 +3236,7 @@ pub mod misarin {
         pub has_menu_view: bool,
         pub has_menu_workspace: bool,
         pub has_menu_window: bool,
+        pub use_in_canvas_floating_cards: bool,
         pub floating_cards: Vec<FloatingCardState>,
         pub active_modal: PluginModalState,
         #[content]
@@ -3165,6 +3476,8 @@ pub mod misarin {
         pub bedrock_actions: BedrockActionsModalState,
         /// Anime 3D reference model & lighting studio state.
         pub anime_pose: AnimePoseState,
+        /// HandRef 3D hands, photo pose fitting & garment cloth studio state.
+        pub handref: HandRefState,
         /// Live Apple Pencil & stylus telemetry, hover pose, and interaction preferences.
         pub stylus_telemetry: StylusTelemetry,
         /// Dual-track canvas timelapse recording, preview, and configurable HUD export state.
@@ -4989,6 +5302,316 @@ pub mod misarin {
         fn host3d_anime_pose_bake_insert_to_canvas(&mut self) -> Result<(), CommandError>;
         /// Export the baked Anime Pose 3D view to a PNG file path.
         fn host3d_anime_pose_export_png(&mut self, path: String) -> Result<(), CommandError>;
+        /// Configure interactive viewport gizmo visibility, feet ground-pinning, and left/right symmetry.
+        #[idempotent]
+        fn host3d_anime_pose_set_gizmo_options(
+            &mut self,
+            show_gizmo: bool,
+            pin_feet: bool,
+            symmetry_mode: bool,
+        ) -> Result<(), CommandError>;
+        /// Select one of the 19 control bones (`0..19`, or `-1` to clear selection).
+        fn host3d_anime_pose_select_bone(&mut self, bone_index: i64) -> Result<(), CommandError>;
+        /// Set single anatomical Euler axis (`0=X, 1=Y, 2=Z`) in degrees on the currently selected bone.
+        #[idempotent]
+        fn host3d_anime_pose_set_selected_bone_axis(
+            &mut self,
+            axis: i64,
+            deg: f64,
+        ) -> Result<(), CommandError>;
+        /// Adjust elbow/knee pole opening angle (`-120..=120` deg) for the currently selected limb while keeping wrist/ankle pinned.
+        #[idempotent]
+        fn host3d_anime_pose_set_selected_limb_pole(
+            &mut self,
+            pole_deg: f64,
+        ) -> Result<(), CommandError>;
+        /// Undo the last pose modification in the Anime Pose studio (64-step stack).
+        fn host3d_anime_pose_undo(&mut self) -> Result<(), CommandError>;
+        /// Redo the last undone pose modification in the Anime Pose studio.
+        fn host3d_anime_pose_redo(&mut self) -> Result<(), CommandError>;
+        /// Turn neck (30%) and head (70%) naturally toward the active studio camera.
+        fn host3d_anime_pose_look_at_camera(&mut self) -> Result<(), CommandError>;
+        /// Mirror-flip the entire pose horizontally (left <-> right).
+        fn host3d_anime_pose_flip_horizontal(&mut self) -> Result<(), CommandError>;
+        /// Copy one side's arm, leg, and hand pose onto the opposite side (`left_to_right`).
+        fn host3d_anime_pose_mirror_side(
+            &mut self,
+            left_to_right: bool,
+        ) -> Result<(), CommandError>;
+        /// Reset a body region (`"all"`, `"selected"`, `"torso"`, `"left_arm"`, `"right_arm"`, `"legs"`).
+        fn host3d_anime_pose_reset_part(&mut self, part: String) -> Result<(), CommandError>;
+        /// Apply non-drifting contrapposto weight-shift S-curve macro (`-100..=100`).
+        #[idempotent]
+        fn host3d_anime_pose_set_macro_contrapposto(
+            &mut self,
+            val: f64,
+        ) -> Result<(), CommandError>;
+        /// Apply non-drifting torso arch / forward hunch macro (`-100..=100`).
+        #[idempotent]
+        fn host3d_anime_pose_set_macro_torso_arch(&mut self, val: f64) -> Result<(), CommandError>;
+        /// Save the current custom pose into `<user_data_dir>/plugins/anime_pose/poses/custom_poses.json`.
+        fn host3d_anime_pose_save_custom_pose(&mut self, name: String) -> Result<(), CommandError>;
+        /// Apply a saved custom pose by its id.
+        fn host3d_anime_pose_apply_custom_pose(&mut self, id: String) -> Result<(), CommandError>;
+        /// Delete a saved custom pose by its id.
+        fn host3d_anime_pose_delete_custom_pose(&mut self, id: String) -> Result<(), CommandError>;
+        /// Download official Apache-2.0 MediaPipe `pose_landmarker_full.task` in the background.
+        fn host3d_anime_pose_download_pose_model(&mut self) -> Result<(), CommandError>;
+        /// Import an offline `pose_landmarker_*.task` (or `.task.gzip`) model file.
+        fn host3d_anime_pose_import_pose_model(&mut self, path: String)
+        -> Result<(), CommandError>;
+        /// Detect and fit full-body (+ optional hands) 3D pose from a local reference image path.
+        fn host3d_anime_pose_fit_photo_path(&mut self, path: String) -> Result<(), CommandError>;
+        /// Detect and fit full-body (+ optional hands) 3D pose from the system/app clipboard image.
+        fn host3d_anime_pose_fit_photo_clipboard(&mut self) -> Result<(), CommandError>;
+        /// Update reference photo camera alignment and viewport onion-skin overlay options.
+        #[idempotent]
+        fn host3d_anime_pose_set_photo_options(
+            &mut self,
+            align_camera: bool,
+            show_ref_overlay: bool,
+            ref_overlay_opacity: f64,
+        ) -> Result<(), CommandError>;
+        /// Clear the active reference image overlay from the Anime Pose studio viewport.
+        fn host3d_anime_pose_clear_ref_image(&mut self) -> Result<(), CommandError>;
+        /// Synchronize the current studio full-body pose & body shape onto the active 3D layer's `BodyFigure`.
+        fn host3d_anime_pose_apply_to_scene3d(&mut self) -> Result<(), CommandError>;
+
+        // --- HandRef 3D Hands, Photo Pose & Garment Cloth Host Primitives ---
+        /// Open the HandRef studio modal with no arguments (retaining current subject).
+        fn host3d_open_handref_studio(&mut self) -> Result<(), CommandError>;
+        /// Open an interactive HandRef floating card with no arguments (inheriting current subject).
+        fn host3d_open_handref_card(&mut self) -> Result<(), CommandError>;
+        /// Open the HandRef studio modal (`DialogKind::HandRefStudio`); optional `subject` (`""`, `"hands"`, `"upper"`, `"lower"`).
+        fn host3d_handref_open_studio(&mut self, subject: String) -> Result<(), CommandError>;
+        /// Open an independent interactive HandRef floating card inheriting current studio state (multi-instance).
+        fn host3d_handref_open_card(&mut self, subject: String) -> Result<(), CommandError>;
+        /// Select a torso joint (`0..17`, or `-1` to deselect) for fine-tuning sliders & gizmo arcs.
+        #[idempotent]
+        fn host3d_handref_select_torso_joint(
+            &mut self,
+            joint_index: i64,
+        ) -> Result<(), CommandError>;
+        /// Adjust a single torso articulation DOF angle (`index: 0..27`, `value_deg` in degrees).
+        #[idempotent]
+        fn host3d_handref_set_torso_dof(
+            &mut self,
+            index: i64,
+            value_deg: f64,
+        ) -> Result<(), CommandError>;
+        /// Cycle shading mode (Skin -> Notan -> LineArt) inside a HandRef floating card.
+        fn host3d_handref_card_cycle_shading(
+            &mut self,
+            card_id: String,
+        ) -> Result<(), CommandError>;
+        /// Sync a HandRef floating card snapshot back into the HandRef studio modal and open it.
+        fn host3d_handref_card_open_studio(&mut self, card_id: String) -> Result<(), CommandError>;
+        /// Bake a HandRef floating card view and insert it into the active canvas as a new layer.
+        fn host3d_handref_card_bake_to_canvas(
+            &mut self,
+            card_id: String,
+        ) -> Result<(), CommandError>;
+        /// Switch active HandRef subject (`Hands`, `Upper`, `Lower`).
+        fn host3d_handref_set_subject(
+            &mut self,
+            subject: HandRefSubject,
+        ) -> Result<(), CommandError>;
+        /// Switch interactive pointer tool (`Orbit`, `PullCloth`, `FineTuneJoints`).
+        #[idempotent]
+        fn host3d_handref_set_viewport_tool(
+            &mut self,
+            tool: HandRefViewportTool,
+        ) -> Result<(), CommandError>;
+        /// Apply a HandRef camera view preset (`front`, `back-34`, `back`, `palm`, `thumb`, `pinky`).
+        #[idempotent]
+        fn host3d_handref_set_camera_view_preset(
+            &mut self,
+            preset_id: String,
+        ) -> Result<(), CommandError>;
+        /// Adjust camera FOV with Hitchcock dolly compensation (8..100 deg).
+        #[idempotent]
+        fn host3d_handref_set_camera_fov(&mut self, fov_deg: f64) -> Result<(), CommandError>;
+        /// Switch single vs dual hands display mode.
+        #[idempotent]
+        fn host3d_handref_set_hands_mode(
+            &mut self,
+            mode: HandRefHandsMode,
+        ) -> Result<(), CommandError>;
+        /// Switch which anatomical side is shown in single-hand mode.
+        #[idempotent]
+        fn host3d_handref_set_single_side(
+            &mut self,
+            side: HandRefHandSide,
+        ) -> Result<(), CommandError>;
+        /// Switch which hand side is edited by presets and the 23 DOF sliders.
+        #[idempotent]
+        fn host3d_handref_set_edit_side(
+            &mut self,
+            side: HandRefHandSide,
+        ) -> Result<(), CommandError>;
+        /// Switch hand geometry style (`Realistic`, `Doll`, `Planar`).
+        #[idempotent]
+        fn host3d_handref_set_hand_style(
+            &mut self,
+            style: HandRefHandStyle,
+        ) -> Result<(), CommandError>;
+        /// Adjust realistic hand boniness morph weight (`0.0..=1.0`).
+        #[idempotent]
+        fn host3d_handref_set_boniness(&mut self, boniness: f64) -> Result<(), CommandError>;
+        /// Apply one of the 16 built-in hand gesture presets to the active edit hand.
+        #[idempotent]
+        fn host3d_handref_apply_hand_preset(
+            &mut self,
+            preset_id: String,
+        ) -> Result<(), CommandError>;
+        /// Adjust a single hand DOF angle (`index: 0..23`, `value_deg` in degrees).
+        #[idempotent]
+        fn host3d_handref_set_hand_dof(
+            &mut self,
+            index: i64,
+            value_deg: f64,
+        ) -> Result<(), CommandError>;
+        /// Reset the active edit hand back to neutral relaxed pose and clear photo placement.
+        #[idempotent]
+        fn host3d_handref_reset_hand_pose(&mut self) -> Result<(), CommandError>;
+        /// Mirror the active edit hand's 23 joint angles to the opposite hand.
+        #[idempotent]
+        fn host3d_handref_mirror_hand_pose(&mut self) -> Result<(), CommandError>;
+        /// Rescan external photo-fitting model directory (`<user_data_dir>/plugins/handref/models`).
+        fn host3d_handref_refresh_models(&mut self) -> Result<(), CommandError>;
+        /// Download the open-source Apache-2.0 MediaPipe `hand_landmarker.task` model in background.
+        fn host3d_handref_download_task_model(&mut self) -> Result<(), CommandError>;
+        /// Create (if needed) and reveal the external HandRef models directory in the OS file manager.
+        fn host3d_handref_open_models_dir(&mut self) -> Result<(), CommandError>;
+        /// Validate and import an external `.task`, `posePrior.json`, or `orderModel.json` file.
+        fn host3d_handref_import_model_file(&mut self, path: String) -> Result<(), CommandError>;
+        /// Detect and fit 1 or 2 hand poses from a local image file path in background.
+        fn host3d_handref_fit_photo_path(&mut self, path: String) -> Result<(), CommandError>;
+        /// Detect and fit 1 or 2 hand poses from the current clipboard image in background.
+        fn host3d_handref_fit_photo_clipboard(&mut self) -> Result<(), CommandError>;
+        /// Switch upper-body torso figure (`Male`, `Female`).
+        #[idempotent]
+        fn host3d_handref_set_upper_figure(
+            &mut self,
+            figure: HandRefUpperFigure,
+        ) -> Result<(), CommandError>;
+        /// Switch active garment kind (`Shirt`, `Coat`, `Down`, `Pleated`, `Skirt`, `Trousers`).
+        #[idempotent]
+        fn host3d_handref_set_garment_kind(
+            &mut self,
+            kind: HandRefGarmentKind,
+        ) -> Result<(), CommandError>;
+        /// Update shirt fit (`Slim`/`Regular`/`Loose`) and sleeve length (`Long`/`Short`).
+        #[idempotent]
+        fn host3d_handref_set_shirt_options(
+            &mut self,
+            fit: HandRefShirtFit,
+            sleeve: HandRefShirtSleeve,
+        ) -> Result<(), CommandError>;
+        /// Toggle one of the 7 shirt buttons (`index: 0..7`).
+        fn host3d_handref_toggle_shirt_button(&mut self, index: i64) -> Result<(), CommandError>;
+        /// Set the full 7-bit unbuttoned bitmask (`0..=127`).
+        #[idempotent]
+        fn host3d_handref_set_shirt_unbuttoned_mask(
+            &mut self,
+            mask: i64,
+        ) -> Result<(), CommandError>;
+        /// Set pleated skirt length in centimeters (`30..=85`).
+        #[idempotent]
+        fn host3d_handref_set_pleated_length(&mut self, length_cm: f64)
+        -> Result<(), CommandError>;
+        /// Update fabric stiffness (`0.25..=4.0`) and crease sharpness (`0.0..=1.0`).
+        #[idempotent]
+        fn host3d_handref_set_fabric_tuning(
+            &mut self,
+            stiffness: f64,
+            sharpness: f64,
+        ) -> Result<(), CommandError>;
+        /// Update fabric stiffness on a symmetric log2 scale (`-2.0..=2.0`, corresponding to `×0.25..=×4.00`).
+        #[idempotent]
+        fn host3d_handref_set_fabric_stiffness_log2(
+            &mut self,
+            log2_val: f64,
+        ) -> Result<(), CommandError>;
+        /// Update lower-garment wind speed (`0..=6`), azimuth degrees, and wind-hold freeze toggle.
+        #[idempotent]
+        fn host3d_handref_set_wind(
+            &mut self,
+            speed: f64,
+            azimuth_deg: f64,
+            held: bool,
+        ) -> Result<(), CommandError>;
+        /// Apply an upper or lower torso preset pose (`stand`, `akimbo`, `sit`, `squat`, etc.).
+        #[idempotent]
+        fn host3d_handref_apply_torso_preset(
+            &mut self,
+            preset_id: String,
+        ) -> Result<(), CommandError>;
+        /// Rebuild and re-drape the active garment from rest pattern.
+        fn host3d_handref_redrape_cloth(&mut self) -> Result<(), CommandError>;
+        /// Toggle background cloth physics stepping on/off.
+        #[idempotent]
+        fn host3d_handref_set_cloth_sim_running(
+            &mut self,
+            running: bool,
+        ) -> Result<(), CommandError>;
+        /// Advance cloth physics synchronously by `frames` steps (1..=60).
+        fn host3d_handref_step_cloth(&mut self, frames: i64) -> Result<(), CommandError>;
+        /// Save the current draped garment state as a named archive.
+        fn host3d_handref_save_cloth_archive(&mut self, name: String) -> Result<(), CommandError>;
+        /// Load a previously saved named garment archive.
+        fn host3d_handref_load_cloth_archive(&mut self, name: String) -> Result<(), CommandError>;
+        /// Delete a named garment archive.
+        fn host3d_handref_delete_cloth_archive(&mut self, name: String)
+        -> Result<(), CommandError>;
+        /// Switch HandRef shading mode (`Skin`, `Notan`, `LineArt`).
+        #[idempotent]
+        fn host3d_handref_set_shading_mode(
+            &mut self,
+            mode: HandRefShadingMode,
+        ) -> Result<(), CommandError>;
+        /// Update skin tone index, viewport background index, Notan threshold, and LineArt parameters.
+        #[allow(clippy::too_many_arguments)]
+        #[idempotent]
+        fn host3d_handref_set_shading_params(
+            &mut self,
+            skin_tone_index: i64,
+            bg_index: i64,
+            notan_threshold: f64,
+            toon_steps: i64,
+            line_width: f64,
+            line_threshold_deg: f64,
+            line_shade: bool,
+        ) -> Result<(), CommandError>;
+        /// Apply one of the 6 HandRef lighting presets (`rembrandt`, `side`, `front`, `top`, `under`, `back`).
+        #[idempotent]
+        fn host3d_handref_apply_light_preset(
+            &mut self,
+            preset_id: String,
+        ) -> Result<(), CommandError>;
+        /// Adjust custom light direction, intensity, ambient, and rim strength.
+        #[idempotent]
+        fn host3d_handref_set_light_params(
+            &mut self,
+            azimuth_deg: f64,
+            elevation_deg: f64,
+            intensity: f64,
+            ambient: f64,
+            rim: f64,
+        ) -> Result<(), CommandError>;
+        /// Update bake resolution (`R512`, `R1024`, `R2048`) and whether to include opaque background (`false` = transparent).
+        #[idempotent]
+        fn host3d_handref_set_bake_options(
+            &mut self,
+            resolution: HandRefBakeResolution,
+            include_bg: bool,
+        ) -> Result<(), CommandError>;
+        /// Bake the current HandRef studio view and insert it into the active canvas as a new layer.
+        fn host3d_handref_bake_to_canvas(&mut self) -> Result<(), CommandError>;
+        /// Render the current HandRef studio view and add it to the Reference panel as a reference image card.
+        fn host3d_handref_add_as_reference(&mut self) -> Result<(), CommandError>;
+        /// Export the baked HandRef studio view to a PNG file path.
+        fn host3d_handref_export_png(&mut self, path: String) -> Result<(), CommandError>;
 
         // --- Apple Pencil / Stylus Live Simulation & Preferences ---
         /// Dispatch a real-time pointer / stylus / hover event through the full painting pipeline.

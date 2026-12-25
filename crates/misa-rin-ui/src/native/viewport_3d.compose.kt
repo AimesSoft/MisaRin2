@@ -55,6 +55,14 @@ internal object MisaRinViewport3dBridge {
     external fun nativeViewport3dZoom(viewportIdUtf8: ByteArray, factor: Double): Int
     external fun nativeViewport3dReset(viewportIdUtf8: ByteArray): Int
     external fun nativeViewport3dResize(viewportIdUtf8: ByteArray, width: Int, height: Int): Int
+    external fun nativeViewport3dPointer(
+        viewportIdUtf8: ByteArray,
+        phase: Int,
+        u: Double,
+        v: Double,
+        button: Int,
+        modifiers: Int,
+    ): Int
 }
 
 private const val ORBIT_YAW_DEG_PER_DP = 0.6
@@ -84,6 +92,37 @@ private fun decodeRgbaBitmap(rgba: ByteArray, w: Int, h: Int): ImageBitmap? {
     val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
     bmp.setPixels(pixels, 0, w, 0, 0, w, h)
     return bmp.asImageBitmap()
+}
+
+private fun computeNormalizedUV(
+    pos: Offset,
+    viewSize: IntSize,
+    frameW: Int,
+    frameH: Int,
+): Pair<Double, Double> {
+    val vw = viewSize.width.coerceAtLeast(1).toDouble()
+    val vh = viewSize.height.coerceAtLeast(1).toDouble()
+    val dx: Double
+    val dy: Double
+    val dw: Double
+    val dh: Double
+    if (frameW > 0 && frameH > 0) {
+        val fw = frameW.toDouble()
+        val fh = frameH.toDouble()
+        val scale = min(vw / fw, vh / fh)
+        dw = (fw * scale).coerceAtLeast(1.0)
+        dh = (fh * scale).coerceAtLeast(1.0)
+        dx = (vw - dw) * 0.5
+        dy = (vh - dh) * 0.5
+    } else {
+        dx = 0.0
+        dy = 0.0
+        dw = vw
+        dh = vh
+    }
+    val u = ((pos.x.toDouble() - dx) / dw).coerceIn(0.0, 1.0)
+    val v = ((pos.y.toDouble() - dy) / dh).coerceIn(0.0, 1.0)
+    return Pair(u, v)
 }
 
 @Composable
@@ -200,6 +239,9 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
                     var hasSinglePos = false
                     var totalMovePx = 0f
                     var wasMultiTouch = false
+                    var pointerCaptured = false
+                    var lastPtrU = 0.5
+                    var lastPtrV = 0.5
                     val tapSlopPx = 8f * density
                     val doubleTapSlopPx = 36f * density
 
@@ -208,6 +250,30 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
                         val pressed = event.changes.filter { it.pressed }
 
                         if (pressed.isEmpty()) {
+                            val vpId = latestViewportId
+                            if (pointerCaptured) {
+                                pointerCaptured = false
+                                val upPos = event.changes.firstOrNull()?.position ?: lastSinglePos
+                                val (u, v) = computeNormalizedUV(upPos, surfaceSize, frameW, frameH)
+                                lastPtrU = u
+                                lastPtrV = v
+                                if (vpId.isNotEmpty()) {
+                                    val handled = runCatching {
+                                        MisaRinViewport3dBridge.nativeViewport3dPointer(
+                                            vpId.toByteArray(Charsets.UTF_8),
+                                            2,
+                                            u,
+                                            v,
+                                            0,
+                                            0,
+                                        )
+                                    }.getOrDefault(0)
+                                    if (handled != 0) {
+                                        reloadFrame(vpId)
+                                    }
+                                }
+                                break
+                            }
                             val now = System.currentTimeMillis()
                             if (!wasMultiTouch &&
                                 totalMovePx <= tapSlopPx &&
@@ -220,7 +286,6 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
                                     dist <= doubleTapSlopPx
                                 ) {
                                     lastTapTimeMs = 0L
-                                    val vpId = latestViewportId
                                     if (vpId.isNotEmpty()) {
                                         runCatching {
                                             MisaRinViewport3dBridge.nativeViewport3dReset(
@@ -239,6 +304,24 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
 
                         val vpId = latestViewportId
                         if (pressed.size >= 2) {
+                            if (pointerCaptured) {
+                                pointerCaptured = false
+                                if (vpId.isNotEmpty()) {
+                                    val handled = runCatching {
+                                        MisaRinViewport3dBridge.nativeViewport3dPointer(
+                                            vpId.toByteArray(Charsets.UTF_8),
+                                            3,
+                                            lastPtrU,
+                                            lastPtrV,
+                                            0,
+                                            0,
+                                        )
+                                    }.getOrDefault(0)
+                                    if (handled != 0) {
+                                        reloadFrame(vpId)
+                                    }
+                                }
+                            }
                             wasMultiTouch = true
                             hasSinglePos = false
                             val zoomDelta = event.calculateZoom().toDouble()
@@ -261,6 +344,25 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
                             if (downTimeMs == 0L) {
                                 downTimeMs = System.currentTimeMillis()
                                 downPos = p
+                                if (!wasMultiTouch && !latestSixView && vpId.isNotEmpty()) {
+                                    val (u, v) = computeNormalizedUV(p, surfaceSize, frameW, frameH)
+                                    val consumed = runCatching {
+                                        MisaRinViewport3dBridge.nativeViewport3dPointer(
+                                            vpId.toByteArray(Charsets.UTF_8),
+                                            0,
+                                            u,
+                                            v,
+                                            0,
+                                            0,
+                                        )
+                                    }.getOrDefault(0) != 0
+                                    if (consumed) {
+                                        pointerCaptured = true
+                                        lastPtrU = u
+                                        lastPtrV = v
+                                        reloadFrame(vpId)
+                                    }
+                                }
                             }
                             pressed.forEach { it.consume() }
                             continue
@@ -269,6 +371,29 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
                         val delta = p - lastSinglePos
                         lastSinglePos = p
                         totalMovePx += delta.getDistance()
+
+                        if (pointerCaptured) {
+                            if (vpId.isNotEmpty()) {
+                                val (u, v) = computeNormalizedUV(p, surfaceSize, frameW, frameH)
+                                lastPtrU = u
+                                lastPtrV = v
+                                val handled = runCatching {
+                                    MisaRinViewport3dBridge.nativeViewport3dPointer(
+                                        vpId.toByteArray(Charsets.UTF_8),
+                                        1,
+                                        u,
+                                        v,
+                                        0,
+                                        0,
+                                    )
+                                }.getOrDefault(0)
+                                if (handled != 0) {
+                                    reloadFrame(vpId)
+                                }
+                            }
+                            pressed.forEach { it.consume() }
+                            continue
+                        }
 
                         if (!wasMultiTouch &&
                             !latestSixView &&

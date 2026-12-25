@@ -244,9 +244,10 @@ pub fn canvas_stage(app: misarin::Client, #[session] draft: StudioDraft) -> impl
                 }
             }
 
-            // 6. Touch/mobile fallback: canvas-embedded draggable external plugin floating cards
-            // (Desktop platforms host floating cards in multi-instance borderless OS utility windows.)
-            if window.touch {
+            // 6. Touch/mobile/Web fallback: canvas-embedded draggable external plugin floating cards
+            // (Desktop platforms host floating cards in multi-instance borderless OS utility windows,
+            // even on desktops with pen tablets or touchscreens where `window.touch` is true.)
+            if app.plugins.use_in_canvas_floating_cards {
                 plugin_floating_cards_overlay(app: app)
             }
 

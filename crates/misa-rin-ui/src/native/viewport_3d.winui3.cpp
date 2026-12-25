@@ -50,6 +50,15 @@ int32_t misarin_bridge_viewport3d_resize(
     uint32_t width,
     uint32_t height
 );
+int32_t misarin_bridge_viewport3d_pointer(
+    uint8_t const* id_ptr,
+    size_t id_len,
+    uint32_t phase,
+    double u,
+    double v,
+    uint32_t button,
+    uint32_t modifiers
+);
 }
 
 struct Viewport3dState : std::enable_shared_from_this<Viewport3dState> {
@@ -83,9 +92,41 @@ struct Viewport3dState : std::enable_shared_from_this<Viewport3dState> {
     uint32_t lastNotifiedH = 0;
 
     bool isDragging = false;
+    bool pointerCaptured = false;
     uint32_t activePointerId = 0;
     double lastPtrX = 0.0;
     double lastPtrY = 0.0;
+    double lastPtrU = 0.5;
+    double lastPtrV = 0.5;
+
+    static uint32_t CurrentModifiers() {
+        uint32_t mask = 0u;
+        if ((GetKeyState(VK_SHIFT) & 0x8000) != 0) mask |= 1u;
+        if ((GetKeyState(VK_CONTROL) & 0x8000) != 0) mask |= 2u;
+        if ((GetKeyState(VK_MENU) & 0x8000) != 0) mask |= 4u;
+        if ((GetKeyState(VK_LWIN) & 0x8000) != 0 || (GetKeyState(VK_RWIN) & 0x8000) != 0) mask |= 8u;
+        return mask;
+    }
+
+    void ComputeNormalizedUV(double x, double y, double& outU, double& outV) const {
+        double vw = viewW > 1.0 ? viewW : (std::max)(1.0, root.ActualWidth());
+        double vh = viewH > 1.0 ? viewH : (std::max)(1.0, root.ActualHeight());
+        double dx = 0.0;
+        double dy = 0.0;
+        double dw = vw;
+        double dh = vh;
+        if (srcW > 0 && srcH > 0) {
+            double fw = static_cast<double>(srcW);
+            double fh = static_cast<double>(srcH);
+            double scale = (std::min)(vw / fw, vh / fh);
+            dw = (std::max)(1.0, fw * scale);
+            dh = (std::max)(1.0, fh * scale);
+            dx = (vw - dw) * 0.5;
+            dy = (vh - dh) * 0.5;
+        }
+        outU = (std::clamp)((x - dx) / dw, 0.0, 1.0);
+        outV = (std::clamp)((y - dy) / dh, 0.0, 1.0);
+    }
 
     uint8_t const* IdPtr() const {
         return viewportId.empty() ? nullptr : reinterpret_cast<uint8_t const*>(viewportId.data());
@@ -483,15 +524,75 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
             return;
         }
         auto pos = pt.Position();
+        double x = static_cast<double>(pos.X);
+        double y = static_cast<double>(pos.Y);
+        double u = 0.5;
+        double v = 0.5;
+        state->ComputeNormalizedUV(x, y, u, v);
+        uint32_t mods = Viewport3dState::CurrentModifiers();
+
+        if (!state->sixView && !state->viewportId.empty()) {
+            if (misarin_bridge_viewport3d_pointer(
+                    state->IdPtr(),
+                    state->IdLen(),
+                    0u,
+                    u,
+                    v,
+                    0u,
+                    mods
+                ) != 0) {
+                state->activePointerId = e.Pointer().PointerId();
+                state->pointerCaptured = true;
+                state->isDragging = false;
+                state->lastPtrX = x;
+                state->lastPtrY = y;
+                state->lastPtrU = u;
+                state->lastPtrV = v;
+                state->root.CapturePointer(e.Pointer());
+                state->PollAndBlit(false);
+                e.Handled(true);
+                return;
+            }
+        }
+
+        state->pointerCaptured = false;
         state->activePointerId = e.Pointer().PointerId();
         state->isDragging = true;
-        state->lastPtrX = static_cast<double>(pos.X);
-        state->lastPtrY = static_cast<double>(pos.Y);
+        state->lastPtrX = x;
+        state->lastPtrY = y;
         state->root.CapturePointer(e.Pointer());
         e.Handled(true);
     });
 
     state->root.PointerMoved([state](auto const&, xaml::Input::PointerRoutedEventArgs const& e) {
+        if (state->pointerCaptured && e.Pointer().PointerId() == state->activePointerId) {
+            auto pos = e.GetCurrentPoint(state->root).Position();
+            double x = static_cast<double>(pos.X);
+            double y = static_cast<double>(pos.Y);
+            double u = 0.5;
+            double v = 0.5;
+            state->ComputeNormalizedUV(x, y, u, v);
+            state->lastPtrX = x;
+            state->lastPtrY = y;
+            state->lastPtrU = u;
+            state->lastPtrV = v;
+            uint32_t mods = Viewport3dState::CurrentModifiers();
+            if (!state->viewportId.empty()) {
+                if (misarin_bridge_viewport3d_pointer(
+                        state->IdPtr(),
+                        state->IdLen(),
+                        1u,
+                        u,
+                        v,
+                        0u,
+                        mods
+                    ) != 0) {
+                    state->PollAndBlit(false);
+                }
+            }
+            e.Handled(true);
+            return;
+        }
         if (!state->isDragging || e.Pointer().PointerId() != state->activePointerId) {
             return;
         }
@@ -514,6 +615,32 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
     });
 
     state->root.PointerReleased([state](auto const&, xaml::Input::PointerRoutedEventArgs const& e) {
+        if (state->pointerCaptured && e.Pointer().PointerId() == state->activePointerId) {
+            auto pos = e.GetCurrentPoint(state->root).Position();
+            double u = 0.5;
+            double v = 0.5;
+            state->ComputeNormalizedUV(static_cast<double>(pos.X), static_cast<double>(pos.Y), u, v);
+            state->lastPtrU = u;
+            state->lastPtrV = v;
+            uint32_t mods = Viewport3dState::CurrentModifiers();
+            state->pointerCaptured = false;
+            if (!state->viewportId.empty()) {
+                if (misarin_bridge_viewport3d_pointer(
+                        state->IdPtr(),
+                        state->IdLen(),
+                        2u,
+                        u,
+                        v,
+                        0u,
+                        mods
+                    ) != 0) {
+                    state->PollAndBlit(false);
+                }
+            }
+            state->root.ReleasePointerCapture(e.Pointer());
+            e.Handled(true);
+            return;
+        }
         if (!state->isDragging || e.Pointer().PointerId() != state->activePointerId) {
             return;
         }
@@ -523,10 +650,42 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
     });
 
     state->root.PointerCanceled([state](auto const&, xaml::Input::PointerRoutedEventArgs const&) {
+        if (state->pointerCaptured) {
+            state->pointerCaptured = false;
+            if (!state->viewportId.empty()) {
+                if (misarin_bridge_viewport3d_pointer(
+                        state->IdPtr(),
+                        state->IdLen(),
+                        3u,
+                        state->lastPtrU,
+                        state->lastPtrV,
+                        0u,
+                        0u
+                    ) != 0) {
+                    state->PollAndBlit(false);
+                }
+            }
+        }
         state->isDragging = false;
     });
 
     state->root.PointerCaptureLost([state](auto const&, xaml::Input::PointerRoutedEventArgs const&) {
+        if (state->pointerCaptured) {
+            state->pointerCaptured = false;
+            if (!state->viewportId.empty()) {
+                if (misarin_bridge_viewport3d_pointer(
+                        state->IdPtr(),
+                        state->IdLen(),
+                        3u,
+                        state->lastPtrU,
+                        state->lastPtrV,
+                        0u,
+                        0u
+                    ) != 0) {
+                    state->PollAndBlit(false);
+                }
+            }
+        }
         state->isDragging = false;
     });
 
@@ -548,6 +707,24 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
     });
 
     state->root.DoubleTapped([state, actions](auto const&, xaml::Input::DoubleTappedRoutedEventArgs const& e) {
+        if (state->pointerCaptured) {
+            state->pointerCaptured = false;
+            if (!state->viewportId.empty()) {
+                if (misarin_bridge_viewport3d_pointer(
+                        state->IdPtr(),
+                        state->IdLen(),
+                        3u,
+                        state->lastPtrU,
+                        state->lastPtrV,
+                        0u,
+                        0u
+                    ) != 0) {
+                    state->PollAndBlit(false);
+                }
+            }
+            e.Handled(true);
+            return;
+        }
         state->isDragging = false;
         if (!state->viewportId.empty()) {
             if (misarin_bridge_viewport3d_reset(state->IdPtr(), state->IdLen()) != 0) {

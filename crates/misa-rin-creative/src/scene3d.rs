@@ -1299,6 +1299,20 @@ impl Scene3dAsset {
             .copied()
     }
 
+    /// 将原始 glTF 世界空间中的骨骼矩阵按当前资产的 `(normalize_center, normalize_scale)`
+    /// 转换为归一化空间刚体位姿矩阵（平移归一化，缩放保持 `1.0`，与 `from_glb_bytes` 契约一致）。
+    pub(crate) fn set_posed_bone_transform(&mut self, bone_name: &str, world_mat: Mat4) {
+        let trimmed = bone_name.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let (_, rot, trans) = world_mat.to_scale_rotation_translation();
+        let norm_t = (trans - self.normalize_center) * self.normalize_scale;
+        let norm_mat = Mat4::from_scale_rotation_translation(Vec3::ONE, rot.normalize(), norm_t);
+        self.bone_transforms
+            .insert(trimmed.to_ascii_lowercase(), norm_mat);
+    }
+
     /// 返回资产中已解析到的全部 Morph Target 名称列表（已排序）
     pub fn morph_target_names(&self) -> Vec<String> {
         let mut names: Vec<String> = self.available_morph_names.iter().cloned().collect();

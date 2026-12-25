@@ -48,6 +48,15 @@ int32_t misarin_bridge_viewport3d_resize(
     uint32_t width,
     uint32_t height
 );
+int32_t misarin_bridge_viewport3d_pointer(
+    uint8_t const* id_ptr,
+    size_t id_len,
+    uint32_t phase,
+    double u,
+    double v,
+    uint32_t button,
+    uint32_t modifiers
+);
 }
 
 class Viewport3dItem final : public QQuickPaintedItem {
@@ -222,14 +231,54 @@ protected:
             QQuickPaintedItem::mousePressEvent(event);
             return;
         }
+        QPointF pos = event->position();
+        double u = 0.5;
+        double v = 0.5;
+        ComputeNormalizedUV(pos, u, v);
+        uint32_t mods = ModifierMask(event->modifiers());
+        if (!m_sixView && !m_viewportId.empty()) {
+            if (misarin_bridge_viewport3d_pointer(IdPtr(), IdLen(), 0u, u, v, 0u, mods) != 0) {
+                m_pointerCaptured = true;
+                m_isDragging = false;
+                m_lastPtrPos = pos;
+                m_lastPtrU = u;
+                m_lastPtrV = v;
+                PollAndUpdate(false);
+                UpdateCursor();
+                event->accept();
+                return;
+            }
+        }
+        m_pointerCaptured = false;
         m_isDragging = true;
-        m_lastPtrPos = event->position();
+        m_lastPtrPos = pos;
         UpdateCursor();
         event->accept();
     }
 
     void mouseMoveEvent(QMouseEvent* event) override {
-        if (!event || !m_isDragging) {
+        if (!event) {
+            QQuickPaintedItem::mouseMoveEvent(event);
+            return;
+        }
+        if (m_pointerCaptured) {
+            QPointF pos = event->position();
+            double u = 0.5;
+            double v = 0.5;
+            ComputeNormalizedUV(pos, u, v);
+            m_lastPtrPos = pos;
+            m_lastPtrU = u;
+            m_lastPtrV = v;
+            uint32_t mods = ModifierMask(event->modifiers());
+            if (!m_viewportId.empty()) {
+                if (misarin_bridge_viewport3d_pointer(IdPtr(), IdLen(), 1u, u, v, 0u, mods) != 0) {
+                    PollAndUpdate(false);
+                }
+            }
+            event->accept();
+            return;
+        }
+        if (!m_isDragging) {
             QQuickPaintedItem::mouseMoveEvent(event);
             return;
         }
@@ -253,7 +302,29 @@ protected:
     }
 
     void mouseReleaseEvent(QMouseEvent* event) override {
-        if (!event || !m_isDragging) {
+        if (!event) {
+            QQuickPaintedItem::mouseReleaseEvent(event);
+            return;
+        }
+        if (m_pointerCaptured) {
+            QPointF pos = event->position();
+            double u = 0.5;
+            double v = 0.5;
+            ComputeNormalizedUV(pos, u, v);
+            m_lastPtrU = u;
+            m_lastPtrV = v;
+            uint32_t mods = ModifierMask(event->modifiers());
+            m_pointerCaptured = false;
+            if (!m_viewportId.empty()) {
+                if (misarin_bridge_viewport3d_pointer(IdPtr(), IdLen(), 2u, u, v, 0u, mods) != 0) {
+                    PollAndUpdate(false);
+                }
+            }
+            UpdateCursor();
+            event->accept();
+            return;
+        }
+        if (!m_isDragging) {
             QQuickPaintedItem::mouseReleaseEvent(event);
             return;
         }
@@ -263,6 +334,16 @@ protected:
     }
 
     void mouseUngrabEvent() override {
+        if (m_pointerCaptured) {
+            m_pointerCaptured = false;
+            if (!m_viewportId.empty()) {
+                if (misarin_bridge_viewport3d_pointer(
+                        IdPtr(), IdLen(), 3u, m_lastPtrU, m_lastPtrV, 0u, 0u
+                    ) != 0) {
+                    PollAndUpdate(false);
+                }
+            }
+        }
         m_isDragging = false;
         UpdateCursor();
         QQuickPaintedItem::mouseUngrabEvent();
@@ -292,6 +373,25 @@ protected:
             QQuickPaintedItem::mouseDoubleClickEvent(event);
             return;
         }
+        if (!m_sixView && !m_viewportId.empty()) {
+            QPointF pos = event->position();
+            double u = 0.5;
+            double v = 0.5;
+            ComputeNormalizedUV(pos, u, v);
+            uint32_t mods = ModifierMask(event->modifiers());
+            if (misarin_bridge_viewport3d_pointer(IdPtr(), IdLen(), 0u, u, v, 0u, mods) != 0) {
+                m_pointerCaptured = true;
+                m_isDragging = false;
+                m_lastPtrPos = pos;
+                m_lastPtrU = u;
+                m_lastPtrV = v;
+                PollAndUpdate(false);
+                UpdateCursor();
+                event->accept();
+                return;
+            }
+        }
+        m_pointerCaptured = false;
         m_isDragging = false;
         UpdateCursor();
         if (!m_viewportId.empty()) {
@@ -306,6 +406,35 @@ protected:
     }
 
 private:
+    static uint32_t ModifierMask(Qt::KeyboardModifiers mods) {
+        uint32_t mask = 0u;
+        if (mods.testFlag(Qt::ShiftModifier)) mask |= 1u;
+        if (mods.testFlag(Qt::ControlModifier)) mask |= 2u;
+        if (mods.testFlag(Qt::AltModifier)) mask |= 4u;
+        if (mods.testFlag(Qt::MetaModifier)) mask |= 8u;
+        return mask;
+    }
+
+    void ComputeNormalizedUV(QPointF const& pos, double& outU, double& outV) const {
+        double vw = std::max(1.0, width());
+        double vh = std::max(1.0, height());
+        double dx = 0.0;
+        double dy = 0.0;
+        double dw = vw;
+        double dh = vh;
+        if (m_srcW > 0 && m_srcH > 0) {
+            double fw = static_cast<double>(m_srcW);
+            double fh = static_cast<double>(m_srcH);
+            double scale = std::min(vw / fw, vh / fh);
+            dw = std::max(1.0, fw * scale);
+            dh = std::max(1.0, fh * scale);
+            dx = (vw - dw) * 0.5;
+            dy = (vh - dh) * 0.5;
+        }
+        outU = std::clamp((pos.x() - dx) / dw, 0.0, 1.0);
+        outV = std::clamp((pos.y() - dy) / dh, 0.0, 1.0);
+    }
+
     uint8_t const* IdPtr() const {
         return m_viewportId.empty() ? nullptr : reinterpret_cast<uint8_t const*>(m_viewportId.data());
     }
@@ -317,7 +446,7 @@ private:
     void UpdateCursor() {
         if (m_sixView) {
             setCursor(Qt::ArrowCursor);
-        } else if (m_isDragging) {
+        } else if (m_isDragging || m_pointerCaptured) {
             setCursor(Qt::ClosedHandCursor);
         } else {
             setCursor(Qt::OpenHandCursor);
@@ -421,7 +550,10 @@ private:
     uint32_t m_lastNotifiedH = 0;
 
     bool m_isDragging = false;
+    bool m_pointerCaptured = false;
     QPointF m_lastPtrPos;
+    double m_lastPtrU = 0.5;
+    double m_lastPtrV = 0.5;
     QPointer<QTimer> m_liveTimer;
 };
 

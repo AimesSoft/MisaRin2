@@ -183,6 +183,67 @@ pub enum AnimePoseHandTarget {
     Right,
 }
 
+/// Right-hand inspector tab inside the HandRef 3D studio modal.
+#[bern::value]
+pub enum HandRefTab {
+    #[label(tr! { "zh-Hans" => "姿态", "zh-Hant" => "姿態", "en" => "Pose", "ja" => "ポーズ", "ko" => "포즈" })]
+    Pose,
+    #[label(tr! { "zh-Hans" => "着色与打光", "zh-Hant" => "著色與打光", "en" => "Shading & Light", "ja" => "陰影・照明", "ko" => "음영 및 조명" })]
+    ShadingLighting,
+}
+
+/// Finger group filter for the 23 hand DOF sliders inside the HandRef studio modal.
+#[bern::value]
+pub enum HandRefFingerFilter {
+    #[label(tr! { "zh-Hans" => "拇指", "zh-Hant" => "拇指", "en" => "Thumb", "ja" => "親指", "ko" => "엄지" })]
+    Thumb,
+    #[label(tr! { "zh-Hans" => "食指", "zh-Hant" => "食指", "en" => "Index", "ja" => "人差指", "ko" => "검지" })]
+    Index,
+    #[label(tr! { "zh-Hans" => "中指", "zh-Hant" => "中指", "en" => "Middle", "ja" => "中指", "ko" => "중지" })]
+    Middle,
+    #[label(tr! { "zh-Hans" => "无名指", "zh-Hant" => "無名指", "en" => "Ring", "ja" => "薬指", "ko" => "약지" })]
+    Ring,
+    #[label(tr! { "zh-Hans" => "小指", "zh-Hant" => "小指", "en" => "Pinky", "ja" => "小指", "ko" => "새끼" })]
+    Pinky,
+}
+
+/// Second-level phalanx joint filter under the selected finger inside HandRef.
+#[bern::value]
+pub enum HandRefFingerJointFilter {
+    #[label(tr! { "zh-Hans" => "全部", "zh-Hant" => "全部", "en" => "All", "ja" => "すべて", "ko" => "전체" })]
+    All,
+    #[label(tr! { "zh-Hans" => "腕掌", "zh-Hant" => "腕掌", "en" => "CMC", "ja" => "CM", "ko" => "CMC" })]
+    Cmc,
+    #[label(tr! { "zh-Hans" => "掌指", "zh-Hant" => "掌指", "en" => "MCP", "ja" => "MP", "ko" => "MCP" })]
+    Mcp,
+    #[label(tr! { "zh-Hans" => "近节", "zh-Hant" => "近節", "en" => "PIP/IP", "ja" => "PIP/IP", "ko" => "PIP/IP" })]
+    Pip,
+    #[label(tr! { "zh-Hans" => "远节", "zh-Hant" => "遠節", "en" => "DIP", "ja" => "DIP", "ko" => "DIP" })]
+    Dip,
+}
+
+/// First-level upper-body region selector for HandRef mannequin joint fine-tuning.
+#[bern::value]
+pub enum HandRefUpperPart {
+    #[label(tr! { "zh-Hans" => "躯干", "zh-Hant" => "軀幹", "en" => "Torso", "ja" => "胴体", "ko" => "몸통" })]
+    Trunk,
+    #[label(tr! { "zh-Hans" => "左臂", "zh-Hant" => "左臂", "en" => "L Arm", "ja" => "左腕", "ko" => "왼팔" })]
+    ArmLeft,
+    #[label(tr! { "zh-Hans" => "右臂", "zh-Hant" => "右臂", "en" => "R Arm", "ja" => "右腕", "ko" => "오른팔" })]
+    ArmRight,
+}
+
+/// First-level lower-body region selector for HandRef mannequin joint fine-tuning.
+#[bern::value]
+pub enum HandRefLowerPart {
+    #[label(tr! { "zh-Hans" => "骨盆", "zh-Hant" => "骨盆", "en" => "Pelvis", "ja" => "骨盤", "ko" => "골반" })]
+    Pelvis,
+    #[label(tr! { "zh-Hans" => "左腿", "zh-Hant" => "左腿", "en" => "L Leg", "ja" => "左脚", "ko" => "왼다리" })]
+    LegLeft,
+    #[label(tr! { "zh-Hans" => "右腿", "zh-Hant" => "右腿", "en" => "R Leg", "ja" => "右脚", "ko" => "오른다리" })]
+    LegRight,
+}
+
 /// Active tab inside the 3D Layer floating workbench panel.
 #[bern::value]
 pub enum Scene3dTab {
@@ -573,6 +634,28 @@ pub struct StudioDraft {
     pub anime_pose_tab: AnimePoseTab,
     pub anime_pose_hand_target: AnimePoseHandTarget,
     pub export_anime_pose_path: String,
+    pub anime_pose_photo_file: Option<MediaSource>,
+    pub anime_pose_photo_pick_trigger: i64,
+    pub anime_pose_model_file: Option<MediaSource>,
+    pub anime_pose_model_pick_trigger: i64,
+    pub anime_pose_save_name: String,
+
+    // --- HandRef 3D Studio modal local drafts ---
+    pub handref_tab: HandRefTab,
+    pub handref_finger: HandRefFingerFilter,
+    pub handref_finger_joint: HandRefFingerJointFilter,
+    pub handref_hand_joints_open: bool,
+    pub handref_torso_joints_open: bool,
+    pub handref_upper_part: HandRefUpperPart,
+    pub handref_lower_part: HandRefLowerPart,
+    pub handref_light_strength_open: bool,
+    pub handref_photo_models_open: bool,
+    pub handref_photo_file: Option<MediaSource>,
+    pub handref_photo_pick_trigger: i64,
+    pub handref_model_file: Option<MediaSource>,
+    pub handref_model_pick_trigger: i64,
+    pub handref_archive_name: String,
+    pub export_handref_path: String,
 
     // --- Preferences redesign (Direction 1) session drafts ---
     pub pref_diag_entry: String,

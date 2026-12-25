@@ -2541,7 +2541,21 @@ fn scene3d_tab_scene(app: misarin::Client, #[session] draft: StudioDraft) -> imp
                         height: 26,
                         variant: sharp_primary,
                     ) => app.scene3d_attach_body_figure(true, "")
+                    Button(
+                        id: s3d_sync_pose_attach,
+                        label: tr! { "zh-Hans" => "同步人偶工作台姿势", "zh-Hant" => "同步人偶工作台姿勢", "en" => "Sync Pose Studio", "ja" => "ポーズスタジオと同期", "ko" => "포즈 스튜디오 동기화" },
+                        width: fill,
+                        height: 24,
+                        variant: sharp_btn,
+                    ) => app.host3d_anime_pose_apply_to_scene3d()
                 } else {
+                    Button(
+                        id: s3d_sync_pose_bound,
+                        label: tr! { "zh-Hans" => "同步人偶工作台姿势", "zh-Hant" => "同步人偶工作台姿勢", "en" => "Sync Pose Studio", "ja" => "ポーズスタジオと同期", "ko" => "포즈 스튜디오 동기화" },
+                        width: fill,
+                        height: 26,
+                        variant: sharp_primary,
+                    ) => app.host3d_anime_pose_apply_to_scene3d()
                     Row(gap: 6, align: center) {
                         Button(
                             id: s3d_unbind_body,

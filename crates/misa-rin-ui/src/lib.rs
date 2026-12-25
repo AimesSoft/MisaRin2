@@ -13,6 +13,7 @@ pub mod canvas_view;
 pub mod dialogs;
 pub mod dialogs_3d;
 pub mod dialogs_project;
+pub mod handref_ui;
 pub mod menu;
 pub mod onboarding;
 pub mod palette_window;
@@ -844,6 +845,46 @@ style! {
         background: color(light: "#3F3F3F", dark: "#3F3F3F"),
         border: control.border,
         corner: 1,
+    }
+    Stack.handref_skin_0 {
+        background: color(light: "#F1C7A8", dark: "#F1C7A8"),
+        border: control.border,
+        corner: 2,
+    }
+    Stack.handref_skin_1 {
+        background: color(light: "#D9A07C", dark: "#D9A07C"),
+        border: control.border,
+        corner: 2,
+    }
+    Stack.handref_skin_2 {
+        background: color(light: "#A8714F", dark: "#A8714F"),
+        border: control.border,
+        corner: 2,
+    }
+    Stack.handref_skin_3 {
+        background: color(light: "#6B4630", dark: "#6B4630"),
+        border: control.border,
+        corner: 2,
+    }
+    Stack.handref_bg_0 {
+        background: color(light: "#F2F3F5", dark: "#F2F3F5"),
+        border: color(light: "#9898A4", dark: "#787884"),
+        corner: 2,
+    }
+    Stack.handref_bg_1 {
+        background: color(light: "#E6E4DF", dark: "#E6E4DF"),
+        border: color(light: "#9898A4", dark: "#787884"),
+        corner: 2,
+    }
+    Stack.handref_bg_2 {
+        background: color(light: "#787878", dark: "#787878"),
+        border: control.border,
+        corner: 2,
+    }
+    Stack.handref_bg_3 {
+        background: color(light: "#171717", dark: "#171717"),
+        border: control.border,
+        corner: 2,
     }
     Stack.onb_key_diff {
         background: selection.background,

@@ -39,11 +39,13 @@ use misa_rin_protocol::misarin::{
     ColorPickerMode, CubeExportFormat, CubeMaterialFace, CubeMaterialMode, CubeMaterialSlotState,
     CubeOverlayKind, CubeTextObjectState, DarkThemeTone, DialogKind, ExitConfirmMode,
     ExportDialogState, ExportModeKind, FilterKind, FilterSessionState, FloatingCardState,
-    NamedOption, PaletteExportFormat, PencilAction, PerspectiveMode, PluginModalState,
-    PreferenceItemId, PreferencesTab, ResampleMode, RuntimeLogEntry, RuntimeLogLevel,
-    RuntimeLogSnapshot, SelectionPenMode, SelectionShape, ShapeVariant, ShortcutPreset, SprayMode,
-    State, StrokeSliderRange, SwallowColorLineMode, SymmetryMode, TextAlign, TextOrientation,
-    TextToolState, VectorPenMode, WorkspaceLayout,
+    HandRefBakeResolution, HandRefGarmentKind, HandRefHandSide, HandRefHandStyle, HandRefHandsMode,
+    HandRefShadingMode, HandRefShirtFit, HandRefShirtSleeve, HandRefSubject, HandRefUpperFigure,
+    HandRefViewportTool, NamedOption, PaletteExportFormat, PencilAction, PerspectiveMode,
+    PluginModalState, PreferenceItemId, PreferencesTab, ResampleMode, RuntimeLogEntry,
+    RuntimeLogLevel, RuntimeLogSnapshot, SelectionPenMode, SelectionShape, ShapeVariant,
+    ShortcutPreset, SprayMode, State, StrokeSliderRange, SwallowColorLineMode, SymmetryMode,
+    TextAlign, TextOrientation, TextToolState, VectorPenMode, WorkspaceLayout,
 };
 use serde_json::{Value, json};
 
@@ -1044,6 +1046,13 @@ impl misarin::Engine for MisaRinEngine {
                 {
                     changed = true;
                 }
+            }
+
+            if guard.poll_handref_background_tasks() {
+                changed = true;
+            }
+            if guard.poll_anime_pose_background_tasks() {
+                changed = true;
             }
 
             // On WASM, defer stroke-end thumbnail PNG encoding to `canvas.web.js`'s 120ms idle
@@ -11102,6 +11111,635 @@ impl misarin::Commands for MisaRinEngine {
         })
     }
 
+    fn host3d_anime_pose_set_gizmo_options(
+        &mut self,
+        show_gizmo: bool,
+        pin_feet: bool,
+        symmetry_mode: bool,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.anime_pose_set_gizmo_options(show_gizmo, pin_feet, symmetry_mode);
+            Ok(())
+        })
+    }
+
+    fn host3d_anime_pose_select_bone(&mut self, bone_index: i64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.anime_pose_select_bone(bone_index);
+            Ok(())
+        })
+    }
+
+    fn host3d_anime_pose_set_selected_bone_axis(
+        &mut self,
+        axis: i64,
+        deg: f64,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.anime_pose_set_selected_bone_axis(axis, deg);
+            Ok(())
+        })
+    }
+
+    fn host3d_anime_pose_set_selected_limb_pole(
+        &mut self,
+        pole_deg: f64,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.anime_pose_set_selected_limb_pole(pole_deg);
+            Ok(())
+        })
+    }
+
+    fn host3d_anime_pose_undo(&mut self) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.anime_pose_undo();
+            Ok(())
+        })
+    }
+
+    fn host3d_anime_pose_redo(&mut self) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.anime_pose_redo();
+            Ok(())
+        })
+    }
+
+    fn host3d_anime_pose_look_at_camera(&mut self) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.anime_pose_look_at_camera();
+            Ok(())
+        })
+    }
+
+    fn host3d_anime_pose_flip_horizontal(&mut self) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.anime_pose_flip_horizontal();
+            Ok(())
+        })
+    }
+
+    fn host3d_anime_pose_mirror_side(&mut self, left_to_right: bool) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.anime_pose_mirror_side(left_to_right);
+            Ok(())
+        })
+    }
+
+    fn host3d_anime_pose_reset_part(&mut self, part: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.anime_pose_reset_part(&part);
+            Ok(())
+        })
+    }
+
+    fn host3d_anime_pose_set_macro_contrapposto(&mut self, val: f64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.anime_pose_set_macro_contrapposto(val);
+            Ok(())
+        })
+    }
+
+    fn host3d_anime_pose_set_macro_torso_arch(&mut self, val: f64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.anime_pose_set_macro_torso_arch(val);
+            Ok(())
+        })
+    }
+
+    fn host3d_anime_pose_save_custom_pose(&mut self, name: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.anime_pose_save_custom_pose(&name)
+                .map_err(|e| CommandError::new("anime_pose_save_custom_failed", e))
+        })
+    }
+
+    fn host3d_anime_pose_apply_custom_pose(&mut self, id: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.anime_pose_apply_custom_pose(&id)
+                .map_err(|e| CommandError::new("anime_pose_apply_custom_failed", e))
+        })
+    }
+
+    fn host3d_anime_pose_delete_custom_pose(&mut self, id: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.anime_pose_delete_custom_pose(&id)
+                .map_err(|e| CommandError::new("anime_pose_delete_custom_failed", e))
+        })
+    }
+
+    fn host3d_anime_pose_download_pose_model(&mut self) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.anime_pose_download_pose_model()
+                .map_err(|e| CommandError::new("anime_pose_download_model_failed", e))
+        })
+    }
+
+    fn host3d_anime_pose_import_pose_model(&mut self, path: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.anime_pose_import_pose_model(&path)
+                .map_err(|e| CommandError::new("anime_pose_import_model_failed", e))
+        })
+    }
+
+    fn host3d_anime_pose_fit_photo_path(&mut self, path: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.anime_pose_fit_photo_path(&path)
+                .map_err(|e| CommandError::new("anime_pose_fit_photo_failed", e))
+        })
+    }
+
+    fn host3d_anime_pose_fit_photo_clipboard(&mut self) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.anime_pose_fit_photo_clipboard()
+                .map_err(|e| CommandError::new("anime_pose_fit_photo_failed", e))
+        })
+    }
+
+    fn host3d_anime_pose_set_photo_options(
+        &mut self,
+        align_camera: bool,
+        show_ref_overlay: bool,
+        ref_overlay_opacity: f64,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.anime_pose_set_photo_options(align_camera, show_ref_overlay, ref_overlay_opacity);
+            Ok(())
+        })
+    }
+
+    fn host3d_anime_pose_clear_ref_image(&mut self) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.anime_pose_clear_ref_image();
+            Ok(())
+        })
+    }
+
+    fn host3d_anime_pose_apply_to_scene3d(&mut self) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            core.anime_pose_apply_to_scene3d()
+                .map_err(|e| CommandError::new("anime_pose_apply_scene3d_failed", e))
+        })
+    }
+
+    // =========================================================================
+    // HandRef 3D Hands, Photo Pose & Garment Cloth Host Primitives
+    // =========================================================================
+
+    fn host3d_open_handref_studio(&mut self) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.open_handref_studio(None)
+                .map_err(|e| CommandError::new("handref_open_studio_failed", e))
+        })
+    }
+
+    fn host3d_open_handref_card(&mut self) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.open_handref_floating_card(None)
+                .map(|_| ())
+                .map_err(|e| CommandError::new("handref_open_card_failed", e))
+        })
+    }
+
+    fn host3d_handref_open_studio(&mut self, subject: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let subj = if subject.trim().is_empty() {
+                None
+            } else {
+                Some(subject.as_str())
+            };
+            core.open_handref_studio(subj)
+                .map_err(|e| CommandError::new("handref_open_studio_failed", e))
+        })
+    }
+
+    fn host3d_handref_open_card(&mut self, subject: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let subj = if subject.trim().is_empty() {
+                None
+            } else {
+                Some(subject.as_str())
+            };
+            core.open_handref_floating_card(subj)
+                .map(|_| ())
+                .map_err(|e| CommandError::new("handref_open_card_failed", e))
+        })
+    }
+
+    fn host3d_handref_select_torso_joint(&mut self, joint_index: i64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.handref_select_torso_joint(joint_index);
+            Ok(())
+        })
+    }
+
+    fn host3d_handref_set_torso_dof(
+        &mut self,
+        index: i64,
+        value_deg: f64,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.handref_set_torso_dof(index, value_deg)
+                .map_err(|e| CommandError::new("handref_set_torso_dof_failed", e))
+        })
+    }
+
+    fn host3d_handref_card_cycle_shading(&mut self, card_id: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.handref_card_cycle_shading(&card_id)
+                .map(|_| ())
+                .map_err(|e| CommandError::new("handref_card_cycle_shading_failed", e))
+        })
+    }
+
+    fn host3d_handref_card_open_studio(&mut self, card_id: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.handref_card_open_studio(&card_id)
+                .map_err(|e| CommandError::new("handref_card_open_studio_failed", e))
+        })
+    }
+
+    fn host3d_handref_card_bake_to_canvas(&mut self, card_id: String) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            core.handref_card_bake_to_canvas(&card_id)
+                .map_err(|e| CommandError::new("handref_card_bake_failed", e))
+        })
+    }
+
+    fn host3d_handref_set_subject(&mut self, subject: HandRefSubject) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.handref_set_subject(subject);
+            Ok(())
+        })
+    }
+
+    fn host3d_handref_set_viewport_tool(
+        &mut self,
+        tool: HandRefViewportTool,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.handref_set_viewport_tool(tool);
+            Ok(())
+        })
+    }
+
+    fn host3d_handref_set_camera_view_preset(
+        &mut self,
+        preset_id: String,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.handref_set_camera_view_preset(&preset_id);
+            Ok(())
+        })
+    }
+
+    fn host3d_handref_set_camera_fov(&mut self, fov_deg: f64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.handref_set_camera_fov(fov_deg);
+            Ok(())
+        })
+    }
+
+    fn host3d_handref_set_hands_mode(
+        &mut self,
+        mode: HandRefHandsMode,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.handref_set_hands_mode(mode);
+            Ok(())
+        })
+    }
+
+    fn host3d_handref_set_single_side(
+        &mut self,
+        side: HandRefHandSide,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.handref_set_single_side(side);
+            Ok(())
+        })
+    }
+
+    fn host3d_handref_set_edit_side(&mut self, side: HandRefHandSide) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.handref_set_edit_side(side);
+            Ok(())
+        })
+    }
+
+    fn host3d_handref_set_hand_style(
+        &mut self,
+        style: HandRefHandStyle,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.handref_set_hand_style(style);
+            Ok(())
+        })
+    }
+
+    fn host3d_handref_set_boniness(&mut self, boniness: f64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.handref_set_boniness(boniness);
+            Ok(())
+        })
+    }
+
+    fn host3d_handref_apply_hand_preset(&mut self, preset_id: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.handref_apply_hand_preset(&preset_id)
+                .map_err(|e| CommandError::new("handref_hand_preset_failed", e))
+        })
+    }
+
+    fn host3d_handref_set_hand_dof(
+        &mut self,
+        index: i64,
+        value_deg: f64,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.handref_set_hand_dof(index, value_deg)
+                .map_err(|e| CommandError::new("handref_hand_dof_failed", e))
+        })
+    }
+
+    fn host3d_handref_reset_hand_pose(&mut self) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.handref_reset_hand_pose();
+            Ok(())
+        })
+    }
+
+    fn host3d_handref_mirror_hand_pose(&mut self) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.handref_mirror_hand_pose();
+            Ok(())
+        })
+    }
+
+    fn host3d_handref_refresh_models(&mut self) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.handref_refresh_models();
+            Ok(())
+        })
+    }
+
+    fn host3d_handref_download_task_model(&mut self) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.handref_download_task_model()
+                .map_err(|e| CommandError::new("handref_download_model_failed", e))
+        })
+    }
+
+    fn host3d_handref_open_models_dir(&mut self) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.handref_open_models_dir()
+                .map_err(|e| CommandError::new("handref_open_models_dir_failed", e))
+        })
+    }
+
+    fn host3d_handref_import_model_file(&mut self, path: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.handref_import_model_file(&path)
+                .map_err(|e| CommandError::new("handref_import_model_failed", e))
+        })
+    }
+
+    fn host3d_handref_fit_photo_path(&mut self, path: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.handref_fit_photo_path(&path)
+                .map_err(|e| CommandError::new("handref_fit_photo_failed", e))
+        })
+    }
+
+    fn host3d_handref_fit_photo_clipboard(&mut self) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.handref_fit_photo_clipboard()
+                .map_err(|e| CommandError::new("handref_fit_clipboard_failed", e))
+        })
+    }
+
+    fn host3d_handref_set_upper_figure(
+        &mut self,
+        figure: HandRefUpperFigure,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.handref_set_upper_figure(figure);
+            Ok(())
+        })
+    }
+
+    fn host3d_handref_set_garment_kind(
+        &mut self,
+        kind: HandRefGarmentKind,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.handref_set_garment_kind(kind);
+            Ok(())
+        })
+    }
+
+    fn host3d_handref_set_shirt_options(
+        &mut self,
+        fit: HandRefShirtFit,
+        sleeve: HandRefShirtSleeve,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.handref_set_shirt_options(fit, sleeve);
+            Ok(())
+        })
+    }
+
+    fn host3d_handref_toggle_shirt_button(&mut self, index: i64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.handref_toggle_shirt_button(index)
+                .map_err(|e| CommandError::new("handref_toggle_button_failed", e))
+        })
+    }
+
+    fn host3d_handref_set_shirt_unbuttoned_mask(&mut self, mask: i64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.handref_set_shirt_unbuttoned_mask(mask);
+            Ok(())
+        })
+    }
+
+    fn host3d_handref_set_pleated_length(&mut self, length_cm: f64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.handref_set_pleated_length(length_cm);
+            Ok(())
+        })
+    }
+
+    fn host3d_handref_set_fabric_tuning(
+        &mut self,
+        stiffness: f64,
+        sharpness: f64,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.handref_set_fabric_tuning(stiffness, sharpness);
+            Ok(())
+        })
+    }
+
+    fn host3d_handref_set_fabric_stiffness_log2(
+        &mut self,
+        log2_val: f64,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.handref_set_fabric_stiffness_log2(log2_val);
+            Ok(())
+        })
+    }
+
+    fn host3d_handref_set_wind(
+        &mut self,
+        speed: f64,
+        azimuth_deg: f64,
+        held: bool,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.handref_set_wind(speed, azimuth_deg, held);
+            Ok(())
+        })
+    }
+
+    fn host3d_handref_apply_torso_preset(&mut self, preset_id: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.handref_apply_torso_preset(&preset_id)
+                .map_err(|e| CommandError::new("handref_torso_preset_failed", e))
+        })
+    }
+
+    fn host3d_handref_redrape_cloth(&mut self) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.handref_redrape_cloth();
+            Ok(())
+        })
+    }
+
+    fn host3d_handref_set_cloth_sim_running(&mut self, running: bool) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.handref_set_cloth_sim_running(running);
+            Ok(())
+        })
+    }
+
+    fn host3d_handref_step_cloth(&mut self, frames: i64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.handref_step_cloth(frames);
+            Ok(())
+        })
+    }
+
+    fn host3d_handref_save_cloth_archive(&mut self, name: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.handref_save_cloth_archive(&name)
+                .map_err(|e| CommandError::new("handref_save_archive_failed", e))
+        })
+    }
+
+    fn host3d_handref_load_cloth_archive(&mut self, name: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.handref_load_cloth_archive(&name)
+                .map_err(|e| CommandError::new("handref_load_archive_failed", e))
+        })
+    }
+
+    fn host3d_handref_delete_cloth_archive(&mut self, name: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.handref_delete_cloth_archive(&name)
+                .map_err(|e| CommandError::new("handref_delete_archive_failed", e))
+        })
+    }
+
+    fn host3d_handref_set_shading_mode(
+        &mut self,
+        mode: HandRefShadingMode,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.handref_set_shading_mode(mode);
+            Ok(())
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn host3d_handref_set_shading_params(
+        &mut self,
+        skin_tone_index: i64,
+        bg_index: i64,
+        notan_threshold: f64,
+        toon_steps: i64,
+        line_width: f64,
+        line_threshold_deg: f64,
+        line_shade: bool,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.handref_set_shading_params(
+                skin_tone_index,
+                bg_index,
+                notan_threshold,
+                toon_steps,
+                line_width,
+                line_threshold_deg,
+                line_shade,
+            );
+            Ok(())
+        })
+    }
+
+    fn host3d_handref_apply_light_preset(&mut self, preset_id: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.handref_apply_light_preset(&preset_id)
+                .map_err(|e| CommandError::new("handref_light_preset_failed", e))
+        })
+    }
+
+    fn host3d_handref_set_light_params(
+        &mut self,
+        azimuth_deg: f64,
+        elevation_deg: f64,
+        intensity: f64,
+        ambient: f64,
+        rim: f64,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.handref_set_light_params(azimuth_deg, elevation_deg, intensity, ambient, rim);
+            Ok(())
+        })
+    }
+
+    fn host3d_handref_set_bake_options(
+        &mut self,
+        resolution: HandRefBakeResolution,
+        include_bg: bool,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.handref_set_bake_options(resolution, include_bg);
+            Ok(())
+        })
+    }
+
+    fn host3d_handref_bake_to_canvas(&mut self) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            core.handref_bake_to_canvas()
+                .map_err(|e| CommandError::new("handref_bake_failed", e))
+        })
+    }
+
+    fn host3d_handref_add_as_reference(&mut self) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.handref_add_as_reference()
+                .map_err(|e| CommandError::new("handref_add_reference_failed", e))
+        })
+    }
+
+    fn host3d_handref_export_png(&mut self, path: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.handref_export_png(&path)
+                .map_err(|e| CommandError::new("handref_export_png_failed", e))
+        })
+    }
+
     // =========================================================================
     // Apple Pencil / Stylus Live Simulation & Preferences
     // =========================================================================
@@ -13086,6 +13724,404 @@ fn dispatch_plugin_cli_on_core(
             .map(|()| json!({ "ok": true })),
         "misarin.host3d_anime_pose_export_png" => core
             .anime_pose_export_png(&str_param("path"))
+            .map(|()| json!({ "ok": true })),
+        "misarin.host3d_anime_pose_set_gizmo_options" => {
+            let cur = core.anime_pose_state.clone();
+            let bool_p = |k: &str, d: bool| params.get(k).and_then(|v| v.as_bool()).unwrap_or(d);
+            core.anime_pose_set_gizmo_options(
+                bool_p("show_gizmo", cur.show_gizmo),
+                bool_p("pin_feet", cur.pin_feet),
+                bool_p("symmetry_mode", cur.symmetry_mode),
+            );
+            Ok(json!({ "ok": true }))
+        }
+        "misarin.host3d_anime_pose_select_bone" => {
+            let idx = params
+                .get("bone_index")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(-1);
+            core.anime_pose_select_bone(idx);
+            Ok(json!({ "ok": true, "selected_bone_index": core.anime_pose_state.selected_bone_index }))
+        }
+        "misarin.host3d_anime_pose_set_selected_bone_axis" => {
+            let axis = params.get("axis").and_then(|v| v.as_i64()).unwrap_or(0);
+            core.anime_pose_set_selected_bone_axis(axis, f64_param("deg", 0.0));
+            Ok(json!({ "ok": true }))
+        }
+        "misarin.host3d_anime_pose_set_selected_limb_pole" => {
+            core.anime_pose_set_selected_limb_pole(f64_param("pole_deg", 0.0));
+            Ok(json!({ "ok": true }))
+        }
+        "misarin.host3d_anime_pose_undo" => {
+            core.anime_pose_undo();
+            Ok(json!({ "ok": true }))
+        }
+        "misarin.host3d_anime_pose_redo" => {
+            core.anime_pose_redo();
+            Ok(json!({ "ok": true }))
+        }
+        "misarin.host3d_anime_pose_look_at_camera" => {
+            core.anime_pose_look_at_camera();
+            Ok(json!({ "ok": true }))
+        }
+        "misarin.host3d_anime_pose_flip_horizontal" => {
+            core.anime_pose_flip_horizontal();
+            Ok(json!({ "ok": true }))
+        }
+        "misarin.host3d_anime_pose_mirror_side" => {
+            let ltr = params
+                .get("left_to_right")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            core.anime_pose_mirror_side(ltr);
+            Ok(json!({ "ok": true }))
+        }
+        "misarin.host3d_anime_pose_reset_part" => {
+            core.anime_pose_reset_part(&str_param("part"));
+            Ok(json!({ "ok": true }))
+        }
+        "misarin.host3d_anime_pose_set_macro_contrapposto" => {
+            core.anime_pose_set_macro_contrapposto(f64_param("val", 0.0));
+            Ok(json!({ "ok": true }))
+        }
+        "misarin.host3d_anime_pose_set_macro_torso_arch" => {
+            core.anime_pose_set_macro_torso_arch(f64_param("val", 0.0));
+            Ok(json!({ "ok": true }))
+        }
+        "misarin.host3d_anime_pose_save_custom_pose" => core
+            .anime_pose_save_custom_pose(&str_param("name"))
+            .map(|()| json!({ "ok": true })),
+        "misarin.host3d_anime_pose_apply_custom_pose" => core
+            .anime_pose_apply_custom_pose(&str_param("id"))
+            .map(|()| json!({ "ok": true })),
+        "misarin.host3d_anime_pose_delete_custom_pose" => core
+            .anime_pose_delete_custom_pose(&str_param("id"))
+            .map(|()| json!({ "ok": true })),
+        "misarin.host3d_anime_pose_download_pose_model" => core
+            .anime_pose_download_pose_model()
+            .map(|()| json!({ "ok": true })),
+        "misarin.host3d_anime_pose_import_pose_model" => core
+            .anime_pose_import_pose_model(&str_param("path"))
+            .map(|()| json!({ "ok": true })),
+        "misarin.host3d_anime_pose_fit_photo_path" => core
+            .anime_pose_fit_photo_path(&str_param("path"))
+            .map(|()| json!({ "ok": true })),
+        "misarin.host3d_anime_pose_fit_photo_clipboard" => core
+            .anime_pose_fit_photo_clipboard()
+            .map(|()| json!({ "ok": true })),
+        "misarin.host3d_anime_pose_set_photo_options" => {
+            let cur = core.anime_pose_state.clone();
+            let bool_p = |k: &str, d: bool| params.get(k).and_then(|v| v.as_bool()).unwrap_or(d);
+            core.anime_pose_set_photo_options(
+                bool_p("align_camera", cur.photo_align_camera),
+                bool_p("show_ref_overlay", cur.show_ref_overlay),
+                f64_param("ref_overlay_opacity", cur.ref_overlay_opacity),
+            );
+            Ok(json!({ "ok": true }))
+        }
+        "misarin.host3d_anime_pose_clear_ref_image" => {
+            core.anime_pose_clear_ref_image();
+            Ok(json!({ "ok": true }))
+        }
+        "misarin.host3d_anime_pose_apply_to_scene3d" => core
+            .anime_pose_apply_to_scene3d()
+            .map(|()| json!({ "ok": true })),
+        "misarin.host3d_open_handref_studio" => core
+            .open_handref_studio(None)
+            .map(|()| json!({ "ok": true })),
+        "misarin.host3d_open_handref_card" => core
+            .open_handref_floating_card(None)
+            .map(|card_id| json!({ "ok": true, "card_id": card_id })),
+        "misarin.host3d_handref_open_studio" => {
+            let subj = str_param("subject");
+            core.open_handref_studio(if subj.is_empty() { None } else { Some(subj.as_str()) })
+                .map(|()| json!({ "ok": true }))
+        }
+        "misarin.host3d_handref_open_card" => {
+            let subj = str_param("subject");
+            core.open_handref_floating_card(if subj.is_empty() {
+                None
+            } else {
+                Some(subj.as_str())
+            })
+            .map(|card_id| json!({ "ok": true, "card_id": card_id }))
+        }
+        "misarin.host3d_handref_select_torso_joint" => {
+            core.handref_select_torso_joint(i64_param("joint_index", -1));
+            Ok(json!({ "ok": true }))
+        }
+        "misarin.host3d_handref_set_torso_dof" => core
+            .handref_set_torso_dof(i64_param("index", 0), f64_param("value_deg", 0.0))
+            .map(|()| json!({ "ok": true })),
+        "misarin.host3d_handref_card_cycle_shading" => {
+            let cid = str_param("card_id");
+            core.handref_card_cycle_shading(&cid)
+                .map(|mode| json!({ "ok": true, "shading_mode": format!("{mode:?}") }))
+        }
+        "misarin.host3d_handref_card_open_studio" => {
+            let cid = str_param("card_id");
+            core.handref_card_open_studio(&cid)
+                .map(|()| json!({ "ok": true }))
+        }
+        "misarin.host3d_handref_card_bake_to_canvas" => {
+            let cid = str_param("card_id");
+            core.handref_card_bake_to_canvas(&cid)
+                .map(|()| json!({ "ok": true }))
+        }
+        "misarin.host3d_handref_set_subject" => {
+            let subj = crate::handref_host::parse_subject_str(&str_param("subject"))
+                .unwrap_or(HandRefSubject::Hands);
+            core.handref_set_subject(subj);
+            Ok(json!({ "ok": true }))
+        }
+        "misarin.host3d_handref_set_viewport_tool" => {
+            let tool = match str_param("tool").to_ascii_lowercase().as_str() {
+                "pull_cloth" | "pullcloth" | "pull" => HandRefViewportTool::PullCloth,
+                "fine_tune_joints" | "finetunejoints" | "joints" => {
+                    HandRefViewportTool::FineTuneJoints
+                }
+                _ => HandRefViewportTool::Orbit,
+            };
+            core.handref_set_viewport_tool(tool);
+            Ok(json!({ "ok": true }))
+        }
+        "misarin.host3d_handref_set_camera_view_preset" => {
+            let ok = core.handref_set_camera_view_preset(&str_param("preset_id"));
+            Ok(json!({ "ok": ok }))
+        }
+        "misarin.host3d_handref_set_camera_fov" => {
+            let fov = f64_param("fov_deg", core.handref_state.camera_fov_deg);
+            core.handref_set_camera_fov(fov);
+            Ok(json!({ "ok": true }))
+        }
+        "misarin.host3d_handref_set_hands_mode" => {
+            let mode = match str_param("mode").to_ascii_lowercase().as_str() {
+                "both" | "pair" => HandRefHandsMode::Both,
+                _ => HandRefHandsMode::Single,
+            };
+            core.handref_set_hands_mode(mode);
+            Ok(json!({ "ok": true }))
+        }
+        "misarin.host3d_handref_set_single_side" => {
+            let side = match str_param("side").to_ascii_lowercase().as_str() {
+                "left" | "l" => HandRefHandSide::Left,
+                _ => HandRefHandSide::Right,
+            };
+            core.handref_set_single_side(side);
+            Ok(json!({ "ok": true }))
+        }
+        "misarin.host3d_handref_set_edit_side" => {
+            let side = match str_param("side").to_ascii_lowercase().as_str() {
+                "left" | "l" => HandRefHandSide::Left,
+                _ => HandRefHandSide::Right,
+            };
+            core.handref_set_edit_side(side);
+            Ok(json!({ "ok": true }))
+        }
+        "misarin.host3d_handref_set_hand_style" => {
+            let style = match str_param("style").to_ascii_lowercase().as_str() {
+                "doll" => HandRefHandStyle::Doll,
+                "planar" => HandRefHandStyle::Planar,
+                _ => HandRefHandStyle::Realistic,
+            };
+            core.handref_set_hand_style(style);
+            Ok(json!({ "ok": true }))
+        }
+        "misarin.host3d_handref_set_boniness" => {
+            let boniness = f64_param("boniness", core.handref_state.boniness);
+            core.handref_set_boniness(boniness);
+            Ok(json!({ "ok": true }))
+        }
+        "misarin.host3d_handref_apply_hand_preset" => core
+            .handref_apply_hand_preset(&str_param("preset_id"))
+            .map(|()| json!({ "ok": true })),
+        "misarin.host3d_handref_set_hand_dof" => core
+            .handref_set_hand_dof(i64_param("index", 0), f64_param("value_deg", 0.0))
+            .map(|()| json!({ "ok": true })),
+        "misarin.host3d_handref_reset_hand_pose" => {
+            core.handref_reset_hand_pose();
+            Ok(json!({ "ok": true }))
+        }
+        "misarin.host3d_handref_mirror_hand_pose" => {
+            core.handref_mirror_hand_pose();
+            Ok(json!({ "ok": true }))
+        }
+        "misarin.host3d_handref_refresh_models" => {
+            core.handref_refresh_models();
+            Ok(json!({ "ok": true }))
+        }
+        "misarin.host3d_handref_download_task_model" => core
+            .handref_download_task_model()
+            .map(|()| json!({ "ok": true })),
+        "misarin.host3d_handref_open_models_dir" => core
+            .handref_open_models_dir()
+            .map(|()| json!({ "ok": true })),
+        "misarin.host3d_handref_import_model_file" => core
+            .handref_import_model_file(&str_param("path"))
+            .map(|()| json!({ "ok": true })),
+        "misarin.host3d_handref_fit_photo_path" => core
+            .handref_fit_photo_path(&str_param("path"))
+            .map(|()| json!({ "ok": true })),
+        "misarin.host3d_handref_fit_photo_clipboard" => core
+            .handref_fit_photo_clipboard()
+            .map(|()| json!({ "ok": true })),
+        "misarin.host3d_handref_set_upper_figure" => {
+            let fig = match str_param("figure").to_ascii_lowercase().as_str() {
+                "female" | "f" => HandRefUpperFigure::Female,
+                _ => HandRefUpperFigure::Male,
+            };
+            core.handref_set_upper_figure(fig);
+            Ok(json!({ "ok": true }))
+        }
+        "misarin.host3d_handref_set_garment_kind" => {
+            let kind = match str_param("kind").to_ascii_lowercase().as_str() {
+                "coat" => HandRefGarmentKind::Coat,
+                "down" => HandRefGarmentKind::Down,
+                "pleated" => HandRefGarmentKind::Pleated,
+                "skirt" => HandRefGarmentKind::Skirt,
+                "trousers" => HandRefGarmentKind::Trousers,
+                _ => HandRefGarmentKind::Shirt,
+            };
+            core.handref_set_garment_kind(kind);
+            Ok(json!({ "ok": true }))
+        }
+        "misarin.host3d_handref_set_shirt_options" => {
+            let fit = match str_param("fit").to_ascii_lowercase().as_str() {
+                "slim" => HandRefShirtFit::Slim,
+                "loose" => HandRefShirtFit::Loose,
+                _ => HandRefShirtFit::Regular,
+            };
+            let sleeve = match str_param("sleeve").to_ascii_lowercase().as_str() {
+                "short" => HandRefShirtSleeve::Short,
+                _ => HandRefShirtSleeve::Long,
+            };
+            core.handref_set_shirt_options(fit, sleeve);
+            Ok(json!({ "ok": true }))
+        }
+        "misarin.host3d_handref_toggle_shirt_button" => core
+            .handref_toggle_shirt_button(i64_param("index", 0))
+            .map(|()| json!({ "ok": true })),
+        "misarin.host3d_handref_set_shirt_unbuttoned_mask" => {
+            core.handref_set_shirt_unbuttoned_mask(i64_param("mask", 0));
+            Ok(json!({ "ok": true }))
+        }
+        "misarin.host3d_handref_set_pleated_length" => {
+            let len = f64_param("length_cm", core.handref_state.pleated_length_cm);
+            core.handref_set_pleated_length(len);
+            Ok(json!({ "ok": true }))
+        }
+        "misarin.host3d_handref_set_fabric_tuning" => {
+            let stiffness = f64_param("stiffness", core.handref_state.fabric_stiffness);
+            let sharpness = f64_param("sharpness", core.handref_state.fabric_sharpness);
+            core.handref_set_fabric_tuning(stiffness, sharpness);
+            Ok(json!({ "ok": true }))
+        }
+        "misarin.host3d_handref_set_fabric_stiffness_log2" => {
+            let log2_val = f64_param("log2_val", core.handref_state.fabric_stiffness_log2);
+            core.handref_set_fabric_stiffness_log2(log2_val);
+            Ok(json!({ "ok": true }))
+        }
+        "misarin.host3d_handref_set_wind" => {
+            let held = params
+                .get("held")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(core.handref_state.wind_held);
+            let speed = f64_param("speed", core.handref_state.wind_speed);
+            let azimuth = f64_param("azimuth_deg", core.handref_state.wind_azimuth_deg);
+            core.handref_set_wind(speed, azimuth, held);
+            Ok(json!({ "ok": true }))
+        }
+        "misarin.host3d_handref_apply_torso_preset" => core
+            .handref_apply_torso_preset(&str_param("preset_id"))
+            .map(|()| json!({ "ok": true })),
+        "misarin.host3d_handref_redrape_cloth" => {
+            core.handref_redrape_cloth();
+            Ok(json!({ "ok": true }))
+        }
+        "misarin.host3d_handref_set_cloth_sim_running" => {
+            let running = params
+                .get("running")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            core.handref_set_cloth_sim_running(running);
+            Ok(json!({ "ok": true }))
+        }
+        "misarin.host3d_handref_step_cloth" => {
+            core.handref_step_cloth(i64_param("frames", 4));
+            Ok(json!({ "ok": true }))
+        }
+        "misarin.host3d_handref_save_cloth_archive" => core
+            .handref_save_cloth_archive(&str_param("name"))
+            .map(|()| json!({ "ok": true })),
+        "misarin.host3d_handref_load_cloth_archive" => core
+            .handref_load_cloth_archive(&str_param("name"))
+            .map(|()| json!({ "ok": true })),
+        "misarin.host3d_handref_delete_cloth_archive" => core
+            .handref_delete_cloth_archive(&str_param("name"))
+            .map(|()| json!({ "ok": true })),
+        "misarin.host3d_handref_set_shading_mode" => {
+            let mode = match str_param("mode").to_ascii_lowercase().as_str() {
+                "notan" => HandRefShadingMode::Notan,
+                "lineart" | "line_art" | "line" => HandRefShadingMode::LineArt,
+                _ => HandRefShadingMode::Skin,
+            };
+            core.handref_set_shading_mode(mode);
+            Ok(json!({ "ok": true }))
+        }
+        "misarin.host3d_handref_set_shading_params" => {
+            let cur = core.handref_state.clone();
+            let line_shade = params
+                .get("line_shade")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(cur.line_shade);
+            core.handref_set_shading_params(
+                i64_param("skin_tone_index", cur.skin_tone_index),
+                i64_param("bg_index", cur.bg_index),
+                f64_param("notan_threshold", cur.notan_threshold),
+                i64_param("toon_steps", cur.toon_steps),
+                f64_param("line_width", cur.line_width),
+                f64_param("line_threshold_deg", cur.line_threshold_deg),
+                line_shade,
+            );
+            Ok(json!({ "ok": true }))
+        }
+        "misarin.host3d_handref_apply_light_preset" => core
+            .handref_apply_light_preset(&str_param("preset_id"))
+            .map(|()| json!({ "ok": true })),
+        "misarin.host3d_handref_set_light_params" => {
+            let cur = core.handref_state.clone();
+            core.handref_set_light_params(
+                f64_param("azimuth_deg", cur.light_azimuth_deg),
+                f64_param("elevation_deg", cur.light_elevation_deg),
+                f64_param("intensity", cur.light_intensity),
+                f64_param("ambient", cur.light_ambient),
+                f64_param("rim", cur.light_rim),
+            );
+            Ok(json!({ "ok": true }))
+        }
+        "misarin.host3d_handref_set_bake_options" => {
+            let cur = core.handref_state.clone();
+            let include_bg = params
+                .get("include_bg")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(cur.bake_include_bg);
+            let res = match str_param("resolution").to_ascii_lowercase().as_str() {
+                "r512" | "512" => HandRefBakeResolution::R512,
+                "r2048" | "2048" | "2k" => HandRefBakeResolution::R2048,
+                "r1024" | "1024" | "1k" => HandRefBakeResolution::R1024,
+                _ => cur.bake_resolution,
+            };
+            core.handref_set_bake_options(res, include_bg);
+            Ok(json!({ "ok": true }))
+        }
+        "misarin.host3d_handref_bake_to_canvas" => core
+            .handref_bake_to_canvas()
+            .map(|()| json!({ "ok": true })),
+        "misarin.host3d_handref_add_as_reference" => core
+            .handref_add_as_reference()
+            .map(|()| json!({ "ok": true })),
+        "misarin.host3d_handref_export_png" => core
+            .handref_export_png(&str_param("path"))
             .map(|()| json!({ "ok": true })),
         "misarin.cube3d_set_output_size" => {
             core.cube3d_state.output_width = i64_param("width", 1600).clamp(64, 4096);

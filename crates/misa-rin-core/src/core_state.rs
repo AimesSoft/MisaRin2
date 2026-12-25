@@ -66,13 +66,13 @@ use misa_rin_protocol::misarin::{
     BrushShapeKind, CanvasFilterMode, CanvasTool, ColorPickerMode, ColorState, Cube3dTextState,
     CubeExportFormat, CubeMaterialFace, DarkThemeTone, DialogKind, ExitConfirmMode,
     ExportDialogState, ExportModeKind, FilterKind, FilterSessionState, FloatingCardActionState,
-    FloatingCardState, NamedOption, OptionalFeaturesState, PaletteCardInfo, PaletteSwatchInfo,
-    PencilAction, PerfMetrics, PluginModalFieldKind, PluginModalFieldState, PluginModalState,
-    PreferenceItemId, PreferencesState, PreferencesTab, ProjectRecordInfo, ReferenceCardInfo,
-    RenderDiag, ResampleMode, SelectionPenMode, SelectionShape, ShapeVariant, SprayMode, State,
-    StrokeSliderRange, StylusTelemetry, SwallowColorLineMode, SymmetryMode, SymmetryState,
-    TextAlign, TextLayerGuardState, TextOrientation, TextToolState, ToolSettings, VectorPenMode,
-    ViewTransformState, WorkspaceLayout, WorkspacePanelsState, WorkspaceTabSummary,
+    FloatingCardState, HandRefState, NamedOption, OptionalFeaturesState, PaletteCardInfo,
+    PaletteSwatchInfo, PencilAction, PerfMetrics, PluginModalFieldKind, PluginModalFieldState,
+    PluginModalState, PreferenceItemId, PreferencesState, PreferencesTab, ProjectRecordInfo,
+    ReferenceCardInfo, RenderDiag, ResampleMode, SelectionPenMode, SelectionShape, ShapeVariant,
+    SprayMode, State, StrokeSliderRange, StylusTelemetry, SwallowColorLineMode, SymmetryMode,
+    SymmetryState, TextAlign, TextLayerGuardState, TextOrientation, TextToolState, ToolSettings,
+    VectorPenMode, ViewTransformState, WorkspaceLayout, WorkspacePanelsState, WorkspaceTabSummary,
 };
 use serde_json::{Value, json};
 
@@ -81,8 +81,8 @@ use crate::document::{compute_filter_fast_preview, filter_fast_preview_dimension
 use crate::{
     anime_pose_host::{
         ANIME_POSE_PLUGIN_ID, ANIME_POSE_STUDIO_VIEWPORT_ID, AnimePoseCardScene, AnimePoseHost,
-        format_sun_time_label, render_params_for_card, render_params_from_state,
-        to_creative_camera_preset,
+        format_sun_time_label, render_params_for_card, render_params_from_state_with_pose,
+        round_deg_1dp, round_slider_2dp, to_creative_camera_preset, to_creative_hand_pose,
     },
     bedrock_host::{BedrockHost, default_bedrock_bake_state, resolve_bake_dimensions},
     clock::MonotonicInstant,
@@ -100,7 +100,12 @@ use crate::{
         symmetry_guide_lines, symmetry_transform_points, text_align_from_rin, text_align_to_rin,
         text_orientation_from_rin, text_orientation_to_rin,
     },
-    file_io, mem_images,
+    file_io,
+    handref_host::{
+        HANDREF_CARD_VIEWPORT_PREFIX, HANDREF_PLUGIN_ID, HANDREF_STUDIO_VIEWPORT_ID,
+        HandRefCardScene, HandRefHost, default_handref_state_localized,
+    },
+    mem_images,
     plugin_manager::{
         PendingBrushPackageImport, PluginManager, count_brushes_in_bundle_zip,
         default_plugin_modal_state, extract_first_kpp_from_bundle_zip, is_valid_plugin_id,
@@ -1399,6 +1404,8 @@ struct AnimePoseRenderJob {
     card_id: Option<String>,
     asset: Arc<misa_rin_creative::AnimePoseAsset>,
     params: misa_rin_creative::AnimePoseRenderParams,
+    ref_overlay: Option<(Arc<Vec<u8>>, u32, u32, f32)>,
+    gizmo_overlay: Option<misa_rin_creative::AnimePoseGizmoOverlay>,
     width: u32,
     height: u32,
     generation: u64,
@@ -1459,12 +1466,27 @@ impl AnimePoseAsyncWorker {
                     let Some(core_arc) = core_arc else {
                         continue;
                     };
-                    let rgba = misa_rin_creative::render_anime_pose_rgba(
-                        &job.asset,
-                        &job.params,
-                        job.width,
-                        job.height,
-                    );
+                    let rgba = if job.card_id.is_none() {
+                        let ref_ov = job
+                            .ref_overlay
+                            .as_ref()
+                            .map(|(buf, rw, rh, op)| (buf.as_slice(), *rw, *rh, *op));
+                        misa_rin_creative::render_anime_pose_studio_rgba(
+                            &job.asset,
+                            &job.params,
+                            job.width,
+                            job.height,
+                            ref_ov,
+                            job.gizmo_overlay.as_ref(),
+                        )
+                    } else {
+                        misa_rin_creative::render_anime_pose_rgba(
+                            &job.asset,
+                            &job.params,
+                            job.width,
+                            job.height,
+                        )
+                    };
                     // 立即写入零拷贝原生 3D 视口缓冲区，不阻塞命令线程、也无需在每次拖拽帧做 PNG 编码。
                     let vp_rev = crate::native_bridge::publish_viewport3d_rgba(
                         &job.viewport_id,
@@ -2715,6 +2737,7 @@ fn downsample_rgba_max_side(src: &[u8], w: u32, h: u32, max_side: u32) -> (u32, 
 }
 
 mod brush_resize;
+mod handref;
 mod streamline;
 pub(crate) use streamline::LiveStreamline;
 
@@ -3143,6 +3166,7 @@ pub struct CoreState {
     pub system_font_paths: HashMap<String, PathBuf>,
     pub bedrock_host: BedrockHost,
     pub anime_pose_host: AnimePoseHost,
+    pub handref_host: HandRefHost,
     pub cube3d_host: Cube3dHost,
 
     pub documents: Vec<LiveDocument>,
@@ -3205,6 +3229,7 @@ pub struct CoreState {
     pub fonts_revision: u64,
     pub bedrock_state: BedrockState,
     pub anime_pose_state: AnimePoseState,
+    pub handref_state: HandRefState,
     /// Document id & revision captured in the latest `bedrock_state.preview_url`.
     pub bedrock_preview_doc_id: String,
     pub bedrock_preview_doc_revision: u64,
@@ -3292,6 +3317,27 @@ pub struct CoreState {
     pub(crate) anime_pose_worker: Arc<AnimePoseAsyncWorker>,
     pub(crate) anime_pose_studio_gen: u64,
     pub(crate) anime_pose_card_gens: HashMap<String, u64>,
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) anime_pose_dl_progress: Arc<std::sync::atomic::AtomicU32>,
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) anime_pose_dl_rx: Option<std::sync::mpsc::Receiver<Result<PathBuf, String>>>,
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) anime_pose_photo_rx:
+        Option<std::sync::mpsc::Receiver<Result<misa_rin_creative::AnimeFittedPhotoPose, String>>>,
+    pub(crate) handref_worker: Arc<handref::HandRefAsyncWorker>,
+    pub(crate) handref_studio_gen: u64,
+    pub(crate) handref_card_gens: HashMap<String, u64>,
+    pub(crate) handref_cloth_settle_ticks: u32,
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) handref_photo_rx: Option<
+        std::sync::mpsc::Receiver<
+            Result<misa_rin_creative::handref::photo_pose::PhotoPoseResult, String>,
+        >,
+    >,
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) handref_dl_progress: Arc<std::sync::atomic::AtomicU32>,
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) handref_dl_rx: Option<std::sync::mpsc::Receiver<Result<PathBuf, String>>>,
     pub(crate) filter_generation: Arc<AtomicU64>,
     pub(crate) filter_worker: Arc<FilterAsyncWorker>,
     pub(crate) stroke_smoother: ActiveStrokeSmootherState,
@@ -3346,6 +3392,9 @@ pub struct CoreState {
     pub anime_pose_studio_target_y: f64,
     pub anime_pose_studio_viewport_w: u32,
     pub anime_pose_studio_viewport_h: u32,
+    pub handref_scenes: HashMap<String, HandRefCardScene>,
+    pub handref_studio_viewport_w: u32,
+    pub handref_studio_viewport_h: u32,
     /// Bedrock pose/animation picker modal state & independent preview camera.
     pub bedrock_actions_state: BedrockActionsModalState,
     pub bedrock_actions_yaw_deg: f64,
@@ -3375,6 +3424,7 @@ impl Drop for CoreState {
         self.bedrock_bake_worker.shutdown();
         self.cube3d_worker.shutdown();
         self.anime_pose_worker.shutdown();
+        self.handref_worker.shutdown();
         self.filter_worker.shutdown();
     }
 }
@@ -3589,10 +3639,19 @@ impl CoreState {
         let (text_engine, available_text_fonts, system_font_paths, default_text_font) = fonts;
         // Opening an anime card/studio owns loading the model and its morphs.
         // The painting workspace only needs the localized pose descriptors.
-        let anime_pose_host = AnimePoseHost::default();
+        let anime_pose_host = AnimePoseHost::new(&user_data_dir);
         let mut anime_pose_state =
             crate::anime_pose_host::default_anime_pose_state_localized(init_locale);
         anime_pose_state.studio_viewport_url = mem_images::blank_placeholder();
+        anime_pose_host.sync_pose_and_selection_to_state(&mut anime_pose_state, init_locale);
+
+        let handref_host = HandRefHost::new(&user_data_dir);
+        let handref_models = handref_host.scan_models_status();
+        let handref_state = default_handref_state_localized(
+            &handref_models,
+            handref_host.active_cloth_backend_name(),
+            init_locale,
+        );
 
         let sel_id = brush_library.selected_id().to_string();
         let brush_editor_draft = brush_library
@@ -3787,6 +3846,7 @@ impl CoreState {
             system_font_paths,
             bedrock_host,
             anime_pose_host,
+            handref_host,
             cube3d_host,
             documents: vec![doc],
             active_doc_index: 0,
@@ -3846,6 +3906,7 @@ impl CoreState {
             fonts_revision: 1,
             bedrock_state,
             anime_pose_state,
+            handref_state,
             bedrock_preview_doc_id: String::new(),
             bedrock_preview_doc_revision: 0,
             bedrock_preview_gen: 0,
@@ -3916,6 +3977,22 @@ impl CoreState {
             anime_pose_worker: AnimePoseAsyncWorker::new(),
             anime_pose_studio_gen: 0,
             anime_pose_card_gens: HashMap::new(),
+            #[cfg(not(target_family = "wasm"))]
+            anime_pose_dl_progress: Arc::new(std::sync::atomic::AtomicU32::new(0)),
+            #[cfg(not(target_family = "wasm"))]
+            anime_pose_dl_rx: None,
+            #[cfg(not(target_family = "wasm"))]
+            anime_pose_photo_rx: None,
+            handref_worker: handref::HandRefAsyncWorker::new(),
+            handref_studio_gen: 0,
+            handref_card_gens: HashMap::new(),
+            handref_cloth_settle_ticks: 0,
+            #[cfg(not(target_family = "wasm"))]
+            handref_photo_rx: None,
+            #[cfg(not(target_family = "wasm"))]
+            handref_dl_progress: Arc::new(std::sync::atomic::AtomicU32::new(0)),
+            #[cfg(not(target_family = "wasm"))]
+            handref_dl_rx: None,
             filter_generation,
             filter_worker,
             stroke_smoother: ActiveStrokeSmootherState::default(),
@@ -3954,6 +4031,9 @@ impl CoreState {
             anime_pose_studio_target_y: 0.86,
             anime_pose_studio_viewport_w: 560,
             anime_pose_studio_viewport_h: 520,
+            handref_scenes: HashMap::new(),
+            handref_studio_viewport_w: 560,
+            handref_studio_viewport_h: 520,
             bedrock_actions_state,
             bedrock_actions_yaw_deg: 25.0,
             bedrock_actions_pitch_deg: 12.0,
@@ -4522,10 +4602,14 @@ impl CoreState {
             crate::anime_pose_host::builtin_bust_preset_infos_localized(locale);
         self.anime_pose_host
             .sync_body_morphs_to_state(&mut self.anime_pose_state, locale);
-        self.anime_pose_state.pose_label = crate::anime_pose_host::anime_pose_label_localized(
-            &self.anime_pose_state.pose_id,
-            locale,
-        );
+        self.anime_pose_host
+            .sync_pose_and_selection_to_state(&mut self.anime_pose_state, locale);
+        if !self.anime_pose_state.is_custom_pose {
+            self.anime_pose_state.pose_label = crate::anime_pose_host::anime_pose_label_localized(
+                &self.anime_pose_state.pose_id,
+                locale,
+            );
+        }
         self.anime_pose_state.sun_time_label =
             crate::anime_pose_host::format_sun_time_label_localized(
                 self.anime_pose_state.sun_time_hours,
@@ -4565,6 +4649,7 @@ impl CoreState {
                 card.subtitle = self.anime_pose_state.pose_label.clone();
             }
         }
+        self.refresh_handref_for_locale(locale);
     }
 
     pub fn brush_preset_to_info_localized(&self, p: &BrushPreset) -> BrushPresetInfo {
@@ -4889,6 +4974,7 @@ impl CoreState {
         self.bedrock_bake_worker.attach_core(weak.clone());
         self.cube3d_worker.attach_core(weak.clone());
         self.anime_pose_worker.attach_core(weak.clone());
+        self.handref_worker.attach_core(weak.clone());
         self.filter_worker.attach_core(weak);
     }
 
@@ -7032,6 +7118,7 @@ impl CoreState {
             true,
         );
         self.reload_anime_pose_model();
+        self.reload_handref_assets();
         self.sync_cube3d_fonts();
         self.cube3d_state.material_presets = self.cube3d_host.material_preset_names();
         if !had_presets {
@@ -8123,6 +8210,7 @@ impl CoreState {
             let cid = card_id.to_string();
             self.render_anime_pose_card_now(&cid);
         }
+        let _ = self.handref_card_set_zoom(card_id, clamped);
         true
     }
 
@@ -8135,6 +8223,10 @@ impl CoreState {
         self.anime_pose_scenes.remove(card_id);
         if self.anime_pose_state.active_card_id == card_id {
             self.anime_pose_state.active_card_id.clear();
+        }
+        self.handref_scenes.remove(card_id);
+        if self.handref_state.active_card_id == card_id {
+            self.handref_state.active_card_id.clear();
         }
         if !removed.viewport_id.is_empty() {
             crate::native_bridge::remove_viewport3d(&removed.viewport_id);
@@ -8177,6 +8269,10 @@ impl CoreState {
             self.active_dialog = DialogKind::None;
         }
         if plugin_id == ANIME_POSE_PLUGIN_ID && self.active_dialog == DialogKind::AnimePoseStudio {
+            self.active_dialog = DialogKind::None;
+        }
+        if plugin_id == HANDREF_PLUGIN_ID && self.active_dialog == DialogKind::HandRefStudio {
+            crate::native_bridge::remove_viewport3d(HANDREF_STUDIO_VIEWPORT_ID);
             self.active_dialog = DialogKind::None;
         }
         if plugin_id == "cube-3d-text" && self.active_dialog == DialogKind::Cube3dText {
@@ -8320,6 +8416,15 @@ impl CoreState {
             self.render_anime_pose_studio_now();
             return true;
         }
+        if vp == HANDREF_STUDIO_VIEWPORT_ID {
+            let subj = self.handref_state.subject.clone();
+            self.handref_host.orbit_subject(&subj, dyaw_deg, dpitch_deg);
+            self.render_handref_studio_now();
+            return true;
+        }
+        if let Some(card_id) = vp.strip_prefix(HANDREF_CARD_VIEWPORT_PREFIX) {
+            return self.handref_card_orbit(card_id, dyaw_deg, dpitch_deg);
+        }
         if let Some(card_id) = vp.strip_prefix("anime_pose:card:") {
             let Some(scene) = self.anime_pose_scenes.get_mut(card_id) else {
                 return false;
@@ -8376,6 +8481,15 @@ impl CoreState {
             self.anime_pose_state.zoom = (self.anime_pose_state.zoom * factor).clamp(0.4, 4.0);
             self.render_anime_pose_studio_now();
             return true;
+        }
+        if vp == HANDREF_STUDIO_VIEWPORT_ID {
+            let subj = self.handref_state.subject.clone();
+            self.handref_host.zoom_subject(&subj, factor);
+            self.render_handref_studio_now();
+            return true;
+        }
+        if let Some(card_id) = vp.strip_prefix(HANDREF_CARD_VIEWPORT_PREFIX) {
+            return self.handref_card_zoom(card_id, factor);
         }
         if let Some(card_id) = vp.strip_prefix("anime_pose:card:") {
             let Some(scene) = self.anime_pose_scenes.get_mut(card_id) else {
@@ -8440,6 +8554,16 @@ impl CoreState {
             let preset = self.anime_pose_state.camera_preset.clone();
             self.anime_pose_set_camera_preset(preset);
             return true;
+        }
+        if vp == HANDREF_STUDIO_VIEWPORT_ID {
+            let subj = self.handref_state.subject.clone();
+            self.handref_host
+                .reset_camera_for(&subj, self.handref_state.camera_fov_deg as f32);
+            self.render_handref_studio_now();
+            return true;
+        }
+        if let Some(card_id) = vp.strip_prefix(HANDREF_CARD_VIEWPORT_PREFIX) {
+            return self.handref_card_reset_camera(card_id);
         }
         if let Some(card_id) = vp.strip_prefix("anime_pose:card:") {
             let cid = card_id.to_string();
@@ -8508,6 +8632,20 @@ impl CoreState {
                 self.render_anime_pose_studio_now();
             }
             return true;
+        }
+        if vp == HANDREF_STUDIO_VIEWPORT_ID {
+            if self.handref_studio_viewport_w == w && self.handref_studio_viewport_h == h {
+                return false;
+            }
+            self.handref_studio_viewport_w = w;
+            self.handref_studio_viewport_h = h;
+            if self.active_dialog == DialogKind::HandRefStudio {
+                self.render_handref_studio_now();
+            }
+            return true;
+        }
+        if let Some(card_id) = vp.strip_prefix(HANDREF_CARD_VIEWPORT_PREFIX) {
+            return self.handref_card_resize(card_id, w, h);
         }
         if let Some(card_id) = vp.strip_prefix("anime_pose:card:") {
             let Some(scene) = self.anime_pose_scenes.get_mut(card_id) else {
@@ -18988,6 +19126,7 @@ impl CoreState {
             },
             bedrock_actions: self.bedrock_actions_state.clone(),
             anime_pose: self.anime_pose_state.clone(),
+            handref: self.handref_state.clone(),
             stylus_telemetry: StylusTelemetry {
                 hover_active: self.hover_active,
                 hover_x: self.hover_x,
@@ -19026,7 +19165,7 @@ impl CoreState {
     // Anime Pose & Lighting 3D Reference Plugin Host Methods
     // =========================================================================
 
-    fn ensure_anime_pose_model(&mut self) {
+    pub(crate) fn ensure_anime_pose_model(&mut self) {
         if !self.anime_pose_host.is_loaded() && self.anime_pose_host.last_error().is_none() {
             self.reload_anime_pose_model();
         }
@@ -19037,25 +19176,53 @@ impl CoreState {
     fn prepare_anime_pose_for_open(&mut self) {
         if !self.anime_pose_host.is_loaded() {
             self.reload_anime_pose_model();
+        } else {
+            let locale = self.effective_locale_tag().to_string();
+            self.anime_pose_host
+                .sync_pose_and_selection_to_state(&mut self.anime_pose_state, &locale);
         }
     }
 
     fn reload_anime_pose_model(&mut self) {
         let anime_vfs = self.plugins.plugin_assets_vfs(ANIME_POSE_PLUGIN_ID);
-        self.anime_pose_host = AnimePoseHost::load_with_plugin_assets(
+        self.anime_pose_host.load_plugin_assets(
             self.plugins
                 .plugin_assets_dir(ANIME_POSE_PLUGIN_ID)
                 .as_deref(),
             anime_vfs.as_deref(),
         );
         self.anime_pose_state.model_loaded = self.anime_pose_host.is_loaded();
-        let locale = self.effective_locale_tag();
+        let locale = self.effective_locale_tag().to_string();
         self.anime_pose_host
-            .sync_body_morphs_to_state(&mut self.anime_pose_state, locale);
+            .sync_body_morphs_to_state(&mut self.anime_pose_state, &locale);
+        self.anime_pose_host
+            .sync_pose_and_selection_to_state(&mut self.anime_pose_state, &locale);
         if let Some(err) = self.anime_pose_host.last_error() {
             self.anime_pose_state.bake_status = err.to_string();
         } else if self.anime_pose_host.is_loaded() {
             self.anime_pose_state.bake_status.clear();
+        }
+    }
+
+    fn sync_active_anime_pose_card_pose(&mut self) {
+        let active_cid = self.anime_pose_state.active_card_id.clone();
+        if let Some(scene) = self.anime_pose_scenes.get_mut(&active_cid) {
+            scene.pose_id = self.anime_pose_state.pose_id.clone();
+            scene.custom_pose = Some(self.anime_pose_host.current_pose.clone());
+            if let Some(card) = self.floating_cards.iter_mut().find(|c| c.id == active_cid) {
+                card.subtitle = self.anime_pose_state.pose_label.clone();
+            }
+        }
+    }
+
+    fn apply_anime_pose_auto_ground_if_pinned(&mut self) {
+        if self.anime_pose_host.interactive.pin_feet {
+            if let Some(asset) = self.anime_pose_host.asset() {
+                misa_rin_creative::apply_auto_ground(
+                    &asset,
+                    &mut self.anime_pose_host.current_pose,
+                );
+            }
         }
     }
 
@@ -19080,6 +19247,7 @@ impl CoreState {
         let mut scene = AnimePoseCardScene::default();
         scene.card_id = card_id.clone();
         scene.pose_id = self.anime_pose_state.pose_id.clone();
+        scene.custom_pose = Some(self.anime_pose_host.current_pose.clone());
         scene.camera_preset = self.anime_pose_state.camera_preset.clone();
         scene.yaw_deg = self.anime_pose_state.yaw_deg;
         scene.pitch_deg = self.anime_pose_state.pitch_deg;
@@ -19163,12 +19331,19 @@ impl CoreState {
         self.prepare_anime_pose_for_open();
         if let Some(cid) = card_id {
             if let Some(scene) = self.anime_pose_scenes.get(cid).cloned() {
+                let locale = self.effective_locale_tag().to_string();
                 self.anime_pose_state.active_card_id = cid.to_string();
                 self.anime_pose_state.pose_id = scene.pose_id.clone();
-                self.anime_pose_state.pose_label =
-                    misa_rin_creative::find_builtin_pose(&scene.pose_id)
-                        .label_zh
-                        .to_string();
+                if let Some(custom) = scene.custom_pose {
+                    self.anime_pose_host.current_pose = custom;
+                } else {
+                    self.anime_pose_host.current_pose =
+                        misa_rin_creative::AnimeCustomPose::from_builtin(&scene.pose_id);
+                }
+                if !self.anime_pose_state.is_custom_pose {
+                    self.anime_pose_state.pose_label =
+                        crate::anime_pose_host::anime_pose_label_localized(&scene.pose_id, &locale);
+                }
                 self.anime_pose_state.camera_preset = scene.camera_preset;
                 self.anime_pose_state.yaw_deg = scene.yaw_deg;
                 self.anime_pose_state.pitch_deg = scene.pitch_deg;
@@ -19176,6 +19351,8 @@ impl CoreState {
                 self.anime_pose_state.fov_deg = scene.fov_deg;
                 self.anime_pose_studio_base_distance = scene.base_distance;
                 self.anime_pose_studio_target_y = scene.target_y;
+                self.anime_pose_host
+                    .sync_pose_and_selection_to_state(&mut self.anime_pose_state, &locale);
             }
         }
         self.active_dialog = DialogKind::AnimePoseStudio;
@@ -19185,34 +19362,50 @@ impl CoreState {
 
     pub fn anime_pose_set_pose(&mut self, pose_id: &str) {
         let pose = misa_rin_creative::find_builtin_pose(pose_id);
-        let locale = self.effective_locale_tag();
-        let label = crate::anime_pose_host::anime_pose_label_localized(pose.id, locale);
+        let locale = self.effective_locale_tag().to_string();
+        let label = crate::anime_pose_host::anime_pose_label_localized(pose.id, &locale);
+        self.anime_pose_host.push_current_to_undo();
+        self.anime_pose_host.current_pose =
+            misa_rin_creative::AnimeCustomPose::from_builtin(pose.id);
+        self.anime_pose_host
+            .reset_macro_sliders(&mut self.anime_pose_state);
+        self.anime_pose_state.is_custom_pose = false;
         self.anime_pose_state.pose_id = pose.id.to_string();
-        self.anime_pose_state.pose_label = label.clone();
+        self.anime_pose_state.pose_label = label;
         self.anime_pose_state.left_hand =
             crate::anime_pose_host::hand_state_from_preset(pose.default_left_hand);
         self.anime_pose_state.right_hand =
             crate::anime_pose_host::hand_state_from_preset(pose.default_right_hand);
-        let active_cid = self.anime_pose_state.active_card_id.clone();
-        if let Some(scene) = self.anime_pose_scenes.get_mut(&active_cid) {
-            scene.pose_id = pose.id.to_string();
-            if let Some(card) = self.floating_cards.iter_mut().find(|c| c.id == active_cid) {
-                card.subtitle = label;
-            }
-        }
+        self.anime_pose_host
+            .sync_pose_and_selection_to_state(&mut self.anime_pose_state, &locale);
+        self.sync_active_anime_pose_card_pose();
         self.render_anime_pose_studio_and_cards();
     }
 
     pub fn anime_pose_set_hand_preset(&mut self, side: &str, preset_id: &str) {
         let hand_st = crate::anime_pose_host::hand_state_from_preset(preset_id);
+        let hand_pose = to_creative_hand_pose(&hand_st);
+        self.anime_pose_host.push_current_to_undo();
         match side.trim().to_ascii_lowercase().as_str() {
-            "left" | "l" => self.anime_pose_state.left_hand = hand_st,
-            "right" | "r" => self.anime_pose_state.right_hand = hand_st,
+            "left" | "l" => {
+                self.anime_pose_state.left_hand = hand_st;
+                self.anime_pose_host.current_pose.left_hand = hand_pose;
+            }
+            "right" | "r" => {
+                self.anime_pose_state.right_hand = hand_st;
+                self.anime_pose_host.current_pose.right_hand = hand_pose;
+            }
             _ => {
                 self.anime_pose_state.left_hand = hand_st.clone();
                 self.anime_pose_state.right_hand = hand_st;
+                self.anime_pose_host.current_pose.left_hand = hand_pose;
+                self.anime_pose_host.current_pose.right_hand = hand_pose;
             }
         }
+        let locale = self.effective_locale_tag().to_string();
+        self.anime_pose_host
+            .sync_pose_and_selection_to_state(&mut self.anime_pose_state, &locale);
+        self.sync_active_anime_pose_card_pose();
         self.render_anime_pose_studio_and_cards();
     }
 
@@ -19230,22 +19423,32 @@ impl CoreState {
     ) {
         let hand_st = misa_rin_protocol::misarin::AnimeHandPoseState {
             preset_id: "custom".to_string(),
-            thumb_curl: crate::anime_pose_host::round_slider_2dp(thumb_curl.clamp(-0.25, 1.0)),
-            index_curl: crate::anime_pose_host::round_slider_2dp(index_curl.clamp(-0.25, 1.0)),
-            middle_curl: crate::anime_pose_host::round_slider_2dp(middle_curl.clamp(-0.25, 1.0)),
-            ring_curl: crate::anime_pose_host::round_slider_2dp(ring_curl.clamp(-0.25, 1.0)),
-            pinky_curl: crate::anime_pose_host::round_slider_2dp(pinky_curl.clamp(-0.25, 1.0)),
-            spread: crate::anime_pose_host::round_slider_2dp(spread.clamp(-0.5, 1.0)),
-            thumb_oppose: crate::anime_pose_host::round_slider_2dp(thumb_oppose.clamp(0.0, 1.0)),
+            thumb_curl: round_slider_2dp(thumb_curl.clamp(-0.25, 1.0)),
+            index_curl: round_slider_2dp(index_curl.clamp(-0.25, 1.0)),
+            middle_curl: round_slider_2dp(middle_curl.clamp(-0.25, 1.0)),
+            ring_curl: round_slider_2dp(ring_curl.clamp(-0.25, 1.0)),
+            pinky_curl: round_slider_2dp(pinky_curl.clamp(-0.25, 1.0)),
+            spread: round_slider_2dp(spread.clamp(-0.5, 1.0)),
+            thumb_oppose: round_slider_2dp(thumb_oppose.clamp(0.0, 1.0)),
         };
+        let hand_pose = to_creative_hand_pose(&hand_st);
         match side.trim().to_ascii_lowercase().as_str() {
-            "left" | "l" => self.anime_pose_state.left_hand = hand_st,
-            "right" | "r" => self.anime_pose_state.right_hand = hand_st,
+            "left" | "l" => {
+                self.anime_pose_state.left_hand = hand_st;
+                self.anime_pose_host.current_pose.left_hand = hand_pose;
+            }
+            "right" | "r" => {
+                self.anime_pose_state.right_hand = hand_st;
+                self.anime_pose_host.current_pose.right_hand = hand_pose;
+            }
             _ => {
                 self.anime_pose_state.left_hand = hand_st.clone();
                 self.anime_pose_state.right_hand = hand_st;
+                self.anime_pose_host.current_pose.left_hand = hand_pose;
+                self.anime_pose_host.current_pose.right_hand = hand_pose;
             }
         }
+        self.sync_active_anime_pose_card_pose();
         self.render_anime_pose_studio_and_cards();
     }
 
@@ -19332,14 +19535,21 @@ impl CoreState {
             .unwrap_or_else(|| self.anime_pose_state.pose_id.clone());
         let cur_idx = poses.iter().position(|p| p.id == cur_id).unwrap_or(0);
         let next_pose = &poses[(cur_idx + 1) % poses.len()];
-        let locale = self.effective_locale_tag();
-        let label = crate::anime_pose_host::anime_pose_label_localized(next_pose.id, locale);
+        let locale = self.effective_locale_tag().to_string();
+        let label = crate::anime_pose_host::anime_pose_label_localized(next_pose.id, &locale);
+        let next_custom = misa_rin_creative::AnimeCustomPose::from_builtin(next_pose.id);
         if let Some(scene) = self.anime_pose_scenes.get_mut(card_id) {
             scene.pose_id = next_pose.id.to_string();
+            scene.custom_pose = Some(next_custom.clone());
         }
         if let Some(card) = self.floating_cards.iter_mut().find(|c| c.id == card_id) {
             card.subtitle = label.clone();
         }
+        self.anime_pose_host.push_current_to_undo();
+        self.anime_pose_host.current_pose = next_custom;
+        self.anime_pose_host
+            .reset_macro_sliders(&mut self.anime_pose_state);
+        self.anime_pose_state.is_custom_pose = false;
         self.anime_pose_state.active_card_id = card_id.to_string();
         self.anime_pose_state.pose_id = next_pose.id.to_string();
         self.anime_pose_state.pose_label = label;
@@ -19347,6 +19557,8 @@ impl CoreState {
             crate::anime_pose_host::hand_state_from_preset(next_pose.default_left_hand);
         self.anime_pose_state.right_hand =
             crate::anime_pose_host::hand_state_from_preset(next_pose.default_right_hand);
+        self.anime_pose_host
+            .sync_pose_and_selection_to_state(&mut self.anime_pose_state, &locale);
         self.render_anime_pose_card_now(card_id);
         if self.active_dialog == DialogKind::AnimePoseStudio {
             self.render_anime_pose_studio_now();
@@ -19448,17 +19660,35 @@ impl CoreState {
         };
         let w = self.anime_pose_studio_viewport_w.clamp(128, 1200);
         let h = self.anime_pose_studio_viewport_h.clamp(128, 1200);
-        let params = render_params_from_state(
+        let params = render_params_from_state_with_pose(
             &self.anime_pose_state,
+            Some(&self.anime_pose_host.current_pose),
             self.anime_pose_studio_base_distance,
             self.anime_pose_studio_target_y,
             false,
             false,
         );
+        let (ref_overlay, gizmo_overlay) = self.anime_pose_host.build_studio_overlays(
+            &self.anime_pose_state,
+            self.anime_pose_studio_base_distance,
+            self.anime_pose_studio_target_y,
+            w,
+            h,
+        );
         self.anime_pose_studio_gen = self.anime_pose_studio_gen.wrapping_add(1);
         #[cfg(target_family = "wasm")]
         {
-            let rgba = misa_rin_creative::render_anime_pose_rgba(&asset, &params, w, h);
+            let ref_ov = ref_overlay
+                .as_ref()
+                .map(|(buf, rw, rh, op)| (buf.as_slice(), *rw, *rh, *op));
+            let rgba = misa_rin_creative::render_anime_pose_studio_rgba(
+                &asset,
+                &params,
+                w,
+                h,
+                ref_ov,
+                gizmo_overlay.as_ref(),
+            );
             self.anime_pose_state.studio_viewport_url =
                 mem_images::put_rgba("vp3d/anime_pose_studio", &rgba, w, h);
             let rev = crate::native_bridge::publish_viewport3d_rgba(
@@ -19476,6 +19706,8 @@ impl CoreState {
                 card_id: None,
                 asset,
                 params,
+                ref_overlay,
+                gizmo_overlay,
                 width: w,
                 height: h,
                 generation: self.anime_pose_studio_gen,
@@ -19523,6 +19755,8 @@ impl CoreState {
                     card_id: Some(card_id.to_string()),
                     asset,
                     params,
+                    ref_overlay: None,
+                    gizmo_overlay: None,
                     width: w,
                     height: h,
                     generation: card_gen,
@@ -19560,8 +19794,9 @@ impl CoreState {
             return Err("未加载二次元人偶模型，无法烘焙".to_string());
         }
         let (bw, bh) = self.resolve_anime_pose_bake_dimensions();
-        let params = render_params_from_state(
+        let params = render_params_from_state_with_pose(
             &self.anime_pose_state,
+            Some(&self.anime_pose_host.current_pose),
             self.anime_pose_studio_base_distance,
             self.anime_pose_studio_target_y,
             self.anime_pose_state.bake_transparent_bg,
@@ -19603,8 +19838,9 @@ impl CoreState {
             return Err("导出路径不能为空".to_string());
         }
         let (bw, bh) = self.resolve_anime_pose_bake_dimensions();
-        let params = render_params_from_state(
+        let params = render_params_from_state_with_pose(
             &self.anime_pose_state,
+            Some(&self.anime_pose_host.current_pose),
             self.anime_pose_studio_base_distance,
             self.anime_pose_studio_target_y,
             self.anime_pose_state.bake_transparent_bg,
@@ -19618,6 +19854,677 @@ impl CoreState {
         file_io::write_bytes(trimmed, &png).map_err(|e| e.message)?;
         self.anime_pose_state.bake_status = format!("已导出 PNG ({bw}×{bh})");
         Ok(())
+    }
+
+    // =========================================================================
+    // Anime Pose IK/FK Gizmo、64 步 Undo/Redo、快捷联动宏、自定义姿势与参考图识姿
+    // =========================================================================
+
+    pub(crate) fn host3d_anime_pose_viewport_pointer(
+        &mut self,
+        phase: u32,
+        u: f64,
+        v: f64,
+        button: u32,
+        _modifiers: u32,
+    ) -> bool {
+        if phase == 0 && button != 0 {
+            return false;
+        }
+        self.ensure_anime_pose_model();
+        let w = self.anime_pose_studio_viewport_w.clamp(128, 1200);
+        let h = self.anime_pose_studio_viewport_h.clamp(128, 1200);
+        let locale = self.effective_locale_tag().to_string();
+        let (consumed, committed) = self.anime_pose_host.handle_studio_pointer(
+            &mut self.anime_pose_state,
+            self.anime_pose_studio_base_distance,
+            self.anime_pose_studio_target_y,
+            w,
+            h,
+            phase,
+            u,
+            v,
+            &locale,
+        );
+        if consumed || committed {
+            if committed {
+                self.sync_active_anime_pose_card_pose();
+                self.render_anime_pose_studio_and_cards();
+            } else {
+                self.render_anime_pose_studio_now();
+            }
+        }
+        consumed
+    }
+
+    pub fn anime_pose_set_gizmo_options(
+        &mut self,
+        show_gizmo: bool,
+        pin_feet: bool,
+        symmetry_mode: bool,
+    ) {
+        let was_pinned = self.anime_pose_host.interactive.pin_feet;
+        self.anime_pose_host.interactive.show_gizmo = show_gizmo;
+        self.anime_pose_host.interactive.pin_feet = pin_feet;
+        self.anime_pose_host.interactive.symmetry_mode = symmetry_mode;
+        if !show_gizmo {
+            self.anime_pose_host.interactive.clear_drag();
+        }
+        if pin_feet && !was_pinned {
+            self.ensure_anime_pose_model();
+            self.apply_anime_pose_auto_ground_if_pinned();
+        }
+        let locale = self.effective_locale_tag().to_string();
+        self.anime_pose_host
+            .sync_pose_and_selection_to_state(&mut self.anime_pose_state, &locale);
+        self.render_anime_pose_studio_now();
+    }
+
+    pub fn anime_pose_select_bone(&mut self, bone_index: i64) {
+        self.anime_pose_host.interactive.selected_bone =
+            if (0..misa_rin_creative::ANIME_BONE_DOF_SPECS.len() as i64).contains(&bone_index) {
+                Some(bone_index as usize)
+            } else {
+                None
+            };
+        let locale = self.effective_locale_tag().to_string();
+        self.anime_pose_host
+            .sync_pose_and_selection_to_state(&mut self.anime_pose_state, &locale);
+        self.render_anime_pose_studio_now();
+    }
+
+    pub fn anime_pose_set_selected_bone_axis(&mut self, axis: i64, deg: f64) {
+        if !deg.is_finite() || !(0..=2).contains(&axis) {
+            return;
+        }
+        let Some(sel) = self
+            .anime_pose_host
+            .interactive
+            .selected_bone
+            .filter(|&i| i < misa_rin_creative::ANIME_BONE_DOF_SPECS.len())
+        else {
+            return;
+        };
+        let spec = &misa_rin_creative::ANIME_BONE_DOF_SPECS[sel];
+        let ax = axis as usize;
+        if !spec.active_axes[ax] {
+            return;
+        }
+        let mut eulers = self.anime_pose_host.current_pose.bone_eulers[sel];
+        eulers[ax] = deg as f32;
+        let clamped = misa_rin_creative::clamp_anatomical_bone_degs(spec.name, eulers);
+        self.anime_pose_host.current_pose.bone_eulers[sel] = clamped;
+        if self.anime_pose_host.interactive.symmetry_mode {
+            misa_rin_creative::sync_symmetric_bone(&mut self.anime_pose_host.current_pose, sel);
+        }
+        self.ensure_anime_pose_model();
+        self.apply_anime_pose_auto_ground_if_pinned();
+        self.anime_pose_host
+            .reset_macro_sliders(&mut self.anime_pose_state);
+        self.anime_pose_state.is_custom_pose = true;
+        let locale = self.effective_locale_tag().to_string();
+        self.anime_pose_host
+            .sync_pose_and_selection_to_state(&mut self.anime_pose_state, &locale);
+        self.sync_active_anime_pose_card_pose();
+        self.render_anime_pose_studio_and_cards();
+    }
+
+    pub fn anime_pose_set_selected_limb_pole(&mut self, pole_deg: f64) {
+        if !pole_deg.is_finite() {
+            return;
+        }
+        self.ensure_anime_pose_model();
+        let Some(asset) = self.anime_pose_host.asset() else {
+            return;
+        };
+        let Some(sel) = self.anime_pose_host.interactive.selected_bone else {
+            return;
+        };
+        let Some(limb) = misa_rin_creative::AnimeLimbKind::from_bone_index(sel) else {
+            return;
+        };
+        misa_rin_creative::set_limb_pole_angle_deg(
+            &asset,
+            &mut self.anime_pose_host.current_pose,
+            limb,
+            pole_deg.clamp(-120.0, 120.0) as f32,
+        );
+        if self.anime_pose_host.interactive.symmetry_mode {
+            let bones: [usize; 3] = match limb {
+                misa_rin_creative::AnimeLimbKind::LeftArm => [6, 7, 8],
+                misa_rin_creative::AnimeLimbKind::RightArm => [10, 11, 12],
+                misa_rin_creative::AnimeLimbKind::LeftLeg => [13, 14, 15],
+                misa_rin_creative::AnimeLimbKind::RightLeg => [16, 17, 18],
+            };
+            for bi in bones {
+                misa_rin_creative::sync_symmetric_bone(&mut self.anime_pose_host.current_pose, bi);
+            }
+        }
+        self.apply_anime_pose_auto_ground_if_pinned();
+        self.anime_pose_host
+            .reset_macro_sliders(&mut self.anime_pose_state);
+        self.anime_pose_state.is_custom_pose = true;
+        let locale = self.effective_locale_tag().to_string();
+        self.anime_pose_host
+            .sync_pose_and_selection_to_state(&mut self.anime_pose_state, &locale);
+        self.sync_active_anime_pose_card_pose();
+        self.render_anime_pose_studio_and_cards();
+    }
+
+    pub fn anime_pose_undo(&mut self) {
+        if !self.anime_pose_host.undo_pose() {
+            return;
+        }
+        self.anime_pose_state.macro_contrapposto = 0.0;
+        self.anime_pose_state.macro_torso_arch = 0.0;
+        let locale = self.effective_locale_tag().to_string();
+        self.anime_pose_host
+            .sync_pose_and_selection_to_state(&mut self.anime_pose_state, &locale);
+        self.sync_active_anime_pose_card_pose();
+        self.render_anime_pose_studio_and_cards();
+    }
+
+    pub fn anime_pose_redo(&mut self) {
+        if !self.anime_pose_host.redo_pose() {
+            return;
+        }
+        self.anime_pose_state.macro_contrapposto = 0.0;
+        self.anime_pose_state.macro_torso_arch = 0.0;
+        let locale = self.effective_locale_tag().to_string();
+        self.anime_pose_host
+            .sync_pose_and_selection_to_state(&mut self.anime_pose_state, &locale);
+        self.sync_active_anime_pose_card_pose();
+        self.render_anime_pose_studio_and_cards();
+    }
+
+    pub fn anime_pose_look_at_camera(&mut self) {
+        self.ensure_anime_pose_model();
+        let Some(asset) = self.anime_pose_host.asset() else {
+            return;
+        };
+        let params = render_params_from_state_with_pose(
+            &self.anime_pose_state,
+            Some(&self.anime_pose_host.current_pose),
+            self.anime_pose_studio_base_distance,
+            self.anime_pose_studio_target_y,
+            false,
+            false,
+        );
+        let aspect = (self.anime_pose_studio_viewport_w.max(1) as f32)
+            / (self.anime_pose_studio_viewport_h.max(1) as f32);
+        let (cam_pos, _, _) = misa_rin_creative::AnimePoseAsset::camera_matrices(&params, aspect);
+        self.anime_pose_host.push_current_to_undo();
+        misa_rin_creative::apply_look_at_camera(
+            &asset,
+            &mut self.anime_pose_host.current_pose,
+            cam_pos,
+        );
+        self.anime_pose_host
+            .reset_macro_sliders(&mut self.anime_pose_state);
+        self.anime_pose_state.is_custom_pose = true;
+        let locale = self.effective_locale_tag().to_string();
+        self.anime_pose_host
+            .sync_pose_and_selection_to_state(&mut self.anime_pose_state, &locale);
+        self.sync_active_anime_pose_card_pose();
+        self.render_anime_pose_studio_and_cards();
+    }
+
+    pub fn anime_pose_flip_horizontal(&mut self) {
+        self.anime_pose_host.push_current_to_undo();
+        misa_rin_creative::flip_pose_left_right(&mut self.anime_pose_host.current_pose);
+        self.ensure_anime_pose_model();
+        self.apply_anime_pose_auto_ground_if_pinned();
+        self.anime_pose_host
+            .reset_macro_sliders(&mut self.anime_pose_state);
+        self.anime_pose_state.is_custom_pose = true;
+        let locale = self.effective_locale_tag().to_string();
+        self.anime_pose_host
+            .sync_pose_and_selection_to_state(&mut self.anime_pose_state, &locale);
+        self.sync_active_anime_pose_card_pose();
+        self.render_anime_pose_studio_and_cards();
+    }
+
+    pub fn anime_pose_mirror_side(&mut self, left_to_right: bool) {
+        self.anime_pose_host.push_current_to_undo();
+        misa_rin_creative::mirror_pose_side(&mut self.anime_pose_host.current_pose, left_to_right);
+        self.ensure_anime_pose_model();
+        self.apply_anime_pose_auto_ground_if_pinned();
+        self.anime_pose_host
+            .reset_macro_sliders(&mut self.anime_pose_state);
+        self.anime_pose_state.is_custom_pose = true;
+        let locale = self.effective_locale_tag().to_string();
+        self.anime_pose_host
+            .sync_pose_and_selection_to_state(&mut self.anime_pose_state, &locale);
+        self.sync_active_anime_pose_card_pose();
+        self.render_anime_pose_studio_and_cards();
+    }
+
+    pub fn anime_pose_reset_part(&mut self, part: &str) {
+        self.anime_pose_host.push_current_to_undo();
+        match part.trim().to_ascii_lowercase().as_str() {
+            "selected" => {
+                if let Some(sel) = self
+                    .anime_pose_host
+                    .interactive
+                    .selected_bone
+                    .filter(|&i| i < misa_rin_creative::ANIME_BONE_DOF_SPECS.len())
+                {
+                    self.anime_pose_host.current_pose.bone_eulers[sel] = [0.0, 0.0, 0.0];
+                    if sel == 0 {
+                        self.anime_pose_host.current_pose.hips_offset = [0.0, 0.0, 0.0];
+                    }
+                    if self.anime_pose_host.interactive.symmetry_mode {
+                        misa_rin_creative::sync_symmetric_bone(
+                            &mut self.anime_pose_host.current_pose,
+                            sel,
+                        );
+                    }
+                }
+            }
+            "torso" | "torso_head" | "head" => {
+                misa_rin_creative::reset_pose_part(
+                    &mut self.anime_pose_host.current_pose,
+                    misa_rin_creative::AnimePoseResetPart::TorsoHead,
+                );
+            }
+            "left_arm" | "leftarm" => {
+                misa_rin_creative::reset_pose_part(
+                    &mut self.anime_pose_host.current_pose,
+                    misa_rin_creative::AnimePoseResetPart::LeftArm,
+                );
+            }
+            "right_arm" | "rightarm" => {
+                misa_rin_creative::reset_pose_part(
+                    &mut self.anime_pose_host.current_pose,
+                    misa_rin_creative::AnimePoseResetPart::RightArm,
+                );
+            }
+            "legs" => {
+                misa_rin_creative::reset_pose_part(
+                    &mut self.anime_pose_host.current_pose,
+                    misa_rin_creative::AnimePoseResetPart::Legs,
+                );
+            }
+            _ => {
+                misa_rin_creative::reset_pose_part(
+                    &mut self.anime_pose_host.current_pose,
+                    misa_rin_creative::AnimePoseResetPart::All,
+                );
+                self.anime_pose_state.is_custom_pose = true;
+            }
+        }
+        self.ensure_anime_pose_model();
+        self.apply_anime_pose_auto_ground_if_pinned();
+        self.anime_pose_host
+            .reset_macro_sliders(&mut self.anime_pose_state);
+        let locale = self.effective_locale_tag().to_string();
+        self.anime_pose_host
+            .sync_pose_and_selection_to_state(&mut self.anime_pose_state, &locale);
+        self.sync_active_anime_pose_card_pose();
+        self.render_anime_pose_studio_and_cards();
+    }
+
+    fn recompute_anime_pose_from_macros(&mut self) {
+        let Some(base) = self.anime_pose_host.macro_base_pose.clone() else {
+            return;
+        };
+        let mut tmp = base.clone();
+        misa_rin_creative::apply_contrapposto(
+            &mut tmp,
+            &base,
+            (self.anime_pose_state.macro_contrapposto / 100.0) as f32,
+        );
+        let mut out = tmp.clone();
+        misa_rin_creative::apply_torso_arch(
+            &mut out,
+            &tmp,
+            (self.anime_pose_state.macro_torso_arch / 100.0) as f32,
+        );
+        self.anime_pose_host.current_pose = out;
+        self.ensure_anime_pose_model();
+        self.apply_anime_pose_auto_ground_if_pinned();
+        self.anime_pose_state.is_custom_pose = true;
+        let locale = self.effective_locale_tag().to_string();
+        self.anime_pose_host
+            .sync_pose_and_selection_to_state(&mut self.anime_pose_state, &locale);
+        self.sync_active_anime_pose_card_pose();
+        self.render_anime_pose_studio_and_cards();
+    }
+
+    pub fn anime_pose_set_macro_contrapposto(&mut self, val: f64) {
+        if !val.is_finite() {
+            return;
+        }
+        if self.anime_pose_host.macro_base_pose.is_none() {
+            self.anime_pose_host.push_current_to_undo();
+            self.anime_pose_host.macro_base_pose = Some(self.anime_pose_host.current_pose.clone());
+        }
+        self.anime_pose_state.macro_contrapposto = round_deg_1dp(val.clamp(-100.0, 100.0));
+        self.recompute_anime_pose_from_macros();
+    }
+
+    pub fn anime_pose_set_macro_torso_arch(&mut self, val: f64) {
+        if !val.is_finite() {
+            return;
+        }
+        if self.anime_pose_host.macro_base_pose.is_none() {
+            self.anime_pose_host.push_current_to_undo();
+            self.anime_pose_host.macro_base_pose = Some(self.anime_pose_host.current_pose.clone());
+        }
+        self.anime_pose_state.macro_torso_arch = round_deg_1dp(val.clamp(-100.0, 100.0));
+        self.recompute_anime_pose_from_macros();
+    }
+
+    pub fn anime_pose_save_custom_pose(&mut self, name: &str) -> Result<(), String> {
+        let saved = self.anime_pose_host.save_custom_pose(name)?;
+        self.anime_pose_state.pose_id = saved.id;
+        self.anime_pose_state.pose_label = saved.name;
+        self.anime_pose_state.is_custom_pose = true;
+        let locale = self.effective_locale_tag().to_string();
+        self.anime_pose_host
+            .sync_pose_and_selection_to_state(&mut self.anime_pose_state, &locale);
+        self.sync_active_anime_pose_card_pose();
+        Ok(())
+    }
+
+    pub fn anime_pose_apply_custom_pose(&mut self, id: &str) -> Result<(), String> {
+        let saved = self
+            .anime_pose_host
+            .find_custom_pose(id)
+            .cloned()
+            .ok_or_else(|| format!("未找到自定义姿势: {id}"))?;
+        self.anime_pose_host.push_current_to_undo();
+        self.anime_pose_host.current_pose = saved.pose;
+        self.anime_pose_host
+            .reset_macro_sliders(&mut self.anime_pose_state);
+        self.anime_pose_state.is_custom_pose = true;
+        self.anime_pose_state.pose_id = saved.id;
+        self.anime_pose_state.pose_label = saved.name;
+        let locale = self.effective_locale_tag().to_string();
+        self.anime_pose_host
+            .sync_pose_and_selection_to_state(&mut self.anime_pose_state, &locale);
+        self.sync_active_anime_pose_card_pose();
+        self.render_anime_pose_studio_and_cards();
+        Ok(())
+    }
+
+    pub fn anime_pose_delete_custom_pose(&mut self, id: &str) -> Result<(), String> {
+        self.anime_pose_host.delete_custom_pose(id)?;
+        let locale = self.effective_locale_tag().to_string();
+        self.anime_pose_host
+            .sync_pose_and_selection_to_state(&mut self.anime_pose_state, &locale);
+        Ok(())
+    }
+
+    pub fn anime_pose_download_pose_model(&mut self) -> Result<(), String> {
+        #[cfg(target_family = "wasm")]
+        {
+            Err("Web 端暂不支持自动下载本地识姿模型".to_string())
+        }
+        #[cfg(not(target_family = "wasm"))]
+        {
+            if self.anime_pose_state.downloading_pose_model {
+                return Ok(());
+            }
+            let models_dir = self
+                .anime_pose_host
+                .models_dir()
+                .ok_or_else(|| "模型目录尚未初始化".to_string())?
+                .to_path_buf();
+            self.anime_pose_state.downloading_pose_model = true;
+            self.anime_pose_state.download_pose_progress = 0.0;
+            self.anime_pose_state.download_pose_progress_pct = 0;
+            self.anime_pose_state.photo_status =
+                "正在下载 pose_landmarker_full.task...".to_string();
+            let progress_atomic = Arc::clone(&self.anime_pose_dl_progress);
+            progress_atomic.store(0, Ordering::Release);
+            let (tx, rx) = std::sync::mpsc::channel();
+            self.anime_pose_dl_rx = Some(rx);
+
+            std::thread::Builder::new()
+                .name("misarin-anime-pose-dl".into())
+                .spawn(move || {
+                    let res =
+                        crate::anime_pose_host::download_pose_model_to_dir(&models_dir, |prog| {
+                            let scaled = (prog.clamp(0.0, 1.0) * 10000.0).round() as u32;
+                            progress_atomic.store(scaled, Ordering::Release);
+                            crate::native_bridge::wake_ui();
+                        });
+                    let _ = tx.send(res);
+                    crate::native_bridge::wake_ui();
+                })
+                .map_err(|e| format!("启动识姿模型下载线程失败: {e}"))?;
+            Ok(())
+        }
+    }
+
+    pub fn anime_pose_import_pose_model(&mut self, path: &str) -> Result<(), String> {
+        let trimmed = path.trim();
+        if trimmed.is_empty() {
+            return Err("模型文件路径不能为空".to_string());
+        }
+        let bytes = file_io::read_bytes(trimmed).map_err(|e| e.message)?;
+        self.anime_pose_host.import_pose_model_bytes(&bytes)?;
+        let locale = self.effective_locale_tag().to_string();
+        self.anime_pose_host
+            .sync_pose_and_selection_to_state(&mut self.anime_pose_state, &locale);
+        self.anime_pose_state.photo_status = "已导入 pose_landmarker_full.task".to_string();
+        Ok(())
+    }
+
+    pub fn anime_pose_fit_photo_path(&mut self, path: &str) -> Result<(), String> {
+        let trimmed = path.trim();
+        if trimmed.is_empty() {
+            return Err("参考图路径不能为空".to_string());
+        }
+        let bytes = file_io::read_bytes(trimmed).map_err(|e| e.message)?;
+        let decoded = misa_rin_formats::export::decode_bitmap_or_svg(&bytes, Some(1280))
+            .map_err(|e| e.to_string())?;
+        self.spawn_anime_pose_photo_fit(decoded.rgba, decoded.width, decoded.height)
+    }
+
+    pub fn anime_pose_fit_photo_clipboard(&mut self) -> Result<(), String> {
+        if let Ok(Some(bytes)) = bern::platform::read_clipboard_image() {
+            if let Ok(decoded) = misa_rin_formats::export::decode_bitmap_or_svg(&bytes, Some(1280))
+            {
+                return self.spawn_anime_pose_photo_fit(
+                    decoded.rgba,
+                    decoded.width,
+                    decoded.height,
+                );
+            }
+        }
+        if let Some(clip) = self.clipboard.clone() {
+            let mut rgba = Vec::with_capacity(clip.pixels.len() * 4);
+            for &px in &clip.pixels {
+                rgba.push(((px >> 16) & 0xff) as u8);
+                rgba.push(((px >> 8) & 0xff) as u8);
+                rgba.push((px & 0xff) as u8);
+                rgba.push(((px >> 24) & 0xff) as u8);
+            }
+            return self.spawn_anime_pose_photo_fit(rgba, clip.width, clip.height);
+        }
+        Err("剪贴板中未检测到图片".to_string())
+    }
+
+    fn spawn_anime_pose_photo_fit(
+        &mut self,
+        rgba: Vec<u8>,
+        width: u32,
+        height: u32,
+    ) -> Result<(), String> {
+        let rgba_arc = Arc::new(rgba);
+        self.anime_pose_host.ref_image = Some((Arc::clone(&rgba_arc), width, height));
+        self.anime_pose_state.has_ref_image = true;
+
+        #[cfg(target_family = "wasm")]
+        {
+            self.render_anime_pose_studio_now();
+            Err("Web 端暂不支持本地参考图识姿推理".to_string())
+        }
+        #[cfg(not(target_family = "wasm"))]
+        {
+            self.ensure_anime_pose_model();
+            let asset = self
+                .anime_pose_host
+                .asset()
+                .ok_or_else(|| "未加载二次元人偶模型".to_string())?;
+            let (pose_engine, hand_engine) =
+                match self.anime_pose_host.load_or_get_pose_and_hand_engines() {
+                    Ok(pair) => pair,
+                    Err(err) => {
+                        self.anime_pose_state.photo_status = err.clone();
+                        self.render_anime_pose_studio_now();
+                        return Err(err);
+                    }
+                };
+            let align_camera = self.anime_pose_state.photo_align_camera;
+            self.anime_pose_state.photo_fitting = true;
+            self.anime_pose_state.photo_status = if hand_engine.is_some() {
+                "正在识别全身与双手姿态...".to_string()
+            } else {
+                "正在识别全身姿态...".to_string()
+            };
+            self.render_anime_pose_studio_now();
+            let (tx, rx) = std::sync::mpsc::channel();
+            self.anime_pose_photo_rx = Some(rx);
+            std::thread::Builder::new()
+                .name("misarin-anime-pose-photo".into())
+                .spawn(move || {
+                    let res = pose_engine.detect_and_fit_rgba(
+                        &rgba_arc,
+                        width,
+                        height,
+                        &asset,
+                        align_camera,
+                        hand_engine.as_deref(),
+                    );
+                    let _ = tx.send(res);
+                    crate::native_bridge::wake_ui();
+                })
+                .map_err(|e| format!("启动识姿线程失败: {e}"))?;
+            Ok(())
+        }
+    }
+
+    pub fn anime_pose_set_photo_options(
+        &mut self,
+        align_camera: bool,
+        show_ref_overlay: bool,
+        ref_overlay_opacity: f64,
+    ) {
+        self.anime_pose_state.photo_align_camera = align_camera;
+        self.anime_pose_state.show_ref_overlay = show_ref_overlay;
+        if ref_overlay_opacity.is_finite() {
+            self.anime_pose_state.ref_overlay_opacity =
+                round_slider_2dp(ref_overlay_opacity.clamp(0.05, 0.85));
+        }
+        self.render_anime_pose_studio_now();
+    }
+
+    pub fn anime_pose_clear_ref_image(&mut self) {
+        self.anime_pose_host.ref_image = None;
+        self.anime_pose_state.has_ref_image = false;
+        self.anime_pose_state.photo_status.clear();
+        self.render_anime_pose_studio_now();
+    }
+
+    /// 在 `MisaRinEngine::wake()` 中调用：轮询二次元人偶识姿模型下载与后台识姿结果。
+    pub fn poll_anime_pose_background_tasks(&mut self) -> bool {
+        #[allow(unused_mut)]
+        let mut changed = false;
+
+        #[cfg(not(target_family = "wasm"))]
+        {
+            if self.anime_pose_state.downloading_pose_model {
+                let prog = (self.anime_pose_dl_progress.load(Ordering::Acquire) as f64 / 10000.0)
+                    .clamp(0.0, 1.0);
+                let pct = (prog * 100.0).round() as i64;
+                if (prog - self.anime_pose_state.download_pose_progress).abs() >= 0.01
+                    || pct != self.anime_pose_state.download_pose_progress_pct
+                {
+                    self.anime_pose_state.download_pose_progress = round_slider_2dp(prog);
+                    self.anime_pose_state.download_pose_progress_pct = pct;
+                    changed = true;
+                }
+            }
+            let dl_done = self
+                .anime_pose_dl_rx
+                .as_ref()
+                .and_then(|rx| rx.try_recv().ok());
+            if let Some(res) = dl_done {
+                self.anime_pose_dl_rx = None;
+                self.anime_pose_state.downloading_pose_model = false;
+                let locale = self.effective_locale_tag().to_string();
+                match res {
+                    Ok(_) => {
+                        self.anime_pose_state.download_pose_progress = 1.0;
+                        self.anime_pose_state.download_pose_progress_pct = 100;
+                        self.anime_pose_host
+                            .sync_pose_and_selection_to_state(&mut self.anime_pose_state, &locale);
+                        self.anime_pose_state.photo_status = "识姿模型已就绪".to_string();
+                    }
+                    Err(err) => {
+                        self.anime_pose_state.photo_status = err;
+                    }
+                }
+                changed = true;
+            }
+
+            let photo_done = self
+                .anime_pose_photo_rx
+                .as_ref()
+                .and_then(|rx| rx.try_recv().ok());
+            if let Some(res) = photo_done {
+                self.anime_pose_photo_rx = None;
+                self.anime_pose_state.photo_fitting = false;
+                let locale = self.effective_locale_tag().to_string();
+                let is_en = crate::i18n::Locale::from_tag(&locale) == crate::i18n::Locale::En;
+                match res {
+                    Ok(fit) => {
+                        self.anime_pose_host.push_current_to_undo();
+                        self.anime_pose_host.current_pose = fit.pose;
+                        self.anime_pose_host.current_pose.clamp_all();
+                        self.apply_anime_pose_auto_ground_if_pinned();
+                        self.anime_pose_host
+                            .reset_macro_sliders(&mut self.anime_pose_state);
+                        self.anime_pose_state.is_custom_pose = true;
+                        self.anime_pose_state.pose_id = "custom_photo".to_string();
+                        self.anime_pose_state.pose_label = if is_en {
+                            "Photo Pose".to_string()
+                        } else {
+                            "参考图识姿".to_string()
+                        };
+                        if self.anime_pose_state.photo_align_camera {
+                            self.anime_pose_state.yaw_deg =
+                                round_deg_1dp(fit.suggested_camera_yaw_deg as f64);
+                            self.anime_pose_state.pitch_deg = round_deg_1dp(
+                                (fit.suggested_camera_pitch_deg as f64).clamp(-76.0, 76.0),
+                            );
+                        }
+                        self.anime_pose_host
+                            .sync_pose_and_selection_to_state(&mut self.anime_pose_state, &locale);
+                        self.sync_active_anime_pose_card_pose();
+                        let score_pct = (fit.score.clamp(0.0, 1.0) * 100.0).round() as i64;
+                        self.anime_pose_state.photo_status = if fit.fitted_hands_count > 0 {
+                            format!(
+                                "已拟合全身与 {} 只手 ({score_pct}%)",
+                                fit.fitted_hands_count
+                            )
+                        } else {
+                            format!("已拟合全身姿态 ({score_pct}%)")
+                        };
+                        self.render_anime_pose_studio_and_cards();
+                    }
+                    Err(err) => {
+                        self.anime_pose_state.photo_status = format!("识姿失败: {err}");
+                    }
+                }
+                changed = true;
+            }
+        }
+
+        changed
     }
 }
 

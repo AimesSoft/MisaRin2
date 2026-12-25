@@ -256,6 +256,28 @@ pub fn floating_card_action_button(
                     variant: sharp_tool,
                     label: act_label,
                 ) => app.plugin_card_action(card_id, act_id)
+            } else if act_id == "cycle_shading" {
+                IconButton(
+                    id: fc_btn_shading,
+                    icon: "assets/icons/bw_proof.svg",
+                    font_size: 11,
+                    height: 24,
+                    prominence: plain,
+                    enabled: act_enabled,
+                    variant: sharp_tool,
+                    label: act_label,
+                ) => app.plugin_card_action(card_id, act_id)
+            } else if act_id == "open_studio" {
+                IconButton(
+                    id: fc_btn_studio,
+                    icon: "assets/icons/sliders.svg",
+                    font_size: 11,
+                    height: 24,
+                    prominence: plain,
+                    enabled: act_enabled,
+                    variant: sharp_tool,
+                    label: act_label,
+                ) => app.plugin_card_action(card_id, act_id)
             } else if act_id == "toggle_six_view" {
                 if act_active {
                     IconButton(
@@ -445,23 +467,30 @@ pub fn floating_3d_window_body(
                             )
                         }
 
-                        // Optional compact bottom zoom strip
+                        // Optional compact bottom strip: active shading mode chip + zoom slider + 1× reset
                         if card.show_zoom_slider {
                             Divider
                             Stack(variant: floating_card_footer, height: 28) {
                                 Row(gap: 6, padding_x: 8, padding_y: 0, height: 28, align: center) {
-                                    Text(
-                                        content: tr! {
-                                            "zh-Hans" => "缩放",
-                                            "zh-Hant" => "縮放",
-                                            "en" => "Zoom",
-                                            "ja" => "ズーム",
-                                            "ko" => "확대"
-                                        },
-                                        style: caption2,
-                                        emphasis: secondary,
-                                        lines: 1,
-                                    )
+                                    if card.plugin_id == "handref-3d" && card.subtitle != "" {
+                                        Button(
+                                            id: f3d_win_hr_shade,
+                                            label: card.subtitle,
+                                            height: 20,
+                                            variant: sharp_micro,
+                                        ) => app.host3d_handref_card_cycle_shading(card.id)
+                                    } else if card.subtitle != "" {
+                                        Stack(variant: sharp_tag) {
+                                            Row(padding_x: 5, padding_y: 1, align: center) {
+                                                Text(
+                                                    content: card.subtitle,
+                                                    style: caption2,
+                                                    emphasis: secondary,
+                                                    lines: 1,
+                                                )
+                                            }
+                                        }
+                                    }
                                     Slider(
                                         id: f3d_win_zoom_slider,
                                         label: tr! {
@@ -474,10 +503,22 @@ pub fn floating_3d_window_body(
                                         label_hidden: true,
                                         current: card.zoom,
                                         continuous: true,
-                                        min: 0.35,
+                                        min: 0.4,
                                         max: 4.0,
                                         step: 0.05,
                                     ) => app.plugin_set_floating_card_zoom(card.id, card.zoom)
+                                    Button(
+                                        id: f3d_win_zoom_1x,
+                                        label: tr! {
+                                            "zh-Hans" => "1×",
+                                            "zh-Hant" => "1×",
+                                            "en" => "1×",
+                                            "ja" => "1×",
+                                            "ko" => "1×"
+                                        },
+                                        height: 20,
+                                        variant: sharp_micro,
+                                    ) => app.plugin_set_floating_card_zoom(card.id, 1.0)
                                 }
                             }
                         }
@@ -531,23 +572,30 @@ pub fn plugin_floating_cards_overlay(app: misarin::Client) -> impl View {
                                 )
                             }
 
-                            // Optional compact bottom zoom strip
+                            // Optional compact bottom strip: active shading mode chip + zoom slider + 1× reset
                             if card.show_zoom_slider {
                                 Divider
                                 Stack(variant: floating_card_footer, height: 28) {
                                     Row(gap: 6, padding_x: 8, padding_y: 0, height: 28, align: center) {
-                                        Text(
-                                            content: tr! {
-                                                "zh-Hans" => "缩放",
-                                                "zh-Hant" => "縮放",
-                                                "en" => "Zoom",
-                                                "ja" => "ズーム",
-                                                "ko" => "확대"
-                                            },
-                                            style: caption2,
-                                            emphasis: secondary,
-                                            lines: 1,
-                                        )
+                                        if card.plugin_id == "handref-3d" && card.subtitle != "" {
+                                            Button(
+                                                id: fc_hr_shade,
+                                                label: card.subtitle,
+                                                height: 20,
+                                                variant: sharp_micro,
+                                            ) => app.host3d_handref_card_cycle_shading(card.id)
+                                        } else if card.subtitle != "" {
+                                            Stack(variant: sharp_tag) {
+                                                Row(padding_x: 5, padding_y: 1, align: center) {
+                                                    Text(
+                                                        content: card.subtitle,
+                                                        style: caption2,
+                                                        emphasis: secondary,
+                                                        lines: 1,
+                                                    )
+                                                }
+                                            }
+                                        }
                                         Slider(
                                             id: fc_zoom_slider,
                                             label: tr! {
@@ -560,10 +608,22 @@ pub fn plugin_floating_cards_overlay(app: misarin::Client) -> impl View {
                                             label_hidden: true,
                                             current: card.zoom,
                                             continuous: true,
-                                            min: 0.35,
+                                            min: 0.4,
                                             max: 4.0,
                                             step: 0.05,
                                         ) => app.plugin_set_floating_card_zoom(card.id, card.zoom)
+                                        Button(
+                                            id: fc_zoom_1x,
+                                            label: tr! {
+                                                "zh-Hans" => "1×",
+                                                "zh-Hant" => "1×",
+                                                "en" => "1×",
+                                                "ja" => "1×",
+                                                "ko" => "1×"
+                                            },
+                                            height: 20,
+                                            variant: sharp_micro,
+                                        ) => app.plugin_set_floating_card_zoom(card.id, 1.0)
                                     }
                                 }
                             }

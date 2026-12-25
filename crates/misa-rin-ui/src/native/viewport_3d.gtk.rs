@@ -58,8 +58,13 @@ struct Viewport3dState {
     frame_h: u32,
     surface: Option<cairo::ImageSurface>,
     dragging: bool,
+    pointer_captured: bool,
+    drag_start_x: f64,
+    drag_start_y: f64,
     last_drag_ox: f64,
     last_drag_oy: f64,
+    last_ptr_u: f64,
+    last_ptr_v: f64,
     last_reported_w: u32,
     last_reported_h: u32,
 }
@@ -76,11 +81,34 @@ impl Viewport3dState {
             frame_h: 0,
             surface: None,
             dragging: false,
+            pointer_captured: false,
+            drag_start_x: 0.0,
+            drag_start_y: 0.0,
             last_drag_ox: 0.0,
             last_drag_oy: 0.0,
+            last_ptr_u: 0.5,
+            last_ptr_v: 0.5,
             last_reported_w: 0,
             last_reported_h: 0,
         }
+    }
+
+    fn compute_normalized_uv(&self, x: f64, y: f64, vw: f64, vh: f64) -> (f64, f64) {
+        let vw = vw.max(1.0);
+        let vh = vh.max(1.0);
+        let (dx, dy, dw, dh) = if self.frame_w > 0 && self.frame_h > 0 {
+            let fw = self.frame_w as f64;
+            let fh = self.frame_h as f64;
+            let scale = (vw / fw).min(vh / fh);
+            let dw = (fw * scale).max(1.0);
+            let dh = (fh * scale).max(1.0);
+            ((vw - dw) * 0.5, (vh - dh) * 0.5, dw, dh)
+        } else {
+            (0.0, 0.0, vw, vh)
+        };
+        let u = ((x - dx) / dw).clamp(0.0, 1.0);
+        let v = ((y - dy) / dh).clamp(0.0, 1.0);
+        (u, v)
     }
 
     fn refresh_frame_if_needed(&mut self, force: bool) -> bool {
@@ -225,6 +253,23 @@ impl Viewport3dState {
     }
 }
 
+fn gdk_modifiers_mask(mods: gdk::ModifierType) -> u32 {
+    let mut mask = 0u32;
+    if mods.contains(gdk::ModifierType::SHIFT_MASK) {
+        mask |= 1;
+    }
+    if mods.contains(gdk::ModifierType::CONTROL_MASK) {
+        mask |= 2;
+    }
+    if mods.contains(gdk::ModifierType::ALT_MASK) {
+        mask |= 4;
+    }
+    if mods.contains(gdk::ModifierType::SUPER_MASK) || mods.contains(gdk::ModifierType::META_MASK) {
+        mask |= 8;
+    }
+    mask
+}
+
 fn update_cursor(area: &gtk::DrawingArea, six_view: bool, dragging: bool) {
     let name = if six_view {
         "default"
@@ -294,26 +339,64 @@ pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widg
         });
     }
 
-    // Left-button orbit drag
+    // Left-button pointer picking (cloth/gizmo) with orbit drag fallback
     let drag = gtk::GestureDrag::new();
     drag.set_button(1);
     {
         let state = state.clone();
         let area_c = area.clone();
-        drag.connect_drag_begin(move |_, _, _| {
+        drag.connect_drag_begin(move |gesture, start_x, start_y| {
             area_c.grab_focus();
+            let mods = gdk_modifiers_mask(gesture.current_event_state());
+            let vw = area_c.width().max(1) as f64;
+            let vh = area_c.height().max(1) as f64;
             let mut st = state.borrow_mut();
-            st.dragging = true;
+            st.drag_start_x = start_x;
+            st.drag_start_y = start_y;
             st.last_drag_ox = 0.0;
             st.last_drag_oy = 0.0;
+
+            if !st.six_view && !st.viewport_id.is_empty() {
+                let (u, v) = st.compute_normalized_uv(start_x, start_y, vw, vh);
+                if native_bridge::dispatch_viewport3d_pointer(&st.viewport_id, 0, u, v, 0, mods) {
+                    st.pointer_captured = true;
+                    st.dragging = false;
+                    st.last_ptr_u = u;
+                    st.last_ptr_v = v;
+                    if st.refresh_frame_if_needed(false) {
+                        area_c.queue_draw();
+                    }
+                    update_cursor(&area_c, st.six_view, true);
+                    return;
+                }
+            }
+
+            st.pointer_captured = false;
+            st.dragging = true;
             update_cursor(&area_c, st.six_view, true);
         });
     }
     {
         let state = state.clone();
         let area_c = area.clone();
-        drag.connect_drag_update(move |_, ox, oy| {
+        drag.connect_drag_update(move |gesture, ox, oy| {
             let mut st = state.borrow_mut();
+            if st.pointer_captured {
+                let vw = area_c.width().max(1) as f64;
+                let vh = area_c.height().max(1) as f64;
+                let (u, v) =
+                    st.compute_normalized_uv(st.drag_start_x + ox, st.drag_start_y + oy, vw, vh);
+                st.last_ptr_u = u;
+                st.last_ptr_v = v;
+                let mods = gdk_modifiers_mask(gesture.current_event_state());
+                if !st.viewport_id.is_empty()
+                    && native_bridge::dispatch_viewport3d_pointer(&st.viewport_id, 1, u, v, 0, mods)
+                    && st.refresh_frame_if_needed(false)
+                {
+                    area_c.queue_draw();
+                }
+                return;
+            }
             let dx = ox - st.last_drag_ox;
             let dy = oy - st.last_drag_oy;
             st.last_drag_ox = ox;
@@ -333,8 +416,44 @@ pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widg
     {
         let state = state.clone();
         let area_c = area.clone();
-        drag.connect_drag_end(move |_, _, _| {
+        drag.connect_drag_end(move |gesture, ox, oy| {
             let mut st = state.borrow_mut();
+            if st.pointer_captured {
+                let vw = area_c.width().max(1) as f64;
+                let vh = area_c.height().max(1) as f64;
+                let (u, v) =
+                    st.compute_normalized_uv(st.drag_start_x + ox, st.drag_start_y + oy, vw, vh);
+                st.last_ptr_u = u;
+                st.last_ptr_v = v;
+                st.pointer_captured = false;
+                let mods = gdk_modifiers_mask(gesture.current_event_state());
+                if !st.viewport_id.is_empty()
+                    && native_bridge::dispatch_viewport3d_pointer(&st.viewport_id, 2, u, v, 0, mods)
+                    && st.refresh_frame_if_needed(false)
+                {
+                    area_c.queue_draw();
+                }
+            }
+            st.dragging = false;
+            update_cursor(&area_c, st.six_view, false);
+        });
+    }
+    {
+        let state = state.clone();
+        let area_c = area.clone();
+        drag.connect_cancel(move |_, _| {
+            let mut st = state.borrow_mut();
+            if st.pointer_captured {
+                st.pointer_captured = false;
+                let u = st.last_ptr_u;
+                let v = st.last_ptr_v;
+                if !st.viewport_id.is_empty()
+                    && native_bridge::dispatch_viewport3d_pointer(&st.viewport_id, 3, u, v, 0, 0)
+                    && st.refresh_frame_if_needed(false)
+                {
+                    area_c.queue_draw();
+                }
+            }
             st.dragging = false;
             update_cursor(&area_c, st.six_view, false);
         });
@@ -369,7 +488,13 @@ pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widg
         let on_reset = actions.reset_camera.clone();
         click.connect_pressed(move |_, n_press, _, _| {
             if n_press == 2 {
-                let vp_id = state.borrow().viewport_id.clone();
+                let (captured, vp_id) = {
+                    let st = state.borrow();
+                    (st.pointer_captured, st.viewport_id.clone())
+                };
+                if captured {
+                    return;
+                }
                 if !vp_id.is_empty() {
                     let _ = native_bridge::dispatch_viewport3d_reset(&vp_id);
                 }

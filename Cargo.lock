@@ -1370,6 +1370,7 @@ dependencies = [
  "bern-script",
  "cc",
  "ed25519-dalek",
+ "glam",
  "image",
  "jni-sys",
  "js-sys",
@@ -1406,6 +1407,7 @@ dependencies = [
  "swash",
  "thiserror 2.0.21",
  "ttf-parser",
+ "zip",
 ]
 
 [[package]]

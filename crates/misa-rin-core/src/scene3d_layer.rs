@@ -727,6 +727,73 @@ pub struct Scene3dSceneNodeRecord {
     pub asset_sha256: Option<String>,
     #[serde(default)]
     pub has_embedded_glb: bool,
+    /// 可选保存的全身人偶蒙皮姿势与体型参数（JSON，向后兼容）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body_pose_json: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Scene3dBodyPosePayload {
+    pose: misa_rin_creative::AnimeCustomPose,
+    #[serde(default)]
+    body_shape: misa_rin_creative::AnimeBodyShapeParams,
+}
+
+fn load_or_cache_anime_pose_asset(
+    cache_key: &str,
+    glb_bytes: &[u8],
+    meta_bytes: Option<&[u8]>,
+) -> Option<Arc<misa_rin_creative::AnimePoseAsset>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, Arc<misa_rin_creative::AnimePoseAsset>>>> =
+        OnceLock::new();
+    let map = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(existing) = map
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .get(cache_key)
+        .cloned()
+    {
+        return Some(existing);
+    }
+    let parsed = misa_rin_creative::AnimePoseAsset::from_glb_bytes(glb_bytes, meta_bytes).ok()?;
+    let arc = Arc::new(parsed);
+    let mut guard = map.lock().unwrap_or_else(|p| p.into_inner());
+    if guard.len() >= 16 {
+        guard.clear();
+    }
+    guard.insert(cache_key.to_string(), Arc::clone(&arc));
+    Some(arc)
+}
+
+fn apply_saved_body_pose_to_scene3d_asset(
+    base_asset: Arc<Scene3dAsset>,
+    glb_bytes: &[u8],
+    meta_bytes: Option<&[u8]>,
+    pose_json: Option<&str>,
+    pose_cache_key: &str,
+) -> Arc<Scene3dAsset> {
+    let Some(raw) = pose_json.map(str::trim).filter(|s| !s.is_empty()) else {
+        return base_asset;
+    };
+    let payload = serde_json::from_str::<Scene3dBodyPosePayload>(raw)
+        .ok()
+        .or_else(|| {
+            serde_json::from_str::<misa_rin_creative::AnimeCustomPose>(raw)
+                .ok()
+                .map(|pose| Scene3dBodyPosePayload {
+                    pose,
+                    body_shape: misa_rin_creative::AnimeBodyShapeParams::default(),
+                })
+        });
+    let Some(mut payload) = payload else {
+        return base_asset;
+    };
+    payload.pose.clamp_all();
+    let Some(pose_asset) = load_or_cache_anime_pose_asset(pose_cache_key, glb_bytes, meta_bytes)
+    else {
+        return base_asset;
+    };
+    Arc::new(pose_asset.pose_scene3d_body_asset(&base_asset, &payload.pose, &payload.body_shape))
 }
 
 fn default_true_node() -> bool {
@@ -1692,7 +1759,18 @@ impl Scene3dLayerState {
                     None,
                     None,
                 ) {
-                    node.asset = Some(asset);
+                    let final_asset = if node.record.kind == Scene3dNodeKind::BodyFigure {
+                        apply_saved_body_pose_to_scene3d_asset(
+                            asset,
+                            glb,
+                            node.embedded_meta_json.as_deref().map(|v| v.as_slice()),
+                            node.record.body_pose_json.as_deref(),
+                            &format!("pose_emb:{sha}"),
+                        )
+                    } else {
+                        asset
+                    };
+                    node.asset = Some(final_asset);
                 }
                 continue;
             }
@@ -1712,7 +1790,18 @@ impl Scene3dLayerState {
                         None,
                         None,
                     ) {
-                        node.asset = Some(asset);
+                        let final_asset = if node.record.kind == Scene3dNodeKind::BodyFigure {
+                            apply_saved_body_pose_to_scene3d_asset(
+                                asset,
+                                &glb_bytes,
+                                meta_bytes.as_deref(),
+                                node.record.body_pose_json.as_deref(),
+                                &format!("pose_plugin:{pid}:{rel}:{sha}"),
+                            )
+                        } else {
+                            asset
+                        };
+                        node.asset = Some(final_asset);
                     }
                 }
             }
@@ -4457,6 +4546,7 @@ impl crate::core_state::CoreState {
                     asset_rel_path,
                     asset_sha256: Some(sha),
                     has_embedded_glb: embed_glb,
+                    body_pose_json: None,
                 },
                 embedded_glb: if embed_glb {
                     Some(Arc::new(glb_bytes))
@@ -4478,6 +4568,133 @@ impl crate::core_state::CoreState {
         self.maybe_refresh_scene3d_quad_view();
         self.status_notice = "已将 3D 人头挂接到全身人偶".to_string();
         Ok(node_id)
+    }
+
+    /// 将当前二次元人偶工作台的全身姿势与体型形变同步应用到活动 3D 图层的 `BodyFigure` 节点。
+    /// 若活动 3D 图层尚未绑定全身人偶，则自动绑定 `anime-pose-3d` 默认全身人偶并应用当前姿势。
+    pub fn anime_pose_apply_to_scene3d(&mut self) -> Result<(), String> {
+        self.ensure_anime_pose_model();
+        let pose_asset = self
+            .anime_pose_host
+            .asset()
+            .ok_or_else(|| "未加载二次元人偶模型，请先安装 anime-pose-3d 插件".to_string())?;
+        let layer_id = self.require_editable_active_scene3d_layer()?;
+        let history_limit = self.prefs.history_limit as usize;
+
+        let glb_candidates = [
+            "anime_female_6head.glb",
+            "models/anime_female_6head.glb",
+            "assets/anime_female_6head.glb",
+        ];
+        let meta_candidates = [
+            "anime_female_6head_meta.json",
+            "models/anime_female_6head_meta.json",
+            "assets/anime_female_6head_meta.json",
+        ];
+        let mut found: Option<(Vec<u8>, String)> = None;
+        for rel in &glb_candidates {
+            if let Some(b) = self.plugins.read_plugin_asset_bytes("anime-pose-3d", rel) {
+                found = Some((b, (*rel).to_string()));
+                break;
+            }
+        }
+        let Some((glb_bytes, matched_rel)) = found else {
+            return Err(
+                "未找到已安装的 anime-pose-3d 全身人偶资产（anime_female_6head.glb）".to_string(),
+            );
+        };
+        let meta_bytes = meta_candidates
+            .iter()
+            .find_map(|rel| self.plugins.read_plugin_asset_bytes("anime-pose-3d", rel));
+
+        let sha = compute_sha256_hex(&glb_bytes);
+        let cache_key = format!("body_figure:anime-pose-3d:{matched_rel}:{sha}");
+        let base_body_asset =
+            load_or_cache_scene3d_asset(&cache_key, &glb_bytes, meta_bytes.as_deref(), None, None)?;
+
+        let mut current_pose = self.anime_pose_host.current_pose.clone();
+        current_pose.clamp_all();
+        let body_shape = crate::anime_pose_host::body_shape_from_state(&self.anime_pose_state);
+        let posed_asset = Arc::new(pose_asset.pose_scene3d_body_asset(
+            &base_body_asset,
+            &current_pose,
+            &body_shape,
+        ));
+        let body_pose_json = serde_json::to_string(&Scene3dBodyPosePayload {
+            pose: current_pose,
+            body_shape,
+        })
+        .ok();
+
+        let before = {
+            let doc = self.active_doc_mut();
+            let idx = doc.layer_index(&layer_id).ok_or("未找到 3D 图层")?;
+            let s3d = doc.layers[idx]
+                .scene_3d
+                .as_deref_mut()
+                .ok_or("图层不是 3D 图层")?;
+            let before = s3d.meta_snapshot();
+
+            if let Some(existing) = s3d
+                .extra_nodes
+                .iter_mut()
+                .find(|n| n.record.kind == Scene3dNodeKind::BodyFigure)
+            {
+                existing.record.plugin_id = Some("anime-pose-3d".to_string());
+                existing.record.asset_rel_path = Some(matched_rel);
+                existing.record.asset_sha256 = Some(sha);
+                existing.record.has_embedded_glb = false;
+                existing.record.body_pose_json = body_pose_json;
+                existing.embedded_glb = None;
+                existing.embedded_meta_json = meta_bytes.map(Arc::new);
+                existing.asset = Some(posed_asset);
+            } else {
+                let head_scale = if let Some(head_asset) = s3d.asset.as_ref() {
+                    let br = base_body_asset.head_info.radius.max(0.05);
+                    let hr = head_asset.head_info.radius.max(0.05);
+                    (br / hr).clamp(0.12, 1.5)
+                } else {
+                    0.35
+                };
+                s3d.head_attach_transform = Scene3dNodeTransform {
+                    translation: [0.0, 0.0, 0.0],
+                    rotation_deg: [0.0, 0.0, 0.0],
+                    scale: [head_scale, head_scale, head_scale],
+                };
+                s3d.show_parent_figure_head = false;
+                let node_id = generate_scene3d_node_id("body");
+                let runtime = Scene3dSceneNodeRuntime {
+                    record: Scene3dSceneNodeRecord {
+                        id: node_id,
+                        name: "二次元全身人偶".to_string(),
+                        kind: Scene3dNodeKind::BodyFigure,
+                        parent_id: None,
+                        attach_anchor: Scene3dAttachAnchor::Root,
+                        visible: true,
+                        transform: Scene3dNodeTransform::default(),
+                        plugin_id: Some("anime-pose-3d".to_string()),
+                        asset_rel_path: Some(matched_rel),
+                        asset_sha256: Some(sha),
+                        has_embedded_glb: false,
+                        body_pose_json,
+                    },
+                    embedded_glb: None,
+                    embedded_meta_json: meta_bytes.map(Arc::new),
+                    asset: Some(posed_asset),
+                };
+                s3d.extra_nodes.insert(0, runtime);
+            }
+            before
+        };
+
+        self.active_doc_mut()
+            .rerender_3d_layer_full(&layer_id, true);
+        self.active_doc_mut()
+            .push_scene3d_meta_undo(layer_id, before, history_limit);
+        self.schedule_thumbnail_refresh();
+        self.maybe_refresh_scene3d_quad_view();
+        self.status_notice = "已将人偶工作台姿势同步到 3D 图层".to_string();
+        Ok(())
     }
 
     pub fn scene3d_detach_body_figure(&mut self) -> Result<(), String> {
@@ -4600,6 +4817,7 @@ impl crate::core_state::CoreState {
                     asset_rel_path: None,
                     asset_sha256: Some(sha),
                     has_embedded_glb: true,
+                    body_pose_json: None,
                 },
                 embedded_glb: Some(Arc::new(bytes)),
                 embedded_meta_json: None,

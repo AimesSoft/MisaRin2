@@ -10,6 +10,7 @@ use crate::actions_dialogs::*;
 use crate::anime_pose_ui::*;
 use crate::dialogs_3d::*;
 use crate::dialogs_project::*;
+use crate::handref_ui::*;
 use crate::onboarding::*;
 use crate::plugin_ui::*;
 use crate::preferences_ui::*;
@@ -57,6 +58,7 @@ pub fn dialog_host(app: misarin::Client) -> impl View {
             DialogKind::PluginModal => { plugin_generic_modal(app: app) }
             DialogKind::BedrockActions => { bedrock_actions_modal(app: app) }
             DialogKind::AnimePoseStudio => { anime_pose_studio_modal(app: app) }
+            DialogKind::HandRefStudio => { handref_studio_modal(app: app) }
             DialogKind::Timelapse => { timelapse_modal(app: app) }
             DialogKind::Onboarding => { onboarding_modal(app: app) }
         }

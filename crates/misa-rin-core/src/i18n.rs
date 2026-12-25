@@ -189,6 +189,16 @@ pub fn anime_pose_layer_name(locale_tag: &str, pose_label: &str) -> String {
     }
 }
 
+pub fn handref_layer_name(locale_tag: &str, detail: &str) -> String {
+    match Locale::from_tag(locale_tag) {
+        Locale::ZhHans => format!("手部服装参考 · {detail}"),
+        Locale::ZhHant => format!("手部服裝參考 · {detail}"),
+        Locale::En => format!("HandRef · {detail}"),
+        Locale::Ja => format!("手・衣装参考 · {detail}"),
+        Locale::Ko => format!("HandRef · {detail}"),
+    }
+}
+
 pub fn imported_image_layer_name(locale_tag: &str) -> &'static str {
     t5(
         locale_tag,
@@ -499,7 +509,8 @@ pub fn floating_card_action_label(action_id: &str, fallback: &str, locale_tag: &
     let loc = Locale::from_tag(locale_tag);
     match action_id {
         "actions" => loc.pick("动作", "動作", "Actions", "アクション", "동작"),
-        "studio" => loc.pick("工作台", "工作台", "Studio", "スタジオ", "스튜디오"),
+        "studio" | "open_studio" => loc.pick("工作台", "工作台", "Studio", "スタジオ", "스튜디오"),
+        "cycle_shading" => loc.pick("着色", "著色", "Shading", "シェーディング", "셰이딩"),
         "next_pose" => loc.pick("切姿势", "切姿勢", "Next Pose", "次のポーズ", "다음 포즈"),
         "refresh_texture" => loc.pick(
             "刷新贴图",
@@ -577,6 +588,77 @@ pub fn anime_pose_card_title(locale_tag: &str) -> &'static str {
         "アニメ素体リファレンス",
         "애니메 피규어 참고",
     )
+}
+
+pub fn handref_card_title(
+    subject: &misa_rin_protocol::misarin::HandRefSubject,
+    locale_tag: &str,
+) -> &'static str {
+    use misa_rin_protocol::misarin::HandRefSubject;
+    let loc = Locale::from_tag(locale_tag);
+    match subject {
+        HandRefSubject::Hands => loc.pick(
+            "手部 3D 参考",
+            "手部 3D 參考",
+            "Hand 3D Ref",
+            "手 3D リファレンス",
+            "손 3D 참고",
+        ),
+        HandRefSubject::Upper => loc.pick(
+            "上装褶皱参考",
+            "上裝褶皺參考",
+            "Upper Garment Ref",
+            "上半身衣装参考",
+            "상의 주름 참고",
+        ),
+        HandRefSubject::Lower => loc.pick(
+            "下装褶皱参考",
+            "下裝褶皺參考",
+            "Lower Garment Ref",
+            "下半身衣装参考",
+            "하의 주름 참고",
+        ),
+    }
+}
+
+pub fn handref_shading_label(
+    mode: &misa_rin_protocol::misarin::HandRefShadingMode,
+    locale_tag: &str,
+) -> &'static str {
+    use misa_rin_protocol::misarin::HandRefShadingMode;
+    let loc = Locale::from_tag(locale_tag);
+    match mode {
+        HandRefShadingMode::Skin => loc.pick("写实光照", "寫實光照", "Skin", "スキン", "스킨"),
+        HandRefShadingMode::Notan => {
+            loc.pick("二分光影", "二分光影", "Notan", "二階調", "이분명암")
+        }
+        HandRefShadingMode::LineArt => loc.pick("纯净线稿", "純淨線稿", "Line Art", "線画", "선화"),
+    }
+}
+
+pub fn handref_torso_preset_name(preset_id: &str, locale_tag: &str) -> &'static str {
+    let loc = Locale::from_tag(locale_tag);
+    match preset_id.trim() {
+        "stand" => loc.pick("自然站姿", "自然站姿", "Stand", "立ち", "서기"),
+        "akimbo" => loc.pick("叉腰", "叉腰", "Akimbo", "腰に手", "허리에 손"),
+        "hold" => loc.pick("双臂怀抱", "雙臂懷抱", "Hold", "抱える", "안기"),
+        "reach" => loc.pick("伸手前探", "伸手前探", "Reach", "手を伸ばす", "손 뻗기"),
+        "raise" => loc.pick("高举手臂", "高舉手臂", "Raise", "腕を上げる", "팔 들기"),
+        "twist" => loc.pick("转体扭腰", "轉體扭腰", "Twist", "ひねり", "몸 비틀기"),
+        "upright" => loc.pick("直立站姿", "直立站姿", "Upright", "直立", "직립"),
+        "sit" => loc.pick("正坐", "正坐", "Sit", "座り", "앉기"),
+        "kneesTogether" => loc.pick(
+            "并膝坐",
+            "並膝坐",
+            "Knees Together",
+            "膝閉じ座り",
+            "무릎 모으기",
+        ),
+        "squat" => loc.pick("蹲姿", "蹲姿", "Squat", "しゃがみ", "쪼그리기"),
+        "wSit" => loc.pick("鸭子坐", "鴨子坐", "W-Sit", "ぺたん座り", "W자 앉기"),
+        "seiza" => loc.pick("跪坐", "跪坐", "Seiza", "正座", "무릎 꿇기"),
+        _ => loc.pick("自定义", "自訂", "Custom", "カスタム", "사용자 지정"),
+    }
 }
 
 pub fn cube3d_card_title(locale_tag: &str) -> &'static str {

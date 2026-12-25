@@ -1,12 +1,16 @@
 //! MisaRin2 笔触动力学、工具几何、横竖排漫画文本排版、3D 艺术字几何引擎与 Bedrock 3D 参考模型渲染烘焙引擎。
 
 pub mod anime_pose;
+pub mod anime_pose_detector;
+pub mod anime_pose_fitter;
+pub mod anime_pose_ik;
 pub mod bedrock_model;
 pub mod bedrock_pathtracer;
 pub mod bedrock_renderer;
 pub mod cube_text;
 pub mod geometry;
 pub mod gpu_pathtracer;
+pub mod handref;
 pub mod scene3d;
 pub mod scene3d_graph;
 pub mod scene3d_lt;
@@ -21,12 +25,29 @@ pub mod virtual_pressure;
 pub use virtual_pressure::VirtualPressure;
 
 pub use anime_pose::{
-    AnimeBodyMorphSpec, AnimeBodyShapeParams, AnimeBuiltinBustPreset, AnimeBuiltinHandPose,
-    AnimeBuiltinPose, AnimeCameraPreset, AnimeHandPose, AnimeLightingPreset, AnimeModelMeta,
-    AnimePoseAsset, AnimePoseError, AnimePoseRenderParams, AnimeRenderMode,
+    ANIME_BONE_DOF_SPECS, ANIME_POSE_BONE_NAMES, AnimeBodyMorphSpec, AnimeBodyShapeParams,
+    AnimeBoneDofSpec, AnimeBuiltinBustPreset, AnimeBuiltinHandPose, AnimeBuiltinPose,
+    AnimeCameraPreset, AnimeCustomPose, AnimeHandPose, AnimeLightingPreset, AnimeModelMeta,
+    AnimeNodeNeutralInfo, AnimePoseAsset, AnimePoseError, AnimePoseRenderParams, AnimeRenderMode,
     BUILTIN_ANIME_BUST_PRESETS, BUILTIN_ANIME_HAND_POSES, BUILTIN_ANIME_POSES,
-    ResolvedAnimeLighting, find_builtin_bust_preset, find_builtin_hand_pose, find_builtin_pose,
-    render_anime_pose_rgba, resolve_anime_lighting,
+    ResolvedAnimeLighting, anatomical_bone_quat, clamp_anatomical_bone_degs, find_bone_dof_spec,
+    find_builtin_bust_preset, find_builtin_hand_pose, find_builtin_pose,
+    quat_to_anatomical_bone_degs, render_anime_pose_rgba, render_anime_pose_studio_rgba,
+    resolve_anime_lighting,
+};
+pub use anime_pose_detector::{
+    DetectedBodyPose, POSE_LANDMARKER_FULL_DOWNLOAD_URL, POSE_LANDMARKER_LITE_DOWNLOAD_URL,
+    PoseLandmarkDetector, validate_pose_task_bundle,
+};
+pub use anime_pose_fitter::{
+    AnimeFittedPhotoPose, AnimePosePhotoEngine, fit_detected_body_pose_to_anime_rig,
+};
+pub use anime_pose_ik::{
+    ANIME_SKELETON_SEGMENTS, AnimeIkHandle, AnimeLimbKind, AnimePoseDragMode, AnimePoseGizmoHit,
+    AnimePoseGizmoOverlay, AnimePoseInteractiveState, AnimePoseResetPart, apply_auto_ground,
+    apply_contrapposto, apply_look_at_camera, apply_torso_arch, build_pose_gizmo_overlay,
+    compute_limb_pole_angle_deg, draw_pose_gizmo_overlay, flip_pose_left_right, mirror_pose_side,
+    reset_pose_part, set_limb_pole_angle_deg, solve_limb_two_bone_ik, sync_symmetric_bone,
 };
 pub use bedrock_model::{
     BedrockAnimatedVec3, BedrockAnimation, BedrockAnimationLibrary, BedrockBone,

@@ -333,7 +333,11 @@ pub fn resolve_lineart_buffer(
             let mut line = 0.0f32;
 
             for (di, &(dx, dy)) in DIRS.iter().enumerate() {
-                let diag = if di < 4 { 1.0f32 } else { 0.70710678f32 };
+                let diag = if di < 4 {
+                    1.0f32
+                } else {
+                    std::f32::consts::FRAC_1_SQRT_2
+                };
                 let step_rim = radius_rim * diag;
                 let step_inner = radius_inner * diag;
                 let floor_rim = step_rim.floor() as i32;

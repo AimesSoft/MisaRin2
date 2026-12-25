@@ -23187,6 +23187,19 @@ pub(crate) fn match_new_canvas_preset_id(w: i64, h: i64, clip_w: i64, clip_h: i6
     String::new()
 }
 
+pub(crate) fn compute_new_canvas_thumb_size(w: i64, h: i64) -> (f64, f64) {
+    const MAX_W: f64 = 30.0;
+    const MAX_H: f64 = 26.0;
+    let wf = w.clamp(1, 16000) as f64;
+    let hf = h.clamp(1, 16000) as f64;
+    let ratio = wf / hf;
+    if ratio >= MAX_W / MAX_H {
+        (MAX_W, (MAX_W / ratio).round().max(4.0))
+    } else {
+        ((MAX_H * ratio).round().max(4.0), MAX_H)
+    }
+}
+
 pub(crate) fn build_new_canvas_presets(
     locale: &str,
     category: &NewCanvasCategory,
@@ -23209,6 +23222,7 @@ pub(crate) fn build_new_canvas_presets(
     let show_all = *category == NewCanvasCategory::All;
 
     if show_all && clip_w > 0 && clip_h > 0 {
+        let (tw, th) = compute_new_canvas_thumb_size(clip_w, clip_h);
         out.push(NewCanvasPresetItem {
             id: "clipboard".to_string(),
             name: pick(
@@ -23221,18 +23235,23 @@ pub(crate) fn build_new_canvas_presets(
             size_label: format!("{clip_w}×{clip_h}"),
             width: clip_w,
             height: clip_h,
+            thumb_width: tw,
+            thumb_height: th,
             selected: selected_id == "clipboard",
             divider_after: true,
         });
     }
 
     let mut push_item = |id: &str, name: String, w: i64, h: i64| {
+        let (tw, th) = compute_new_canvas_thumb_size(w, h);
         out.push(NewCanvasPresetItem {
             id: id.to_string(),
             name,
             size_label: format!("{w}×{h}"),
             width: w,
             height: h,
+            thumb_width: tw,
+            thumb_height: th,
             selected: selected_id == id,
             divider_after: false,
         });
@@ -23475,5 +23494,12 @@ mod new_canvas_tests {
         let (_x2, _y2, pw2, ph2, meta2) = compute_new_canvas_preview_metrics(540, 960);
         assert_eq!(meta2, "540 × 960 · 9:16");
         assert!(ph2 > pw2);
+
+        let (sq_w, sq_h) = compute_new_canvas_thumb_size(1024, 1024);
+        assert_eq!((sq_w, sq_h), (26.0, 26.0));
+        let (land_w, land_h) = compute_new_canvas_thumb_size(1920, 1080);
+        assert!(land_w > land_h);
+        let (port_w, port_h) = compute_new_canvas_thumb_size(2480, 3508);
+        assert!(port_h > port_w);
     }
 }

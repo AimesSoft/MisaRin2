@@ -102,45 +102,63 @@ pub fn nc_preset_sidebar(app: misarin::Client) -> impl View {
 
                 Stack(variant: pref_rule_line, width: 310, height: 1) {}
 
-                // Spacious single-column preset list (533px)
+                // Spacious single-column preset list with aspect-accurate canvas graphic + text (533px)
                 Stack(width: 310, height: 533, align: top) {
                     ScrollView {
                         Column(gap: 4, padding_y: 8, width: 310) {
                             ForEach(items: app.new_canvas.presets, key: id) |preset| {
                                 if preset.selected {
-                                    Stack(variant: nc_preset_row_active, width: 310, height: 42, align: leading) {
+                                    Stack(variant: nc_preset_row_active, width: 310, height: 56, align: leading) {
                                         Button(
                                             id: nc_preset_sel,
                                             label: preset.name,
                                             width: fill,
-                                            height: 42,
+                                            height: 56,
                                             variant: nc_preset_btn,
                                         ) {
-                                            Row(gap: 0, width: 310, height: 42, align: center) {
-                                                Stack(variant: active_accent_line, width: 3, height: 42) {}
-                                                Row(gap: 12, padding_x: 15, width: 307, height: 42, align: center) {
-                                                    Text(content: preset.name, style: body, bold: true, lines: 1)
+                                            Row(gap: 0, width: 310, height: 56, align: center) {
+                                                Stack(variant: active_accent_line, width: 3, height: 56) {}
+                                                Row(gap: 14, padding_x: 14, width: 307, height: 56, align: center) {
+                                                    Stack(variant: nc_thumb_slot, width: 42, height: 38, align: center) {
+                                                        Stack(
+                                                            variant: nc_thumb_paper_active,
+                                                            width: preset.thumb_width,
+                                                            height: preset.thumb_height,
+                                                        ) {}
+                                                    }
+                                                    Column(gap: 3, align: leading) {
+                                                        Text(content: preset.name, style: body, bold: true, lines: 1)
+                                                        Text(content: preset.size_label, style: code, emphasis: secondary, lines: 1)
+                                                    }
                                                     Spacer
-                                                    Text(content: preset.size_label, style: code, emphasis: secondary, lines: 1)
                                                 }
                                             }
                                         } => app.select_new_canvas_preset(preset.id, preset.width, preset.height)
                                     }
                                 } else {
-                                    Stack(variant: nc_preset_row_idle, width: 310, height: 42, align: leading) {
+                                    Stack(variant: nc_preset_row_idle, width: 310, height: 56, align: leading) {
                                         Button(
                                             id: nc_preset_row,
                                             label: preset.name,
                                             width: fill,
-                                            height: 42,
+                                            height: 56,
                                             variant: nc_preset_btn,
                                         ) {
-                                            Row(gap: 0, width: 310, height: 42, align: center) {
-                                                Stack(width: 3, height: 42) {}
-                                                Row(gap: 12, padding_x: 15, width: 307, height: 42, align: center) {
-                                                    Text(content: preset.name, style: body, lines: 1)
+                                            Row(gap: 0, width: 310, height: 56, align: center) {
+                                                Stack(width: 3, height: 56) {}
+                                                Row(gap: 14, padding_x: 14, width: 307, height: 56, align: center) {
+                                                    Stack(variant: nc_thumb_slot, width: 42, height: 38, align: center) {
+                                                        Stack(
+                                                            variant: nc_thumb_paper_idle,
+                                                            width: preset.thumb_width,
+                                                            height: preset.thumb_height,
+                                                        ) {}
+                                                    }
+                                                    Column(gap: 3, align: leading) {
+                                                        Text(content: preset.name, style: body, lines: 1)
+                                                        Text(content: preset.size_label, style: code, emphasis: secondary, lines: 1)
+                                                    }
                                                     Spacer
-                                                    Text(content: preset.size_label, style: code, emphasis: secondary, lines: 1)
                                                 }
                                             }
                                         } => app.select_new_canvas_preset(preset.id, preset.width, preset.height)

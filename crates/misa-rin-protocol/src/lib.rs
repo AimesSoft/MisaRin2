@@ -2514,6 +2514,8 @@ pub mod misarin {
         pub size_label: String,
         pub width: i64,
         pub height: i64,
+        pub thumb_width: f64,
+        pub thumb_height: f64,
         pub selected: bool,
         pub divider_after: bool,
     }

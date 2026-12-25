@@ -994,6 +994,21 @@ style! {
     Stack.nc_preset_row_idle {
         corner: 0,
     }
+    Stack.nc_thumb_slot {
+        background: color(light: "#E4E4EA", dark: "#1C1C1C"),
+        border: color(light: "#C8C8D2", dark: "#323232"),
+        corner: 2,
+    }
+    Stack.nc_thumb_paper_idle {
+        background: color(light: "#FFFFFF", dark: "#B8B8B8"),
+        border: color(light: "#8E8E9A", dark: "#585858"),
+        corner: 0,
+    }
+    Stack.nc_thumb_paper_active {
+        background: color(light: "#FFFFFF", dark: "#F5F5F5"),
+        border: color(light: "#2A2A32", dark: "#FFFFFF"),
+        corner: 0,
+    }
     Button.nc_preset_btn {
         foreground: text.primary,
         corner: 0,

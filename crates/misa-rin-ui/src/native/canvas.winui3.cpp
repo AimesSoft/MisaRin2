@@ -7420,9 +7420,9 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
             ? theme.is_dark()
             : (act == xaml::ElementTheme::Dark);
         state->uiIsDark = dark;
-        CanvasChrome chrome = state->uiSystemDynamicColor
-            ? CanvasChrome::FromTheme(theme, dark)
-            : CanvasChrome::Neutral(dark);
+        CanvasSurfaceState::CanvasChrome chrome = state->uiSystemDynamicColor
+            ? CanvasSurfaceState::CanvasChrome::FromTheme(theme, dark)
+            : CanvasSurfaceState::CanvasChrome::Neutral(dark);
         {
             CanvasSurfaceState::SrwGuard g(state->sharedLock);
             state->shared.isDark = dark;
@@ -7482,9 +7482,9 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
         }
         bool dynamicColor = props.system_dynamic_color();
         state->uiSystemDynamicColor = dynamicColor;
-        CanvasChrome chrome = dynamicColor
-            ? CanvasChrome::FromTheme(theme, dark)
-            : CanvasChrome::Neutral(dark);
+        CanvasSurfaceState::CanvasChrome chrome = dynamicColor
+            ? CanvasSurfaceState::CanvasChrome::FromTheme(theme, dark)
+            : CanvasSurfaceState::CanvasChrome::Neutral(dark);
 
         int64_t rev = props.revision();
         if (rev != state->lastPropRevision) {

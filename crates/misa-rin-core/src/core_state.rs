@@ -21050,7 +21050,7 @@ pub fn dark_ruler_bg_rgb(brightness: f64) -> u32 {
 }
 
 /// 根据偏好设置生成 Bern `WindowSet(palette:)` 绑定字符串：
-/// - `use_system_dynamic_color == true`：返回 `""`，清空运行时覆写，交由 Bern `[theme].dynamic_color = true` 接管；
+/// - `use_system_dynamic_color == true`：返回 `""`，清空运行时色板覆写，交由 Bern `[theme].dynamic_color = true` 与 `WindowSet(dynamic_color:)` 接管；
 /// - `use_system_dynamic_color == false`（默认）：返回与 `dark_brightness` 对应的暗房中性色板 JSON。
 pub fn resolve_runtime_palette_json(
     use_system_dynamic_color: bool,

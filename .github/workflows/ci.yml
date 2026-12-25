@@ -48,8 +48,14 @@ jobs:
         with:
           key: lint
 
+      - name: Verify upstream Git dependencies
+        run: python3 tools/check_git_deps.py
+
       - name: Format check
-        run: cargo fmt -p misa-rin-engine -p misa-rin-formats -p misa-rin-creative -p misa-rin-protocol -p misa-rin-core -p misa-rin-ui -- --check
+        run: ./tools/fmt.sh --check
+
+      - name: Check Web NativeView JS syntax
+        run: node --check crates/misa-rin-ui/src/native/*.web.js
 
       - name: Clippy
         run: >
@@ -115,17 +121,17 @@ jobs:
         with:
           key: build-linux-md3e
 
-      # Keep bern-cli on the exact Bern revision pinned in Cargo.toml.
+      # Keep bern-cli on the exact Bern revision locked in Cargo.lock.
       - name: Install pinned Bern CLI
         shell: bash
         run: |
-          rev=$(sed -n '/^bern = /s/.*rev = "\([^"]*\)".*/\1/p' Cargo.toml)
-          url=$(sed -n '/^bern = /s/.*git = "\([^"]*\)".*/\1/p' Cargo.toml)
-          test -n "$rev" && test -n "$url"
+          url=$(python3 tools/check_git_deps.py --print-bern-url)
+          rev=$(python3 tools/check_git_deps.py --print-bern-rev)
+          test -n "$url" && test -n "$rev"
           cargo install --locked --force --git "$url" --rev "$rev" bern-cli
 
-      - name: Bern declaration check
-        run: bern check --target linux-md3e
+      - name: Bern declaration check (all targets)
+        run: bern check
 
       - name: Build GPUI app
         run: bern build --target linux-md3e --release

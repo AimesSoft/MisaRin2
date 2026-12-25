@@ -71,9 +71,7 @@ impl AppState {
         };
 
         let verifying_key = match &config.verify_pubkey_hex {
-            Some(hex_str) if !hex_str.trim().is_empty() => {
-                Some(parse_verifying_key_hex(hex_str)?)
-            }
+            Some(hex_str) if !hex_str.trim().is_empty() => Some(parse_verifying_key_hex(hex_str)?),
             _ => signer.as_ref().map(|s| s.verifying_key()),
         };
 
@@ -111,10 +109,7 @@ impl AppState {
         let http_client = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(10))
             .read_timeout(STREAM_READ_TIMEOUT)
-            .user_agent(concat!(
-                "misarin-plugin-mirror/",
-                env!("CARGO_PKG_VERSION")
-            ))
+            .user_agent(concat!("misarin-plugin-mirror/", env!("CARGO_PKG_VERSION")))
             .build()
             .map_err(|e| format!("failed to build HTTP client: {e}"))?;
 
@@ -239,10 +234,7 @@ impl AppState {
                 Ok(outcome)
             }
             Err(upstream_err) => {
-                let next_failures = self
-                    .runtime_status()
-                    .consecutive_failures
-                    .saturating_add(1);
+                let next_failures = self.runtime_status().consecutive_failures.saturating_add(1);
                 let has_snapshot = self.current_snapshot().is_some();
 
                 if next_failures >= 2 || !has_snapshot {
@@ -254,10 +246,8 @@ impl AppState {
                     );
                     match self.sync_from_git("fallback_github").await {
                         Ok(outcome) => {
-                            let mut st = self
-                                .sync_status
-                                .write()
-                                .unwrap_or_else(|e| e.into_inner());
+                            let mut st =
+                                self.sync_status.write().unwrap_or_else(|e| e.into_inner());
                             st.consecutive_failures = next_failures;
                             st.last_sync_error = Some(upstream_err);
                             Ok(outcome)
@@ -1019,8 +1009,7 @@ async fn git_archive_extract(git_cache: &Path, sha: &str, dst_dir: &Path) -> Res
                 .map_err(|e| format!("failed to read tar entries from git archive: {e}"))?;
 
             for entry_res in entries {
-                let mut entry =
-                    entry_res.map_err(|e| format!("failed to read tar entry: {e}"))?;
+                let mut entry = entry_res.map_err(|e| format!("failed to read tar entry: {e}"))?;
                 if !entry.header().entry_type().is_file() {
                     continue;
                 }

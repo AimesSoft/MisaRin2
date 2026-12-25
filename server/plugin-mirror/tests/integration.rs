@@ -23,8 +23,7 @@ use tempfile::TempDir;
 use tokio::net::TcpListener;
 use tower::ServiceExt;
 
-const TEST_SEED_HEX: &str =
-    "11223344556677889900aabbccddeeff00112233445566778899aabbccddeeff";
+const TEST_SEED_HEX: &str = "11223344556677889900aabbccddeeff00112233445566778899aabbccddeeff";
 
 fn run_git(repo: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
@@ -195,7 +194,11 @@ async fn bootstrap_icons_inline_and_size_caps_enforced() {
     fs::create_dir_all(repo_dir.join("plugins/big-icon")).unwrap();
     let pkg_c = b"PKG_C";
     fs::write(repo_dir.join("dist/big-icon-1.0.0.msr"), pkg_c).unwrap();
-    fs::write(repo_dir.join("plugins/big-icon/icon.png"), vec![0xABu8; 500]).unwrap();
+    fs::write(
+        repo_dir.join("plugins/big-icon/icon.png"),
+        vec![0xABu8; 500],
+    )
+    .unwrap();
 
     // Add a fourth plugin with 220-byte icon that exceeds remaining total budget
     fs::create_dir_all(repo_dir.join("plugins/budget-overflow")).unwrap();
@@ -250,8 +253,7 @@ async fn bootstrap_icons_inline_and_size_caps_enforced() {
     state.sync_once().await.unwrap();
 
     let snap = state.current_snapshot().unwrap();
-    let bootstrap: BootstrapPayload =
-        serde_json::from_slice(&snap.bootstrap_json.body).unwrap();
+    let bootstrap: BootstrapPayload = serde_json::from_slice(&snap.bootstrap_json.body).unwrap();
 
     assert!(bootstrap.icons.contains_key("demo-a"));
     assert_eq!(bootstrap.icons["demo-a"].path, "plugins/demo-a/icon.svg");
@@ -553,7 +555,11 @@ async fn downstream_incremental_hardlink_sync_gzip_signature_and_restart_recover
         other => panic!("expected Updated, got {other:?}"),
     }
 
-    let snap1_dir = downstream_state.current_snapshot().unwrap().release_dir.clone();
+    let snap1_dir = downstream_state
+        .current_snapshot()
+        .unwrap()
+        .release_dir
+        .clone();
     let unchanged_path_1 = snap1_dir.join("dist/brush-b-1.0.0.msr");
 
     // 2. Make a second commit modifying only demo-a README (brush-b.msr and demo-a.msr unchanged!)
@@ -589,7 +595,11 @@ async fn downstream_incremental_hardlink_sync_gzip_signature_and_restart_recover
         other => panic!("expected Updated, got {other:?}"),
     }
 
-    let snap2_dir = downstream_state.current_snapshot().unwrap().release_dir.clone();
+    let snap2_dir = downstream_state
+        .current_snapshot()
+        .unwrap()
+        .release_dir
+        .clone();
     let unchanged_path_2 = snap2_dir.join("dist/brush-b-1.0.0.msr");
 
     #[cfg(unix)]
@@ -781,7 +791,10 @@ async fn downstream_rejects_mismatched_upstream_signature() {
         SyncMode::Downstream,
         "cn",
         tmp.path().join("down"),
-        tmp.path().join("nonexistent-repo").to_string_lossy().to_string(),
+        tmp.path()
+            .join("nonexistent-repo")
+            .to_string_lossy()
+            .to_string(),
         Some(upstream_url),
         Some(key_b),
     );
@@ -811,22 +824,46 @@ async fn snapshot_filters_out_packaging_source_assets_and_keeps_distributable_fi
     fs::create_dir_all(repo_dir.join("brushes/brush-b/patterns")).unwrap();
     fs::create_dir_all(repo_dir.join("brushes/brush-b/media")).unwrap();
 
-    fs::write(repo_dir.join("plugins/demo-a/assets/model.glb"), b"GLB_RAW_3D_MODEL").unwrap();
+    fs::write(
+        repo_dir.join("plugins/demo-a/assets/model.glb"),
+        b"GLB_RAW_3D_MODEL",
+    )
+    .unwrap();
     fs::write(
         repo_dir.join("plugins/demo-a/assets/explicit-preview.png"),
         b"EXPLICIT_MEDIA_PNG",
     )
     .unwrap();
-    fs::write(repo_dir.join("plugins/demo-a/README.en.md"), "# Demo A EN\n").unwrap();
-    fs::write(repo_dir.join("plugins/demo-a/media/preview.gif"), b"GIF89aDEMO").unwrap();
+    fs::write(
+        repo_dir.join("plugins/demo-a/README.en.md"),
+        "# Demo A EN\n",
+    )
+    .unwrap();
+    fs::write(
+        repo_dir.join("plugins/demo-a/media/preview.gif"),
+        b"GIF89aDEMO",
+    )
+    .unwrap();
 
-    fs::write(repo_dir.join("brushes/brush-b/source.bundle"), b"BIG_BUNDLE_SRC").unwrap();
+    fs::write(
+        repo_dir.join("brushes/brush-b/source.bundle"),
+        b"BIG_BUNDLE_SRC",
+    )
+    .unwrap();
     fs::write(repo_dir.join("brushes/brush-b/brushes/p1.kpp"), b"RAW_KPP").unwrap();
     fs::write(repo_dir.join("brushes/brush-b/tips/t1.png"), b"RAW_TIP").unwrap();
     fs::write(repo_dir.join("brushes/brush-b/patterns/p1.pat"), b"RAW_PAT").unwrap();
-    fs::write(repo_dir.join("brushes/brush-b/pack.json"), b"{\"name\":\"brush-b\"}").unwrap();
+    fs::write(
+        repo_dir.join("brushes/brush-b/pack.json"),
+        b"{\"name\":\"brush-b\"}",
+    )
+    .unwrap();
     fs::write(repo_dir.join("brushes/brush-b/brush_lang.json"), b"{}").unwrap();
-    fs::write(repo_dir.join("brushes/brush-b/media/stroke.gif"), b"GIF89aBRUSH").unwrap();
+    fs::write(
+        repo_dir.join("brushes/brush-b/media/stroke.gif"),
+        b"GIF89aBRUSH",
+    )
+    .unwrap();
 
     // Update plugins.json to explicitly reference i18n.en.readme and media[].src (including one in assets/)
     let mut index: serde_json::Value =
@@ -1104,10 +1141,10 @@ async fn downstream_blob_sources_verified_download_tamper_fallback_and_blob_cach
     }
 
     // 5. Verify stale blob pruning after 4 updates (3 releases kept -> rev1-only README blob pruned)
-    let rev1_readme_sha = ds1_state.current_snapshot().unwrap().manifest.files
-        ["plugins/demo-a/README.md"]
-        .sha256
-        .clone();
+    let rev1_readme_sha =
+        ds1_state.current_snapshot().unwrap().manifest.files["plugins/demo-a/README.md"]
+            .sha256
+            .clone();
     assert!(ds1_data.join("blobs").join(&rev1_readme_sha).is_file());
 
     for i in 2..=5 {

@@ -112,7 +112,12 @@ impl Viewport3dState {
     /// Reads the latest `Viewport3dFrame` and composites its `bgra_premul` pixels onto
     /// an 8px-logical checkerboard to produce an opaque Straight BGRA8 (A=255) `RenderImage`.
     /// Drops any replaced GPU image via `window.drop_image(old)`.
-    fn refresh_frame_if_needed(&mut self, force: bool, tile_px: usize, window: &mut Window) -> bool {
+    fn refresh_frame_if_needed(
+        &mut self,
+        force: bool,
+        tile_px: usize,
+        window: &mut Window,
+    ) -> bool {
         if self.viewport_id.is_empty() {
             if self.cached_image.is_some() || self.fetched_rev != 0 {
                 if let Some(old) = self.cached_image.take() {
@@ -473,7 +478,8 @@ pub fn render(props: Props, actions: Actions, theme: Theme) -> impl IntoElement 
                         };
                         if scroll_y.is_finite() && scroll_y.abs() > 1e-6 {
                             let factor = 1.12_f64.powf(scroll_y.clamp(-6.0, 6.0));
-                            let _ = native_bridge::dispatch_viewport3d_zoom(&st.viewport_id, factor);
+                            let _ =
+                                native_bridge::dispatch_viewport3d_zoom(&st.viewport_id, factor);
                             let _ = st.refresh_frame_if_needed(false, tile_px, window);
                             drop(st);
                             cx.stop_propagation();

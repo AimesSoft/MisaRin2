@@ -186,8 +186,7 @@ impl CanvasMipCache {
         for l in start_level..=target_len as u32 {
             let mw = canvas_mip_dim(src_w, l);
             let mh = canvas_mip_dim(src_h, l);
-            let Ok(dst) =
-                cairo::ImageSurface::create(cairo::Format::ARgb32, mw as i32, mh as i32)
+            let Ok(dst) = cairo::ImageSurface::create(cairo::Format::ARgb32, mw as i32, mh as i32)
             else {
                 return false;
             };
@@ -274,14 +273,7 @@ mod mip_tests {
         surface.mark_dirty();
     }
 
-    fn mutate_rect(
-        surface: &mut cairo::ImageSurface,
-        x: u32,
-        y: u32,
-        w: u32,
-        h: u32,
-        seed: u32,
-    ) {
+    fn mutate_rect(surface: &mut cairo::ImageSurface, x: u32, y: u32, w: u32, h: u32, seed: u32) {
         let stride = surface.stride() as usize;
         let mut data = surface.data().unwrap();
         for yy in y..y + h {
@@ -534,9 +526,18 @@ mod mip_tests {
 
         // Request deeper level 4: levels 1..=3 must still be reused, with only level 4 appended.
         let l4_extended = cache.ensure_level(&source, w, h, 4).unwrap();
-        assert_eq!(cache.ensure_level(&source, w, h, 1).unwrap().to_raw_none(), ptr_l1);
-        assert_eq!(cache.ensure_level(&source, w, h, 2).unwrap().to_raw_none(), ptr_l2);
-        assert_eq!(cache.ensure_level(&source, w, h, 3).unwrap().to_raw_none(), ptr_l3);
+        assert_eq!(
+            cache.ensure_level(&source, w, h, 1).unwrap().to_raw_none(),
+            ptr_l1
+        );
+        assert_eq!(
+            cache.ensure_level(&source, w, h, 2).unwrap().to_raw_none(),
+            ptr_l2
+        );
+        assert_eq!(
+            cache.ensure_level(&source, w, h, 3).unwrap().to_raw_none(),
+            ptr_l3
+        );
 
         let source_copy = copy_surface(&source);
         let mut fresh = CanvasMipCache::new();

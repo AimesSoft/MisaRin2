@@ -36,7 +36,12 @@ pub struct Config {
     pub listen: String,
 
     /// Sync mode: upstream (pull from GitHub) or downstream (sync from upstream mirror with GitHub fallback)
-    #[arg(long, value_enum, env = "MISARIN_MIRROR_MODE", default_value = "upstream")]
+    #[arg(
+        long,
+        value_enum,
+        env = "MISARIN_MIRROR_MODE",
+        default_value = "upstream"
+    )]
     pub mode: SyncMode,
 
     /// Node identifier reported in /v1/status (e.g. jp, cn)

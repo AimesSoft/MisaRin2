@@ -11,8 +11,8 @@ use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use tokio_util::io::ReaderStream;
-use tower_http::compression::predicate::Predicate;
 use tower_http::compression::CompressionLayer;
+use tower_http::compression::predicate::Predicate;
 use tower_http::cors::{Any, CorsLayer};
 use tower_http::trace::TraceLayer;
 
@@ -139,10 +139,8 @@ async fn handle_status(State(state): State<Arc<AppState>>) -> impl IntoResponse 
     };
 
     let mut resp = (StatusCode::OK, Json(body)).into_response();
-    resp.headers_mut().insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("no-cache"),
-    );
+    resp.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
     resp
 }
 
@@ -161,10 +159,7 @@ async fn handle_bootstrap(
     )
 }
 
-async fn handle_manifest(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-) -> Response<Body> {
+async fn handle_manifest(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response<Body> {
     let Some(snap) = state.current_snapshot() else {
         return service_unavailable_response();
     };
@@ -304,19 +299,20 @@ async fn handle_github_webhook(
         .as_deref()
         .filter(|s| !s.is_empty())
     {
-        let Some(sig_val) = headers
-            .get(HEADER_GITHUB_SIG)
-            .and_then(|v| v.to_str().ok())
-        else {
+        let Some(sig_val) = headers.get(HEADER_GITHUB_SIG).and_then(|v| v.to_str().ok()) else {
             return (
                 StatusCode::UNAUTHORIZED,
-                Json(serde_json::json!({ "accepted": false, "error": "missing X-Hub-Signature-256" })),
+                Json(
+                    serde_json::json!({ "accepted": false, "error": "missing X-Hub-Signature-256" }),
+                ),
             );
         };
         if !verify_github_webhook_signature(secret, &body, sig_val) {
             return (
                 StatusCode::UNAUTHORIZED,
-                Json(serde_json::json!({ "accepted": false, "error": "invalid webhook signature" })),
+                Json(
+                    serde_json::json!({ "accepted": false, "error": "invalid webhook signature" }),
+                ),
             );
         }
     }
@@ -384,7 +380,10 @@ mod tests {
     #[test]
     fn if_none_match_variants() {
         let mut h = HeaderMap::new();
-        h.insert(header::IF_NONE_MATCH, HeaderValue::from_static("\"abc123\""));
+        h.insert(
+            header::IF_NONE_MATCH,
+            HeaderValue::from_static("\"abc123\""),
+        );
         assert!(if_none_match_hit(&h, "\"abc123\""));
         assert!(!if_none_match_hit(&h, "\"def456\""));
 

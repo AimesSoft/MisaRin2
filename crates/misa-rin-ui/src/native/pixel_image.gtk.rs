@@ -81,10 +81,18 @@ impl PixelImageState {
         true
     }
 
-    fn ensure_surface(&mut self, phys_w: i32, phys_h: i32, scale: i32) -> Option<&cairo::ImageSurface> {
+    fn ensure_surface(
+        &mut self,
+        phys_w: i32,
+        phys_h: i32,
+        scale: i32,
+    ) -> Option<&cairo::ImageSurface> {
         let src_w = self.src_w as usize;
         let src_h = self.src_h as usize;
-        if src_w == 0 || src_h == 0 || self.src_rgba.len() < src_w.saturating_mul(src_h).saturating_mul(4) {
+        if src_w == 0
+            || src_h == 0
+            || self.src_rgba.len() < src_w.saturating_mul(src_h).saturating_mul(4)
+        {
             self.surface = None;
             return None;
         }
@@ -144,46 +152,47 @@ impl PixelImageState {
                 let cy = ly / cell;
 
                 for (lx, &sx) in sx_table.iter().enumerate() {
-                    let argb: u32 = if row_is_border || (draw_border && (lx == 0 || lx == dst_w - 1)) {
-                        BORDER_PX
-                    } else {
-                        let s_off = src_row_off + sx * 4;
-                        let r = self.src_rgba[s_off] as u32;
-                        let g = self.src_rgba[s_off + 1] as u32;
-                        let b = self.src_rgba[s_off + 2] as u32;
-                        let a = self.src_rgba[s_off + 3] as u32;
-
-                        if a == 255 {
-                            (255u32 << 24) | (r << 16) | (g << 8) | b
-                        } else if a == 0 {
-                            if checker {
-                                if (((lx / cell) + cy) & 1) == 0 {
-                                    LIGHT_PX
-                                } else {
-                                    DARK_PX
-                                }
-                            } else {
-                                0u32
-                            }
-                        } else if checker {
-                            let even = (((lx / cell) + cy) & 1) == 0;
-                            let (bg_r, bg_g, bg_b) = if even {
-                                (252u32, 252u32, 252u32)
-                            } else {
-                                (200u32, 200u32, 206u32)
-                            };
-                            let inv_a = 255u32 - a;
-                            let out_r = (r * a + bg_r * inv_a + 127) / 255;
-                            let out_g = (g * a + bg_g * inv_a + 127) / 255;
-                            let out_b = (b * a + bg_b * inv_a + 127) / 255;
-                            (255u32 << 24) | (out_r << 16) | (out_g << 8) | out_b
+                    let argb: u32 =
+                        if row_is_border || (draw_border && (lx == 0 || lx == dst_w - 1)) {
+                            BORDER_PX
                         } else {
-                            let out_r = (r * a + 127) / 255;
-                            let out_g = (g * a + 127) / 255;
-                            let out_b = (b * a + 127) / 255;
-                            (a << 24) | (out_r << 16) | (out_g << 8) | out_b
-                        }
-                    };
+                            let s_off = src_row_off + sx * 4;
+                            let r = self.src_rgba[s_off] as u32;
+                            let g = self.src_rgba[s_off + 1] as u32;
+                            let b = self.src_rgba[s_off + 2] as u32;
+                            let a = self.src_rgba[s_off + 3] as u32;
+
+                            if a == 255 {
+                                (255u32 << 24) | (r << 16) | (g << 8) | b
+                            } else if a == 0 {
+                                if checker {
+                                    if (((lx / cell) + cy) & 1) == 0 {
+                                        LIGHT_PX
+                                    } else {
+                                        DARK_PX
+                                    }
+                                } else {
+                                    0u32
+                                }
+                            } else if checker {
+                                let even = (((lx / cell) + cy) & 1) == 0;
+                                let (bg_r, bg_g, bg_b) = if even {
+                                    (252u32, 252u32, 252u32)
+                                } else {
+                                    (200u32, 200u32, 206u32)
+                                };
+                                let inv_a = 255u32 - a;
+                                let out_r = (r * a + bg_r * inv_a + 127) / 255;
+                                let out_g = (g * a + bg_g * inv_a + 127) / 255;
+                                let out_b = (b * a + bg_b * inv_a + 127) / 255;
+                                (255u32 << 24) | (out_r << 16) | (out_g << 8) | out_b
+                            } else {
+                                let out_r = (r * a + 127) / 255;
+                                let out_g = (g * a + 127) / 255;
+                                let out_b = (b * a + 127) / 255;
+                                (a << 24) | (out_r << 16) | (out_g << 8) | out_b
+                            }
+                        };
 
                     let d_off = dst_row_off + lx * 4;
                     data[d_off..d_off + 4].copy_from_slice(&argb.to_ne_bytes());

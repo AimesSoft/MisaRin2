@@ -575,11 +575,17 @@ impl CurveEditorState {
             let gx = (pl + frac * pw).floor() as f32;
             let gy = (pt + frac * ph).floor() as f32;
             window.paint_quad(fill(
-                Bounds::new(point(px(ox + gx), px(oy + pt as f32)), size(px(1.0), px(ph as f32))),
+                Bounds::new(
+                    point(px(ox + gx), px(oy + pt as f32)),
+                    size(px(1.0), px(ph as f32)),
+                ),
                 line_col,
             ));
             window.paint_quad(fill(
-                Bounds::new(point(px(ox + pl as f32), px(oy + gy)), size(px(pw as f32), px(1.0))),
+                Bounds::new(
+                    point(px(ox + pl as f32), px(oy + gy)),
+                    size(px(pw as f32), px(1.0)),
+                ),
                 line_col,
             ));
         }
@@ -589,7 +595,12 @@ impl CurveEditorState {
                 point(px(ox + pl as f32), px(oy + pt as f32)),
                 size(px(pw.max(1.0) as f32), px(ph.max(1.0) as f32)),
             ),
-            rgba_f(grid_rgb, grid_rgb, grid_rgb, if self.is_dark { 0.18 } else { 0.16 }),
+            rgba_f(
+                grid_rgb,
+                grid_rgb,
+                grid_rgb,
+                if self.is_dark { 0.18 } else { 0.16 },
+            ),
             BorderStyle::Solid,
         ));
 
@@ -652,12 +663,13 @@ impl CurveEditorState {
             }
 
             // Highlighted curve stroke
-            let mut stroke_b = PathBuilder::default().with_style(PathStyle::Stroke(StrokeOptions {
-                line_width: 2.2,
-                line_cap: LineCap::Round,
-                line_join: LineJoin::Round,
-                ..Default::default()
-            }));
+            let mut stroke_b =
+                PathBuilder::default().with_style(PathStyle::Stroke(StrokeOptions {
+                    line_width: 2.2,
+                    line_cap: LineCap::Round,
+                    line_join: LineJoin::Round,
+                    ..Default::default()
+                }));
             stroke_b.move_to(point(px(first_x), px(first_y)));
             for &(sx, sy) in &samples[1..] {
                 stroke_b.line_to(point(
@@ -825,7 +837,8 @@ pub fn render(props: Props, actions: Actions, theme: Theme) -> impl IntoElement 
         st.panel_bg = if theme.surface.a > 0.01 {
             theme.surface
         } else if theme.dark {
-            let rv = (((native_bridge::dark_ruler_bg_rgb() & 0xFF) as f32) + 8.0).min(255.0) / 255.0;
+            let rv =
+                (((native_bridge::dark_ruler_bg_rgb() & 0xFF) as f32) + 8.0).min(255.0) / 255.0;
             rgba_f(rv, rv, rv, 1.0)
         } else {
             rgba_f(244.0 / 255.0, 244.0 / 255.0, 246.0 / 255.0, 1.0)

@@ -270,7 +270,12 @@ impl ColorWheelState {
         }
         cr.set_source_rgba(1.0, 1.0, 1.0, if self.is_dark { 0.16 } else { 0.24 });
         cr.set_line_width(1.0);
-        cr.rectangle(g.sv_left + 0.5, g.sv_top + 0.5, g.sv_side - 1.0, g.sv_side - 1.0);
+        cr.rectangle(
+            g.sv_left + 0.5,
+            g.sv_top + 0.5,
+            g.sv_side - 1.0,
+            g.sv_side - 1.0,
+        );
         let _ = cr.stroke();
 
         // 4. Outer Hue Ring Cursor

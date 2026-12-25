@@ -85,7 +85,11 @@ struct SwitchTooltipView {
 }
 
 impl gpui::Render for SwitchTooltipView {
-    fn render(&mut self, _window: &mut gpui::Window, _cx: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
+    fn render(
+        &mut self,
+        _window: &mut gpui::Window,
+        _cx: &mut gpui::Context<Self>,
+    ) -> impl gpui::IntoElement {
         let bg = self.theme.surface;
         gpui::div()
             .occlude()
@@ -145,8 +149,7 @@ fn paint_stroke_preview(
             (17.0 - 6.0 * u, 1.5 * (1.0 - t) + 3.5 * t * env)
         } else {
             (
-                14.0 - 3.9 * (2.0 * PI * u).sin()
-                    + 2.55 * (1.0 - t) * env * (9.0 * PI * u).sin(),
+                14.0 - 3.9 * (2.0 * PI * u).sin() + 2.55 * (1.0 - t) * env * (9.0 * PI * u).sin(),
                 0.5 + 1.1 * env * (0.65 + 0.35 * t),
             )
         };
@@ -255,7 +258,8 @@ fn stroke_switch(
         .tooltip(move |_, cx| {
             let title = title.clone();
             let hint = hint.clone();
-            cx.new(move |_| SwitchTooltipView { title, hint, theme }).into()
+            cx.new(move |_| SwitchTooltipView { title, hint, theme })
+                .into()
         })
         .child(preview_canvas)
         .child(

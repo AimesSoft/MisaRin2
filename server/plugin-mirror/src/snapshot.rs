@@ -248,10 +248,7 @@ pub fn collect_explicit_plugin_refs(index_val: &serde_json::Value) -> BTreeSet<S
 /// `media/**`, `pack.json`, `brush_lang.json`). Explicitly excludes raw build/source assets such as
 /// `*.bundle`, `<plugin_dir>/assets/**`, `brushes/*/brushes/**`, `brushes/*/tips/**`, and
 /// `brushes/*/patterns/**` unless explicitly referenced in `plugins.json`.
-pub fn is_distributable_snapshot_path(
-    clean_rel: &str,
-    explicit_refs: &BTreeSet<String>,
-) -> bool {
+pub fn is_distributable_snapshot_path(clean_rel: &str, explicit_refs: &BTreeSet<String>) -> bool {
     if explicit_refs.contains(clean_rel) {
         return true;
     }
@@ -277,9 +274,7 @@ pub fn is_distributable_snapshot_path(
     {
         return false;
     }
-    if segs.len() >= 4
-        && segs[0] == "brushes"
-        && matches!(segs[2], "brushes" | "tips" | "patterns")
+    if segs.len() >= 4 && segs[0] == "brushes" && matches!(segs[2], "brushes" | "tips" | "patterns")
     {
         return false;
     }
@@ -397,9 +392,7 @@ pub fn mime_for_path(rel_path: &str) -> String {
         Some("js") | Some("mjs") => "application/javascript; charset=utf-8".to_string(),
         Some("css") => "text/css; charset=utf-8".to_string(),
         Some("msr") | Some("mrb") | Some("kpp") | Some("bundle") | Some("ase")
-        | Some("aseprite") => {
-            "application/octet-stream".to_string()
-        }
+        | Some("aseprite") => "application/octet-stream".to_string(),
         _ => mime_guess::from_path(rel_path)
             .first_or_octet_stream()
             .essence_str()
@@ -490,8 +483,8 @@ pub fn build_snapshot_in_dir(
         return Err("snapshot validation failed: missing plugins.json".to_string());
     }
 
-    let plugins_json_raw = fs::read(&plugins_json_path)
-        .map_err(|e| format!("failed to read plugins.json: {e}"))?;
+    let plugins_json_raw =
+        fs::read(&plugins_json_path).map_err(|e| format!("failed to read plugins.json: {e}"))?;
     let index_val: serde_json::Value = serde_json::from_slice(&plugins_json_raw)
         .map_err(|e| format!("snapshot validation failed: invalid plugins.json: {e}"))?;
 
@@ -693,8 +686,7 @@ pub fn activate_release_atomic(
     mut snapshot: Snapshot,
 ) -> Result<Snapshot, String> {
     let releases_dir = data_dir.join("releases");
-    fs::create_dir_all(&releases_dir)
-        .map_err(|e| format!("failed to create releases dir: {e}"))?;
+    fs::create_dir_all(&releases_dir).map_err(|e| format!("failed to create releases dir: {e}"))?;
 
     let safe_rev: String = snapshot
         .revision
@@ -783,8 +775,8 @@ pub fn prune_stale_blobs(data_dir: &Path) -> Result<usize, String> {
     let mut referenced_shas: HashSet<String> = HashSet::new();
 
     if releases_dir.is_dir() {
-        let release_entries = fs::read_dir(&releases_dir)
-            .map_err(|e| format!("failed to read releases dir: {e}"))?;
+        let release_entries =
+            fs::read_dir(&releases_dir).map_err(|e| format!("failed to read releases dir: {e}"))?;
         for entry in release_entries.flatten() {
             let path = entry.path();
             let Some(name) = entry.file_name().to_str().map(str::to_string) else {
@@ -859,8 +851,8 @@ pub fn prune_stale_blobs(data_dir: &Path) -> Result<usize, String> {
 }
 
 fn prune_old_releases(releases_dir: &Path, active_name: &str, keep: usize) -> Result<(), String> {
-    let entries = fs::read_dir(releases_dir)
-        .map_err(|e| format!("failed to read releases dir: {e}"))?;
+    let entries =
+        fs::read_dir(releases_dir).map_err(|e| format!("failed to read releases dir: {e}"))?;
 
     let mut dirs: Vec<(String, SystemTime, PathBuf)> = Vec::new();
     for entry in entries.flatten() {
@@ -959,7 +951,10 @@ mod tests {
 
     #[test]
     fn sanitize_paths_blocks_traversal_and_hidden_and_tools() {
-        assert_eq!(sanitize_repo_rel_path("plugins.json").unwrap(), "plugins.json");
+        assert_eq!(
+            sanitize_repo_rel_path("plugins.json").unwrap(),
+            "plugins.json"
+        );
         assert_eq!(
             sanitize_repo_rel_path("plugins/anime-pose-3d/icon.svg").unwrap(),
             "plugins/anime-pose-3d/icon.svg"
@@ -1008,8 +1003,7 @@ mod tests {
             Some("brushes/classic/icon.png")
         );
         assert_eq!(
-            resolve_icon_rel_path("plugins/anime-pose-3d", "/shared/custom.png", &files)
-                .as_deref(),
+            resolve_icon_rel_path("plugins/anime-pose-3d", "/shared/custom.png", &files).as_deref(),
             Some("shared/custom.png")
         );
     }

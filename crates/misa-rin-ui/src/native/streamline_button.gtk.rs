@@ -62,18 +62,40 @@ pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widg
         }
     });
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    row.append(&stroke_switch(props.clone(), actions.clone(), theme.clone(), false));
+    row.append(&stroke_switch(
+        props.clone(),
+        actions.clone(),
+        theme.clone(),
+        false,
+    ));
     row.append(&stroke_switch(props, actions, theme, true));
     row
 }
 
-fn stroke_switch(props: Props, actions: Actions, theme: Theme, pressure: bool) -> gtk::ToggleButton {
+fn stroke_switch(
+    props: Props,
+    actions: Actions,
+    theme: Theme,
+    pressure: bool,
+) -> gtk::ToggleButton {
     let (width, checked, label, text, hint, set) = if pressure {
-        (130, props.virtual_pressure, props.virtual_pressure_label,
-         props.pressure_caption, props.pressure_hint, actions.set_virtual_pressure)
+        (
+            130,
+            props.virtual_pressure,
+            props.virtual_pressure_label,
+            props.pressure_caption,
+            props.pressure_hint,
+            actions.set_virtual_pressure,
+        )
     } else {
-        (106, props.pen_streamline, props.pen_streamline_label,
-         props.caption, props.hint, actions.set_pen_streamline)
+        (
+            106,
+            props.pen_streamline,
+            props.pen_streamline_label,
+            props.caption,
+            props.hint,
+            actions.set_pen_streamline,
+        )
     };
     let button = gtk::ToggleButton::new();
     button.add_css_class("misa-streamline");
@@ -136,7 +158,11 @@ fn stroke_switch(props: Props, actions: Actions, theme: Theme, pressure: bool) -
         area.set_draw_func(move |view, cr, w, height| {
             // The button owns the one-pixel border.
             cr.translate((w as f64 - width) / 2.0, (height as f64 - 28.0) / 2.0);
-            source(cr, theme.text_primary(view.upcast_ref()), 0.68 + 0.32 * progress.get());
+            source(
+                cr,
+                theme.text_primary(view.upcast_ref()),
+                0.68 + 0.32 * progress.get(),
+            );
             stroke(cr, progress.get(), pressure, width);
             source(cr, theme.border(view.upcast_ref()), 1.0);
             cr.rectangle(width - 24.0, 5.0, 1.0, 18.0);

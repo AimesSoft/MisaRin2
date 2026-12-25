@@ -222,7 +222,8 @@ pub fn render(props: Props, actions: Actions, theme: Theme) -> impl gpui::IntoEl
         .tooltip(move |_, cx| {
             let title = title.clone();
             let hint = hint.clone();
-            cx.new(move |_| SwitchTooltipView { title, hint, theme }).into()
+            cx.new(move |_| SwitchTooltipView { title, hint, theme })
+                .into()
         })
         .child(preview_canvas)
         .child(

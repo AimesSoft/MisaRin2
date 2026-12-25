@@ -522,7 +522,10 @@ impl LabState {
         window.paint_quad(outline(
             Bounds::new(
                 point(px(ox + pl.floor() as f32), px(oy + pt.floor() as f32)),
-                size(px(pw.floor().max(1.0) as f32), px(ph.floor().max(1.0) as f32)),
+                size(
+                    px(pw.floor().max(1.0) as f32),
+                    px(ph.floor().max(1.0) as f32),
+                ),
             ),
             pal.control_border.solid(),
             BorderStyle::Solid,
@@ -598,7 +601,8 @@ impl LabState {
                 hx,
                 hy,
                 halo_r,
-                pal.accent.rgba(if self.dragging_curve { 0.18 } else { 0.11 }),
+                pal.accent
+                    .rgba(if self.dragging_curve { 0.18 } else { 0.11 }),
             );
         }
         let handle_r: f32 = 6.5;
@@ -634,34 +638,35 @@ impl LabState {
 
         // Minimal ASCII monospace axis ticks
         let tick_color: Hsla = pal.text_muted.solid().into();
-        let draw_tick = |window: &mut Window, cx: &mut gpui::App, label: &str, x: f32, y: f32, align: u8| {
-            let run = TextRun {
-                len: label.len(),
-                font: font(MONOSPACE_FONT),
-                color: tick_color,
-                ..Default::default()
+        let draw_tick =
+            |window: &mut Window, cx: &mut gpui::App, label: &str, x: f32, y: f32, align: u8| {
+                let run = TextRun {
+                    len: label.len(),
+                    font: font(MONOSPACE_FONT),
+                    color: tick_color,
+                    ..Default::default()
+                };
+                let shaped = window.text_system().shape_line(
+                    SharedString::from(label.to_string()),
+                    px(10.0),
+                    &[run],
+                    None,
+                );
+                let tw = f32::from(shaped.width());
+                let dx = match align {
+                    2 => x - tw,
+                    1 => x - tw * 0.5,
+                    _ => x,
+                };
+                let _ = shaped.paint(
+                    point(px(dx), px(y - 6.0)),
+                    px(12.0),
+                    TextAlign::Left,
+                    None,
+                    window,
+                    cx,
+                );
             };
-            let shaped = window.text_system().shape_line(
-                SharedString::from(label.to_string()),
-                px(10.0),
-                &[run],
-                None,
-            );
-            let tw = f32::from(shaped.width());
-            let dx = match align {
-                2 => x - tw,
-                1 => x - tw * 0.5,
-                _ => x,
-            };
-            let _ = shaped.paint(
-                point(px(dx), px(y - 6.0)),
-                px(12.0),
-                TextAlign::Left,
-                None,
-                window,
-                cx,
-            );
-        };
         draw_tick(window, cx, "0", ox + (pl - 5.0) as f32, oy + pb as f32, 2);
         draw_tick(
             window,
@@ -820,7 +825,11 @@ impl LabState {
         let pal = self.pal;
 
         window.paint_quad(fill(bounds, pal.surface_canvas.solid()));
-        window.paint_quad(outline(bounds, pal.control_border.solid(), BorderStyle::Solid));
+        window.paint_quad(outline(
+            bounds,
+            pal.control_border.solid(),
+            BorderStyle::Solid,
+        ));
 
         let inner_w = (w - 4.0).max(1.0);
         let raw_w = inner_w * clamp01(self.tel_raw) as f32;
@@ -970,156 +979,171 @@ pub fn render(props: Props, actions: Actions, theme: Theme) -> impl IntoElement 
     let curve_canvas = {
         let st_curve = Rc::clone(&state);
         let set_gamma = Rc::clone(&actions.set_curve_gamma);
-        div().flex_1().w_full().min_h(px(0.0)).overflow_hidden().child(
-            canvas(
-                move |bounds, window, _cx| window.insert_hitbox(bounds, HitboxBehavior::Normal),
-                move |bounds, hitbox, window, cx| {
-                    let vw = f32::from(bounds.size.width).max(1.0) as f64;
-                    let vh = f32::from(bounds.size.height).max(1.0) as f64;
-                    let ox = f32::from(bounds.origin.x);
-                    let oy = f32::from(bounds.origin.y);
+        div()
+            .flex_1()
+            .w_full()
+            .min_h(px(0.0))
+            .overflow_hidden()
+            .child(
+                canvas(
+                    move |bounds, window, _cx| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+                    move |bounds, hitbox, window, cx| {
+                        let vw = f32::from(bounds.size.width).max(1.0) as f64;
+                        let vh = f32::from(bounds.size.height).max(1.0) as f64;
+                        let ox = f32::from(bounds.origin.x);
+                        let oy = f32::from(bounds.origin.y);
 
-                    let dragging = st_curve.borrow().dragging_curve;
-                    let cursor = if dragging {
-                        CursorStyle::ClosedHand
-                    } else {
-                        CursorStyle::Crosshair
-                    };
-                    window.set_cursor_style(cursor, &hitbox);
-                    if dragging {
-                        window.set_window_cursor_style(CursorStyle::ClosedHand);
-                    }
+                        let dragging = st_curve.borrow().dragging_curve;
+                        let cursor = if dragging {
+                            CursorStyle::ClosedHand
+                        } else {
+                            CursorStyle::Crosshair
+                        };
+                        window.set_cursor_style(cursor, &hitbox);
+                        if dragging {
+                            window.set_window_cursor_style(CursorStyle::ClosedHand);
+                        }
 
-                    window.with_content_mask(Some(ContentMask { bounds }), |window| {
-                        st_curve.borrow().paint_curve(bounds, window, cx);
-                    });
-
-                    // Left press on curve plot -> start gamma drag
-                    {
-                        let st_down = Rc::clone(&st_curve);
-                        let hb = hitbox.clone();
-                        let set_g = Rc::clone(&set_gamma);
-                        window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
-                            if phase != DispatchPhase::Bubble
-                                || event.button != MouseButton::Left
-                                || !hb.is_hovered(window)
-                            {
-                                return;
-                            }
-                            let sx = (f32::from(event.position.x) - ox) as f64;
-                            let sy = (f32::from(event.position.y) - oy) as f64;
-                            let dispatch = {
-                                let mut st = st_down.borrow_mut();
-                                st.dragging_curve = true;
-                                let g = LabState::gamma_from_point(sx, sy, vw, vh);
-                                st.prepare_gamma_dispatch(g, false)
-                            };
-                            if let Some(g) = dispatch {
-                                (set_g)(g);
-                            }
-                            cx.stop_propagation();
-                            window.refresh();
+                        window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                            st_curve.borrow().paint_curve(bounds, window, cx);
                         });
-                    }
 
-                    // Global move: drag curve gamma or update hover halo
-                    {
-                        let st_move = Rc::clone(&st_curve);
-                        let hb = hitbox.clone();
-                        let set_g = Rc::clone(&set_gamma);
-                        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
-                            if phase != DispatchPhase::Bubble {
-                                return;
-                            }
-                            let dragging = st_move.borrow().dragging_curve;
-                            if dragging {
-                                let x = (f32::from(event.position.x) - ox) as f64;
-                                let y = (f32::from(event.position.y) - oy) as f64;
+                        // Left press on curve plot -> start gamma drag
+                        {
+                            let st_down = Rc::clone(&st_curve);
+                            let hb = hitbox.clone();
+                            let set_g = Rc::clone(&set_gamma);
+                            window.on_mouse_event(
+                                move |event: &MouseDownEvent, phase, window, cx| {
+                                    if phase != DispatchPhase::Bubble
+                                        || event.button != MouseButton::Left
+                                        || !hb.is_hovered(window)
+                                    {
+                                        return;
+                                    }
+                                    let sx = (f32::from(event.position.x) - ox) as f64;
+                                    let sy = (f32::from(event.position.y) - oy) as f64;
+                                    let dispatch = {
+                                        let mut st = st_down.borrow_mut();
+                                        st.dragging_curve = true;
+                                        let g = LabState::gamma_from_point(sx, sy, vw, vh);
+                                        st.prepare_gamma_dispatch(g, false)
+                                    };
+                                    if let Some(g) = dispatch {
+                                        (set_g)(g);
+                                    }
+                                    cx.stop_propagation();
+                                    window.refresh();
+                                },
+                            );
+                        }
+
+                        // Global move: drag curve gamma or update hover halo
+                        {
+                            let st_move = Rc::clone(&st_curve);
+                            let hb = hitbox.clone();
+                            let set_g = Rc::clone(&set_gamma);
+                            window.on_mouse_event(
+                                move |event: &MouseMoveEvent, phase, window, cx| {
+                                    if phase != DispatchPhase::Bubble {
+                                        return;
+                                    }
+                                    let dragging = st_move.borrow().dragging_curve;
+                                    if dragging {
+                                        let x = (f32::from(event.position.x) - ox) as f64;
+                                        let y = (f32::from(event.position.y) - oy) as f64;
+                                        let dispatch = {
+                                            let mut st = st_move.borrow_mut();
+                                            let g = LabState::gamma_from_point(x, y, vw, vh);
+                                            st.prepare_gamma_dispatch(g, false)
+                                        };
+                                        if let Some(g) = dispatch {
+                                            (set_g)(g);
+                                        }
+                                        cx.stop_propagation();
+                                        window.refresh();
+                                        return;
+                                    }
+                                    let hovered = hb.is_hovered(window);
+                                    let changed = {
+                                        let mut st = st_move.borrow_mut();
+                                        let diff = st.hovering_curve != hovered;
+                                        st.hovering_curve = hovered;
+                                        diff
+                                    };
+                                    if changed {
+                                        window.refresh();
+                                    }
+                                },
+                            );
+                        }
+
+                        // Global mouse up: force commit final gamma
+                        {
+                            let st_up = Rc::clone(&st_curve);
+                            let set_g = Rc::clone(&set_gamma);
+                            window.on_mouse_event(
+                                move |event: &MouseUpEvent, phase, window, cx| {
+                                    if phase != DispatchPhase::Bubble
+                                        || event.button != MouseButton::Left
+                                    {
+                                        return;
+                                    }
+                                    let dispatch = {
+                                        let mut st = st_up.borrow_mut();
+                                        if !st.dragging_curve {
+                                            return;
+                                        }
+                                        st.dragging_curve = false;
+                                        let x = (f32::from(event.position.x) - ox) as f64;
+                                        let y = (f32::from(event.position.y) - oy) as f64;
+                                        let g = LabState::gamma_from_point(x, y, vw, vh);
+                                        st.prepare_gamma_dispatch(g, true)
+                                    };
+                                    if let Some(g) = dispatch {
+                                        (set_g)(g);
+                                    }
+                                    cx.stop_propagation();
+                                    window.refresh();
+                                },
+                            );
+                        }
+
+                        // Scroll wheel fine-tunes gamma by +/- 0.05
+                        {
+                            let st_scroll = Rc::clone(&st_curve);
+                            let hb = hitbox.clone();
+                            let set_g = Rc::clone(&set_gamma);
+                            window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
+                                if phase != DispatchPhase::Bubble
+                                    || !hb.should_handle_scroll(window)
+                                {
+                                    return;
+                                }
+                                let scroll_y = match event.delta {
+                                    ScrollDelta::Lines(delta) => delta.y as f64,
+                                    ScrollDelta::Pixels(delta) => f32::from(delta.y) as f64 / 24.0,
+                                };
+                                if !scroll_y.is_finite() || scroll_y.abs() <= 1e-6 {
+                                    return;
+                                }
+                                let step = if scroll_y > 0.0 { -0.05 } else { 0.05 };
                                 let dispatch = {
-                                    let mut st = st_move.borrow_mut();
-                                    let g = LabState::gamma_from_point(x, y, vw, vh);
-                                    st.prepare_gamma_dispatch(g, false)
+                                    let mut st = st_scroll.borrow_mut();
+                                    let next = st.gamma + step;
+                                    st.prepare_gamma_dispatch(next, true)
                                 };
                                 if let Some(g) = dispatch {
                                     (set_g)(g);
                                 }
                                 cx.stop_propagation();
                                 window.refresh();
-                                return;
-                            }
-                            let hovered = hb.is_hovered(window);
-                            let changed = {
-                                let mut st = st_move.borrow_mut();
-                                let diff = st.hovering_curve != hovered;
-                                st.hovering_curve = hovered;
-                                diff
-                            };
-                            if changed {
-                                window.refresh();
-                            }
-                        });
-                    }
-
-                    // Global mouse up: force commit final gamma
-                    {
-                        let st_up = Rc::clone(&st_curve);
-                        let set_g = Rc::clone(&set_gamma);
-                        window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
-                            if phase != DispatchPhase::Bubble || event.button != MouseButton::Left {
-                                return;
-                            }
-                            let dispatch = {
-                                let mut st = st_up.borrow_mut();
-                                if !st.dragging_curve {
-                                    return;
-                                }
-                                st.dragging_curve = false;
-                                let x = (f32::from(event.position.x) - ox) as f64;
-                                let y = (f32::from(event.position.y) - oy) as f64;
-                                let g = LabState::gamma_from_point(x, y, vw, vh);
-                                st.prepare_gamma_dispatch(g, true)
-                            };
-                            if let Some(g) = dispatch {
-                                (set_g)(g);
-                            }
-                            cx.stop_propagation();
-                            window.refresh();
-                        });
-                    }
-
-                    // Scroll wheel fine-tunes gamma by +/- 0.05
-                    {
-                        let st_scroll = Rc::clone(&st_curve);
-                        let hb = hitbox.clone();
-                        let set_g = Rc::clone(&set_gamma);
-                        window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
-                            if phase != DispatchPhase::Bubble || !hb.should_handle_scroll(window) {
-                                return;
-                            }
-                            let scroll_y = match event.delta {
-                                ScrollDelta::Lines(delta) => delta.y as f64,
-                                ScrollDelta::Pixels(delta) => f32::from(delta.y) as f64 / 24.0,
-                            };
-                            if !scroll_y.is_finite() || scroll_y.abs() <= 1e-6 {
-                                return;
-                            }
-                            let step = if scroll_y > 0.0 { -0.05 } else { 0.05 };
-                            let dispatch = {
-                                let mut st = st_scroll.borrow_mut();
-                                let next = st.gamma + step;
-                                st.prepare_gamma_dispatch(next, true)
-                            };
-                            if let Some(g) = dispatch {
-                                (set_g)(g);
-                            }
-                            cx.stop_propagation();
-                            window.refresh();
-                        });
-                    }
-                },
+                            });
+                        }
+                    },
+                )
+                .size_full(),
             )
-            .size_full(),
-        )
     };
 
     // --- LEFT FOOTER PRESET BAR ---
@@ -1350,190 +1374,220 @@ pub fn render(props: Props, actions: Actions, theme: Theme) -> impl IntoElement 
     let paper_canvas = {
         let st_paper = Rc::clone(&state);
         let set_diag = Rc::clone(&actions.set_diag_entry);
-        div().flex_1().w_full().min_h(px(0.0)).overflow_hidden().child(
-            canvas(
-                move |bounds, window, _cx| window.insert_hitbox(bounds, HitboxBehavior::Normal),
-                move |bounds, hitbox, window, _cx| {
-                    let vw = f32::from(bounds.size.width).max(1.0) as f64;
-                    let vh = f32::from(bounds.size.height).max(1.0) as f64;
-                    let ox = f32::from(bounds.origin.x);
-                    let oy = f32::from(bounds.origin.y);
+        div()
+            .flex_1()
+            .w_full()
+            .min_h(px(0.0))
+            .overflow_hidden()
+            .child(
+                canvas(
+                    move |bounds, window, _cx| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+                    move |bounds, hitbox, window, _cx| {
+                        let vw = f32::from(bounds.size.width).max(1.0) as f64;
+                        let vh = f32::from(bounds.size.height).max(1.0) as f64;
+                        let ox = f32::from(bounds.origin.x);
+                        let oy = f32::from(bounds.origin.y);
 
-                    window.set_cursor_style(CursorStyle::Crosshair, &hitbox);
-                    if st_paper.borrow().mouse_active {
-                        window.set_window_cursor_style(CursorStyle::Crosshair);
-                    }
+                        window.set_cursor_style(CursorStyle::Crosshair, &hitbox);
+                        if st_paper.borrow().mouse_active {
+                            window.set_window_cursor_style(CursorStyle::Crosshair);
+                        }
 
-                    window.with_content_mask(Some(ContentMask { bounds }), |window| {
-                        st_paper.borrow().paint_paper(bounds, window);
-                    });
-
-                    // Mouse down: begin test stroke & emit diagnostic DOWN entry
-                    {
-                        let st_down = Rc::clone(&st_paper);
-                        let hb = hitbox.clone();
-                        let diag_cb = Rc::clone(&set_diag);
-                        window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
-                            if phase != DispatchPhase::Bubble
-                                || event.button != MouseButton::Left
-                                || !hb.is_hovered(window)
-                            {
-                                return;
-                            }
-                            let sx = (f32::from(event.position.x) - ox) as f64;
-                            let sy = (f32::from(event.position.y) - oy) as f64;
-                            let diag = {
-                                let mut st = st_down.borrow_mut();
-                                let now = Instant::now();
-                                st.mouse_active = true;
-                                st.stroke_start = Some(now);
-                                st.last_point_time = Some(now);
-                                st.last_paper_pos = (sx, sy);
-                                st.sim_smooth_pressure = 0.16;
-                                let raw = if !st.pressure_enabled && !st.simulate_pressure {
-                                    1.0
-                                } else {
-                                    0.18
-                                };
-                                let tilt_deg = 0.0;
-                                let mapped = map_pressure(raw, st.gamma, st.pressure_enabled);
-                                let nib = st.selected_nib;
-                                st.strokes.push(Stroke {
-                                    nib,
-                                    is_demo: false,
-                                    points: vec![StrokePoint {
-                                        nx: (sx / vw).clamp(0.0, 1.0),
-                                        ny: (sy / vh).clamp(0.0, 1.0),
-                                        raw,
-                                        tilt_deg,
-                                    }],
-                                });
-                                st.active_stroke = Some(st.strokes.len() - 1);
-                                st.peak_raw = raw;
-                                st.peak_tilt_deg = tilt_deg;
-                                st.live_tracking = Some((raw, mapped));
-                                st.recompute_telemetry(raw, tilt_deg);
-                                LabState::diag_string("DOWN", sx, sy, raw, mapped, tilt_deg)
-                            };
-                            (diag_cb)(diag);
-                            cx.stop_propagation();
-                            window.refresh();
+                        window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                            st_paper.borrow().paint_paper(bounds, window);
                         });
-                    }
 
-                    // Global mouse move: compute velocity-simulated pressure & link live curve dot
-                    {
-                        let st_move = Rc::clone(&st_paper);
-                        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
-                            if phase != DispatchPhase::Bubble {
-                                return;
-                            }
-                            let updated = {
-                                let mut st = st_move.borrow_mut();
-                                if !st.mouse_active {
-                                    false
-                                } else if let Some(idx) = st.active_stroke {
-                                    let x = (f32::from(event.position.x) - ox) as f64;
-                                    let y = (f32::from(event.position.y) - oy) as f64;
-                                    let dist =
-                                        (x - st.last_paper_pos.0).hypot(y - st.last_paper_pos.1);
-                                    if dist < 1.2 {
-                                        false
-                                    } else {
+                        // Mouse down: begin test stroke & emit diagnostic DOWN entry
+                        {
+                            let st_down = Rc::clone(&st_paper);
+                            let hb = hitbox.clone();
+                            let diag_cb = Rc::clone(&set_diag);
+                            window.on_mouse_event(
+                                move |event: &MouseDownEvent, phase, window, cx| {
+                                    if phase != DispatchPhase::Bubble
+                                        || event.button != MouseButton::Left
+                                        || !hb.is_hovered(window)
+                                    {
+                                        return;
+                                    }
+                                    let sx = (f32::from(event.position.x) - ox) as f64;
+                                    let sy = (f32::from(event.position.y) - oy) as f64;
+                                    let diag = {
+                                        let mut st = st_down.borrow_mut();
                                         let now = Instant::now();
-                                        let dt_ms = st
-                                            .last_point_time
-                                            .map(|t| now.duration_since(t).as_secs_f64() * 1000.0)
-                                            .unwrap_or(8.0);
-                                        let tilt_deg = 0.0;
+                                        st.mouse_active = true;
+                                        st.stroke_start = Some(now);
+                                        st.last_point_time = Some(now);
+                                        st.last_paper_pos = (sx, sy);
+                                        st.sim_smooth_pressure = 0.16;
                                         let raw = if !st.pressure_enabled && !st.simulate_pressure {
                                             1.0
                                         } else {
-                                            let speed = dist / dt_ms.max(8.0);
-                                            let elapsed_ms = st
-                                                .stroke_start
-                                                .map(|t| {
-                                                    now.duration_since(t).as_secs_f64() * 1000.0
-                                                })
-                                                .unwrap_or(16.0);
-                                            let ramp_in = (elapsed_ms / 110.0).min(1.0);
-                                            let k = if st.simulate_pressure { 1.55 } else { 1.05 };
-                                            let speed_factor = (-speed * k).exp();
-                                            let target = ((0.18 + 0.78 * speed_factor)
-                                                * (0.35 + 0.65 * ramp_in))
-                                                .clamp(0.08, 0.96);
-                                            st.sim_smooth_pressure =
-                                                st.sim_smooth_pressure * 0.65 + target * 0.35;
-                                            st.sim_smooth_pressure
+                                            0.18
                                         };
+                                        let tilt_deg = 0.0;
                                         let mapped =
                                             map_pressure(raw, st.gamma, st.pressure_enabled);
-                                        if let Some(stroke) = st.strokes.get_mut(idx) {
-                                            stroke.points.push(StrokePoint {
-                                                nx: (x / vw).clamp(0.0, 1.0),
-                                                ny: (y / vh).clamp(0.0, 1.0),
+                                        let nib = st.selected_nib;
+                                        st.strokes.push(Stroke {
+                                            nib,
+                                            is_demo: false,
+                                            points: vec![StrokePoint {
+                                                nx: (sx / vw).clamp(0.0, 1.0),
+                                                ny: (sy / vh).clamp(0.0, 1.0),
                                                 raw,
                                                 tilt_deg,
-                                            });
-                                        }
-                                        if raw > st.peak_raw {
-                                            st.peak_raw = raw;
-                                            st.peak_tilt_deg = tilt_deg;
-                                        }
-                                        st.last_paper_pos = (x, y);
-                                        st.last_point_time = Some(now);
+                                            }],
+                                        });
+                                        st.active_stroke = Some(st.strokes.len() - 1);
+                                        st.peak_raw = raw;
+                                        st.peak_tilt_deg = tilt_deg;
                                         st.live_tracking = Some((raw, mapped));
                                         st.recompute_telemetry(raw, tilt_deg);
-                                        true
-                                    }
-                                } else {
-                                    false
-                                }
-                            };
-                            if updated {
-                                cx.stop_propagation();
-                                window.refresh();
-                            }
-                        });
-                    }
+                                        LabState::diag_string("DOWN", sx, sy, raw, mapped, tilt_deg)
+                                    };
+                                    (diag_cb)(diag);
+                                    cx.stop_propagation();
+                                    window.refresh();
+                                },
+                            );
+                        }
 
-                    // Global mouse up: finish stroke & emit diagnostic UP entry
-                    {
-                        let st_up = Rc::clone(&st_paper);
-                        let diag_cb = Rc::clone(&set_diag);
-                        window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
-                            if phase != DispatchPhase::Bubble || event.button != MouseButton::Left {
-                                return;
-                            }
-                            let diag = {
-                                let mut st = st_up.borrow_mut();
-                                if !st.mouse_active {
-                                    None
-                                } else {
-                                    let x = (f32::from(event.position.x) - ox) as f64;
-                                    let y = (f32::from(event.position.y) - oy) as f64;
-                                    st.mouse_active = false;
-                                    st.active_stroke = None;
-                                    st.live_tracking = None;
-                                    let peak_m =
-                                        map_pressure(st.peak_raw, st.gamma, st.pressure_enabled);
-                                    let pr = st.peak_raw;
-                                    let pt = st.peak_tilt_deg;
-                                    st.recompute_telemetry(pr, pt);
-                                    Some(LabState::diag_string("UP", x, y, pr, peak_m, pt))
-                                }
-                            };
-                            if let Some(d) = diag {
-                                (diag_cb)(d);
-                                cx.stop_propagation();
-                                window.refresh();
-                            }
-                        });
-                    }
-                },
+                        // Global mouse move: compute velocity-simulated pressure & link live curve dot
+                        {
+                            let st_move = Rc::clone(&st_paper);
+                            window.on_mouse_event(
+                                move |event: &MouseMoveEvent, phase, window, cx| {
+                                    if phase != DispatchPhase::Bubble {
+                                        return;
+                                    }
+                                    let updated = {
+                                        let mut st = st_move.borrow_mut();
+                                        if !st.mouse_active {
+                                            false
+                                        } else if let Some(idx) = st.active_stroke {
+                                            let x = (f32::from(event.position.x) - ox) as f64;
+                                            let y = (f32::from(event.position.y) - oy) as f64;
+                                            let dist = (x - st.last_paper_pos.0)
+                                                .hypot(y - st.last_paper_pos.1);
+                                            if dist < 1.2 {
+                                                false
+                                            } else {
+                                                let now = Instant::now();
+                                                let dt_ms = st
+                                                    .last_point_time
+                                                    .map(|t| {
+                                                        now.duration_since(t).as_secs_f64() * 1000.0
+                                                    })
+                                                    .unwrap_or(8.0);
+                                                let tilt_deg = 0.0;
+                                                let raw = if !st.pressure_enabled
+                                                    && !st.simulate_pressure
+                                                {
+                                                    1.0
+                                                } else {
+                                                    let speed = dist / dt_ms.max(8.0);
+                                                    let elapsed_ms = st
+                                                        .stroke_start
+                                                        .map(|t| {
+                                                            now.duration_since(t).as_secs_f64()
+                                                                * 1000.0
+                                                        })
+                                                        .unwrap_or(16.0);
+                                                    let ramp_in = (elapsed_ms / 110.0).min(1.0);
+                                                    let k = if st.simulate_pressure {
+                                                        1.55
+                                                    } else {
+                                                        1.05
+                                                    };
+                                                    let speed_factor = (-speed * k).exp();
+                                                    let target = ((0.18 + 0.78 * speed_factor)
+                                                        * (0.35 + 0.65 * ramp_in))
+                                                        .clamp(0.08, 0.96);
+                                                    st.sim_smooth_pressure = st.sim_smooth_pressure
+                                                        * 0.65
+                                                        + target * 0.35;
+                                                    st.sim_smooth_pressure
+                                                };
+                                                let mapped = map_pressure(
+                                                    raw,
+                                                    st.gamma,
+                                                    st.pressure_enabled,
+                                                );
+                                                if let Some(stroke) = st.strokes.get_mut(idx) {
+                                                    stroke.points.push(StrokePoint {
+                                                        nx: (x / vw).clamp(0.0, 1.0),
+                                                        ny: (y / vh).clamp(0.0, 1.0),
+                                                        raw,
+                                                        tilt_deg,
+                                                    });
+                                                }
+                                                if raw > st.peak_raw {
+                                                    st.peak_raw = raw;
+                                                    st.peak_tilt_deg = tilt_deg;
+                                                }
+                                                st.last_paper_pos = (x, y);
+                                                st.last_point_time = Some(now);
+                                                st.live_tracking = Some((raw, mapped));
+                                                st.recompute_telemetry(raw, tilt_deg);
+                                                true
+                                            }
+                                        } else {
+                                            false
+                                        }
+                                    };
+                                    if updated {
+                                        cx.stop_propagation();
+                                        window.refresh();
+                                    }
+                                },
+                            );
+                        }
+
+                        // Global mouse up: finish stroke & emit diagnostic UP entry
+                        {
+                            let st_up = Rc::clone(&st_paper);
+                            let diag_cb = Rc::clone(&set_diag);
+                            window.on_mouse_event(
+                                move |event: &MouseUpEvent, phase, window, cx| {
+                                    if phase != DispatchPhase::Bubble
+                                        || event.button != MouseButton::Left
+                                    {
+                                        return;
+                                    }
+                                    let diag = {
+                                        let mut st = st_up.borrow_mut();
+                                        if !st.mouse_active {
+                                            None
+                                        } else {
+                                            let x = (f32::from(event.position.x) - ox) as f64;
+                                            let y = (f32::from(event.position.y) - oy) as f64;
+                                            st.mouse_active = false;
+                                            st.active_stroke = None;
+                                            st.live_tracking = None;
+                                            let peak_m = map_pressure(
+                                                st.peak_raw,
+                                                st.gamma,
+                                                st.pressure_enabled,
+                                            );
+                                            let pr = st.peak_raw;
+                                            let pt = st.peak_tilt_deg;
+                                            st.recompute_telemetry(pr, pt);
+                                            Some(LabState::diag_string("UP", x, y, pr, peak_m, pt))
+                                        }
+                                    };
+                                    if let Some(d) = diag {
+                                        (diag_cb)(d);
+                                        cx.stop_propagation();
+                                        window.refresh();
+                                    }
+                                },
+                            );
+                        }
+                    },
+                )
+                .size_full(),
             )
-            .size_full(),
-        )
     };
 
     // --- RIGHT BOTTOM TELEMETRY BAR (DUAL-BAR METER + TELEMETRY TEXT) ---

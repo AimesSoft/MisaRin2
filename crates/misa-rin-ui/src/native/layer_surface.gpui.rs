@@ -47,7 +47,11 @@ struct LayerTooltipView {
 }
 
 impl gpui::Render for LayerTooltipView {
-    fn render(&mut self, _window: &mut gpui::Window, _cx: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
+    fn render(
+        &mut self,
+        _window: &mut gpui::Window,
+        _cx: &mut gpui::Context<Self>,
+    ) -> impl gpui::IntoElement {
         let bg = if self.theme.dark {
             gpui::rgba(0x232328f5)
         } else {
@@ -299,7 +303,11 @@ impl gpui::RenderOnce for LayerSurfaceView {
                         if ev.pressed_button != Some(gpui::MouseButton::Left) {
                             let had = drag.last_move_to >= 0;
                             mgr.drag.take();
-                            return if had { MoveAction::Cancel } else { MoveAction::None };
+                            return if had {
+                                MoveAction::Cancel
+                            } else {
+                                MoveAction::None
+                            };
                         }
                         let cur_y = f32::from(ev.position.y) as f64;
                         let dy = cur_y - drag.start_win_y;
@@ -335,8 +343,7 @@ impl gpui::RenderOnce for LayerSurfaceView {
                 let reorder_up = reorder_for_up.clone();
                 let select_row_up = select_row_for_up.clone();
                 window.on_mouse_event(move |ev: &gpui::MouseUpEvent, phase, window, _| {
-                    if phase != gpui::DispatchPhase::Capture
-                        || ev.button != gpui::MouseButton::Left
+                    if phase != gpui::DispatchPhase::Capture || ev.button != gpui::MouseButton::Left
                     {
                         return;
                     }
@@ -547,10 +554,7 @@ impl gpui::RenderOnce for LayerSurfaceView {
                             }
                             "c" if cmd_or_ctrl => {
                                 let text = MANAGER.with(|m| {
-                                    m.borrow()
-                                        .rename
-                                        .as_ref()
-                                        .map(|r| r.draft_text.clone())
+                                    m.borrow().rename.as_ref().map(|r| r.draft_text.clone())
                                 });
                                 if let Some(text) = text {
                                     cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
@@ -704,7 +708,8 @@ impl gpui::RenderOnce for LayerSurfaceView {
             .tooltip(move |_, cx| {
                 let title = tooltip_title.clone();
                 let hint = tooltip_hint.clone();
-                cx.new(move |_| LayerTooltipView { title, hint, theme }).into()
+                cx.new(move |_| LayerTooltipView { title, hint, theme })
+                    .into()
             })
             .child(interaction_layer)
             .children(rename_popover)

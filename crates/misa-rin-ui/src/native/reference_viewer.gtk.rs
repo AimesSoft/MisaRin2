@@ -172,11 +172,19 @@ impl ReferenceViewerState {
         })
     }
 
-    fn local_to_uv(&self, px: f64, py: f64, vw: f64, vh: f64, clamp_to_img: bool) -> Option<(f64, f64)> {
+    fn local_to_uv(
+        &self,
+        px: f64,
+        py: f64,
+        vw: f64,
+        vh: f64,
+        clamp_to_img: bool,
+    ) -> Option<(f64, f64)> {
         let dr = self.compute_draw_rect(vw, vh)?;
         let u = (px - dr.x) / dr.w;
         let v = (py - dr.y) / dr.h;
-        if !clamp_to_img && !(0.0..=1.0).contains(&u) || !clamp_to_img && !(0.0..=1.0).contains(&v) {
+        if !clamp_to_img && !(0.0..=1.0).contains(&u) || !clamp_to_img && !(0.0..=1.0).contains(&v)
+        {
             return None;
         }
         Some((u.clamp(0.0, 1.0), v.clamp(0.0, 1.0)))
@@ -209,7 +217,15 @@ impl ReferenceViewerState {
         );
     }
 
-    fn perform_eyedrop(&mut self, px: f64, py: f64, vw: f64, vh: f64, commit: bool, clamp_to_img: bool) -> bool {
+    fn perform_eyedrop(
+        &mut self,
+        px: f64,
+        py: f64,
+        vw: f64,
+        vh: f64,
+        commit: bool,
+        clamp_to_img: bool,
+    ) -> bool {
         let Some((u, v)) = self.local_to_uv(px, py, vw, vh, clamp_to_img) else {
             return false;
         };
@@ -262,8 +278,16 @@ impl ReferenceViewerState {
             cr.clip();
 
             let tile = 8.0;
-            let c_a = if self.is_dark { 48.0 / 255.0 } else { 216.0 / 255.0 };
-            let c_b = if self.is_dark { 38.0 / 255.0 } else { 236.0 / 255.0 };
+            let c_a = if self.is_dark {
+                48.0 / 255.0
+            } else {
+                216.0 / 255.0
+            };
+            let c_b = if self.is_dark {
+                38.0 / 255.0
+            } else {
+                236.0 / 255.0
+            };
             cr.set_source_rgb(c_b, c_b, c_b);
             cr.rectangle(dr.x, dr.y, dr.w, dr.h);
             let _ = cr.fill();
@@ -291,7 +315,12 @@ impl ReferenceViewerState {
 
             cr.set_source_rgba(1.0, 1.0, 1.0, if self.is_dark { 0.10 } else { 0.18 });
             cr.set_line_width(1.0);
-            cr.rectangle(dr.x + 0.5, dr.y + 0.5, (dr.w - 1.0).max(0.0), (dr.h - 1.0).max(0.0));
+            cr.rectangle(
+                dr.x + 0.5,
+                dr.y + 0.5,
+                (dr.w - 1.0).max(0.0),
+                (dr.h - 1.0).max(0.0),
+            );
             let _ = cr.stroke();
         }
 
@@ -300,7 +329,9 @@ impl ReferenceViewerState {
             let y = self.hover_y;
             let arm = 9.0;
 
-            if let Some((u, v)) = self.local_to_uv(x, y, vw, vh, self.drag_mode == DragMode::Eyedrop) {
+            if let Some((u, v)) =
+                self.local_to_uv(x, y, vw, vh, self.drag_mode == DragMode::Eyedrop)
+            {
                 let col = if self.drag_mode == DragMode::Eyedrop && self.has_sampled_color {
                     self.sampled_argb
                 } else {
@@ -373,7 +404,9 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
             st.hover_active = true;
             st.hover_x = x;
             st.hover_y = y;
-            let alt = ctrl.current_event_state().contains(gdk::ModifierType::ALT_MASK);
+            let alt = ctrl
+                .current_event_state()
+                .contains(gdk::ModifierType::ALT_MASK);
             let changed = alt != st.alt_held;
             st.alt_held = alt;
             if st.is_eyedropper_active() || changed {
@@ -426,14 +459,24 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
         let area_c = area.clone();
         scroll.connect_scroll(move |ctrl, _dx, dy| {
             let mut st = state.borrow_mut();
-            st.alt_held = ctrl.current_event_state().contains(gdk::ModifierType::ALT_MASK);
+            st.alt_held = ctrl
+                .current_event_state()
+                .contains(gdk::ModifierType::ALT_MASK);
             if st.is_eyedropper_active() {
                 return gtk::glib::Propagation::Stop;
             }
             let vw = area_c.width().max(1) as f64;
             let vh = area_c.height().max(1) as f64;
-            let mx = if st.hover_active { st.hover_x } else { vw * 0.5 };
-            let my = if st.hover_active { st.hover_y } else { vh * 0.5 };
+            let mx = if st.hover_active {
+                st.hover_x
+            } else {
+                vw * 0.5
+            };
+            let my = if st.hover_active {
+                st.hover_y
+            } else {
+                vh * 0.5
+            };
             let factor = 1.12_f64.powf((-dy).clamp(-6.0, 6.0));
             if st.zoom_at(mx, my, factor, vw, vh) {
                 area_c.queue_draw();
@@ -452,7 +495,9 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
         drag.connect_drag_begin(move |g, sx, sy| {
             area_c.grab_focus();
             let mut st = state.borrow_mut();
-            st.alt_held = g.current_event_state().contains(gdk::ModifierType::ALT_MASK);
+            st.alt_held = g
+                .current_event_state()
+                .contains(gdk::ModifierType::ALT_MASK);
             st.hover_active = true;
             st.hover_x = sx;
             st.hover_y = sy;
@@ -479,7 +524,9 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
         let area_c = area.clone();
         drag.connect_drag_update(move |g, ox, oy| {
             let mut st = state.borrow_mut();
-            st.alt_held = g.current_event_state().contains(gdk::ModifierType::ALT_MASK);
+            st.alt_held = g
+                .current_event_state()
+                .contains(gdk::ModifierType::ALT_MASK);
             let x = st.drag_start_x + ox;
             let y = st.drag_start_y + oy;
             st.hover_active = true;

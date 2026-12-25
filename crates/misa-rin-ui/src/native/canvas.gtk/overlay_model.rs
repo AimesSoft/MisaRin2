@@ -514,7 +514,10 @@ impl OverlayData {
                     .and_then(JsonVal::as_str)
                     .unwrap_or("rectangle")
                     .to_string();
-                let additive = sp.get("additive").and_then(JsonVal::as_bool).unwrap_or(false);
+                let additive = sp
+                    .get("additive")
+                    .and_then(JsonVal::as_bool)
+                    .unwrap_or(false);
                 let closed = sp.get("closed").and_then(JsonVal::as_bool).unwrap_or(true);
                 let bounds = sp
                     .get("bounds")
@@ -554,8 +557,14 @@ impl OverlayData {
                     .get("color_argb")
                     .and_then(JsonVal::as_u32)
                     .unwrap_or(0xFF00_0000);
-                let start = sp.get("start").and_then(JsonVal::as_pt2).unwrap_or((0.0, 0.0));
-                let end = sp.get("end").and_then(JsonVal::as_pt2).unwrap_or((0.0, 0.0));
+                let start = sp
+                    .get("start")
+                    .and_then(JsonVal::as_pt2)
+                    .unwrap_or((0.0, 0.0));
+                let end = sp
+                    .get("end")
+                    .and_then(JsonVal::as_pt2)
+                    .unwrap_or((0.0, 0.0));
                 let points = sp
                     .get("points")
                     .and_then(JsonVal::as_arr)
@@ -725,7 +734,10 @@ impl OverlayData {
             .filter(|v| !v.is_null())
             .map(|cp| CurvePenData {
                 active: cp.get("active").and_then(JsonVal::as_bool).unwrap_or(false),
-                placing: cp.get("placing").and_then(JsonVal::as_bool).unwrap_or(false),
+                placing: cp
+                    .get("placing")
+                    .and_then(JsonVal::as_bool)
+                    .unwrap_or(false),
                 anchor: cp.get("anchor").and_then(JsonVal::as_pt2),
                 end: cp.get("end").and_then(JsonVal::as_pt2),
                 control: cp.get("control").and_then(JsonVal::as_pt2),
@@ -821,11 +833,16 @@ impl OverlayData {
                     return None;
                 }
                 let session_seq = tp.get("session_seq").and_then(JsonVal::as_u64).unwrap_or(0);
-                let origin = tp.get("origin").and_then(JsonVal::as_pt2).unwrap_or((0.0, 0.0));
-                let bounds = tp
-                    .get("bounds")
-                    .and_then(JsonVal::as_rect4)
-                    .unwrap_or([origin.0, origin.1, origin.0 + 48.0, origin.1 + 24.0]);
+                let origin = tp
+                    .get("origin")
+                    .and_then(JsonVal::as_pt2)
+                    .unwrap_or((0.0, 0.0));
+                let bounds = tp.get("bounds").and_then(JsonVal::as_rect4).unwrap_or([
+                    origin.0,
+                    origin.1,
+                    origin.0 + 48.0,
+                    origin.1 + 24.0,
+                ]);
                 let corners = tp.get("corners").and_then(JsonVal::as_quad4);
                 let caret = tp.get("caret").and_then(JsonVal::as_seg2);
                 let selection_quads = tp
@@ -946,7 +963,10 @@ impl OverlayData {
                 .and_then(|c| c.get("visible"))
                 .and_then(JsonVal::as_bool)
                 .unwrap_or(false),
-            cursor_resizing: cursor.and_then(|c| c.get("resizing")).and_then(JsonVal::as_bool).unwrap_or(false),
+            cursor_resizing: cursor
+                .and_then(|c| c.get("resizing"))
+                .and_then(JsonVal::as_bool)
+                .unwrap_or(false),
             cursor_x: cursor
                 .and_then(|c| c.get("x"))
                 .and_then(JsonVal::as_f64)

@@ -23,11 +23,8 @@ pub fn render(props: Props, actions: Actions, theme: Theme) -> impl gpui::IntoEl
     let title = props.title;
     let focus_card = actions.focus_card;
 
-    let is_dragging = DRAG_STATES.with(|map| {
-        map.borrow()
-            .get(&card_id)
-            .is_some_and(|st| st.dragging)
-    });
+    let is_dragging =
+        DRAG_STATES.with(|map| map.borrow().get(&card_id).is_some_and(|st| st.dragging));
 
     let grip_color = gpui::Rgba {
         r: theme.text_primary.r,

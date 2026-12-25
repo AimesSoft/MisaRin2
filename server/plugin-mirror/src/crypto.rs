@@ -27,8 +27,7 @@ impl std::fmt::Debug for MirrorSigner {
 impl MirrorSigner {
     pub fn from_seed_hex(seed_hex: &str) -> Result<Self, String> {
         let trimmed = seed_hex.trim();
-        let bytes = hex::decode(trimmed)
-            .map_err(|e| format!("invalid hex in signing key: {e}"))?;
+        let bytes = hex::decode(trimmed).map_err(|e| format!("invalid hex in signing key: {e}"))?;
         if bytes.len() != 32 {
             return Err(format!(
                 "signing key seed must be exactly 32 bytes (64 hex chars), got {} bytes",
@@ -68,8 +67,7 @@ impl MirrorSigner {
 
 pub fn parse_verifying_key_hex(pubkey_hex: &str) -> Result<VerifyingKey, String> {
     let trimmed = pubkey_hex.trim();
-    let bytes = hex::decode(trimmed)
-        .map_err(|e| format!("invalid verifying pubkey hex: {e}"))?;
+    let bytes = hex::decode(trimmed).map_err(|e| format!("invalid verifying pubkey hex: {e}"))?;
     if bytes.len() != 32 {
         return Err(format!(
             "verifying pubkey must be 32 bytes (64 hex chars), got {} bytes",
@@ -78,8 +76,7 @@ pub fn parse_verifying_key_hex(pubkey_hex: &str) -> Result<VerifyingKey, String>
     }
     let mut arr = [0u8; 32];
     arr.copy_from_slice(&bytes);
-    VerifyingKey::from_bytes(&arr)
-        .map_err(|e| format!("invalid Ed25519 verifying key: {e}"))
+    VerifyingKey::from_bytes(&arr).map_err(|e| format!("invalid Ed25519 verifying key: {e}"))
 }
 
 /// Verify a standard base64 Ed25519 signature over raw uncompressed bytes.
@@ -109,8 +106,7 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 
 /// Compute `(byte_size, lowercase_sha256_hex)` by streaming a file from disk.
 pub fn sha256_file(path: &Path) -> Result<(u64, String), String> {
-    let file = File::open(path)
-        .map_err(|e| format!("failed to open {}: {e}", path.display()))?;
+    let file = File::open(path).map_err(|e| format!("failed to open {}: {e}", path.display()))?;
     let mut reader = BufReader::with_capacity(64 * 1024, file);
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 64 * 1024];
@@ -185,7 +181,11 @@ mod tests {
         assert!(verify_github_webhook_signature(secret, body, &sig));
         assert!(!verify_github_webhook_signature(secret, b"other", &sig));
         assert!(!verify_github_webhook_signature("wrong", body, &sig));
-        assert!(!verify_github_webhook_signature(secret, body, "sha1=deadbeef"));
+        assert!(!verify_github_webhook_signature(
+            secret,
+            body,
+            "sha1=deadbeef"
+        ));
     }
 
     #[test]

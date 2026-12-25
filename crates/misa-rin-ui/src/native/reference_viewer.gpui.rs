@@ -108,18 +108,14 @@ fn rgba_f(r: f32, g: f32, b: f32, a: f32) -> Rgba {
     Rgba { r, g, b, a }
 }
 
-fn paint_ring(
-    window: &mut Window,
-    cx: f32,
-    cy: f32,
-    radius: f32,
-    stroke_w: f32,
-    color: Rgba,
-) {
+fn paint_ring(window: &mut Window, cx: f32, cy: f32, radius: f32, stroke_w: f32, color: Rgba) {
     let outer_r = radius + stroke_w * 0.5;
     let d = outer_r * 2.0;
     window.paint_quad(quad(
-        Bounds::new(point(px(cx - outer_r), px(cy - outer_r)), size(px(d), px(d))),
+        Bounds::new(
+            point(px(cx - outer_r), px(cy - outer_r)),
+            size(px(d), px(d)),
+        ),
         Corners::all(px(outer_r)),
         transparent_black(),
         Edges::all(px(stroke_w)),
@@ -593,12 +589,11 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                             vh,
                             st.drag_mode == DragMode::Eyedrop,
                         ) {
-                            let col =
-                                if st.drag_mode == DragMode::Eyedrop && st.has_sampled_color {
-                                    st.sampled_argb
-                                } else {
-                                    st.sample_local_argb(u, v)
-                                };
+                            let col = if st.drag_mode == DragMode::Eyedrop && st.has_sampled_color {
+                                st.sampled_argb
+                            } else {
+                                st.sample_local_argb(u, v)
+                            };
                             if col != 0 {
                                 let rf = ((col >> 16) & 0xFF) as f32 / 255.0;
                                 let gf = ((col >> 8) & 0xFF) as f32 / 255.0;

@@ -5168,7 +5168,9 @@ pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widg
 
                                             // 1. Roll back active tap-2 stroke in-place via POINTER_CANCEL
                                             //    instead of letting GestureDrag dispatch POINTER_UP.
-                                            st.cancel_active_touch_drag_for_gesture(&widgets_c.root);
+                                            st.cancel_active_touch_drag_for_gesture(
+                                                &widgets_c.root,
+                                            );
 
                                             // 2. Roll back tap-2 instant commit (bucket / magic_wand) if revision changed.
                                             if st.touch_drawing_enabled

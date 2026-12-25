@@ -115,11 +115,76 @@ impl Palette {
             t3: f64,
         }
         const ANCHORS: [Anchor; 5] = [
-            Anchor { b: 0.00, canvas: 16.0, panel: 24.0, raised: 30.0, sel: 52.0, border: 60.0, divider: 44.0, accent: 230.0, on_accent: 16.0, t1: 232.0, t2: 170.0, t3: 102.0 },
-            Anchor { b: 0.25, canvas: 30.0, panel: 39.0, raised: 46.0, sel: 66.0, border: 74.0, divider: 56.0, accent: 232.0, on_accent: 24.0, t1: 234.0, t2: 180.0, t3: 112.0 },
-            Anchor { b: 0.50, canvas: 40.0, panel: 50.0, raised: 58.0, sel: 78.0, border: 86.0, divider: 66.0, accent: 234.0, on_accent: 30.0, t1: 236.0, t2: 188.0, t3: 126.0 },
-            Anchor { b: 0.80, canvas: 52.0, panel: 63.0, raised: 71.0, sel: 93.0, border: 102.0, divider: 80.0, accent: 239.0, on_accent: 34.0, t1: 240.0, t2: 200.0, t3: 142.0 },
-            Anchor { b: 1.00, canvas: 62.0, panel: 73.0, raised: 82.0, sel: 105.0, border: 114.0, divider: 92.0, accent: 244.0, on_accent: 36.0, t1: 245.0, t2: 210.0, t3: 154.0 },
+            Anchor {
+                b: 0.00,
+                canvas: 16.0,
+                panel: 24.0,
+                raised: 30.0,
+                sel: 52.0,
+                border: 60.0,
+                divider: 44.0,
+                accent: 230.0,
+                on_accent: 16.0,
+                t1: 232.0,
+                t2: 170.0,
+                t3: 102.0,
+            },
+            Anchor {
+                b: 0.25,
+                canvas: 30.0,
+                panel: 39.0,
+                raised: 46.0,
+                sel: 66.0,
+                border: 74.0,
+                divider: 56.0,
+                accent: 232.0,
+                on_accent: 24.0,
+                t1: 234.0,
+                t2: 180.0,
+                t3: 112.0,
+            },
+            Anchor {
+                b: 0.50,
+                canvas: 40.0,
+                panel: 50.0,
+                raised: 58.0,
+                sel: 78.0,
+                border: 86.0,
+                divider: 66.0,
+                accent: 234.0,
+                on_accent: 30.0,
+                t1: 236.0,
+                t2: 188.0,
+                t3: 126.0,
+            },
+            Anchor {
+                b: 0.80,
+                canvas: 52.0,
+                panel: 63.0,
+                raised: 71.0,
+                sel: 93.0,
+                border: 102.0,
+                divider: 80.0,
+                accent: 239.0,
+                on_accent: 34.0,
+                t1: 240.0,
+                t2: 200.0,
+                t3: 142.0,
+            },
+            Anchor {
+                b: 1.00,
+                canvas: 62.0,
+                panel: 73.0,
+                raised: 82.0,
+                sel: 105.0,
+                border: 114.0,
+                divider: 92.0,
+                accent: 244.0,
+                on_accent: 36.0,
+                t1: 245.0,
+                t2: 210.0,
+                t3: 154.0,
+            },
         ];
         let b = if dark_brightness.is_finite() {
             dark_brightness.clamp(0.0, 1.0)
@@ -209,11 +274,19 @@ fn install_or_update_css(pal: Palette) {
 }
 
 fn clamp01(v: f64) -> f64 {
-    if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 }
+    if v.is_finite() {
+        v.clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
 }
 
 fn snap_gamma(v: f64) -> f64 {
-    let c = if v.is_finite() { v.clamp(GAMMA_MIN, GAMMA_MAX) } else { 1.0 };
+    let c = if v.is_finite() {
+        v.clamp(GAMMA_MIN, GAMMA_MAX)
+    } else {
+        1.0
+    };
     (c * 100.0).round() / 100.0
 }
 
@@ -351,12 +424,17 @@ impl LabState {
 
     fn drag_axes(&mut self, g: &gtk::GestureDrag) -> Option<(f64, f64)> {
         let event = g.current_event()?;
-        let (device, raw) = self.drag_input.sample(event.axis(gdk::AxisUse::Pressure), false);
+        let (device, raw) = self
+            .drag_input
+            .sample(event.axis(gdk::AxisUse::Pressure), false);
         if device != DEVICE_STYLUS {
             return None;
         }
         let tilt = |axis| event.axis(axis).unwrap_or(0.0).clamp(-1.0, 1.0) * 60.0;
-        Some((raw, tilt(gdk::AxisUse::Xtilt).hypot(tilt(gdk::AxisUse::Ytilt))))
+        Some((
+            raw,
+            tilt(gdk::AxisUse::Xtilt).hypot(tilt(gdk::AxisUse::Ytilt)),
+        ))
     }
 
     fn recompute_telemetry(&mut self, raw: f64, tilt_deg: f64) {
@@ -505,7 +583,8 @@ impl LabState {
         if self.dragging_curve || self.hovering_curve {
             let halo_r = if self.dragging_curve { 11.0 } else { 9.5 };
             cr.arc(hx, hy, halo_r, 0.0, std::f64::consts::TAU);
-            pal.accent.set_cairo(cr, if self.dragging_curve { 0.18 } else { 0.11 });
+            pal.accent
+                .set_cairo(cr, if self.dragging_curve { 0.18 } else { 0.11 });
             let _ = cr.fill();
         }
         cr.arc(hx, hy, 6.5, 0.0, std::f64::consts::TAU);
@@ -541,7 +620,11 @@ impl LabState {
         }
 
         // Minimal ASCII monospace axis ticks
-        cr.select_font_face("monospace", cairo::FontSlant::Normal, cairo::FontWeight::Normal);
+        cr.select_font_face(
+            "monospace",
+            cairo::FontSlant::Normal,
+            cairo::FontWeight::Normal,
+        );
         cr.set_font_size(10.0);
         pal.text_muted.set_cairo(cr, 1.0);
         let draw_tick = |text: &str, x: f64, y: f64, align: u8| {
@@ -1011,7 +1094,12 @@ pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widg
                 let mut st = state.borrow_mut();
                 st.dragging_curve = true;
                 st.curve_drag_start = (sx, sy);
-                let g = LabState::gamma_from_point(sx, sy, area_c.width() as f64, area_c.height() as f64);
+                let g = LabState::gamma_from_point(
+                    sx,
+                    sy,
+                    area_c.width() as f64,
+                    area_c.height() as f64,
+                );
                 st.prepare_gamma_dispatch(g, false)
             };
             if let Some(g) = dispatch {
@@ -1029,7 +1117,12 @@ pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widg
             let dispatch = {
                 let mut st = state.borrow_mut();
                 let (sx, sy) = st.curve_drag_start;
-                let g = LabState::gamma_from_point(sx + ox, sy + oy, area_c.width() as f64, area_c.height() as f64);
+                let g = LabState::gamma_from_point(
+                    sx + ox,
+                    sy + oy,
+                    area_c.width() as f64,
+                    area_c.height() as f64,
+                );
                 st.prepare_gamma_dispatch(g, false)
             };
             if let Some(g) = dispatch {
@@ -1048,7 +1141,12 @@ pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widg
                 let mut st = state.borrow_mut();
                 st.dragging_curve = false;
                 let (sx, sy) = st.curve_drag_start;
-                let g = LabState::gamma_from_point(sx + ox, sy + oy, area_c.width() as f64, area_c.height() as f64);
+                let g = LabState::gamma_from_point(
+                    sx + ox,
+                    sy + oy,
+                    area_c.width() as f64,
+                    area_c.height() as f64,
+                );
                 st.prepare_gamma_dispatch(g, true)
             };
             if let Some(g) = dispatch {
@@ -1113,7 +1211,10 @@ pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widg
                 st.stylus_active = true;
                 let w = (paper_c.width() as f64).max(1.0);
                 let h = (paper_c.height() as f64).max(1.0);
-                let raw = g.axis(gdk::AxisUse::Pressure).unwrap_or(0.25).clamp(0.01, 1.0);
+                let raw = g
+                    .axis(gdk::AxisUse::Pressure)
+                    .unwrap_or(0.25)
+                    .clamp(0.01, 1.0);
                 let tx = g.axis(gdk::AxisUse::Xtilt).unwrap_or(0.0).clamp(-1.0, 1.0) * 60.0;
                 let ty = g.axis(gdk::AxisUse::Ytilt).unwrap_or(0.0).clamp(-1.0, 1.0) * 60.0;
                 let tilt_deg = tx.hypot(ty).clamp(0.0, 90.0);
@@ -1152,8 +1253,11 @@ pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widg
                     false
                 } else if let Some(idx) = st.active_stroke {
                     let dist = (x - st.last_paper_pos.0).hypot(y - st.last_paper_pos.1);
-                    let raw = g.axis(gdk::AxisUse::Pressure).filter(|p| p.is_finite())
-                        .unwrap_or(st.tel_raw).clamp(0.0, 1.0);
+                    let raw = g
+                        .axis(gdk::AxisUse::Pressure)
+                        .filter(|p| p.is_finite())
+                        .unwrap_or(st.tel_raw)
+                        .clamp(0.0, 1.0);
                     if dist < 1.2 && raw == st.tel_raw {
                         false
                     } else {
@@ -1203,7 +1307,8 @@ pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widg
                     st.active_stroke = None;
                     st.live_tracking = None;
                     let peak_m = map_pressure(st.peak_raw, st.gamma, st.pressure_enabled);
-                    let d = LabState::diag_string("UP", x, y, st.peak_raw, peak_m, st.peak_tilt_deg);
+                    let d =
+                        LabState::diag_string("UP", x, y, st.peak_raw, peak_m, st.peak_tilt_deg);
                     let pr = st.peak_raw;
                     let pt = st.peak_tilt_deg;
                     st.recompute_telemetry(pr, pt);
@@ -1244,9 +1349,15 @@ pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widg
                     st.sim_smooth_pressure = 0.16;
                     let source = g.current_event_device().map(|d| d.source());
                     let touch = source == Some(gdk::InputSource::Touchscreen)
-                        || g.current_event().is_some_and(|ev| ev.event_type() == gdk::EventType::TouchBegin);
-                    st.drag_input.begin(touch, source == Some(gdk::InputSource::Pen));
-                    let initial = if !st.pressure_enabled && !st.simulate_pressure { 1.0 } else { 0.18 };
+                        || g.current_event()
+                            .is_some_and(|ev| ev.event_type() == gdk::EventType::TouchBegin);
+                    st.drag_input
+                        .begin(touch, source == Some(gdk::InputSource::Pen));
+                    let initial = if !st.pressure_enabled && !st.simulate_pressure {
+                        1.0
+                    } else {
+                        0.18
+                    };
                     let (raw, tilt_deg) = st.drag_axes(g).unwrap_or((initial, 0.0));
                     let mapped = map_pressure(raw, st.gamma, st.pressure_enabled);
                     let w = (paper_c.width() as f64).max(1.0);

@@ -1274,13 +1274,7 @@ mod gpu_mip_tests {
         );
         assert_eq!(
             odd.iter().map(|m| m.len() as u32).collect::<Vec<_>>(),
-            vec![
-                17 * 13 * 4,
-                8 * 6 * 4,
-                4 * 3 * 4,
-                2 * 1 * 4,
-                1 * 1 * 4
-            ]
+            vec![17 * 13 * 4, 8 * 6 * 4, 4 * 3 * 4, 2 * 1 * 4, 1 * 1 * 4]
         );
 
         let tiny = GlCanvasRenderer::build_cpu_mips(1, 1, vec![1, 2, 3, 4]);
@@ -1346,9 +1340,8 @@ mod gpu_mip_tests {
         let (x, y, rw, rh) = (4u32, 4u32, 5u32, 5u32);
         let erased = vec![0u8; (rw * rh * 4) as usize];
 
-        let uploads = GlCanvasRenderer::update_cpu_mips_dirty(
-            &mut mips, w, h, x, y, rw, rh, &erased, rw,
-        );
+        let uploads =
+            GlCanvasRenderer::update_cpu_mips_dirty(&mut mips, w, h, x, y, rw, rh, &erased, rw);
         assert!(!uploads.is_empty());
 
         let mut expected = initial;
@@ -1385,7 +1378,15 @@ mod gpu_mip_tests {
         }
 
         let uploads = GlCanvasRenderer::update_cpu_mips_dirty(
-            &mut mips, w, h, rx, ry, copy_w, copy_h, &packed, requested_w,
+            &mut mips,
+            w,
+            h,
+            rx,
+            ry,
+            copy_w,
+            copy_h,
+            &packed,
+            requested_w,
         );
         assert!(!uploads.is_empty());
 
@@ -1466,9 +1467,8 @@ mod gpu_mip_tests {
             let mid_px = [120u8, 120, 120, 160];
             let mid_off = ((2 * w + 2) * 4) as usize;
             expected[mid_off..mid_off + 4].copy_from_slice(&mid_px);
-            let uploads_mid = GlCanvasRenderer::update_cpu_mips_dirty(
-                &mut mips, w, h, 2, 2, 1, 1, &mid_px, 1,
-            );
+            let uploads_mid =
+                GlCanvasRenderer::update_cpu_mips_dirty(&mut mips, w, h, 2, 2, 1, 1, &mid_px, 1);
             assert!(!uploads_mid.is_empty());
 
             let rebuilt = GlCanvasRenderer::build_cpu_mips(w, h, expected);
@@ -1497,9 +1497,7 @@ mod gpu_mip_tests {
         let original_ptrs: Vec<*const u8> = mips.iter().map(|buf| buf.as_ptr()).collect();
 
         let next = pattern_image(w, h, 19);
-        GlCanvasRenderer::update_cpu_mips_full(
-            &mut mips, w, h, 0, 0, w, h, &next, w, true,
-        );
+        GlCanvasRenderer::update_cpu_mips_full(&mut mips, w, h, 0, 0, w, h, &next, w, true);
 
         let updated_ptrs: Vec<*const u8> = mips.iter().map(|buf| buf.as_ptr()).collect();
         assert_eq!(

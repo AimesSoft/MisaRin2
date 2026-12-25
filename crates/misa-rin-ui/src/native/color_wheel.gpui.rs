@@ -132,9 +132,21 @@ impl ColorWheelState {
     }
 
     fn sync_external_props(&mut self, h: f64, s: f64, v: f64) {
-        let h = if h.is_finite() { h.rem_euclid(360.0) } else { self.hue };
-        let s = if s.is_finite() { s.clamp(0.0, 1.0) } else { self.saturation };
-        let v = if v.is_finite() { v.clamp(0.0, 1.0) } else { self.value };
+        let h = if h.is_finite() {
+            h.rem_euclid(360.0)
+        } else {
+            self.hue
+        };
+        let s = if s.is_finite() {
+            s.clamp(0.0, 1.0)
+        } else {
+            self.saturation
+        };
+        let v = if v.is_finite() {
+            v.clamp(0.0, 1.0)
+        } else {
+            self.value
+        };
         let props_changed = match self.last_prop_hsv {
             None => true,
             Some((ph, ps, pv)) => {
@@ -227,9 +239,7 @@ impl ColorWheelState {
         side_logical: f64,
         scale: f64,
     ) -> Option<Arc<gpui::RenderImage>> {
-        let phys_side = (side_logical * scale)
-            .round()
-            .clamp(16.0, MAX_BITMAP_DIM) as u32;
+        let phys_side = (side_logical * scale).round().clamp(16.0, MAX_BITMAP_DIM) as u32;
         if let Some(ref img) = self.sv_image
             && self.sv_phys_side == phys_side
             && (self.sv_hue - self.hue).abs() < 0.05
@@ -336,9 +346,7 @@ fn paint_dual_cursor(
         origin: gpui::point(gpui::px(cx - radius), gpui::px(cy - radius)),
         size: gpui::size(gpui::px(radius * 2.0), gpui::px(radius * 2.0)),
     };
-    window.paint_quad(
-        gpui::fill(fill_bounds, rgba_f(r, g, b, 1.0)).corner_radii(gpui::px(radius)),
-    );
+    window.paint_quad(gpui::fill(fill_bounds, rgba_f(r, g, b, 1.0)).corner_radii(gpui::px(radius)));
 
     // 2. Dark outer ring stroke (width 3.2 centered at `radius`)
     let dark_r = radius + 1.6;
@@ -375,7 +383,11 @@ pub fn render(props: Props, actions: Actions, theme: Theme) -> impl gpui::IntoEl
     let hue = props.hue;
     let saturation = props.saturation;
     let value = props.value;
-    let _ = (props.primary_rgb, props.secondary_rgb, props.dark_brightness);
+    let _ = (
+        props.primary_rgb,
+        props.secondary_rgb,
+        props.dark_brightness,
+    );
     let swap_colors = actions.swap_colors.clone();
 
     gpui::canvas(
@@ -422,10 +434,7 @@ pub fn render(props: Props, actions: Actions, theme: Theme) -> impl gpui::IntoEl
                         gpui::px(ox + (g.cx - half) as f32),
                         gpui::px(oy + (g.cy - half) as f32),
                     ),
-                    size: gpui::size(
-                        gpui::px(logical_side as f32),
-                        gpui::px(logical_side as f32),
-                    ),
+                    size: gpui::size(gpui::px(logical_side as f32), gpui::px(logical_side as f32)),
                 };
                 let _ = window.paint_image(
                     ring_bounds,
@@ -479,14 +488,8 @@ pub fn render(props: Props, actions: Actions, theme: Theme) -> impl gpui::IntoEl
                 size: gpui::size(gpui::px(g.sv_side as f32), gpui::px(g.sv_side as f32)),
             };
             if let Some(sv_img) = sv_img {
-                let _ = window.paint_image(
-                    sv_bounds,
-                    sv_bounds,
-                    Default::default(),
-                    sv_img,
-                    0,
-                    false,
-                );
+                let _ =
+                    window.paint_image(sv_bounds, sv_bounds, Default::default(), sv_img, 0, false);
             }
             window.paint_quad(gpui::quad(
                 sv_bounds,

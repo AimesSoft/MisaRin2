@@ -9,7 +9,7 @@
 //!   form (`Title`, `Width ⇄ Height + Aspect Lock`, `Background`) using readable `body` labels.
 //! - Footer (`44px`): right-aligned `Cancel` and `Create`.
 
-use crate::preferences_ui::pref_checker_swatch;
+use crate::preferences_ui::{pref_checker_swatch, pref_checker_swatch_props};
 use bern::prelude::*;
 use misa_rin_protocol::misarin::{self, NewCanvasCategory};
 

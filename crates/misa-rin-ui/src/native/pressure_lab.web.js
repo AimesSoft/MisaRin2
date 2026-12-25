@@ -11,14 +11,6 @@ const PAD_T = 14;
 const PAD_B = 22;
 const GAMMA_THROTTLE_MS = 25;
 
-const DARK_ANCHORS = [
-  { b: 0.00, canvas: 16, panel: 24, raised: 30, sel: 52, border: 60, divider: 44, accent: 230, onAccent: 16, t1: 232, t2: 170, t3: 102 },
-  { b: 0.25, canvas: 30, panel: 39, raised: 46, sel: 66, border: 74, divider: 56, accent: 232, onAccent: 24, t1: 234, t2: 180, t3: 112 },
-  { b: 0.50, canvas: 40, panel: 50, raised: 58, sel: 78, border: 86, divider: 66, accent: 234, onAccent: 30, t1: 236, t2: 188, t3: 126 },
-  { b: 0.80, canvas: 52, panel: 63, raised: 71, sel: 93, border: 102, divider: 80, accent: 239, onAccent: 34, t1: 240, t2: 200, t3: 142 },
-  { b: 1.00, canvas: 62, panel: 73, raised: 82, sel: 105, border: 114, divider: 92, accent: 244, onAccent: 36, t1: 245, t2: 210, t3: 154 },
-];
-
 function clamp(v, lo, hi) {
   return !Number.isFinite(v) ? lo : v < lo ? lo : v > hi ? hi : v;
 }
@@ -31,60 +23,145 @@ function snapGamma(v) {
   return Math.round(clamp(v, GAMMA_MIN, GAMMA_MAX) * 100) / 100;
 }
 
-function grayHex(v) {
-  const c = Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, "0");
-  return `#${c}${c}${c}`;
+function pressureLabPackRgb(r, g, b) {
+  return ((clamp(Math.round(r), 0, 255) << 16) |
+    (clamp(Math.round(g), 0, 255) << 8) |
+    clamp(Math.round(b), 0, 255)) >>> 0;
 }
 
-function resolvePalette(isDark, darkBrightness) {
-  if (!isDark) {
-    return {
-      isDark: false,
-      surfaceCanvas: "#ECECEF",
-      surfacePanel: "#E5E5E9",
-      surfaceRaised: "#F4F4F6",
-      selectionBg: "#D6D6DF",
-      controlBorder: "#BCBCC6",
-      divider: "#D0D0D8",
-      accent: "#18181C",
-      accentRgb: "24, 24, 28",
-      onAccent: "#F8F8FA",
-      textPrimary: "#141418",
-      textSecondary: "#52525C",
-      textMuted: "#8A8A94",
-      textMutedRgb: "138, 138, 148",
-    };
+function pressureLabParseColorRgba(value, fallbackRgb) {
+  const fallback = { rgb: (fallbackRgb >>> 0) & 0xffffff, alpha: 1 };
+  if (typeof value === "number" && Number.isFinite(value)) {
+    return { rgb: (value >>> 0) & 0xffffff, alpha: 1 };
   }
-  const b = clamp01(Number.isFinite(darkBrightness) ? darkBrightness : 0.5);
-  let a = DARK_ANCHORS[0];
-  let z = DARK_ANCHORS[DARK_ANCHORS.length - 1];
-  for (let i = 0; i < DARK_ANCHORS.length - 1; i++) {
-    if (b >= DARK_ANCHORS[i].b && b <= DARK_ANCHORS[i + 1].b) {
-      a = DARK_ANCHORS[i];
-      z = DARK_ANCHORS[i + 1];
-      break;
+  const text = String(value || "").trim();
+  if (!text) return fallback;
+  const hex = /^#([0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.exec(text);
+  if (hex) {
+    const h = hex[1];
+    if (h.length === 3 || h.length === 4) {
+      const rgbHex = h.slice(0, 3).split("").map((c) => c + c).join("");
+      const alpha = h.length === 4 ? parseInt(h[3] + h[3], 16) / 255 : 1;
+      return { rgb: parseInt(rgbHex, 16) >>> 0, alpha: clamp(alpha, 0, 1) };
+    }
+    const alpha = h.length === 8 ? parseInt(h.slice(6, 8), 16) / 255 : 1;
+    return { rgb: parseInt(h.slice(0, 6), 16) >>> 0, alpha: clamp(alpha, 0, 1) };
+  }
+  const fn = /^rgba?\(([^)]+)\)$/i.exec(text);
+  if (fn) {
+    const parts = fn[1].trim().split(/[\s,/]+/).filter(Boolean);
+    if (parts.length >= 3) {
+      const channel = (part) => part.endsWith("%") ? parseFloat(part) * 2.55 : parseFloat(part);
+      const r = channel(parts[0]);
+      const g = channel(parts[1]);
+      const b = channel(parts[2]);
+      let alpha = 1;
+      if (parts.length >= 4) {
+        const rawA = parts[3].endsWith("%") ? parseFloat(parts[3]) / 100 : parseFloat(parts[3]);
+        if (!Number.isFinite(rawA)) return fallback;
+        alpha = clamp(rawA, 0, 1);
+      }
+      if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) {
+        return { rgb: pressureLabPackRgb(r, g, b), alpha };
+      }
     }
   }
-  const span = z.b - a.b;
-  const t = span > 1e-9 ? (b - a.b) / span : 0;
-  const lerp = (k) => a[k] + (z[k] - a[k]) * t;
-  const accV = Math.round(lerp("accent"));
-  const mutV = Math.round(lerp("t3"));
+  return fallback;
+}
+
+function pressureLabMixRgb(a, b, t) {
+  const k = clamp(t, 0, 1);
+  const chan = (shift) => {
+    const x = (a >>> shift) & 0xff;
+    const y = (b >>> shift) & 0xff;
+    return x + (y - x) * k;
+  };
+  return pressureLabPackRgb(chan(16), chan(8), chan(0));
+}
+
+function pressureLabOverRgb(fg, bg) {
+  return pressureLabMixRgb(bg, fg.rgb, clamp(fg.alpha, 0, 1));
+}
+
+function pressureLabPackedToHex(v) {
+  return `#${(v >>> 0).toString(16).padStart(6, "0").toUpperCase()}`;
+}
+
+function pressureLabPackedToRgbChannels(v) {
+  return `${(v >>> 16) & 255}, ${(v >>> 8) & 255}, ${v & 255}`;
+}
+
+function pressureLabLuminance(rgb) {
+  const linear = (v) => {
+    const x = v / 255;
+    return x <= 0.04045 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4);
+  };
+  return 0.2126 * linear((rgb >>> 16) & 255) +
+    0.7152 * linear((rgb >>> 8) & 255) +
+    0.0722 * linear(rgb & 255);
+}
+
+function pressureLabContrast(a, b) {
+  const x = pressureLabLuminance(a);
+  const y = pressureLabLuminance(b);
+  return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
+}
+
+function resolvePalette(theme) {
+  const isDark = theme ? Boolean(theme.dark()) : true;
+  const baseBg = isDark ? 0x1E1F25 : 0xF7F7FA;
+  const role = (name, fallbackRgb) =>
+    pressureLabParseColorRgba(theme ? theme.role(name) : "", fallbackRgb);
+
+  const surface = pressureLabOverRgb(
+    role("surface.canvas", isDark ? 0x282828 : 0xECECEF),
+    baseBg,
+  );
+  const panel = pressureLabOverRgb(
+    role("surface.panel", isDark ? 0x323232 : 0xE5E5E9),
+    surface,
+  );
+  const accent = pressureLabOverRgb(
+    role("accent", isDark ? 0xEAEAEA : 0x18181C),
+    panel,
+  );
+  const border = pressureLabOverRgb(
+    role("control.border", isDark ? 0x565656 : 0xBCBCC6),
+    panel,
+  );
+  const textPrimary = pressureLabOverRgb(
+    role("text.primary", isDark ? 0xECECEC : 0x141418),
+    panel,
+  );
+  const textSecondary = pressureLabOverRgb(
+    role("text.secondary", isDark ? 0xBCBCBC : 0x52525C),
+    panel,
+  );
+
+  const raised = isDark
+    ? pressureLabMixRgb(panel, textPrimary, 0.05)
+    : pressureLabMixRgb(panel, 0xFFFFFF, 0.55);
+  const selection = pressureLabMixRgb(panel, accent, isDark ? 0.17 : 0.08);
+  const divider = pressureLabMixRgb(surface, border, 0.55);
+  const muted = pressureLabMixRgb(textSecondary, surface, 0.35);
+  const onDark = 0x1C1C1E;
+  const onLight = 0xF8F8FA;
+  const onAccent = pressureLabContrast(accent, onDark) >= pressureLabContrast(accent, onLight) ? onDark : onLight;
+
   return {
-    isDark: true,
-    surfaceCanvas: grayHex(lerp("canvas")),
-    surfacePanel: grayHex(lerp("panel")),
-    surfaceRaised: grayHex(lerp("raised")),
-    selectionBg: grayHex(lerp("sel")),
-    controlBorder: grayHex(lerp("border")),
-    divider: grayHex(lerp("divider")),
-    accent: grayHex(accV),
-    accentRgb: `${accV}, ${accV}, ${accV}`,
-    onAccent: grayHex(lerp("onAccent")),
-    textPrimary: grayHex(lerp("t1")),
-    textSecondary: grayHex(lerp("t2")),
-    textMuted: grayHex(mutV),
-    textMutedRgb: `${mutV}, ${mutV}, ${mutV}`,
+    surfaceCanvas: pressureLabPackedToHex(surface),
+    surfacePanel: pressureLabPackedToHex(panel),
+    surfaceRaised: pressureLabPackedToHex(raised),
+    selectionBg: pressureLabPackedToHex(selection),
+    controlBorder: pressureLabPackedToHex(border),
+    divider: pressureLabPackedToHex(divider),
+    accent: pressureLabPackedToHex(accent),
+    accentRgb: pressureLabPackedToRgbChannels(accent),
+    onAccent: pressureLabPackedToHex(onAccent),
+    textPrimary: pressureLabPackedToHex(textPrimary),
+    textSecondary: pressureLabPackedToHex(textSecondary),
+    textMuted: pressureLabPackedToHex(muted),
+    textMutedRgb: pressureLabPackedToRgbChannels(muted),
   };
 }
 
@@ -364,13 +441,11 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
   host.style.height = "266px";
 
   const state = {
-    isDark: true,
-    darkBrightness: 0.5,
     pressureEnabled: true,
     simulatePressure: false,
     gamma: 1.0,
     nib: "cel",
-    pal: resolvePalette(true, 0.5),
+    pal: resolvePalette(null),
 
     draggingCurve: false,
     hoveringCurve: false,
@@ -1060,10 +1135,8 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
   ro.observe(root);
 
   effect(() => {
-    const isDark = Boolean(theme.dark());
     const pEnabled = Boolean(props.pressureEnabled?.() ?? true);
     const simP = Boolean(props.simulatePressure?.() ?? false);
-    const brightness = Number(props.darkBrightness?.() ?? 0.5);
     const incomingGamma = snapGamma(Number(props.curveGamma?.() ?? 1.0));
 
     titleEl.textContent = String(props.titleCurve?.() ?? "");
@@ -1081,11 +1154,9 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
     state.lblWidth = String(props.lblWidth?.() ?? "Width");
     state.lblTilt = String(props.lblTilt?.() ?? "Tilt");
 
-    state.isDark = isDark;
-    state.darkBrightness = Number.isFinite(brightness) ? brightness : 0.5;
     state.pressureEnabled = pEnabled;
     state.simulatePressure = simP;
-    state.pal = resolvePalette(state.isDark, state.darkBrightness);
+    state.pal = resolvePalette(theme);
     if (!state.draggingCurve && Math.abs(incomingGamma - state.gamma) > 1e-4) {
       state.gamma = incomingGamma;
       state.lastDispatchedGamma = incomingGamma;

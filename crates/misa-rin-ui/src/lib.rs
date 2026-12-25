@@ -22,6 +22,7 @@ pub mod panels;
 pub mod plugin_detail_window;
 pub mod plugin_ui;
 pub mod preferences_ui;
+pub mod pressure_lab_palette;
 pub mod reference_window;
 pub mod sai2_workspace;
 pub mod scene3d_ui;

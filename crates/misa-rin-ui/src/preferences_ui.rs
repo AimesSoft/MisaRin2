@@ -2282,7 +2282,6 @@ pub fn pref_row_pressure_lab(app: misarin::Client, #[session] draft: StudioDraft
                 ) {
                     NativeValue(name: pressure_enabled, value: app.tools.stylus_pressure_enabled)
                     NativeValue(name: simulate_pressure, value: app.tools.simulate_pressure)
-                    NativeValue(name: dark_brightness, value: app.preferences.dark_brightness)
                     NativeNumber(
                         id: curve_gamma,
                         label: tr! {

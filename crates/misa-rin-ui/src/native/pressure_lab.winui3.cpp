@@ -4,7 +4,6 @@
 // (and `bern::islands::native_pressure_lab`); do NOT add `#include <...>` directives here.
 
 struct PressureLabPalette {
-    bool isDark = true;
     winrt::Windows::UI::Color surfaceCanvas{255, 40, 40, 40};
     winrt::Windows::UI::Color surfacePanel{255, 50, 50, 50};
     winrt::Windows::UI::Color surfaceRaised{255, 58, 58, 58};
@@ -17,56 +16,96 @@ struct PressureLabPalette {
     winrt::Windows::UI::Color textSecondary{255, 188, 188, 188};
     winrt::Windows::UI::Color textMuted{255, 126, 126, 126};
 
-    static winrt::Windows::UI::Color Gray(double v) {
-        uint8_t c = static_cast<uint8_t>((std::clamp)(std::lround(v), 0L, 255L));
-        return winrt::Windows::UI::Color{255, c, c, c};
+    bool operator==(PressureLabPalette const& o) const {
+        return surfaceCanvas == o.surfaceCanvas && surfacePanel == o.surfacePanel &&
+            surfaceRaised == o.surfaceRaised && selectionBg == o.selectionBg &&
+            controlBorder == o.controlBorder && divider == o.divider &&
+            accent == o.accent && onAccent == o.onAccent &&
+            textPrimary == o.textPrimary && textSecondary == o.textSecondary &&
+            textMuted == o.textMuted;
     }
 
-    static PressureLabPalette Resolve(bool dark, double darkBrightness) {
+    bool operator!=(PressureLabPalette const& o) const {
+        return !(*this == o);
+    }
+
+    static uint32_t PackRgb(winrt::Windows::UI::Color const& c) {
+        return (static_cast<uint32_t>(c.R) << 16) |
+            (static_cast<uint32_t>(c.G) << 8) |
+            static_cast<uint32_t>(c.B);
+    }
+
+    static winrt::Windows::UI::Color UnpackRgb(uint32_t rgb) {
+        return winrt::Windows::UI::Color{
+            255,
+            static_cast<uint8_t>((rgb >> 16) & 0xFFu),
+            static_cast<uint8_t>((rgb >> 8) & 0xFFu),
+            static_cast<uint8_t>(rgb & 0xFFu)};
+    }
+
+    static uint32_t MixRgb(uint32_t a, uint32_t b, double t) {
+        t = (std::clamp)(t, 0.0, 1.0);
+        auto channel = [t](uint32_t x, uint32_t y) {
+            double v = static_cast<double>(x) + (static_cast<double>(y) - static_cast<double>(x)) * t;
+            return static_cast<uint32_t>((std::clamp)(std::lround(v), 0L, 255L));
+        };
+        return (channel((a >> 16) & 0xFFu, (b >> 16) & 0xFFu) << 16) |
+            (channel((a >> 8) & 0xFFu, (b >> 8) & 0xFFu) << 8) |
+            channel(a & 0xFFu, b & 0xFFu);
+    }
+
+    static uint32_t OverRgb(winrt::Windows::UI::Color const& fg, uint32_t bg) {
+        double alpha = static_cast<double>(fg.A) / 255.0;
+        return MixRgb(bg, PackRgb(fg), alpha);
+    }
+
+    static double Luminance(uint32_t rgb) {
+        auto linear = [](uint32_t v) {
+            double x = static_cast<double>(v) / 255.0;
+            return x <= 0.04045 ? x / 12.92 : std::pow((x + 0.055) / 1.055, 2.4);
+        };
+        return 0.2126 * linear((rgb >> 16) & 0xFFu) +
+            0.7152 * linear((rgb >> 8) & 0xFFu) +
+            0.0722 * linear(rgb & 0xFFu);
+    }
+
+    static double Contrast(uint32_t a, uint32_t b) {
+        double x = Luminance(a);
+        double y = Luminance(b);
+        return ((std::max)(x, y) + 0.05) / ((std::min)(x, y) + 0.05);
+    }
+
+    static PressureLabPalette FromTheme(Theme const& theme, bool dark) {
+        uint32_t baseBg = dark ? 0x1E1F25u : 0xF7F7FAu;
+        uint32_t surface = OverRgb(theme.role("surface.canvas"), baseBg);
+        uint32_t panel = OverRgb(theme.role("surface.panel"), surface);
+        uint32_t accent = OverRgb(theme.role("accent"), panel);
+        uint32_t border = OverRgb(theme.role("control.border"), panel);
+        uint32_t textPrimary = OverRgb(theme.role("text.primary"), panel);
+        uint32_t textSecondary = OverRgb(theme.role("text.secondary"), panel);
+
+        uint32_t raised = dark
+            ? MixRgb(panel, textPrimary, 0.05)
+            : MixRgb(panel, 0xFFFFFFu, 0.55);
+        uint32_t selection = MixRgb(panel, accent, dark ? 0.17 : 0.08);
+        uint32_t divider = MixRgb(surface, border, 0.55);
+        uint32_t muted = MixRgb(textSecondary, surface, 0.35);
+        uint32_t onDark = 0x1C1C1Eu;
+        uint32_t onLight = 0xF8F8FAu;
+        uint32_t onAccent = Contrast(accent, onDark) >= Contrast(accent, onLight) ? onDark : onLight;
+
         PressureLabPalette p;
-        p.isDark = dark;
-        if (!dark) {
-            p.surfaceCanvas = {255, 236, 236, 239};
-            p.surfacePanel  = {255, 229, 229, 233};
-            p.surfaceRaised = {255, 244, 244, 246};
-            p.selectionBg   = {255, 214, 214, 223};
-            p.controlBorder = {255, 188, 188, 198};
-            p.divider       = {255, 208, 208, 216};
-            p.accent        = {255, 24, 24, 28};
-            p.onAccent      = {255, 248, 248, 250};
-            p.textPrimary   = {255, 20, 20, 24};
-            p.textSecondary = {255, 82, 82, 92};
-            p.textMuted     = {255, 138, 138, 148};
-            return p;
-        }
-        struct Anchor {
-            double b, canvas, panel, raised, sel, border, divider, accent, onAccent, t1, t2, t3;
-        };
-        static constexpr Anchor kAnchors[5] = {
-            {0.00, 16, 24, 30,  52,  60, 44, 230, 16, 232, 170, 102},
-            {0.25, 30, 39, 46,  66,  74, 56, 232, 24, 234, 180, 112},
-            {0.50, 40, 50, 58,  78,  86, 66, 234, 30, 236, 188, 126},
-            {0.80, 52, 63, 71,  93, 102, 80, 239, 34, 240, 200, 142},
-            {1.00, 62, 73, 82, 105, 114, 92, 244, 36, 245, 210, 154},
-        };
-        double b = std::isfinite(darkBrightness) ? (std::clamp)(darkBrightness, 0.0, 1.0) : 0.50;
-        int i0 = (b <= kAnchors[1].b) ? 0 : (b <= kAnchors[2].b) ? 1 : (b <= kAnchors[3].b) ? 2 : 3;
-        auto const& a = kAnchors[i0];
-        auto const& z = kAnchors[i0 + 1];
-        double span = z.b - a.b;
-        double t = span > 1e-9 ? (b - a.b) / span : 0.0;
-        auto lerp = [t](double u, double v) { return Gray(u + (v - u) * t); };
-        p.surfaceCanvas = lerp(a.canvas, z.canvas);
-        p.surfacePanel  = lerp(a.panel, z.panel);
-        p.surfaceRaised = lerp(a.raised, z.raised);
-        p.selectionBg   = lerp(a.sel, z.sel);
-        p.controlBorder = lerp(a.border, z.border);
-        p.divider       = lerp(a.divider, z.divider);
-        p.accent        = lerp(a.accent, z.accent);
-        p.onAccent      = lerp(a.onAccent, z.onAccent);
-        p.textPrimary   = lerp(a.t1, z.t1);
-        p.textSecondary = lerp(a.t2, z.t2);
-        p.textMuted     = lerp(a.t3, z.t3);
+        p.surfaceCanvas = UnpackRgb(surface);
+        p.surfacePanel = UnpackRgb(panel);
+        p.surfaceRaised = UnpackRgb(raised);
+        p.selectionBg = UnpackRgb(selection);
+        p.controlBorder = UnpackRgb(border);
+        p.divider = UnpackRgb(divider);
+        p.accent = UnpackRgb(accent);
+        p.onAccent = UnpackRgb(onAccent);
+        p.textPrimary = UnpackRgb(textPrimary);
+        p.textSecondary = UnpackRgb(textSecondary);
+        p.textMuted = UnpackRgb(muted);
         return p;
     }
 };
@@ -100,10 +139,9 @@ struct PressureLabState : std::enable_shared_from_this<PressureLabState> {
     };
 
     // State
-    bool isDark = true;
-    double darkBrightness = 0.50;
     bool pressureEnabled = true;
     bool simulatePressure = false;
+    bool chromeInitialized = false;
     double gamma = 1.00;
     Nib selectedNib = Nib::Cel;
     PressureLabPalette pal;
@@ -202,7 +240,6 @@ struct PressureLabState : std::enable_shared_from_this<PressureLabState> {
     controls::TextBlock telRightText;
 
     PressureLabState() {
-        pal = PressureLabPalette::Resolve(true, 0.50);
         strokes.push_back(MakeDemoStroke(Nib::Cel));
     }
 
@@ -1265,12 +1302,30 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
     state->paperStage.PointerCaptureLost([finishPaperStroke](auto const&, xaml::Input::PointerRoutedEventArgs const& e) { finishPaperStroke(e); });
 
     // --- REACTIVE PROPS & THEME SYNC ---
+    state->outerBorder.ActualThemeChanged([state, theme](xaml::FrameworkElement const& el, auto const&) {
+        auto act = el.ActualTheme();
+        bool dark = (act == xaml::ElementTheme::Default)
+            ? theme.is_dark()
+            : (act == xaml::ElementTheme::Dark);
+        PressureLabPalette nextPal = PressureLabPalette::FromTheme(theme, dark);
+        if (!state->chromeInitialized || nextPal != state->pal) {
+            state->chromeInitialized = true;
+            state->pal = nextPal;
+            state->ApplyChromeTheme();
+            state->RenderCurve();
+        }
+    });
+
     Reactive::Run([state, props, theme]() mutable {
-        bool dark = theme.is_dark();
+        bool firstSync = !state->chromeInitialized;
         bool pEnabled = props.pressure_enabled();
         bool simP = props.simulate_pressure();
-        double brightness = props.dark_brightness();
         double incomingGamma = PressureLabState::SnapGamma(props.curve_gamma());
+        bool themeDark = theme.is_dark();
+        auto act = state->outerBorder.ActualTheme();
+        bool dark = (act == xaml::ElementTheme::Default)
+            ? themeDark
+            : (act == xaml::ElementTheme::Dark);
 
         auto tCurve  = props.title_curve();
         auto tPencil = props.brush_pencil();
@@ -1287,15 +1342,35 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
         auto tWidth  = props.lbl_width();
         auto tTilt   = props.lbl_tilt();
 
-        state->isDark = dark;
-        state->darkBrightness = std::isfinite(brightness) ? brightness : 0.50;
-        state->pressureEnabled = pEnabled;
+        bool chromeDirty = firstSync;
+        bool curveDirty = firstSync;
+        bool paperDirty = firstSync;
+        bool telemetryDirty = firstSync;
+
+        if (state->pressureEnabled != pEnabled) {
+            state->pressureEnabled = pEnabled;
+            chromeDirty = true;
+            curveDirty = true;
+            paperDirty = true;
+            telemetryDirty = true;
+        }
         state->simulatePressure = simP;
-        state->pal = PressureLabPalette::Resolve(state->isDark, state->darkBrightness);
+
+        PressureLabPalette nextPal = PressureLabPalette::FromTheme(theme, dark);
+        if (nextPal != state->pal) {
+            state->pal = nextPal;
+            chromeDirty = true;
+            curveDirty = true;
+        }
+        state->chromeInitialized = true;
 
         if (!state->draggingCurve && std::fabs(incomingGamma - state->gamma) > 1e-4) {
             state->gamma = incomingGamma;
             state->lastDispatchedGamma = incomingGamma;
+            chromeDirty = true;
+            curveDirty = true;
+            paperDirty = true;
+            telemetryDirty = true;
         }
 
         state->titleCurveText.Text(tCurve);
@@ -1308,15 +1383,19 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
         state->presetLabels[1].Text(tPLin);
         state->presetLabels[2].Text(tPHeavy);
         state->presetLabels[3].Text(tPHard);
-        state->lblRawText = tRaw;
-        state->lblMappedText = tMapped;
-        state->lblWidthText = tWidth;
-        state->lblTiltText = tTilt;
+        if (state->lblRawText != tRaw || state->lblMappedText != tMapped ||
+            state->lblWidthText != tWidth || state->lblTiltText != tTilt) {
+            state->lblRawText = tRaw;
+            state->lblMappedText = tMapped;
+            state->lblWidthText = tWidth;
+            state->lblTiltText = tTilt;
+            telemetryDirty = true;
+        }
 
-        state->ApplyChromeTheme();
-        state->UpdateTelemetry(state->lastTelRaw, state->lastTelTilt);
-        state->RenderCurve();
-        state->RenderPaper();
+        if (chromeDirty) state->ApplyChromeTheme();
+        if (telemetryDirty) state->UpdateTelemetry(state->lastTelRaw, state->lastTelTilt);
+        if (curveDirty) state->RenderCurve();
+        if (paperDirty) state->RenderPaper();
     });
 
     return state->outerBorder;

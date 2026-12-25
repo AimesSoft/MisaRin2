@@ -5,7 +5,6 @@
 // `#include <...>` directives or `Q_OBJECT` macros here.
 
 struct PressureLabPalette {
-    bool isDark = true;
     QColor surfaceCanvas{40, 40, 40, 255};
     QColor surfacePanel{50, 50, 50, 255};
     QColor surfaceRaised{58, 58, 58, 255};
@@ -18,56 +17,79 @@ struct PressureLabPalette {
     QColor textSecondary{188, 188, 188, 255};
     QColor textMuted{126, 126, 126, 255};
 
-    static QColor Gray(double v) {
-        int c = static_cast<int>(std::clamp(std::lround(v), 0L, 255L));
-        return QColor(c, c, c, 255);
+    bool operator==(PressureLabPalette const& o) const {
+        return surfaceCanvas == o.surfaceCanvas && surfacePanel == o.surfacePanel &&
+            surfaceRaised == o.surfaceRaised && selectionBg == o.selectionBg &&
+            controlBorder == o.controlBorder && divider == o.divider &&
+            accent == o.accent && onAccent == o.onAccent &&
+            textPrimary == o.textPrimary && textSecondary == o.textSecondary &&
+            textMuted == o.textMuted;
     }
 
-    static PressureLabPalette Resolve(bool dark, double darkBrightness) {
+    bool operator!=(PressureLabPalette const& o) const {
+        return !(*this == o);
+    }
+
+    static QColor Mix(QColor const& a, QColor const& b, double t) {
+        t = std::clamp(t, 0.0, 1.0);
+        auto channel = [t](int x, int y) {
+            return static_cast<int>(std::clamp(
+                std::lround(static_cast<double>(x) + (static_cast<double>(y) - static_cast<double>(x)) * t),
+                0L, 255L));
+        };
+        return QColor(
+            channel(a.red(), b.red()),
+            channel(a.green(), b.green()),
+            channel(a.blue(), b.blue()),
+            255);
+    }
+
+    static QColor Over(QColor const& fg, QColor const& bg) {
+        if (!fg.isValid()) return bg;
+        double alpha = std::clamp(static_cast<double>(fg.alphaF()), 0.0, 1.0);
+        return Mix(bg, fg, alpha);
+    }
+
+    static double Luminance(QColor const& c) {
+        auto linear = [](int v) {
+            double x = static_cast<double>(v) / 255.0;
+            return x <= 0.04045 ? x / 12.92 : std::pow((x + 0.055) / 1.055, 2.4);
+        };
+        return 0.2126 * linear(c.red()) + 0.7152 * linear(c.green()) + 0.0722 * linear(c.blue());
+    }
+
+    static double Contrast(QColor const& a, QColor const& b) {
+        double x = Luminance(a);
+        double y = Luminance(b);
+        return (std::max(x, y) + 0.05) / (std::min(x, y) + 0.05);
+    }
+
+    static PressureLabPalette FromTheme(Theme const& theme) {
+        bool dark = theme.is_dark();
+        QColor baseBg = dark ? QColor(0x1E, 0x1F, 0x25, 255) : QColor(0xF7, 0xF7, 0xFA, 255);
+        QColor surface = Over(theme.role("surface.canvas"), baseBg);
+        QColor panel = Over(theme.role("surface.panel"), surface);
+        QColor accent = Over(theme.role("accent"), panel);
+        QColor border = Over(theme.role("control.border"), panel);
+        QColor textPrimary = Over(theme.role("text.primary"), panel);
+        QColor textSecondary = Over(theme.role("text.secondary"), panel);
+
         PressureLabPalette p;
-        p.isDark = dark;
-        if (!dark) {
-            p.surfaceCanvas = QColor(236, 236, 239, 255);
-            p.surfacePanel  = QColor(229, 229, 233, 255);
-            p.surfaceRaised = QColor(244, 244, 246, 255);
-            p.selectionBg   = QColor(214, 214, 223, 255);
-            p.controlBorder = QColor(188, 188, 198, 255);
-            p.divider       = QColor(208, 208, 216, 255);
-            p.accent        = QColor(24, 24, 28, 255);
-            p.onAccent      = QColor(248, 248, 250, 255);
-            p.textPrimary   = QColor(20, 20, 24, 255);
-            p.textSecondary = QColor(82, 82, 92, 255);
-            p.textMuted     = QColor(138, 138, 148, 255);
-            return p;
-        }
-        struct Anchor {
-            double b, canvas, panel, raised, sel, border, divider, accent, onAccent, t1, t2, t3;
-        };
-        static constexpr Anchor kAnchors[5] = {
-            {0.00, 16, 24, 30,  52,  60, 44, 230, 16, 232, 170, 102},
-            {0.25, 30, 39, 46,  66,  74, 56, 232, 24, 234, 180, 112},
-            {0.50, 40, 50, 58,  78,  86, 66, 234, 30, 236, 188, 126},
-            {0.80, 52, 63, 71,  93, 102, 80, 239, 34, 240, 200, 142},
-            {1.00, 62, 73, 82, 105, 114, 92, 244, 36, 245, 210, 154},
-        };
-        double b = std::isfinite(darkBrightness) ? std::clamp(darkBrightness, 0.0, 1.0) : 0.50;
-        int i0 = (b <= kAnchors[1].b) ? 0 : (b <= kAnchors[2].b) ? 1 : (b <= kAnchors[3].b) ? 2 : 3;
-        auto const& a = kAnchors[i0];
-        auto const& z = kAnchors[i0 + 1];
-        double span = z.b - a.b;
-        double t = span > 1e-9 ? (b - a.b) / span : 0.0;
-        auto lerp = [t](double u, double v) { return Gray(u + (v - u) * t); };
-        p.surfaceCanvas = lerp(a.canvas, z.canvas);
-        p.surfacePanel  = lerp(a.panel, z.panel);
-        p.surfaceRaised = lerp(a.raised, z.raised);
-        p.selectionBg   = lerp(a.sel, z.sel);
-        p.controlBorder = lerp(a.border, z.border);
-        p.divider       = lerp(a.divider, z.divider);
-        p.accent        = lerp(a.accent, z.accent);
-        p.onAccent      = lerp(a.onAccent, z.onAccent);
-        p.textPrimary   = lerp(a.t1, z.t1);
-        p.textSecondary = lerp(a.t2, z.t2);
-        p.textMuted     = lerp(a.t3, z.t3);
+        p.surfaceCanvas = surface;
+        p.surfacePanel = panel;
+        p.surfaceRaised = dark
+            ? Mix(p.surfacePanel, textPrimary, 0.05)
+            : Mix(p.surfacePanel, QColor(255, 255, 255, 255), 0.55);
+        p.selectionBg = Mix(p.surfacePanel, accent, dark ? 0.17 : 0.08);
+        p.controlBorder = border;
+        p.divider = Mix(surface, border, 0.55);
+        p.accent = accent;
+        QColor onDark(28, 28, 30, 255);
+        QColor onLight(248, 248, 250, 255);
+        p.onAccent = Contrast(accent, onDark) >= Contrast(accent, onLight) ? onDark : onLight;
+        p.textPrimary = textPrimary;
+        p.textSecondary = textSecondary;
+        p.textMuted = Mix(textSecondary, surface, 0.35);
         return p;
     }
 };
@@ -134,7 +156,6 @@ public:
         setHeight(kTotalHeight);
 
         m_clock.start();
-        m_pal = PressureLabPalette::Resolve(true, 0.50);
         m_strokes.push_back(MakeDemoStroke(Nib::Cel));
         m_paperDirty = true;
     }
@@ -193,10 +214,9 @@ public:
     }
 
     void SyncProps(
-        bool dark,
+        PressureLabPalette const& palette,
         bool pressureEnabled,
         bool simulatePressure,
-        double darkBrightness,
         double incomingGamma,
         QString const& titleCurve,
         QString const& brushPencil,
@@ -214,14 +234,12 @@ public:
         QString const& lblTilt
     ) {
         bool paperNeedsRebuild = false;
-        m_isDark = dark;
-        m_darkBrightness = std::isfinite(darkBrightness) ? darkBrightness : 0.50;
         if (m_pressureEnabled != pressureEnabled) {
             m_pressureEnabled = pressureEnabled;
             paperNeedsRebuild = true;
         }
         m_simulatePressure = simulatePressure;
-        m_pal = PressureLabPalette::Resolve(m_isDark, m_darkBrightness);
+        m_pal = palette;
 
         double snapped = SnapGamma(incomingGamma);
         if (!m_draggingCurve && std::fabs(snapped - m_gamma) > 1e-4) {
@@ -1272,8 +1290,6 @@ private:
     QElapsedTimer m_clock;
     PressureLabPalette m_pal;
 
-    bool m_isDark = true;
-    double m_darkBrightness = 0.50;
     bool m_pressureEnabled = true;
     bool m_simulatePressure = false;
     double m_gamma = 1.00;
@@ -1329,10 +1345,9 @@ inline QQuickItem* build(Props const& props, Actions const& actions, Theme const
     bern::Reactive::Run([weak = QPointer<PressureLabItem>(item), props, theme]() {
         if (!weak) return;
         weak->SyncProps(
-            theme.is_dark(),
+            PressureLabPalette::FromTheme(theme),
             props.pressure_enabled(),
             props.simulate_pressure(),
-            props.dark_brightness(),
             props.curve_gamma(),
             props.title_curve(),
             props.brush_pencil(),

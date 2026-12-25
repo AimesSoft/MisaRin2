@@ -664,7 +664,7 @@ pub fn sai2_pen_options_panel(app: misarin::Client, #[session] draft: StudioDraf
 
             Column(gap: 6) {
                 // Row 1: Size precision scrub track + popover (126×28) & Stabilizer precision scrub track (106×28)
-                Row(gap: 6, align: center) {
+                Flow(gap: 6) {
                     Stack(width: 126, height: 28) {
                         brush_size_background(app: app, tool: CanvasTool::Pen)
                         Row(gap: 0, width: 126, height: 28, align: center) {
@@ -983,7 +983,7 @@ pub fn sai2_smudge_options_panel(app: misarin::Client, #[session] draft: StudioD
             }
 
             Column(gap: 6) {
-                Row(gap: 6, align: center) {
+                Flow(gap: 6) {
                     Stack(width: 106, height: 28) {
                         brush_size_background(app: app, tool: CanvasTool::Smudge)
                         Tooltip(
@@ -1037,9 +1037,7 @@ pub fn sai2_smudge_options_panel(app: misarin::Client, #[session] draft: StudioD
                             } => app.set_smudge_params(app.tools.smudge_size, draft.scrub_smudge_str, app.brush_options.smudge_softness)
                         }
                     }
-                }
 
-                Row(gap: 6, align: center) {
                     Stack(width: 106, height: 28) {
                         if draft.scrub_smudge_soft_active {
                             Stack(variant: scrub_box_active, width: 106, height: 28) {}
@@ -1096,7 +1094,7 @@ pub fn sai2_liquify_options_panel(
             }
 
             Column(gap: 6) {
-                Row(gap: 6, align: center) {
+                Flow(gap: 6) {
                     Stack(width: 106, height: 28) {
                         brush_size_background(app: app, tool: CanvasTool::Liquify)
                         Tooltip(
@@ -1150,9 +1148,7 @@ pub fn sai2_liquify_options_panel(
                             } => app.set_liquify_params(app.tools.liquify_size, draft.scrub_liquify_str, app.brush_options.liquify_softness, app.brush_options.liquify_mix)
                         }
                     }
-                }
 
-                Row(gap: 6, align: center) {
                     Stack(width: 106, height: 28) {
                         if draft.scrub_liquify_soft_active {
                             Stack(variant: scrub_box_active, width: 106, height: 28) {}
@@ -1238,7 +1234,7 @@ pub fn sai2_selection_pen_options_panel(
                 label_hidden: true,
             ) => app.set_selection_pen_mode(app.brush_options.selection_pen_mode)
 
-            Row(gap: 6, align: center) {
+            Flow(gap: 6) {
                 Stack(width: 106, height: 28) {
                     brush_size_background(app: app, tool: CanvasTool::SelectionPen)
                     Tooltip(
@@ -1372,7 +1368,7 @@ pub fn sai2_bucket_options_panel(app: misarin::Client, #[session] draft: StudioD
             }
 
             Column(gap: 6) {
-                Row(gap: 6, align: center) {
+                Flow(gap: 6) {
                     Stack(width: 106, height: 28) {
                         if draft.scrub_bucket_tol_active {
                             Stack(variant: scrub_box_active, width: 106, height: 28) {}

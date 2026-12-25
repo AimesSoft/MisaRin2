@@ -66,13 +66,14 @@ use misa_rin_protocol::misarin::{
     BrushShapeKind, CanvasFilterMode, CanvasTool, ColorPickerMode, ColorState, Cube3dTextState,
     CubeExportFormat, CubeMaterialFace, DarkThemeTone, DialogKind, ExitConfirmMode,
     ExportDialogState, ExportModeKind, FilterKind, FilterSessionState, FloatingCardActionState,
-    FloatingCardState, HandRefState, NamedOption, OptionalFeaturesState, PaletteCardInfo,
-    PaletteSwatchInfo, PencilAction, PerfMetrics, PluginModalFieldKind, PluginModalFieldState,
-    PluginModalState, PreferenceItemId, PreferencesState, PreferencesTab, ProjectRecordInfo,
-    ReferenceCardInfo, RenderDiag, ResampleMode, SelectionPenMode, SelectionShape, ShapeVariant,
-    SprayMode, State, StrokeSliderRange, StylusTelemetry, SwallowColorLineMode, SymmetryMode,
-    SymmetryState, TextAlign, TextLayerGuardState, TextOrientation, TextToolState, ToolSettings,
-    VectorPenMode, ViewTransformState, WorkspaceLayout, WorkspacePanelsState, WorkspaceTabSummary,
+    FloatingCardState, HandRefState, NamedOption, NewCanvasCategory, NewCanvasPresetItem,
+    NewCanvasState, OptionalFeaturesState, PaletteCardInfo, PaletteSwatchInfo, PencilAction,
+    PerfMetrics, PluginModalFieldKind, PluginModalFieldState, PluginModalState, PreferenceItemId,
+    PreferencesState, PreferencesTab, ProjectRecordInfo, ReferenceCardInfo, RenderDiag,
+    ResampleMode, SelectionPenMode, SelectionShape, ShapeVariant, SprayMode, State,
+    StrokeSliderRange, StylusTelemetry, SwallowColorLineMode, SymmetryMode, SymmetryState,
+    TextAlign, TextLayerGuardState, TextOrientation, TextToolState, ToolSettings, VectorPenMode,
+    ViewTransformState, WorkspaceLayout, WorkspacePanelsState, WorkspaceTabSummary,
 };
 use serde_json::{Value, json};
 
@@ -3240,6 +3241,9 @@ pub struct CoreState {
     pub cube3d_state: Cube3dTextState,
     /// Generation counter guarding async Cube 3D preview writebacks against stale results.
     pub cube3d_preview_gen: u64,
+    pub new_canvas: NewCanvasState,
+    pub new_canvas_aspect_ratio: f64,
+    pub new_canvas_checker_key: (u32, u32),
     pub export_options: ExportDialogState,
     pub preferences_tab: PreferencesTab,
     pub preferences_search_query: String,
@@ -3756,6 +3760,30 @@ impl CoreState {
             brush_wheel_open: false,
         };
 
+        let nc_w = (prefs.new_canvas_width as i64).clamp(1, 16000);
+        let nc_h = (prefs.new_canvas_height as i64).clamp(1, 16000);
+        let nc_bg = prefs.new_canvas_background_color as i64;
+        let (nc_px, nc_py, nc_pw, nc_ph, nc_meta) = compute_new_canvas_preview_metrics(nc_w, nc_h);
+        let new_canvas = NewCanvasState {
+            category: NewCanvasCategory::All,
+            title: String::new(),
+            width: nc_w,
+            height: nc_h,
+            background_argb: nc_bg,
+            lock_aspect: false,
+            clipboard_width: 0,
+            clipboard_height: 0,
+            selected_preset_id: match_new_canvas_preset_id(nc_w, nc_h, 0, 0),
+            preview_x: nc_px,
+            preview_y: nc_py,
+            preview_width: nc_pw,
+            preview_height: nc_ph,
+            preview_meta: nc_meta,
+            checker_preview_url: bern::media::MediaSource::new(String::new()),
+            presets: Vec::new(),
+        };
+        let new_canvas_aspect_ratio = nc_w as f64 / nc_h as f64;
+
         let export_options = ExportDialogState {
             mode: ExportModeKind::Bitmap,
             bitmap_format: BitmapExportFormat::Png,
@@ -3913,6 +3941,9 @@ impl CoreState {
             bedrock_bake_preview_gen: 0,
             cube3d_state,
             cube3d_preview_gen: 0,
+            new_canvas,
+            new_canvas_aspect_ratio,
+            new_canvas_checker_key: (0, 0),
             export_options,
             preferences_tab: PreferencesTab::BrushStylus,
             preferences_search_query: String::new(),
@@ -18990,6 +19021,19 @@ impl CoreState {
             active_reference_image_url,
             bedrock: self.bedrock_state.clone(),
             cube3d,
+            new_canvas: {
+                let mut nc = self.new_canvas.clone();
+                if self.active_dialog == DialogKind::NewCanvas {
+                    nc.presets = build_new_canvas_presets(
+                        locale,
+                        &nc.category,
+                        &nc.selected_preset_id,
+                        nc.clipboard_width,
+                        nc.clipboard_height,
+                    );
+                }
+                nc
+            },
             export_options: self.export_options.clone(),
             recent_projects: self.recent_projects.clone(),
             autosave_projects: self.autosave_projects.clone(),
@@ -23057,4 +23101,379 @@ pub fn step_ratio_by_delta(current_ratio: f64, delta: f64) -> f64 {
 
 pub fn _keep_argb_helper(_pixels: &[u32]) -> Vec<u8> {
     argb_to_rgba(_pixels)
+}
+
+fn new_canvas_gcd(mut a: i64, mut b: i64) -> i64 {
+    a = a.abs();
+    b = b.abs();
+    while b != 0 {
+        let t = a % b;
+        a = b;
+        b = t;
+    }
+    a.max(1)
+}
+
+fn format_new_canvas_ratio(w: i64, h: i64) -> String {
+    let w = w.max(1);
+    let h = h.max(1);
+    let g = new_canvas_gcd(w, h);
+    let rw = w / g;
+    let rh = h / g;
+    if rw <= 21 && rh <= 21 {
+        return format!("{rw}:{rh}");
+    }
+    let trim = |v: f64| -> String {
+        let s = format!("{v:.2}");
+        s.trim_end_matches('0').trim_end_matches('.').to_string()
+    };
+    if w >= h {
+        format!("{}:1", trim(w as f64 / h as f64))
+    } else {
+        format!("1:{}", trim(h as f64 / w as f64))
+    }
+}
+
+pub(crate) fn compute_new_canvas_preview_metrics(w: i64, h: i64) -> (f64, f64, f64, f64, String) {
+    const WELL_W: f64 = 629.0;
+    const WELL_H: f64 = 356.0;
+    const MAX_W: f64 = 516.0;
+    const MAX_H: f64 = 274.0;
+
+    let wf = w.clamp(1, 16000) as f64;
+    let hf = h.clamp(1, 16000) as f64;
+    let ratio = wf / hf;
+    let (draw_w, draw_h) = if ratio >= MAX_W / MAX_H {
+        (MAX_W, (MAX_W / ratio).round().max(4.0))
+    } else {
+        ((MAX_H * ratio).round().max(4.0), MAX_H)
+    };
+    let x = ((WELL_W - draw_w) * 0.5).round();
+    let y = (((WELL_H - 16.0) - draw_h) * 0.5).round();
+    let meta = format!(
+        "{} × {} · {}",
+        w.clamp(1, 16000),
+        h.clamp(1, 16000),
+        format_new_canvas_ratio(w, h)
+    );
+    (x, y, draw_w, draw_h, meta)
+}
+
+pub(crate) fn match_new_canvas_preset_id(w: i64, h: i64, clip_w: i64, clip_h: i64) -> String {
+    const BUILTIN: &[(&str, i64, i64)] = &[
+        ("sq-1024", 1024, 1024),
+        ("sq-2048", 2048, 2048),
+        ("sq-4096", 4096, 4096),
+        ("scr-1080", 1920, 1080),
+        ("scr-1440", 2560, 1440),
+        ("scr-2160", 3840, 2160),
+        ("prt-a4", 2480, 3508),
+        ("prt-a5", 1748, 2480),
+        ("prt-b5", 2150, 3035),
+        ("px-128", 128, 128),
+        ("px-64", 64, 64),
+        ("px-32", 32, 32),
+        ("px-16", 16, 16),
+        ("px-8", 8, 8),
+    ];
+    for &(id, pw, ph) in BUILTIN {
+        if w == pw && h == ph {
+            return id.to_string();
+        }
+    }
+    if clip_w > 0 && clip_h > 0 && w == clip_w && h == clip_h {
+        return "clipboard".to_string();
+    }
+    String::new()
+}
+
+pub(crate) fn build_new_canvas_presets(
+    locale: &str,
+    category: &NewCanvasCategory,
+    selected_id: &str,
+    clip_w: i64,
+    clip_h: i64,
+) -> Vec<NewCanvasPresetItem> {
+    let pick = |zh_hans: &str, zh_hant: &str, en: &str, ja: &str, ko: &str| -> String {
+        match locale {
+            "zh-Hant" => zh_hant,
+            "en" => en,
+            "ja" => ja,
+            "ko" => ko,
+            _ => zh_hans,
+        }
+        .to_string()
+    };
+
+    let mut out = Vec::with_capacity(15);
+    let show_all = *category == NewCanvasCategory::All;
+
+    if show_all && clip_w > 0 && clip_h > 0 {
+        out.push(NewCanvasPresetItem {
+            id: "clipboard".to_string(),
+            name: pick(
+                "剪贴板",
+                "剪貼簿",
+                "Clipboard",
+                "クリップボード",
+                "클립보드",
+            ),
+            size_label: format!("{clip_w}×{clip_h}"),
+            width: clip_w,
+            height: clip_h,
+            selected: selected_id == "clipboard",
+            divider_after: true,
+        });
+    }
+
+    let mut push_item = |id: &str, name: String, w: i64, h: i64| {
+        out.push(NewCanvasPresetItem {
+            id: id.to_string(),
+            name,
+            size_label: format!("{w}×{h}"),
+            width: w,
+            height: h,
+            selected: selected_id == id,
+            divider_after: false,
+        });
+    };
+
+    if show_all || *category == NewCanvasCategory::Square {
+        push_item(
+            "sq-1024",
+            pick("标准方形", "標準方形", "Square", "正方形", "정사각형"),
+            1024,
+            1024,
+        );
+        push_item(
+            "sq-2048",
+            pick(
+                "高清方形",
+                "高畫質方形",
+                "HD Square",
+                "高精細正方形",
+                "고화질 정사각형",
+            ),
+            2048,
+            2048,
+        );
+        push_item(
+            "sq-4096",
+            pick(
+                "超清方形",
+                "超清方形",
+                "4K Square",
+                "4K 正方形",
+                "4K 정사각형",
+            ),
+            4096,
+            4096,
+        );
+    }
+
+    if show_all || *category == NewCanvasCategory::Screen {
+        push_item(
+            "scr-1080",
+            pick(
+                "1080p 宽屏",
+                "1080p 寬螢幕",
+                "1080p Widescreen",
+                "1080p ワイド",
+                "1080p 와이드",
+            ),
+            1920,
+            1080,
+        );
+        push_item(
+            "scr-1440",
+            pick(
+                "2K 宽屏",
+                "2K 寬螢幕",
+                "2K Widescreen",
+                "2K ワイド",
+                "2K 와이드",
+            ),
+            2560,
+            1440,
+        );
+        push_item(
+            "scr-2160",
+            pick("4K 超清", "4K 超清", "4K UHD", "4K UHD", "4K UHD"),
+            3840,
+            2160,
+        );
+    }
+
+    if show_all || *category == NewCanvasCategory::Print {
+        push_item("prt-a4", "A4".to_string(), 2480, 3508);
+        push_item("prt-a5", "A5".to_string(), 1748, 2480);
+        push_item("prt-b5", "B5".to_string(), 2150, 3035);
+    }
+
+    if show_all || *category == NewCanvasCategory::Pixel {
+        let px_name = pick(
+            "像素画布",
+            "像素畫布",
+            "Pixel Canvas",
+            "ピクセルキャンバス",
+            "픽셀 캔버스",
+        );
+        push_item("px-128", px_name.clone(), 128, 128);
+        push_item("px-64", px_name.clone(), 64, 64);
+        push_item("px-32", px_name.clone(), 32, 32);
+        push_item("px-16", px_name.clone(), 16, 16);
+        push_item("px-8", px_name, 8, 8);
+    }
+
+    out
+}
+
+fn build_new_canvas_checker_png(pw: u32, ph: u32) -> Option<Vec<u8>> {
+    let w = (pw.max(4) * 2).min(1080);
+    let h = (ph.max(4) * 2).min(572);
+    let cell: u32 = 16;
+    let mut rgba = vec![0u8; (w as usize) * (h as usize) * 4];
+    for y in 0..h {
+        let cy = y / cell;
+        for x in 0..w {
+            let idx = ((y * w + x) * 4) as usize;
+            let is_border = x == 0 || y == 0 || x + 1 == w || y + 1 == h;
+            let lum = if is_border {
+                0x52u8
+            } else if ((x / cell) + cy) % 2 == 0 {
+                0xDCu8
+            } else {
+                0xB4u8
+            };
+            rgba[idx] = lum;
+            rgba[idx + 1] = lum;
+            rgba[idx + 2] = lum;
+            rgba[idx + 3] = 0xFF;
+        }
+    }
+    misa_rin_formats::export::encode_png_rgba_fast(&rgba, w, h).ok()
+}
+
+impl CoreState {
+    pub fn prepare_new_canvas_dialog(&mut self) {
+        let mut w = (self.prefs.new_canvas_width as i64).clamp(1, 16000);
+        let mut h = (self.prefs.new_canvas_height as i64).clamp(1, 16000);
+        let mut bg = self.prefs.new_canvas_background_color as i64;
+        let mut title = String::new();
+
+        if self.actions.modal_prefill.active {
+            if self.actions.modal_prefill.width > 0 && self.actions.modal_prefill.height > 0 {
+                w = self.actions.modal_prefill.width.clamp(1, 16000);
+                h = self.actions.modal_prefill.height.clamp(1, 16000);
+            }
+            bg = self.actions.modal_prefill.background_argb;
+            title = self.actions.modal_prefill.title.clone();
+        }
+
+        // Detect clipboard bitmap dimensions (OS clipboard first, then internal pixel cache).
+        let (mut clip_w, mut clip_h) = (0i64, 0i64);
+        if let Ok(Some(bytes)) = bern::platform::read_clipboard_image() {
+            if !bytes.is_empty() {
+                if let Ok(decoded) = misa_rin_formats::export::decode_bitmap_or_svg(
+                    &bytes,
+                    Some(self.svg_raster_size_px as u32),
+                ) {
+                    if decoded.width > 0
+                        && decoded.height > 0
+                        && decoded.width <= 16000
+                        && decoded.height <= 16000
+                    {
+                        clip_w = decoded.width as i64;
+                        clip_h = decoded.height as i64;
+                    }
+                }
+            }
+        }
+        if clip_w == 0 {
+            if let Some(ref cb) = self.clipboard {
+                if cb.width > 0 && cb.height > 0 && cb.width <= 16000 && cb.height <= 16000 {
+                    clip_w = cb.width as i64;
+                    clip_h = cb.height as i64;
+                }
+            }
+        }
+
+        self.new_canvas.category = NewCanvasCategory::All;
+        self.new_canvas.title = title;
+        self.new_canvas.width = w;
+        self.new_canvas.height = h;
+        self.new_canvas.background_argb = bg;
+        self.new_canvas.lock_aspect = false;
+        self.new_canvas_aspect_ratio = w as f64 / h as f64;
+        self.new_canvas.clipboard_width = clip_w;
+        self.new_canvas.clipboard_height = clip_h;
+        self.sync_new_canvas_preview(true);
+    }
+
+    pub fn sync_new_canvas_preview(&mut self, rematch_preset: bool) {
+        let w = self.new_canvas.width.clamp(1, 16000);
+        let h = self.new_canvas.height.clamp(1, 16000);
+        self.new_canvas.width = w;
+        self.new_canvas.height = h;
+        let (px, py, pw, ph, meta) = compute_new_canvas_preview_metrics(w, h);
+        self.new_canvas.preview_x = px;
+        self.new_canvas.preview_y = py;
+        self.new_canvas.preview_width = pw;
+        self.new_canvas.preview_height = ph;
+        self.new_canvas.preview_meta = meta;
+        if rematch_preset {
+            self.new_canvas.selected_preset_id = match_new_canvas_preset_id(
+                w,
+                h,
+                self.new_canvas.clipboard_width,
+                self.new_canvas.clipboard_height,
+            );
+        }
+        self.ensure_new_canvas_checker_preview();
+    }
+
+    pub fn ensure_new_canvas_checker_preview(&mut self) {
+        if self.new_canvas.background_argb != 0
+            && !self.new_canvas.checker_preview_url.url.is_empty()
+        {
+            return;
+        }
+        let key = (
+            self.new_canvas.preview_width.round().max(4.0) as u32,
+            self.new_canvas.preview_height.round().max(4.0) as u32,
+        );
+        if self.new_canvas_checker_key == key && !self.new_canvas.checker_preview_url.url.is_empty()
+        {
+            return;
+        }
+        if let Some(png) = build_new_canvas_checker_png(key.0, key.1) {
+            self.new_canvas.checker_preview_url =
+                crate::mem_images::put_png("new_canvas/checker", png);
+            self.new_canvas_checker_key = key;
+        }
+    }
+}
+
+#[cfg(test)]
+mod new_canvas_tests {
+    use super::*;
+
+    #[test]
+    fn pixel_presets_include_128_64_32_16_8_as_pixel_canvas() {
+        let items = build_new_canvas_presets("zh-Hans", &NewCanvasCategory::Pixel, "px-16", 0, 0);
+        let dims: Vec<(i64, i64)> = items.iter().map(|i| (i.width, i.height)).collect();
+        assert_eq!(dims, vec![(128, 128), (64, 64), (32, 32), (16, 16), (8, 8)]);
+        assert!(items.iter().all(|i| i.name == "像素画布"));
+        assert!(items.iter().any(|i| i.id == "px-16" && i.selected));
+    }
+
+    #[test]
+    fn preview_metrics_preserve_aspect_ratio_and_format_ratio() {
+        let (_x, _y, pw, ph, meta) = compute_new_canvas_preview_metrics(1920, 1080);
+        assert_eq!(meta, "1920 × 1080 · 16:9");
+        assert!(pw > ph);
+        let (_x2, _y2, pw2, ph2, meta2) = compute_new_canvas_preview_metrics(540, 960);
+        assert_eq!(meta2, "540 × 960 · 9:16");
+        assert!(ph2 > pw2);
+    }
 }

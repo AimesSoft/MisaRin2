@@ -7,14 +7,15 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use bern::media::MediaSource;
 use misa_rin_creative::{
-    Point2, Scene3dAsset, Scene3dAttachAnchor, Scene3dCamera, Scene3dCompositeNode,
-    Scene3dFaceMixer, Scene3dFacialFeatures, Scene3dFeaturePart, Scene3dFeatureSide,
-    Scene3dGBuffer, Scene3dGizmoMode, Scene3dGuideMode, Scene3dLtParams, Scene3dNodeTransform,
-    Scene3dPaintSublayer, Scene3dProxyMode, Scene3dRenderParams, Scene3dShadingMode,
-    Scene3dToneDotStyle, composite_paint_sublayers, default_scene3d_camera_presets,
-    extract_scene3d_lt_layers, recomposite_scene3d_from_gbuffer, render_scene3d_frame,
-    render_scene3d_frame_interactive_into, render_scene3d_quad_view, render_scene3d_scene_graph,
-    render_scene3d_scene_graph_interactive_into,
+    DEFAULT_LINE_THRESHOLD_DEG, DEFAULT_LINE_TOON_STEPS, DEFAULT_LINE_WIDTH,
+    DEFAULT_NOTAN_THRESHOLD, Point2, Scene3dAsset, Scene3dAttachAnchor, Scene3dCamera,
+    Scene3dCompositeNode, Scene3dFaceMixer, Scene3dFacialFeatures, Scene3dFeaturePart,
+    Scene3dFeatureSide, Scene3dGBuffer, Scene3dGizmoMode, Scene3dGuideMode, Scene3dLtParams,
+    Scene3dNodeTransform, Scene3dPaintSublayer, Scene3dProxyMode, Scene3dRenderParams,
+    Scene3dShadingMode, Scene3dToneDotStyle, composite_paint_sublayers,
+    default_scene3d_camera_presets, extract_scene3d_lt_layers, recomposite_scene3d_from_gbuffer,
+    render_scene3d_frame, render_scene3d_frame_interactive_into, render_scene3d_quad_view,
+    render_scene3d_scene_graph, render_scene3d_scene_graph_interactive_into,
 };
 use misa_rin_formats::rin::{CanvasScene3dData, CanvasScene3dPaintLayer};
 use misa_rin_protocol::misarin::{
@@ -78,6 +79,8 @@ pub fn shading_mode_to_u8(mode: Scene3dShadingMode) -> u8 {
         Scene3dShadingMode::Gouraud => 4,
         Scene3dShadingMode::Phong => 5,
         Scene3dShadingMode::Realistic => 6,
+        Scene3dShadingMode::Notan => 7,
+        Scene3dShadingMode::LineArt => 8,
     }
 }
 
@@ -91,6 +94,8 @@ pub fn shading_mode_from_u8(v: u8) -> Scene3dShadingMode {
         4 => Scene3dShadingMode::Gouraud,
         5 => Scene3dShadingMode::Phong,
         6 => Scene3dShadingMode::Realistic,
+        7 => Scene3dShadingMode::Notan,
+        8 => Scene3dShadingMode::LineArt,
         _ => Scene3dShadingMode::Shaded,
     }
 }
@@ -105,6 +110,8 @@ pub fn shading_mode_to_name(mode: Scene3dShadingMode) -> &'static str {
         Scene3dShadingMode::Gouraud => "gouraud",
         Scene3dShadingMode::Phong => "phong",
         Scene3dShadingMode::Realistic => "realistic",
+        Scene3dShadingMode::Notan => "notan",
+        Scene3dShadingMode::LineArt => "lineart",
     }
 }
 
@@ -117,6 +124,8 @@ pub fn shading_mode_from_name(name: &str) -> Option<Scene3dShadingMode> {
         "gouraud" => Some(Scene3dShadingMode::Gouraud),
         "phong" | "basic" => Some(Scene3dShadingMode::Phong),
         "realistic" | "pbr" => Some(Scene3dShadingMode::Realistic),
+        "notan" => Some(Scene3dShadingMode::Notan),
+        "lineart" | "line_art" | "line" => Some(Scene3dShadingMode::LineArt),
         _ => None,
     }
 }
@@ -1567,6 +1576,22 @@ impl Scene3dLayerState {
         params.camera.distance = params.camera.distance.clamp(0.35, 25.0);
         params.camera.model_scale = params.camera.model_scale.clamp(0.1, 10.0);
         params.camera.manga_perspective = params.camera.manga_perspective.clamp(0.0, 1.0);
+        params.notan_threshold = if params.notan_threshold.is_finite() {
+            params.notan_threshold.clamp(0.05, 0.95)
+        } else {
+            DEFAULT_NOTAN_THRESHOLD
+        };
+        params.line_width = if params.line_width.is_finite() {
+            params.line_width.clamp(0.5, 4.0)
+        } else {
+            DEFAULT_LINE_WIDTH
+        };
+        params.line_threshold_deg = if params.line_threshold_deg.is_finite() {
+            params.line_threshold_deg.clamp(2.0, 45.0)
+        } else {
+            DEFAULT_LINE_THRESHOLD_DEG
+        };
+        params.toon_steps = params.toon_steps.clamp(2, 3);
 
         let embedded_glb = data.embedded_glb.map(Arc::new);
         let embedded_meta_json = data.embedded_meta_json.map(Arc::new);
@@ -2023,6 +2048,11 @@ impl Scene3dLayerState {
             mat_normal_strength: round_2dp(self.params.material.normal_strength as f64),
             show_outline: self.params.show_outline,
             outline_width: round_2dp(self.params.outline_width as f64),
+            notan_threshold: round_2dp(self.params.notan_threshold as f64),
+            line_width: round_1dp(self.params.line_width as f64),
+            line_threshold_deg: round_1dp(self.params.line_threshold_deg as f64),
+            line_shade: self.params.line_shade,
+            toon_steps: self.params.toon_steps as i64,
             show_base_texture: self.params.show_base_texture,
             show_shading: self.params.show_shading,
             view_morph_enabled: self.params.view_morph_enabled,
@@ -2141,6 +2171,11 @@ pub fn empty_active_scene3d_state(
         mat_normal_strength: 1.0,
         show_outline: true,
         outline_width: 1.35,
+        notan_threshold: round_2dp(DEFAULT_NOTAN_THRESHOLD as f64),
+        line_width: round_1dp(DEFAULT_LINE_WIDTH as f64),
+        line_threshold_deg: round_1dp(DEFAULT_LINE_THRESHOLD_DEG as f64),
+        line_shade: false,
+        toon_steps: DEFAULT_LINE_TOON_STEPS as i64,
         show_base_texture: true,
         show_shading: true,
         view_morph_enabled: true,
@@ -2233,6 +2268,11 @@ pub fn params_require_gbuffer_rebuild(a: &Scene3dRenderParams, b: &Scene3dRender
         || (a.shadow_softness - b.shadow_softness).abs() > 1e-5
         || (a.shadow_strength - b.shadow_strength).abs() > 1e-5
         || a.material != b.material
+        || (a.notan_threshold - b.notan_threshold).abs() > 1e-5
+        || (a.line_width - b.line_width).abs() > 1e-5
+        || (a.line_threshold_deg - b.line_threshold_deg).abs() > 1e-5
+        || a.line_shade != b.line_shade
+        || a.toon_steps != b.toon_steps
 }
 
 /// 对比自绘子层修改前后的像素，在 `dirty_uv` 范围内仅提取真正发生变动的 64×64 UV 瓦片（存储修改前像素，用于双向 Swap Undo）。
@@ -2914,7 +2954,7 @@ impl crate::core_state::CoreState {
     }
 
     pub fn scene3d_set_shading_mode(&mut self, mode: i64) -> Result<(), String> {
-        let target = shading_mode_from_u8(mode.clamp(0, 6) as u8);
+        let target = shading_mode_from_u8(mode.clamp(0, 8) as u8);
         self.mutate_active_scene3d_params(true, false, |p| {
             if p.shading_mode == target {
                 false
@@ -3809,6 +3849,54 @@ impl crate::core_state::CoreState {
                 Ok(false)
             } else {
                 p.shading_mode = target;
+                Ok(true)
+            }
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn scene3d_set_stylized_params(
+        &mut self,
+        notan_threshold: f64,
+        line_width: f64,
+        line_threshold_deg: f64,
+        line_shade: bool,
+        toon_steps: i64,
+        commit: bool,
+    ) -> Result<(), String> {
+        let nt = if notan_threshold.is_finite() {
+            Some(notan_threshold.clamp(0.05, 0.95) as f32)
+        } else {
+            None
+        };
+        let lw = if line_width.is_finite() {
+            Some(line_width.clamp(0.5, 4.0) as f32)
+        } else {
+            None
+        };
+        let lt = if line_threshold_deg.is_finite() {
+            Some(line_threshold_deg.clamp(2.0, 45.0) as f32)
+        } else {
+            None
+        };
+        let ts = toon_steps.clamp(2, 3) as u8;
+        self.mutate_active_scene3d_params_live(commit, |p| {
+            let next_nt = nt.unwrap_or(p.notan_threshold);
+            let next_lw = lw.unwrap_or(p.line_width);
+            let next_lt = lt.unwrap_or(p.line_threshold_deg);
+            if (p.notan_threshold - next_nt).abs() <= 1e-4
+                && (p.line_width - next_lw).abs() <= 1e-4
+                && (p.line_threshold_deg - next_lt).abs() <= 1e-4
+                && p.line_shade == line_shade
+                && p.toon_steps == ts
+            {
+                Ok(false)
+            } else {
+                p.notan_threshold = next_nt;
+                p.line_width = next_lw;
+                p.line_threshold_deg = next_lt;
+                p.line_shade = line_shade;
+                p.toon_steps = ts;
                 Ok(true)
             }
         })

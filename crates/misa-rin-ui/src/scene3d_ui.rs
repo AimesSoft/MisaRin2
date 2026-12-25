@@ -628,8 +628,8 @@ fn scene3d_tab_sculpt(app: misarin::Client, #[session] draft: StudioDraft) -> im
                     ) => app.scene3d_reset_face_mixer()
                 }
 
-                // 3x3 Grid: Row 1 (Basic, Realistic, Manga Soft)
-                Row(gap: 4) {
+                // 3x3 Responsive Flow Grid (Basic, Realistic, Manga Soft, Manga Hard, Anime Soft, Anime Hard, Toon, Tough, Chibi)
+                Flow(gap: 4) {
                     Stack(variant: scrub_box, width: 100) {
                         Column(gap: 2, padding: 4) {
                             Button(
@@ -753,10 +753,7 @@ fn scene3d_tab_sculpt(app: misarin::Client, #[session] draft: StudioDraft) -> im
                             }
                         }
                     }
-                }
 
-                // 3x3 Grid: Row 2 (Manga Hard, Anime Soft, Anime Hard)
-                Row(gap: 4) {
                     Stack(variant: scrub_box, width: 100) {
                         Column(gap: 2, padding: 4) {
                             Row(gap: 2, align: center) {
@@ -909,10 +906,7 @@ fn scene3d_tab_sculpt(app: misarin::Client, #[session] draft: StudioDraft) -> im
                             }
                         }
                     }
-                }
 
-                // 3x3 Grid: Row 3 (Toon, Tough, Chibi)
-                Row(gap: 4) {
                     Stack(variant: scrub_box, width: 100) {
                         Column(gap: 2, padding: 4) {
                             Row(gap: 2, align: center) {
@@ -2014,7 +2008,7 @@ fn scene3d_tab_shading(app: misarin::Client, #[session] draft: StudioDraft) -> i
                 Watch(value: app.active_scene3d.distance) => draft.scrub_scene3d_dist.set(app.active_scene3d.distance)
             }
 
-            // 1. 7 Shaders + Surface toggles
+            // 1. 9 Shaders + Stylized params / Surface toggles
             Column(gap: 6) {
                 Text(
                     content: tr! { "zh-Hans" => "着色器", "zh-Hant" => "著色器", "en" => "Shader", "ja" => "シェーダー", "ko" => "셰이더" },
@@ -2073,47 +2067,210 @@ fn scene3d_tab_shading(app: misarin::Client, #[session] draft: StudioDraft) -> i
                         Button(id: s3d_sh_sd_off, label: tr! { "zh-Hans" => "平滑", "zh-Hant" => "平滑", "en" => "Smooth", "ja" => "スムーズ", "ko" => "스무스" }, height: 22, variant: sharp_micro)
                             => app.scene3d_set_shading_mode_name("shaded")
                     }
-                }
-
-                Flow(gap: 8) {
-                    Switch(
-                        id: s3d_base_tex_sw,
-                        label: tr! { "zh-Hans" => "底模贴图", "zh-Hant" => "底模貼圖", "en" => "Base Texture", "ja" => "ベース質感", "ko" => "기본 텍스처" },
-                        checked: app.active_scene3d.show_base_texture,
-                        style: checkbox,
-                    ) => app.scene3d_set_base_texture(app.active_scene3d.show_base_texture)
-
-                    Switch(
-                        id: s3d_shading_sw,
-                        label: tr! { "zh-Hans" => "阴影着色", "zh-Hant" => "陰影著色", "en" => "Shading", "ja" => "陰影", "ko" => "음영" },
-                        checked: app.active_scene3d.show_shading,
-                        style: checkbox,
-                    ) => app.scene3d_set_shading(app.active_scene3d.show_shading)
-
-                    Switch(
-                        id: s3d_outline_sw,
-                        label: tr! { "zh-Hans" => "轮廓线", "zh-Hant" => "輪廓線", "en" => "Outline", "ja" => "輪郭線", "ko" => "외곽선" },
-                        checked: app.active_scene3d.show_outline,
-                        style: checkbox,
-                    ) => app.scene3d_set_outline(app.active_scene3d.show_outline, app.active_scene3d.outline_width)
-                }
-
-                if app.active_scene3d.show_outline {
-                    Row(gap: 6, align: center) {
-                        Text(content: tr! { "zh-Hans" => "轮廓粗细", "zh-Hant" => "輪廓粗細", "en" => "Outline Width", "ja" => "輪郭幅", "ko" => "외곽선 굵기" }, style: caption, emphasis: secondary, lines: 1)
-                        Spacer
-                        Text(content: tr! { "zh-Hans" => "{v}", "zh-Hant" => "{v}", "en" => "{v}", "ja" => "{v}", "ko" => "{v}"; v: app.active_scene3d.outline_width }, style: code, lines: 1)
+                    if app.active_scene3d.shading_mode_name == "notan" {
+                        Button(id: s3d_sh_notan_on, label: tr! { "zh-Hans" => "二分", "zh-Hant" => "二分", "en" => "Notan", "ja" => "二階調", "ko" => "이분명암" }, height: 22, variant: view_toggle_active)
+                            => app.scene3d_set_shading_mode_name("notan")
+                    } else {
+                        Button(id: s3d_sh_notan_off, label: tr! { "zh-Hans" => "二分", "zh-Hant" => "二分", "en" => "Notan", "ja" => "二階調", "ko" => "이분명암" }, height: 22, variant: sharp_micro)
+                            => app.scene3d_set_shading_mode_name("notan")
                     }
-                    Slider(
-                        id: s3d_outline_w_sl,
-                        label: tr! { "zh-Hans" => "轮廓粗细", "zh-Hant" => "輪廓粗細", "en" => "Outline Width", "ja" => "輪郭幅", "ko" => "외곽선 굵기" },
-                        label_hidden: true,
-                        current: app.active_scene3d.outline_width,
-                        continuous: true,
-                        min: 0.2,
-                        max: 5.0,
-                        step: 0.1,
-                    ) => app.scene3d_set_outline(app.active_scene3d.show_outline, app.active_scene3d.outline_width)
+                    if app.active_scene3d.shading_mode_name == "lineart" {
+                        Button(id: s3d_sh_line_on, label: tr! { "zh-Hans" => "线稿", "zh-Hant" => "線稿", "en" => "Line Art", "ja" => "線画", "ko" => "선화" }, height: 22, variant: view_toggle_active)
+                            => app.scene3d_set_shading_mode_name("lineart")
+                    } else {
+                        Button(id: s3d_sh_line_off, label: tr! { "zh-Hans" => "线稿", "zh-Hant" => "線稿", "en" => "Line Art", "ja" => "線画", "ko" => "선화" }, height: 22, variant: sharp_micro)
+                            => app.scene3d_set_shading_mode_name("lineart")
+                    }
+                }
+
+                if app.active_scene3d.shading_mode_name == "notan" {
+                    Column(gap: 2) {
+                        Text(content: tr! { "zh-Hans" => "明暗阈值", "zh-Hant" => "明暗門檻", "en" => "Shadow Threshold", "ja" => "明暗の境界", "ko" => "음영 임계값" }, style: caption)
+                        Row(gap: 6, align: center) {
+                            Text(content: tr! { "zh-Hans" => "暗少", "zh-Hant" => "暗少", "en" => "Less", "ja" => "影少", "ko" => "적음" }, style: caption2, emphasis: secondary)
+                            Slider(
+                                id: s3d_notan_th,
+                                label: tr! { "zh-Hans" => "明暗阈值", "zh-Hant" => "明暗門檻", "en" => "Shadow Threshold", "ja" => "明暗の境界", "ko" => "음영 임계값" },
+                                label_hidden: true,
+                                current: app.active_scene3d.notan_threshold,
+                                continuous: true,
+                                min: 0.05,
+                                max: 0.95,
+                                step: 0.01,
+                            ) => app.scene3d_set_stylized_params(
+                                app.active_scene3d.notan_threshold,
+                                app.active_scene3d.line_width,
+                                app.active_scene3d.line_threshold_deg,
+                                app.active_scene3d.line_shade,
+                                app.active_scene3d.toon_steps,
+                                true,
+                            )
+                            Text(content: tr! { "zh-Hans" => "暗多", "zh-Hant" => "暗多", "en" => "More", "ja" => "影多", "ko" => "많음" }, style: caption2, emphasis: secondary)
+                        }
+                    }
+                }
+
+                if app.active_scene3d.shading_mode_name == "lineart" {
+                    Column(gap: 2) {
+                        Text(content: tr! { "zh-Hans" => "线宽", "zh-Hant" => "線寬", "en" => "Line Width", "ja" => "線幅", "ko" => "선 굵기" }, style: caption)
+                        Row(gap: 6, align: center) {
+                            Text(content: tr! { "zh-Hans" => "细", "zh-Hant" => "細", "en" => "Thin", "ja" => "細", "ko" => "세" }, style: caption2, emphasis: secondary)
+                            Slider(
+                                id: s3d_line_w,
+                                label: tr! { "zh-Hans" => "线宽", "zh-Hant" => "線寬", "en" => "Line Width", "ja" => "線幅", "ko" => "선 굵기" },
+                                label_hidden: true,
+                                current: app.active_scene3d.line_width,
+                                continuous: true,
+                                min: 0.5,
+                                max: 4.0,
+                                step: 0.1,
+                            ) => app.scene3d_set_stylized_params(
+                                app.active_scene3d.notan_threshold,
+                                app.active_scene3d.line_width,
+                                app.active_scene3d.line_threshold_deg,
+                                app.active_scene3d.line_shade,
+                                app.active_scene3d.toon_steps,
+                                true,
+                            )
+                            Text(content: tr! { "zh-Hans" => "粗", "zh-Hant" => "粗", "en" => "Bold", "ja" => "太", "ko" => "태" }, style: caption2, emphasis: secondary)
+                        }
+                    }
+
+                    Column(gap: 2) {
+                        Text(content: tr! { "zh-Hans" => "线稿阈值", "zh-Hant" => "線稿門檻", "en" => "Line Threshold", "ja" => "線のしきい値", "ko" => "선 임계값" }, style: caption)
+                        Row(gap: 6, align: center) {
+                            Text(content: tr! { "zh-Hans" => "线多", "zh-Hant" => "線多", "en" => "More", "ja" => "多", "ko" => "많음" }, style: caption2, emphasis: secondary)
+                            Slider(
+                                id: s3d_line_ang,
+                                label: tr! { "zh-Hans" => "线稿阈值", "zh-Hant" => "線稿門檻", "en" => "Line Threshold", "ja" => "線のしきい値", "ko" => "선 임계값" },
+                                label_hidden: true,
+                                current: app.active_scene3d.line_threshold_deg,
+                                continuous: true,
+                                min: 2.0,
+                                max: 45.0,
+                                step: 1.0,
+                            ) => app.scene3d_set_stylized_params(
+                                app.active_scene3d.notan_threshold,
+                                app.active_scene3d.line_width,
+                                app.active_scene3d.line_threshold_deg,
+                                app.active_scene3d.line_shade,
+                                app.active_scene3d.toon_steps,
+                                true,
+                            )
+                            Text(content: tr! { "zh-Hans" => "线少", "zh-Hant" => "線少", "en" => "Fewer", "ja" => "少", "ko" => "적음" }, style: caption2, emphasis: secondary)
+                        }
+                    }
+
+                    Row(gap: 6, align: center) {
+                        Switch(
+                            id: s3d_line_shade,
+                            label: tr! { "zh-Hans" => "叠加明暗", "zh-Hant" => "疊加明暗", "en" => "Shade Under Lines", "ja" => "影を重ねる", "ko" => "음영 중첩" },
+                            checked: app.active_scene3d.line_shade,
+                            style: checkbox,
+                        ) => app.scene3d_set_stylized_params(
+                            app.active_scene3d.notan_threshold,
+                            app.active_scene3d.line_width,
+                            app.active_scene3d.line_threshold_deg,
+                            app.active_scene3d.line_shade,
+                            app.active_scene3d.toon_steps,
+                            true,
+                        )
+
+                        Spacer
+
+                        if app.active_scene3d.line_shade {
+                            Stack(variant: pref_seg_frame) {
+                                Row(gap: 0, align: center) {
+                                    if app.active_scene3d.toon_steps <= 2 {
+                                        Button(id: s3d_ls_2_on, label: tr! { "zh-Hans" => "2 阶", "zh-Hant" => "2 階", "en" => "2 Tones", "ja" => "2階調", "ko" => "2단계" }, height: 22, variant: pref_seg_active)
+                                            => app.scene3d_set_stylized_params(
+                                                app.active_scene3d.notan_threshold,
+                                                app.active_scene3d.line_width,
+                                                app.active_scene3d.line_threshold_deg,
+                                                app.active_scene3d.line_shade,
+                                                2,
+                                                true,
+                                            )
+                                    } else {
+                                        Button(id: s3d_ls_2_off, label: tr! { "zh-Hans" => "2 阶", "zh-Hant" => "2 階", "en" => "2 Tones", "ja" => "2階調", "ko" => "2단계" }, height: 22, variant: pref_seg_idle)
+                                            => app.scene3d_set_stylized_params(
+                                                app.active_scene3d.notan_threshold,
+                                                app.active_scene3d.line_width,
+                                                app.active_scene3d.line_threshold_deg,
+                                                app.active_scene3d.line_shade,
+                                                2,
+                                                true,
+                                            )
+                                    }
+                                    Stack(variant: pref_rule_line, width: 1, height: 22) {}
+                                    if app.active_scene3d.toon_steps >= 3 {
+                                        Button(id: s3d_ls_3_on, label: tr! { "zh-Hans" => "3 阶", "zh-Hant" => "3 階", "en" => "3 Tones", "ja" => "3階調", "ko" => "3단계" }, height: 22, variant: pref_seg_active)
+                                            => app.scene3d_set_stylized_params(
+                                                app.active_scene3d.notan_threshold,
+                                                app.active_scene3d.line_width,
+                                                app.active_scene3d.line_threshold_deg,
+                                                app.active_scene3d.line_shade,
+                                                3,
+                                                true,
+                                            )
+                                    } else {
+                                        Button(id: s3d_ls_3_off, label: tr! { "zh-Hans" => "3 阶", "zh-Hant" => "3 階", "en" => "3 Tones", "ja" => "3階調", "ko" => "3단계" }, height: 22, variant: pref_seg_idle)
+                                            => app.scene3d_set_stylized_params(
+                                                app.active_scene3d.notan_threshold,
+                                                app.active_scene3d.line_width,
+                                                app.active_scene3d.line_threshold_deg,
+                                                app.active_scene3d.line_shade,
+                                                3,
+                                                true,
+                                            )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if app.active_scene3d.shading_mode_name != "notan" && app.active_scene3d.shading_mode_name != "lineart" {
+                    Flow(gap: 8) {
+                        Switch(
+                            id: s3d_base_tex_sw,
+                            label: tr! { "zh-Hans" => "底模贴图", "zh-Hant" => "底模貼圖", "en" => "Base Texture", "ja" => "ベース質感", "ko" => "기본 텍스처" },
+                            checked: app.active_scene3d.show_base_texture,
+                            style: checkbox,
+                        ) => app.scene3d_set_base_texture(app.active_scene3d.show_base_texture)
+
+                        Switch(
+                            id: s3d_shading_sw,
+                            label: tr! { "zh-Hans" => "阴影着色", "zh-Hant" => "陰影著色", "en" => "Shading", "ja" => "陰影", "ko" => "음영" },
+                            checked: app.active_scene3d.show_shading,
+                            style: checkbox,
+                        ) => app.scene3d_set_shading(app.active_scene3d.show_shading)
+
+                        Switch(
+                            id: s3d_outline_sw,
+                            label: tr! { "zh-Hans" => "轮廓线", "zh-Hant" => "輪廓線", "en" => "Outline", "ja" => "輪郭線", "ko" => "외곽선" },
+                            checked: app.active_scene3d.show_outline,
+                            style: checkbox,
+                        ) => app.scene3d_set_outline(app.active_scene3d.show_outline, app.active_scene3d.outline_width)
+                    }
+
+                    if app.active_scene3d.show_outline {
+                        Row(gap: 6, align: center) {
+                            Text(content: tr! { "zh-Hans" => "轮廓粗细", "zh-Hant" => "輪廓粗細", "en" => "Outline Width", "ja" => "輪郭幅", "ko" => "외곽선 굵기" }, style: caption, emphasis: secondary, lines: 1)
+                            Spacer
+                            Text(content: tr! { "zh-Hans" => "{v}", "zh-Hant" => "{v}", "en" => "{v}", "ja" => "{v}", "ko" => "{v}"; v: app.active_scene3d.outline_width }, style: code, lines: 1)
+                        }
+                        Slider(
+                            id: s3d_outline_w_sl,
+                            label: tr! { "zh-Hans" => "轮廓粗细", "zh-Hant" => "輪廓粗細", "en" => "Outline Width", "ja" => "輪郭幅", "ko" => "외곽선 굵기" },
+                            label_hidden: true,
+                            current: app.active_scene3d.outline_width,
+                            continuous: true,
+                            min: 0.2,
+                            max: 5.0,
+                            step: 0.1,
+                        ) => app.scene3d_set_outline(app.active_scene3d.show_outline, app.active_scene3d.outline_width)
+                    }
                 }
 
                 if app.active_scene3d.has_view_morphs {

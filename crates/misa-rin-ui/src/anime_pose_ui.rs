@@ -223,27 +223,184 @@ pub fn anime_pose_studio_modal(app: misarin::Client, #[session] draft: StudioDra
                                             Column(gap: 10) {
                                                 // 渲染风格
                                                 Text(content: tr! { "zh-Hans" => "渲染模式", "zh-Hant" => "渲染模式", "en" => "Render Mode", "ja" => "描画モード", "ko" => "렌더 모드" }, style: caption, emphasis: secondary)
-                                                Row(gap: 4, align: center) {
-                                                    if app.anime_pose.render_mode == AnimePoseRenderMode::Cel {
-                                                        Button(id: ap_rm_cel_on, label: tr! { "zh-Hans" => "赛璐珞", "zh-Hant" => "賽璐珞", "en" => "Cel", "ja" => "セル", "ko" => "셀" }, width: fill, variant: sharp_toggle_on)
-                                                            => app.host3d_anime_pose_set_render_mode(AnimePoseRenderMode::Cel)
-                                                    } else {
-                                                        Button(id: ap_rm_cel_off, label: tr! { "zh-Hans" => "赛璐珞", "zh-Hant" => "賽璐珞", "en" => "Cel", "ja" => "セル", "ko" => "셀" }, width: fill, variant: sharp_toggle_off)
-                                                            => app.host3d_anime_pose_set_render_mode(AnimePoseRenderMode::Cel)
+                                                Column(gap: 4) {
+                                                    Row(gap: 4, align: center) {
+                                                        if app.anime_pose.render_mode == AnimePoseRenderMode::Cel {
+                                                            Button(id: ap_rm_cel_on, label: tr! { "zh-Hans" => "赛璐珞", "zh-Hant" => "賽璐珞", "en" => "Cel", "ja" => "セル", "ko" => "셀" }, width: fill, variant: sharp_toggle_on)
+                                                                => app.host3d_anime_pose_set_render_mode(AnimePoseRenderMode::Cel)
+                                                        } else {
+                                                            Button(id: ap_rm_cel_off, label: tr! { "zh-Hans" => "赛璐珞", "zh-Hant" => "賽璐珞", "en" => "Cel", "ja" => "セル", "ko" => "셀" }, width: fill, variant: sharp_toggle_off)
+                                                                => app.host3d_anime_pose_set_render_mode(AnimePoseRenderMode::Cel)
+                                                        }
+                                                        if app.anime_pose.render_mode == AnimePoseRenderMode::Sketch {
+                                                            Button(id: ap_rm_sk_on, label: tr! { "zh-Hans" => "起稿线稿", "zh-Hant" => "起稿線稿", "en" => "Sketch", "ja" => "下描き", "ko" => "스케치" }, width: fill, variant: sharp_toggle_on)
+                                                                => app.host3d_anime_pose_set_render_mode(AnimePoseRenderMode::Sketch)
+                                                        } else {
+                                                            Button(id: ap_rm_sk_off, label: tr! { "zh-Hans" => "起稿线稿", "zh-Hant" => "起稿線稿", "en" => "Sketch", "ja" => "下描き", "ko" => "스케치" }, width: fill, variant: sharp_toggle_off)
+                                                                => app.host3d_anime_pose_set_render_mode(AnimePoseRenderMode::Sketch)
+                                                        }
+                                                        if app.anime_pose.render_mode == AnimePoseRenderMode::Sculpt {
+                                                            Button(id: ap_rm_sc_on, label: tr! { "zh-Hans" => "素描体积", "zh-Hant" => "素描體積", "en" => "Sculpt", "ja" => "立体灰模", "ko" => "조소" }, width: fill, variant: sharp_toggle_on)
+                                                                => app.host3d_anime_pose_set_render_mode(AnimePoseRenderMode::Sculpt)
+                                                        } else {
+                                                            Button(id: ap_rm_sc_off, label: tr! { "zh-Hans" => "素描体积", "zh-Hant" => "素描體積", "en" => "Sculpt", "ja" => "立体灰模", "ko" => "조소" }, width: fill, variant: sharp_toggle_off)
+                                                                => app.host3d_anime_pose_set_render_mode(AnimePoseRenderMode::Sculpt)
+                                                        }
                                                     }
-                                                    if app.anime_pose.render_mode == AnimePoseRenderMode::Sketch {
-                                                        Button(id: ap_rm_sk_on, label: tr! { "zh-Hans" => "起稿线稿", "zh-Hant" => "起稿線稿", "en" => "Sketch", "ja" => "下描き", "ko" => "스케치" }, width: fill, variant: sharp_toggle_on)
-                                                            => app.host3d_anime_pose_set_render_mode(AnimePoseRenderMode::Sketch)
-                                                    } else {
-                                                        Button(id: ap_rm_sk_off, label: tr! { "zh-Hans" => "起稿线稿", "zh-Hant" => "起稿線稿", "en" => "Sketch", "ja" => "下描き", "ko" => "스케치" }, width: fill, variant: sharp_toggle_off)
-                                                            => app.host3d_anime_pose_set_render_mode(AnimePoseRenderMode::Sketch)
+                                                    Row(gap: 4, align: center) {
+                                                        if app.anime_pose.render_mode == AnimePoseRenderMode::Notan {
+                                                            Button(id: ap_rm_notan_on, label: tr! { "zh-Hans" => "二分", "zh-Hant" => "二分", "en" => "Notan", "ja" => "二階調", "ko" => "이분명암" }, width: fill, variant: sharp_toggle_on)
+                                                                => app.host3d_anime_pose_set_render_mode(AnimePoseRenderMode::Notan)
+                                                        } else {
+                                                            Button(id: ap_rm_notan_off, label: tr! { "zh-Hans" => "二分", "zh-Hant" => "二分", "en" => "Notan", "ja" => "二階調", "ko" => "이분명암" }, width: fill, variant: sharp_toggle_off)
+                                                                => app.host3d_anime_pose_set_render_mode(AnimePoseRenderMode::Notan)
+                                                        }
+                                                        if app.anime_pose.render_mode == AnimePoseRenderMode::LineArt {
+                                                            Button(id: ap_rm_line_on, label: tr! { "zh-Hans" => "线稿", "zh-Hant" => "線稿", "en" => "Line Art", "ja" => "線画", "ko" => "선화" }, width: fill, variant: sharp_toggle_on)
+                                                                => app.host3d_anime_pose_set_render_mode(AnimePoseRenderMode::LineArt)
+                                                        } else {
+                                                            Button(id: ap_rm_line_off, label: tr! { "zh-Hans" => "线稿", "zh-Hant" => "線稿", "en" => "Line Art", "ja" => "線画", "ko" => "선화" }, width: fill, variant: sharp_toggle_off)
+                                                                => app.host3d_anime_pose_set_render_mode(AnimePoseRenderMode::LineArt)
+                                                        }
                                                     }
-                                                    if app.anime_pose.render_mode == AnimePoseRenderMode::Sculpt {
-                                                        Button(id: ap_rm_sc_on, label: tr! { "zh-Hans" => "素描体积", "zh-Hant" => "素描體積", "en" => "Sculpt", "ja" => "立体灰模", "ko" => "조소" }, width: fill, variant: sharp_toggle_on)
-                                                            => app.host3d_anime_pose_set_render_mode(AnimePoseRenderMode::Sculpt)
-                                                    } else {
-                                                        Button(id: ap_rm_sc_off, label: tr! { "zh-Hans" => "素描体积", "zh-Hant" => "素描體積", "en" => "Sculpt", "ja" => "立体灰模", "ko" => "조소" }, width: fill, variant: sharp_toggle_off)
-                                                            => app.host3d_anime_pose_set_render_mode(AnimePoseRenderMode::Sculpt)
+                                                }
+
+                                                if app.anime_pose.render_mode == AnimePoseRenderMode::Notan {
+                                                    Column(gap: 2) {
+                                                        Text(content: tr! { "zh-Hans" => "明暗阈值", "zh-Hant" => "明暗門檻", "en" => "Shadow Threshold", "ja" => "明暗の境界", "ko" => "음영 임계값" }, style: caption)
+                                                        Row(gap: 6, align: center) {
+                                                            Text(content: tr! { "zh-Hans" => "暗少", "zh-Hant" => "暗少", "en" => "Less", "ja" => "影少", "ko" => "적음" }, style: caption2, emphasis: secondary)
+                                                            Slider(
+                                                                id: ap_notan_th,
+                                                                label: tr! { "zh-Hans" => "明暗阈值", "zh-Hant" => "明暗門檻", "en" => "Shadow Threshold", "ja" => "明暗の境界", "ko" => "음영 임계값" },
+                                                                label_hidden: true,
+                                                                current: app.anime_pose.notan_threshold,
+                                                                continuous: true,
+                                                                min: 0.05,
+                                                                max: 0.95,
+                                                                step: 0.01,
+                                                            ) => app.host3d_anime_pose_set_stylized_params(
+                                                                app.anime_pose.notan_threshold,
+                                                                app.anime_pose.line_width,
+                                                                app.anime_pose.line_threshold_deg,
+                                                                app.anime_pose.line_shade,
+                                                                app.anime_pose.toon_steps,
+                                                            )
+                                                            Text(content: tr! { "zh-Hans" => "暗多", "zh-Hant" => "暗多", "en" => "More", "ja" => "影多", "ko" => "많음" }, style: caption2, emphasis: secondary)
+                                                        }
+                                                    }
+                                                }
+
+                                                if app.anime_pose.render_mode == AnimePoseRenderMode::LineArt {
+                                                    Column(gap: 2) {
+                                                        Text(content: tr! { "zh-Hans" => "线宽", "zh-Hant" => "線寬", "en" => "Line Width", "ja" => "線幅", "ko" => "선 굵기" }, style: caption)
+                                                        Row(gap: 6, align: center) {
+                                                            Text(content: tr! { "zh-Hans" => "细", "zh-Hant" => "細", "en" => "Thin", "ja" => "細", "ko" => "세" }, style: caption2, emphasis: secondary)
+                                                            Slider(
+                                                                id: ap_line_w,
+                                                                label: tr! { "zh-Hans" => "线宽", "zh-Hant" => "線寬", "en" => "Line Width", "ja" => "線幅", "ko" => "선 굵기" },
+                                                                label_hidden: true,
+                                                                current: app.anime_pose.line_width,
+                                                                continuous: true,
+                                                                min: 0.5,
+                                                                max: 4.0,
+                                                                step: 0.1,
+                                                            ) => app.host3d_anime_pose_set_stylized_params(
+                                                                app.anime_pose.notan_threshold,
+                                                                app.anime_pose.line_width,
+                                                                app.anime_pose.line_threshold_deg,
+                                                                app.anime_pose.line_shade,
+                                                                app.anime_pose.toon_steps,
+                                                            )
+                                                            Text(content: tr! { "zh-Hans" => "粗", "zh-Hant" => "粗", "en" => "Bold", "ja" => "太", "ko" => "태" }, style: caption2, emphasis: secondary)
+                                                        }
+                                                    }
+
+                                                    Column(gap: 2) {
+                                                        Text(content: tr! { "zh-Hans" => "线稿阈值", "zh-Hant" => "線稿門檻", "en" => "Line Threshold", "ja" => "線のしきい値", "ko" => "선 임계값" }, style: caption)
+                                                        Row(gap: 6, align: center) {
+                                                            Text(content: tr! { "zh-Hans" => "线多", "zh-Hant" => "線多", "en" => "More", "ja" => "多", "ko" => "많음" }, style: caption2, emphasis: secondary)
+                                                            Slider(
+                                                                id: ap_line_ang,
+                                                                label: tr! { "zh-Hans" => "线稿阈值", "zh-Hant" => "線稿門檻", "en" => "Line Threshold", "ja" => "線のしきい値", "ko" => "선 임계값" },
+                                                                label_hidden: true,
+                                                                current: app.anime_pose.line_threshold_deg,
+                                                                continuous: true,
+                                                                min: 2.0,
+                                                                max: 45.0,
+                                                                step: 1.0,
+                                                            ) => app.host3d_anime_pose_set_stylized_params(
+                                                                app.anime_pose.notan_threshold,
+                                                                app.anime_pose.line_width,
+                                                                app.anime_pose.line_threshold_deg,
+                                                                app.anime_pose.line_shade,
+                                                                app.anime_pose.toon_steps,
+                                                            )
+                                                            Text(content: tr! { "zh-Hans" => "线少", "zh-Hant" => "線少", "en" => "Fewer", "ja" => "少", "ko" => "적음" }, style: caption2, emphasis: secondary)
+                                                        }
+                                                    }
+
+                                                    Row(gap: 6, align: center) {
+                                                        Switch(
+                                                            id: ap_line_shade,
+                                                            label: tr! { "zh-Hans" => "叠加明暗", "zh-Hant" => "疊加明暗", "en" => "Shade Under Lines", "ja" => "影を重ねる", "ko" => "음영 중첩" },
+                                                            checked: app.anime_pose.line_shade,
+                                                            style: checkbox,
+                                                        ) => app.host3d_anime_pose_set_stylized_params(
+                                                            app.anime_pose.notan_threshold,
+                                                            app.anime_pose.line_width,
+                                                            app.anime_pose.line_threshold_deg,
+                                                            app.anime_pose.line_shade,
+                                                            app.anime_pose.toon_steps,
+                                                        )
+
+                                                        Spacer
+
+                                                        if app.anime_pose.line_shade {
+                                                            Stack(variant: pref_seg_frame) {
+                                                                Row(gap: 0, align: center) {
+                                                                    if app.anime_pose.toon_steps <= 2 {
+                                                                        Button(id: ap_ls_2_on, label: tr! { "zh-Hans" => "2 阶", "zh-Hant" => "2 階", "en" => "2 Tones", "ja" => "2階調", "ko" => "2단계" }, height: 22, variant: pref_seg_active)
+                                                                            => app.host3d_anime_pose_set_stylized_params(
+                                                                                app.anime_pose.notan_threshold,
+                                                                                app.anime_pose.line_width,
+                                                                                app.anime_pose.line_threshold_deg,
+                                                                                app.anime_pose.line_shade,
+                                                                                2,
+                                                                            )
+                                                                    } else {
+                                                                        Button(id: ap_ls_2_off, label: tr! { "zh-Hans" => "2 阶", "zh-Hant" => "2 階", "en" => "2 Tones", "ja" => "2階調", "ko" => "2단계" }, height: 22, variant: pref_seg_idle)
+                                                                            => app.host3d_anime_pose_set_stylized_params(
+                                                                                app.anime_pose.notan_threshold,
+                                                                                app.anime_pose.line_width,
+                                                                                app.anime_pose.line_threshold_deg,
+                                                                                app.anime_pose.line_shade,
+                                                                                2,
+                                                                            )
+                                                                    }
+                                                                    Stack(variant: pref_rule_line, width: 1, height: 22) {}
+                                                                    if app.anime_pose.toon_steps >= 3 {
+                                                                        Button(id: ap_ls_3_on, label: tr! { "zh-Hans" => "3 阶", "zh-Hant" => "3 階", "en" => "3 Tones", "ja" => "3階調", "ko" => "3단계" }, height: 22, variant: pref_seg_active)
+                                                                            => app.host3d_anime_pose_set_stylized_params(
+                                                                                app.anime_pose.notan_threshold,
+                                                                                app.anime_pose.line_width,
+                                                                                app.anime_pose.line_threshold_deg,
+                                                                                app.anime_pose.line_shade,
+                                                                                3,
+                                                                            )
+                                                                    } else {
+                                                                        Button(id: ap_ls_3_off, label: tr! { "zh-Hans" => "3 阶", "zh-Hant" => "3 階", "en" => "3 Tones", "ja" => "3階調", "ko" => "3단계" }, height: 22, variant: pref_seg_idle)
+                                                                            => app.host3d_anime_pose_set_stylized_params(
+                                                                                app.anime_pose.notan_threshold,
+                                                                                app.anime_pose.line_width,
+                                                                                app.anime_pose.line_threshold_deg,
+                                                                                app.anime_pose.line_shade,
+                                                                                3,
+                                                                            )
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
                                                     }
                                                 }
 
@@ -1044,40 +1201,14 @@ fn anime_pose_pose_camera_panel(app: misarin::Client, #[session] draft: StudioDr
                 app.anime_pose.show_texture,
             )
 
-            Switch(
-                id: ap_sw_outline,
-                label: tr! { "zh-Hans" => "描边", "zh-Hant" => "描邊", "en" => "Outline", "ja" => "輪郭線", "ko" => "외곽선" },
-                checked: app.anime_pose.show_outline,
-                style: checkbox,
-            ) => app.host3d_anime_pose_set_display_flags(
-                app.anime_pose.anime_correct_enabled,
-                app.anime_pose.anime_correct_strength,
-                app.anime_pose.show_outline,
-                app.anime_pose.outline_width,
-                app.anime_pose.show_face_guides,
-                app.anime_pose.show_body_guides,
-                app.anime_pose.show_texture,
-            )
-
-            if app.anime_pose.show_outline {
-                Row(align: center) {
-                    Text(content: tr! { "zh-Hans" => "描边粗细", "zh-Hant" => "描邊粗細", "en" => "Outline Width", "ja" => "輪郭線の太さ", "ko" => "외곽선 두께" }, style: caption)
-                    Spacer
-                    Text(
-                        content: tr! { "zh-Hans" => "{v}", "zh-Hant" => "{v}", "en" => "{v}", "ja" => "{v}", "ko" => "{v}"; v: app.anime_pose.outline_width },
-                        style: code,
-                        emphasis: secondary,
-                    )
-                }
-                Slider(
-                    id: ap_outline_w,
-                    label: tr! { "zh-Hans" => "描边粗细", "zh-Hant" => "描邊粗細", "en" => "Outline Width", "ja" => "輪郭線の太さ", "ko" => "외곽선 두께" },
-                    label_hidden: true,
-                    current: app.anime_pose.outline_width,
-                    continuous: true,
-                    min: 0.4,
-                    max: 3.5,
-                    step: 0.1,
+            if app.anime_pose.render_mode != AnimePoseRenderMode::Notan
+                && app.anime_pose.render_mode != AnimePoseRenderMode::LineArt
+            {
+                Switch(
+                    id: ap_sw_outline,
+                    label: tr! { "zh-Hans" => "描边", "zh-Hant" => "描邊", "en" => "Outline", "ja" => "輪郭線", "ko" => "외곽선" },
+                    checked: app.anime_pose.show_outline,
+                    style: checkbox,
                 ) => app.host3d_anime_pose_set_display_flags(
                     app.anime_pose.anime_correct_enabled,
                     app.anime_pose.anime_correct_strength,
@@ -1087,6 +1218,36 @@ fn anime_pose_pose_camera_panel(app: misarin::Client, #[session] draft: StudioDr
                     app.anime_pose.show_body_guides,
                     app.anime_pose.show_texture,
                 )
+
+                if app.anime_pose.show_outline {
+                    Row(align: center) {
+                        Text(content: tr! { "zh-Hans" => "描边粗细", "zh-Hant" => "描邊粗細", "en" => "Outline Width", "ja" => "輪郭線の太さ", "ko" => "외곽선 두께" }, style: caption)
+                        Spacer
+                        Text(
+                            content: tr! { "zh-Hans" => "{v}", "zh-Hant" => "{v}", "en" => "{v}", "ja" => "{v}", "ko" => "{v}"; v: app.anime_pose.outline_width },
+                            style: code,
+                            emphasis: secondary,
+                        )
+                    }
+                    Slider(
+                        id: ap_outline_w,
+                        label: tr! { "zh-Hans" => "描边粗细", "zh-Hant" => "描邊粗細", "en" => "Outline Width", "ja" => "輪郭線の太さ", "ko" => "외곽선 두께" },
+                        label_hidden: true,
+                        current: app.anime_pose.outline_width,
+                        continuous: true,
+                        min: 0.4,
+                        max: 3.5,
+                        step: 0.1,
+                    ) => app.host3d_anime_pose_set_display_flags(
+                        app.anime_pose.anime_correct_enabled,
+                        app.anime_pose.anime_correct_strength,
+                        app.anime_pose.show_outline,
+                        app.anime_pose.outline_width,
+                        app.anime_pose.show_face_guides,
+                        app.anime_pose.show_body_guides,
+                        app.anime_pose.show_texture,
+                    )
+                }
             }
 
             Row(gap: 10, align: center) {

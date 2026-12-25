@@ -908,6 +908,10 @@ pub mod misarin {
         Sketch,
         #[label(tr! { "zh-Hans" => "素描体积", "zh-Hant" => "素描體積", "en" => "Sculpt", "ja" => "立体灰模", "ko" => "조소" })]
         Sculpt,
+        #[label(tr! { "zh-Hans" => "二分", "zh-Hant" => "二分", "en" => "Notan", "ja" => "二階調", "ko" => "이분명암" })]
+        Notan,
+        #[label(tr! { "zh-Hans" => "线稿", "zh-Hant" => "線稿", "en" => "Line Art", "ja" => "線画", "ko" => "선화" })]
+        LineArt,
     }
 
     /// Anime 3D reference model lighting environment preset.
@@ -1694,9 +1698,9 @@ pub mod misarin {
         pub pan_y: f64,
         pub model_scale: f64,
         pub manga_perspective: f64,
-        /// `0=Cel, 1=Sketch, 2=Sculpt, 3=Shaded, 4=Gouraud, 5=Phong, 6=Realistic`
+        /// `0=Cel, 1=Sketch, 2=Sculpt, 3=Shaded, 4=Gouraud, 5=Phong, 6=Realistic, 7=Notan, 8=LineArt`
         pub shading_mode: i64,
-        /// `"cel"|"sketch"|"sculpt"|"shaded"|"gouraud"|"phong"|"realistic"`
+        /// `"cel"|"sketch"|"sculpt"|"shaded"|"gouraud"|"phong"|"realistic"|"notan"|"lineart"`
         #[content]
         pub shading_mode_name: String,
         pub light_preset: i64,
@@ -1727,6 +1731,11 @@ pub mod misarin {
         pub mat_normal_strength: f64,
         pub show_outline: bool,
         pub outline_width: f64,
+        pub notan_threshold: f64,
+        pub line_width: f64,
+        pub line_threshold_deg: f64,
+        pub line_shade: bool,
+        pub toon_steps: i64,
         pub show_base_texture: bool,
         pub show_shading: bool,
         pub view_morph_enabled: bool,
@@ -2188,6 +2197,11 @@ pub mod misarin {
         pub anime_correct_strength: f64,
         pub show_outline: bool,
         pub outline_width: f64,
+        pub notan_threshold: f64,
+        pub line_width: f64,
+        pub line_threshold_deg: f64,
+        pub line_shade: bool,
+        pub toon_steps: i64,
         pub show_face_guides: bool,
         pub show_body_guides: bool,
         pub show_texture: bool,
@@ -2472,6 +2486,60 @@ pub mod misarin {
         pub export_format: CubeExportFormat,
         #[content]
         pub suggested_export_name: String,
+    }
+
+    /// New Canvas modal category filter.
+    #[value]
+    pub enum NewCanvasCategory {
+        #[label(tr! { "zh-Hans" => "全部", "zh-Hant" => "全部", "en" => "All", "ja" => "すべて", "ko" => "전체" })]
+        All,
+        #[label(tr! { "zh-Hans" => "方形", "zh-Hant" => "方形", "en" => "Square", "ja" => "正方形", "ko" => "정사각형" })]
+        Square,
+        #[label(tr! { "zh-Hans" => "屏幕", "zh-Hant" => "螢幕", "en" => "Screen", "ja" => "画面", "ko" => "화면" })]
+        Screen,
+        #[label(tr! { "zh-Hans" => "印刷", "zh-Hant" => "印刷", "en" => "Print", "ja" => "印刷", "ko" => "인쇄" })]
+        Print,
+        #[label(tr! { "zh-Hans" => "像素", "zh-Hant" => "像素", "en" => "Pixel", "ja" => "ピクセル", "ko" => "픽셀" })]
+        Pixel,
+    }
+
+    /// Single preset row in the New Canvas modal list.
+    #[value]
+    pub struct NewCanvasPresetItem {
+        #[content]
+        pub id: String,
+        #[content]
+        pub name: String,
+        #[content]
+        pub size_label: String,
+        pub width: i64,
+        pub height: i64,
+        pub selected: bool,
+        pub divider_after: bool,
+    }
+
+    /// Live New Canvas dialog draft & computed aspect-ratio preview geometry.
+    #[value]
+    pub struct NewCanvasState {
+        pub category: NewCanvasCategory,
+        #[content]
+        pub title: String,
+        pub width: i64,
+        pub height: i64,
+        pub background_argb: i64,
+        pub lock_aspect: bool,
+        pub clipboard_width: i64,
+        pub clipboard_height: i64,
+        #[content]
+        pub selected_preset_id: String,
+        pub preview_x: f64,
+        pub preview_y: f64,
+        pub preview_width: f64,
+        pub preview_height: f64,
+        #[content]
+        pub preview_meta: String,
+        pub checker_preview_url: MediaSource,
+        pub presets: Vec<NewCanvasPresetItem>,
     }
 
     /// Artwork export dialog options.
@@ -3453,6 +3521,8 @@ pub mod misarin {
         pub bedrock: BedrockState,
         /// Cube 3D Art Text generator state.
         pub cube3d: Cube3dTextState,
+        /// Live New Canvas dialog draft & preview geometry.
+        pub new_canvas: NewCanvasState,
         /// Export artwork dialog options.
         pub export_options: ExportDialogState,
         /// Recent projects index.
@@ -3508,6 +3578,38 @@ pub mod misarin {
             height: i64,
             background_argb: i64,
         ) -> Result<(), CommandError>;
+        /// Switch New Canvas modal preset category filter.
+        #[idempotent]
+        fn set_new_canvas_category(
+            &mut self,
+            category: NewCanvasCategory,
+        ) -> Result<(), CommandError>;
+        /// Update New Canvas modal document title draft.
+        #[idempotent]
+        fn set_new_canvas_title(&mut self, title: String) -> Result<(), CommandError>;
+        /// Select a New Canvas preset without immediately creating the canvas.
+        #[idempotent]
+        fn select_new_canvas_preset(
+            &mut self,
+            preset_id: String,
+            width: i64,
+            height: i64,
+        ) -> Result<(), CommandError>;
+        /// Update New Canvas modal draft width (respecting aspect ratio lock).
+        #[idempotent]
+        fn set_new_canvas_width(&mut self, width: i64) -> Result<(), CommandError>;
+        /// Update New Canvas modal draft height (respecting aspect ratio lock).
+        #[idempotent]
+        fn set_new_canvas_height(&mut self, height: i64) -> Result<(), CommandError>;
+        /// Swap New Canvas modal draft width and height bidirectionally.
+        fn swap_new_canvas_dimensions(&mut self) -> Result<(), CommandError>;
+        /// Toggle New Canvas modal aspect ratio lock.
+        fn toggle_new_canvas_lock_aspect(&mut self) -> Result<(), CommandError>;
+        /// Select New Canvas modal initial background ARGB fill.
+        #[idempotent]
+        fn set_new_canvas_background(&mut self, background_argb: i64) -> Result<(), CommandError>;
+        /// Create a new canvas using the current New Canvas modal draft state.
+        fn confirm_new_canvas(&mut self) -> Result<(), CommandError>;
         /// Activate an open document tab by id.
         fn switch_tab(&mut self, tab_id: String) -> Result<(), CommandError>;
         /// Close an open document tab by id.
@@ -5259,11 +5361,21 @@ pub mod misarin {
             &mut self,
             preset: AnimePoseLightingPreset,
         ) -> Result<(), CommandError>;
-        /// Switch render mode (`Cel`, `Sketch`, `Sculpt`).
+        /// Switch render mode (`Cel`, `Sketch`, `Sculpt`, `Notan`, `LineArt`).
         #[idempotent]
         fn host3d_anime_pose_set_render_mode(
             &mut self,
             mode: AnimePoseRenderMode,
+        ) -> Result<(), CommandError>;
+        /// Update stylized Notan & LineArt shading parameters.
+        #[idempotent]
+        fn host3d_anime_pose_set_stylized_params(
+            &mut self,
+            notan_threshold: f64,
+            line_width: f64,
+            line_threshold_deg: f64,
+            line_shade: bool,
+            toon_steps: i64,
         ) -> Result<(), CommandError>;
         /// Update lighting & camera parameters (including Sun time of day, azimuth/elevation, ambient, rim, FOV).
         #[idempotent]
@@ -5724,7 +5836,7 @@ pub mod misarin {
             pan_x: f64,
             pan_y: f64,
         ) -> Result<(), CommandError>;
-        /// Set 3D shading mode (`0=Cel, 1=Sketch, 2=Sculpt, 3=Shaded`).
+        /// Set 3D shading mode (`0=Cel, 1=Sketch, 2=Sculpt, 3=Shaded, 4=Gouraud, 5=Phong, 6=Realistic, 7=Notan, 8=LineArt`).
         fn scene3d_set_shading_mode(&mut self, mode: i64) -> Result<(), CommandError>;
         /// Set 3D lighting preset (`0..=5`).
         fn scene3d_set_light_preset(&mut self, preset: i64) -> Result<(), CommandError>;
@@ -5868,8 +5980,19 @@ pub mod misarin {
         ) -> Result<(), CommandError>;
 
         // --- 3D Head V2: Shaders, Dual Lights, Self-Shadows, PBR Material, Manga Perspective & Guides ---
-        /// Set 3D shading mode by name (`cel|gouraud|phong|realistic|sketch|sculpt|shaded`).
+        /// Set 3D shading mode by name (`cel|gouraud|phong|realistic|sketch|sculpt|shaded|notan|lineart`).
         fn scene3d_set_shading_mode_name(&mut self, mode: String) -> Result<(), CommandError>;
+        /// Configure stylized Notan & LineArt shading parameters (`commit = false` previews interactively).
+        #[allow(clippy::too_many_arguments)]
+        fn scene3d_set_stylized_params(
+            &mut self,
+            notan_threshold: f64,
+            line_width: f64,
+            line_threshold_deg: f64,
+            line_shade: bool,
+            toon_steps: i64,
+            commit: bool,
+        ) -> Result<(), CommandError>;
         /// Set manga perspective intensity (`0.0..=1.0`).
         fn scene3d_set_manga_perspective(
             &mut self,

@@ -642,7 +642,7 @@ pub fn plugin_manager_modal(app: misarin::Client, #[session] draft: StudioDraft)
         Modal(width: 700, height: 480, cover: compact) {
             Stack(variant: modal_surface, align: top_leading) {
                 Column(gap: 10, padding: 16) {
-                    Row(gap: 8, align: center) {
+                    Flow(gap: 8) {
                         Text(
                             content: tr! {
                                 "zh-Hans" => "插件管理",
@@ -769,7 +769,7 @@ pub fn plugin_manager_modal(app: misarin::Client, #[session] draft: StudioDraft)
                                                         label: p.title,
                                                     )
                                                     Column(gap: 4) {
-                                                        Row(gap: 6, align: center) {
+                                                        Flow(gap: 6) {
                                                             Text(
                                                                 content: p.title,
                                                                 style: subheadline,
@@ -1025,7 +1025,7 @@ pub fn plugin_manager_modal(app: misarin::Client, #[session] draft: StudioDraft)
                             }
                         }
                     } else if draft.plugin_manager_tab == PluginManagerTab::Store {
-                        Row(gap: 6, align: center) {
+                        Flow(gap: 6) {
                             if draft.plugin_store_filter == "all" {
                                 Button(
                                     id: pm_filter_all_on,
@@ -1231,7 +1231,7 @@ pub fn plugin_manager_modal(app: misarin::Client, #[session] draft: StudioDraft)
                                                             label: item.title,
                                                         )
                                                         Column(gap: 4) {
-                                                            Row(gap: 6, align: center) {
+                                                            Flow(gap: 6) {
                                                                 Text(
                                                                     content: item.title,
                                                                     style: subheadline,

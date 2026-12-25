@@ -374,8 +374,8 @@ pub fn desktop_workspace_body(
                                         id: csp_left_split,
                                         axis: horizontal,
                                         ratio: draft.csp_left_split_ratio,
-                                        min_first: 260,
-                                        min_second: 340,
+                                        min_first: 220,
+                                        min_second: 280,
                                     ) {
                                         csp_left_dock_column(app: app, windows: windows)
                                         canvas_stage(app: app)
@@ -530,7 +530,7 @@ pub fn tablet_workspace(
                 }
                 Divider
                 if app.panels.layout == WorkspaceLayout::Floating {
-                    tool_options_bar(app: app)
+                    tool_options_bar_compact(app: app)
                     Divider
                 }
 
@@ -1043,7 +1043,7 @@ pub fn phone_workspace(
                                         }
                                     } else if draft.compact_sheet == CompactSheet::ToolParams {
                                         Column(gap: 0, height: 358) {
-                                            tool_options_bar(app: app)
+                                            tool_options_bar_compact(app: app)
                                             if app.features.favorite_brushes_area {
                                                 Divider
                                                 brush_quick_panel(app: app)
@@ -1088,30 +1088,33 @@ pub fn micro_status_bar(app: misarin::Client, #[session] draft: StudioDraft) -> 
     ui! {
         Stack(variant: status_strip, height: 26) {
             Row(gap: 10, padding_x: 10, padding_y: 0, height: 26, align: center) {
-                Text(
-                    content: tr! {
-                        "zh-Hans" => "{z}× · {w} × {h} px · {deg}°",
-                        "zh-Hant" => "{z}× · {w} × {h} px · {deg}°",
-                        "en" => "{z}× · {w} × {h} px · {deg}°",
-                        "ja" => "{z}× · {w} × {h} px · {deg}°",
-                        "ko" => "{z}× · {w} × {h} px · {deg}°";
-                        z: app.view.zoom,
-                        w: app.canvas_width,
-                        h: app.canvas_height,
-                        deg: app.view.rotation_deg
-                    },
-                    style: code,
-                    emphasis: secondary,
-                    lines: 1,
-                )
-                Divider
-                history_status(app: app)
-                Divider
-                performance_status(app: app)
-                if app.status_notice != "" {
-                    Text(content: app.status_notice, style: caption2, emphasis: secondary, lines: 1)
+                ScrollView(axis: horizontal, indicators: hidden, wheel: cross) {
+                    Row(gap: 10, height: 26, align: center) {
+                        Text(
+                            content: tr! {
+                                "zh-Hans" => "{z}× · {w} × {h} px · {deg}°",
+                                "zh-Hant" => "{z}× · {w} × {h} px · {deg}°",
+                                "en" => "{z}× · {w} × {h} px · {deg}°",
+                                "ja" => "{z}× · {w} × {h} px · {deg}°",
+                                "ko" => "{z}× · {w} × {h} px · {deg}°";
+                                z: app.view.zoom,
+                                w: app.canvas_width,
+                                h: app.canvas_height,
+                                deg: app.view.rotation_deg
+                            },
+                            style: code,
+                            emphasis: secondary,
+                            lines: 1,
+                        )
+                        Divider
+                        history_status(app: app)
+                        Divider
+                        performance_status(app: app)
+                        if app.status_notice != "" {
+                            Text(content: app.status_notice, style: caption2, emphasis: secondary, lines: 1)
+                        }
+                    }
                 }
-                Spacer
                 Tooltip(
                     content: tr! {
                         "zh-Hans" => "作画过程录制 ({f} 帧 · {sz})",

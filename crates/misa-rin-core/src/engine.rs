@@ -41,11 +41,11 @@ use misa_rin_protocol::misarin::{
     ExportDialogState, ExportModeKind, FilterKind, FilterSessionState, FloatingCardState,
     HandRefBakeResolution, HandRefGarmentKind, HandRefHandSide, HandRefHandStyle, HandRefHandsMode,
     HandRefShadingMode, HandRefShirtFit, HandRefShirtSleeve, HandRefSubject, HandRefUpperFigure,
-    HandRefViewportTool, NamedOption, PaletteExportFormat, PencilAction, PerspectiveMode,
-    PluginModalState, PreferenceItemId, PreferencesTab, ResampleMode, RuntimeLogEntry,
-    RuntimeLogLevel, RuntimeLogSnapshot, SelectionPenMode, SelectionShape, ShapeVariant,
-    ShortcutPreset, SprayMode, State, StrokeSliderRange, SwallowColorLineMode, SymmetryMode,
-    TextAlign, TextOrientation, TextToolState, VectorPenMode, WorkspaceLayout,
+    HandRefViewportTool, NamedOption, NewCanvasCategory, PaletteExportFormat, PencilAction,
+    PerspectiveMode, PluginModalState, PreferenceItemId, PreferencesTab, ResampleMode,
+    RuntimeLogEntry, RuntimeLogLevel, RuntimeLogSnapshot, SelectionPenMode, SelectionShape,
+    ShapeVariant, ShortcutPreset, SprayMode, State, StrokeSliderRange, SwallowColorLineMode,
+    SymmetryMode, TextAlign, TextOrientation, TextToolState, VectorPenMode, WorkspaceLayout,
 };
 use serde_json::{Value, json};
 
@@ -1409,6 +1409,110 @@ impl misarin::Commands for MisaRinEngine {
         })
     }
 
+    fn set_new_canvas_category(&mut self, category: NewCanvasCategory) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.new_canvas.category = category;
+            Ok(())
+        })
+    }
+
+    fn set_new_canvas_title(&mut self, title: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.new_canvas.title = title;
+            Ok(())
+        })
+    }
+
+    fn select_new_canvas_preset(
+        &mut self,
+        preset_id: String,
+        width: i64,
+        height: i64,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let w = width.clamp(1, 16000);
+            let h = height.clamp(1, 16000);
+            core.new_canvas.width = w;
+            core.new_canvas.height = h;
+            core.new_canvas_aspect_ratio = w as f64 / h as f64;
+            core.new_canvas.selected_preset_id = preset_id;
+            core.sync_new_canvas_preview(false);
+            Ok(())
+        })
+    }
+
+    fn set_new_canvas_width(&mut self, width: i64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let w = width.clamp(1, 16000);
+            core.new_canvas.width = w;
+            if core.new_canvas.lock_aspect {
+                let ratio = core.new_canvas_aspect_ratio.max(1e-6);
+                core.new_canvas.height = ((w as f64) / ratio).round().clamp(1.0, 16000.0) as i64;
+            } else {
+                core.new_canvas_aspect_ratio = w as f64 / core.new_canvas.height.max(1) as f64;
+            }
+            core.sync_new_canvas_preview(true);
+            Ok(())
+        })
+    }
+
+    fn set_new_canvas_height(&mut self, height: i64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let h = height.clamp(1, 16000);
+            core.new_canvas.height = h;
+            if core.new_canvas.lock_aspect {
+                let ratio = core.new_canvas_aspect_ratio.max(1e-6);
+                core.new_canvas.width = ((h as f64) * ratio).round().clamp(1.0, 16000.0) as i64;
+            } else {
+                core.new_canvas_aspect_ratio = core.new_canvas.width.max(1) as f64 / h as f64;
+            }
+            core.sync_new_canvas_preview(true);
+            Ok(())
+        })
+    }
+
+    fn swap_new_canvas_dimensions(&mut self) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            std::mem::swap(&mut core.new_canvas.width, &mut core.new_canvas.height);
+            core.new_canvas_aspect_ratio =
+                core.new_canvas.width.max(1) as f64 / core.new_canvas.height.max(1) as f64;
+            core.sync_new_canvas_preview(true);
+            Ok(())
+        })
+    }
+
+    fn toggle_new_canvas_lock_aspect(&mut self) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.new_canvas.lock_aspect = !core.new_canvas.lock_aspect;
+            if core.new_canvas.lock_aspect {
+                core.new_canvas_aspect_ratio =
+                    core.new_canvas.width.max(1) as f64 / core.new_canvas.height.max(1) as f64;
+            }
+            Ok(())
+        })
+    }
+
+    fn set_new_canvas_background(&mut self, background_argb: i64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.new_canvas.background_argb = background_argb;
+            core.ensure_new_canvas_checker_preview();
+            Ok(())
+        })
+    }
+
+    fn confirm_new_canvas(&mut self) -> Result<(), CommandError> {
+        let (title, width, height, background_argb) = {
+            let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            (
+                g.new_canvas.title.clone(),
+                g.new_canvas.width,
+                g.new_canvas.height,
+                g.new_canvas.background_argb,
+            )
+        };
+        self.new_canvas_with_options(title, width, height, background_argb)
+    }
+
     fn switch_tab(&mut self, tab_id: String) -> Result<(), CommandError> {
         self.with_core(true, |core| {
             let _ = core.commit_text_session();
@@ -1563,6 +1667,9 @@ impl misarin::Commands for MisaRinEngine {
         let task = self.with_core(false, |core| {
             if dialog == DialogKind::PluginManager && !core.appearance_tuning.feature_plugins {
                 return Ok(AsyncDialogTask::None);
+            }
+            if dialog == DialogKind::NewCanvas {
+                core.prepare_new_canvas_dialog();
             }
             if dialog == DialogKind::Export {
                 let scale = core.export_options.scale.clamp(0.1, 8.0);
@@ -11006,6 +11113,34 @@ impl misarin::Commands for MisaRinEngine {
         })
     }
 
+    fn host3d_anime_pose_set_stylized_params(
+        &mut self,
+        notan_threshold: f64,
+        line_width: f64,
+        line_threshold_deg: f64,
+        line_shade: bool,
+        toon_steps: i64,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let st = &mut core.anime_pose_state;
+            if notan_threshold.is_finite() {
+                st.notan_threshold =
+                    crate::anime_pose_host::round_slider_2dp(notan_threshold.clamp(0.05, 0.95));
+            }
+            if line_width.is_finite() {
+                st.line_width = crate::anime_pose_host::round_deg_1dp(line_width.clamp(0.5, 4.0));
+            }
+            if line_threshold_deg.is_finite() {
+                st.line_threshold_deg =
+                    crate::anime_pose_host::round_deg_1dp(line_threshold_deg.clamp(2.0, 45.0));
+            }
+            st.line_shade = line_shade;
+            st.toon_steps = toon_steps.clamp(2, 3);
+            core.render_anime_pose_studio_and_cards();
+            Ok(())
+        })
+    }
+
     fn host3d_anime_pose_set_studio_params(
         &mut self,
         sun_time_hours: f64,
@@ -12343,6 +12478,29 @@ impl misarin::Commands for MisaRinEngine {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn scene3d_set_stylized_params(
+        &mut self,
+        notan_threshold: f64,
+        line_width: f64,
+        line_threshold_deg: f64,
+        line_shade: bool,
+        toon_steps: i64,
+        commit: bool,
+    ) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            core.scene3d_set_stylized_params(
+                notan_threshold,
+                line_width,
+                line_threshold_deg,
+                line_shade,
+                toon_steps,
+                commit,
+            )
+            .map_err(|e| CommandError::new("scene3d_param_failed", e))
+        })
+    }
+
     fn scene3d_set_manga_perspective(
         &mut self,
         strength: f64,
@@ -13656,12 +13814,39 @@ fn dispatch_plugin_cli_on_core(
             Ok(json!({ "ok": true }))
         }
         "misarin.host3d_anime_pose_set_render_mode" => {
-            let mode = match str_param("mode").to_ascii_lowercase().as_str() {
+            let mode = match str_param("mode").trim().to_ascii_lowercase().as_str() {
                 "sketch" => AnimePoseRenderMode::Sketch,
                 "sculpt" => AnimePoseRenderMode::Sculpt,
+                "notan" => AnimePoseRenderMode::Notan,
+                "lineart" | "line_art" | "line" => AnimePoseRenderMode::LineArt,
                 _ => AnimePoseRenderMode::Cel,
             };
             core.anime_pose_state.render_mode = mode;
+            core.render_anime_pose_studio_and_cards();
+            Ok(json!({ "ok": true }))
+        }
+        "misarin.host3d_anime_pose_set_stylized_params" => {
+            let cur = core.anime_pose_state.clone();
+            let nt = f64_param("notan_threshold", cur.notan_threshold);
+            if nt.is_finite() {
+                core.anime_pose_state.notan_threshold =
+                    crate::anime_pose_host::round_slider_2dp(nt.clamp(0.05, 0.95));
+            }
+            let lw = f64_param("line_width", cur.line_width);
+            if lw.is_finite() {
+                core.anime_pose_state.line_width =
+                    crate::anime_pose_host::round_deg_1dp(lw.clamp(0.5, 4.0));
+            }
+            let lt = f64_param("line_threshold_deg", cur.line_threshold_deg);
+            if lt.is_finite() {
+                core.anime_pose_state.line_threshold_deg =
+                    crate::anime_pose_host::round_deg_1dp(lt.clamp(2.0, 45.0));
+            }
+            core.anime_pose_state.line_shade = params
+                .get("line_shade")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(cur.line_shade);
+            core.anime_pose_state.toon_steps = i64_param("toon_steps", cur.toon_steps).clamp(2, 3);
             core.render_anime_pose_studio_and_cards();
             Ok(json!({ "ok": true }))
         }
@@ -14381,6 +14566,16 @@ fn dispatch_plugin_cli_on_core(
             .map(|()| json!({ "ok": true })),
         "misarin.scene3d_set_shading_mode_name" => core
             .scene3d_set_shading_mode_name(&str_param("mode"))
+            .map(|()| json!({ "ok": true })),
+        "misarin.scene3d_set_stylized_params" => core
+            .scene3d_set_stylized_params(
+                f64_param("notan_threshold", 0.35),
+                f64_param("line_width", 1.5),
+                f64_param("line_threshold_deg", 12.0),
+                bool_param("line_shade", false),
+                i64_param("toon_steps", 2),
+                bool_param("commit", true),
+            )
             .map(|()| json!({ "ok": true })),
         "misarin.scene3d_set_manga_perspective" => core
             .scene3d_set_manga_perspective(

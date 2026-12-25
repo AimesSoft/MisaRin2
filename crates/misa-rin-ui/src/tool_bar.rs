@@ -509,9 +509,11 @@ pub fn document_tab_bar_row(
                     exit_fullscreen_button(windows: windows)
                 }
 
-                document_tab_items(app: app, tab_height: bar_height)
-
-                Spacer
+                ScrollView(axis: horizontal, indicators: hidden, wheel: cross, drag_scroll: true) {
+                    Row(gap: 0, height: bar_height, align: center) {
+                        document_tab_items(app: app, tab_height: bar_height)
+                    }
+                }
 
                 if app.panels.layout != WorkspaceLayout::Floating {
                     view_inspection_bay(app: app)
@@ -536,7 +538,7 @@ pub fn tablet_document_tab_bar(app: misarin::Client) -> impl View {
                     Row(gap: 6, height: 32, align: center) {
                         document_tab_items(app: app, tab_height: 32.0)
                         if app.panels.layout != WorkspaceLayout::Floating {
-                            view_inspection_bay(app: app)
+                            view_inspection_bay_compact(app: app)
                         }
                     }
                 }
@@ -553,8 +555,29 @@ pub fn tablet_document_tab_bar(app: misarin::Client) -> impl View {
 /// - Left: active brush selector popover (Pen / PerspectivePen / CurvePen) or tool title
 /// - Center: horizontal scrollable precision scale tracks & tool options for all 18 tools
 /// - Right: hard-bordered view inspection bay (`透视尺` | `水平镜像` | `像素网格` | `黑白校色`)
+#[component]
+pub fn tool_options_bar(app: misarin::Client) -> impl View {
+    ui! {
+        tool_options_bar_inner(app: app, compact_bay: false)
+    }
+}
+
+/// Compact/medium half-screen variant of `tool_options_bar`: keeps 100% of the
+/// center tool parameter scrub boxes visible by switching the right-hand View
+/// Inspection Bay to compact icon toggles with active badges (~148px vs ~470px).
+#[component]
+pub fn tool_options_bar_compact(app: misarin::Client) -> impl View {
+    ui! {
+        tool_options_bar_inner(app: app, compact_bay: true)
+    }
+}
+
 #[component(cached)]
-pub fn tool_options_bar(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
+pub fn tool_options_bar_inner(
+    app: misarin::Client,
+    compact_bay: bool,
+    #[session] draft: StudioDraft,
+) -> impl View {
     ui! {
         Stack(variant: tool_strip, height: 34) {
             Row(gap: 8, padding_x: 10, padding_y: 0, height: 34, align: center) {
@@ -817,7 +840,261 @@ pub fn tool_options_bar(app: misarin::Client, #[session] draft: StudioDraft) -> 
                 Divider
 
                 // Right zone: 1px hard-bordered View Inspection Bay
-                view_inspection_bay(app: app)
+                if compact_bay {
+                    view_inspection_bay_compact(app: app)
+                } else {
+                    view_inspection_bay(app: app)
+                }
+            }
+        }
+    }
+}
+
+/// Compact icon-focused View Inspection Bay for `medium` / `compact` half-screen widths:
+/// preserves all 5 view proof controls, tooltips, shortcut hints, and active mode badges
+/// while saving ~320px so center tool parameter boxes are never squeezed out.
+#[component]
+pub fn view_inspection_bay_compact(
+    app: misarin::Client,
+    #[session] draft: StudioDraft,
+) -> impl View {
+    ui! {
+        Stack(variant: view_group_frame, height: 28) {
+            Row(gap: 0, padding_x: 2, padding_y: 0, height: 26, align: center) {
+                Tooltip(
+                    content: tr! {
+                        "zh-Hans" => "透视尺",
+                        "zh-Hant" => "透視尺",
+                        "en" => "Perspective Ruler",
+                        "ja" => "パース定規",
+                        "ko" => "투시 자",
+                    },
+                    detail: tr! {
+                        "zh-Hans" => "开启或切换一点、两点、三点透视辅助线，配合透视笔精准构图。",
+                        "zh-Hant" => "開啟或切換一點、兩點、三點透視輔助線，配合透視筆精準構圖。",
+                        "en" => "Toggle or switch 1-point, 2-point, and 3-point perspective guides for aligned strokes.",
+                        "ja" => "1点・2点・3点透視ガイドを切り替え、パースペンと合わせて正確に作図します。",
+                        "ko" => "1점·2점·3점 투시 안내선을 켜거나 전환해 투시 펜과 함께 정밀하게 그립니다.",
+                    },
+                ) {
+                    Row(gap: 0, padding_x: 2, padding_y: 0, height: 26, align: center) {
+                        PopoverButton(
+                            id: view_persp_pop_c,
+                            icon: "assets/icons/perspective.svg",
+                            label: tr! { "zh-Hans" => "透视尺", "zh-Hant" => "透視尺", "en" => "Persp", "ja" => "パース", "ko" => "투시" },
+                            height: 24,
+                            prominence: plain,
+                            placement: below,
+                            presented: draft.persp_pop_open,
+                        ) {
+                            perspective_popover(app: app)
+                        }
+                        match app.perspective.mode {
+                            PerspectiveMode::Off => {}
+                            PerspectiveMode::OnePoint => {
+                                Button(
+                                    id: persp_badge_1p_c,
+                                    label: tr! { "zh-Hans" => "1点", "zh-Hant" => "1點", "en" => "1P", "ja" => "1点", "ko" => "1점" },
+                                    height: 24,
+                                    variant: view_toggle_active,
+                                ) => draft.persp_pop_open.toggle()
+                            }
+                            PerspectiveMode::TwoPoint => {
+                                Button(
+                                    id: persp_badge_2p_c,
+                                    label: tr! { "zh-Hans" => "2点", "zh-Hant" => "2點", "en" => "2P", "ja" => "2点", "ko" => "2점" },
+                                    height: 24,
+                                    variant: view_toggle_active,
+                                ) => draft.persp_pop_open.toggle()
+                            }
+                            PerspectiveMode::ThreePoint => {
+                                Button(
+                                    id: persp_badge_3p_c,
+                                    label: tr! { "zh-Hans" => "3点", "zh-Hant" => "3點", "en" => "3P", "ja" => "3点", "ko" => "3점" },
+                                    height: 24,
+                                    variant: view_toggle_active,
+                                ) => draft.persp_pop_open.toggle()
+                            }
+                        }
+                    }
+                }
+
+                Divider
+
+                Tooltip(
+                    content: tr! {
+                        "zh-Hans" => "对称绘画",
+                        "zh-Hant" => "對稱繪畫",
+                        "en" => "Symmetry Painting",
+                        "ja" => "対称描画",
+                        "ko" => "대칭 그리기",
+                    },
+                    detail: tr! {
+                        "zh-Hans" => "点击选择对称模式，让每一笔沿对称轴镜像或绕中心重复绘制。",
+                        "zh-Hant" => "點選對稱模式，讓每一筆沿對稱軸鏡射或繞中心重複繪製。",
+                        "en" => "Choose a mode to mirror each stroke across an axis or repeat it around a center point.",
+                        "ja" => "モードを選ぶと、描いた線が軸を挟んで反転したり、中心の周りに繰り返し描かれたりします。",
+                        "ko" => "모드를 선택하면 각 획을 대칭축에 맞춰 반사하거나 중심점 주위에 반복해서 그립니다.",
+                    },
+                ) {
+                    Row(gap: 0, padding_x: 2, padding_y: 0, height: 26, align: center) {
+                        PopoverButton(
+                            id: view_sym_pop_c,
+                            icon: "assets/icons/mirror_h.svg",
+                            label: tr! { "zh-Hans" => "对称绘画", "zh-Hant" => "對稱繪畫", "en" => "Symmetry Painting", "ja" => "対称描画", "ko" => "대칭 그리기" },
+                            height: 24,
+                            prominence: plain,
+                            placement: below,
+                            presented: draft.symmetry_pop_open,
+                        ) {
+                            symmetry_popover(app: app)
+                        }
+                        match app.symmetry.mode {
+                            SymmetryMode::Off => {}
+                            SymmetryMode::Vertical => {
+                                Button(
+                                    id: sym_badge_v_c,
+                                    label: tr! { "zh-Hans" => "V", "zh-Hant" => "V", "en" => "V", "ja" => "V", "ko" => "V" },
+                                    height: 24,
+                                    variant: view_toggle_active,
+                                ) => draft.symmetry_pop_open.toggle()
+                            }
+                            SymmetryMode::Horizontal => {
+                                Button(
+                                    id: sym_badge_h_c,
+                                    label: tr! { "zh-Hans" => "H", "zh-Hant" => "H", "en" => "H", "ja" => "H", "ko" => "H" },
+                                    height: 24,
+                                    variant: view_toggle_active,
+                                ) => draft.symmetry_pop_open.toggle()
+                            }
+                            SymmetryMode::Both => {
+                                Button(
+                                    id: sym_badge_both_c,
+                                    label: tr! { "zh-Hans" => "4", "zh-Hant" => "4", "en" => "4", "ja" => "4", "ko" => "4" },
+                                    height: 24,
+                                    variant: view_toggle_active,
+                                ) => draft.symmetry_pop_open.toggle()
+                            }
+                            SymmetryMode::Radial => {
+                                Button(
+                                    id: sym_badge_rad_c,
+                                    label: tr! {
+                                        "zh-Hans" => "{n}×",
+                                        "zh-Hant" => "{n}×",
+                                        "en" => "{n}×",
+                                        "ja" => "{n}×",
+                                        "ko" => "{n}×";
+                                        n: app.symmetry.radial_count
+                                    },
+                                    height: 24,
+                                    variant: view_toggle_active,
+                                ) => draft.symmetry_pop_open.toggle()
+                            }
+                        }
+                    }
+                }
+
+                Divider
+
+                Tooltip(
+                    content: tr! {
+                        "zh-Hans" => "水平镜像",
+                        "zh-Hant" => "水平鏡像",
+                        "en" => "Horizontal Mirror",
+                        "ja" => "左右反転表示",
+                        "ko" => "좌우 반전 보기",
+                    },
+                    keys: app.keymap.mirror,
+                ) {
+                    if app.view.mirror_preview {
+                        IconButton(
+                            id: f_mirror_on_c,
+                            icon: "assets/icons/mirror_h.svg",
+                            font_size: 13,
+                            height: 24,
+                            variant: sharp_tool_active,
+                            label: tr! { "zh-Hans" => "水平镜像", "zh-Hant" => "水平鏡像", "en" => "Mirror", "ja" => "左右反転", "ko" => "좌우반전" },
+                        ) => app.toggle_mirror_preview()
+                    } else {
+                        IconButton(
+                            id: f_mirror_off_c,
+                            icon: "assets/icons/mirror_h.svg",
+                            font_size: 13,
+                            height: 24,
+                            prominence: plain,
+                            variant: sharp_tool,
+                            label: tr! { "zh-Hans" => "水平镜像", "zh-Hant" => "水平鏡像", "en" => "Mirror", "ja" => "左右反転", "ko" => "좌우반전" },
+                        ) => app.toggle_mirror_preview()
+                    }
+                }
+
+                Divider
+
+                Tooltip(
+                    content: tr! {
+                        "zh-Hans" => "像素网格",
+                        "zh-Hant" => "像素網格",
+                        "en" => "Pixel Grid",
+                        "ja" => "ピクセルグリッド",
+                        "ko" => "픽셀 격자",
+                    },
+                    keys: app.keymap.pixel_grid,
+                ) {
+                    if app.view.pixel_grid_visible {
+                        IconButton(
+                            id: q_grid_on_c,
+                            icon: "assets/icons/pixel_grid.svg",
+                            font_size: 13,
+                            height: 24,
+                            variant: sharp_tool_active,
+                            label: tr! { "zh-Hans" => "像素网格", "zh-Hant" => "像素網格", "en" => "Grid", "ja" => "グリッド", "ko" => "격자" },
+                        ) => app.toggle_pixel_grid()
+                    } else {
+                        IconButton(
+                            id: q_grid_off_c,
+                            icon: "assets/icons/pixel_grid.svg",
+                            font_size: 13,
+                            height: 24,
+                            prominence: plain,
+                            variant: sharp_tool,
+                            label: tr! { "zh-Hans" => "像素网格", "zh-Hant" => "像素網格", "en" => "Grid", "ja" => "グリッド", "ko" => "격자" },
+                        ) => app.toggle_pixel_grid()
+                    }
+                }
+
+                Divider
+
+                Tooltip(
+                    content: tr! {
+                        "zh-Hans" => "黑白校色",
+                        "zh-Hant" => "黑白校色",
+                        "en" => "B&W Proof",
+                        "ja" => "白黒校正",
+                        "ko" => "흑백 교정",
+                    },
+                    keys: app.keymap.grayscale,
+                ) {
+                    if app.view.black_white_preview {
+                        IconButton(
+                            id: k_bw_on_c,
+                            icon: "assets/icons/bw_proof.svg",
+                            font_size: 13,
+                            height: 24,
+                            variant: sharp_tool_active,
+                            label: tr! { "zh-Hans" => "黑白校色", "zh-Hant" => "黑白校色", "en" => "B&W", "ja" => "白黒校正", "ko" => "흑백교정" },
+                        ) => app.toggle_black_white_preview()
+                    } else {
+                        IconButton(
+                            id: k_bw_off_c,
+                            icon: "assets/icons/bw_proof.svg",
+                            font_size: 13,
+                            height: 24,
+                            prominence: plain,
+                            variant: sharp_tool,
+                            label: tr! { "zh-Hans" => "黑白校色", "zh-Hant" => "黑白校色", "en" => "B&W", "ja" => "白黒校正", "ko" => "흑백교정" },
+                        ) => app.toggle_black_white_preview()
+                    }
+                }
             }
         }
     }

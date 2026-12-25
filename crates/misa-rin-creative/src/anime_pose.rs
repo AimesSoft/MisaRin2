@@ -43,6 +43,10 @@ pub enum AnimeRenderMode {
     Sketch,
     /// 素描体积灰模（半兰伯特 + 天地光）
     Sculpt,
+    /// 二分黑白光影块（Notan，含真实自阴影与 2× SSAA）
+    Notan,
+    /// 屏幕空间商业级线稿（LineArt，可选 2/3 阶明暗与透明底纯墨线）
+    LineArt,
 }
 
 /// 预设打光类型
@@ -2845,6 +2849,25 @@ fn extract_foot_sole_samples(
     samples
 }
 
+fn default_notan_threshold() -> f32 {
+    crate::stylized_shading::DEFAULT_NOTAN_THRESHOLD
+}
+
+fn default_line_width() -> f32 {
+    crate::stylized_shading::DEFAULT_LINE_WIDTH
+}
+
+fn default_line_threshold_deg() -> f32 {
+    crate::stylized_shading::DEFAULT_LINE_THRESHOLD_DEG
+}
+
+fn default_line_shade() -> bool {
+    false
+}
+
+fn default_toon_steps() -> u8 {
+    crate::stylized_shading::DEFAULT_LINE_TOON_STEPS
+}
 /// 渲染参数包（供实时悬浮卡、工作台预览与高清画布烘焙共用）
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -2884,6 +2907,34 @@ pub struct AnimePoseRenderParams {
     pub transparent_bg: bool,
     /// 高清烘焙启用 2× 超采样抗锯齿
     pub supersample_2x: bool,
+    /// 二分（Notan）亮暗切换阈值（0.0..=0.95）
+    #[serde(default = "default_notan_threshold")]
+    pub notan_threshold: f32,
+    /// 线稿（LineArt）墨线宽度（输出像素）
+    #[serde(default = "default_line_width")]
+    pub line_width: f32,
+    /// 线稿（LineArt）法线折痕角度阈值（度）
+    #[serde(default = "default_line_threshold_deg")]
+    pub line_threshold_deg: f32,
+    /// 线稿（LineArt）是否叠加 2/3 阶明暗着色
+    #[serde(default = "default_line_shade")]
+    pub line_shade: bool,
+    /// 线稿（LineArt）明暗色阶数（2 或 3）
+    #[serde(default = "default_toon_steps")]
+    pub toon_steps: u8,
+}
+
+impl AnimePoseRenderParams {
+    /// 提取共享二分/线稿风格化参数包
+    pub fn stylized_params(&self) -> crate::stylized_shading::StylizedShadingParams {
+        crate::stylized_shading::StylizedShadingParams {
+            notan_threshold: self.notan_threshold,
+            line_width: self.line_width,
+            line_threshold_deg: self.line_threshold_deg,
+            line_shade: self.line_shade,
+            toon_steps: self.toon_steps,
+        }
+    }
 }
 
 impl Default for AnimePoseRenderParams {
@@ -2920,6 +2971,11 @@ impl Default for AnimePoseRenderParams {
             show_texture: true,
             transparent_bg: false,
             supersample_2x: false,
+            notan_threshold: default_notan_threshold(),
+            line_width: default_line_width(),
+            line_threshold_deg: default_line_threshold_deg(),
+            line_shade: default_line_shade(),
+            toon_steps: default_toon_steps(),
         }
     }
 }
@@ -3184,11 +3240,28 @@ pub fn render_anime_pose_rgba(
 ) -> Vec<u8> {
     let w = out_w.clamp(32, 4096);
     let h = out_h.clamp(32, 4096);
-    if params.supersample_2x && w <= 2048 && h <= 2048 {
-        let hi = render_anime_pose_rgba_internal(asset, params, w * 2, h * 2);
-        return downsample_2x_box(&hi, w * 2, h * 2);
+    match params.render_mode {
+        AnimeRenderMode::Notan => {
+            let use_ss2x = (w * 2 <= 2560 && h * 2 <= 2560)
+                && (params.supersample_2x || (w <= 1024 && h <= 1024));
+            if use_ss2x {
+                let hi = render_anime_pose_rgba_internal(asset, params, w * 2, h * 2);
+                return crate::stylized_shading::downsample_rgba_2x2_premul(&hi, w, h);
+            }
+            render_anime_pose_rgba_internal(asset, params, w, h)
+        }
+        AnimeRenderMode::LineArt => {
+            // LineArt 内部统一按 2×（上限 2560）光栅化 StylizedLineSample 并经 premul SSAA 解析输出 (w, h)
+            render_anime_pose_rgba_internal(asset, params, w, h)
+        }
+        AnimeRenderMode::Cel | AnimeRenderMode::Sketch | AnimeRenderMode::Sculpt => {
+            if params.supersample_2x && w <= 2048 && h <= 2048 {
+                let hi = render_anime_pose_rgba_internal(asset, params, w * 2, h * 2);
+                return downsample_2x_box(&hi, w * 2, h * 2);
+            }
+            render_anime_pose_rgba_internal(asset, params, w, h)
+        }
     }
-    render_anime_pose_rgba_internal(asset, params, w, h)
 }
 
 /// 工作台（Studio）专用视口渲染入口：在纯净人偶画面之上叠加可选参考图半透明叠影（Onion-skin）与 3D IK/FK Gizmo。
@@ -3502,26 +3575,12 @@ fn render_anime_pose_rgba_internal(
     // 5. 解析光照参数
     let lighting = resolve_anime_lighting(params, cam_dir);
 
-    // 6. 背景初始化（透明或渐变棚拍背景）
-    let mut color_buf = vec![0u8; (w * h * 4) as usize];
-    if !params.transparent_bg {
-        for y in 0..h {
-            let t = (y as f32) / (h.max(1) as f32);
-            let bg = lighting.bg_top.lerp(lighting.bg_bottom, t);
-            let r = (bg.x.clamp(0.0, 1.0) * 255.0) as u8;
-            let g = (bg.y.clamp(0.0, 1.0) * 255.0) as u8;
-            let b = (bg.z.clamp(0.0, 1.0) * 255.0) as u8;
-            let row = (y * w * 4) as usize;
-            for x in 0..w as usize {
-                let i = row + x * 4;
-                color_buf[i] = r;
-                color_buf[i + 1] = g;
-                color_buf[i + 2] = b;
-                color_buf[i + 3] = 255;
-            }
-        }
-    }
-    let mut depth_buf = vec![f32::INFINITY; (w * h) as usize];
+    // 6. 顶点变换准备（Notan / LineArt 跳过 Inverted-Hull 描边壳）
+    let draw_inverted_hull = params.show_outline
+        && !matches!(
+            params.render_mode,
+            AnimeRenderMode::Notan | AnimeRenderMode::LineArt
+        );
 
     // 7. 对每个 Primitive 变换顶点（Morph + 蒙皮 + 头部Z压扁 + 漫画透视）
     let head_radius = asset.meta.head_radius.max(0.05);
@@ -3555,7 +3614,7 @@ fn render_anime_pose_rgba_internal(
 
         let vcount = prim.positions.len();
         let mut verts = Vec::with_capacity(vcount);
-        let mut outline_verts = if params.show_outline {
+        let mut outline_verts = if draw_inverted_hull {
             Vec::with_capacity(vcount)
         } else {
             Vec::new()
@@ -3643,7 +3702,7 @@ fn render_anime_pose_rgba_internal(
                 head_mask,
             });
 
-            if params.show_outline {
+            if draw_inverted_hull {
                 // 身体区域受体型/重力 Morph 变形时，将法线增量同步融入平滑描边法线，防止大胸/悬垂时轮廓线偏移
                 let base_sn = if !prim.is_head && n_morph_delta.length_squared() > 1e-8 {
                     (prim.smooth_normals[i] + n_morph_delta).normalize_or_zero()
@@ -3660,7 +3719,7 @@ fn render_anime_pose_rgba_internal(
         }
 
         prim.body_surface.update(&mut verts, &mut outline_normals);
-        if params.show_outline {
+        if draw_inverted_hull {
             for (i, sn_world) in outline_normals.into_iter().enumerate() {
                 let omask = prim.outline_masks[i];
                 let view_pos = verts[i].view_pos;
@@ -3697,7 +3756,245 @@ fn render_anime_pose_rgba_internal(
         });
     }
 
-    // 8. 光栅化（按屏幕 Y 条带并行，避免锁竞争且完全确定性）
+    // 7.5 Notan 或 LineArt+明暗模式：基于蒙皮/形变后世界空间三角形构建 1024×1024 真实自阴影贴图
+    let need_shadow_map = matches!(params.render_mode, AnimeRenderMode::Notan)
+        || (matches!(params.render_mode, AnimeRenderMode::LineArt) && params.line_shade);
+    let shadow_map = if need_shadow_map {
+        let mut world_min = Vec3::splat(f32::INFINITY);
+        let mut world_max = Vec3::splat(f32::NEG_INFINITY);
+        for pdata in &draw_prims {
+            for v in &pdata.verts {
+                if v.world_pos.is_finite() {
+                    world_min = world_min.min(v.world_pos);
+                    world_max = world_max.max(v.world_pos);
+                }
+            }
+        }
+        if world_min.is_finite() && world_max.is_finite() {
+            let tri_iter = draw_prims.iter().enumerate().flat_map(|(p_idx, pdata)| {
+                let indices = &asset.primitives[p_idx].indices;
+                let vs = &pdata.verts;
+                indices.chunks_exact(3).map(move |tri| {
+                    (
+                        vs[tri[0] as usize].world_pos,
+                        vs[tri[1] as usize].world_pos,
+                        vs[tri[2] as usize].world_pos,
+                    )
+                })
+            });
+            crate::scene3d_shadow::Scene3dShadowMap::build_from_world_bounds_and_tris_with_size(
+                world_min,
+                world_max,
+                lighting.key_dir,
+                1024,
+                tri_iter,
+            )
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    // 7.8 LineArt 专属管线：2× 屏幕空间 StylizedLineSample 光栅化 + 轮廓/分件/切平面自遮挡/折痕解析
+    if params.render_mode == AnimeRenderMode::LineArt {
+        let (ss_w, ss_h) = if w * 2 <= 2560 && h * 2 <= 2560 {
+            (w * 2, h * 2)
+        } else {
+            (w, h)
+        };
+        let ss_wf = ss_w as f32;
+        let ss_hf = ss_h as f32;
+        let focal_y = proj.y_axis.y;
+        let view_rot = Mat3::from_mat4(view);
+        let band_h = 32u32;
+        let num_bands = (ss_h + band_h - 1) / band_h;
+
+        let mut samples =
+            vec![crate::stylized_shading::StylizedLineSample::default(); (ss_w * ss_h) as usize];
+        let mut depth_buf = vec![f32::INFINITY; (ss_w * ss_h) as usize];
+
+        let rasterize_lineart_band =
+            |band_idx: u32,
+             band_samples: &mut [crate::stylized_shading::StylizedLineSample],
+             band_depth: &mut [f32]| {
+                let y_start = band_idx * band_h;
+                let y_end = (y_start + band_h).min(ss_h);
+                if y_end <= y_start {
+                    return;
+                }
+
+                for (p_idx, pdata) in draw_prims.iter().enumerate() {
+                    let indices = &asset.primitives[p_idx].indices;
+                    let vs = &pdata.verts;
+                    let part_id = p_idx as f32;
+
+                    for tri in indices.chunks_exact(3) {
+                        let v0 = vs[tri[0] as usize];
+                        let v1 = vs[tri[1] as usize];
+                        let v2 = vs[tri[2] as usize];
+                        if v0.view_pos.z >= -0.02
+                            || v1.view_pos.z >= -0.02
+                            || v2.view_pos.z >= -0.02
+                        {
+                            continue;
+                        }
+                        let sx0 = (v0.ndc_xy.x * 0.5 + 0.5) * ss_wf;
+                        let sy0 = (0.5 - v0.ndc_xy.y * 0.5) * ss_hf;
+                        let sx1 = (v1.ndc_xy.x * 0.5 + 0.5) * ss_wf;
+                        let sy1 = (0.5 - v1.ndc_xy.y * 0.5) * ss_hf;
+                        let sx2 = (v2.ndc_xy.x * 0.5 + 0.5) * ss_wf;
+                        let sy2 = (0.5 - v2.ndc_xy.y * 0.5) * ss_hf;
+
+                        let area = (sx1 - sx0) * (sy2 - sy0) - (sx2 - sx0) * (sy1 - sy0);
+                        if area >= -1e-4 {
+                            continue;
+                        }
+
+                        let min_y = sy0.min(sy1).min(sy2).floor() as i32;
+                        let max_y = sy0.max(sy1).max(sy2).ceil() as i32;
+                        if max_y < y_start as i32 || min_y >= y_end as i32 {
+                            continue;
+                        }
+                        let min_x = (sx0.min(sx1).min(sx2).floor() as i32).max(0);
+                        let max_x = (sx0.max(sx1).max(sx2).ceil() as i32).min(ss_w as i32 - 1);
+                        if min_x > max_x {
+                            continue;
+                        }
+
+                        let inv_area = 1.0 / area;
+                        let y0_clamped = min_y.max(y_start as i32);
+                        let y1_clamped = max_y.min(y_end as i32 - 1);
+
+                        for py in y0_clamped..=y1_clamped {
+                            let fy = py as f32 + 0.5;
+                            let local_row = (py as u32 - y_start) * ss_w;
+                            for px in min_x..=max_x {
+                                let fx = px as f32 + 0.5;
+                                let w0 =
+                                    ((sx1 - fx) * (sy2 - fy) - (sx2 - fx) * (sy1 - fy)) * inv_area;
+                                let w1 =
+                                    ((sx2 - fx) * (sy0 - fy) - (sx0 - fx) * (sy2 - fy)) * inv_area;
+                                let w2 = 1.0 - w0 - w1;
+                                if w0 < -1e-4 || w1 < -1e-4 || w2 < -1e-4 {
+                                    continue;
+                                }
+                                let z = w0 * v0.depth + w1 * v1.depth + w2 * v2.depth;
+                                if z < -1.0 || z > 1.0 {
+                                    continue;
+                                }
+                                let di = (local_row + px as u32) as usize;
+                                if z >= band_depth[di] {
+                                    continue;
+                                }
+                                band_depth[di] = z;
+
+                                let pw0 = w0 * v0.inv_w;
+                                let pw1 = w1 * v1.inv_w;
+                                let pw2 = w2 * v2.inv_w;
+                                let inv_pw = 1.0 / (pw0 + pw1 + pw2).max(1e-8);
+                                let b0 = pw0 * inv_pw;
+                                let b1 = pw1 * inv_pw;
+                                let b2 = pw2 * inv_pw;
+
+                                let vpos = v0.view_pos * b0 + v1.view_pos * b1 + v2.view_pos * b2;
+                                let view_z = (-vpos.z).max(1e-3);
+                                let n_raw = (v0.world_normal * b0
+                                    + v1.world_normal * b1
+                                    + v2.world_normal * b2)
+                                    .normalize_or_zero();
+                                let n_view = (view_rot * n_raw).normalize_or_zero();
+                                let shade_srgb = if params.line_shade {
+                                    let wpos =
+                                        v0.world_pos * b0 + v1.world_pos * b1 + v2.world_pos * b2;
+                                    let ndl = n_raw.dot(lighting.key_dir);
+                                    let vis = shadow_map.as_ref().map_or(1.0, |sm| {
+                                        sm.sample_visibility_pcf_bilinear(
+                                            wpos,
+                                            n_raw,
+                                            lighting.key_dir,
+                                            1.25,
+                                        )
+                                    });
+                                    crate::stylized_shading::eval_lineart_toon_shade_srgb(
+                                        ndl,
+                                        vis,
+                                        [1.0, 1.0, 1.0],
+                                        params.toon_steps,
+                                    )
+                                } else {
+                                    [0.0, 0.0, 0.0]
+                                };
+
+                                band_samples[di] = crate::stylized_shading::StylizedLineSample {
+                                    covered: true,
+                                    view_z,
+                                    normal_view: n_view.to_array(),
+                                    part_id,
+                                    shade_srgb,
+                                };
+                            }
+                        }
+                    }
+                }
+            };
+
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let band_len = (band_h as usize) * (ss_w as usize);
+            samples
+                .par_chunks_mut(band_len)
+                .zip(depth_buf.par_chunks_mut(band_len))
+                .enumerate()
+                .for_each(|(idx, (sb, db))| {
+                    rasterize_lineart_band(idx as u32, sb, db);
+                });
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            let band_len = (band_h as usize) * (ss_w as usize);
+            for idx in 0..num_bands as usize {
+                let s = idx * band_len;
+                let e = (s + band_len).min(samples.len());
+                rasterize_lineart_band(idx as u32, &mut samples[s..e], &mut depth_buf[s..e]);
+            }
+        }
+        let _ = num_bands;
+
+        return crate::stylized_shading::resolve_lineart_buffer(
+            &samples,
+            ss_w,
+            ss_h,
+            w,
+            h,
+            focal_y,
+            params.stylized_params(),
+            params.transparent_bg,
+        );
+    }
+
+    // 8. 背景初始化（透明或渐变棚拍背景）与常规 / Notan 光栅化
+    let mut color_buf = vec![0u8; (w * h * 4) as usize];
+    if !params.transparent_bg {
+        for y in 0..h {
+            let t = (y as f32) / (h.max(1) as f32);
+            let bg = lighting.bg_top.lerp(lighting.bg_bottom, t);
+            let r = (bg.x.clamp(0.0, 1.0) * 255.0) as u8;
+            let g = (bg.y.clamp(0.0, 1.0) * 255.0) as u8;
+            let b = (bg.z.clamp(0.0, 1.0) * 255.0) as u8;
+            let row = (y * w * 4) as usize;
+            for x in 0..w as usize {
+                let i = row + x * 4;
+                color_buf[i] = r;
+                color_buf[i + 1] = g;
+                color_buf[i + 2] = b;
+                color_buf[i + 3] = 255;
+            }
+        }
+    }
+    let mut depth_buf = vec![f32::INFINITY; (w * h) as usize];
+
+    // 按屏幕 Y 条带并行，避免锁竞争且完全确定性
     let band_h = 32u32;
     let num_bands = (h + band_h - 1) / band_h;
     let wf = w as f32;
@@ -3723,7 +4020,7 @@ fn render_anime_pose_rgba_internal(
         }
 
         // Pass 1: Inverted-Hull 描边（仅绘制背面朝向三角形，平滑法线外扩）
-        if params.show_outline && outline_px > 0.05 {
+        if draw_inverted_hull && outline_px > 0.05 {
             for (p_idx, pdata) in draw_prims.iter().enumerate() {
                 let indices = &asset.primitives[p_idx].indices;
                 let ovs = &pdata.outline_verts;
@@ -3884,7 +4181,14 @@ fn render_anime_pose_rgba_internal(
                         let hmask = v0.head_mask * b0 + v1.head_mask * b1 + v2.head_mask * b2;
 
                         let mut albedo = base_skin;
-                        if params.show_texture && params.render_mode != AnimeRenderMode::Sketch {
+                        if params.show_texture
+                            && !matches!(
+                                params.render_mode,
+                                AnimeRenderMode::Sketch
+                                    | AnimeRenderMode::Notan
+                                    | AnimeRenderMode::LineArt
+                            )
+                        {
                             if let Some(t) = tex {
                                 let tcol = t.sample_bilinear_rgb(uv);
                                 albedo = base_skin.lerp(tcol, 0.88);
@@ -3961,6 +4265,23 @@ fn render_anime_pose_rgba_internal(
                                     + lighting.rim_color * rim_mask * 0.45
                                     + lighting.secondary_rim_color * sec_rim * 0.40
                             }
+                            AnimeRenderMode::Notan => {
+                                let ndl_geom = n_raw.dot(lighting.key_dir);
+                                let vis = shadow_map.as_ref().map_or(1.0, |sm| {
+                                    sm.sample_visibility_pcf_bilinear(
+                                        wpos,
+                                        n_raw,
+                                        lighting.key_dir,
+                                        1.25,
+                                    )
+                                });
+                                Vec3::from_array(crate::stylized_shading::eval_notan_srgb(
+                                    ndl_geom,
+                                    vis,
+                                    params.notan_threshold,
+                                ))
+                            }
+                            AnimeRenderMode::LineArt => unreachable!("LineArt handled above"),
                         };
 
                         // 可选：脸部五官十字参考线
@@ -4010,9 +4331,15 @@ fn render_anime_pose_rgba_internal(
                         }
 
                         let ci = di * 4;
-                        band_color[ci] = (col.x.clamp(0.0, 1.0) * 255.0) as u8;
-                        band_color[ci + 1] = (col.y.clamp(0.0, 1.0) * 255.0) as u8;
-                        band_color[ci + 2] = (col.z.clamp(0.0, 1.0) * 255.0) as u8;
+                        if params.render_mode == AnimeRenderMode::Notan {
+                            band_color[ci] = (col.x.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                            band_color[ci + 1] = (col.y.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                            band_color[ci + 2] = (col.z.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                        } else {
+                            band_color[ci] = (col.x.clamp(0.0, 1.0) * 255.0) as u8;
+                            band_color[ci + 1] = (col.y.clamp(0.0, 1.0) * 255.0) as u8;
+                            band_color[ci + 2] = (col.z.clamp(0.0, 1.0) * 255.0) as u8;
+                        }
                         band_color[ci + 3] = 255;
                     }
                 }
@@ -5618,5 +5945,457 @@ mod tests {
             posed_scene.head_info.forward,
             base_scene.head_info.forward
         );
+    }
+    fn build_box_primitive(center: Vec3, half_ext: Vec3, is_head: bool) -> AnimePrimitive {
+        let faces: [(Vec3, Vec3, Vec3); 6] = [
+            (Vec3::Z, Vec3::X, Vec3::Y),   // +Z front
+            (-Vec3::Z, -Vec3::X, Vec3::Y), // -Z back
+            (Vec3::X, -Vec3::Z, Vec3::Y),  // +X right
+            (-Vec3::X, Vec3::Z, Vec3::Y),  // -X left
+            (Vec3::Y, Vec3::X, -Vec3::Z),  // +Y top
+            (-Vec3::Y, Vec3::X, Vec3::Z),  // -Y bottom
+        ];
+        let mut positions = Vec::with_capacity(24);
+        let mut normals = Vec::with_capacity(24);
+        let mut uvs = Vec::with_capacity(24);
+        let mut smooth_normals = Vec::with_capacity(24);
+        let mut outline_masks = Vec::with_capacity(24);
+        let mut joints = Vec::with_capacity(24);
+        let mut weights = Vec::with_capacity(24);
+        let mut indices = Vec::with_capacity(36);
+
+        for (n, u, v) in faces {
+            let base = positions.len() as u32;
+            let f_center = center + n * half_ext;
+            let du = u * half_ext;
+            let dv = v * half_ext;
+            let corners = [
+                f_center - du - dv,
+                f_center + du - dv,
+                f_center + du + dv,
+                f_center - du + dv,
+            ];
+            let fuvs = [
+                Vec2::new(0.0, 1.0),
+                Vec2::new(1.0, 1.0),
+                Vec2::new(1.0, 0.0),
+                Vec2::new(0.0, 0.0),
+            ];
+            for (c, uv) in corners.into_iter().zip(fuvs) {
+                positions.push(c);
+                normals.push(n);
+                uvs.push(uv);
+                smooth_normals.push((c - center).normalize_or_zero());
+                outline_masks.push(1.0);
+                joints.push([0, 0, 0, 0]);
+                weights.push([1.0, 0.0, 0.0, 0.0]);
+            }
+            indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+        }
+
+        AnimePrimitive {
+            is_head,
+            texture_index: None,
+            positions,
+            normals,
+            uvs,
+            smooth_normals,
+            outline_masks,
+            joints,
+            weights,
+            indices,
+            morphs: HashMap::new(),
+            body_surface: BodySurface::default(),
+        }
+    }
+
+    fn build_sphere_primitive(
+        center: Vec3,
+        radius: f32,
+        stacks: u32,
+        slices: u32,
+    ) -> AnimePrimitive {
+        let mut positions = Vec::new();
+        let mut normals = Vec::new();
+        let mut uvs = Vec::new();
+        let mut smooth_normals = Vec::new();
+        let mut outline_masks = Vec::new();
+        let mut joints = Vec::new();
+        let mut weights = Vec::new();
+        let mut indices = Vec::new();
+
+        for i in 0..=stacks {
+            let v = i as f32 / stacks as f32;
+            let phi = v * PI;
+            let sp = phi.sin();
+            let cp = phi.cos();
+            for j in 0..=slices {
+                let u = j as f32 / slices as f32;
+                let theta = u * 2.0 * PI;
+                let n = Vec3::new(sp * theta.sin(), cp, sp * theta.cos()).normalize();
+                positions.push(center + n * radius);
+                normals.push(n);
+                uvs.push(Vec2::new(u, v));
+                smooth_normals.push(n);
+                outline_masks.push(1.0);
+                joints.push([0, 0, 0, 0]);
+                weights.push([1.0, 0.0, 0.0, 0.0]);
+            }
+        }
+        let stride = slices + 1;
+        for i in 0..stacks {
+            for j in 0..slices {
+                let a = i * stride + j;
+                let b = (i + 1) * stride + j;
+                let c = (i + 1) * stride + (j + 1);
+                let d = i * stride + (j + 1);
+                indices.extend_from_slice(&[a, b, c, a, c, d]);
+            }
+        }
+
+        AnimePrimitive {
+            is_head: false,
+            texture_index: None,
+            positions,
+            normals,
+            uvs,
+            smooth_normals,
+            outline_masks,
+            joints,
+            weights,
+            indices,
+            morphs: HashMap::new(),
+            body_surface: BodySurface::default(),
+        }
+    }
+
+    fn build_procedural_pose_asset(with_occluder: bool) -> AnimePoseAsset {
+        let mut primitives = vec![build_box_primitive(
+            Vec3::new(0.0, 0.86, 0.0),
+            Vec3::new(0.45, 0.45, 0.08),
+            false,
+        )];
+        if with_occluder {
+            // 位于受光板右前上方，在 Studio(az=25°, el=25°) 光照下会在受光板中左下方投射清晰自阴影
+            primitives.push(build_box_primitive(
+                Vec3::new(0.14, 1.00, 0.36),
+                Vec3::new(0.12, 0.12, 0.12),
+                false,
+            ));
+            // 左侧光滑球体用于验证曲面二分与 LineArt 2/3 阶明暗
+            primitives.push(build_sphere_primitive(
+                Vec3::new(-0.34, 0.86, 0.24),
+                0.18,
+                16,
+                24,
+            ));
+        }
+        AnimePoseAsset {
+            primitives,
+            textures: Vec::new(),
+            nodes: Vec::new(),
+            node_order: Vec::new(),
+            skin_joints: Vec::new(),
+            inverse_bind_matrices: Vec::new(),
+            head_node_index: None,
+            hips_node_index: None,
+            chest_node_index: None,
+            chest_rest_world_quat: Quat::IDENTITY,
+            upper_arm_l_node_index: None,
+            upper_arm_r_node_index: None,
+            lower_arm_l_node_index: None,
+            lower_arm_r_node_index: None,
+            use_grid_6x7: false,
+            discovered_body_morphs: Vec::new(),
+            foot_sole_samples: Vec::new(),
+            meta: AnimeModelMeta::default(),
+            face_sdf: vec![0.5; 4],
+            face_sdf_size: 2,
+        }
+    }
+
+    #[test]
+    fn stylized_params_serde_backward_compat_and_defaults() {
+        let legacy_json = r#"{"pose_id":"stand_natural","render_mode":"Cel"}"#;
+        let params: AnimePoseRenderParams =
+            serde_json::from_str(legacy_json).expect("legacy json deserializes");
+        assert_eq!(
+            params.stylized_params(),
+            crate::stylized_shading::StylizedShadingParams::default()
+        );
+        assert!((params.notan_threshold - 0.35).abs() < 1e-6);
+        assert!((params.line_width - 1.5).abs() < 1e-6);
+        assert!((params.line_threshold_deg - 12.0).abs() < 1e-6);
+        assert!(!params.line_shade);
+        assert_eq!(params.toon_steps, 2);
+
+        let notan_json = r#"{"render_mode":"Notan","notan_threshold":0.5}"#;
+        let np: AnimePoseRenderParams = serde_json::from_str(notan_json).expect("notan json");
+        assert_eq!(np.render_mode, AnimeRenderMode::Notan);
+        assert!((np.notan_threshold - 0.5).abs() < 1e-6);
+
+        let line_json =
+            r#"{"render_mode":"LineArt","line_width":2.0,"line_shade":true,"toon_steps":3}"#;
+        let lp: AnimePoseRenderParams = serde_json::from_str(line_json).expect("lineart json");
+        assert_eq!(lp.render_mode, AnimeRenderMode::LineArt);
+        assert!(lp.line_shade);
+        assert_eq!(lp.toon_steps, 3);
+    }
+
+    #[test]
+    fn notan_renders_two_tone_with_real_self_shadow_and_ssaa() {
+        let receiver_only = build_procedural_pose_asset(false);
+        let with_occluder = build_procedural_pose_asset(true);
+
+        let mut params = AnimePoseRenderParams::default();
+        params.render_mode = AnimeRenderMode::Notan;
+        params.lighting_preset = AnimeLightingPreset::Studio;
+        params.light_azimuth_deg = 25.0;
+        params.light_elevation_deg = 25.0;
+        params.yaw_deg = 0.0;
+        params.pitch_deg = 0.0;
+        params.base_distance = 2.4;
+        params.target_y = 0.86;
+        params.anime_correct_enabled = false;
+        params.transparent_bg = true;
+        params.notan_threshold = 0.35;
+
+        let (w, h) = (160u32, 160u32);
+        let img_no_occ = render_anime_pose_rgba(&receiver_only, &params, w, h);
+        let img_occ = render_anime_pose_rgba(&with_occluder, &params, w, h);
+        assert_eq!(img_occ.len(), (w * h * 4) as usize);
+
+        // 透明底角落应完全透明
+        assert_eq!(img_occ[3], 0);
+
+        let light_u8 = [0xecu8, 0xe7, 0xde];
+        let shadow_u8 = [0x6fu8, 0x69, 0x64];
+        let color_dist = |px: &[u8], target: [u8; 3]| -> i32 {
+            (px[0] as i32 - target[0] as i32).abs()
+                + (px[1] as i32 - target[1] as i32).abs()
+                + (px[2] as i32 - target[2] as i32).abs()
+        };
+
+        // 无遮挡器时，正面大板内部完全受光（#ece7de）
+        let mut lit_no_occ = 0usize;
+        let mut shadow_no_occ = 0usize;
+        for px in img_no_occ.chunks_exact(4) {
+            if px[3] == 255 {
+                if color_dist(px, light_u8) <= 3 {
+                    lit_no_occ += 1;
+                } else if color_dist(px, shadow_u8) <= 3 {
+                    shadow_no_occ += 1;
+                }
+            }
+        }
+        assert!(
+            lit_no_occ > 1500,
+            "receiver plate should be mostly lit: {lit_no_occ}"
+        );
+        assert_eq!(shadow_no_occ, 0, "receiver plate alone has no self-shadow");
+
+        // 加入前方遮挡块后，既有亮面也有真实投影暗面，并且有 2× SSAA 半透明抗锯齿边缘
+        let mut lit_occ = 0usize;
+        let mut shadow_occ = 0usize;
+        let mut partial_alpha = 0usize;
+        for px in img_occ.chunks_exact(4) {
+            if px[3] == 255 {
+                if color_dist(px, light_u8) <= 3 {
+                    lit_occ += 1;
+                } else if color_dist(px, shadow_u8) <= 3 {
+                    shadow_occ += 1;
+                }
+            } else if px[3] > 0 && px[3] < 255 {
+                partial_alpha += 1;
+            }
+        }
+        assert!(lit_occ > 800, "expected Notan lit pixels, got {lit_occ}");
+        assert!(
+            shadow_occ > 200,
+            "expected Notan real cast/form shadow pixels, got {shadow_occ}"
+        );
+        assert!(
+            partial_alpha > 10,
+            "expected 2x SSAA partial alpha edge pixels, got {partial_alpha}"
+        );
+
+        // 不透明底保留工作室背景（角落不透明且不是纯白纸色）
+        let mut params_opaque = params.clone();
+        params_opaque.transparent_bg = false;
+        let img_opaque = render_anime_pose_rgba(&with_occluder, &params_opaque, w, h);
+        assert_eq!(img_opaque[3], 255);
+        assert!(
+            img_opaque[0] < 80,
+            "expected dark studio backdrop in opaque Notan"
+        );
+    }
+
+    #[test]
+    fn lineart_renders_paper_transparent_ink_and_toon_shade_modes() {
+        let asset = build_procedural_pose_asset(true);
+
+        let mut params = AnimePoseRenderParams::default();
+        params.render_mode = AnimeRenderMode::LineArt;
+        params.lighting_preset = AnimeLightingPreset::Studio;
+        params.light_azimuth_deg = 25.0;
+        params.light_elevation_deg = 25.0;
+        params.yaw_deg = 0.0;
+        params.pitch_deg = 0.0;
+        params.base_distance = 2.4;
+        params.target_y = 0.86;
+        params.anime_correct_enabled = false;
+        params.line_width = 1.6;
+        params.line_threshold_deg = 12.0;
+
+        let (w, h) = (160u32, 160u32);
+
+        // 1. 不透明暖纸底 + 纯墨线
+        params.transparent_bg = false;
+        params.line_shade = false;
+        let paper_img = render_anime_pose_rgba(&asset, &params, w, h);
+        assert_eq!(paper_img.len(), (w * h * 4) as usize);
+        // 角落为暖纸色 #f4f1ea (244, 241, 234)
+        assert!((paper_img[0] as i32 - 0xf4).abs() <= 1);
+        assert!((paper_img[1] as i32 - 0xf1).abs() <= 1);
+        assert!((paper_img[2] as i32 - 0xea).abs() <= 1);
+        assert_eq!(paper_img[3], 255);
+        let dark_ink_px = paper_img
+            .chunks_exact(4)
+            .filter(|px| px[0] < 90 && px[1] < 90 && px[2] < 90)
+            .count();
+        assert!(
+            dark_ink_px > 200,
+            "expected crisp ink contours on warm paper, got {dark_ink_px}"
+        );
+
+        // 2. 透明底纯墨线（#1d1b1a + 透明底）
+        params.transparent_bg = true;
+        params.line_shade = false;
+        let trans_img = render_anime_pose_rgba(&asset, &params, w, h);
+        assert_eq!(trans_img[3], 0, "corner must be transparent");
+        let mut ink_rgb_ok = 0usize;
+        let mut transparent_interior = 0usize;
+        for px in trans_img.chunks_exact(4) {
+            if px[3] == 0 {
+                transparent_interior += 1;
+            } else if px[3] > 160 {
+                assert!(
+                    (px[0] as i32 - 0x1d).abs() <= 2
+                        && (px[1] as i32 - 0x1b).abs() <= 2
+                        && (px[2] as i32 - 0x1a).abs() <= 2,
+                    "transparent pure-ink pixel must be #1d1b1a, got {:?}",
+                    px
+                );
+                ink_rgb_ok += 1;
+            }
+        }
+        assert!(
+            ink_rgb_ok > 180,
+            "expected strong pure-ink contour pixels, got {ink_rgb_ok}"
+        );
+        assert!(
+            transparent_interior > (w * h) as usize / 2,
+            "background and flat interiors must remain transparent"
+        );
+
+        // 3. line_shade = true（2 阶与 3 阶明暗着色）
+        params.transparent_bg = true;
+        params.line_shade = true;
+        params.toon_steps = 2;
+        let shade2_img = render_anime_pose_rgba(&asset, &params, w, h);
+        params.toon_steps = 3;
+        let shade3_img = render_anime_pose_rgba(&asset, &params, w, h);
+
+        let opaque_px_2 = shade2_img.chunks_exact(4).filter(|px| px[3] == 255).count();
+        assert!(
+            opaque_px_2 > 2000,
+            "line_shade=true should fill shaded object interior, got {opaque_px_2}"
+        );
+        // 3 阶与 2 阶在球体曲面过渡带应有明显明暗差异
+        let diff_2_3 = shade2_img
+            .chunks_exact(4)
+            .zip(shade3_img.chunks_exact(4))
+            .filter(|(a, b)| {
+                (a[0] as i32 - b[0] as i32).abs()
+                    + (a[1] as i32 - b[1] as i32).abs()
+                    + (a[2] as i32 - b[2] as i32).abs()
+                    > 20
+            })
+            .count();
+        assert!(
+            diff_2_3 > 30,
+            "expected 2-step vs 3-step toon shade difference on curved surface, got {diff_2_3}"
+        );
+
+        // 4. 原有 Cel / Sketch / Sculpt 模式零回归
+        let mut p_cel = params.clone();
+        p_cel.render_mode = AnimeRenderMode::Cel;
+        p_cel.transparent_bg = false;
+        let mut p_sketch = p_cel.clone();
+        p_sketch.render_mode = AnimeRenderMode::Sketch;
+        let mut p_sculpt = p_cel.clone();
+        p_sculpt.render_mode = AnimeRenderMode::Sculpt;
+
+        let img_cel = render_anime_pose_rgba(&asset, &p_cel, 96, 96);
+        let img_sketch = render_anime_pose_rgba(&asset, &p_sketch, 96, 96);
+        let img_sculpt = render_anime_pose_rgba(&asset, &p_sculpt, 96, 96);
+        assert_ne!(img_cel, img_sketch);
+        assert_ne!(img_cel, img_sculpt);
+        assert_ne!(img_sketch, img_sculpt);
+    }
+
+    #[test]
+    fn real_asset_notan_lineart_and_studio_overlays_work() {
+        let Some(asset) = fixture_asset() else {
+            return;
+        };
+        let cp = AnimeCustomPose::from_builtin("hands_on_hips");
+        let mut params = AnimePoseRenderParams::default();
+        params.custom_pose = Some(cp.clone());
+        params.left_hand = cp.left_hand;
+        params.right_hand = cp.right_hand;
+
+        let (w, h) = (128u32, 160u32);
+        let gizmo = crate::anime_pose_ik::build_pose_gizmo_overlay(
+            &asset,
+            &params,
+            &cp,
+            Some(6),
+            None,
+            w,
+            h,
+        );
+        let ref_img = vec![255u8; 32 * 8 * 4];
+
+        // Notan + Studio overlay
+        params.render_mode = AnimeRenderMode::Notan;
+        params.transparent_bg = false;
+        let notan_clean = render_anime_pose_rgba(&asset, &params, w, h);
+        let notan_studio = render_anime_pose_studio_rgba(
+            &asset,
+            &params,
+            w,
+            h,
+            Some((&ref_img, 32, 8, 0.45)),
+            Some(&gizmo),
+        );
+        assert_eq!(notan_clean.len(), (w * h * 4) as usize);
+        assert_ne!(notan_clean, notan_studio);
+
+        // LineArt + Studio overlay
+        params.render_mode = AnimeRenderMode::LineArt;
+        params.transparent_bg = false;
+        params.line_shade = true;
+        let line_clean = render_anime_pose_rgba(&asset, &params, w, h);
+        let line_studio = render_anime_pose_studio_rgba(
+            &asset,
+            &params,
+            w,
+            h,
+            Some((&ref_img, 32, 8, 0.45)),
+            Some(&gizmo),
+        );
+        assert_eq!(line_clean.len(), (w * h * 4) as usize);
+        assert_ne!(line_clean, line_studio);
     }
 }

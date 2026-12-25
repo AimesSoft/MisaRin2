@@ -15,6 +15,7 @@ pub mod dialogs_3d;
 pub mod dialogs_project;
 pub mod handref_ui;
 pub mod menu;
+pub mod new_canvas_dialog;
 pub mod onboarding;
 pub mod palette_window;
 pub mod panels;
@@ -933,6 +934,110 @@ style! {
         hover: background(surface.raised) + foreground(text.primary) + border(accent),
         pressed: background(selection.background) + foreground(selection.foreground),
         disabled: foreground(disabled.foreground),
+    }
+
+    // --- New Canvas Dialog (Direction 1: Left Preset List + Right Clean Preview & 3-Row Form) ---
+    Stack.nc_preview_well {
+        background: color(light: "#DCDCE2", dark: "#202020"),
+        corner: 0,
+    }
+    Stack.nc_paper_white {
+        background: color(light: "#FFFFFF", dark: "#FFFFFF"),
+        border: color(light: "#BCBCC6", dark: "#4A4A4A"),
+        corner: 0,
+        shadow: shadow(16, y: 4, opacity: 0.50),
+    }
+    Stack.nc_paper_gray {
+        background: color(light: "#808080", dark: "#808080"),
+        border: color(light: "#666670", dark: "#565656"),
+        corner: 0,
+        shadow: shadow(16, y: 4, opacity: 0.50),
+    }
+    Stack.nc_paper_black {
+        background: color(light: "#000000", dark: "#000000"),
+        border: color(light: "#5A5A64", dark: "#4E4E4E"),
+        corner: 0,
+        shadow: shadow(16, y: 4, opacity: 0.55),
+    }
+    Stack.nc_paper_dark_gray {
+        background: color(light: "#282828", dark: "#282828"),
+        border: color(light: "#686872", dark: "#565656"),
+        corner: 0,
+        shadow: shadow(16, y: 4, opacity: 0.50),
+    }
+    Stack.nc_swatch_black {
+        background: color(light: "#000000", dark: "#000000"),
+        border: color(light: "#787884", dark: "#5E5E5E"),
+        corner: 1,
+    }
+    Button.nc_cat_active {
+        background: surface.raised,
+        foreground: text.primary,
+        corner: 0,
+        padding: 0,
+        hover: background(surface.raised) + foreground(text.primary),
+        pressed: background(selection.background) + foreground(text.primary),
+        disabled: foreground(disabled.foreground),
+    }
+    Button.nc_cat_idle {
+        foreground: text.secondary,
+        corner: 0,
+        padding: 0,
+        hover: background(surface.raised) + foreground(text.primary),
+        pressed: background(selection.background) + foreground(text.primary),
+        disabled: foreground(disabled.foreground),
+    }
+    Stack.nc_preset_row_active {
+        background: selection.background,
+        corner: 0,
+    }
+    Stack.nc_preset_row_idle {
+        corner: 0,
+    }
+    Button.nc_preset_btn {
+        foreground: text.primary,
+        corner: 0,
+        padding: 0,
+        hover: background(surface.raised) + foreground(text.primary),
+        pressed: background(selection.background) + foreground(text.primary),
+        disabled: foreground(disabled.foreground),
+    }
+    Button.nc_bg_opt_active {
+        background: selection.background,
+        foreground: text.primary,
+        corner: 0,
+        padding: 0,
+        hover: background(selection.background) + foreground(text.primary),
+        pressed: background(selection.background) + foreground(text.primary),
+        disabled: background(disabled.surface) + foreground(disabled.foreground),
+    }
+    Button.nc_bg_opt_idle {
+        foreground: text.secondary,
+        corner: 0,
+        padding: 0,
+        hover: background(surface.raised) + foreground(text.primary),
+        pressed: background(selection.background) + foreground(text.primary),
+        disabled: foreground(disabled.foreground),
+    }
+    IconButton.nc_icon_btn {
+        background: surface.raised,
+        foreground: text.secondary,
+        border: control.border,
+        corner: 2,
+        padding: 4,
+        hover: background(fill.strong) + foreground(text.primary) + border(control.border),
+        pressed: background(selection.background) + foreground(text.primary),
+        disabled: background(disabled.surface) + foreground(disabled.foreground),
+    }
+    IconButton.nc_icon_btn_active {
+        background: selection.background,
+        foreground: text.primary,
+        border: accent,
+        corner: 2,
+        padding: 4,
+        hover: background(selection.background) + foreground(text.primary) + border(accent),
+        pressed: background(selection.background) + foreground(text.primary),
+        disabled: background(disabled.surface) + foreground(disabled.foreground),
     }
 
     // --- Direction A: Darkroom Split-Cell Text Layer Guard HUD ---

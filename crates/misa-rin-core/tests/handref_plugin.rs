@@ -555,14 +555,28 @@ fn handref_plugin_end_to_end_m1_m2_m3_and_transparent_baking() {
         0,
         "关节微调模式下点击空白角落应返回 0 回退轨道旋转"
     );
-    // 投影默认男性人台右肘关节点到归一化视口 UV
-    let cam = misa_rin_core::handref_host::default_camera_for_subject(&HandRefSubject::Upper);
+    // 投影默认男性人台右肘关节点到归一化视口 UV（对齐 reset_camera 的自动构图取景）
+    let mut cam = misa_rin_core::handref_host::default_camera_for_subject(&HandRefSubject::Upper);
     let fig = torso::figure_for(
         torso::BodyHalf::Upper,
         misa_rin_creative::handref::types::UpperFigure::Male,
     );
     let stand_angles = torso::torso_angles_by_preset("stand").unwrap();
     let frames = torso::torso_forward_kinematics(fig, &stand_angles, torso::SupportMode::Disabled);
+    let framing_spec = torso::GarmentFramingSpec::from_garment_options(
+        misa_rin_creative::handref::types::GarmentKind::Shirt,
+        misa_rin_creative::handref::types::UpperFigure::Male,
+        misa_rin_creative::handref::types::ShirtFit::Loose,
+        misa_rin_creative::handref::types::ShirtSleeve::Short,
+        None,
+    );
+    let framing_pts = torso::garment_framing_points_with_figure(fig, &frames, &framing_spec);
+    cam = misa_rin_creative::handref::render::fit_camera_to_points(
+        &cam,
+        &framing_pts,
+        560.0 / 520.0,
+        misa_rin_creative::handref::render::DEFAULT_CAMERA_FILL,
+    );
     let proj = ViewportProjector::from_camera(&cam, 560, 520);
     let elbow_px = proj
         .project_body_point(fig, frames.p[torso::JOINT_ELBOW_R])

@@ -558,6 +558,7 @@ pub fn build_plugin_cli_policy(plugin_id: &str, permissions: &[String]) -> bern:
                     "misarin.host3d_anime_pose_set_camera_preset",
                     "misarin.host3d_anime_pose_set_lighting_preset",
                     "misarin.host3d_anime_pose_set_render_mode",
+                    "misarin.host3d_anime_pose_set_stylized_params",
                     "misarin.host3d_anime_pose_set_studio_params",
                     "misarin.host3d_anime_pose_set_display_flags",
                     "misarin.host3d_anime_pose_set_bake_options",

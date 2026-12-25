@@ -19,8 +19,14 @@ pub(crate) mod scene3d_shadow;
 #[cfg(test)]
 mod scene3d_v2_tests;
 pub mod stroke_dynamics;
+pub mod stylized_shading;
 pub mod text_engine;
 pub mod virtual_pressure;
+
+pub use stylized_shading::{
+    DEFAULT_LINE_THRESHOLD_DEG, DEFAULT_LINE_TOON_STEPS, DEFAULT_LINE_WIDTH,
+    DEFAULT_NOTAN_THRESHOLD, StylizedShadingParams,
+};
 
 pub use virtual_pressure::VirtualPressure;
 

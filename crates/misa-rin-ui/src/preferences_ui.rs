@@ -2860,8 +2860,9 @@ pub fn pref_shortcut_conflict_banner(app: misarin::Client) -> impl View {
 #[component]
 pub fn pref_row_workspace_layout(app: misarin::Client) -> impl View {
     ui! {
-        Row(gap: 16, padding_y: 8, align: center) {
-            Stack(width: 156, align: leading) {
+        Column(gap: 0, padding_y: 8) {
+            Flow(gap: 16) {
+                Stack(width: 156, align: leading) {
                 Text(
                     content: tr! {
                         "zh-Hans" => "工作区布局",
@@ -2927,7 +2928,8 @@ pub fn pref_row_workspace_layout(app: misarin::Client) -> impl View {
                     }
                 }
             }
-            Spacer
+                Spacer
+            }
         }
     }
 }
@@ -2935,8 +2937,9 @@ pub fn pref_row_workspace_layout(app: misarin::Client) -> impl View {
 #[component]
 pub fn pref_row_shortcut_preset(app: misarin::Client) -> impl View {
     ui! {
-        Row(gap: 16, padding_y: 8, align: center) {
-            Stack(width: 156, align: leading) {
+        Column(gap: 0, padding_y: 8) {
+            Flow(gap: 16) {
+                Stack(width: 156, align: leading) {
                 Text(
                     content: tr! {
                         "zh-Hans" => "快捷键方案",
@@ -3019,7 +3022,8 @@ pub fn pref_row_shortcut_preset(app: misarin::Client) -> impl View {
                     }
                 }
             }
-            Spacer
+                Spacer
+            }
         }
     }
 }

@@ -14,12 +14,14 @@ use rayon::prelude::*;
 
 use crate::scene3d::{
     PreparedScene3dFrame, SCENE3D_BAND_H, SCENE3D_BAND_SCRATCH, Scene3dAsset, Scene3dFrameOutput,
-    Scene3dGBuffer, Scene3dGBufferPixel, Scene3dHeadInfo, Scene3dRenderParams,
+    Scene3dGBuffer, Scene3dGBufferPixel, Scene3dHeadInfo, Scene3dRenderParams, Scene3dShadingMode,
     TransformedSurfaceCache, VIS_MISS, VIS_OUTLINE, build_binned_triangles_with,
     clear_bbox_difference, compute_camera_matrices, effective_outline_argb, evaluate_surface_pixel,
-    finalize_prepared_frame, material_opacity_alpha_u32, rasterize_band_visibility,
-    render_scene3d_frame, render_scene3d_frame_interactive_into, resolve_scene3d_dual_lights,
-    sample_argb_bilinear_premul, shade_gbuffer_pixel, shade_surface_components,
+    finalize_prepared_frame, is_stylized_mode, material_opacity_alpha_u32,
+    needs_stylized_shadow_map, rasterize_band_visibility, render_scene3d_frame,
+    render_scene3d_frame_interactive_into, render_stylized_lineart_into_canvas,
+    render_stylized_notan_2x_into_canvas, resolve_scene3d_dual_lights, sample_argb_bilinear_premul,
+    shade_gbuffer_pixel, shade_surface_components, should_use_stylized_ssaa,
     transform_asset_primitives_into,
 };
 use crate::scene3d_morph::Scene3dHeadDirection;
@@ -379,10 +381,11 @@ fn prepare_scene3d_graph_frame(
     ch: u32,
     build_surface: bool,
 ) -> PreparedScene3dFrame {
+    let interactive = !build_surface;
     let cam = compute_camera_matrices(&params.camera, cw, ch);
     let dual_lights = resolve_scene3d_dual_lights(params, cam.cam_dir);
     let hf = ch as f32;
-    let outline_px = if params.show_outline {
+    let outline_px = if params.show_outline && !is_stylized_mode(params.shading_mode) {
         params.outline_width.clamp(0.0, 6.0) * (hf / 720.0).max(0.75)
     } else {
         0.0
@@ -462,7 +465,29 @@ fn prepare_scene3d_graph_frame(
         }
     }
 
-    let shadow_map = if params.cast_shadows && params.show_shading && dual_lights.key_enabled {
+    let want_stylized_shadow = needs_stylized_shadow_map(params);
+    let shadow_map = if want_stylized_shadow {
+        let map_size = if interactive { 512 } else { 1024 };
+        let tri_iter = draw_prims.iter().flat_map(|pdata| {
+            let asset = nodes[pdata.node_index as usize].asset;
+            let indices = &asset.primitives[pdata.prim_index].indices;
+            let vs = &pdata.verts;
+            indices.chunks_exact(3).map(move |t| {
+                (
+                    vs[t[0] as usize].world_pos,
+                    vs[t[1] as usize].world_pos,
+                    vs[t[2] as usize].world_pos,
+                )
+            })
+        });
+        Scene3dShadowMap::build_from_world_bounds_and_tris_with_size(
+            w_min,
+            w_max,
+            dual_lights.key_dir,
+            map_size,
+            tri_iter,
+        )
+    } else if params.cast_shadows && params.show_shading && dual_lights.key_enabled {
         let tri_iter = draw_prims.iter().flat_map(|pdata| {
             let asset = nodes[pdata.node_index as usize].asset;
             let indices = &asset.primitives[pdata.prim_index].indices;
@@ -685,11 +710,6 @@ pub fn render_scene3d_scene_graph(
 
     // 按每个像素所属的 node_index 采样该节点独立的自绘贴图并合成到画布
     let mut canvas_argb = vec![0u32; (cw as usize) * (ch as usize)];
-    let guide_above = params.guide_above_paint;
-    let opacity_alpha_u32 = material_opacity_alpha_u32(params);
-    let cw_usize = cw as usize;
-    let bw_usize = bw as usize;
-
     let node_paints: Vec<Option<(&[u32], u32, u32)>> = nodes
         .iter()
         .map(|n| {
@@ -704,26 +724,62 @@ pub fn render_scene3d_scene_graph(
         })
         .collect();
 
-    for ly in 0..bh {
-        let py = (by + ly) as usize;
-        let out_row = &mut canvas_argb[py * cw_usize..(py + 1) * cw_usize];
-        let gb_row = (ly as usize) * bw_usize;
-        for lx in 0..bw {
-            let g = &gbuffer.pixels[gb_row + lx as usize];
-            if g.hit == 0 {
-                continue;
+    match params.shading_mode {
+        Scene3dShadingMode::LineArt => {
+            let ss_scale = if should_use_stylized_ssaa(cw, ch) {
+                2
+            } else {
+                1
+            };
+            render_stylized_lineart_into_canvas(
+                &prepared,
+                params,
+                cw,
+                ch,
+                ss_scale,
+                |ni| nodes[ni as usize].asset,
+                &mut canvas_argb,
+            );
+        }
+        Scene3dShadingMode::Notan if should_use_stylized_ssaa(cw, ch) => {
+            render_stylized_notan_2x_into_canvas(
+                &prepared,
+                params,
+                cw,
+                |ni| nodes[ni as usize].asset,
+                |ni| node_paints.get(ni as usize).copied().flatten(),
+                &mut canvas_argb,
+            );
+        }
+        _ => {
+            let guide_above = params.guide_above_paint;
+            let opacity_alpha_u32 = material_opacity_alpha_u32(params);
+            let cw_usize = cw as usize;
+            let bw_usize = bw as usize;
+
+            for ly in 0..bh {
+                let py = (by + ly) as usize;
+                let out_row = &mut canvas_argb[py * cw_usize..(py + 1) * cw_usize];
+                let gb_row = (ly as usize) * bw_usize;
+                for lx in 0..bw {
+                    let g = &gbuffer.pixels[gb_row + lx as usize];
+                    if g.hit == 0 {
+                        continue;
+                    }
+                    let px = (bx + lx) as usize;
+                    if g.is_outline != 0 {
+                        out_row[px] = g.outline_argb;
+                        continue;
+                    }
+                    let paint_rgba = node_paints
+                        .get(g.node_index as usize)
+                        .and_then(|opt| *opt)
+                        .map(|(buf, tw, th)| sample_argb_bilinear_premul(buf, tw, th, g.u, g.v))
+                        .unwrap_or([0.0; 4]);
+                    out_row[px] =
+                        shade_gbuffer_pixel(g, paint_rgba, guide_above, opacity_alpha_u32);
+                }
             }
-            let px = (bx + lx) as usize;
-            if g.is_outline != 0 {
-                out_row[px] = g.outline_argb;
-                continue;
-            }
-            let paint_rgba = node_paints
-                .get(g.node_index as usize)
-                .and_then(|opt| *opt)
-                .map(|(buf, tw, th)| sample_argb_bilinear_premul(buf, tw, th, g.u, g.v))
-                .unwrap_or([0.0; 4]);
-            out_row[px] = shade_gbuffer_pixel(g, paint_rgba, guide_above, opacity_alpha_u32);
         }
     }
 
@@ -778,6 +834,19 @@ pub fn render_scene3d_scene_graph_interactive_into(
     }
 
     clear_bbox_difference(out_canvas_argb, cw, ch, prev_bbox, prepared.bbox);
+
+    if params.shading_mode == Scene3dShadingMode::LineArt {
+        render_stylized_lineart_into_canvas(
+            &prepared,
+            params,
+            cw,
+            ch,
+            1,
+            |ni| nodes[ni as usize].asset,
+            out_canvas_argb,
+        );
+        return prepared.bbox;
+    }
 
     let binned = build_binned_triangles_with(&prepared, |pdata| {
         &nodes[pdata.node_index as usize].asset.primitives[pdata.prim_index].indices

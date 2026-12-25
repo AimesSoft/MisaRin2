@@ -1152,6 +1152,11 @@ pub fn default_anime_pose_state_localized(locale_tag: &str) -> AnimePoseState {
         anime_correct_strength: 1.0,
         show_outline: true,
         outline_width: 1.45,
+        notan_threshold: 0.35,
+        line_width: 1.5,
+        line_threshold_deg: 12.0,
+        line_shade: false,
+        toon_steps: 2,
         show_face_guides: false,
         show_body_guides: false,
         show_texture: true,
@@ -1209,6 +1214,8 @@ pub fn to_creative_render_mode(m: &AnimePoseRenderMode) -> AnimeRenderMode {
         AnimePoseRenderMode::Cel => AnimeRenderMode::Cel,
         AnimePoseRenderMode::Sketch => AnimeRenderMode::Sketch,
         AnimePoseRenderMode::Sculpt => AnimeRenderMode::Sculpt,
+        AnimePoseRenderMode::Notan => AnimeRenderMode::Notan,
+        AnimePoseRenderMode::LineArt => AnimeRenderMode::LineArt,
     }
 }
 
@@ -1292,6 +1299,23 @@ pub fn render_params_from_state_with_pose(
         show_texture: st.show_texture,
         transparent_bg,
         supersample_2x,
+        notan_threshold: if st.notan_threshold.is_finite() {
+            (st.notan_threshold as f32).clamp(0.05, 0.95)
+        } else {
+            0.35
+        },
+        line_width: if st.line_width.is_finite() {
+            (st.line_width as f32).clamp(0.5, 4.0)
+        } else {
+            1.5
+        },
+        line_threshold_deg: if st.line_threshold_deg.is_finite() {
+            (st.line_threshold_deg as f32).clamp(2.0, 45.0)
+        } else {
+            12.0
+        },
+        line_shade: st.line_shade,
+        toon_steps: st.toon_steps.clamp(2, 3) as u8,
     }
 }
 

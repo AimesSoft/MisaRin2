@@ -35,6 +35,12 @@ use crate::scene3d_morph::{
     collect_face_and_feature_morph_weights, is_supported_scene3d_morph_name,
 };
 use crate::scene3d_shadow::Scene3dShadowMap;
+use crate::stylized_shading::{
+    DEFAULT_LINE_THRESHOLD_DEG, DEFAULT_LINE_TOON_STEPS, DEFAULT_LINE_WIDTH,
+    DEFAULT_NOTAN_THRESHOLD, STYLIZED_PAPER_SRGB, StylizedLineSample, StylizedShadingParams,
+    downsample_rgba_2x2_premul, eval_lineart_toon_shade_srgb, eval_notan_srgb,
+    resolve_lineart_buffer,
+};
 
 // ============================================================================
 // 错误与基础枚举类型
@@ -76,6 +82,10 @@ pub enum Scene3dShadingMode {
     Phong,
     /// PBR 写实着色（GGX Cook-Torrance 微表面 + Fresnel + 金属度/粗糙度/AO/自发光）
     Realistic,
+    /// 二分明暗（Notan 商业级亮暗双色阴影切分，无黑边干扰）
+    Notan,
+    /// 商业级屏幕空间线稿（边缘/折痕/自遮挡/部位交界墨线，可选叠加 2/3 阶明暗）
+    LineArt,
 }
 
 /// 3D 作画参考线叠加模式
@@ -142,6 +152,46 @@ fn default_shadow_softness() -> f32 {
 }
 fn default_shadow_strength() -> f32 {
     0.65
+}
+fn default_notan_threshold() -> f32 {
+    DEFAULT_NOTAN_THRESHOLD
+}
+fn default_line_width() -> f32 {
+    DEFAULT_LINE_WIDTH
+}
+fn default_line_threshold_deg() -> f32 {
+    DEFAULT_LINE_THRESHOLD_DEG
+}
+fn default_toon_steps() -> u8 {
+    DEFAULT_LINE_TOON_STEPS
+}
+
+#[inline]
+pub(crate) fn is_stylized_mode(mode: Scene3dShadingMode) -> bool {
+    matches!(
+        mode,
+        Scene3dShadingMode::Notan | Scene3dShadingMode::LineArt
+    )
+}
+
+#[inline]
+pub(crate) fn needs_stylized_shadow_map(params: &Scene3dRenderParams) -> bool {
+    params.shading_mode == Scene3dShadingMode::Notan
+        || (params.shading_mode == Scene3dShadingMode::LineArt && params.line_shade)
+}
+
+#[inline]
+pub(crate) fn should_use_stylized_ssaa(cw: u32, ch: u32) -> bool {
+    cw.saturating_mul(2) <= 2560 && ch.saturating_mul(2) <= 2560
+}
+
+#[inline]
+fn rgba8_to_argb_u32(r: u8, g: u8, b: u8, a: u8) -> u32 {
+    if a == 0 {
+        0
+    } else {
+        ((a as u32) << 24) | ((r as u32) << 16) | ((g as u32) << 8) | (b as u32)
+    }
 }
 
 /// 3D 相机视角预设
@@ -1737,6 +1787,35 @@ pub struct Scene3dRenderParams {
     /// 参考线细分控制：颈部块面
     #[serde(default = "default_true")]
     pub guide_show_neck_planes: bool,
+    /// 二分（Notan）亮暗切分阈值（默认 0.35）
+    #[serde(default = "default_notan_threshold")]
+    pub notan_threshold: f32,
+    /// 线稿（LineArt）墨线宽度（输出像素，默认 1.5）
+    #[serde(default = "default_line_width")]
+    pub line_width: f32,
+    /// 线稿（LineArt）法线折痕阈值角度（度，默认 12.0）
+    #[serde(default = "default_line_threshold_deg")]
+    pub line_threshold_deg: f32,
+    /// 线稿（LineArt）是否叠加 2/3 阶明暗（默认 false）
+    #[serde(default)]
+    pub line_shade: bool,
+    /// 线稿（LineArt）叠加明暗阶数（2 或 3，默认 2）
+    #[serde(default = "default_toon_steps")]
+    pub toon_steps: u8,
+}
+
+impl Scene3dRenderParams {
+    /// 提取共享风格化着色参数（供 Notan 与 LineArt 通路使用）。
+    #[inline]
+    pub fn stylized_params(&self) -> StylizedShadingParams {
+        StylizedShadingParams {
+            notan_threshold: self.notan_threshold,
+            line_width: self.line_width,
+            line_threshold_deg: self.line_threshold_deg,
+            line_shade: self.line_shade,
+            toon_steps: self.toon_steps,
+        }
+    }
 }
 
 impl Default for Scene3dRenderParams {
@@ -1780,6 +1859,11 @@ impl Default for Scene3dRenderParams {
             guide_show_center_line: true,
             guide_show_plane_break: true,
             guide_show_neck_planes: true,
+            notan_threshold: default_notan_threshold(),
+            line_width: default_line_width(),
+            line_threshold_deg: default_line_threshold_deg(),
+            line_shade: false,
+            toon_steps: default_toon_steps(),
         }
     }
 }
@@ -2123,7 +2207,19 @@ pub(crate) fn rasterize_band_visibility(
     binned: &BinnedSceneTriangles,
     scratch: &mut BandVisScratch,
 ) -> usize {
-    let (bx0, by0, bw, bh) = prepared.bbox;
+    rasterize_band_visibility_bbox(band_idx, prepared.bbox, prepared, binned, scratch)
+}
+
+/// 在指定 `bbox`（支持 `1×` 或 `2×` 超采样坐标空间）内填充单个 Y-band Visibility Buffer。
+#[inline]
+pub(crate) fn rasterize_band_visibility_bbox(
+    band_idx: u32,
+    bbox: (u32, u32, u32, u32),
+    prepared: &PreparedScene3dFrame,
+    binned: &BinnedSceneTriangles,
+    scratch: &mut BandVisScratch,
+) -> usize {
+    let (bx0, by0, bw, bh) = bbox;
     let ly_start = band_idx * SCENE3D_BAND_H;
     let ly_end = (ly_start + SCENE3D_BAND_H).min(bh);
     if ly_start >= ly_end {
@@ -2499,7 +2595,8 @@ pub(crate) fn transform_asset_primitives_into(
 
     let has_head = asset.head_info.has_head;
     let is_gouraud = params.show_shading && params.shading_mode == Scene3dShadingMode::Gouraud;
-    let track_world_bbox = params.cast_shadows && params.show_shading && dual_lights.key_enabled;
+    let track_world_bbox = needs_stylized_shadow_map(params)
+        || (params.cast_shadows && params.show_shading && dual_lights.key_enabled);
 
     let mut min_sx = f32::INFINITY;
     let mut min_sy = f32::INFINITY;
@@ -2976,10 +3073,15 @@ pub(crate) fn finalize_prepared_frame(
     {
         (0, 0, 0, 0)
     } else {
-        let bx0 = (min_sx.floor() as i32 - 2).clamp(0, cw as i32 - 1) as u32;
-        let by0 = (min_sy.floor() as i32 - 2).clamp(0, ch as i32 - 1) as u32;
-        let bx1 = (max_sx.ceil() as i32 + 2).clamp(bx0 as i32 + 1, cw as i32) as u32;
-        let by1 = (max_sy.ceil() as i32 + 2).clamp(by0 as i32 + 1, ch as i32) as u32;
+        let pad = if params.shading_mode == Scene3dShadingMode::LineArt {
+            (params.line_width.clamp(0.4, 6.0) * 0.5).ceil() as i32 + 2
+        } else {
+            2
+        };
+        let bx0 = (min_sx.floor() as i32 - pad).clamp(0, cw as i32 - 1) as u32;
+        let by0 = (min_sy.floor() as i32 - pad).clamp(0, ch as i32 - 1) as u32;
+        let bx1 = (max_sx.ceil() as i32 + pad).clamp(bx0 as i32 + 1, cw as i32) as u32;
+        let by1 = (max_sy.ceil() as i32 + pad).clamp(by0 as i32 + 1, ch as i32) as u32;
         (bx0, by0, bx1 - bx0, by1 - by0)
     };
 
@@ -3025,13 +3127,14 @@ fn prepare_scene3d_frame(
     ch: u32,
     build_surface: bool,
 ) -> PreparedScene3dFrame {
+    let interactive = !build_surface;
     let cam = compute_camera_matrices(&params.camera, cw, ch);
     let model_scale = params.camera.model_scale.clamp(0.1, 10.0);
     let model_mat = Mat4::from_scale(Vec3::splat(model_scale));
 
     let dual_lights = resolve_scene3d_dual_lights(params, cam.cam_dir);
     let hf = ch as f32;
-    let outline_px = if params.show_outline {
+    let outline_px = if params.show_outline && !is_stylized_mode(params.shading_mode) {
         params.outline_width.clamp(0.0, 6.0) * (hf / 720.0).max(0.75)
     } else {
         0.0
@@ -3071,7 +3174,28 @@ fn prepare_scene3d_frame(
             &mut surface_prims,
         );
 
-    let shadow_map = if params.cast_shadows && params.show_shading && dual_lights.key_enabled {
+    let want_stylized_shadow = needs_stylized_shadow_map(params);
+    let shadow_map = if want_stylized_shadow {
+        let map_size = if interactive { 512 } else { 1024 };
+        let tri_iter = draw_prims.iter().flat_map(|pdata| {
+            let indices = &asset.primitives[pdata.prim_index].indices;
+            let vs = &pdata.verts;
+            indices.chunks_exact(3).map(move |t| {
+                (
+                    vs[t[0] as usize].world_pos,
+                    vs[t[1] as usize].world_pos,
+                    vs[t[2] as usize].world_pos,
+                )
+            })
+        });
+        Scene3dShadowMap::build_from_world_bounds_and_tris_with_size(
+            w_min,
+            w_max,
+            dual_lights.key_dir,
+            map_size,
+            tri_iter,
+        )
+    } else if params.cast_shadows && params.show_shading && dual_lights.key_enabled {
         let tri_iter = draw_prims.iter().flat_map(|pdata| {
             let indices = &asset.primitives[pdata.prim_index].indices;
             let vs = &pdata.verts;
@@ -3137,11 +3261,26 @@ pub(crate) fn build_binned_triangles_with<'a, F>(
 where
     F: Fn(&PrimDrawData) -> &'a [u32],
 {
-    let (bx0, by0, bw, bh) = prepared.bbox;
+    build_binned_triangles_scaled(prepared, 1, prepared.bbox, indices_for)
+}
+
+/// 在指定整数倍超采样尺度（`ss_scale = 1` 或 `2`）与对应 `ss_bbox` 下预处理三角形并按 Y-band 分桶。
+/// 复用已变换的 1× 顶点（仅缩放 `screen_xy * ss_scale`），避免重复 Morph、矩阵变换与阴影贴图构建。
+pub(crate) fn build_binned_triangles_scaled<'a, F>(
+    prepared: &PreparedScene3dFrame,
+    ss_scale: u32,
+    ss_bbox: (u32, u32, u32, u32),
+    indices_for: F,
+) -> BinnedSceneTriangles
+where
+    F: Fn(&PrimDrawData) -> &'a [u32],
+{
+    let (bx0, by0, bw, bh) = ss_bbox;
     let bx1 = bx0 + bw;
     let by1 = by0 + bh;
     let num_bands = ((bh + SCENE3D_BAND_H - 1) / SCENE3D_BAND_H) as usize;
-    let outline_enabled = prepared.outline_px > 0.05;
+    let outline_enabled = prepared.outline_px > 0.05 && ss_scale == 1;
+    let scale_f = ss_scale as f32;
 
     let total_tris: usize = prepared
         .draw_prims
@@ -3177,12 +3316,12 @@ where
             let v1 = &vs[i1 as usize];
             let v2 = &vs[i2 as usize];
             if v0.view_pos.z < -0.02 && v1.view_pos.z < -0.02 && v2.view_pos.z < -0.02 {
-                let sx0 = v0.screen_xy.x;
-                let sy0 = v0.screen_xy.y;
-                let sx1 = v1.screen_xy.x;
-                let sy1 = v1.screen_xy.y;
-                let sx2 = v2.screen_xy.x;
-                let sy2 = v2.screen_xy.y;
+                let sx0 = v0.screen_xy.x * scale_f;
+                let sy0 = v0.screen_xy.y * scale_f;
+                let sx1 = v1.screen_xy.x * scale_f;
+                let sy1 = v1.screen_xy.y * scale_f;
+                let sx2 = v2.screen_xy.x * scale_f;
+                let sy2 = v2.screen_xy.y * scale_f;
 
                 let area = (sx1 - sx0) * (sy2 - sy0) - (sx2 - sx0) * (sy1 - sy0);
                 let is_backface = area > 0.0;
@@ -3533,12 +3672,13 @@ pub(crate) fn evaluate_surface_pixel(
     let b1 = pw1 * inv_pw;
     let b2 = pw2 * inv_pw;
 
+    let stylized = is_stylized_mode(params.shading_mode);
     let want_guide = params.guide_mode != Scene3dGuideMode::Off && prepared.guide_opacity > 1e-4;
     let wpos = v0.world_pos * b0 + v1.world_pos * b1 + v2.world_pos * b2;
     let n_geom = ((v0.world_normal * b0 + v1.world_normal * b1 + v2.world_normal * b2)
         * normal_sign)
         .normalize_or_zero();
-    let uv = if need_uv || want_guide || params.show_base_texture {
+    let uv = if need_uv || want_guide || (!stylized && params.show_base_texture) {
         v0.uv * b0 + v1.uv * b1 + v2.uv * b2
     } else {
         Vec2::ZERO
@@ -3551,33 +3691,6 @@ pub(crate) fn evaluate_surface_pixel(
     } else {
         (Vec3::ZERO, 0.0)
     };
-
-    // 底模反照率（支持 PBR 材质 base_color 覆写；默认 [1,1,1] 走零开销快路径）
-    let default_clay = Vec3::ONE;
-    let mut albedo = if !params.show_shading {
-        if params.show_base_texture {
-            if let Some(t) = tex {
-                (t.sample_bilinear_rgb(uv) * bcf).clamp(Vec3::ZERO, Vec3::ONE)
-            } else {
-                (default_clay * bcf).clamp(Vec3::ZERO, Vec3::ONE)
-            }
-        } else {
-            Vec3::ONE
-        }
-    } else if params.shading_mode == Scene3dShadingMode::Sketch {
-        Vec3::new(0.96, 0.965, 0.975)
-    } else if params.show_base_texture {
-        if let Some(t) = tex {
-            (t.sample_bilinear_rgb(uv) * bcf).clamp(Vec3::ZERO, Vec3::ONE)
-        } else {
-            (default_clay * bcf).clamp(Vec3::ZERO, Vec3::ONE)
-        }
-    } else {
-        default_clay
-    };
-    if prepared.has_material_tint && (params.show_shading || params.show_base_texture) {
-        albedo = (albedo * prepared.material_base_color).clamp(Vec3::ZERO, Vec3::ONE);
-    }
 
     // 前脸区域遮罩与 Face SDF
     let face_front =
@@ -3606,222 +3719,290 @@ pub(crate) fn evaluate_surface_pixel(
     };
     let ndotv = n_raw.dot(view_v).clamp(0.0, 1.0);
 
-    // 将着色拆分为线性乘性光 light_rgb 与加性光 add_rgb，确保 G-Buffer 重合成与交互直写完全一致
-    let (light_rgb, add_rgb) = if !params.show_shading {
-        (Vec3::ONE, Vec3::ZERO)
-    } else {
+    // 商业级二分（Notan）与线稿（LineArt）专用着色分支（零条纹双线性 3×3 PCF 阴影）
+    let (albedo, light_rgb, add_rgb) = if stylized {
         let dual = &prepared.dual_lights;
-        let lighting = &dual.base;
-        let n_shade = if face_front > 1e-3 && prepared.sphere_strength > 1e-3 {
-            let sphere_n = (wpos - prepared.head_center_world).normalize_or_zero();
-            let anime_face_n = sphere_n
-                .lerp(prepared.head_forward, 0.28)
-                .normalize_or_zero();
-            n_raw
-                .lerp(
-                    anime_face_n,
-                    (face_front * prepared.sphere_strength).clamp(0.0, 1.0),
-                )
-                .normalize_or_zero()
-        } else {
-            n_raw
-        };
-        let ndl = n_shade.dot(dual.key_dir);
-
-        // 局部 512×512 正交 Shadow Map 2×2 PCF 阴影调制因子（未开启时恒为 1.0 零开销）
-        let shadow_factor = if let Some(ref sm) = prepared.shadow_map {
-            sample_shadow_factor_cold(
-                sm,
-                wpos,
-                n_geom,
-                dual.key_dir,
-                params.shadow_softness,
-                params.shadow_strength,
-            )
+        let vis = if let Some(ref sm) = prepared.shadow_map {
+            sm.sample_visibility_pcf_bilinear(wpos, n_geom, dual.key_dir, 1.25)
         } else {
             1.0
         };
-
-        let (mut mul, mut add) = match params.shading_mode {
-            Scene3dShadingMode::Sketch => {
-                let eff_ndl = if dual.key_enabled {
-                    ndl * shadow_factor
+        let srgb = match params.shading_mode {
+            Scene3dShadingMode::Notan => {
+                let ndl = if dual.key_enabled {
+                    n_raw.dot(dual.key_dir)
                 } else {
-                    -0.5
+                    -1.0
                 };
-                let soft = smoothstep(-0.7, 0.85, eff_ndl) * 0.14 + 0.86;
-                let edge = (1.0 - ndotv).powf(2.5);
-                let mut m = Vec3::splat(soft);
-                if dual.fill_enabled {
-                    let f_ndl = n_shade.dot(dual.fill_dir).max(0.0);
-                    m += dual.fill_color * (f_ndl * 0.15);
-                }
-                let a = -Vec3::new(0.06, 0.07, 0.09) * edge;
-                (m, a)
+                eval_notan_srgb(ndl, vis, params.notan_threshold)
             }
-            Scene3dShadingMode::Gouraud => {
-                let gl = &pdata.gouraud_lights;
-                let mut m = gl[i0] * b0 + gl[i1] * b1 + gl[i2] * b2;
-                if shadow_factor < 0.999 {
-                    m *= 0.45 + 0.55 * shadow_factor;
-                }
-                (m, Vec3::ZERO)
-            }
-            mode => {
-                let ndl_rim = if dual.key_enabled && lighting.rim_strength > 1e-4 {
-                    smoothstep(-0.15, 0.45, ndl) * lighting.rim_strength * shadow_factor
-                } else {
-                    0.0
-                };
-                let ndl_sec = if lighting.secondary_rim_strength > 1e-3 {
-                    let ndl2 = n_shade.dot(lighting.secondary_rim_dir);
-                    smoothstep(-0.15, 0.45, ndl2) * lighting.secondary_rim_strength
-                } else {
-                    0.0
-                };
-                let (rim_mask, sec_rim) = if ndl_rim > 0.0 || ndl_sec > 0.0 {
-                    let one_minus_ndv = 1.0 - n_shade.dot(view_v).clamp(0.0, 1.0);
-                    let fresnel = if one_minus_ndv > 1e-5 {
-                        one_minus_ndv.powf(3.4)
+            Scene3dShadingMode::LineArt => {
+                if params.line_shade {
+                    let ndl = if dual.key_enabled {
+                        n_raw.dot(dual.key_dir)
                     } else {
                         0.0
                     };
-                    (fresnel * ndl_rim, fresnel * ndl_sec)
+                    eval_lineart_toon_shade_srgb(ndl, vis, [1.0, 1.0, 1.0], params.toon_steps)
                 } else {
-                    (0.0, 0.0)
-                };
-
-                match mode {
-                    Scene3dShadingMode::Cel => {
-                        let body_lit = if dual.key_enabled {
-                            smoothstep(
-                                lighting.cel_threshold - 0.06,
-                                lighting.cel_threshold + 0.06,
-                                ndl,
-                            ) * shadow_factor
-                        } else {
-                            0.0
-                        };
-                        let combined_lit = if dual.key_enabled && face_front > 1e-3 {
-                            let face_u = (hnp.x * 0.55 + 0.5).clamp(0.0, 1.0);
-                            let face_v = (hnp.y * 0.50 + 0.52).clamp(0.0, 1.0);
-                            let sdf_u = if prepared.r_dot_l > 0.0 {
-                                face_u
-                            } else {
-                                1.0 - face_u
-                            };
-                            let sdf_thr = sample_face_sdf(
-                                &asset.face_sdf,
-                                asset.face_sdf_size,
-                                sdf_u,
-                                face_v,
-                            );
-                            let face_lit = smoothstep(
-                                prepared.sdf_edge - 0.045,
-                                prepared.sdf_edge + 0.045,
-                                sdf_thr,
-                            ) * shadow_factor;
-                            body_lit + (face_lit - body_lit) * face_front
-                        } else {
-                            body_lit
-                        };
-                        let dark_l = lighting.shadow_color * (0.90 + 0.16 * (n_raw.y * 0.5 + 0.5));
-                        let mut m = dark_l.lerp(dual.key_color, combined_lit);
-                        if dual.fill_enabled {
-                            let fill_lit = smoothstep(
-                                lighting.cel_threshold - 0.08,
-                                lighting.cel_threshold + 0.14,
-                                n_shade.dot(dual.fill_dir),
-                            );
-                            m += dual.fill_color * (fill_lit * 0.45);
-                        }
-                        let a = lighting.rim_color * rim_mask * (1.0 - face_front * 0.52)
-                            + lighting.secondary_rim_color * sec_rim * (1.0 - face_front * 0.45);
-                        (m, a)
-                    }
-                    Scene3dShadingMode::Sculpt => {
-                        let half_l = ndl * 0.5 + 0.5;
-                        let term = if dual.key_enabled {
-                            smoothstep(0.32, 0.68, half_l) * shadow_factor
-                        } else {
-                            0.0
-                        };
-                        let cool = lighting.shadow_color.lerp(Vec3::new(0.55, 0.58, 0.68), 0.4);
-                        let mut m = cool.lerp(dual.key_color, term);
-                        if dual.fill_enabled {
-                            let fill_t =
-                                smoothstep(0.28, 0.72, n_shade.dot(dual.fill_dir) * 0.5 + 0.5);
-                            m += dual.fill_color * (fill_t * 0.42);
-                        }
-                        let bounce = Vec3::new(0.10, 0.09, 0.11) * (-n_raw.y).clamp(0.0, 1.0);
-                        let a = bounce
-                            + lighting.rim_color * rim_mask * 0.45
-                            + lighting.secondary_rim_color * sec_rim * 0.40;
-                        (m, a)
-                    }
-                    Scene3dShadingMode::Shaded => {
-                        let diff = if dual.key_enabled {
-                            ndl.max(0.0) * shadow_factor
-                        } else {
-                            0.0
-                        };
-                        let hemi = n_raw.y * 0.5 + 0.5;
-                        let amb_c = lighting
-                            .shadow_color
-                            .lerp(Vec3::new(0.88, 0.90, 0.94), hemi * 0.45)
-                            * (0.35 + 0.45 * params.ambient_strength.clamp(0.0, 1.0));
-                        let mut m = amb_c + dual.key_color * (diff * 0.88);
-                        let mut a = Vec3::ZERO;
-                        if dual.key_enabled {
-                            let half_v = (dual.key_dir + view_v).normalize_or_zero();
-                            let nh = n_raw.dot(half_v).max(0.0);
-                            let nh2 = nh * nh;
-                            let nh4 = nh2 * nh2;
-                            let nh8 = nh4 * nh4;
-                            let nh16 = nh8 * nh8;
-                            let spec = (nh16 * nh16) * 0.18 * shadow_factor;
-                            a += dual.key_color * spec;
-                        }
-                        if dual.fill_enabled {
-                            let fill_diff = n_raw.dot(dual.fill_dir).max(0.0);
-                            m += dual.fill_color * (fill_diff * 0.75);
-                        }
-                        a += lighting.rim_color * rim_mask * 0.35
-                            + lighting.secondary_rim_color * sec_rim * 0.30;
-                        (m, a)
-                    }
-                    Scene3dShadingMode::Phong => eval_phong_shading_cold(
-                        params,
-                        dual,
-                        n_raw,
-                        view_v,
-                        shadow_factor,
-                        rim_mask,
-                        sec_rim,
-                    ),
-                    Scene3dShadingMode::Realistic => eval_realistic_pbr_shading_cold(
-                        params,
-                        dual,
-                        albedo,
-                        n_raw,
-                        view_v,
-                        ndotv,
-                        shadow_factor,
-                        rim_mask,
-                        sec_rim,
-                    ),
-                    Scene3dShadingMode::Sketch | Scene3dShadingMode::Gouraud => unreachable!(),
+                    STYLIZED_PAPER_SRGB
                 }
             }
+            _ => unreachable!(),
         };
-
-        // 统一叠加自发光（glow_color * glow_strength）
-        if prepared.has_glow {
-            add += prepared.glow_rgb;
+        (Vec3::from_array(srgb), Vec3::ONE, Vec3::ZERO)
+    } else {
+        // 底模反照率（支持 PBR 材质 base_color 覆写；默认 [1,1,1] 走零开销快路径）
+        let default_clay = Vec3::ONE;
+        let mut albedo = if !params.show_shading {
+            if params.show_base_texture {
+                if let Some(t) = tex {
+                    (t.sample_bilinear_rgb(uv) * bcf).clamp(Vec3::ZERO, Vec3::ONE)
+                } else {
+                    (default_clay * bcf).clamp(Vec3::ZERO, Vec3::ONE)
+                }
+            } else {
+                Vec3::ONE
+            }
+        } else if params.shading_mode == Scene3dShadingMode::Sketch {
+            Vec3::new(0.96, 0.965, 0.975)
+        } else if params.show_base_texture {
+            if let Some(t) = tex {
+                (t.sample_bilinear_rgb(uv) * bcf).clamp(Vec3::ZERO, Vec3::ONE)
+            } else {
+                (default_clay * bcf).clamp(Vec3::ZERO, Vec3::ONE)
+            }
+        } else {
+            default_clay
+        };
+        if prepared.has_material_tint && (params.show_shading || params.show_base_texture) {
+            albedo = (albedo * prepared.material_base_color).clamp(Vec3::ZERO, Vec3::ONE);
         }
-        // 避免极端多光源下乘性因子为负
-        mul = mul.max(Vec3::ZERO);
-        (mul, add)
+
+        // 将着色拆分为线性乘性光 light_rgb 与加性光 add_rgb，确保 G-Buffer 重合成与交互直写完全一致
+        let (light_rgb, add_rgb) = if !params.show_shading {
+            (Vec3::ONE, Vec3::ZERO)
+        } else {
+            let dual = &prepared.dual_lights;
+            let lighting = &dual.base;
+            let n_shade = if face_front > 1e-3 && prepared.sphere_strength > 1e-3 {
+                let sphere_n = (wpos - prepared.head_center_world).normalize_or_zero();
+                let anime_face_n = sphere_n
+                    .lerp(prepared.head_forward, 0.28)
+                    .normalize_or_zero();
+                n_raw
+                    .lerp(
+                        anime_face_n,
+                        (face_front * prepared.sphere_strength).clamp(0.0, 1.0),
+                    )
+                    .normalize_or_zero()
+            } else {
+                n_raw
+            };
+            let ndl = n_shade.dot(dual.key_dir);
+
+            // 局部 512×512 正交 Shadow Map 2×2 PCF 阴影调制因子（未开启时恒为 1.0 零开销）
+            let shadow_factor = if let Some(ref sm) = prepared.shadow_map {
+                sample_shadow_factor_cold(
+                    sm,
+                    wpos,
+                    n_geom,
+                    dual.key_dir,
+                    params.shadow_softness,
+                    params.shadow_strength,
+                )
+            } else {
+                1.0
+            };
+
+            let (mut mul, mut add) = match params.shading_mode {
+                Scene3dShadingMode::Sketch => {
+                    let eff_ndl = if dual.key_enabled {
+                        ndl * shadow_factor
+                    } else {
+                        -0.5
+                    };
+                    let soft = smoothstep(-0.7, 0.85, eff_ndl) * 0.14 + 0.86;
+                    let edge = (1.0 - ndotv).powf(2.5);
+                    let mut m = Vec3::splat(soft);
+                    if dual.fill_enabled {
+                        let f_ndl = n_shade.dot(dual.fill_dir).max(0.0);
+                        m += dual.fill_color * (f_ndl * 0.15);
+                    }
+                    let a = -Vec3::new(0.06, 0.07, 0.09) * edge;
+                    (m, a)
+                }
+                Scene3dShadingMode::Gouraud => {
+                    let gl = &pdata.gouraud_lights;
+                    let mut m = gl[i0] * b0 + gl[i1] * b1 + gl[i2] * b2;
+                    if shadow_factor < 0.999 {
+                        m *= 0.45 + 0.55 * shadow_factor;
+                    }
+                    (m, Vec3::ZERO)
+                }
+                mode => {
+                    let ndl_rim = if dual.key_enabled && lighting.rim_strength > 1e-4 {
+                        smoothstep(-0.15, 0.45, ndl) * lighting.rim_strength * shadow_factor
+                    } else {
+                        0.0
+                    };
+                    let ndl_sec = if lighting.secondary_rim_strength > 1e-3 {
+                        let ndl2 = n_shade.dot(lighting.secondary_rim_dir);
+                        smoothstep(-0.15, 0.45, ndl2) * lighting.secondary_rim_strength
+                    } else {
+                        0.0
+                    };
+                    let (rim_mask, sec_rim) = if ndl_rim > 0.0 || ndl_sec > 0.0 {
+                        let one_minus_ndv = 1.0 - n_shade.dot(view_v).clamp(0.0, 1.0);
+                        let fresnel = if one_minus_ndv > 1e-5 {
+                            one_minus_ndv.powf(3.4)
+                        } else {
+                            0.0
+                        };
+                        (fresnel * ndl_rim, fresnel * ndl_sec)
+                    } else {
+                        (0.0, 0.0)
+                    };
+
+                    match mode {
+                        Scene3dShadingMode::Cel => {
+                            let body_lit = if dual.key_enabled {
+                                smoothstep(
+                                    lighting.cel_threshold - 0.06,
+                                    lighting.cel_threshold + 0.06,
+                                    ndl,
+                                ) * shadow_factor
+                            } else {
+                                0.0
+                            };
+                            let combined_lit = if dual.key_enabled && face_front > 1e-3 {
+                                let face_u = (hnp.x * 0.55 + 0.5).clamp(0.0, 1.0);
+                                let face_v = (hnp.y * 0.50 + 0.52).clamp(0.0, 1.0);
+                                let sdf_u = if prepared.r_dot_l > 0.0 {
+                                    face_u
+                                } else {
+                                    1.0 - face_u
+                                };
+                                let sdf_thr = sample_face_sdf(
+                                    &asset.face_sdf,
+                                    asset.face_sdf_size,
+                                    sdf_u,
+                                    face_v,
+                                );
+                                let face_lit = smoothstep(
+                                    prepared.sdf_edge - 0.045,
+                                    prepared.sdf_edge + 0.045,
+                                    sdf_thr,
+                                ) * shadow_factor;
+                                body_lit + (face_lit - body_lit) * face_front
+                            } else {
+                                body_lit
+                            };
+                            let dark_l =
+                                lighting.shadow_color * (0.90 + 0.16 * (n_raw.y * 0.5 + 0.5));
+                            let mut m = dark_l.lerp(dual.key_color, combined_lit);
+                            if dual.fill_enabled {
+                                let fill_lit = smoothstep(
+                                    lighting.cel_threshold - 0.08,
+                                    lighting.cel_threshold + 0.14,
+                                    n_shade.dot(dual.fill_dir),
+                                );
+                                m += dual.fill_color * (fill_lit * 0.45);
+                            }
+                            let a = lighting.rim_color * rim_mask * (1.0 - face_front * 0.52)
+                                + lighting.secondary_rim_color
+                                    * sec_rim
+                                    * (1.0 - face_front * 0.45);
+                            (m, a)
+                        }
+                        Scene3dShadingMode::Sculpt => {
+                            let half_l = ndl * 0.5 + 0.5;
+                            let term = if dual.key_enabled {
+                                smoothstep(0.32, 0.68, half_l) * shadow_factor
+                            } else {
+                                0.0
+                            };
+                            let cool = lighting.shadow_color.lerp(Vec3::new(0.55, 0.58, 0.68), 0.4);
+                            let mut m = cool.lerp(dual.key_color, term);
+                            if dual.fill_enabled {
+                                let fill_t =
+                                    smoothstep(0.28, 0.72, n_shade.dot(dual.fill_dir) * 0.5 + 0.5);
+                                m += dual.fill_color * (fill_t * 0.42);
+                            }
+                            let bounce = Vec3::new(0.10, 0.09, 0.11) * (-n_raw.y).clamp(0.0, 1.0);
+                            let a = bounce
+                                + lighting.rim_color * rim_mask * 0.45
+                                + lighting.secondary_rim_color * sec_rim * 0.40;
+                            (m, a)
+                        }
+                        Scene3dShadingMode::Shaded => {
+                            let diff = if dual.key_enabled {
+                                ndl.max(0.0) * shadow_factor
+                            } else {
+                                0.0
+                            };
+                            let hemi = n_raw.y * 0.5 + 0.5;
+                            let amb_c = lighting
+                                .shadow_color
+                                .lerp(Vec3::new(0.88, 0.90, 0.94), hemi * 0.45)
+                                * (0.35 + 0.45 * params.ambient_strength.clamp(0.0, 1.0));
+                            let mut m = amb_c + dual.key_color * (diff * 0.88);
+                            let mut a = Vec3::ZERO;
+                            if dual.key_enabled {
+                                let half_v = (dual.key_dir + view_v).normalize_or_zero();
+                                let nh = n_raw.dot(half_v).max(0.0);
+                                let nh2 = nh * nh;
+                                let nh4 = nh2 * nh2;
+                                let nh8 = nh4 * nh4;
+                                let nh16 = nh8 * nh8;
+                                let spec = (nh16 * nh16) * 0.18 * shadow_factor;
+                                a += dual.key_color * spec;
+                            }
+                            if dual.fill_enabled {
+                                let fill_diff = n_raw.dot(dual.fill_dir).max(0.0);
+                                m += dual.fill_color * (fill_diff * 0.75);
+                            }
+                            a += lighting.rim_color * rim_mask * 0.35
+                                + lighting.secondary_rim_color * sec_rim * 0.30;
+                            (m, a)
+                        }
+                        Scene3dShadingMode::Phong => eval_phong_shading_cold(
+                            params,
+                            dual,
+                            n_raw,
+                            view_v,
+                            shadow_factor,
+                            rim_mask,
+                            sec_rim,
+                        ),
+                        Scene3dShadingMode::Realistic => eval_realistic_pbr_shading_cold(
+                            params,
+                            dual,
+                            albedo,
+                            n_raw,
+                            view_v,
+                            ndotv,
+                            shadow_factor,
+                            rim_mask,
+                            sec_rim,
+                        ),
+                        Scene3dShadingMode::Sketch
+                        | Scene3dShadingMode::Gouraud
+                        | Scene3dShadingMode::Notan
+                        | Scene3dShadingMode::LineArt => unreachable!(),
+                    }
+                }
+            };
+
+            // 统一叠加自发光（glow_color * glow_strength）
+            if prepared.has_glow {
+                add += prepared.glow_rgb;
+            }
+            // 避免极端多光源下乘性因子为负
+            mul = mul.max(Vec3::ZERO);
+            (mul, add)
+        };
+        (albedo, light_rgb, add_rgb)
     };
 
     // 参考线计算（支持外置 PNG 贴图、程序化结构/块面回退与中轴/交界/颈部细分过滤）
@@ -3970,6 +4151,479 @@ pub(crate) fn clear_bbox_difference(
     }
 }
 
+/// 计算单个可见像素的参考线 ARGB（被常规着色、Notan 2× SSAA 与 LineArt 1×/2× 共用）。
+#[inline]
+#[allow(clippy::too_many_arguments)]
+fn compute_pixel_guide_argb(
+    asset: &Scene3dAsset,
+    params: &Scene3dRenderParams,
+    prepared: &PreparedScene3dFrame,
+    pdata: &PrimDrawData,
+    v0: &RasterVert,
+    v1: &RasterVert,
+    v2: &RasterVert,
+    b0: f32,
+    b1: f32,
+    b2: f32,
+    n_raw: Vec3,
+) -> u32 {
+    let uv = v0.uv * b0 + v1.uv * b1 + v2.uv * b2;
+    let lpos = v0.local_pos * b0 + v1.local_pos * b1 + v2.local_pos * b2;
+    let (hnp, hmask) = if asset.head_info.has_head {
+        (
+            v0.head_norm_pos * b0 + v1.head_norm_pos * b1 + v2.head_norm_pos * b2,
+            v0.head_mask * b0 + v1.head_mask * b1 + v2.head_mask * b2,
+        )
+    } else {
+        (Vec3::ZERO, 0.0)
+    };
+    let face_front = if asset.head_info.has_head && hmask > 0.01 {
+        smoothstep(0.45, 0.82, hmask)
+            * smoothstep(0.05, 0.38, hnp.z)
+            * (1.0 - smoothstep(0.78, 1.02, hnp.x.abs()))
+            * (1.0 - smoothstep(0.88, 1.12, hnp.y.abs()))
+    } else {
+        0.0
+    };
+    evaluate_guide_argb(
+        asset,
+        params,
+        prepared.guide_opacity,
+        uv,
+        lpos,
+        n_raw,
+        hnp,
+        face_front,
+        pdata.is_head,
+        prepared.guide_ys,
+    )
+}
+
+/// 商业级二分（Notan）`2×` 超采样光栅化 + 预乘 Alpha `2×2` 降采样，支持单节点与多节点场景图。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render_stylized_notan_2x_into_canvas<'a, FA, FP>(
+    prepared: &PreparedScene3dFrame,
+    params: &Scene3dRenderParams,
+    cw: u32,
+    asset_for: FA,
+    paint_for: FP,
+    out_canvas_argb: &mut [u32],
+) where
+    FA: Fn(u16) -> &'a Scene3dAsset + Sync,
+    FP: Fn(u16) -> Option<(&'a [u32], u32, u32)> + Sync,
+{
+    let (bx, by, bw, bh) = prepared.bbox;
+    if bw == 0 || bh == 0 {
+        return;
+    }
+    let ss_bbox = (bx * 2, by * 2, bw * 2, bh * 2);
+    let sbw = bw * 2;
+    let sbh = bh * 2;
+    let binned = build_binned_triangles_scaled(prepared, 2, ss_bbox, |pdata| {
+        &asset_for(pdata.node_index).primitives[pdata.prim_index].indices
+    });
+
+    let want_guide = params.guide_mode != Scene3dGuideMode::Off && prepared.guide_opacity > 1e-4;
+    let guide_above = params.guide_above_paint;
+    let opacity_alpha_u32 = prepared.material_alpha_u32;
+    let dual = &prepared.dual_lights;
+    let threshold = params.notan_threshold;
+
+    let mut ss_rgba = vec![0u8; (sbw as usize) * (sbh as usize) * 4];
+    let band_h = SCENE3D_BAND_H;
+    let band_rgba_len = (band_h as usize) * (sbw as usize) * 4;
+    let num_bands = (sbh + band_h - 1) / band_h;
+
+    let shade_band = |band_idx: u32, band_rgba: &mut [u8]| {
+        SCENE3D_BAND_SCRATCH.with(|cell| {
+            let mut scratch = cell.borrow_mut();
+            let band_pixels =
+                rasterize_band_visibility_bbox(band_idx, ss_bbox, prepared, &binned, &mut scratch);
+            if band_pixels == 0 {
+                return;
+            }
+            for di in 0..band_pixels {
+                let tid = scratch.tri_id[di];
+                if tid == VIS_MISS || tid == VIS_OUTLINE {
+                    continue;
+                }
+                let tri = &binned.surf_tris[tid as usize];
+                let pdata = &prepared.draw_prims[tri.p_idx as usize];
+                let asset = asset_for(pdata.node_index);
+                let vs = &pdata.verts;
+                let v0 = &vs[tri.i0 as usize];
+                let v1 = &vs[tri.i1 as usize];
+                let v2 = &vs[tri.i2 as usize];
+
+                let w0 = scratch.w0[di];
+                let w1 = scratch.w1[di];
+                let w2 = 1.0 - w0 - w1;
+                let pw0 = w0 * v0.inv_w;
+                let pw1 = w1 * v1.inv_w;
+                let pw2 = w2 * v2.inv_w;
+                let inv_pw = 1.0 / (pw0 + pw1 + pw2).max(1e-8);
+                let b0 = pw0 * inv_pw;
+                let b1 = pw1 * inv_pw;
+                let b2 = pw2 * inv_pw;
+
+                let wpos = v0.world_pos * b0 + v1.world_pos * b1 + v2.world_pos * b2;
+                let n_geom = ((v0.world_normal * b0 + v1.world_normal * b1 + v2.world_normal * b2)
+                    * tri.normal_sign)
+                    .normalize_or_zero();
+                let n_raw = if prepared.has_normal_strength {
+                    let view_v = (prepared.cam.cam_pos - wpos).normalize_or_zero();
+                    apply_normal_strength_cold(
+                        asset.head_info.has_head,
+                        prepared.head_center_world,
+                        wpos,
+                        view_v,
+                        n_geom,
+                        params.material.normal_strength,
+                    )
+                } else {
+                    n_geom
+                };
+
+                let ndl = if dual.key_enabled {
+                    n_raw.dot(dual.key_dir)
+                } else {
+                    -1.0
+                };
+                let vis = if let Some(ref sm) = prepared.shadow_map {
+                    sm.sample_visibility_pcf_bilinear(wpos, n_geom, dual.key_dir, 1.25)
+                } else {
+                    1.0
+                };
+                let srgb = eval_notan_srgb(ndl, vis, threshold);
+                let base_rgb = [
+                    (srgb[0].clamp(0.0, 1.0) * 255.0 + 0.5) as u8,
+                    (srgb[1].clamp(0.0, 1.0) * 255.0 + 0.5) as u8,
+                    (srgb[2].clamp(0.0, 1.0) * 255.0 + 0.5) as u8,
+                ];
+                let guide_argb = if want_guide {
+                    compute_pixel_guide_argb(
+                        asset, params, prepared, pdata, v0, v1, v2, b0, b1, b2, n_raw,
+                    )
+                } else {
+                    0
+                };
+                let paint_rgba = if let Some((p, tw, th)) = paint_for(pdata.node_index) {
+                    let uv = v0.uv * b0 + v1.uv * b1 + v2.uv * b2;
+                    sample_argb_bilinear_premul(p, tw, th, uv.x, uv.y)
+                } else {
+                    [0.0; 4]
+                };
+                let argb = shade_surface_components(
+                    base_rgb,
+                    [1.0, 1.0, 1.0],
+                    [0.0, 0.0, 0.0],
+                    guide_argb,
+                    paint_rgba,
+                    guide_above,
+                    opacity_alpha_u32,
+                );
+                let dst = di * 4;
+                band_rgba[dst] = ((argb >> 16) & 0xFF) as u8;
+                band_rgba[dst + 1] = ((argb >> 8) & 0xFF) as u8;
+                band_rgba[dst + 2] = (argb & 0xFF) as u8;
+                band_rgba[dst + 3] = ((argb >> 24) & 0xFF) as u8;
+            }
+        });
+    };
+
+    #[cfg(not(target_family = "wasm"))]
+    {
+        ss_rgba
+            .par_chunks_mut(band_rgba_len)
+            .enumerate()
+            .for_each(|(idx, br)| shade_band(idx as u32, br));
+    }
+    #[cfg(target_family = "wasm")]
+    {
+        for idx in 0..num_bands as usize {
+            let s = idx * band_rgba_len;
+            let e = (s + band_rgba_len).min(ss_rgba.len());
+            shade_band(idx as u32, &mut ss_rgba[s..e]);
+        }
+    }
+    let _ = num_bands;
+
+    let resolved = downsample_rgba_2x2_premul(&ss_rgba, bw, bh);
+    let cw_usize = cw as usize;
+    let bw_usize = bw as usize;
+    for ly in 0..bh as usize {
+        let py = by as usize + ly;
+        let out_row = &mut out_canvas_argb
+            [py * cw_usize + bx as usize..py * cw_usize + bx as usize + bw_usize];
+        let src_row = ly * bw_usize;
+        for lx in 0..bw_usize {
+            let si = (src_row + lx) * 4;
+            out_row[lx] = rgba8_to_argb_u32(
+                resolved[si],
+                resolved[si + 1],
+                resolved[si + 2],
+                resolved[si + 3],
+            );
+        }
+    }
+}
+
+/// 商业级屏幕空间线稿（LineArt）`1×` / `2×` 光栅化与墨线解算，支持单节点与多节点场景图。
+/// 透明底输出（`transparent_bg = true`），并支持可选 2/3 阶明暗与参考线叠加。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render_stylized_lineart_into_canvas<'a, FA>(
+    prepared: &PreparedScene3dFrame,
+    params: &Scene3dRenderParams,
+    cw: u32,
+    ch: u32,
+    ss_scale: u32,
+    asset_for: FA,
+    out_canvas_argb: &mut [u32],
+) where
+    FA: Fn(u16) -> &'a Scene3dAsset + Sync,
+{
+    let (bx, by, bw, bh) = prepared.bbox;
+    if bw == 0 || bh == 0 {
+        return;
+    }
+    let ss_scale = ss_scale.clamp(1, 2);
+    let ss_w = cw * ss_scale;
+    let ss_h = ch * ss_scale;
+    let ss_bbox = (bx * ss_scale, by * ss_scale, bw * ss_scale, bh * ss_scale);
+    let (sbx, sby, sbw, sbh) = ss_bbox;
+    let binned = build_binned_triangles_scaled(prepared, ss_scale, ss_bbox, |pdata| {
+        &asset_for(pdata.node_index).primitives[pdata.prim_index].indices
+    });
+
+    let want_guide = params.guide_mode != Scene3dGuideMode::Off && prepared.guide_opacity > 1e-4;
+    let use_shade = params.line_shade;
+    let toon_steps = params.toon_steps;
+    let view_rot = Mat3::from_mat4(prepared.cam.view);
+    let dual = &prepared.dual_lights;
+
+    let mut samples = vec![StylizedLineSample::default(); (ss_w as usize) * (ss_h as usize)];
+    let mut ss_guide_rgba = if want_guide {
+        vec![0u8; (sbw as usize) * (sbh as usize) * 4]
+    } else {
+        Vec::new()
+    };
+
+    let band_h = SCENE3D_BAND_H;
+    let num_bands = (sbh + band_h - 1) / band_h;
+    let ss_w_usize = ss_w as usize;
+    let sbx_usize = sbx as usize;
+    let sbw_usize = sbw as usize;
+    let sample_band_len = (band_h as usize) * ss_w_usize;
+    let guide_band_len = (band_h as usize) * sbw_usize * 4;
+
+    let fill_band = |band_idx: u32,
+                     band_samples: &mut [StylizedLineSample],
+                     mut band_guide: Option<&mut [u8]>| {
+        SCENE3D_BAND_SCRATCH.with(|cell| {
+            let mut scratch = cell.borrow_mut();
+            let band_pixels =
+                rasterize_band_visibility_bbox(band_idx, ss_bbox, prepared, &binned, &mut scratch);
+            if band_pixels == 0 {
+                return;
+            }
+            let rows_in_band = band_pixels / sbw_usize;
+            for r in 0..rows_in_band {
+                let local_row = r * sbw_usize;
+                let dst_row = &mut band_samples
+                    [r * ss_w_usize + sbx_usize..r * ss_w_usize + sbx_usize + sbw_usize];
+                for lx in 0..sbw_usize {
+                    let di = local_row + lx;
+                    let tid = scratch.tri_id[di];
+                    if tid == VIS_MISS || tid == VIS_OUTLINE {
+                        continue;
+                    }
+                    let tri = &binned.surf_tris[tid as usize];
+                    let pdata = &prepared.draw_prims[tri.p_idx as usize];
+                    let asset = asset_for(pdata.node_index);
+                    let vs = &pdata.verts;
+                    let v0 = &vs[tri.i0 as usize];
+                    let v1 = &vs[tri.i1 as usize];
+                    let v2 = &vs[tri.i2 as usize];
+
+                    let w0 = scratch.w0[di];
+                    let w1 = scratch.w1[di];
+                    let w2 = 1.0 - w0 - w1;
+                    let pw0 = w0 * v0.inv_w;
+                    let pw1 = w1 * v1.inv_w;
+                    let pw2 = w2 * v2.inv_w;
+                    let inv_pw = 1.0 / (pw0 + pw1 + pw2).max(1e-8);
+                    let b0 = pw0 * inv_pw;
+                    let b1 = pw1 * inv_pw;
+                    let b2 = pw2 * inv_pw;
+
+                    let view_pos = v0.view_pos * b0 + v1.view_pos * b1 + v2.view_pos * b2;
+                    let view_z = (-view_pos.z).max(1e-4);
+                    let n_geom =
+                        ((v0.world_normal * b0 + v1.world_normal * b1 + v2.world_normal * b2)
+                            * tri.normal_sign)
+                            .normalize_or_zero();
+                    let wpos = if use_shade || prepared.has_normal_strength {
+                        v0.world_pos * b0 + v1.world_pos * b1 + v2.world_pos * b2
+                    } else {
+                        Vec3::ZERO
+                    };
+                    let mut n_raw = if prepared.has_normal_strength {
+                        let view_v = (prepared.cam.cam_pos - wpos).normalize_or_zero();
+                        apply_normal_strength_cold(
+                            asset.head_info.has_head,
+                            prepared.head_center_world,
+                            wpos,
+                            view_v,
+                            n_geom,
+                            params.material.normal_strength,
+                        )
+                    } else {
+                        n_geom
+                    };
+                    let mut n_view = (view_rot * n_raw).normalize_or_zero();
+                    if n_view.length_squared() < 1e-6 {
+                        n_view = Vec3::Z;
+                    } else if pdata.double_sided && n_view.dot(-view_pos) < 0.0 {
+                        n_view = -n_view;
+                        n_raw = -n_raw;
+                    }
+
+                    let part_id = ((pdata.node_index as usize) * 16 + pdata.prim_index) as f32;
+                    let shade_srgb = if use_shade {
+                        let ndl = if dual.key_enabled {
+                            n_raw.dot(dual.key_dir)
+                        } else {
+                            0.0
+                        };
+                        let vis = if let Some(ref sm) = prepared.shadow_map {
+                            sm.sample_visibility_pcf_bilinear(wpos, n_geom, dual.key_dir, 1.25)
+                        } else {
+                            1.0
+                        };
+                        eval_lineart_toon_shade_srgb(ndl, vis, [1.0, 1.0, 1.0], toon_steps)
+                    } else {
+                        [1.0, 1.0, 1.0]
+                    };
+
+                    dst_row[lx] = StylizedLineSample {
+                        covered: true,
+                        view_z,
+                        normal_view: n_view.to_array(),
+                        part_id,
+                        shade_srgb,
+                    };
+
+                    if let Some(ref mut g_slice) = band_guide {
+                        let g_argb = compute_pixel_guide_argb(
+                            asset, params, prepared, pdata, v0, v1, v2, b0, b1, b2, n_raw,
+                        );
+                        if (g_argb >> 24) != 0 {
+                            let gi = di * 4;
+                            g_slice[gi] = ((g_argb >> 16) & 0xFF) as u8;
+                            g_slice[gi + 1] = ((g_argb >> 8) & 0xFF) as u8;
+                            g_slice[gi + 2] = (g_argb & 0xFF) as u8;
+                            g_slice[gi + 3] = ((g_argb >> 24) & 0xFF) as u8;
+                        }
+                    }
+                }
+            }
+        });
+    };
+
+    let sample_rows =
+        &mut samples[(sby as usize * ss_w_usize)..((sby + sbh) as usize * ss_w_usize)];
+    #[cfg(not(target_family = "wasm"))]
+    {
+        if want_guide {
+            sample_rows
+                .par_chunks_mut(sample_band_len)
+                .zip(ss_guide_rgba.par_chunks_mut(guide_band_len))
+                .enumerate()
+                .for_each(|(idx, (bs, bg))| fill_band(idx as u32, bs, Some(bg)));
+        } else {
+            sample_rows
+                .par_chunks_mut(sample_band_len)
+                .enumerate()
+                .for_each(|(idx, bs)| fill_band(idx as u32, bs, None));
+        }
+    }
+    #[cfg(target_family = "wasm")]
+    {
+        for idx in 0..num_bands as usize {
+            let ss0 = idx * sample_band_len;
+            let se0 = (ss0 + sample_band_len).min(sample_rows.len());
+            if want_guide {
+                let gs0 = idx * guide_band_len;
+                let ge0 = (gs0 + guide_band_len).min(ss_guide_rgba.len());
+                fill_band(
+                    idx as u32,
+                    &mut sample_rows[ss0..se0],
+                    Some(&mut ss_guide_rgba[gs0..ge0]),
+                );
+            } else {
+                fill_band(idx as u32, &mut sample_rows[ss0..se0], None);
+            }
+        }
+    }
+    let _ = num_bands;
+
+    let focal_y = 1.0 / (prepared.cam.fov_rad * 0.5).tan().max(1e-4);
+    let resolved_rgba = resolve_lineart_buffer(
+        &samples,
+        ss_w,
+        ss_h,
+        cw,
+        ch,
+        focal_y,
+        params.stylized_params(),
+        true,
+    );
+
+    let guide_out_rgba = if want_guide {
+        if ss_scale == 2 {
+            Some(downsample_rgba_2x2_premul(&ss_guide_rgba, bw, bh))
+        } else {
+            Some(ss_guide_rgba)
+        }
+    } else {
+        None
+    };
+
+    let opacity = params.material.opacity.clamp(0.0, 1.0);
+    let scale_alpha = opacity < 0.999;
+    let cw_usize = cw as usize;
+    let bw_usize = bw as usize;
+
+    for ly in 0..bh as usize {
+        let py = by as usize + ly;
+        let out_row = &mut out_canvas_argb
+            [py * cw_usize + bx as usize..py * cw_usize + bx as usize + bw_usize];
+        for lx in 0..bw_usize {
+            let px = bx as usize + lx;
+            let si = (py * cw_usize + px) * 4;
+            let mut a = resolved_rgba[si + 3];
+            if scale_alpha && a > 0 {
+                a = ((a as f32) * opacity + 0.5).clamp(0.0, 255.0) as u8;
+            }
+            let mut argb = rgba8_to_argb_u32(
+                resolved_rgba[si],
+                resolved_rgba[si + 1],
+                resolved_rgba[si + 2],
+                a,
+            );
+            if let Some(ref g_buf) = guide_out_rgba {
+                let gi = (ly * bw_usize + lx) * 4;
+                let ga = g_buf[gi + 3];
+                if ga > 0 {
+                    let g_argb = rgba8_to_argb_u32(g_buf[gi], g_buf[gi + 1], g_buf[gi + 2], ga);
+                    argb = porter_duff_over_argb(argb, g_argb, 1.0);
+                }
+            }
+            out_row[lx] = argb;
+        }
+    }
+}
+
 /// 完整渲染一帧 3D 图层，并输出紧凑 Surface G-Buffer 与整幅画布 ARGB8888 像素。
 pub fn render_scene3d_frame(
     asset: &Scene3dAsset,
@@ -4112,15 +4766,48 @@ pub fn render_scene3d_frame(
     };
 
     let mut canvas_argb = vec![0u32; (cw as usize) * (ch as usize)];
-    recomposite_scene3d_from_gbuffer(
-        &gbuffer,
-        paint_composited,
-        tex_w,
-        tex_h,
-        params,
-        &mut canvas_argb,
-        None,
-    );
+    match params.shading_mode {
+        Scene3dShadingMode::LineArt => {
+            let ss_scale = if should_use_stylized_ssaa(cw, ch) {
+                2
+            } else {
+                1
+            };
+            render_stylized_lineart_into_canvas(
+                &prepared,
+                params,
+                cw,
+                ch,
+                ss_scale,
+                |_| asset,
+                &mut canvas_argb,
+            );
+        }
+        Scene3dShadingMode::Notan if should_use_stylized_ssaa(cw, ch) => {
+            let paint_valid = paint_composited.filter(|p| {
+                tex_w > 0 && tex_h > 0 && p.len() >= (tex_w as usize).saturating_mul(tex_h as usize)
+            });
+            render_stylized_notan_2x_into_canvas(
+                &prepared,
+                params,
+                cw,
+                |_| asset,
+                |_| paint_valid.map(|p| (p, tex_w, tex_h)),
+                &mut canvas_argb,
+            );
+        }
+        _ => {
+            recomposite_scene3d_from_gbuffer(
+                &gbuffer,
+                paint_composited,
+                tex_w,
+                tex_h,
+                params,
+                &mut canvas_argb,
+                None,
+            );
+        }
+    }
 
     Scene3dFrameOutput {
         canvas_w: cw,
@@ -4166,6 +4853,20 @@ pub fn render_scene3d_frame_interactive_into(
     }
 
     clear_bbox_difference(out_canvas_argb, cw, ch, prev_bbox, prepared.bbox);
+
+    // 线稿模式交互期走 1× 屏幕空间墨线解算，确保拖拽/四视图实时稳定出线稿
+    if params.shading_mode == Scene3dShadingMode::LineArt {
+        render_stylized_lineart_into_canvas(
+            &prepared,
+            params,
+            cw,
+            ch,
+            1,
+            |_| asset,
+            out_canvas_argb,
+        );
+        return prepared.bbox;
+    }
 
     let binned = build_binned_triangles(asset, &prepared);
     let outline_argb = effective_outline_argb(params);
@@ -7090,5 +7791,337 @@ mod tests {
             diff_count, 0,
             "interactive vs full pixel mismatch: diffs={diff_count}, first={first_diff:?}"
         );
+    }
+
+    fn build_test_uv_sphere_asset(radius: f32, stacks: usize, slices: usize) -> Scene3dAsset {
+        let mut positions = Vec::new();
+        let mut normals = Vec::new();
+        let mut uvs = Vec::new();
+        let mut indices = Vec::new();
+
+        for i in 0..=stacks {
+            let v = i as f32 / stacks as f32;
+            let phi = v * PI;
+            let sp = phi.sin();
+            let cp = phi.cos();
+            for j in 0..=slices {
+                let u = j as f32 / slices as f32;
+                let theta = u * 2.0 * PI;
+                let n = Vec3::new(sp * theta.cos(), cp, sp * theta.sin()).normalize();
+                positions.push(n * radius);
+                normals.push(n);
+                uvs.push(Vec2::new(u, v));
+            }
+        }
+        let stride = (slices + 1) as u32;
+        for i in 0..stacks as u32 {
+            for j in 0..slices as u32 {
+                let a = i * stride + j;
+                let b = a + stride;
+                let c = b + 1;
+                let d = a + 1;
+                indices.extend_from_slice(&[a, c, b, a, d, c]);
+            }
+        }
+        let vcount = positions.len();
+        Scene3dAsset {
+            primitives: vec![Scene3dPrimitive {
+                is_head: true,
+                texture_index: None,
+                base_color_factor: [1.0, 1.0, 1.0, 1.0],
+                double_sided: false,
+                positions,
+                normals: normals.clone(),
+                uvs,
+                smooth_normals: normals,
+                outline_masks: vec![1.0; vcount],
+                indices,
+                morphs: HashMap::new(),
+            }],
+            textures: Vec::new(),
+            meta: Scene3dMeta::default(),
+            raw_bounds_min: Vec3::splat(-radius),
+            raw_bounds_max: Vec3::splat(radius),
+            normalize_center: Vec3::ZERO,
+            normalize_scale: 1.0,
+            has_view_morphs: false,
+            has_style_morphs: false,
+            has_feature_morphs: false,
+            available_morph_names: HashSet::new(),
+            bone_transforms: HashMap::new(),
+            use_grid_6x7: false,
+            head_info: Scene3dHeadInfo {
+                has_head: true,
+                center: Vec3::ZERO,
+                radius,
+                ..Scene3dHeadInfo::default()
+            },
+            guide_structure_tex: None,
+            guide_planes_tex: None,
+            camera_presets: default_scene3d_camera_presets(),
+            face_sdf: build_procedural_face_sdf(32),
+            face_sdf_size: 32,
+        }
+    }
+
+    #[test]
+    fn notan_renders_two_tone_light_and_shadow_on_transparent_bg() {
+        let sphere = build_test_uv_sphere_asset(0.65, 24, 32);
+        let cw = 160u32;
+        let ch = 160u32;
+
+        let mut params = Scene3dRenderParams::default();
+        params.shading_mode = Scene3dShadingMode::Notan;
+        params.cast_shadows = false; // 必须自动开启阴影贴图
+        params.show_outline = true; // Notan 必须跳过 Inverted-Hull 描边
+        params.outline_argb = 0xFF00_FF00; // 亮绿哨兵色，确认不会出现在 Notan 输出中
+        params.light_azimuth_deg = 42.0;
+        params.light_elevation_deg = 25.0;
+        params.notan_threshold = 0.35;
+
+        let frame = render_scene3d_frame(&sphere, None, 0, 0, &params, cw, ch);
+        assert!(frame.gbuffer.hit_pixel_count() > 2000);
+        // 四个角必须是完全透明背景
+        for &(x, y) in &[(0, 0), (cw - 1, 0), (0, ch - 1), (cw - 1, ch - 1)] {
+            assert_eq!(frame.canvas_argb[(y * cw + x) as usize] >> 24, 0);
+        }
+
+        let mut light_px = 0usize;
+        let mut shadow_px = 0usize;
+        let mut outline_sentinel_px = 0usize;
+        for &c in &frame.canvas_argb {
+            let a = c >> 24;
+            if a == 255 {
+                let rgb = c & 0x00FF_FFFF;
+                if rgb == 0xECE7DE {
+                    light_px += 1;
+                } else if rgb == 0x6F6964 {
+                    shadow_px += 1;
+                } else if rgb == 0x00FF00 {
+                    outline_sentinel_px += 1;
+                }
+            }
+        }
+        assert!(
+            light_px > 500,
+            "Notan should contain prominent #ece7de lit region, got {light_px}"
+        );
+        assert!(
+            shadow_px > 500,
+            "Notan should contain prominent #6f6964 shadow region, got {shadow_px}"
+        );
+        assert_eq!(
+            outline_sentinel_px, 0,
+            "Notan must skip Inverted-Hull outline"
+        );
+
+        // 交互 1× 路径也必须正常产出双色二分与透明底
+        let mut inter_buf = vec![0u32; (cw * ch) as usize];
+        let mut depth = Vec::new();
+        let inter_bbox = render_scene3d_frame_interactive_into(
+            &sphere,
+            None,
+            0,
+            0,
+            &params,
+            cw,
+            ch,
+            None,
+            &mut inter_buf,
+            &mut depth,
+        );
+        assert!(inter_bbox.2 > 0 && inter_bbox.3 > 0);
+        assert_eq!(inter_buf[0], 0);
+        assert!(inter_buf.contains(&0xFFEC_E7DE));
+        assert!(inter_buf.contains(&0xFF6F_6964));
+
+        // 开启参考线叠加时，Notan 表面必须出现参考线像素变化
+        let mut guide_params = params.clone();
+        guide_params.guide_mode = Scene3dGuideMode::StructureLines;
+        let guide_frame = render_scene3d_frame(&sphere, None, 0, 0, &guide_params, cw, ch);
+        let guide_diffs = guide_frame
+            .canvas_argb
+            .iter()
+            .zip(frame.canvas_argb.iter())
+            .filter(|(a, b)| a != b)
+            .count();
+        assert!(
+            guide_diffs > 30,
+            "Notan with StructureLines guide should visibly overlay guides, diffs={guide_diffs}"
+        );
+    }
+
+    #[test]
+    fn lineart_without_shade_has_transparent_bg_and_flat_interior_with_ink_contours() {
+        let glb = build_minimal_transformed_quad_glb();
+        let quad = Scene3dAsset::from_glb_bytes(&glb, None).unwrap();
+        let cw = 160u32;
+        let ch = 160u32;
+
+        let mut params = Scene3dRenderParams::default();
+        params.shading_mode = Scene3dShadingMode::LineArt;
+        params.line_shade = false;
+        params.line_width = 2.0;
+        params.show_outline = true;
+        params.outline_argb = 0xFF00_FF00;
+
+        let frame = render_scene3d_frame(&quad, None, 0, 0, &params, cw, ch);
+        assert!(frame.gbuffer.hit_pixel_count() > 500);
+        // 画布外部四角全透明
+        for &(x, y) in &[(0, 0), (cw - 1, 0), (0, ch - 1), (cw - 1, ch - 1)] {
+            assert_eq!(frame.canvas_argb[(y * cw + x) as usize] >> 24, 0);
+        }
+        // 平面中心内部平坦区必须全透明（无误画线、无底色填充）
+        let center_px = frame.canvas_argb[((ch / 2) * cw + (cw / 2)) as usize];
+        assert_eq!(
+            center_px >> 24,
+            0,
+            "flat quad interior center must be transparent in unshaded LineArt, got 0x{center_px:08X}"
+        );
+
+        // 轮廓区域必须存在高透明度的 #1d1b1a 墨线像素，且无哨兵绿描边
+        let mut ink_px = 0usize;
+        for &c in &frame.canvas_argb {
+            let a = c >> 24;
+            if a > 120 {
+                let r = (c >> 16) & 0xFF;
+                let g = (c >> 8) & 0xFF;
+                let b = c & 0xFF;
+                assert!(
+                    (r as i32 - 0x1d).abs() <= 2
+                        && (g as i32 - 0x1b).abs() <= 2
+                        && (b as i32 - 0x1a).abs() <= 2,
+                    "unshaded LineArt ink pixel must be #1d1b1a, got 0x{c:08X}"
+                );
+                ink_px += 1;
+            }
+        }
+        assert!(
+            ink_px > 40,
+            "unshaded LineArt should draw clear silhouette ink contours, got {ink_px}"
+        );
+
+        // 交互 1× 路径与四视图也必须正常出墨线、不黑屏不空白
+        let mut inter_buf = vec![0u32; (cw * ch) as usize];
+        let mut depth = Vec::new();
+        let inter_bbox = render_scene3d_frame_interactive_into(
+            &quad,
+            None,
+            0,
+            0,
+            &params,
+            cw,
+            ch,
+            None,
+            &mut inter_buf,
+            &mut depth,
+        );
+        assert!(inter_bbox.2 > 0 && inter_bbox.3 > 0);
+        assert_eq!(inter_buf[0], 0);
+        assert_eq!(inter_buf[((ch / 2) * cw + (cw / 2)) as usize] >> 24, 0);
+        let inter_ink = inter_buf.iter().filter(|&&c| (c >> 24) > 120).count();
+        assert!(
+            inter_ink > 40,
+            "interactive 1x LineArt should draw silhouette ink, got {inter_ink}"
+        );
+
+        // 多节点场景图在相邻节点交界处应产出清晰墨线
+        let sphere = build_test_uv_sphere_asset(0.50, 20, 24);
+        let mut n0 = crate::scene3d_graph::Scene3dCompositeNode::new(&sphere);
+        n0.transform.translation = [-0.28, 0.0, 0.0];
+        let mut n1 = crate::scene3d_graph::Scene3dCompositeNode::new(&sphere);
+        n1.transform.translation = [0.28, 0.0, 0.0];
+        let graph_out =
+            crate::scene3d_graph::render_scene3d_scene_graph(&[n0, n1], &params, cw, ch);
+        let graph_ink = graph_out
+            .canvas_argb
+            .iter()
+            .filter(|&&c| (c >> 24) > 120)
+            .count();
+        assert!(
+            graph_ink > 80,
+            "multi-node scene graph LineArt should draw contours + part seam, got {graph_ink}"
+        );
+        assert_eq!(graph_out.canvas_argb[0] >> 24, 0);
+    }
+
+    #[test]
+    fn lineart_with_line_shade_produces_stepped_toon_shading_and_transparent_bg() {
+        let sphere = build_test_uv_sphere_asset(0.65, 24, 32);
+        let cw = 160u32;
+        let ch = 160u32;
+
+        let mut params = Scene3dRenderParams::default();
+        params.shading_mode = Scene3dShadingMode::LineArt;
+        params.line_shade = true;
+        params.toon_steps = 2;
+        params.cast_shadows = false; // 自动启用阴影贴图
+        params.light_azimuth_deg = 45.0;
+        params.light_elevation_deg = 22.0;
+
+        let frame = render_scene3d_frame(&sphere, None, 0, 0, &params, cw, ch);
+        assert_eq!(frame.canvas_argb[0] >> 24, 0);
+
+        let mut bright_interior = 0usize;
+        let mut dark_interior = 0usize;
+        let mut ink_pixels = 0usize;
+        for &c in &frame.canvas_argb {
+            let a = c >> 24;
+            if a == 255 {
+                let r = (c >> 16) & 0xFF;
+                let g = (c >> 8) & 0xFF;
+                let b = c & 0xFF;
+                let luma = (r * 3 + g * 6 + b) / 10;
+                if luma < 45 {
+                    ink_pixels += 1;
+                } else if luma > 205 {
+                    bright_interior += 1;
+                } else if (115..=190).contains(&luma) {
+                    dark_interior += 1;
+                }
+            }
+        }
+        assert!(
+            bright_interior > 300,
+            "LineArt + line_shade should have bright lit toon step, got {bright_interior}"
+        );
+        assert!(
+            dark_interior > 300,
+            "LineArt + line_shade should have darker shadow toon step, got {dark_interior}"
+        );
+        assert!(
+            ink_pixels > 40,
+            "LineArt + line_shade should keep crisp dark ink contour, got {ink_pixels}"
+        );
+    }
+
+    #[test]
+    fn legacy_scene3d_render_params_json_deserializes_with_stylized_defaults() {
+        let default_params = Scene3dRenderParams::default();
+        let mut val = serde_json::to_value(&default_params).expect("serialize default params");
+        let obj = val
+            .as_object_mut()
+            .expect("params must serialize as JSON object");
+        for key in [
+            "notan_threshold",
+            "line_width",
+            "line_threshold_deg",
+            "line_shade",
+            "toon_steps",
+        ] {
+            assert!(
+                obj.remove(key).is_some(),
+                "expected key `{key}` in serialized JSON"
+            );
+        }
+        let legacy_json = serde_json::to_string(&val).expect("serialize legacy JSON");
+        let parsed: Scene3dRenderParams = serde_json::from_str(&legacy_json)
+            .expect("legacy JSON without 5 new fields must deserialize");
+        assert!((parsed.notan_threshold - DEFAULT_NOTAN_THRESHOLD).abs() < 1e-6);
+        assert!((parsed.line_width - DEFAULT_LINE_WIDTH).abs() < 1e-6);
+        assert!((parsed.line_threshold_deg - DEFAULT_LINE_THRESHOLD_DEG).abs() < 1e-6);
+        assert!(!parsed.line_shade);
+        assert_eq!(parsed.toon_steps, DEFAULT_LINE_TOON_STEPS);
+        assert_eq!(parsed.stylized_params(), StylizedShadingParams::default());
     }
 }

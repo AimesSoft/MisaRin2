@@ -14,13 +14,33 @@ pub(crate) struct Scene3dShadowMap {
 }
 
 impl Scene3dShadowMap {
-    /// 基于已变换到世界空间的全部三角形构建 512×512 正交 Shadow Map。
-    ///
-    /// `tri_iter` 逐个产出世界空间三角形的三个顶点 `(p0, p1, p2)`。
+    /// 基于已变换到世界空间的全部三角形构建默认 512×512 正交 Shadow Map。
     pub(crate) fn build_from_world_bounds_and_tris<I>(
         world_min: Vec3,
         world_max: Vec3,
         light_dir: Vec3,
+        tri_iter: I,
+    ) -> Option<Self>
+    where
+        I: Iterator<Item = (Vec3, Vec3, Vec3)>,
+    {
+        Self::build_from_world_bounds_and_tris_with_size(
+            world_min,
+            world_max,
+            light_dir,
+            SHADOW_MAP_SIZE,
+            tri_iter,
+        )
+    }
+
+    /// 基于已变换到世界空间的全部三角形构建指定分辨率（如 512 / 1024）正交 Shadow Map。
+    ///
+    /// `tri_iter` 逐个产出世界空间三角形的三个顶点 `(p0, p1, p2)`。
+    pub(crate) fn build_from_world_bounds_and_tris_with_size<I>(
+        world_min: Vec3,
+        world_max: Vec3,
+        light_dir: Vec3,
+        map_size: u32,
         tri_iter: I,
     ) -> Option<Self>
     where
@@ -68,7 +88,7 @@ impl Scene3dShadowMap {
 
         let light_proj = Mat4::orthographic_rh(left, right, bottom, top, near, far);
         let light_vp = light_proj * light_view;
-        let size = SHADOW_MAP_SIZE;
+        let size = map_size.clamp(256, 2048);
         let sf = size as f32;
         let world_span = (right - left).max(top - bottom).max(0.1);
         let texel_world_size = world_span / sf;
@@ -193,5 +213,79 @@ impl Scene3dShadowMap {
             }
         }
         lit * 0.25
+    }
+
+    /// 商业级亚纹素双线性 3×3 高斯 PCF 阴影采样（用于 Notan 二分与 LineArt 叠加明暗，彻底消除自阴影条纹）。
+    #[inline]
+    pub(crate) fn sample_visibility_pcf_bilinear(
+        &self,
+        world_pos: Vec3,
+        world_normal: Vec3,
+        light_dir: Vec3,
+        radius_texels: f32,
+    ) -> f32 {
+        let ndl = world_normal.dot(light_dir).clamp(0.0, 1.0);
+        let slope = 1.0 - ndl;
+        let biased_pos = world_pos
+            + world_normal * (self.texel_world_size * (1.35 + 1.85 * slope))
+            + light_dir * (self.texel_world_size * 0.35);
+        let clip = self.light_vp * Vec4::new(biased_pos.x, biased_pos.y, biased_pos.z, 1.0);
+        let u = clip.x * 0.5 + 0.5;
+        let v = 0.5 - clip.y * 0.5;
+        let z = clip.z;
+        if !(0.0..=1.0).contains(&u) || !(0.0..=1.0).contains(&v) || !(0.0..=1.0).contains(&z) {
+            return 1.0;
+        }
+
+        let sf = self.size as f32;
+        let s_max = (self.size - 1) as i32;
+        let stride = self.size as usize;
+        let z_cmp = z - (0.0014 + 0.0028 * slope);
+        let fx_center = u * sf - 0.5;
+        let fy_center = v * sf - 0.5;
+        let step = radius_texels.clamp(0.5, 2.5);
+
+        let compare_bilinear = |px: f32, py: f32| -> f32 {
+            let x0 = (px.floor() as i32).clamp(0, s_max);
+            let y0 = (py.floor() as i32).clamp(0, s_max);
+            let x1 = (x0 + 1).min(s_max);
+            let y1 = (y0 + 1).min(s_max);
+            let tx = (px - x0 as f32).clamp(0.0, 1.0);
+            let ty = (py - y0 as f32).clamp(0.0, 1.0);
+            let c00 = if z_cmp <= self.depths[y0 as usize * stride + x0 as usize] {
+                1.0
+            } else {
+                0.0
+            };
+            let c10 = if z_cmp <= self.depths[y0 as usize * stride + x1 as usize] {
+                1.0
+            } else {
+                0.0
+            };
+            let c01 = if z_cmp <= self.depths[y1 as usize * stride + x0 as usize] {
+                1.0
+            } else {
+                0.0
+            };
+            let c11 = if z_cmp <= self.depths[y1 as usize * stride + x1 as usize] {
+                1.0
+            } else {
+                0.0
+            };
+            let top = c00 * (1.0 - tx) + c10 * tx;
+            let bot = c01 * (1.0 - tx) + c11 * tx;
+            top * (1.0 - ty) + bot * ty
+        };
+
+        const W: [f32; 3] = [0.25, 0.5, 0.25];
+        let mut acc = 0.0f32;
+        for (iy, &wy) in W.iter().enumerate() {
+            let oy = (iy as f32 - 1.0) * step;
+            for (ix, &wx) in W.iter().enumerate() {
+                let ox = (ix as f32 - 1.0) * step;
+                acc += (wx * wy) * compare_bilinear(fx_center + ox, fy_center + oy);
+            }
+        }
+        acc
     }
 }

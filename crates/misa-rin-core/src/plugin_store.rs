@@ -1487,14 +1487,14 @@ fn sanitize_cache_filename(raw: &str) -> String {
 static SHARED_HTTP_AGENT: OnceLock<ureq::Agent> = OnceLock::new();
 
 #[cfg(not(target_family = "wasm"))]
-fn normalize_proxy_url(raw: &str) -> String {
-    let raw = raw.trim();
-    if raw.len() >= 10 && raw.as_bytes()[..10].eq_ignore_ascii_case(b"socks5h://") {
-        format!("socks5://{}", &raw[10..])
-    } else {
-        raw.to_string()
-    }
-}
+const PROXY_ENV_PRIORITY: &[&str] = &[
+    "HTTPS_PROXY",
+    "https_proxy",
+    "HTTP_PROXY",
+    "http_proxy",
+    "ALL_PROXY",
+    "all_proxy",
+];
 
 #[cfg(not(target_family = "wasm"))]
 fn env_proxy_value<F>(lookup: &F, names: &[&str]) -> Option<String>
@@ -1510,10 +1510,11 @@ where
 
 #[cfg(not(target_family = "wasm"))]
 fn build_proxy(raw: &str, no_proxy: Option<&str>) -> Option<ureq::Proxy> {
-    let parsed = ureq::Proxy::new(&normalize_proxy_url(raw)).ok()?;
+    let parsed = ureq::Proxy::new(raw.trim()).ok()?;
     let mut builder = ureq::Proxy::builder(parsed.protocol())
         .host(parsed.host())
-        .port(parsed.port());
+        .port(parsed.port())
+        .resolve_target(parsed.resolve_target());
     if let Some(username) = parsed.username() {
         builder = builder.username(username);
     }
@@ -1533,14 +1534,18 @@ fn proxy_from_env_vars<F>(lookup: F) -> Option<ureq::Proxy>
 where
     F: Fn(&str) -> Option<String>,
 {
-    // Prefer HTTP(S) CONNECT proxies over ALL_PROXY. ureq's default env lookup gives
-    // ALL_PROXY top priority, so a FLClash-style `all_proxy=socks5h://...` would shadow
-    // the working `http(s)_proxy` and break every store request.
-    let raw = env_proxy_value(&lookup, &["HTTPS_PROXY", "https_proxy"])
-        .or_else(|| env_proxy_value(&lookup, &["HTTP_PROXY", "http_proxy"]))
-        .or_else(|| env_proxy_value(&lookup, &["ALL_PROXY", "all_proxy"]))?;
+    // Prefer HTTP(S) CONNECT proxies over ALL_PROXY (ureq's default env lookup gives
+    // ALL_PROXY top priority), while preserving native SOCKS4/SOCKS5/SOCKS5H support and
+    // falling back to lower-priority proxy vars when a higher-priority value is malformed.
     let no_proxy = env_proxy_value(&lookup, &["NO_PROXY", "no_proxy"]);
-    build_proxy(&raw, no_proxy.as_deref())
+    PROXY_ENV_PRIORITY.iter().find_map(|key| {
+        let val = lookup(key)?;
+        let trimmed = val.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        build_proxy(trimmed, no_proxy.as_deref())
+    })
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -2941,15 +2946,94 @@ mod tests {
 
     #[test]
     #[cfg(not(target_family = "wasm"))]
-    fn proxy_env_normalizes_socks5h_fallback() {
-        let proxy = proxy_from_env_vars(|name| match name {
-            "all_proxy" => Some("SOCKS5H://127.0.0.1:7890".to_string()),
+    fn proxy_env_preserves_socks5h_vs_socks5_dns_resolution() {
+        let socks5h = proxy_from_env_vars(|name| match name {
+            "all_proxy" => Some("socks5h://user:pass@127.0.0.1:7891".to_string()),
             _ => None,
         })
-        .expect("should fall back to normalized SOCKS5 proxy");
-        assert_eq!(proxy.protocol(), ureq::ProxyProtocol::Socks5);
-        assert_eq!(proxy.host(), "127.0.0.1");
-        assert_eq!(proxy.port(), 7890);
+        .expect("should parse socks5h proxy");
+        assert_eq!(socks5h.protocol(), ureq::ProxyProtocol::Socks5h);
+        assert!(!socks5h.resolve_target());
+        assert_eq!(socks5h.host(), "127.0.0.1");
+        assert_eq!(socks5h.port(), 7891);
+        assert_eq!(socks5h.username(), Some("user"));
+        assert_eq!(socks5h.password(), Some("pass"));
+
+        let socks5h_upper = proxy_from_env_vars(|name| match name {
+            "ALL_PROXY" => Some("SOCKS5H://127.0.0.1:7891".to_string()),
+            _ => None,
+        })
+        .expect("should parse uppercase SOCKS5H proxy");
+        assert_eq!(socks5h_upper.protocol(), ureq::ProxyProtocol::Socks5h);
+        assert!(!socks5h_upper.resolve_target());
+
+        let socks5 = proxy_from_env_vars(|name| match name {
+            "all_proxy" => Some("socks5://127.0.0.1:7891".to_string()),
+            _ => None,
+        })
+        .expect("should parse socks5 proxy");
+        assert_eq!(socks5.protocol(), ureq::ProxyProtocol::Socks5);
+        assert!(socks5.resolve_target());
+        assert_eq!(socks5.host(), "127.0.0.1");
+        assert_eq!(socks5.port(), 7891);
+    }
+
+    #[test]
+    #[cfg(not(target_family = "wasm"))]
+    fn proxy_env_falls_back_when_higher_priority_var_is_malformed() {
+        let http_fallback = proxy_from_env_vars(|name| match name {
+            "HTTPS_PROXY" => Some("://bad-url".to_string()),
+            "HTTP_PROXY" => Some("http://127.0.0.1:7890".to_string()),
+            "ALL_PROXY" => Some("socks5h://127.0.0.1:7891".to_string()),
+            _ => None,
+        })
+        .expect("should fall back from malformed HTTPS_PROXY to valid HTTP_PROXY");
+        assert_eq!(http_fallback.protocol(), ureq::ProxyProtocol::Http);
+        assert_eq!(http_fallback.host(), "127.0.0.1");
+        assert_eq!(http_fallback.port(), 7890);
+
+        let socks_fallback = proxy_from_env_vars(|name| match name {
+            "HTTPS_PROXY" => Some("://bad-url".to_string()),
+            "http_proxy" => Some("not a proxy".to_string()),
+            "ALL_PROXY" => Some("socks5h://127.0.0.1:7891".to_string()),
+            _ => None,
+        })
+        .expect("should fall back from malformed HTTP(S)_PROXY to valid ALL_PROXY");
+        assert_eq!(socks_fallback.protocol(), ureq::ProxyProtocol::Socks5h);
+        assert!(!socks_fallback.resolve_target());
+        assert_eq!(socks_fallback.port(), 7891);
+    }
+
+    #[test]
+    #[cfg(not(target_family = "wasm"))]
+    fn socks5h_agent_connect_returns_error_without_missing_connector_panic() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
+        let port = listener.local_addr().expect("read local addr").port();
+        drop(listener);
+
+        let proxy = build_proxy(&format!("socks5h://127.0.0.1:{port}"), None)
+            .expect("build socks5h proxy for closed port");
+        assert_eq!(proxy.protocol(), ureq::ProxyProtocol::Socks5h);
+        assert!(!proxy.resolve_target());
+
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .timeout_connect(Some(std::time::Duration::from_millis(500)))
+            .timeout_global(Some(std::time::Duration::from_secs(2)))
+            .http_status_as_error(false)
+            .https_only(false)
+            .proxy(Some(proxy))
+            .build()
+            .into();
+
+        let err = agent
+            .get("http://example.invalid/")
+            .call()
+            .expect_err("closed local SOCKS5H port must return connection error");
+        let msg = err.to_string();
+        assert!(
+            !msg.contains("socks-proxy"),
+            "unexpected missing socks-proxy feature error: {msg}"
+        );
     }
 
     #[test]

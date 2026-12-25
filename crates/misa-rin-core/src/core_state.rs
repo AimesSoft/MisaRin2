@@ -10864,64 +10864,69 @@ impl CoreState {
                     return false;
                 }
                 let base_r = (self.prefs.pen_stroke_width * 0.5).max(0.5);
+                let sim_p = self.appearance_tuning.feature_virtual_pressure
+                    && self.prefs.simulate_pen_pressure;
                 if current_anchor.is_none() {
-                    // 1st click: place anchor and stamp initial dot.
-                    let custom_mask = self.resolve_active_custom_brush_mask();
-                    let start_r = (base_r * pressure.clamp(0.05, 1.0)).max(0.5) as f32;
-                    let is_3d_layer = self
-                        .active_doc()
-                        .layer_index(&layer_id)
-                        .is_some_and(|i| self.active_doc().layers[i].scene_3d.is_some());
-                    {
-                        let doc = self.active_doc_mut();
-                        if is_3d_layer {
-                            let mode = if is_erase {
-                                Scene3dProxyMode::Replace
-                            } else {
-                                Scene3dProxyMode::Overlay
-                            };
-                            doc.begin_3d_stroke_proxy(&layer_id, mode);
+                    // When virtual pressure is active, the curve must taper from 0 at the start tip;
+                    // stamping an initial full-radius dot here would leave a large round blob at the start.
+                    if !sim_p {
+                        let custom_mask = self.resolve_active_custom_brush_mask();
+                        let start_r = (base_r * pressure.clamp(0.05, 1.0)).max(0.5) as f32;
+                        let is_3d_layer = self
+                            .active_doc()
+                            .layer_index(&layer_id)
+                            .is_some_and(|i| self.active_doc().layers[i].scene_3d.is_some());
+                        {
+                            let doc = self.active_doc_mut();
+                            if is_3d_layer {
+                                let mode = if is_erase {
+                                    Scene3dProxyMode::Replace
+                                } else {
+                                    Scene3dProxyMode::Overlay
+                                };
+                                doc.begin_3d_stroke_proxy(&layer_id, mode);
+                            }
+                            doc.begin_tile_undo(&layer_id, history_limit);
+                            doc.draw_brush_stamp_params(
+                                &layer_id,
+                                snapped.x as f32,
+                                snapped.y as f32,
+                                start_r,
+                                primary_color,
+                                params,
+                                is_erase,
+                                custom_mask.as_ref(),
+                                1,
+                            );
                         }
-                        doc.begin_tile_undo(&layer_id, history_limit);
-                        doc.draw_brush_stamp_params(
-                            &layer_id,
-                            snapped.x as f32,
-                            snapped.y as f32,
-                            start_r,
-                            primary_color,
-                            params,
-                            is_erase,
-                            custom_mask.as_ref(),
-                            1,
-                        );
-                    }
-                    self.finish_stroke_undo_or_3d_proxy(&layer_id, true, history_limit);
-                    if self.actions.is_tool_recording_active() {
-                        let rec_p = if pressure_source.enabled() {
-                            raw_pressure.clamp(0.05, 1.0)
-                        } else {
-                            1.0
-                        };
-                        let hardness = self.effective_brush_preset().hardness;
-                        let opacity = Self::stroke_color_opacity(primary_color);
-                        let meta = self.build_stroke_record_meta(&CanvasTool::Pen, true);
-                        self.actions.record_brush_stroke_with_meta(
-                            &CanvasTool::Pen,
-                            vec![misa_rin_formats::actions::RecordedStrokePoint {
-                                x: snapped.x,
-                                y: snapped.y,
-                                pressure: rec_p,
-                                tilt_x,
-                                tilt_y,
-                                dt_ms: 0.0,
-                            }],
-                            primary_color,
-                            self.prefs.pen_stroke_width,
-                            opacity,
-                            hardness,
-                            is_erase,
-                            meta,
-                        );
+                        self.finish_stroke_undo_or_3d_proxy(&layer_id, true, history_limit);
+                        if self.actions.is_tool_recording_active() {
+                            let rec_p = if pressure_source.enabled() {
+                                raw_pressure.clamp(0.05, 1.0)
+                            } else {
+                                1.0
+                            };
+                            let hardness = self.effective_brush_preset().hardness;
+                            let opacity = Self::stroke_color_opacity(primary_color);
+                            let meta = self.build_stroke_record_meta(&CanvasTool::Pen, true);
+                            self.actions.record_brush_stroke_with_meta(
+                                &CanvasTool::Pen,
+                                vec![misa_rin_formats::actions::RecordedStrokePoint {
+                                    x: snapped.x,
+                                    y: snapped.y,
+                                    pressure: rec_p,
+                                    tilt_x,
+                                    tilt_y,
+                                    dt_ms: 0.0,
+                                }],
+                                primary_color,
+                                self.prefs.pen_stroke_width,
+                                opacity,
+                                hardness,
+                                is_erase,
+                                meta,
+                            );
+                        }
                     }
                     let doc = self.active_doc_mut();
                     doc.curve_pen_state = CurvePenInteractiveState {
@@ -10937,7 +10942,9 @@ impl CoreState {
                     };
                     doc.curve_pen.clear();
                     doc.mark_overlay_changed();
-                    self.schedule_thumbnail_refresh();
+                    if !sim_p {
+                        self.schedule_thumbnail_refresh();
+                    }
                     return true;
                 }
                 // 2nd+ press: begin bending quadratic Bézier segment from anchor -> snapped.
@@ -13802,143 +13809,345 @@ impl CoreState {
                     self.active_doc().height as f64,
                 );
                 let width = self.prefs.pen_stroke_width;
-                let spacing = (width * 0.25).clamp(1.0, 4.0);
+                let sim_p = self.appearance_tuning.feature_virtual_pressure
+                    && self.prefs.simulate_pen_pressure;
+                let spacing = if sim_p {
+                    (width * 0.15).clamp(0.75, 2.5)
+                } else {
+                    (width * 0.25).clamp(1.0, 4.0)
+                };
                 let sampled =
                     CurvePenPath::sample_quadratic_segment(start, ctrl, end, spacing, Some(bounds));
                 let base_r = (width * 0.5).max(0.5);
-                let sim_p = self.appearance_tuning.feature_virtual_pressure
-                    && self.prefs.simulate_pen_pressure;
-                let custom_mask = session.custom_mask;
-                let brush_tip = self.resolve_active_brush_tip();
-                let masked_custom_mask = self.resolve_active_masked_brush_mask();
-                let pattern_raster = self.resolve_active_pattern_raster();
-                let assets = BrushRenderAssets {
-                    masked_custom_mask: masked_custom_mask
-                        .as_ref()
-                        .map(|(w, h, d)| (*w, *h, d.as_slice())),
-                    pattern_raster: pattern_raster
-                        .as_ref()
-                        .map(|(w, h, d)| (*w, *h, d.as_slice())),
-                    rgba_tip: brush_tip
-                        .as_ref()
-                        .and_then(|t| t.rgba_tip.as_ref())
-                        .map(|(w, h, d)| (*w, *h, d.as_slice())),
-                    extra_masks: brush_tip
-                        .as_ref()
-                        .filter(|t| !t.extra_masks.is_empty())
-                        .map(|t| t.extra_masks.as_slice()),
-                    frame_selection_mode: brush_tip
-                        .as_ref()
-                        .map(|t| t.frame_selection_mode)
-                        .unwrap_or(0),
-                };
                 let layer_id = session.layer_id.clone();
-                let is_3d_layer = self
-                    .active_doc()
-                    .layer_index(&layer_id)
-                    .is_some_and(|i| self.active_doc().layers[i].scene_3d.is_some());
-                if is_3d_layer {
-                    let mode = if is_erase {
-                        Scene3dProxyMode::Replace
-                    } else {
-                        Scene3dProxyMode::Overlay
-                    };
-                    self.active_doc_mut().begin_3d_stroke_proxy(&layer_id, mode);
-                }
 
-                self.active_doc_mut()
-                    .begin_tile_undo(&layer_id, history_limit);
                 if sampled.len() >= 2 {
-                    let mut batch = Vec::new();
-                    let mut residual = 0.0f32;
-                    let cm_dims = custom_mask.as_ref().map(|(w, h, _)| (*w, *h));
-                    let mut last_r = base_r as f32;
-                    for (i, pair) in sampled.windows(2).enumerate() {
-                        let r0 = if sim_p {
-                            (base_r * pair[0].pressure.clamp(0.15, 1.0)).max(0.5) as f32
-                        } else {
-                            base_r as f32
-                        };
-                        let r1 = if sim_p {
-                            (base_r * pair[1].pressure.clamp(0.15, 1.0)).max(0.5) as f32
-                        } else {
-                            base_r as f32
-                        };
-                        last_r = r1;
-                        cpu_brush_sample_segment_points_with_residual(
-                            &mut batch,
-                            pair[0].position.x as f32,
-                            pair[0].position.y as f32,
-                            pair[1].position.x as f32,
-                            pair[1].position.y as f32,
-                            r0,
-                            r1,
-                            params.shape,
-                            i == 0,
-                            params.random_rotation,
-                            params.smooth_rotation,
-                            (i as u32).wrapping_add(1),
-                            params.rotation_jitter,
-                            params.spacing,
-                            params.scatter,
-                            params.snap_to_pixel,
-                            cm_dims,
-                            &mut residual,
-                        );
+                    let brush_tip = self.resolve_active_brush_tip();
+                    let masked_custom_mask = self.resolve_active_masked_brush_mask();
+                    let pattern_raster = self.resolve_active_pattern_raster();
+                    if let Some(tip) = brush_tip {
+                        session.custom_mask = Some(tip.custom_mask);
+                        session.custom_rgba_tip = tip.rgba_tip;
+                        session.custom_extra_masks = tip.extra_masks;
+                        session.custom_frame_selection_mode = tip.frame_selection_mode;
                     }
-                    let end_step =
-                        (last_r.abs().max(0.5) * 2.0 * params.spacing.clamp(0.02, 2.5)).max(0.35);
-                    if params.is_hollow_active(is_erase) {
-                        if residual >= (end_step * 0.25).min(0.5) {
-                            if let Some(last_pt) = sampled.last() {
-                                batch.push(StampPoint {
-                                    x: last_pt.position.x as f32,
-                                    y: last_pt.position.y as f32,
-                                    radius: last_r,
-                                    alpha: 1.0,
-                                    rot_sin: 0.0,
-                                    rot_cos: 1.0,
-                                });
+                    session.masked_custom_mask = masked_custom_mask;
+                    session.pattern_raster = pattern_raster;
+                    session.base_radius = base_r;
+                    session.stroke_color_argb = primary_color;
+                    session.is_erase = is_erase;
+                    session.pressure_source = if sim_p {
+                        PressureSource::Stylus(0.0)
+                    } else {
+                        PressureSource::Constant
+                    };
+
+                    let canvas_rot = self.active_doc().view_rotation_deg;
+                    if sim_p {
+                        let zero_info = StrokeSampleInfo {
+                            pressure: 0.0,
+                            canvas_rotation_deg: canvas_rot,
+                            ..StrokeSampleInfo::default()
+                        };
+                        let full_info = StrokeSampleInfo {
+                            pressure: 1.0,
+                            canvas_rotation_deg: canvas_rot,
+                            ..StrokeSampleInfo::default()
+                        };
+                        let size_responds = (session.brush_dynamics.eval_size(&full_info)
+                            - session.brush_dynamics.eval_size(&zero_info))
+                        .abs()
+                            > 1e-4;
+                        if !size_responds
+                            && !session.brush_dynamics.opacity.enabled
+                            && !session.brush_dynamics.flow.enabled
+                        {
+                            let mut fallback_preset = self.effective_brush_preset();
+                            fallback_preset.size_dynamics_enabled = true;
+                            fallback_preset.size_curve = "0,0;1,1;".to_string();
+                            fallback_preset.size_sensor = "pressure".to_string();
+                            session.brush_dynamics = fallback_preset.build_dynamics();
+                        }
+                    }
+
+                    let min_r: f32 = if sim_p { 0.02 } else { 0.5 };
+                    let sample_angles: Vec<f64> = (0..sampled.len())
+                        .map(|idx| {
+                            let cur = sampled[idx].position;
+                            for next in &sampled[idx + 1..] {
+                                let d = next.position.sub(cur);
+                                if d.length_squared() > 1e-10 {
+                                    return d.y.atan2(d.x);
+                                }
+                            }
+                            for prev in sampled[..idx].iter().rev() {
+                                let d = cur.sub(prev.position);
+                                if d.length_squared() > 1e-10 {
+                                    return d.y.atan2(d.x);
+                                }
+                            }
+                            0.0
+                        })
+                        .collect();
+                    let sample_eval: Vec<(f64, f32)> = sampled
+                        .iter()
+                        .zip(sample_angles.iter().copied())
+                        .map(|(s, angle_rad)| {
+                            if !sim_p {
+                                (1.0, (base_r as f32).max(0.5))
+                            } else {
+                                let mp = self.map_pressure(s.pressure.clamp(0.0, 1.0));
+                                let info = StrokeSampleInfo {
+                                    pressure: mp,
+                                    drawing_angle_rad: angle_rad,
+                                    canvas_rotation_deg: canvas_rot,
+                                    ..StrokeSampleInfo::default()
+                                };
+                                let r =
+                                    ((base_r * session.brush_dynamics.eval_size(&info)) as f32)
+                                        .max(min_r);
+                                (mp, r)
+                            }
+                        })
+                        .collect();
+
+                    let is_3d_layer = self
+                        .active_doc()
+                        .layer_index(&layer_id)
+                        .is_some_and(|i| self.active_doc().layers[i].scene_3d.is_some());
+                    if is_3d_layer {
+                        let mode = if is_erase {
+                            Scene3dProxyMode::Replace
+                        } else {
+                            Scene3dProxyMode::Overlay
+                        };
+                        self.active_doc_mut().begin_3d_stroke_proxy(&layer_id, mode);
+                    }
+
+                    let tile_undo_started = self
+                        .active_doc_mut()
+                        .begin_tile_undo(&layer_id, history_limit);
+                    if tile_undo_started && !is_3d_layer {
+                        self.active_doc_mut().prepare_shared_brush(&layer_id);
+                    }
+
+                    if !params.is_hollow_active(is_erase) && !params.snap_to_pixel {
+                        session.scratch_dabs.clear();
+                        session.scratch_colors.clear();
+                        let mut residual = 0.0f32;
+                        let (p_first, r_first) = sample_eval[0];
+                        if !sim_p || r_first > 0.05 {
+                            let (dab, dab_col) = make_brush_dab_for_session(
+                                &mut session,
+                                sampled[0].position.x as f32,
+                                sampled[0].position.y as f32,
+                                r_first * 2.0,
+                                p_first,
+                                0.0,
+                                0.0,
+                                0.0,
+                                0.0,
+                                sample_angles[0],
+                                canvas_rot,
+                                params,
+                                primary_color,
+                            );
+                            if dab.opacity * dab.flow > 1e-4 {
+                                session.scratch_dabs.push(dab);
+                                if let Some(col) = dab_col {
+                                    session.scratch_colors.push(col);
+                                }
                             }
                         }
-                        self.render_hollow_stroke_points_sym(
-                            &layer_id,
-                            &batch,
-                            primary_color,
-                            params,
-                            custom_mask.as_ref(),
-                            false,
-                            assets,
-                        );
-                    } else {
-                        self.draw_brush_points_sym(
-                            &layer_id,
-                            &batch,
-                            primary_color,
-                            params,
-                            is_erase,
-                            custom_mask.as_ref(),
-                            assets,
-                        );
-                        if residual >= (end_step * 0.25).min(0.5) {
-                            if let Some(last_pt) = sampled.last() {
-                                self.draw_brush_stamp_sym(
-                                    &layer_id,
+
+                        for i in 0..sampled.len() - 1 {
+                            let (p0, r0) = sample_eval[i];
+                            let (p1, r1) = sample_eval[i + 1];
+                            sample_brush_dabs_along_chord(
+                                &mut session,
+                                sampled[i].position.x as f32,
+                                sampled[i].position.y as f32,
+                                sampled[i + 1].position.x as f32,
+                                sampled[i + 1].position.y as f32,
+                                r0,
+                                r1,
+                                p0,
+                                p1,
+                                0.0,
+                                0.0,
+                                0.0,
+                                0.0,
+                                0.0,
+                                0.0,
+                                0.0,
+                                0.0,
+                                canvas_rot,
+                                params,
+                                primary_color,
+                                &mut residual,
+                            );
+                        }
+
+                        let (p_last, last_r) = *sample_eval.last().unwrap();
+                        if !sim_p || last_r > 0.05 {
+                            let end_step = directional_spacing(
+                                last_r * 2.0,
+                                last_r * 2.0 * params.ratio,
+                                params.use_auto_spacing,
+                                params.auto_spacing_coeff,
+                                params.spacing,
+                                params.isotropic_spacing,
+                                1.0,
+                                1.0,
+                                0.0,
+                                0.0,
+                                1.0,
+                            );
+                            if residual >= (end_step * 0.25).min(0.5)
+                                || session.scratch_dabs.is_empty()
+                            {
+                                let last_pt = sampled.last().unwrap();
+                                let last_angle = *sample_angles.last().unwrap_or(&0.0);
+                                let (dab, dab_col) = make_brush_dab_for_session(
+                                    &mut session,
                                     last_pt.position.x as f32,
                                     last_pt.position.y as f32,
-                                    last_r,
-                                    primary_color,
+                                    last_r * 2.0,
+                                    p_last,
+                                    0.0,
+                                    0.0,
+                                    0.0,
+                                    0.0,
+                                    last_angle,
+                                    canvas_rot,
                                     params,
-                                    is_erase,
-                                    custom_mask.as_ref(),
-                                    (sampled.len() as u32).wrapping_add(1),
-                                    assets,
+                                    primary_color,
                                 );
+                                if dab.opacity * dab.flow > 1e-4 {
+                                    session.scratch_dabs.push(dab);
+                                    if let Some(col) = dab_col {
+                                        session.scratch_colors.push(col);
+                                    }
+                                }
+                            }
+                        } else if session.scratch_dabs.is_empty() {
+                            let mid_idx = sampled.len() / 2;
+                            let (p_mid, r_mid) = sample_eval[mid_idx];
+                            let (dab, dab_col) = make_brush_dab_for_session(
+                                &mut session,
+                                sampled[mid_idx].position.x as f32,
+                                sampled[mid_idx].position.y as f32,
+                                r_mid.max(0.02) * 2.0,
+                                p_mid,
+                                0.0,
+                                0.0,
+                                0.0,
+                                0.0,
+                                sample_angles[mid_idx],
+                                canvas_rot,
+                                params,
+                                primary_color,
+                            );
+                            session.scratch_dabs.push(dab);
+                            if let Some(col) = dab_col {
+                                session.scratch_colors.push(col);
                             }
                         }
+
+                        let _ = self.draw_sampled_dabs(&mut session, params);
+                    } else {
+                        let mut batch = Vec::new();
+                        let mut residual = 0.0f32;
+                        let cm_dims = session.custom_mask.as_ref().map(|(w, h, _)| (*w, *h));
+                        for (i, pair) in sampled.windows(2).enumerate() {
+                            let (_, r0) = sample_eval[i];
+                            let (_, r1) = sample_eval[i + 1];
+                            let include_start = i == 0 && (!sim_p || r0 > 0.05);
+                            cpu_brush_sample_segment_points_with_residual(
+                                &mut batch,
+                                pair[0].position.x as f32,
+                                pair[0].position.y as f32,
+                                pair[1].position.x as f32,
+                                pair[1].position.y as f32,
+                                r0,
+                                r1,
+                                params.shape,
+                                include_start,
+                                params.random_rotation,
+                                params.smooth_rotation,
+                                (i as u32).wrapping_add(1),
+                                params.rotation_jitter,
+                                params.spacing,
+                                params.scatter,
+                                params.snap_to_pixel,
+                                cm_dims,
+                                &mut residual,
+                            );
+                        }
+                        let (_, last_r) = *sample_eval.last().unwrap();
+                        let end_step = (last_r.abs().max(min_r)
+                            * 2.0
+                            * params.spacing.clamp(0.02, 2.5))
+                        .max(0.25);
+                        if (!sim_p || last_r > 0.05)
+                            && (residual >= (end_step * 0.25).min(0.5) || batch.is_empty())
+                            && let Some(last_pt) = sampled.last()
+                        {
+                            let pt = cpu_brush_single_stamp_point(
+                                last_pt.position.x as f32,
+                                last_pt.position.y as f32,
+                                last_r.max(min_r),
+                                params.shape,
+                                params.random_rotation,
+                                (sampled.len() as u32).wrapping_add(1),
+                                params.rotation_jitter,
+                                params.snap_to_pixel,
+                                session.custom_mask.is_some(),
+                            );
+                            batch.push(pt);
+                        }
+                        if batch.is_empty() {
+                            let mid_idx = sampled.len() / 2;
+                            let (_, r_mid) = sample_eval[mid_idx];
+                            batch.push(cpu_brush_single_stamp_point(
+                                sampled[mid_idx].position.x as f32,
+                                sampled[mid_idx].position.y as f32,
+                                r_mid.max(min_r),
+                                params.shape,
+                                params.random_rotation,
+                                1,
+                                params.rotation_jitter,
+                                params.snap_to_pixel,
+                                session.custom_mask.is_some(),
+                            ));
+                        }
+                        let assets = session.brush_assets();
+                        let custom_mask_ref = session.custom_mask.as_ref();
+                        if params.is_hollow_active(is_erase) {
+                            self.render_hollow_stroke_points_sym(
+                                &layer_id,
+                                &batch,
+                                primary_color,
+                                params,
+                                custom_mask_ref,
+                                false,
+                                assets,
+                            );
+                        } else {
+                            self.draw_brush_points_sym(
+                                &layer_id,
+                                &batch,
+                                primary_color,
+                                params,
+                                is_erase,
+                                custom_mask_ref,
+                                assets,
+                            );
+                        }
                     }
+                    self.finish_stroke_undo_or_3d_proxy(&layer_id, true, history_limit);
                 }
-                self.finish_stroke_undo_or_3d_proxy(&layer_id, true, history_limit);
+
                 if self.actions.is_tool_recording_active() && sampled.len() >= 2 {
                     let hardness = self.effective_brush_preset().hardness;
                     let opacity = Self::stroke_color_opacity(primary_color);
@@ -13950,7 +14159,7 @@ impl CoreState {
                             x: s.position.x,
                             y: s.position.y,
                             pressure: if sim_p {
-                                s.pressure.clamp(0.15, 1.0)
+                                s.pressure.clamp(0.0, 1.0)
                             } else {
                                 1.0
                             },

@@ -570,6 +570,20 @@ impl CurvePenPath {
         (base * scale).clamp(base * 0.48, base * 2.6)
     }
 
+    /// 计算曲线在弧长 `distance`（总长 `total_len`）处的虚拟压感包络：
+    /// 起点（`0.0`）与终点（`total_len`）精确收尖至 `0.0`，中段顺滑过渡至 `1.0`。
+    pub fn virtual_pressure_at(distance: f64, total_len: f64) -> f64 {
+        if !total_len.is_finite() || total_len <= 1e-6 {
+            return 0.0;
+        }
+        let d = distance.clamp(0.0, total_len);
+        let taper_span = (total_len * 0.45).min(200.0).max(1e-6);
+        let entry_t = (d / taper_span).clamp(0.0, 1.0);
+        let exit_t = ((total_len - d) / taper_span).clamp(0.0, 1.0);
+        let t = entry_t.min(exit_t);
+        (t * (PI * 0.5)).sin().clamp(0.0, 1.0)
+    }
+
     /// 采样单段二次贝塞尔曲线（与原 Flutter `_sampleQuadraticCurvePoints` 一致）。
     pub fn sample_quadratic_segment(
         start: Point2,
@@ -603,18 +617,18 @@ impl CurvePenPath {
             position: clamp(start),
             distance: 0.0,
             progress: 0.0,
-            pressure: 0.35,
+            pressure: 0.0,
         }];
         if total_len <= 1e-6 {
             return out;
         }
 
         let spacing = base_spacing.max(0.25);
-        let mut dist = spacing;
+        let mut dist = Self::variable_spacing(spacing, 0.0);
         while dist < total_len {
             let pos = clamp(sample_lut(&lut_pts, &lut_dist, dist));
             let progress = (dist / total_len).clamp(0.0, 1.0);
-            let pressure = 0.35 + 0.65 * (progress * PI).sin().abs().powf(0.65);
+            let pressure = Self::virtual_pressure_at(dist, total_len);
             out.push(CurveSampledPoint {
                 position: pos,
                 distance: dist,
@@ -634,8 +648,15 @@ impl CurvePenPath {
                 position: clamped_end,
                 distance: total_len,
                 progress: 1.0,
-                pressure: 0.35,
+                pressure: 0.0,
             });
+        } else if out.len() >= 2
+            && let Some(last) = out.last_mut()
+        {
+            last.position = clamped_end;
+            last.distance = total_len;
+            last.progress = 1.0;
+            last.pressure = 0.0;
         }
         out
     }
@@ -1839,6 +1860,22 @@ mod tests {
             None,
         );
         assert!(quad_pts.len() >= 10);
+        assert!(
+            quad_pts.first().unwrap().pressure.abs() < 1e-9,
+            "curve start pressure must taper to 0.0"
+        );
+        assert!(
+            quad_pts.last().unwrap().pressure.abs() < 1e-9,
+            "curve end pressure must taper to 0.0"
+        );
+        let peak_p = quad_pts
+            .iter()
+            .map(|p| p.pressure)
+            .fold(0.0_f64, f64::max);
+        assert!(
+            peak_p > 0.95,
+            "curve midpoint virtual pressure should reach peak ~1.0, got {peak_p}"
+        );
     }
 
     #[test]

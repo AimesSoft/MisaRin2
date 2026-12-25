@@ -301,3 +301,148 @@ fn test_vector_pen_ps_workflow_path_and_shape_modes() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_curve_brush_virtual_pressure_tapers_both_endpoints_without_big_dots() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = temp_dir("curve_virtual_pressure");
+    let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+    engine.bind_native_bridge();
+    engine
+        .new_canvas_with_options("曲线笔虚拟压感".into(), 260, 180, 0xFFFF_FFFFu32 as i64)
+        .unwrap();
+    engine
+        .set_primary_color_argb(0xFF00_0000u32 as i64)
+        .unwrap();
+    engine.set_pen_size(32.0).unwrap();
+    engine.set_simulate_pressure(true).unwrap();
+    engine.select_tool(CanvasTool::CurvePen).unwrap();
+
+    for preset_id in ["pencil", "pen", "cel"] {
+        engine.select_brush(preset_id.to_string()).unwrap();
+        engine.set_pen_size(32.0).unwrap();
+        let lid = engine.state().selected_layer_id.clone();
+        engine.clear_layer(lid.clone()).unwrap();
+        engine.curve_pen_clear().unwrap();
+
+        let undo_before_click1 = {
+            let core = engine.shared_core();
+            let g = core.lock().unwrap();
+            g.active_doc().undo_stack.len()
+        };
+
+        // 1st click places start anchor ONLY: must NOT stamp a 32px full-radius dot onto the layer!
+        send_ptr(POINTER_DOWN, 24.0, 90.0, 0, 1000.0);
+        send_ptr(POINTER_UP, 24.0, 90.0, 0, 1016.0);
+        assert_eq!(
+            count_opaque_pixels(&engine),
+            0,
+            "[{preset_id}] 虚拟压感开启时曲线笔第 1 次点击不应在起点盖满笔宽大圆点"
+        );
+        assert_eq!(
+            read_overlay_json()["curve_pen"]["active"],
+            true,
+            "[{preset_id}] 第 1 次点击后仍应正常激活起点锚点预览"
+        );
+        let undo_after_click1 = {
+            let core = engine.shared_core();
+            let g = core.lock().unwrap();
+            g.active_doc().undo_stack.len()
+        };
+        assert_eq!(
+            undo_after_click1, undo_before_click1,
+            "[{preset_id}] 仅放置起点锚点不应产生多余撤销步"
+        );
+
+        // 2nd click -> commit segment from (24, 90) to (232, 90)
+        send_ptr(POINTER_DOWN, 232.0, 90.0, 0, 1500.0);
+        send_ptr(POINTER_UP, 232.0, 90.0, 0, 1530.0);
+
+        let (w, col_widths) = {
+            let core = engine.shared_core();
+            let g = core.lock().unwrap();
+            let doc = g.active_doc();
+            let w = doc.width as usize;
+            let px = &doc.selected_layer().unwrap().pixels;
+            let widths: Vec<usize> = (0..w)
+                .map(|x| {
+                    px.chunks_exact(w)
+                        .filter(|row| ((row[x] >> 24) & 0xff) >= 32)
+                        .count()
+                })
+                .collect();
+            (w, widths)
+        };
+        assert_eq!(w, 260);
+        let start_cap_before = col_widths[..23].iter().copied().max().unwrap_or(0);
+        let end_cap_after = col_widths[234..].iter().copied().max().unwrap_or(0);
+        let start_tip_w = col_widths[26];
+        let mid_w = col_widths[128];
+        let end_tip_w = col_widths[230];
+        assert_eq!(
+            start_cap_before, 0,
+            "[{preset_id}] 起点外侧不得向外凸出大圆头 (max={start_cap_before})"
+        );
+        assert_eq!(
+            end_cap_after, 0,
+            "[{preset_id}] 终点外侧不得向外凸出大圆头 (max={end_cap_after})"
+        );
+        assert!(
+            mid_w >= 24 && start_tip_w <= 4 && end_tip_w <= 4,
+            "[{preset_id}] 起点/中段/终点截面宽度必须两头尖收、中段饱满，实际={start_tip_w}/{mid_w}/{end_tip_w}"
+        );
+        assert!(
+            col_widths[60] > start_tip_w + 6 && col_widths[196] > end_tip_w + 6,
+            "[{preset_id}] 起终点向内应平滑渐粗而非突兀圆球"
+        );
+    }
+
+    // Also verify a bent quadratic Bézier curve + rapid double-click finish leaves sharp tips at both ends
+    let lid = engine.state().selected_layer_id.clone();
+    engine.select_brush("pen".to_string()).unwrap();
+    engine.set_pen_size(32.0).unwrap();
+    engine.clear_layer(lid).unwrap();
+    engine.curve_pen_clear().unwrap();
+
+    send_ptr(POINTER_DOWN, 30.0, 120.0, 0, 3000.0);
+    send_ptr(POINTER_UP, 30.0, 120.0, 0, 3016.0);
+    send_ptr(POINTER_DOWN, 230.0, 120.0, 0, 3400.0);
+    send_ptr(POINTER_MOVE, 230.0, 175.0, 0, 3430.0);
+    send_ptr(POINTER_UP, 230.0, 175.0, 0, 3460.0);
+    // Double-click lift
+    send_ptr(POINTER_DOWN, 230.0, 175.0, 0, 3580.0);
+    send_ptr(POINTER_UP, 230.0, 175.0, 0, 3600.0);
+
+    {
+        let core = engine.shared_core();
+        let g = core.lock().unwrap();
+        let doc = g.active_doc();
+        assert!(doc.curve_pen_state.anchor.is_none());
+        let w = doc.width as usize;
+        let h = doc.height as usize;
+        let px = &doc.selected_layer().unwrap().pixels;
+        let count_disc = |cx: f64, cy: f64, r: f64| -> usize {
+            let mut cnt = 0usize;
+            for y in 0..h {
+                for x in 0..w {
+                    let dx = x as f64 + 0.5 - cx;
+                    let dy = y as f64 + 0.5 - cy;
+                    if dx * dx + dy * dy <= r * r && ((px[y * w + x] >> 24) & 0xff) >= 32 {
+                        cnt += 1;
+                    }
+                }
+            }
+            cnt
+        };
+        // A 32px round blob (r=16) covers ~400+ pixels inside an r=12 disc centered on the endpoint;
+        // a sharp tapered tip entering from one side covers only a thin wedge (< 45 pixels).
+        let start_disc = count_disc(30.0, 120.0, 12.0);
+        let end_disc = count_disc(230.0, 120.0, 12.0);
+        assert!(
+            start_disc < 45 && end_disc < 45,
+            "弯曲曲线起终点 r=12 邻域内不得残留粗圆点: start_disc={start_disc}, end_disc={end_disc}"
+        );
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}

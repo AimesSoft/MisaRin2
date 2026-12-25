@@ -7204,8 +7204,8 @@ impl LiveDocument {
         let mut batch = Vec::new();
         let mut residual = 0.0f32;
         for (i, pair) in sampled.windows(2).enumerate() {
-            let r0 = (base_r * pair[0].pressure.clamp(0.1, 1.0)) as f32;
-            let r1 = (base_r * pair[1].pressure.clamp(0.1, 1.0)) as f32;
+            let r0 = (base_r * pair[0].pressure.clamp(0.0, 1.0)).max(0.02) as f32;
+            let r1 = (base_r * pair[1].pressure.clamp(0.0, 1.0)).max(0.02) as f32;
             cpu_brush_sample_segment_points_with_residual(
                 &mut batch,
                 pair[0].position.x as f32,

@@ -1053,13 +1053,18 @@ impl CanvasState {
                 } else {
                     VectorCursorKind::Crosshair
                 };
-                let diameter = self
+                let live_diam = native_bridge::live_brush_cursor_diameter() as f64;
+                let base_diam = self
                     .overlay
                     .as_ref()
                     .map(|o| o.cursor_diameter)
-                    .unwrap_or(0.0)
-                    .max(0.0)
-                    * self.zoom.max(0.05);
+                    .unwrap_or(0.0);
+                let canvas_diam = if live_diam.is_finite() && live_diam > 0.0 {
+                    live_diam
+                } else {
+                    base_diam
+                };
+                let diameter = canvas_diam.max(0.0) * self.zoom.max(0.05);
                 ResolvedCursor::Vector {
                     kind: vector_kind,
                     pos,

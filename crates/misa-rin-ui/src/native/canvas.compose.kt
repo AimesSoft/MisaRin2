@@ -148,6 +148,7 @@ internal object MisaRinCanvasBridge {
     external fun nativeRevision(): Long
     external fun nativePixelRevision(): Long
     external fun nativeOverlayRevision(): Long
+    external fun nativeLiveBrushCursorDiameter(): Float
     external fun nativeTextIsEditing(): Int
     external fun nativeTextInsert(utf8Bytes: ByteArray): Int
     external fun nativeTextSetPreedit(utf8Bytes: ByteArray, selStartUtf16: Int, selLenUtf16: Int): Int
@@ -187,6 +188,20 @@ internal object MisaRinCanvasBridge {
 
     @Volatile
     private var setRenderBackendLinked: Boolean = true
+
+    @Volatile
+    private var liveBrushCursorDiameterLinked: Boolean = true
+
+    fun liveBrushCursorDiameter(): Double {
+        if (!liveBrushCursorDiameterLinked) return 0.0
+        return try {
+            val v = nativeLiveBrushCursorDiameter().toDouble()
+            if (v.isFinite() && v > 0.0) v else 0.0
+        } catch (_: UnsatisfiedLinkError) {
+            liveBrushCursorDiameterLinked = false
+            0.0
+        }
+    }
 
     fun resetFrameClock() {
         if (!resetFrameClockLinked) return
@@ -1559,6 +1574,7 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
     var marchingPhase by remember { mutableFloatStateOf(0f) }
     var viewSize by remember { mutableStateOf(IntSize(1, 1)) }
     var hoverViewPos by remember { mutableStateOf<Offset?>(null) }
+    var liveBrushCursorDiam by remember { mutableStateOf(0.0) }
     var spacePressed by remember { mutableStateOf(false) }
 
     // Direct canvas text editing, 0.53s caret blink & transparent IME proxy state
@@ -2649,6 +2665,7 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
                                         nowMs,
                                     )
                                 }
+                                liveBrushCursorDiam = MisaRinCanvasBridge.liveBrushCursorDiameter()
                                 if (holder.syncIfNeeded(force = false)) frameCounter++
                                 if (activeTool == "text") {
                                     val tp = holder.overlay.textPreview
@@ -2908,6 +2925,7 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
                                             nowMs,
                                         )
                                     }
+                                    liveBrushCursorDiam = MisaRinCanvasBridge.liveBrushCursorDiameter()
                                     val afterTap2PixelRev = MisaRinCanvasBridge.pixelRevision()
                                     val afterTap2OverlayRev = readOverlayOrRevision()
                                     if (didInstantToolCommitOnDown(
@@ -2985,6 +3003,7 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
                                         nowMs,
                                     )
                                 }
+                                liveBrushCursorDiam = MisaRinCanvasBridge.liveBrushCursorDiameter()
                                 if (holder.syncIfNeeded(force = false)) frameCounter++
                                 primary.consume()
                                 if (!primary.pressed) {
@@ -3967,8 +3986,14 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
             }
             if (cursorCenter != null && !spacePressed) {
                 if (ov.cursorKind == "brush") {
-                    val screenDiam = if (ov.cursorDiameter.isFinite() && ov.cursorDiameter > 0.0) {
-                        (ov.cursorDiameter * z).toFloat()
+                    val polledLiveDiam = MisaRinCanvasBridge.liveBrushCursorDiameter()
+                    val effectiveDiam = when {
+                        polledLiveDiam > 0.0 -> polledLiveDiam
+                        liveBrushCursorDiam > 0.0 -> liveBrushCursorDiam
+                        else -> ov.cursorDiameter
+                    }
+                    val screenDiam = if (effectiveDiam.isFinite() && effectiveDiam > 0.0) {
+                        (effectiveDiam * z).toFloat()
                     } else {
                         1f
                     }

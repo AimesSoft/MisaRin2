@@ -22,8 +22,8 @@ use misa_rin_formats::palette::{
 };
 use misa_rin_formats::preferences::{
     AppPreferences, BucketSwallowColorLineMode, COLOR_LINE_PRESETS, LocaleOverride,
-    PREFERENCES_V45_BYTE_LEN, PREFERENCES_VERSION, PenStrokeSliderRange, SprayMode,
-    StrokePressureProfile, ThemeMode, WorkspaceLayoutPreference,
+    PREFERENCES_V45_BYTE_LEN, PREFERENCES_V48_BYTE_LEN, PREFERENCES_VERSION, PenStrokeSliderRange,
+    SprayMode, StrokePressureProfile, ThemeMode, WorkspaceLayoutPreference,
 };
 use misa_rin_formats::project_store::{ProjectStore, RecentProjectsIndex};
 use misa_rin_formats::psd_export::{export_psd_bytes, import_psd_bytes};
@@ -1175,6 +1175,7 @@ fn preferences_v45_binary_roundtrip_and_file_persistence() {
     prefs.touch_drawing_enabled = false;
     prefs.block_ui_touch_while_drawing = false;
     prefs.selection_pen_pressure_enabled = false;
+    prefs.brush_cursor_follows_pressure = false;
     prefs.bucket_antialias_level = 4;
     prefs.show_fps_overlay = true;
     prefs.pixel_grid_visible = true;
@@ -1186,14 +1187,12 @@ fn preferences_v45_binary_roundtrip_and_file_persistence() {
     prefs.sai2_layer_panel_width_split = 0.62;
 
     let bytes = prefs.encode();
-    assert_eq!(
-        bytes.len(),
-        misa_rin_formats::preferences::PREFERENCES_V47_BYTE_LEN
-    );
+    assert_eq!(bytes.len(), PREFERENCES_V48_BYTE_LEN);
     assert_eq!(bytes[0], PREFERENCES_VERSION);
 
     let decoded = AppPreferences::decode(&bytes);
     assert_eq!(decoded.selection_pen_pressure_enabled, false);
+    assert_eq!(decoded.brush_cursor_follows_pressure, false);
     assert_eq!(decoded.bucket_sample_all_layers, true);
     assert_eq!(decoded.bucket_contiguous, false);
     assert_eq!(decoded.history_limit, 128);

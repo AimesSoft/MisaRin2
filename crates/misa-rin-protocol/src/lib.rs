@@ -649,6 +649,8 @@ pub mod misarin {
         PressureCurveGamma,
         #[label(tr! { "zh-Hans" => "启用压感", "zh-Hant" => "啟用筆壓", "en" => "Enable Pressure", "ja" => "筆圧を有効化", "ko" => "필압 사용" })]
         EnablePressure,
+        #[label(tr! { "zh-Hans" => "画笔光标跟随压感", "zh-Hant" => "畫筆游標跟隨筆壓", "en" => "Brush Cursor Follows Pressure", "ja" => "ブラシカーソルが筆圧に追従", "ko" => "브러시 커서 필압 추종" })]
+        BrushCursorFollowsPressure,
         #[label(tr! { "zh-Hans" => "允许手指触控绘制", "zh-Hant" => "允許手指觸控繪製", "en" => "Finger Touch Drawing", "ja" => "指での描画を許可", "ko" => "손가락 터치 그리기" })]
         FingerTouchDrawing,
         #[label(tr! { "zh-Hans" => "作画时屏蔽界面触控", "zh-Hant" => "作畫時屏蔽介面觸控", "en" => "Block UI Touch While Drawing", "ja" => "描画中UIタッチ無効", "ko" => "그리기 중 UI 터치 차단" })]
@@ -1341,6 +1343,7 @@ pub mod misarin {
         pub streamline_pct: i64,
         pub stylus_pressure_enabled: bool,
         pub stylus_pressure_curve: f64,
+        pub brush_cursor_follows_pressure: bool,
         pub touch_drawing_enabled: bool,
         pub block_ui_touch_while_drawing: bool,
         pub simulate_pressure: bool,
@@ -3854,6 +3857,10 @@ pub mod misarin {
         #[idempotent]
         fn set_selection_pen_pressure_enabled(&mut self, enabled: bool)
         -> Result<(), CommandError>;
+        /// Toggle whether the brush cursor ring follows the live pressure-driven
+        /// brush diameter during a stroke (off keeps the fixed maximum diameter).
+        #[idempotent]
+        fn set_brush_cursor_follows_pressure(&mut self, enabled: bool) -> Result<(), CommandError>;
         /// Set whether layer move crops pixels pushed outside canvas bounds.
         #[idempotent]
         fn set_layer_adjust_crop_outside(&mut self, crop: bool) -> Result<(), CommandError>;

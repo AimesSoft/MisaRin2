@@ -1595,8 +1595,14 @@ impl CanvasState {
         };
         if ov.cursor_kind == "brush" {
             let z = self.zoom.max(0.05);
-            let screen_diam = if ov.cursor_diameter.is_finite() && ov.cursor_diameter > 0.0 {
-                ov.cursor_diameter * z
+            let live_diam = native_bridge::live_brush_cursor_diameter() as f64;
+            let eff_diam = if live_diam.is_finite() && live_diam > 0.0 {
+                live_diam
+            } else {
+                ov.cursor_diameter
+            };
+            let screen_diam = if eff_diam.is_finite() && eff_diam > 0.0 {
+                eff_diam * z
             } else {
                 1.0
             };
@@ -2384,9 +2390,14 @@ impl CanvasState {
         if let Some((vx, vy)) = self.cursor_view_pos(ov, vw, vh) {
             if !self.view_panning && !self.view_rotating && !self.space_pressed {
                 if ov.cursor_kind == "brush" {
-                    let screen_diam = if ov.cursor_diameter.is_finite() && ov.cursor_diameter > 0.0
-                    {
-                        ov.cursor_diameter * z
+                    let live_diam = native_bridge::live_brush_cursor_diameter() as f64;
+                    let eff_diam = if live_diam.is_finite() && live_diam > 0.0 {
+                        live_diam
+                    } else {
+                        ov.cursor_diameter
+                    };
+                    let screen_diam = if eff_diam.is_finite() && eff_diam > 0.0 {
+                        eff_diam * z
                     } else {
                         1.0
                     };

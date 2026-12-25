@@ -9860,6 +9860,7 @@ impl CoreState {
             self.bridge_mutated = true;
         }
         crate::native_bridge::sync_freehand_stroke_active_flag(self.is_freehand_stroke_active());
+        crate::native_bridge::sync_live_brush_cursor_diameter(self.live_brush_cursor_diameter());
         (changed, should_wake_ui, overlay_changed)
     }
 
@@ -12184,6 +12185,7 @@ impl CoreState {
                                 let base_r = (self.prefs.spray_stroke_width * 0.5).max(0.5);
                                 let (r, opacity) =
                                     Self::spray_smudge_params_for_pressure(base_r, eff_p);
+                                session.last_radius = r as f32;
                                 self.draw_spray_particles_sym(
                                     &layer_id,
                                     vec![pos.x as f32, pos.y as f32, r as f32, opacity],
@@ -12194,6 +12196,9 @@ impl CoreState {
                             }
                             SprayMode::Splatter => {
                                 let base_rgba = crate::document::argb_to_rgba_arr(primary_color);
+                                session.last_radius =
+                                    session.spray_engine.settings().radius_for_pressure(eff_p)
+                                        as f32;
                                 let count = Self::spray_splatter_count_for_pressure(24, eff_p);
                                 let particles = session
                                     .spray_engine
@@ -12225,6 +12230,27 @@ impl CoreState {
                         session.last_mapped_pressure = eff_p;
                         session.smoothed_stylus_pressure =
                             session.pressure_source.enabled().then_some(eff_p);
+                        session.last_radius = match tool {
+                            CanvasTool::Smudge => {
+                                let base_r = (self.prefs.smudge_stroke_width * 0.5).max(2.0);
+                                Self::smudge_params_for_pressure(
+                                    base_r,
+                                    self.prefs.smudge_strength,
+                                    eff_p,
+                                )
+                                .0 as f32
+                            }
+                            _ => {
+                                let base_r = (self.prefs.liquify_stroke_width * 0.5).max(2.0);
+                                Self::liquify_params_for_pressure(
+                                    base_r,
+                                    self.prefs.liquify_strength,
+                                    self.prefs.liquify_mix,
+                                    eff_p,
+                                )
+                                .0 as f32
+                            }
+                        };
                     }
                     _ => {}
                 }
@@ -13055,6 +13081,7 @@ impl CoreState {
                         let base_r = (self.prefs.spray_stroke_width * 0.5).max(0.5);
                         let (curr_r, curr_opacity) =
                             Self::spray_smudge_params_for_pressure(base_r, curr_p);
+                        session.last_radius = curr_r as f32;
                         let spacing = (curr_r * 0.28).clamp(0.45, (curr_r * 0.55).max(0.45));
                         let prev = session.last_point;
                         let delta = pos.sub(prev);
@@ -13106,6 +13133,7 @@ impl CoreState {
                     SprayMode::Splatter => {
                         let base_r = (self.prefs.spray_stroke_width * 0.5).max(2.0);
                         let eff_r = session.spray_engine.settings().radius_for_pressure(curr_p);
+                        session.last_radius = eff_r as f32;
                         let dist = pos.distance(session.last_point);
                         let step_dist = (eff_r.min(base_r) * 0.18).max(4.0);
                         session.stroke_residual += dist;
@@ -13161,6 +13189,7 @@ impl CoreState {
                 let base_strength = self.prefs.smudge_strength;
                 let (curr_r, curr_strength) =
                     Self::smudge_params_for_pressure(base_r, base_strength, curr_p);
+                session.last_radius = curr_r as f32;
                 let softness = self.prefs.smudge_softness;
                 let prev = session.last_point;
                 let delta = pos.sub(prev);
@@ -13216,6 +13245,7 @@ impl CoreState {
                 let base_mix = self.prefs.liquify_mix;
                 let (curr_r, curr_strength, _) =
                     Self::liquify_params_for_pressure(base_r, base_strength, base_mix, curr_p);
+                session.last_radius = curr_r as f32;
                 let prev = session.last_point;
                 let delta = pos.sub(prev);
                 let dist = delta.length();
@@ -16268,7 +16298,7 @@ impl CoreState {
         };
 
         let active_tool_str = Self::active_tool_id(&self.active_tool);
-        let (cursor_center, cursor_diameter, resizing) = self.brush_cursor();
+        let (cursor_center, cursor_diameter, resizing) = self.static_brush_cursor();
         let cursor_kind_str = if resizing {
             "brush"
         } else {
@@ -18188,6 +18218,7 @@ impl CoreState {
             streamline_pct: ratio_to_pct(streamline_strength),
             stylus_pressure_enabled: self.prefs.stylus_pressure_enabled,
             stylus_pressure_curve: self.prefs.stylus_pressure_curve,
+            brush_cursor_follows_pressure: self.prefs.brush_cursor_follows_pressure,
             touch_drawing_enabled: self.prefs.touch_drawing_enabled,
             block_ui_touch_while_drawing: self.prefs.block_ui_touch_while_drawing,
             simulate_pressure: self.appearance_tuning.feature_virtual_pressure

@@ -764,6 +764,7 @@ pub fn preferences_search_results(
                             PreferenceItemId::PressureLab => { pref_row_pressure_lab(app: app) }
                             PreferenceItemId::PressureCurveGamma => { pref_row_pressure_gamma(app: app) }
                             PreferenceItemId::EnablePressure => { pref_row_enable_pressure(app: app) }
+                            PreferenceItemId::BrushCursorFollowsPressure => { pref_row_brush_cursor_follows_pressure(app: app) }
                             PreferenceItemId::FingerTouchDrawing => { pref_row_touch_drawing(app: app) }
                             PreferenceItemId::BlockUiTouchWhileDrawing => { pref_row_block_ui_touch_while_drawing(app: app) }
                             PreferenceItemId::SimulatePressure => { pref_row_simulate_pressure(app: app) }
@@ -2461,6 +2462,45 @@ pub fn pref_row_enable_pressure(app: misarin::Client) -> impl View {
 }
 
 #[component]
+pub fn pref_row_brush_cursor_follows_pressure(app: misarin::Client) -> impl View {
+    ui! {
+        Row(gap: 16, padding_y: 8, align: center) {
+            Stack(width: 156, align: leading) {
+                Row(gap: 8, align: center) {
+                    if app.preferences.highlighted_item == PreferenceItemId::BrushCursorFollowsPressure {
+                        Stack(variant: active_accent_line, width: 3, height: 18) {}
+                        Text(
+                            content: tr! { "zh-Hans" => "画笔光标跟随压感", "zh-Hant" => "畫筆游標跟隨筆壓", "en" => "Brush Cursor Follows Pressure", "ja" => "ブラシカーソルが筆圧に追従", "ko" => "브러시 커서 필압 추종" },
+                            bold: true,
+                            color: accent,
+                            lines: 1,
+                        )
+                    } else {
+                        Text(
+                            content: tr! { "zh-Hans" => "画笔光标跟随压感", "zh-Hant" => "畫筆游標跟隨筆壓", "en" => "Brush Cursor Follows Pressure", "ja" => "ブラシカーソルが筆圧に追従", "ko" => "브러시 커서 필압 추종" },
+                            lines: 1,
+                        )
+                    }
+                }
+            }
+            Switch(
+                id: pref_cursor_follows_pressure,
+                label: tr! {
+                    "zh-Hans" => "画笔光标跟随压感",
+                    "zh-Hant" => "畫筆游標跟隨筆壓",
+                    "en" => "Brush Cursor Follows Pressure",
+                    "ja" => "ブラシカーソルが筆圧に追従",
+                    "ko" => "브러시 커서 필압 추종"
+                },
+                label_hidden: true,
+                checked: app.tools.brush_cursor_follows_pressure,
+            ) => app.set_brush_cursor_follows_pressure(app.tools.brush_cursor_follows_pressure)
+            Spacer
+        }
+    }
+}
+
+#[component]
 pub fn pref_row_touch_drawing(app: misarin::Client) -> impl View {
     ui! {
         Row(gap: 16, padding_y: 8, align: center) {
@@ -2666,6 +2706,8 @@ pub fn preferences_brush_stylus_tab(app: misarin::Client) -> impl View {
             pref_row_pressure_gamma(app: app)
             Divider
             pref_row_enable_pressure(app: app)
+            Divider
+            pref_row_brush_cursor_follows_pressure(app: app)
             Divider
             pref_row_touch_drawing(app: app)
             Divider

@@ -1,4 +1,4 @@
-//! `app_preferences.rinconfig` v47 二进制偏好设置完整持久化（77 字节精确布局，向后兼容 v1–v47）。
+//! `app_preferences.rinconfig` v48 二进制偏好设置完整持久化（78 字节精确布局，向后兼容 v1–v48）。
 //!
 //! 对照原 Dart `lib/app/preferences/{app_preferences.dart, app_preferences_defaults.dart,
 //! app_preferences_models.dart, app_preferences_codec.dart, app_preferences_loader.dart,
@@ -21,13 +21,15 @@ pub const PREFERENCES_FILE_NAME: &str = "app_preferences.rinconfig";
 /// 外观调优伴生 JSON 文件名（独立于 v45 75 字节二进制布局）。
 pub const APPEARANCE_TUNING_FILE_NAME: &str = "appearance_tuning.json";
 /// 当前偏好设置二进制格式版本。
-pub const PREFERENCES_VERSION: u8 = 47;
+pub const PREFERENCES_VERSION: u8 = 48;
 /// v45 编码后的固定字节长度（历史兼容常量）。
 pub const PREFERENCES_V45_BYTE_LEN: usize = 75;
 /// v46 编码后的固定字节长度（历史兼容常量）。
 pub const PREFERENCES_V46_BYTE_LEN: usize = 76;
-/// v47 编码后的固定字节长度。
+/// v47 编码后的固定字节长度（历史兼容常量）。
 pub const PREFERENCES_V47_BYTE_LEN: usize = 77;
+/// v48 编码后的固定字节长度。
+pub const PREFERENCES_V48_BYTE_LEN: usize = 78;
 
 /// 深色主题明度预设（100% 纯中性无彩色 R=G=B）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
@@ -525,7 +527,11 @@ fn default_selection_pen_pressure_enabled() -> bool {
     true
 }
 
-/// MisaRin2 完整应用偏好设置（v47 全字段）。
+fn default_brush_cursor_follows_pressure() -> bool {
+    true
+}
+
+/// MisaRin2 完整应用偏好设置（v48 全字段）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AppPreferences {
     pub bucket_sample_all_layers: bool,
@@ -582,6 +588,9 @@ pub struct AppPreferences {
     pub block_ui_touch_while_drawing: bool,
     #[serde(default = "default_selection_pen_pressure_enabled")]
     pub selection_pen_pressure_enabled: bool,
+    /// 绘画时画笔光标环跟随实时有效笔刷直径（关闭后固定显示最大直径）。
+    #[serde(default = "default_brush_cursor_follows_pressure")]
+    pub brush_cursor_follows_pressure: bool,
     pub bucket_antialias_level: u8,
     pub show_fps_overlay: bool,
     pub pixel_grid_visible: bool,
@@ -645,6 +654,7 @@ impl Default for AppPreferences {
             touch_drawing_enabled: true,
             block_ui_touch_while_drawing: true,
             selection_pen_pressure_enabled: true,
+            brush_cursor_follows_pressure: true,
             bucket_antialias_level: 0,
             show_fps_overlay: false,
             pixel_grid_visible: false,
@@ -846,12 +856,13 @@ impl AppPreferences {
             encode_ratio_byte(p.smudge_softness), // 74
             u8::from(p.block_ui_touch_while_drawing), // 75
             u8::from(p.selection_pen_pressure_enabled), // 76
+            u8::from(p.brush_cursor_follows_pressure), // 77
         ];
-        debug_assert_eq!(out.len(), PREFERENCES_V47_BYTE_LEN);
+        debug_assert_eq!(out.len(), PREFERENCES_V48_BYTE_LEN);
         out
     }
 
-    /// 解码 `.rinconfig`（兼容 v1–v47，损坏或空文件返回默认值）。
+    /// 解码 `.rinconfig`（兼容 v1–v48，损坏或空文件返回默认值）。
     pub fn decode(bytes: &[u8]) -> Self {
         if bytes.is_empty() {
             return Self::default();
@@ -1028,6 +1039,9 @@ impl AppPreferences {
                         }
                         if version >= 47 && bytes.len() >= 77 {
                             prefs.selection_pen_pressure_enabled = bytes[76] != 0;
+                        }
+                        if version >= 48 && bytes.len() >= 78 {
+                            prefs.brush_cursor_follows_pressure = bytes[77] != 0;
                         }
                     } else if version >= 25 && bytes.len() >= 37 {
                         prefs.spray_mode = SprayMode::from_u8(bytes[36]);
@@ -1332,17 +1346,23 @@ mod appearance_tuning_tests {
         assert_eq!(loaded.dark_tone, DarkThemeTone::SoftNeutral);
         assert!((loaded.dark_brightness - 0.84).abs() < 1e-9);
 
-        // v47 binary layout remains strictly 77 bytes.
+        // v48 binary layout remains strictly 78 bytes.
         let mut prefs = AppPreferences::default();
         assert!(prefs.selection_pen_pressure_enabled);
+        assert!(prefs.brush_cursor_follows_pressure);
         let encoded_default = prefs.encode();
-        assert_eq!(encoded_default.len(), PREFERENCES_V47_BYTE_LEN);
+        assert_eq!(encoded_default.len(), PREFERENCES_V48_BYTE_LEN);
         prefs.selection_pen_pressure_enabled = false;
+        prefs.brush_cursor_follows_pressure = false;
         let decoded_off = AppPreferences::decode(&prefs.encode());
         assert!(!decoded_off.selection_pen_pressure_enabled);
+        assert!(!decoded_off.brush_cursor_follows_pressure);
         let mut legacy_v46 = encoded_default[..PREFERENCES_V46_BYTE_LEN].to_vec();
         legacy_v46[0] = 46;
         assert!(AppPreferences::decode(&legacy_v46).selection_pen_pressure_enabled);
+        let mut legacy_v47 = encoded_default[..PREFERENCES_V47_BYTE_LEN].to_vec();
+        legacy_v47[0] = 47;
+        assert!(AppPreferences::decode(&legacy_v47).brush_cursor_follows_pressure);
 
         // Corrupted JSON falls back cleanly to Scheme B defaults.
         let json_path = AppearanceTuning::companion_path_for(&prefs_path);

@@ -284,6 +284,19 @@ const SETTING_CATALOG: &[SettingCatalogEntry] = &[
         keywords: "压感 筆壓 数位板 手写笔 开关 enable stylus pen pressure tablet",
     },
     SettingCatalogEntry {
+        id: "brush.cursor_follows_pressure",
+        item: PreferenceItemId::BrushCursorFollowsPressure,
+        tab: PreferencesTab::BrushStylus,
+        titles: [
+            "画笔光标跟随压感",
+            "畫筆游標跟隨筆壓",
+            "Brush Cursor Follows Pressure",
+            "ブラシカーソルが筆圧に追従",
+            "브러시 커서 필압 추종",
+        ],
+        keywords: "光标 游標 笔刷 筆刷 笔尖 笔压 筆壓 直径 直徑 大小 压力 壓感 跟随 跟隨 实时 即時 圆环 圓環 cursor brush outline ring diameter size pressure follow live",
+    },
+    SettingCatalogEntry {
         id: "brush.touch_drawing",
         item: PreferenceItemId::FingerTouchDrawing,
         tab: PreferencesTab::BrushStylus,
@@ -891,6 +904,31 @@ mod tests {
                 res.setting_hits.iter().map(|h| &h.id).collect::<Vec<_>>()
             );
             assert_eq!(hit.unwrap().tab, PreferencesTab::StorageDiagnostics);
+        }
+    }
+
+    #[test]
+    fn searches_brush_cursor_follows_pressure_across_locales_and_keywords() {
+        let profile = ShortcutProfile::default();
+        for (locale, query) in [
+            ("zh-Hans", "光标跟随压感"),
+            ("zh-Hans", "画笔光标"),
+            ("en", "cursor"),
+            ("en", "brush outline"),
+            ("ja", "筆圧に追従"),
+            ("ko", "필압 추종"),
+        ] {
+            let res = search_preferences(locale, query, &profile);
+            let hit = res
+                .setting_hits
+                .iter()
+                .find(|h| h.item == PreferenceItemId::BrushCursorFollowsPressure);
+            assert!(
+                hit.is_some(),
+                "searching ({locale}, {query:?}) should hit BrushCursorFollowsPressure, got: {:?}",
+                res.setting_hits.iter().map(|h| &h.id).collect::<Vec<_>>()
+            );
+            assert_eq!(hit.unwrap().tab, PreferencesTab::BrushStylus);
         }
     }
 }

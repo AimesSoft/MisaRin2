@@ -2772,6 +2772,7 @@ impl misarin::Commands for MisaRinEngine {
             if core.prefs.brush_cursor_follows_pressure != enabled {
                 core.prefs.brush_cursor_follows_pressure = enabled;
                 core.save_preferences_best_effort();
+                native_bridge::sync_live_brush_cursor_diameter(core.live_brush_cursor_diameter());
                 native_bridge::bump_overlay_revision();
                 native_bridge::bump_revision();
             }

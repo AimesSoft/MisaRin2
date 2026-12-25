@@ -9561,7 +9561,6 @@ impl CoreState {
         }
 
         let prev_overlay_rev = self.active_doc().overlay_revision;
-        let prev_cursor_diameter = self.visible_brush_diameter();
         let prev_guard_gen = self.text_layer_guard_gen;
         let prev_actions_rev = self.actions.mutation_revision;
         let prev_history_rev = self.active_doc().history_revision;
@@ -9852,16 +9851,16 @@ impl CoreState {
             _ => false,
         };
         let doc_overlay_bumped = self.active_doc().overlay_revision != prev_overlay_rev;
-        let cursor_diameter_changed = self.visible_brush_diameter() != prev_cursor_diameter;
-        let overlay_changed = (if is_pure_paint_tool || is_viewport_tool {
+        let overlay_changed = if is_pure_paint_tool || is_viewport_tool {
             doc_overlay_bumped
         } else {
             changed && (kind != POINTER_MOVE || is_overlay_tool || doc_overlay_bumped)
-        }) || cursor_diameter_changed;
+        };
         if should_wake_ui {
             self.bridge_mutated = true;
         }
         crate::native_bridge::sync_freehand_stroke_active_flag(self.is_freehand_stroke_active());
+        crate::native_bridge::sync_live_brush_cursor_diameter(self.live_brush_cursor_diameter());
         (changed, should_wake_ui, overlay_changed)
     }
 
@@ -16299,7 +16298,7 @@ impl CoreState {
         };
 
         let active_tool_str = Self::active_tool_id(&self.active_tool);
-        let (cursor_center, cursor_diameter, resizing) = self.brush_cursor();
+        let (cursor_center, cursor_diameter, resizing) = self.static_brush_cursor();
         let cursor_kind_str = if resizing {
             "brush"
         } else {

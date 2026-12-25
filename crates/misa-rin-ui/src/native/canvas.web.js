@@ -1294,7 +1294,15 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
     ) {
       const kind = ov.cursor_kind || ov.cursor?.kind || "brush";
       if (kind === "brush") {
-        const rawDiam = Number(ov.cursor?.diameter);
+        const bridge = getBridge();
+        const liveDiam =
+          bridge && typeof bridge.liveBrushCursorDiameter === "function"
+            ? Number(bridge.liveBrushCursorDiameter())
+            : 0;
+        const rawDiam =
+          Number.isFinite(liveDiam) && liveDiam > 0
+            ? liveDiam
+            : Number(ov.cursor?.diameter);
         const z = Math.max(0.05, state.zoom);
         const screenDiam = Number.isFinite(rawDiam) && rawDiam > 0 ? rawDiam * z : 1;
         const rad = Math.max(0.5, screenDiam * 0.5);
@@ -3260,31 +3268,43 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
     timestampMs
   ) {
     const rot = Number.isFinite(barrelRotationDeg) ? barrelRotationDeg : 0;
-    if (typeof bridge.pointerEventExt === "function") {
-      return bridge.pointerEventExt(
-        kind,
-        x,
-        y,
-        pressure,
-        tiltX,
-        tiltY,
-        rot,
-        deviceType,
-        modifiers,
-        timestampMs
-      );
+    const prevLiveDiam =
+      typeof bridge.liveBrushCursorDiameter === "function"
+        ? Number(bridge.liveBrushCursorDiameter())
+        : 0;
+    const res =
+      typeof bridge.pointerEventExt === "function"
+        ? bridge.pointerEventExt(
+            kind,
+            x,
+            y,
+            pressure,
+            tiltX,
+            tiltY,
+            rot,
+            deviceType,
+            modifiers,
+            timestampMs
+          )
+        : bridge.pointerEvent(
+            kind,
+            x,
+            y,
+            pressure,
+            tiltX,
+            tiltY,
+            deviceType,
+            modifiers,
+            timestampMs
+          );
+    const nextLiveDiam =
+      typeof bridge.liveBrushCursorDiameter === "function"
+        ? Number(bridge.liveBrushCursorDiameter())
+        : 0;
+    if (nextLiveDiam !== prevLiveDiam) {
+      updateCompositorCursorAndHairlines();
     }
-    return bridge.pointerEvent(
-      kind,
-      x,
-      y,
-      pressure,
-      tiltX,
-      tiltY,
-      deviceType,
-      modifiers,
-      timestampMs
-    );
+    return res;
   }
 
   const isIPadOS =

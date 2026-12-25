@@ -101,6 +101,7 @@ uint64_t misarin_bridge_pixel_revision();
 uint64_t misarin_bridge_overlay_revision();
 uint32_t misarin_bridge_dark_canvas_bg_rgb();
 uint32_t misarin_bridge_dark_ruler_bg_rgb();
+float misarin_bridge_live_brush_cursor_diameter();
 uint64_t misarin_bridge_viewport_revision();
 int32_t misarin_bridge_read_viewport(MisarinBridgeViewport* out_vp);
 uint32_t misarin_bridge_frame_tick(double timestamp_ms);
@@ -1796,8 +1797,12 @@ public:
                     center = CanvasToView(m_overlayCursorCanvasX, m_overlayCursorCanvasY, vw, vh);
                 }
                 if (m_cursorKind == QStringLiteral("brush")) {
-                    double screenDiam = (std::isfinite(m_cursorDiameter) && m_cursorDiameter > 0.0)
-                        ? (m_cursorDiameter * z) : 1.0;
+                    float liveDiam = misarin_bridge_live_brush_cursor_diameter();
+                    double effDiam = (std::isfinite(liveDiam) && liveDiam > 0.0f)
+                        ? static_cast<double>(liveDiam)
+                        : m_cursorDiameter;
+                    double screenDiam = (std::isfinite(effDiam) && effDiam > 0.0)
+                        ? (effDiam * z) : 1.0;
                     double radius = std::max(0.5, screenDiam * 0.5);
                     double outerR = radius + 1.0;
                     double innerR = std::max(radius - 1.0, 0.0);
@@ -4101,7 +4106,10 @@ private:
             m_overlayCursorVisible = cur.value(QLatin1String("visible")).toBool(false);
             m_overlayCursorCanvasX = cur.value(QLatin1String("x")).toDouble(m_overlayCursorCanvasX);
             m_overlayCursorCanvasY = cur.value(QLatin1String("y")).toDouble(m_overlayCursorCanvasY);
-            m_cursorDiameter = std::max(0.5, cur.value(QLatin1String("diameter")).toDouble(m_cursorDiameter));
+            double parsedDiam = cur.value(QLatin1String("diameter")).toDouble(m_cursorDiameter);
+            if (std::isfinite(parsedDiam) && parsedDiam > 0.0) {
+                m_cursorDiameter = parsedDiam;
+            }
             if (m_cursorKind.isEmpty()) {
                 m_cursorKind = cur.value(QLatin1String("kind")).toString(QStringLiteral("brush"));
             }
@@ -4694,8 +4702,12 @@ private:
                 center = CanvasToView(m_overlayCursorCanvasX, m_overlayCursorCanvasY, vw, vh);
             }
             if (m_cursorKind == QStringLiteral("brush")) {
-                double screenDiam = (std::isfinite(m_cursorDiameter) && m_cursorDiameter > 0.0)
-                    ? (m_cursorDiameter * z) : 1.0;
+                float liveDiam = misarin_bridge_live_brush_cursor_diameter();
+                double effDiam = (std::isfinite(liveDiam) && liveDiam > 0.0f)
+                    ? static_cast<double>(liveDiam)
+                    : m_cursorDiameter;
+                double screenDiam = (std::isfinite(effDiam) && effDiam > 0.0)
+                    ? (effDiam * z) : 1.0;
                 double radius = std::max(0.5, screenDiam * 0.5);
                 double outerR = radius + 1.0;
                 double innerR = std::max(radius - 1.0, 0.0);
@@ -4937,10 +4949,12 @@ private:
             m_hasLastStrokeCanvasPos = false;
         }
 
+        float prevLiveDiam = misarin_bridge_live_brush_cursor_diameter();
         int32_t changed = misarin_bridge_pointer_event_ext(
             kind, cx, cy, pressure, tiltX, tiltY, barrelRotDeg, devType, mods, tsMs
         );
-        if (changed != 0 || (kind == kPtrHover && hoverMoved)) {
+        float nextLiveDiam = misarin_bridge_live_brush_cursor_diameter();
+        if (changed != 0 || (kind == kPtrHover && hoverMoved) || nextLiveDiam != prevLiveDiam) {
             m_renderDirty = true;
             RequestFrame();
         }

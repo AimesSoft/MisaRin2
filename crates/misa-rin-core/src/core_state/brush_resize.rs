@@ -130,11 +130,38 @@ impl CoreState {
         if !self.prefs.brush_cursor_follows_pressure {
             return Some(base);
         }
-        let radius = session.last_radius as f64;
-        if radius.is_finite() && radius > 0.0 {
-            Some((radius * 2.0).min(base))
+        let diameter = session.last_radius as f64 * 2.0;
+        if diameter.is_finite() && diameter > 0.0 {
+            Some(diameter.clamp(0.04, 8192.0))
         } else {
             Some(base)
+        }
+    }
+
+    /// Live pressure-tracked brush cursor diameter pushed over the lock-free
+    /// zero-allocation native bridge channel while a freehand stroke is active.
+    /// Returns `None` outside an active stroke, when pressure-following is
+    /// disabled, or during an Alt-drag resize so hosts fall back to the static
+    /// `overlay.cursor.diameter`.
+    pub(crate) fn live_brush_cursor_diameter(&self) -> Option<f64> {
+        if self.brush_resize.is_some() || !self.prefs.brush_cursor_follows_pressure {
+            return None;
+        }
+        self.active_stroke_cursor_diameter()
+    }
+
+    /// Static brush cursor state serialized into `overlay.cursor`. Never carries
+    /// transient mid-stroke pressure diameters so `overlay_json` stays clean and
+    /// unpolluted even if an unrelated overlay update occurs mid-stroke.
+    pub(crate) fn static_brush_cursor(&self) -> (Point2, f64, bool) {
+        if let Some(drag) = &self.brush_resize {
+            (drag.center, self.tool_diameter(&drag.tool), true)
+        } else {
+            (
+                Point2::new(self.hover_x, self.hover_y),
+                self.tool_diameter(&self.active_tool),
+                false,
+            )
         }
     }
 
@@ -142,7 +169,7 @@ impl CoreState {
     /// draws its own indicator even when the regular brush cursor is hidden.
     pub(crate) fn visible_brush_diameter(&self) -> Option<f64> {
         if self.brush_resize.is_some() {
-            return Some(self.brush_cursor().1);
+            return Some(self.static_brush_cursor().1);
         }
         if self.hover_active
             && Self::cursor_kind_id(
@@ -150,7 +177,7 @@ impl CoreState {
                 self.active_doc().free_transform.is_some(),
             ) == "brush"
         {
-            Some(self.brush_cursor().1)
+            Some(self.static_brush_cursor().1)
         } else {
             None
         }
@@ -332,26 +359,42 @@ mod tests {
                     .as_ref()
                     .expect("active stroke session");
                 assert!(session.is_freehand_paint);
-                let expected = (session.last_radius as f64 * 2.0).min(base);
+                let expected = (session.last_radius as f64 * 2.0).clamp(0.04, 8192.0);
                 let diameter = core.brush_cursor().1;
                 assert!(
                     (diameter - expected).abs() < 1e-6,
                     "cursor {diameter} should match active dab diameter {expected}"
                 );
-                assert_eq!(core.visible_brush_diameter(), Some(diameter));
-                assert!((overlay_diameter(core) - diameter).abs() < 1e-9);
+                assert_eq!(core.live_brush_cursor_diameter(), Some(diameter));
+                // Static overlay JSON stays at the base diameter while live pressure travels over the atomic bridge.
+                assert!((overlay_diameter(core) - base).abs() < 1e-9);
+                assert_eq!(core.visible_brush_diameter(), Some(base));
                 if pressure < 1.0 {
                     assert!(diameter < base, "light pressure should shrink the ring");
                 }
             }
             let light_pressure = core.brush_cursor().1;
 
-            // Opting out keeps the ring at the fixed maximum diameter mid-stroke.
+            // Opting out keeps the ring at the fixed maximum diameter mid-stroke and disables the live override.
             core.prefs.brush_cursor_follows_pressure = false;
             assert_eq!(core.brush_cursor().1, base);
+            assert_eq!(core.live_brush_cursor_diameter(), None);
             assert!((overlay_diameter(core) - base).abs() < 1e-9);
             core.prefs.brush_cursor_follows_pressure = true;
             assert!(core.brush_cursor().1 < base);
+            assert_eq!(
+                core.live_brush_cursor_diameter(),
+                Some(core.brush_cursor().1)
+            );
+
+            // Dynamic radii exceeding the base size are reported faithfully without clamping down to `base`.
+            core.active_doc_mut()
+                .active_stroke
+                .as_mut()
+                .unwrap()
+                .last_radius = 24.0;
+            assert!((core.brush_cursor().1 - 48.0).abs() < 1e-6);
+            assert_eq!(core.live_brush_cursor_diameter(), Some(48.0));
 
             core.handle_pointer_event(
                 POINTER_UP,
@@ -366,6 +409,7 @@ mod tests {
             );
             assert!(core.active_doc().active_stroke.is_none());
             assert_eq!(core.brush_cursor().1, base);
+            assert_eq!(core.live_brush_cursor_diameter(), None);
             assert_eq!(core.visible_brush_diameter(), Some(base));
             assert_ne!(light_pressure, base);
         });
@@ -413,9 +457,10 @@ mod tests {
                 20.0,
             );
             let session = core.active_doc().active_stroke.as_ref().unwrap();
-            let expected = (session.last_radius as f64 * 2.0).min(40.0);
+            let expected = (session.last_radius as f64 * 2.0).clamp(0.04, 8192.0);
             let diameter = core.brush_cursor().1;
             assert!((diameter - expected).abs() < 1e-6);
+            assert_eq!(core.live_brush_cursor_diameter(), Some(diameter));
             assert!(diameter < 40.0);
             core.handle_pointer_event(
                 POINTER_UP,
@@ -470,9 +515,10 @@ mod tests {
             );
             let session = core.active_doc().active_stroke.as_ref().unwrap();
             assert!(session.is_freehand_paint);
-            let expected = (session.last_radius as f64 * 2.0).min(20.0);
+            let expected = (session.last_radius as f64 * 2.0).clamp(0.04, 8192.0);
             let diameter = core.brush_cursor().1;
             assert!((diameter - expected).abs() < 1e-6);
+            assert_eq!(core.live_brush_cursor_diameter(), Some(diameter));
             assert!(diameter < 20.0);
             core.handle_pointer_event(
                 POINTER_UP,

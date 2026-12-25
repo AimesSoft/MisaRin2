@@ -82,6 +82,9 @@ static LIVE_CPU_X10: AtomicU32 = AtomicU32::new(0);
 // Platform + native presentation backend reported by the active canvas surface.
 static RENDER_BACKEND_INFO: OnceLock<RwLock<(String, String)>> = OnceLock::new();
 static RENDER_BACKEND_GENERATION: AtomicU64 = AtomicU64::new(0);
+// Lock-free live brush cursor diameter (f32::to_bits) pushed while a freehand stroke is active.
+// 0.0 (bits == 0) means no live override; native renderers fall back to `overlay.cursor.diameter`.
+static LIVE_BRUSH_CURSOR_DIAMETER_BITS: AtomicU32 = AtomicU32::new(0);
 // Input and undo commit synchronously. Coalesce UI notifications at the
 // display boundary so a pen-up cannot start a layout pass just before vsync.
 const FRAME_SIZE: u32 = 1;
@@ -234,6 +237,7 @@ pub fn register_core(core: Arc<Mutex<CoreState>>) {
     sync_text_editing_flag_value(text_editing);
     sync_scene3d_camera_dragging_flag(false);
     sync_freehand_stroke_active_flag(false);
+    sync_live_brush_cursor_diameter(None);
     set_has_live_canvas_ref(has_live_ref);
     GESTURE_UI_SYNC_NEEDED.store(false, Ordering::Release);
     #[cfg(test)]
@@ -297,6 +301,25 @@ pub(crate) fn sync_freehand_stroke_active_flag(active: bool) {
 #[inline]
 pub fn is_freehand_stroke_active() -> bool {
     FREEHAND_STROKE_ACTIVE.load(Ordering::Acquire)
+}
+
+/// Lock-free update of the active freehand stroke's live brush cursor diameter (canvas px).
+/// Pass `None` outside an active pressure-tracking stroke to restore static `overlay.cursor.diameter`.
+#[inline]
+pub(crate) fn sync_live_brush_cursor_diameter(diameter: Option<f64>) {
+    let bits = match diameter {
+        Some(d) if d.is_finite() && d > 0.0 => (d as f32).to_bits(),
+        _ => 0,
+    };
+    LIVE_BRUSH_CURSOR_DIAMETER_BITS.store(bits, Ordering::Release);
+}
+
+/// Lock-free read of the live brush cursor diameter (canvas px) for the active freehand stroke.
+/// Returns `0.0` when no live override is active (hosts fall back to `overlay.cursor.diameter`).
+#[inline]
+pub fn live_brush_cursor_diameter() -> f32 {
+    let v = f32::from_bits(LIVE_BRUSH_CURSOR_DIAMETER_BITS.load(Ordering::Acquire));
+    if v.is_finite() && v > 0.0 { v } else { 0.0 }
 }
 
 /// Synchronize the lock-free darkroom canvas & ruler RGB caches from `dark_brightness`.
@@ -523,6 +546,11 @@ pub(crate) fn frame_interval_tenths_ms(us: u32) -> u32 {
 
 pub(crate) fn request_brush_size_frame() {
     FRAME_REQUESTS.fetch_or(FRAME_SIZE, Ordering::Release);
+}
+
+/// Returns whether a completed stroke UI wake is currently deferred behind `FRAME_STROKE`.
+pub fn has_pending_stroke_frame_request() -> bool {
+    FRAME_REQUESTS.load(Ordering::Acquire) & FRAME_STROKE != 0
 }
 
 fn take_frame_requests() -> bool {
@@ -796,6 +824,7 @@ pub fn dispatch_pointer_event_pencil(
             guard.scene3d_camera_drag.is_some() || guard.scene3d_gizmo_drag.is_some(),
         );
         sync_freehand_stroke_active_flag(guard.is_freehand_stroke_active());
+        sync_live_brush_cursor_diameter(guard.live_brush_cursor_diameter());
         (
             changed,
             should_wake_ui,
@@ -2088,6 +2117,14 @@ pub extern "C" fn misarin_bridge_dark_canvas_bg_rgb() -> u32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn misarin_bridge_dark_ruler_bg_rgb() -> u32 {
     dark_ruler_bg_rgb()
+}
+
+/// Lock-free live brush cursor diameter in canvas pixels during an active freehand stroke.
+/// Returns `0.0` when idle or when pressure-following cursor is disabled so renderers fall back
+/// to the static `overlay.cursor.diameter`.
+#[unsafe(no_mangle)]
+pub extern "C" fn misarin_bridge_live_brush_cursor_diameter() -> f32 {
+    live_brush_cursor_diameter()
 }
 
 /// Mark the active document's presenter dirty state as requiring a full-canvas upload
@@ -3767,6 +3804,43 @@ mod android_jni {
         Java_com_misarin_studio_native_1editor_1canvas_1surface_MisaRinCanvasBridge_nativePointerEventExt
     );
 
+    macro_rules! export_jni_live_brush_cursor_diameter_for_class {
+        ($live_diam_fn:ident) => {
+            #[unsafe(no_mangle)]
+            pub unsafe extern "system" fn $live_diam_fn(
+                _env: *mut JNIEnv,
+                _this: jobject,
+            ) -> jfloat {
+                misarin_bridge_live_brush_cursor_diameter() as jfloat
+            }
+        };
+    }
+
+    export_jni_live_brush_cursor_diameter_for_class!(
+        Java_com_misarin_studio_native_1canvas_1surface_MisaRinCanvasBridge_nativeLiveBrushCursorDiameter
+    );
+    export_jni_live_brush_cursor_diameter_for_class!(
+        Java_com_misarin_studio_native_1canvas_1stage_1canvas_1surface_MisaRinCanvasBridge_nativeLiveBrushCursorDiameter
+    );
+    export_jni_live_brush_cursor_diameter_for_class!(
+        Java_com_misarin_studio_native_1main_1canvas_1surface_MisaRinCanvasBridge_nativeLiveBrushCursorDiameter
+    );
+    export_jni_live_brush_cursor_diameter_for_class!(
+        Java_com_misarin_studio_native_1app_1canvas_1surface_MisaRinCanvasBridge_nativeLiveBrushCursorDiameter
+    );
+    export_jni_live_brush_cursor_diameter_for_class!(
+        Java_com_misarin_studio_native_1workspace_1canvas_1surface_MisaRinCanvasBridge_nativeLiveBrushCursorDiameter
+    );
+    export_jni_live_brush_cursor_diameter_for_class!(
+        Java_com_misarin_studio_native_1canvas_1canvas_1surface_MisaRinCanvasBridge_nativeLiveBrushCursorDiameter
+    );
+    export_jni_live_brush_cursor_diameter_for_class!(
+        Java_com_misarin_studio_native_1studio_1canvas_1surface_MisaRinCanvasBridge_nativeLiveBrushCursorDiameter
+    );
+    export_jni_live_brush_cursor_diameter_for_class!(
+        Java_com_misarin_studio_native_1editor_1canvas_1surface_MisaRinCanvasBridge_nativeLiveBrushCursorDiameter
+    );
+
     macro_rules! export_jni_curve_editor_for_class {
         ($set_curve_fn:ident) => {
             #[unsafe(no_mangle)]
@@ -4809,6 +4883,11 @@ pub mod wasm_bridge {
         #[wasm_bindgen(js_name = "viewportRevision")]
         pub fn viewport_revision(&self) -> f64 {
             super::current_viewport_revision() as f64
+        }
+
+        #[wasm_bindgen(js_name = "liveBrushCursorDiameter")]
+        pub fn live_brush_cursor_diameter(&self) -> f64 {
+            super::live_brush_cursor_diameter() as f64
         }
 
         #[wasm_bindgen(js_name = "pointerEvent")]

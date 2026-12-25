@@ -161,6 +161,17 @@ private func misarin_bridge_dark_canvas_bg_rgb() -> UInt32
 @_silgen_name("misarin_bridge_dark_ruler_bg_rgb")
 private func misarin_bridge_dark_ruler_bg_rgb() -> UInt32
 
+@_silgen_name("misarin_bridge_live_brush_cursor_diameter")
+private func misarin_bridge_live_brush_cursor_diameter() -> Float
+
+private func effectiveBrushCursorDiameter(base: Double) -> Double {
+    let live = Double(misarin_bridge_live_brush_cursor_diameter())
+    if live.isFinite && live > 0.0 {
+        return live
+    }
+    return base
+}
+
 private func misarinResolveColorRGBA(_ color: Color, dark: Bool) -> (rgb: UInt32, alpha: Double) {
     var red = 0.0
     var green = 0.0
@@ -2538,8 +2549,9 @@ private final class CanvasCursorLayerController {
                     wantCursorPos = CGPoint(x: c.x - r, y: c.y - r)
                     if kind == "brush" {
                         wantMode = 1
-                        let screenDiam = (ov.cursor.diameter.isFinite && ov.cursor.diameter > 0.0)
-                            ? (ov.cursor.diameter * renderer.zoom)
+                        let effDiam = effectiveBrushCursorDiameter(base: ov.cursor.diameter)
+                        let screenDiam = (effDiam.isFinite && effDiam > 0.0)
+                            ? (effDiam * renderer.zoom)
                             : 1.0
                         let radius = max(0.5, CGFloat(screenDiam * 0.5))
                         wantRadiusQ = Int((radius * 4.0).rounded())
@@ -5345,8 +5357,9 @@ private final class CanvasSurfaceRenderer {
 
         ctx.saveGState()
         if kind == "brush" {
-            let screenDiam = (overlay.cursor.diameter.isFinite && overlay.cursor.diameter > 0.0)
-                ? (overlay.cursor.diameter * zoom)
+            let effDiam = effectiveBrushCursorDiameter(base: overlay.cursor.diameter)
+            let screenDiam = (effDiam.isFinite && effDiam > 0.0)
+                ? (effDiam * zoom)
                 : 1.0
             let radius = max(0.5, CGFloat(screenDiam * 0.5))
             let outerRadius = radius + 1.0
@@ -6676,6 +6689,7 @@ private final class MacCanvasSurfaceView: NSView {
         } else if kind == BridgePointerKind.up || kind == BridgePointerKind.cancel {
             lastContactCanvasPoint = nil
         }
+        let prevLiveDiam = misarin_bridge_live_brush_cursor_diameter()
         let changed = misarin_bridge_pointer_event_ext(
             kind,
             Double(canvasPt.x),
@@ -6688,6 +6702,8 @@ private final class MacCanvasSurfaceView: NSView {
             mods,
             tsMs
         )
+        let nextLiveDiam = misarin_bridge_live_brush_cursor_diameter()
+        let liveCursorDiamChanged = nextLiveDiam != prevLiveDiam
         if kind == BridgePointerKind.hover {
             let ov = renderer.refreshOverlayDetailed(force: false)
             if ov.overlayChanged {
@@ -6722,11 +6738,23 @@ private final class MacCanvasSurfaceView: NSView {
             } else if !renderer.hasMetalBackend {
                 requestRedraw(metal: false, overlay: false, ruler: false, cursor: true)
             }
-        } else if changed != 0 {
-            // Never synchronously copy pixels or redraw overlays inside mouseDragged:
-            // let the VSync CADisplayLink pull dirty pixels and ONLY redraw overlay if overlay_rev advanced.
-            pendingBridgeSync = true
-            requestRedraw(metal: true, overlay: false, ruler: false, cursor: false)
+        } else {
+            if liveCursorDiamChanged && renderer.hasMetalBackend {
+                cursorController.sync(renderer: renderer, viewSize: bounds.size)
+            }
+            if changed != 0 {
+                // Never synchronously copy pixels or redraw overlays inside mouseDragged:
+                // let the VSync CADisplayLink pull dirty pixels and ONLY redraw overlay if overlay_rev advanced.
+                pendingBridgeSync = true
+                requestRedraw(
+                    metal: true,
+                    overlay: false,
+                    ruler: false,
+                    cursor: liveCursorDiamChanged && !renderer.hasMetalBackend
+                )
+            } else if liveCursorDiamChanged && !renderer.hasMetalBackend {
+                requestRedraw(metal: false, overlay: false, ruler: false, cursor: true)
+            }
         }
     }
 
@@ -8795,6 +8823,7 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
         } else if kind == BridgePointerKind.up || kind == BridgePointerKind.cancel {
             lastStrokeCanvasPoint = nil
         }
+        let prevLiveDiam = misarin_bridge_live_brush_cursor_diameter()
         _ = misarin_bridge_pointer_event_pencil(
             kind,
             Double(canvasPt.x),
@@ -8810,6 +8839,14 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
             modifiers,
             tsMs
         )
+        let nextLiveDiam = misarin_bridge_live_brush_cursor_diameter()
+        if nextLiveDiam != prevLiveDiam {
+            if renderer.hasMetalBackend {
+                cursorController.sync(renderer: renderer, viewSize: bounds.size)
+            } else {
+                requestRedraw(metal: false, overlay: false, ruler: false, cursor: true)
+            }
+        }
     }
 
     override func touchesEstimatedPropertiesUpdated(_ touches: Set<UITouch>) {

@@ -154,6 +154,7 @@ uint64_t misarin_bridge_pixel_revision();
 uint64_t misarin_bridge_overlay_revision();
 uint32_t misarin_bridge_dark_canvas_bg_rgb();
 uint32_t misarin_bridge_dark_ruler_bg_rgb();
+float misarin_bridge_live_brush_cursor_diameter();
 uint64_t misarin_bridge_viewport_revision();
 int32_t  misarin_bridge_read_viewport(MisarinBridgeViewport* out_vp);
 uint32_t misarin_bridge_frame_tick(double timestamp_ms);
@@ -3318,7 +3319,10 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
             overlayCursorVisible = cur.GetNamedBoolean(L"visible", false);
             cursorCanvasX = cur.GetNamedNumber(L"x", cursorCanvasX);
             cursorCanvasY = cur.GetNamedNumber(L"y", cursorCanvasY);
-            cursorDiameter = (std::max)(0.5, cur.GetNamedNumber(L"diameter", cursorDiameter));
+            double parsedDiam = cur.GetNamedNumber(L"diameter", cursorDiameter);
+            if (std::isfinite(parsedDiam) && parsedDiam > 0.0) {
+                cursorDiameter = parsedDiam;
+            }
             if (cursorKind.empty()) {
                 cursorKind = GetStringOr(cur, L"kind", L"brush");
             }
@@ -4609,8 +4613,12 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
             D2D1_POINT_2F center = D2D1::Point2F(static_cast<float>(frameHoverViewX), static_cast<float>(frameHoverViewY));
             if (brushResizing) center = CanvasToView(cursorCanvasX, cursorCanvasY, vw, vh);
             if (cursorKind == L"brush") {
-                double screenDiam = (std::isfinite(cursorDiameter) && cursorDiameter > 0.0)
-                    ? (cursorDiameter * zoom)
+                float liveDiam = misarin_bridge_live_brush_cursor_diameter();
+                double effDiam = (std::isfinite(liveDiam) && liveDiam > 0.0f)
+                    ? static_cast<double>(liveDiam)
+                    : cursorDiameter;
+                double screenDiam = (std::isfinite(effDiam) && effDiam > 0.0)
+                    ? (effDiam * zoom)
                     : 1.0;
                 float radius = static_cast<float>((std::max)(0.5, screenDiam * 0.5));
                 float outerRadius = radius + 1.0f;
@@ -5214,9 +5222,11 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
             lastDispatchNowMs = nowMs;
         }
 
+        float prevLiveDiam = misarin_bridge_live_brush_cursor_diameter();
         int32_t changed = misarin_bridge_pointer_event_ext(
             kind, cx, cy, pressure, tiltX, tiltY, barrelRot, dev, mods, tsMs
         );
+        float nextLiveDiam = misarin_bridge_live_brush_cursor_diameter();
         const bool firstMove = kind == kPtrMove && awaitingFirstMove && changed != 0;
         if (kind == kPtrDown) {
             awaitingFirstMove = changed != 0 && misarin_bridge_is_freehand_stroke_active() != 0;
@@ -5226,7 +5236,7 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
         if (inkEvent && (firstMove || (kind == kPtrDown && awaitingFirstMove))) {
             SetEvent(inkEvent);
         }
-        bool wakeNeeded = (changed != 0 || (kind == kPtrHover && hoverMoved));
+        bool wakeNeeded = (changed != 0 || (kind == kPtrHover && hoverMoved) || nextLiveDiam != prevLiveDiam);
         {
             SrwGuard g(sharedLock);
             shared.hoverValid = uiHoverValid;

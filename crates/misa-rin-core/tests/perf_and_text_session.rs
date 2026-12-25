@@ -2716,3 +2716,281 @@ fn test_photoshop_text_multiclick_area_box_resize_rotate_and_decorations() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_live_pressure_cursor_zero_overlay_storm_and_stroke_throttle() {
+    use misa_rin_core::core_state::{DEVICE_STYLUS, POINTER_CANCEL};
+    use misa_rin_core::native_bridge::{
+        has_pending_stroke_frame_request, misarin_bridge_frame_tick,
+        misarin_bridge_live_brush_cursor_diameter, misarin_bridge_overlay_revision,
+        misarin_bridge_reset_frame_clock,
+    };
+
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = temp_dir("live_pressure_cursor");
+    let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+    engine.bind_native_bridge();
+    engine
+        .new_canvas_with_options(
+            "实时压感光标零JSON通道".into(),
+            256,
+            256,
+            0xFFFF_FFFFu32 as i64,
+        )
+        .unwrap();
+    engine.select_tool(CanvasTool::Pen).unwrap();
+    engine.set_pen_size(32.0).unwrap();
+    engine.set_brush_cursor_follows_pressure(true).unwrap();
+    {
+        let core = engine.shared_core();
+        let mut g = core.lock().unwrap();
+        g.brush_library.select_preset("pen");
+        g.prefs.stylus_pressure_enabled = true;
+        g.prefs.streamline_strength = 0.0;
+        g.prefs.stroke_stabilizer_strength = 0.0;
+    }
+
+    // Activate display frame clock so FRAME_STROKE deferral is active on POINTER_UP.
+    misarin_bridge_reset_frame_clock();
+    misarin_bridge_frame_tick(0.0);
+    assert!(!has_pending_stroke_frame_request());
+
+    // Hover before contact: live channel stays at 0.0 so hosts use static base diameter (32.0).
+    let _ = misarin_bridge_pointer_event(
+        POINTER_HOVER,
+        40.0,
+        60.0,
+        0.0,
+        0.0,
+        0.0,
+        DEVICE_STYLUS,
+        0,
+        1.0,
+    );
+    assert_eq!(misarin_bridge_live_brush_cursor_diameter(), 0.0);
+    assert!((read_overlay()["cursor"]["diameter"].as_f64().unwrap() - 32.0).abs() < 1e-6);
+
+    let ov_rev_before = misarin_bridge_overlay_revision();
+
+    // 1. Stylus stroke with varying pressure: live diameter tracks smoothly with ZERO overlay_revision bumps.
+    assert_eq!(
+        misarin_bridge_pointer_event(
+            POINTER_DOWN,
+            40.0,
+            60.0,
+            0.20,
+            0.0,
+            0.0,
+            DEVICE_STYLUS,
+            0,
+            10.0,
+        ),
+        1
+    );
+    let down_diam = misarin_bridge_live_brush_cursor_diameter();
+    assert!(
+        down_diam > 0.0 && down_diam < 32.0,
+        "轻压下笔应通过零分配桥接输出缩小后的实时直径: {down_diam}"
+    );
+    assert_eq!(misarin_bridge_overlay_revision(), ov_rev_before);
+
+    let mut observed = Vec::new();
+    for (idx, (x, p, ts)) in [
+        (56.0, 0.15, 20.0),
+        (72.0, 0.15, 30.0),
+        (88.0, 0.90, 40.0),
+        (104.0, 0.95, 50.0),
+        (120.0, 0.15, 60.0),
+        (136.0, 0.10, 70.0),
+        (152.0, 0.10, 80.0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let _ =
+            misarin_bridge_pointer_event(POINTER_MOVE, x, 60.0, p, 0.0, 0.0, DEVICE_STYLUS, 0, ts);
+        let d = misarin_bridge_live_brush_cursor_diameter();
+        assert!(
+            d > 0.0,
+            "step {idx}: live cursor diameter must remain positive"
+        );
+        observed.push(d);
+        assert_eq!(
+            misarin_bridge_overlay_revision(),
+            ov_rev_before,
+            "step {idx}: POINTER_MOVE 期间绝不得推进 overlay_revision（严禁 JSON 序列化风暴）"
+        );
+    }
+    let peak = observed.iter().copied().fold(0.0f32, f32::max);
+    let last = *observed.last().unwrap();
+    assert!(
+        peak > observed[1] && last < peak,
+        "实时光标直径应随压感升降变化: {observed:?}"
+    );
+
+    // 2. POINTER_UP clears live override back to 0.0 (base size), preserves overlay_revision,
+    //    AND keeps FRAME_STROKE deferral intact (must not immediately wake_engine).
+    assert_eq!(
+        misarin_bridge_pointer_event(
+            POINTER_UP,
+            152.0,
+            60.0,
+            0.10,
+            0.0,
+            0.0,
+            DEVICE_STYLUS,
+            0,
+            90.0,
+        ),
+        1
+    );
+    assert_eq!(
+        misarin_bridge_live_brush_cursor_diameter(),
+        0.0,
+        "抬笔后实时覆盖必须立即归零以回弹至基础直径"
+    );
+    assert_eq!(
+        misarin_bridge_overlay_revision(),
+        ov_rev_before,
+        "抬笔回弹不得触发 overlay_revision 增长"
+    );
+    assert!(
+        has_pending_stroke_frame_request(),
+        "抬笔时 FRAME_STROKE 节流保护不得被光标回弹击穿"
+    );
+    // Display boundary flushes the deferred FRAME_STROKE wake.
+    misarin_bridge_frame_tick(16.67);
+    assert!(
+        !has_pending_stroke_frame_request(),
+        "下一显示帧边界应正常冲刷延迟的 FRAME_STROKE 唤醒"
+    );
+    assert!((read_overlay()["cursor"]["diameter"].as_f64().unwrap() - 32.0).abs() < 1e-6);
+
+    // 3. Smudge & Liquify tiny moves below spacing (changed == 0) still update live diameter,
+    //    and POINTER_CANCEL cleanly restores live diameter back to 0.0.
+    for tool in [CanvasTool::Smudge, CanvasTool::Liquify] {
+        engine.select_tool(tool.clone()).unwrap();
+        {
+            let core = engine.shared_core();
+            let mut g = core.lock().unwrap();
+            g.prefs.smudge_stroke_width = 40.0;
+            g.prefs.liquify_stroke_width = 40.0;
+        }
+        let _ = misarin_bridge_pointer_event(
+            POINTER_HOVER,
+            120.0,
+            120.0,
+            0.0,
+            0.0,
+            0.0,
+            DEVICE_STYLUS,
+            0,
+            95.0,
+        );
+        let _ = read_overlay();
+        let ov_tool_before = misarin_bridge_overlay_revision();
+        let _ = misarin_bridge_pointer_event(
+            POINTER_DOWN,
+            120.0,
+            120.0,
+            0.90,
+            0.0,
+            0.0,
+            DEVICE_STYLUS,
+            0,
+            100.0,
+        );
+        let heavy_d = misarin_bridge_live_brush_cursor_diameter();
+        assert!(
+            heavy_d > 0.0,
+            "{tool:?}: down should publish live cursor diameter"
+        );
+
+        // Sub-spacing micro move (< 1.5px) returns changed == 0 while pressure drops sharply.
+        let micro_changed = misarin_bridge_pointer_event(
+            POINTER_MOVE,
+            120.2,
+            120.0,
+            0.10,
+            0.0,
+            0.0,
+            DEVICE_STYLUS,
+            0,
+            115.0,
+        );
+        assert_eq!(
+            micro_changed, 0,
+            "{tool:?}: 微步移动未达 spacing 时应命中 changed == 0 路径"
+        );
+        let light_d = misarin_bridge_live_brush_cursor_diameter();
+        assert!(
+            light_d > 0.0 && light_d < heavy_d,
+            "{tool:?}: 即使 changed == 0 也必须同步更新实时压感直径 (heavy={heavy_d}, light={light_d})"
+        );
+        assert_eq!(misarin_bridge_overlay_revision(), ov_tool_before);
+
+        // POINTER_CANCEL must unconditionally reset live override back to 0.0.
+        let _ = misarin_bridge_pointer_event(
+            POINTER_CANCEL,
+            120.2,
+            120.0,
+            0.0,
+            0.0,
+            0.0,
+            DEVICE_STYLUS,
+            0,
+            125.0,
+        );
+        assert_eq!(
+            misarin_bridge_live_brush_cursor_diameter(),
+            0.0,
+            "{tool:?}: POINTER_CANCEL 必须清零实时覆盖以回弹基础直径"
+        );
+    }
+
+    // 4. End-to-end command toggle disables live pressure tracking cleanly.
+    engine.select_tool(CanvasTool::Pen).unwrap();
+    engine.set_brush_cursor_follows_pressure(false).unwrap();
+    assert!(!engine.state().tools.brush_cursor_follows_pressure);
+    let _ = misarin_bridge_pointer_event(
+        POINTER_DOWN,
+        40.0,
+        80.0,
+        0.2,
+        0.0,
+        0.0,
+        DEVICE_STYLUS,
+        0,
+        200.0,
+    );
+    let _ = misarin_bridge_pointer_event(
+        POINTER_MOVE,
+        70.0,
+        80.0,
+        0.2,
+        0.0,
+        0.0,
+        DEVICE_STYLUS,
+        0,
+        210.0,
+    );
+    assert_eq!(
+        misarin_bridge_live_brush_cursor_diameter(),
+        0.0,
+        "关闭 brush_cursor_follows_pressure 后实时通道必须保持 0.0"
+    );
+    let _ = misarin_bridge_pointer_event(
+        POINTER_UP,
+        70.0,
+        80.0,
+        0.0,
+        0.0,
+        0.0,
+        DEVICE_STYLUS,
+        0,
+        220.0,
+    );
+
+    misarin_bridge_reset_frame_clock();
+    let _ = fs::remove_dir_all(&dir);
+}

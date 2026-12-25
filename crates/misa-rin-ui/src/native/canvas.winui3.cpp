@@ -404,15 +404,104 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
         std::array<Pt2, 4> corners{};
     };
 
+    struct CanvasChrome {
+        uint32_t backdrop = 0x282828;
+        uint32_t paperBorder = 0x323232;
+        uint32_t rulerBg = 0x323232;
+        uint32_t rulerBorder = 0x444444;
+        uint32_t rulerMajor = 0x626262;
+        uint32_t rulerMinor = 0x404040;
+        uint32_t rulerText = 0xA2A2A2;
+
+        bool operator==(CanvasChrome const& o) const {
+            return backdrop == o.backdrop && paperBorder == o.paperBorder &&
+                rulerBg == o.rulerBg && rulerBorder == o.rulerBorder &&
+                rulerMajor == o.rulerMajor && rulerMinor == o.rulerMinor &&
+                rulerText == o.rulerText;
+        }
+        bool operator!=(CanvasChrome const& o) const { return !(*this == o); }
+
+        static uint32_t Pack(winrt::Windows::UI::Color c) {
+            return (static_cast<uint32_t>(c.R) << 16) |
+                (static_cast<uint32_t>(c.G) << 8) | static_cast<uint32_t>(c.B);
+        }
+        static uint32_t Mix(uint32_t a, uint32_t b, double t) {
+            double clampedT = (std::clamp)(t, 0.0, 1.0);
+            auto channel = [clampedT](uint32_t x, uint32_t y) {
+                double value = static_cast<double>(std::lround(
+                    static_cast<double>(x) + (static_cast<double>(y) - static_cast<double>(x)) * clampedT));
+                return static_cast<uint32_t>((std::clamp)(value, 0.0, 255.0));
+            };
+            return (channel((a >> 16) & 0xFFu, (b >> 16) & 0xFFu) << 16) |
+                (channel((a >> 8) & 0xFFu, (b >> 8) & 0xFFu) << 8) |
+                channel(a & 0xFFu, b & 0xFFu);
+        }
+        static uint32_t Over(winrt::Windows::UI::Color fg, uint32_t bg) {
+            double alpha = static_cast<double>(fg.A) / 255.0;
+            return Mix(bg, Pack(fg), alpha);
+        }
+        static uint32_t Gray(int v) {
+            uint32_t g = static_cast<uint32_t>((std::clamp)(v, 0, 255));
+            return (g << 16) | (g << 8) | g;
+        }
+        static D2D1_COLOR_F ToColor(uint32_t rgb, float alpha = 1.0f) {
+            return D2D1::ColorF(
+                static_cast<float>((rgb >> 16) & 0xFFu) / 255.0f,
+                static_cast<float>((rgb >> 8) & 0xFFu) / 255.0f,
+                static_cast<float>(rgb & 0xFFu) / 255.0f,
+                alpha);
+        }
+        static CanvasChrome FromTheme(Theme const& theme, bool dark) {
+            CanvasChrome c;
+            uint32_t baseBg = dark ? 0x1E1F25u : 0xF7F7FAu;
+            uint32_t canvasSurface = Over(theme.role("surface.canvas"), baseBg);
+            uint32_t panel = Over(theme.role("surface.panel"), canvasSurface);
+            uint32_t accent = Over(theme.role("accent"), panel);
+            uint32_t border = Over(theme.role("control.border"), panel);
+            uint32_t textPrimary = Over(theme.role("text.primary"), panel);
+            c.backdrop = Mix(panel, accent, dark ? 0.06 : 0.05);
+            c.rulerBg = Mix(panel, textPrimary, dark ? 0.12 : 0.07);
+            c.rulerText = Over(theme.role("text.secondary"), c.rulerBg);
+            c.paperBorder = Mix(border, c.rulerText, 0.15);
+            c.rulerBorder = c.paperBorder;
+            c.rulerMajor = Mix(c.rulerBg, c.rulerText, 0.55);
+            c.rulerMinor = Mix(c.rulerBg, c.paperBorder, 0.82);
+            return c;
+        }
+        static CanvasChrome Neutral(bool dark) {
+            CanvasChrome c;
+            if (dark) {
+                int canvas = static_cast<int>(misarin_bridge_dark_canvas_bg_rgb() & 0xFFu);
+                int ruler = static_cast<int>(misarin_bridge_dark_ruler_bg_rgb() & 0xFFu);
+                c.backdrop = Gray(canvas);
+                c.paperBorder = Gray(canvas + 46);
+                c.rulerBg = Gray(ruler);
+                c.rulerBorder = Gray(ruler + 36);
+                c.rulerMajor = Gray(ruler + 64);
+                c.rulerMinor = Gray(ruler + 30);
+                c.rulerText = Gray(ruler + 128);
+            } else {
+                c.backdrop = 0xECECEF;
+                c.paperBorder = 0xBCBCC6;
+                c.rulerBg = 0xE5E5E9;
+                c.rulerBorder = 0xBCBCC6;
+                c.rulerMajor = 0x8E8E98;
+                c.rulerMinor = 0xB8B8C2;
+                c.rulerText = 0x52525C;
+            }
+            return c;
+        }
+    };
+
     struct GlyphAtlasKey {
         uint64_t dpiScaleBits = 0;
         bool isDark = true;
-        uint32_t darkRulerRgb = 0;
+        CanvasChrome chrome;
 
         bool operator==(GlyphAtlasKey const& o) const {
             return dpiScaleBits == o.dpiScaleBits &&
                    isDark == o.isDark &&
-                   darkRulerRgb == o.darkRulerRgb;
+                   chrome == o.chrome;
         }
         bool operator!=(GlyphAtlasKey const& o) const { return !(*this == o); }
     };
@@ -427,6 +516,7 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
 
         // Theme & reactive props (written on UI thread: Reactive::Run / ActualThemeChanged)
         bool isDark = true;
+        CanvasChrome chrome = CanvasChrome::Neutral(true);
         bool propShowPixelGrid = false;
         bool propMonochromePreview = false;
         bool propMirrorPreview = false;
@@ -527,6 +617,7 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
     double lastPropRot = -9999.0;
     double lastPropDarkBrightness = -1.0;
     bool uiIsDark = true;
+    bool uiSystemDynamicColor = false;
     bool uiTouchDrawingEnabled = true;
     bool uiBlockUiTouchWhileDrawing = true;
     bool uiPenHoverActive = false;
@@ -728,8 +819,7 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
     bool bridgeIsSpraying = false;
     bool perfOverlayEnabled = false;
     bool renderIsDark = true;
-    uint32_t lastDarkCanvasRgb = 0x282828;
-    uint32_t lastDarkRulerRgb = 0x323232;
+    CanvasChrome renderChrome = CanvasChrome::Neutral(true);
 
     // Render-thread snapshot of hover/interaction state for current frame.
     bool frameHoverValid = false;
@@ -3304,30 +3394,13 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
         D2D1_COLOR_F textCol;
     };
 
-    RulerPaletteColors ResolveRulerPaletteColors(uint32_t rulerRgb) const {
-        float rv = static_cast<float>(rulerRgb & 0xFFu);
-        float dBg = rv / 255.0f;
-        float dBd = (std::min)(255.0f, rv + 36.0f) / 255.0f;
-        float dMj = (std::min)(255.0f, rv + 64.0f) / 255.0f;
-        float dMn = (std::min)(255.0f, rv + 30.0f) / 255.0f;
-        float dTx = (std::min)(255.0f, rv + 128.0f) / 255.0f;
-
+    RulerPaletteColors ResolveRulerPaletteColors(CanvasChrome const& chrome) const {
         RulerPaletteColors pal{};
-        pal.bgCol = renderIsDark
-            ? D2D1::ColorF(dBg, dBg, dBg, 1.0f)
-            : D2D1::ColorF(229.0f / 255.0f, 229.0f / 255.0f, 233.0f / 255.0f, 1.0f);
-        pal.borderCol = renderIsDark
-            ? D2D1::ColorF(dBd, dBd, dBd, 1.0f)
-            : D2D1::ColorF(188.0f / 255.0f, 188.0f / 255.0f, 198.0f / 255.0f, 1.0f);
-        pal.majorCol = renderIsDark
-            ? D2D1::ColorF(dMj, dMj, dMj, 1.0f)
-            : D2D1::ColorF(142.0f / 255.0f, 142.0f / 255.0f, 152.0f / 255.0f, 1.0f);
-        pal.minorCol = renderIsDark
-            ? D2D1::ColorF(dMn, dMn, dMn, 1.0f)
-            : D2D1::ColorF(184.0f / 255.0f, 184.0f / 255.0f, 194.0f / 255.0f, 1.0f);
-        pal.textCol = renderIsDark
-            ? D2D1::ColorF(dTx, dTx, dTx, 1.0f)
-            : D2D1::ColorF(82.0f / 255.0f, 82.0f / 255.0f, 92.0f / 255.0f, 1.0f);
+        pal.bgCol = CanvasChrome::ToColor(chrome.rulerBg);
+        pal.borderCol = CanvasChrome::ToColor(chrome.rulerBorder);
+        pal.majorCol = CanvasChrome::ToColor(chrome.rulerMajor);
+        pal.minorCol = CanvasChrome::ToColor(chrome.rulerMinor);
+        pal.textCol = CanvasChrome::ToColor(chrome.rulerText);
         return pal;
     }
 
@@ -3370,14 +3443,14 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
     // Row 0 (y=0..16):  horizontal '0'..'9', '-', '.'
     // Row 1 (y=16..32): pre-rotated -90° vertical '0'..'9', '-', '.'
     // Row 2 (y=32..50): "px" corner badge + "FPS" perf label
-    bool EnsureRulerGlyphAtlas(uint32_t rulerRgb) {
+    bool EnsureRulerGlyphAtlas(CanvasChrome const& chrome) {
         if (!d2dContext || !dwriteFactory || !rulerTextFormat || !cornerTextFormat || !solidBrush) {
             return false;
         }
         GlyphAtlasKey key{};
         key.dpiScaleBits = PackDpiScaleBits(lastScaleX, lastScaleY);
         key.isDark = renderIsDark;
-        key.darkRulerRgb = rulerRgb;
+        key.chrome = chrome;
 
         if (rulerGlyphAtlas && glyphAtlasValid && glyphAtlasKey == key) {
             return true;
@@ -3408,7 +3481,7 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
             }
         }
 
-        auto pal = ResolveRulerPaletteColors(rulerRgb);
+        auto pal = ResolveRulerPaletteColors(chrome);
         static constexpr wchar_t kGlyphChars[kAtlasGlyphCount] = {
             L'0', L'1', L'2', L'3', L'4', L'5', L'6', L'7', L'8', L'9', L'-', L'.'
         };
@@ -3550,7 +3623,7 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
         }
     }
 
-    void DrawRulersSinglePass(double vw, double vh, uint32_t rulerRgb) {
+    void DrawRulersSinglePass(double vw, double vh, CanvasChrome const& chrome) {
         if (!showRulers || vw <= kRulerSize || vh <= kRulerSize) return;
         float r = static_cast<float>(kRulerSize);
         float fw = static_cast<float>(vw);
@@ -3561,7 +3634,7 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
         double step = SelectRulerStep(z);
         int subCount = (step >= 4.0) ? ((static_cast<int>(step) % 4 == 0) ? 4 : 5) : 1;
         double subStep = step / static_cast<double>(subCount);
-        auto pal = ResolveRulerPaletteColors(rulerRgb);
+        auto pal = ResolveRulerPaletteColors(chrome);
 
         d2dContext->SetTransform(D2D1::Matrix3x2F::Identity());
 
@@ -4631,14 +4704,10 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
         currentCaretAlpha = ComputeCaretBlinkAlpha(NowMs(), caretTrans);
         lastRenderedCaretAlpha = currentCaretAlpha;
 
-        uint32_t darkCanvasRgb = misarin_bridge_dark_canvas_bg_rgb();
-        uint32_t darkRulerRgb = misarin_bridge_dark_ruler_bg_rgb();
-        lastDarkCanvasRgb = darkCanvasRgb;
-        lastDarkRulerRgb = darkRulerRgb;
 
-        // Pre-bake tiny 256x64 glyph atlas ONLY when DPI / theme / rulerRgb changed (no-op 99.99% of frames).
+        // Pre-bake tiny 256x64 glyph atlas ONLY when DPI / theme / ruler colors changed (no-op 99.99% of frames).
         if (showRulers || perfOverlayEnabled) {
-            EnsureRulerGlyphAtlas(darkRulerRgb);
+            EnsureRulerGlyphAtlas(renderChrome);
         }
         if (!d2dContext || !swapChain || !backBufferBitmap) {
             return FrameResult::SkippedOrLost;
@@ -4651,13 +4720,7 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
 
         // 1. Darkroom backdrop
         d2dContext->SetTransform(D2D1::Matrix3x2F::Identity());
-        float canvasGray = static_cast<float>(darkCanvasRgb & 0xFFu);
-        float cBg = canvasGray / 255.0f;
-        d2dContext->Clear(
-            renderIsDark
-                ? D2D1::ColorF(cBg, cBg, cBg, 1.0f)
-                : D2D1::ColorF(236.0f / 255.0f, 236.0f / 255.0f, 239.0f / 255.0f, 1.0f)
-        );
+        d2dContext->Clear(CanvasChrome::ToColor(renderChrome.backdrop));
 
         float r = static_cast<float>(RenderRulerSize());
         float fw = static_cast<float>(vw);
@@ -4753,12 +4816,7 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
         }
 
         // Crisp 1px canvas outline border
-        float frameG = (std::min)(255.0f, canvasGray + 46.0f) / 255.0f;
-        solidBrush->SetColor(
-            renderIsDark
-                ? D2D1::ColorF(frameG, frameG, frameG, 1.0f)
-                : D2D1::ColorF(188.0f / 255.0f, 188.0f / 255.0f, 198.0f / 255.0f, 1.0f)
-        );
+        solidBrush->SetColor(CanvasChrome::ToColor(renderChrome.paperBorder));
         d2dContext->DrawRectangle(canvasRect, solidBrush.get(), 1.0f / z);
 
         // 3. View-space & cached canvas-space vector overlays (clipped to paint area)
@@ -4767,7 +4825,7 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
         d2dContext->PopAxisAlignedClip();
 
         // 4. Single-pass GPU glyph-atlas rulers + live hover hairlines
-        DrawRulersSinglePass(vw, vh, darkRulerRgb);
+        DrawRulersSinglePass(vw, vh, renderChrome);
 
         // 5. Optional lightweight GPU glyph-atlas FPS badge when perf overlay is enabled
         DrawPerfOverlayBadge(vw, vh);
@@ -4813,17 +4871,13 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
             uint64_t vpRev = misarin_bridge_viewport_revision();
             uint64_t pixRev = misarin_bridge_pixel_revision();
             uint64_t ovRev = misarin_bridge_overlay_revision();
-            uint32_t curCanvasRgb = misarin_bridge_dark_canvas_bg_rgb();
-            uint32_t curRulerRgb = misarin_bridge_dark_ruler_bg_rgb();
 
             bool externalDirty =
                 (vpRev != lastViewportRev) ||
                 (pixRev != lastPixelRev) ||
                 (ovRev != lastOverlayRev) ||
                 !hasSyncedOverlay ||
-                (!canvasBitmap && !triedInitialPixelPull) ||
-                (curCanvasRgb != lastDarkCanvasRgb) ||
-                (curRulerRgb != lastDarkRulerRgb);
+                (!canvasBitmap && !triedInitialPixelPull);
 
             bool caretInTransition = false;
             float probeCaretAlpha = ComputeCaretBlinkAlpha(NowMs(), caretInTransition);
@@ -4919,6 +4973,7 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
                 sy = shared.scaleY;
 
                 renderIsDark = shared.isDark;
+                renderChrome = shared.chrome;
                 showPixelGrid = shared.propShowPixelGrid;
                 canvasFilterMode = shared.propCanvasFilterMode;
                 if (!hasViewportData) {
@@ -7349,12 +7404,19 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
         }
     });
 
-    state->host.ActualThemeChanged([state](xaml::FrameworkElement const& el, auto const&) {
-        bool dark = (el.ActualTheme() != xaml::ElementTheme::Light);
+    state->host.ActualThemeChanged([state, theme](xaml::FrameworkElement const& el, auto const&) {
+        auto act = el.ActualTheme();
+        bool dark = (act == xaml::ElementTheme::Default)
+            ? theme.is_dark()
+            : (act == xaml::ElementTheme::Dark);
         state->uiIsDark = dark;
+        CanvasChrome chrome = state->uiSystemDynamicColor
+            ? CanvasChrome::FromTheme(theme, dark)
+            : CanvasChrome::Neutral(dark);
         {
             CanvasSurfaceState::SrwGuard g(state->sharedLock);
             state->shared.isDark = dark;
+            state->shared.chrome = chrome;
             state->shared.propDirty = true;
             state->shared.renderDirty = true;
         }
@@ -7363,9 +7425,10 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
 
     Reactive::Run([state, props, theme]() mutable {
         bool visualChanged = (state->lastPropRevision == -1);
+        bool themeDark = theme.is_dark();
         auto act = state->host.ActualTheme();
         bool dark = (act == xaml::ElementTheme::Default)
-            ? theme.is_dark()
+            ? themeDark
             : (act == xaml::ElementTheme::Dark);
         if (dark != state->uiIsDark) {
             state->uiIsDark = dark;
@@ -7407,6 +7470,11 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
             state->lastPropDarkBrightness = db;
             visualChanged = true;
         }
+        bool dynamicColor = props.system_dynamic_color();
+        state->uiSystemDynamicColor = dynamicColor;
+        CanvasChrome chrome = dynamicColor
+            ? CanvasChrome::FromTheme(theme, dark)
+            : CanvasChrome::Neutral(dark);
 
         int64_t rev = props.revision();
         if (rev != state->lastPropRevision) {
@@ -7417,6 +7485,10 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
         {
             CanvasSurfaceState::SrwGuard g(state->sharedLock);
             state->shared.isDark = dark;
+            if (chrome != state->shared.chrome) {
+                state->shared.chrome = chrome;
+                visualChanged = true;
+            }
             if (cw > 0 && static_cast<uint32_t>(cw) != state->shared.propCanvasWidth) {
                 state->shared.propCanvasWidth = static_cast<uint32_t>(cw);
                 state->shared.pendingAutoFit = true;

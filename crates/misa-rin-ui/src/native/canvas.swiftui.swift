@@ -161,6 +161,126 @@ private func misarin_bridge_dark_canvas_bg_rgb() -> UInt32
 @_silgen_name("misarin_bridge_dark_ruler_bg_rgb")
 private func misarin_bridge_dark_ruler_bg_rgb() -> UInt32
 
+private func misarinResolveColorRGBA(_ color: Color, dark: Bool) -> (rgb: UInt32, alpha: Double) {
+    var red = 0.0
+    var green = 0.0
+    var blue = 0.0
+    var alpha = 0.0
+    #if os(macOS)
+    let resolve: () -> Void = {
+        guard let c = NSColor(color).usingColorSpace(.sRGB) else { return }
+        red = Double(c.redComponent)
+        green = Double(c.greenComponent)
+        blue = Double(c.blueComponent)
+        alpha = Double(c.alphaComponent)
+    }
+    if let appearance = NSAppearance(named: dark ? .darkAqua : .aqua) {
+        appearance.performAsCurrentDrawingAppearance { resolve() }
+    } else {
+        resolve()
+    }
+    #elseif os(watchOS)
+    var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+    if UIColor(color).getRed(&r, green: &g, blue: &b, alpha: &a) {
+        red = Double(r)
+        green = Double(g)
+        blue = Double(b)
+        alpha = Double(a)
+    }
+    #else
+    let traits = UITraitCollection(userInterfaceStyle: dark ? .dark : .light)
+    let uiColor = UIColor(color).resolvedColor(with: traits)
+    var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+    if uiColor.getRed(&r, green: &g, blue: &b, alpha: &a) {
+        red = Double(r)
+        green = Double(g)
+        blue = Double(b)
+        alpha = Double(a)
+    }
+    #endif
+    let ri = UInt32((min(max(red, 0.0), 1.0) * 255.0).rounded())
+    let gi = UInt32((min(max(green, 0.0), 1.0) * 255.0).rounded())
+    let bi = UInt32((min(max(blue, 0.0), 1.0) * 255.0).rounded())
+    return ((ri << 16) | (gi << 8) | bi, min(max(alpha, 0.0), 1.0))
+}
+
+private struct CanvasChrome: Hashable {
+    let backdrop: UInt32
+    let paperBorder: UInt32
+    let rulerBg: UInt32
+    let rulerBorder: UInt32
+    let rulerMajor: UInt32
+    let rulerMinor: UInt32
+    let rulerText: UInt32
+
+    private static func gray(_ value: Int) -> UInt32 {
+        let v = UInt32(min(max(value, 0), 255))
+        return (v << 16) | (v << 8) | v
+    }
+
+    private static func mix(_ a: UInt32, _ b: UInt32, _ t: Double) -> UInt32 {
+        let clampedT = min(max(t, 0.0), 1.0)
+        func channel(_ x: UInt32, _ y: UInt32) -> UInt32 {
+            let value = (Double(x) + (Double(y) - Double(x)) * clampedT).rounded()
+            return min(max(UInt32(max(0.0, value)), 0), 255)
+        }
+        return (channel((a >> 16) & 0xFF, (b >> 16) & 0xFF) << 16)
+            | (channel((a >> 8) & 0xFF, (b >> 8) & 0xFF) << 8)
+            | channel(a & 0xFF, b & 0xFF)
+    }
+
+    private static func over(_ fg: (rgb: UInt32, alpha: Double), over bg: UInt32) -> UInt32 {
+        mix(bg, fg.rgb, fg.alpha)
+    }
+
+    static func neutral(dark: Bool) -> CanvasChrome {
+        if dark {
+            let canvas = Int(misarin_bridge_dark_canvas_bg_rgb() & 0xFF)
+            let ruler = Int(misarin_bridge_dark_ruler_bg_rgb() & 0xFF)
+            return CanvasChrome(
+                backdrop: gray(canvas),
+                paperBorder: gray(canvas + 46),
+                rulerBg: gray(ruler),
+                rulerBorder: gray(ruler + 36),
+                rulerMajor: gray(ruler + 64),
+                rulerMinor: gray(ruler + 30),
+                rulerText: gray(ruler + 128)
+            )
+        }
+        return CanvasChrome(
+            backdrop: 0xECECEF,
+            paperBorder: 0xBCBCC6,
+            rulerBg: 0xE5E5E9,
+            rulerBorder: 0xBCBCC6,
+            rulerMajor: 0x8E8E98,
+            rulerMinor: 0xB8B8C2,
+            rulerText: 0x52525C
+        )
+    }
+
+    static func fromTheme(_ theme: BernNativeTheme, dark: Bool) -> CanvasChrome {
+        let baseBg: UInt32 = dark ? 0x1E1F25 : 0xF7F7FA
+        let canvasSurface = over(misarinResolveColorRGBA(theme.role("surface.canvas"), dark: dark), over: baseBg)
+        let panel = over(misarinResolveColorRGBA(theme.role("surface.panel"), dark: dark), over: canvasSurface)
+        let accent = over(misarinResolveColorRGBA(theme.role("accent"), dark: dark), over: panel)
+        let border = over(misarinResolveColorRGBA(theme.role("control.border"), dark: dark), over: panel)
+        let textPrimary = over(misarinResolveColorRGBA(theme.role("text.primary"), dark: dark), over: panel)
+        let backdrop = mix(panel, accent, dark ? 0.06 : 0.05)
+        let rulerBg = mix(panel, textPrimary, dark ? 0.12 : 0.07)
+        let text = over(misarinResolveColorRGBA(theme.role("text.secondary"), dark: dark), over: rulerBg)
+        let paperBorder = mix(border, text, 0.15)
+        return CanvasChrome(
+            backdrop: backdrop,
+            paperBorder: paperBorder,
+            rulerBg: rulerBg,
+            rulerBorder: paperBorder,
+            rulerMajor: mix(rulerBg, text, 0.55),
+            rulerMinor: mix(rulerBg, paperBorder, 0.82),
+            rulerText: text
+        )
+    }
+}
+
 private struct MisarinBridgeViewport {
     var zoom: Double = 1.0
     var pan_x: Double = 0.0
@@ -768,7 +888,7 @@ private final class MetalCanvasBackend {
     private struct AtlasCacheKey: Equatable {
         let scaleQ: Int
         let isDark: Bool
-        let darkRulerRgb: UInt32
+        let rulerTextRgb: UInt32
     }
 
     private struct VertexSlice {
@@ -892,7 +1012,7 @@ private final class MetalCanvasBackend {
     private(set) var textureHeight: Int = 0
     private var mipmapsDirty: Bool = true
 
-    // Pre-baked ruler glyph atlas (rebuilt only when scale / isDark / darkRulerRgb changes).
+    // Pre-baked ruler glyph atlas (rebuilt only when scale / isDark / ruler text color changes).
     private let rulerFont: CTFont = CTFontCreateUIFontForLanguage(.userFixedPitch, 8.5, nil)
         ?? CTFontCreateWithName("Menlo" as CFString, 8.5, nil)
     private let cornerFont: CTFont = CTFontCreateUIFontForLanguage(.userFixedPitch, 8.0, nil)
@@ -1068,25 +1188,23 @@ private final class MetalCanvasBackend {
         return true
     }
 
-    private func ensureGlyphAtlas(scale: CGFloat, isDark: Bool, darkRulerRgb: UInt32) -> MTLTexture? {
+    private func ensureGlyphAtlas(scale: CGFloat, isDark: Bool, rulerTextRgb: UInt32) -> MTLTexture? {
         let clampedScale = max(1.0, min(4.0, scale))
         let key = AtlasCacheKey(
             scaleQ: Int((clampedScale * 4.0).rounded()),
             isDark: isDark,
-            darkRulerRgb: isDark ? darkRulerRgb : 0
+            rulerTextRgb: rulerTextRgb
         )
         if key == atlasCacheKey, let existing = glyphAtlasTexture {
             return existing
         }
 
-        let textColor: CGColor
-        if isDark {
-            let rulerGray = Double(darkRulerRgb & 0xFF)
-            let darkText = CGFloat(min(255.0, rulerGray + 128.0) / 255.0)
-            textColor = CGColor(red: darkText, green: darkText, blue: darkText, alpha: 1.0)
-        } else {
-            textColor = CGColor(red: 82.0 / 255.0, green: 82.0 / 255.0, blue: 92.0 / 255.0, alpha: 1.0)
-        }
+        let textColor = CGColor(
+            red: CGFloat((rulerTextRgb >> 16) & 0xFF) / 255.0,
+            green: CGFloat((rulerTextRgb >> 8) & 0xFF) / 255.0,
+            blue: CGFloat(rulerTextRgb & 0xFF) / 255.0,
+            alpha: 1.0
+        )
 
         let chars: [String] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "-"]
         let rulerAttrs: [CFString: Any] = [
@@ -1397,11 +1515,13 @@ private final class MetalCanvasBackend {
 
         let z = max(0.05, renderer.zoom)
 
-        let darkCanvasRgb = misarin_bridge_dark_canvas_bg_rgb()
-        let canvasGray = Double(darkCanvasRgb & 0xFF) / 255.0
-        let clearColor: MTLClearColor = renderer.isDark
-            ? MTLClearColor(red: canvasGray, green: canvasGray, blue: canvasGray, alpha: 1.0)
-            : MTLClearColor(red: 236.0 / 255.0, green: 236.0 / 255.0, blue: 239.0 / 255.0, alpha: 1.0)
+        let chrome = renderer.chrome
+        let clearColor = MTLClearColor(
+            red: Double((chrome.backdrop >> 16) & 0xFF) / 255.0,
+            green: Double((chrome.backdrop >> 8) & 0xFF) / 255.0,
+            blue: Double(chrome.backdrop & 0xFF) / 255.0,
+            alpha: 1.0
+        )
 
         let r = CanvasSurfaceRenderer.rulerThicknessDouble
         let paintW = max(1.0, vw - r)
@@ -1485,19 +1605,9 @@ private final class MetalCanvasBackend {
         var borderSlice = VertexSlice()
         if scissorW > 0, scissorH > 0, texture != nil {
             borderSlice.start = uiVertices.count
-            let frameR: Float
-            let frameG: Float
-            let frameB: Float
-            if renderer.isDark {
-                let g = Float(min(255.0, Double(darkCanvasRgb & 0xFF) + 46.0) / 255.0)
-                frameR = g
-                frameG = g
-                frameB = g
-            } else {
-                frameR = Float(188.0 / 255.0)
-                frameG = Float(188.0 / 255.0)
-                frameB = Float(198.0 / 255.0)
-            }
+            let frameR = Float((chrome.paperBorder >> 16) & 0xFF) / 255.0
+            let frameG = Float((chrome.paperBorder >> 8) & 0xFF) / 255.0
+            let frameB = Float(chrome.paperBorder & 0xFF) / 255.0
             let halfT = 0.5
             // Top edge
             appendRotatedCanvasEdge(
@@ -1536,26 +1646,20 @@ private final class MetalCanvasBackend {
         var activeAtlasTex: MTLTexture?
 
         if showRulers {
-            let darkRulerRgb = misarin_bridge_dark_ruler_bg_rgb()
             activeAtlasTex = ensureGlyphAtlas(
                 scale: safeScale,
                 isDark: renderer.isDark,
-                darkRulerRgb: darkRulerRgb
+                rulerTextRgb: chrome.rulerText
             )
-
-            let rulerGray = Double(darkRulerRgb & 0xFF)
-            let bgR: Float = renderer.isDark ? Float(rulerGray / 255.0) : Float(229.0 / 255.0)
-            let bgG: Float = renderer.isDark ? Float(rulerGray / 255.0) : Float(229.0 / 255.0)
-            let bgB: Float = renderer.isDark ? Float(rulerGray / 255.0) : Float(233.0 / 255.0)
-            let borderR: Float = renderer.isDark ? Float(min(255.0, rulerGray + 36.0) / 255.0) : Float(188.0 / 255.0)
-            let borderG: Float = renderer.isDark ? Float(min(255.0, rulerGray + 36.0) / 255.0) : Float(188.0 / 255.0)
-            let borderB: Float = renderer.isDark ? Float(min(255.0, rulerGray + 36.0) / 255.0) : Float(198.0 / 255.0)
-            let majorR: Float = renderer.isDark ? Float(min(255.0, rulerGray + 64.0) / 255.0) : Float(142.0 / 255.0)
-            let majorG: Float = renderer.isDark ? Float(min(255.0, rulerGray + 64.0) / 255.0) : Float(142.0 / 255.0)
-            let majorB: Float = renderer.isDark ? Float(min(255.0, rulerGray + 64.0) / 255.0) : Float(152.0 / 255.0)
-            let minorR: Float = renderer.isDark ? Float(min(255.0, rulerGray + 30.0) / 255.0) : Float(184.0 / 255.0)
-            let minorG: Float = renderer.isDark ? Float(min(255.0, rulerGray + 30.0) / 255.0) : Float(184.0 / 255.0)
-            let minorB: Float = renderer.isDark ? Float(min(255.0, rulerGray + 30.0) / 255.0) : Float(194.0 / 255.0)
+            func rgb(_ color: UInt32) -> (Float, Float, Float) {
+                (Float((color >> 16) & 0xFF) / 255.0,
+                 Float((color >> 8) & 0xFF) / 255.0,
+                 Float(color & 0xFF) / 255.0)
+            }
+            let (bgR, bgG, bgB) = rgb(chrome.rulerBg)
+            let (borderR, borderG, borderB) = rgb(chrome.rulerBorder)
+            let (majorR, majorG, majorB) = rgb(chrome.rulerMajor)
+            let (minorR, minorG, minorB) = rgb(chrome.rulerMinor)
 
             let step = CanvasSurfaceRenderer.selectRulerStep(zoom: z)
             let subCount: Int = step >= 4.0 ? (Int(step) % 4 == 0 ? 4 : 5) : 1
@@ -2174,7 +2278,7 @@ private final class CanvasBorderLayerController {
         let panYBits: UInt64
         let rotationBits: UInt64
         let isDark: Bool
-        let darkCanvasRgb: UInt32
+        let paperBorder: UInt32
     }
 
     // Clipping container aligned strictly to `paintRect` (x >= 18, y >= 18) so the canvas frame
@@ -2218,7 +2322,6 @@ private final class CanvasBorderLayerController {
     }
 
     func sync(renderer: CanvasSurfaceRenderer, viewSize: CGSize) {
-        let darkCanvasRgb = misarin_bridge_dark_canvas_bg_rgb()
         let key = BorderKey(
             widthQ: Int((viewSize.width * 2.0).rounded()),
             heightQ: Int((viewSize.height * 2.0).rounded()),
@@ -2229,7 +2332,7 @@ private final class CanvasBorderLayerController {
             panYBits: renderer.panY.bitPattern,
             rotationBits: renderer.rotationDeg.bitPattern,
             isDark: renderer.isDark,
-            darkCanvasRgb: darkCanvasRgb
+            paperBorder: renderer.chrome.paperBorder
         )
         guard key != lastKey else { return }
         lastKey = key
@@ -2249,14 +2352,13 @@ private final class CanvasBorderLayerController {
         path.addLine(to: CGPoint(x: p3.x - r, y: p3.y - r))
         path.closeSubpath()
 
-        let strokeColor: CGColor
-        if renderer.isDark {
-            let canvasGray = Double(darkCanvasRgb & 0xFF)
-            let frameG = CGFloat(min(255.0, canvasGray + 46.0) / 255.0)
-            strokeColor = CGColor(red: frameG, green: frameG, blue: frameG, alpha: 1.0)
-        } else {
-            strokeColor = CGColor(red: 188.0 / 255.0, green: 188.0 / 255.0, blue: 198.0 / 255.0, alpha: 1.0)
-        }
+        let border = renderer.chrome.paperBorder
+        let strokeColor = CGColor(
+            red: CGFloat((border >> 16) & 0xFF) / 255.0,
+            green: CGFloat((border >> 8) & 0xFF) / 255.0,
+            blue: CGFloat(border & 0xFF) / 255.0,
+            alpha: 1.0
+        )
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -2710,7 +2812,7 @@ private final class CanvasSurfaceRenderer {
         let canvasHeight: Int
         let showRulers: Bool
         let isDark: Bool
-        let darkRulerRgb: UInt32
+        let chrome: CanvasChrome
         let mirrorPreview: Bool
     }
 
@@ -2763,8 +2865,7 @@ private final class CanvasSurfaceRenderer {
     private let decoder = JSONDecoder()
     private struct RulerLabelCacheKey: Hashable {
         let text: String
-        let isDark: Bool
-        let darkRulerRgb: UInt32
+        let chrome: CanvasChrome
         let isCorner: Bool
         let vertical: Bool
     }
@@ -2883,8 +2984,7 @@ private final class CanvasSurfaceRenderer {
     var isDark: Bool = true
     var darkBrightness: Double = 0.50
     var canvasFilterMode: Int = 0
-    private var lastDarkCanvasRgb: UInt32 = 0x282828
-    private var lastDarkRulerRgb: UInt32 = 0x323232
+    var chrome: CanvasChrome = .neutral(dark: true)
 
     static func resolveFilterTier(
         mode: Int,
@@ -2928,7 +3028,7 @@ private final class CanvasSurfaceRenderer {
             canvasHeight: canvasHeight,
             showRulers: showRulers,
             isDark: isDark,
-            darkRulerRgb: misarin_bridge_dark_ruler_bg_rgb(),
+            chrome: chrome,
             mirrorPreview: mirrorPreview
         )
     }
@@ -2948,12 +3048,6 @@ private final class CanvasSurfaceRenderer {
             return true
         }
         if misarin_bridge_overlay_revision() != lastOverlayRevision {
-            return true
-        }
-        if misarin_bridge_dark_canvas_bg_rgb() != lastDarkCanvasRgb {
-            return true
-        }
-        if misarin_bridge_dark_ruler_bg_rgb() != lastDarkRulerRgb {
             return true
         }
         return false
@@ -3015,7 +3109,7 @@ private final class CanvasSurfaceRenderer {
         return res
     }
 
-    func applyProps(_ props: CanvasSurfaceNativeProps, dark: Bool) -> PropsChange {
+    func applyProps(_ props: CanvasSurfaceNativeProps, dark: Bool, chrome: CanvasChrome) -> PropsChange {
         var change = PropsChange()
         if props.canvasWidth > 0 && Int(props.canvasWidth) != canvasWidth {
             canvasWidth = Int(props.canvasWidth)
@@ -3050,6 +3144,10 @@ private final class CanvasSurfaceRenderer {
         stylusPressureEnabled = props.stylusPressureEnabled
         if dark != isDark {
             isDark = dark
+            change.viewportOrAppearanceChanged = true
+        }
+        if chrome != self.chrome {
+            self.chrome = chrome
             change.viewportOrAppearanceChanged = true
         }
         if abs(props.darkBrightness - darkBrightness) > 1e-6 {
@@ -3198,16 +3296,6 @@ private final class CanvasSurfaceRenderer {
     func pollAndSyncDetailed(force: Bool = false) -> PollSyncResult {
         var result = PollSyncResult()
         let rev = misarin_bridge_revision()
-        let curCanvasRgb = misarin_bridge_dark_canvas_bg_rgb()
-        let curRulerRgb = misarin_bridge_dark_ruler_bg_rgb()
-        if curCanvasRgb != lastDarkCanvasRgb {
-            lastDarkCanvasRgb = curCanvasRgb
-            result.canvasPaletteChanged = true
-        }
-        if curRulerRgb != lastDarkRulerRgb {
-            lastDarkRulerRgb = curRulerRgb
-            result.rulerPaletteChanged = true
-        }
         if hasMarchingAnts {
             marchingPhase = (marchingPhase + 0.45).truncatingRemainder(dividingBy: 12.0)
             result.marchingAntsTicked = true
@@ -3567,14 +3655,13 @@ private final class CanvasSurfaceRenderer {
             }
 
             if includeCanvasBorder {
-                let darkCanvasRgb = misarin_bridge_dark_canvas_bg_rgb()
-                let canvasGray = Double(darkCanvasRgb & 0xFF)
-                if isDark {
-                    let frameG = CGFloat(min(255.0, canvasGray + 46.0) / 255.0)
-                    ctx.setStrokeColor(red: frameG, green: frameG, blue: frameG, alpha: 1.0)
-                } else {
-                    ctx.setStrokeColor(red: 188.0 / 255.0, green: 188.0 / 255.0, blue: 198.0 / 255.0, alpha: 1.0)
-                }
+                let border = chrome.paperBorder
+                ctx.setStrokeColor(
+                    red: CGFloat((border >> 16) & 0xFF) / 255.0,
+                    green: CGFloat((border >> 8) & 0xFF) / 255.0,
+                    blue: CGFloat(border & 0xFF) / 255.0,
+                    alpha: 1.0
+                )
                 ctx.setLineWidth(1.0 / z)
                 ctx.stroke(canvasRect)
             }
@@ -3609,15 +3696,14 @@ private final class CanvasSurfaceRenderer {
         let paintH = max(1.0, viewSize.height - r)
         let paintRect = CGRect(x: r, y: r, width: paintW, height: paintH)
 
-        // 1. Neutral darkroom backdrop driven live by `misarin_bridge_dark_canvas_bg_rgb()`
-        let darkCanvasRgb = misarin_bridge_dark_canvas_bg_rgb()
-        let canvasGray = Double(darkCanvasRgb & 0xFF)
-        if isDark {
-            let g = CGFloat(canvasGray / 255.0)
-            ctx.setFillColor(red: g, green: g, blue: g, alpha: 1.0)
-        } else {
-            ctx.setFillColor(red: 236.0 / 255.0, green: 236.0 / 255.0, blue: 239.0 / 255.0, alpha: 1.0)
-        }
+        // 1. Darkroom backdrop resolved from the active (neutral or dynamic) chrome palette.
+        let backdrop = chrome.backdrop
+        ctx.setFillColor(
+            red: CGFloat((backdrop >> 16) & 0xFF) / 255.0,
+            green: CGFloat((backdrop >> 8) & 0xFF) / 255.0,
+            blue: CGFloat(backdrop & 0xFF) / 255.0,
+            alpha: 1.0
+        )
         ctx.fill(bounds)
 
         let cw = CGFloat(max(1, canvasWidth))
@@ -3717,15 +3803,14 @@ private final class CanvasSurfaceRenderer {
         at point: CGPoint,
         vertical: Bool,
         isCorner: Bool,
-        darkRulerRgb: UInt32,
+        chrome: CanvasChrome,
         font: CTFont,
         color: CGColor,
         in ctx: CGContext
     ) {
         let key = RulerLabelCacheKey(
             text: text,
-            isDark: isDark,
-            darkRulerRgb: isDark ? darkRulerRgb : 0,
+            chrome: chrome,
             isCorner: isCorner,
             vertical: vertical
         )
@@ -3768,7 +3853,7 @@ private final class CanvasSurfaceRenderer {
     }
 
     private struct RulerPalette {
-        let darkRulerRgb: UInt32
+        let chrome: CanvasChrome
         let bgR: CGFloat
         let bgG: CGFloat
         let bgB: CGFloat
@@ -3785,31 +3870,29 @@ private final class CanvasSurfaceRenderer {
     }
 
     private func resolveRulerPalette() -> RulerPalette {
-        let darkRulerRgb = misarin_bridge_dark_ruler_bg_rgb()
-        let rulerGray = Double(darkRulerRgb & 0xFF)
-        let darkBg = CGFloat(rulerGray / 255.0)
-        let darkBorder = CGFloat(min(255.0, rulerGray + 36.0) / 255.0)
-        let darkMajor = CGFloat(min(255.0, rulerGray + 64.0) / 255.0)
-        let darkMinor = CGFloat(min(255.0, rulerGray + 30.0) / 255.0)
-        let darkText = CGFloat(min(255.0, rulerGray + 128.0) / 255.0)
-
+        func channel(_ color: UInt32, _ shift: UInt32) -> CGFloat {
+            CGFloat((color >> shift) & 0xFF) / 255.0
+        }
         return RulerPalette(
-            darkRulerRgb: darkRulerRgb,
-            bgR: isDark ? darkBg : 229.0 / 255.0,
-            bgG: isDark ? darkBg : 229.0 / 255.0,
-            bgB: isDark ? darkBg : 233.0 / 255.0,
-            borderR: isDark ? darkBorder : 188.0 / 255.0,
-            borderG: isDark ? darkBorder : 188.0 / 255.0,
-            borderB: isDark ? darkBorder : 198.0 / 255.0,
-            majorR: isDark ? darkMajor : 142.0 / 255.0,
-            majorG: isDark ? darkMajor : 142.0 / 255.0,
-            majorB: isDark ? darkMajor : 152.0 / 255.0,
-            minorR: isDark ? darkMinor : 184.0 / 255.0,
-            minorG: isDark ? darkMinor : 184.0 / 255.0,
-            minorB: isDark ? darkMinor : 194.0 / 255.0,
-            textColor: isDark
-                ? CGColor(red: darkText, green: darkText, blue: darkText, alpha: 1.0)
-                : CGColor(red: 82.0 / 255.0, green: 82.0 / 255.0, blue: 92.0 / 255.0, alpha: 1.0)
+            chrome: chrome,
+            bgR: channel(chrome.rulerBg, 16),
+            bgG: channel(chrome.rulerBg, 8),
+            bgB: channel(chrome.rulerBg, 0),
+            borderR: channel(chrome.rulerBorder, 16),
+            borderG: channel(chrome.rulerBorder, 8),
+            borderB: channel(chrome.rulerBorder, 0),
+            majorR: channel(chrome.rulerMajor, 16),
+            majorG: channel(chrome.rulerMajor, 8),
+            majorB: channel(chrome.rulerMajor, 0),
+            minorR: channel(chrome.rulerMinor, 16),
+            minorG: channel(chrome.rulerMinor, 8),
+            minorB: channel(chrome.rulerMinor, 0),
+            textColor: CGColor(
+                red: channel(chrome.rulerText, 16),
+                green: channel(chrome.rulerText, 8),
+                blue: channel(chrome.rulerText, 0),
+                alpha: 1.0
+            )
         )
     }
 
@@ -3869,7 +3952,7 @@ private final class CanvasSurfaceRenderer {
                         at: CGPoint(x: sx + 2.5, y: 9.5),
                         vertical: false,
                         isCorner: false,
-                        darkRulerRgb: pal.darkRulerRgb,
+                        chrome: pal.chrome,
                         font: rulerFont,
                         color: pal.textColor,
                         in: ctx
@@ -3906,7 +3989,7 @@ private final class CanvasSurfaceRenderer {
             at: CGPoint(x: 3.5, y: 11.5),
             vertical: false,
             isCorner: true,
-            darkRulerRgb: pal.darkRulerRgb,
+            chrome: pal.chrome,
             font: cornerFont,
             color: pal.textColor,
             in: ctx
@@ -3970,7 +4053,7 @@ private final class CanvasSurfaceRenderer {
                         at: CGPoint(x: 9.5, y: sy - 2.5),
                         vertical: true,
                         isCorner: false,
-                        darkRulerRgb: pal.darkRulerRgb,
+                        chrome: pal.chrome,
                         font: rulerFont,
                         color: pal.textColor,
                         in: ctx
@@ -7479,6 +7562,7 @@ private struct MacCanvasSurfaceRepresentable: NSViewRepresentable {
     let props: CanvasSurfaceNativeProps
     let actions: CanvasSurfaceNativeActions
     let dark: Bool
+    let chrome: CanvasChrome
 
     func makeNSView(context: Context) -> MacCanvasSurfaceView {
         let view = MacCanvasSurfaceView(frame: .zero)
@@ -7486,7 +7570,7 @@ private struct MacCanvasSurfaceRepresentable: NSViewRepresentable {
         view.onRedo = actions.redo
         view.onResetView = actions.resetView
         view.setModalOccluded(props.modalOpen)
-        _ = view.renderer.applyProps(props, dark: dark)
+        _ = view.renderer.applyProps(props, dark: dark, chrome: chrome)
         _ = view.renderer.pollAndSyncDetailed(force: true)
         view.requestRedraw(metal: true, overlay: true, ruler: true, cursor: true)
         return view
@@ -7497,7 +7581,7 @@ private struct MacCanvasSurfaceRepresentable: NSViewRepresentable {
         view.onRedo = actions.redo
         view.onResetView = actions.resetView
         view.setModalOccluded(props.modalOpen)
-        let change = view.renderer.applyProps(props, dark: dark)
+        let change = view.renderer.applyProps(props, dark: dark, chrome: chrome)
         // NEVER perform synchronous pixel pulls or Metal/CG rendering inside SwiftUI's updateNSView
         // transaction — coalesce onto the next CADisplayLink VSync tick so sliders & RunLoop stay responsive.
         if change.viewportOrAppearanceChanged {
@@ -9353,13 +9437,14 @@ private struct IOSCanvasSurfaceRepresentable: UIViewRepresentable {
     let props: CanvasSurfaceNativeProps
     let actions: CanvasSurfaceNativeActions
     let dark: Bool
+    let chrome: CanvasChrome
 
     func makeUIView(context: Context) -> IOSCanvasSurfaceView {
         let view = IOSCanvasSurfaceView(frame: .zero)
         view.onUndo = actions.undo
         view.onRedo = actions.redo
         view.onResetView = actions.resetView
-        _ = view.renderer.applyProps(props, dark: dark)
+        _ = view.renderer.applyProps(props, dark: dark, chrome: chrome)
         _ = view.renderer.pollAndSyncDetailed(force: true)
         view.requestRedraw(metal: true, overlay: true, ruler: true, cursor: true)
         return view
@@ -9369,7 +9454,7 @@ private struct IOSCanvasSurfaceRepresentable: UIViewRepresentable {
         view.onUndo = actions.undo
         view.onRedo = actions.redo
         view.onResetView = actions.resetView
-        let change = view.renderer.applyProps(props, dark: dark)
+        let change = view.renderer.applyProps(props, dark: dark, chrome: chrome)
         // NEVER perform synchronous pixel pulls or Metal/CG rendering inside SwiftUI's updateUIView
         // transaction — coalesce onto the next CADisplayLink frame.
         if change.viewportOrAppearanceChanged {
@@ -9389,12 +9474,15 @@ struct CanvasSurfaceNativeView: View {
     let theme: BernNativeTheme
 
     var body: some View {
+        let chrome = props.systemDynamicColor
+            ? CanvasChrome.fromTheme(theme, dark: theme.dark)
+            : CanvasChrome.neutral(dark: theme.dark)
         #if os(macOS)
-        MacCanvasSurfaceRepresentable(props: props, actions: actions, dark: theme.dark)
+        MacCanvasSurfaceRepresentable(props: props, actions: actions, dark: theme.dark, chrome: chrome)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .clipped()
         #elseif os(iOS)
-        IOSCanvasSurfaceRepresentable(props: props, actions: actions, dark: theme.dark)
+        IOSCanvasSurfaceRepresentable(props: props, actions: actions, dark: theme.dark, chrome: chrome)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .clipped()
         #else

@@ -2,18 +2,18 @@
 // Calls `misa_rin_core::native_bridge` directly in-process without C FFI boilerplate.
 
 use super::{Actions, Props, Theme};
-use bern_gtk::{gio, glib};
 use bern_gtk::gtk::{self, cairo, gdk, prelude::*};
+use bern_gtk::{gio, glib};
 use misa_rin_core::core_state::{
     DEVICE_MOUSE, DEVICE_STYLUS, DEVICE_STYLUS_ERASER, DEVICE_TOUCH, GESTURE_PINCH_PAN_ROTATE,
     GESTURE_TWO_FINGER_TAP_UNDO, MOD_ALT, MOD_CTRL, MOD_META, MOD_SECONDARY, MOD_SHIFT, MOD_SPACE,
     POINTER_CANCEL, POINTER_DOWN, POINTER_HOVER, POINTER_MOVE, POINTER_UP,
 };
 use misa_rin_core::native_bridge;
+use misa_rin_core::native_bridge::gtk_input::xi2::PressureHistory;
 use misa_rin_core::native_bridge::gtk_input::{
     DragInput, EventClock, StylusCancelAction, StylusContactState, StylusDownAction,
 };
-use misa_rin_core::native_bridge::gtk_input::xi2::PressureHistory;
 use misa_rin_core::text_editor::{
     TEXT_ACTION_BACKSPACE, TEXT_ACTION_CANCEL, TEXT_ACTION_COMMIT, TEXT_ACTION_DECREASE_FONT_SIZE,
     TEXT_ACTION_DECREASE_LETTER_SPACING, TEXT_ACTION_DECREASE_LINE_HEIGHT, TEXT_ACTION_DELETE,
@@ -33,9 +33,7 @@ mod gl_renderer;
 mod overlay_model;
 
 use cairo_mip::{CanvasMipCache, MAX_CANVAS_MIP_LEVEL};
-use gl_crop::{
-    canvas_backdrop_css, next_canvas_backdrop_class, resolve_gl_framebuffer_and_dpr,
-};
+use gl_crop::{canvas_backdrop_css, next_canvas_backdrop_class, resolve_gl_framebuffer_and_dpr};
 use gl_renderer::GlCanvasRenderer;
 use overlay_model::OverlayData;
 use std::cell::RefCell;
@@ -196,6 +194,112 @@ fn resolve_canvas_filter_tier(
 // Cached HiDPI 18px Studio Rulers & Layered Dirty Scheduling
 // =============================================================================
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct CanvasChrome {
+    backdrop: [u8; 3],
+    paper_border: [u8; 3],
+    ruler_bg: [u8; 3],
+    ruler_border: [u8; 3],
+    ruler_major: [u8; 3],
+    ruler_minor: [u8; 3],
+    ruler_text: [u8; 3],
+}
+
+impl CanvasChrome {
+    fn backdrop_rgb(&self) -> u32 {
+        rgb24(self.backdrop)
+    }
+
+    fn neutral(is_dark: bool) -> Self {
+        if is_dark {
+            let canvas = (native_bridge::dark_canvas_bg_rgb() & 0xFF) as u8;
+            let ruler = (native_bridge::dark_ruler_bg_rgb() & 0xFF) as u8;
+            let gray = |v: u8| [v, v, v];
+            Self {
+                backdrop: gray(canvas),
+                paper_border: gray(canvas.saturating_add(46)),
+                ruler_bg: gray(ruler),
+                ruler_border: gray(ruler.saturating_add(36)),
+                ruler_major: gray(ruler.saturating_add(64)),
+                ruler_minor: gray(ruler.saturating_add(30)),
+                ruler_text: gray(ruler.saturating_add(128)),
+            }
+        } else {
+            Self {
+                backdrop: [236, 236, 239],
+                paper_border: [188, 188, 198],
+                ruler_bg: [229, 229, 233],
+                ruler_border: [188, 188, 198],
+                ruler_major: [142, 142, 152],
+                ruler_minor: [184, 184, 194],
+                ruler_text: [82, 82, 92],
+            }
+        }
+    }
+
+    fn from_theme(theme: &Theme, widget: &gtk::Widget) -> Self {
+        let dark = theme.is_dark();
+        let base_bg = if dark {
+            [0x1E, 0x1F, 0x25]
+        } else {
+            [0xF7, 0xF7, 0xFA]
+        };
+        let canvas_surface = over_rgb(role_rgba(theme, "surface.canvas", widget), base_bg);
+        let panel = over_rgb(role_rgba(theme, "surface.panel", widget), canvas_surface);
+        let accent = over_rgb(role_rgba(theme, "accent", widget), panel);
+        let border = over_rgb(role_rgba(theme, "control.border", widget), panel);
+        let text_primary = over_rgb(role_rgba(theme, "text.primary", widget), panel);
+        let backdrop = mix_rgb(panel, accent, if dark { 0.06 } else { 0.05 });
+        let ruler_bg = mix_rgb(panel, text_primary, if dark { 0.12 } else { 0.07 });
+        let ruler_text = over_rgb(role_rgba(theme, "text.secondary", widget), ruler_bg);
+        let paper_border = mix_rgb(border, ruler_text, 0.15);
+        Self {
+            backdrop,
+            paper_border,
+            ruler_bg,
+            ruler_border: paper_border,
+            ruler_major: mix_rgb(ruler_bg, ruler_text, 0.55),
+            ruler_minor: mix_rgb(ruler_bg, paper_border, 0.82),
+            ruler_text,
+        }
+    }
+}
+
+fn rgb24(rgb: [u8; 3]) -> u32 {
+    ((rgb[0] as u32) << 16) | ((rgb[1] as u32) << 8) | rgb[2] as u32
+}
+
+fn role_rgba(theme: &Theme, role: &'static str, widget: &gtk::Widget) -> ([u8; 3], f32) {
+    let color = theme.role(role, widget);
+    let channel = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    (
+        [
+            channel(color.red()),
+            channel(color.green()),
+            channel(color.blue()),
+        ],
+        color.alpha().clamp(0.0, 1.0),
+    )
+}
+
+fn over_rgb(fg: ([u8; 3], f32), bg: [u8; 3]) -> [u8; 3] {
+    mix_rgb(bg, fg.0, fg.1)
+}
+
+fn mix_rgb(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
+    let t = t.clamp(0.0, 1.0);
+    let channel = |x: u8, y: u8| {
+        (x as f32 + (y as f32 - x as f32) * t)
+            .round()
+            .clamp(0.0, 255.0) as u8
+    };
+    [
+        channel(a[0], b[0]),
+        channel(a[1], b[1]),
+        channel(a[2], b[2]),
+    ]
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct TopRulerKey {
     width: i32,
@@ -205,7 +309,7 @@ struct TopRulerKey {
     canvas_w: u32,
     mirror: bool,
     is_dark: bool,
-    ruler_rgb: u32,
+    chrome: CanvasChrome,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -216,7 +320,7 @@ struct LeftRulerKey {
     pan_y_bits: u64,
     canvas_h: u32,
     is_dark: bool,
-    ruler_rgb: u32,
+    chrome: CanvasChrome,
 }
 
 #[derive(Default)]
@@ -292,8 +396,11 @@ impl CanvasWidgets {
     }
 
     fn set_backdrop_color(&self, rgb: u32, is_dark: bool) {
-        self.backdrop_css
-            .load_from_string(&canvas_backdrop_css(&self.backdrop_class, rgb, is_dark));
+        self.backdrop_css.load_from_string(&canvas_backdrop_css(
+            &self.backdrop_class,
+            rgb,
+            is_dark,
+        ));
     }
 
     fn switch_to_cairo_fallback(&self) {
@@ -330,7 +437,7 @@ impl CanvasWidgets {
         }
         let d = std::mem::take(&mut st.pending_dirty);
         if d.backdrop {
-            self.set_backdrop_color(native_bridge::dark_canvas_bg_rgb(), st.is_dark);
+            self.set_backdrop_color(st.chrome.backdrop_rgb(), st.is_dark);
             self.root.queue_draw();
             if !st.gl_active {
                 self.fallback_area.queue_draw();
@@ -403,8 +510,7 @@ struct CanvasState {
     prev_single_tap: Option<PrevSingleTap>,
     pending_tap1_finalize: Option<PendingTap1Finalize>,
     is_dark: bool,
-    last_dark_canvas_rgb: u32,
-    last_dark_ruler_rgb: u32,
+    chrome: CanvasChrome,
 
     space_pressed: bool,
     modifiers: u32,
@@ -509,8 +615,7 @@ impl CanvasState {
             prev_single_tap: None,
             pending_tap1_finalize: None,
             is_dark: true,
-            last_dark_canvas_rgb: 0x282828,
-            last_dark_ruler_rgb: 0x323232,
+            chrome: CanvasChrome::neutral(true),
             space_pressed: false,
             modifiers: 0,
             stylus_contact: StylusContactState::default(),
@@ -733,7 +838,8 @@ impl CanvasState {
             return;
         }
         let (x, y, w, h) = self.desired_gl_area_rect(vw, vh);
-        if self.gl_area_x == x && self.gl_area_y == y && self.gl_area_w == w && self.gl_area_h == h {
+        if self.gl_area_x == x && self.gl_area_y == y && self.gl_area_w == w && self.gl_area_h == h
+        {
             return;
         }
         self.gl_area_x = x;
@@ -759,8 +865,9 @@ impl CanvasState {
             .filter(|tp| tp.active)
             .and_then(|tp| tp.caret)
             .or_else(|| {
-                native_bridge::text_ime_state()
-                    .map(|(x0, y0, x1, y1, _, _, _, _)| [(x0 as f64, y0 as f64), (x1 as f64, y1 as f64)])
+                native_bridge::text_ime_state().map(|(x0, y0, x1, y1, _, _, _, _)| {
+                    [(x0 as f64, y0 as f64), (x1 as f64, y1 as f64)]
+                })
             });
         let Some([(cx0, cy0), (cx1, cy1)]) = caret_seg else {
             return;
@@ -792,13 +899,25 @@ impl CanvasState {
 
     fn drag_sample(&mut self, g: &gtk::GestureDrag, release: bool) -> (u32, f64, f64, f64) {
         let event = g.current_event();
-        let axis = |a| event.as_ref().and_then(|ev| ev.axis(a)).filter(|v| v.is_finite());
-        let (device, pressure) = self.drag_input.sample(axis(gdk::AxisUse::Pressure), release);
+        let axis = |a| {
+            event
+                .as_ref()
+                .and_then(|ev| ev.axis(a))
+                .filter(|v| v.is_finite())
+        };
+        let (device, pressure) = self
+            .drag_input
+            .sample(axis(gdk::AxisUse::Pressure), release);
         if device != DEVICE_STYLUS {
             return (device, pressure, 0.0, 0.0);
         }
         let tilt = |a| axis(a).unwrap_or(0.0).clamp(-1.0, 1.0);
-        (device, pressure, tilt(gdk::AxisUse::Xtilt), tilt(gdk::AxisUse::Ytilt))
+        (
+            device,
+            pressure,
+            tilt(gdk::AxisUse::Xtilt),
+            tilt(gdk::AxisUse::Ytilt),
+        )
     }
 
     fn current_modifiers(&self) -> u32 {
@@ -969,7 +1088,11 @@ impl CanvasState {
             .filter(|tp| tp.active)
         {
             return match tp.hover_cursor.as_str() {
-                "move" | "rotate" => Some(if self.active_drawing { "grabbing" } else { "grab" }),
+                "move" | "rotate" => Some(if self.active_drawing {
+                    "grabbing"
+                } else {
+                    "grab"
+                }),
                 "resize_ew" => Some("ew-resize"),
                 "resize_ns" => Some("ns-resize"),
                 "resize_nwse" => Some("nwse-resize"),
@@ -987,7 +1110,11 @@ impl CanvasState {
             "hand" | "rotate" => Some("grab"),
             "text" => {
                 if self.is_hovering_active_text_bounds() {
-                    Some(if self.active_drawing { "grabbing" } else { "grab" })
+                    Some(if self.active_drawing {
+                        "grabbing"
+                    } else {
+                        "grab"
+                    })
                 } else {
                     Some("text")
                 }
@@ -999,15 +1126,8 @@ impl CanvasState {
                 // of the tool cursor.
                 let on_canvas = self.hover_view_pos.is_some()
                     || (self.active_drawing && !self.stylus_contact.is_cancelled())
-                    || self
-                        .overlay
-                        .as_ref()
-                        .is_some_and(|o| o.cursor_resizing);
-                if on_canvas {
-                    Some("none")
-                } else {
-                    None
-                }
+                    || self.overlay.as_ref().is_some_and(|o| o.cursor_resizing);
+                if on_canvas { Some("none") } else { None }
             }
             _ => None,
         }
@@ -1129,34 +1249,21 @@ impl CanvasState {
         8000.0
     }
 
-    fn ruler_colors(&self) -> ([f64; 3], [f64; 3], [f64; 3], [f64; 3], [f64; 3], u32) {
-        let ruler_rgb = native_bridge::dark_ruler_bg_rgb();
-        let rv = (ruler_rgb & 0xFF) as f64;
-        let d_bg = rv / 255.0;
-        let d_bd = (rv + 36.0).min(255.0) / 255.0;
-        let d_mj = (rv + 64.0).min(255.0) / 255.0;
-        let d_mn = (rv + 30.0).min(255.0) / 255.0;
-        let d_tx = (rv + 128.0).min(255.0) / 255.0;
-
-        if self.is_dark {
-            (
-                [d_bg, d_bg, d_bg],
-                [d_bd, d_bd, d_bd],
-                [d_mj, d_mj, d_mj],
-                [d_mn, d_mn, d_mn],
-                [d_tx, d_tx, d_tx],
-                ruler_rgb,
-            )
-        } else {
-            (
-                [229.0 / 255.0, 229.0 / 255.0, 233.0 / 255.0],
-                [188.0 / 255.0, 188.0 / 255.0, 198.0 / 255.0],
-                [142.0 / 255.0, 142.0 / 255.0, 152.0 / 255.0],
-                [184.0 / 255.0, 184.0 / 255.0, 194.0 / 255.0],
-                [82.0 / 255.0, 82.0 / 255.0, 92.0 / 255.0],
-                ruler_rgb,
-            )
-        }
+    fn ruler_colors(&self) -> ([f64; 3], [f64; 3], [f64; 3], [f64; 3], [f64; 3]) {
+        let rgb = |c: [u8; 3]| {
+            [
+                c[0] as f64 / 255.0,
+                c[1] as f64 / 255.0,
+                c[2] as f64 / 255.0,
+            ]
+        };
+        (
+            rgb(self.chrome.ruler_bg),
+            rgb(self.chrome.ruler_border),
+            rgb(self.chrome.ruler_major),
+            rgb(self.chrome.ruler_minor),
+            rgb(self.chrome.ruler_text),
+        )
     }
 
     fn ruler_indicator_view_pos(&self, vw: f64, vh: f64) -> Option<(f64, f64)> {
@@ -1174,14 +1281,20 @@ impl CanvasState {
         })
     }
 
-    fn draw_top_ruler(&mut self, cr: &cairo::Context, width: i32, scale_factor: i32, total_vh: f64) {
+    fn draw_top_ruler(
+        &mut self,
+        cr: &cairo::Context,
+        width: i32,
+        scale_factor: i32,
+        total_vh: f64,
+    ) {
         let vw = width.max(1) as f64;
         if vw <= RULER_SIZE {
             return;
         }
         let scale = scale_factor.max(1);
         let z = self.zoom.max(0.05);
-        let (bg, bd, mj, mn, tx, ruler_rgb) = self.ruler_colors();
+        let (bg, bd, mj, mn, tx) = self.ruler_colors();
         let key = TopRulerKey {
             width,
             scale,
@@ -1190,7 +1303,7 @@ impl CanvasState {
             canvas_w: self.canvas_width,
             mirror: self.mirror_preview,
             is_dark: self.is_dark,
-            ruler_rgb,
+            chrome: self.chrome,
         };
 
         if self.ruler_cache.top_key != Some(key) || self.ruler_cache.top_surface.is_none() {
@@ -1312,14 +1425,20 @@ impl CanvasState {
         }
     }
 
-    fn draw_left_ruler(&mut self, cr: &cairo::Context, height: i32, scale_factor: i32, total_vw: f64) {
+    fn draw_left_ruler(
+        &mut self,
+        cr: &cairo::Context,
+        height: i32,
+        scale_factor: i32,
+        total_vw: f64,
+    ) {
         let paint_h = height.max(0) as f64;
         if paint_h < 1.0 {
             return;
         }
         let scale = scale_factor.max(1);
         let z = self.zoom.max(0.05);
-        let (bg, bd, mj, mn, tx, ruler_rgb) = self.ruler_colors();
+        let (bg, bd, mj, mn, tx) = self.ruler_colors();
         let key = LeftRulerKey {
             height,
             scale,
@@ -1327,7 +1446,7 @@ impl CanvasState {
             pan_y_bits: self.pan_y.to_bits(),
             canvas_h: self.canvas_height,
             is_dark: self.is_dark,
-            ruler_rgb,
+            chrome: self.chrome,
         };
 
         if self.ruler_cache.left_key != Some(key) || self.ruler_cache.left_surface.is_none() {
@@ -1412,7 +1531,9 @@ impl CanvasState {
         }
 
         let total_vh = paint_h + RULER_SIZE;
-        if let Some((_, hy)) = self.ruler_indicator_view_pos(total_vw.max(RULER_SIZE + 1.0), total_vh) {
+        if let Some((_, hy)) =
+            self.ruler_indicator_view_pos(total_vw.max(RULER_SIZE + 1.0), total_vh)
+        {
             if hy >= RULER_SIZE && hy <= total_vh {
                 if self.is_dark {
                     cr.set_source_rgba(1.0, 1.0, 1.0, 0.94);
@@ -1501,22 +1622,12 @@ impl CanvasState {
         let pix_rev = native_bridge::poll_pixel_revision();
         let ov_rev = native_bridge::current_overlay_revision();
         let vp_rev = native_bridge::current_viewport_revision();
-        let cur_canvas_rgb = native_bridge::dark_canvas_bg_rgb();
-        let cur_ruler_rgb = native_bridge::dark_ruler_bg_rgb();
-        let palette_changed = cur_canvas_rgb != self.last_dark_canvas_rgb
-            || cur_ruler_rgb != self.last_dark_ruler_rgb;
-        if palette_changed {
-            self.last_dark_canvas_rgb = cur_canvas_rgb;
-            self.last_dark_ruler_rgb = cur_ruler_rgb;
-            self.ruler_cache.invalidate();
-            dirty.canvas = true;
-            dirty.rulers = true;
-            dirty.backdrop = true;
-        }
+        let palette_changed = false;
 
-        let has_ants = self.overlay.as_ref().is_some_and(|o| {
-            !o.selection_polygons.is_empty() || o.selection_preview.is_some()
-        });
+        let has_ants = self
+            .overlay
+            .as_ref()
+            .is_some_and(|o| !o.selection_polygons.is_empty() || o.selection_preview.is_some());
         let now = Instant::now();
         if has_ants {
             let dt = now
@@ -1736,7 +1847,8 @@ impl CanvasState {
             return false;
         }
 
-        let size_changed = self.surface.is_none() || self.surface_w != out_w || self.surface_h != out_h;
+        let size_changed =
+            self.surface.is_none() || self.surface_w != out_w || self.surface_h != out_h;
         if size_changed && status == 1 {
             // Surface dimensions changed; request full canvas upload so new surface is completely populated.
             let _ = native_bridge::misarin_bridge_invalidate_present();
@@ -2038,21 +2150,10 @@ impl CanvasState {
         let center_y = (RULER_SIZE + paint_h * 0.5 + self.pan_y) as f32;
         let (rot_sin, rot_cos) = self.rotation_deg.to_radians().sin_cos();
 
-        let canvas_gray = (native_bridge::dark_canvas_bg_rgb() & 0xFF) as f32;
-        let backdrop = if self.is_dark {
-            let g = canvas_gray / 255.0;
-            [g, g, g]
-        } else {
-            [236.0 / 255.0, 236.0 / 255.0, 239.0 / 255.0]
-        };
-        let border = if self.is_dark {
-            let fg = (canvas_gray + 46.0).min(255.0) / 255.0;
-            [fg, fg, fg]
-        } else {
-            [188.0 / 255.0, 188.0 / 255.0, 198.0 / 255.0]
-        };
-        let show_grid = self.show_pixel_grid
-            || self.overlay.as_ref().is_some_and(|o| o.pixel_grid_visible);
+        let backdrop = self.chrome.backdrop.map(|v| v as f32 / 255.0);
+        let border = self.chrome.paper_border.map(|v| v as f32 / 255.0);
+        let show_grid =
+            self.show_pixel_grid || self.overlay.as_ref().is_some_and(|o| o.pixel_grid_visible);
         let effective_scale = z * dpr_x.max(dpr_y);
         let filter_tier = resolve_canvas_filter_tier(
             self.canvas_filter_mode,
@@ -2093,7 +2194,13 @@ impl CanvasState {
 
     /// Automatic software Cairo fallback base layer (used only when OpenGL/GLES is
     /// unavailable or canvas dimensions exceed `GL_MAX_TEXTURE_SIZE`).
-    fn draw_fallback_base(&mut self, cr: &cairo::Context, width: i32, height: i32, scale_factor: f64) {
+    fn draw_fallback_base(
+        &mut self,
+        cr: &cairo::Context,
+        width: i32,
+        height: i32,
+        scale_factor: f64,
+    ) {
         if self.surface.is_none() {
             self.sync_canvas_pixels_if_dirty();
         }
@@ -2101,14 +2208,13 @@ impl CanvasState {
         let vh = height.max(1) as f64;
         self.maybe_auto_fit_viewport(vw, vh);
 
-        // 1. Neutral darkroom backdrop synced live from `native_bridge::dark_canvas_bg_rgb()`
-        let canvas_gray = (native_bridge::dark_canvas_bg_rgb() & 0xFF) as f64;
-        if self.is_dark {
-            let g = canvas_gray / 255.0;
-            cr.set_source_rgb(g, g, g);
-        } else {
-            cr.set_source_rgb(236.0 / 255.0, 236.0 / 255.0, 239.0 / 255.0);
-        }
+        // 1. Canvas backdrop synced from the resolved native theme chrome.
+        let backdrop = self.chrome.backdrop;
+        cr.set_source_rgb(
+            backdrop[0] as f64 / 255.0,
+            backdrop[1] as f64 / 255.0,
+            backdrop[2] as f64 / 255.0,
+        );
         let _ = cr.paint();
 
         let paint_w = (vw - RULER_SIZE).max(1.0);
@@ -2170,12 +2276,10 @@ impl CanvasState {
                     level += 1;
                 }
                 if level > 0 {
-                    if let Some(mip) = self.cairo_mip.ensure_level(
-                        &surface,
-                        self.surface_w,
-                        self.surface_h,
-                        level,
-                    ) {
+                    if let Some(mip) =
+                        self.cairo_mip
+                            .ensure_level(&surface, self.surface_w, self.surface_h, level)
+                    {
                         let inv = 1.0 / f64::from(1u32 << level);
                         let pattern = cairo::SurfacePattern::create(&mip);
                         pattern.set_extend(cairo::Extend::Pad);
@@ -2201,8 +2305,8 @@ impl CanvasState {
         }
 
         // Viewport-culled pixel grid when zoomed >= 4x
-        let show_grid = self.show_pixel_grid
-            || self.overlay.as_ref().is_some_and(|o| o.pixel_grid_visible);
+        let show_grid =
+            self.show_pixel_grid || self.overlay.as_ref().is_some_and(|o| o.pixel_grid_visible);
         if show_grid && z >= 4.0 {
             let corners = [
                 self.view_to_canvas(RULER_SIZE, RULER_SIZE, vw, vh),
@@ -2255,12 +2359,13 @@ impl CanvasState {
 
         // Canvas border
         cr.reset_clip();
-        if self.is_dark {
-            let fg = (canvas_gray + 46.0).min(255.0) / 255.0;
-            cr.set_source_rgba(fg, fg, fg, 1.0);
-        } else {
-            cr.set_source_rgba(188.0 / 255.0, 188.0 / 255.0, 198.0 / 255.0, 1.0);
-        }
+        let border = self.chrome.paper_border;
+        cr.set_source_rgba(
+            border[0] as f64 / 255.0,
+            border[1] as f64 / 255.0,
+            border[2] as f64 / 255.0,
+            1.0,
+        );
         cr.set_line_width(1.0 / z);
         cr.rectangle(0.0, 0.0, cw, ch);
         let _ = cr.stroke();
@@ -2310,10 +2415,8 @@ impl CanvasState {
                 ) {
                     let gap = 3.0;
                     let arm = 10.0;
-                    for (r, g, b, a, w) in [
-                        (0.0, 0.0, 0.0, 0.78, 2.5),
-                        (1.0, 1.0, 1.0, 0.96, 1.1),
-                    ] {
+                    for (r, g, b, a, w) in [(0.0, 0.0, 0.0, 0.78, 2.5), (1.0, 1.0, 1.0, 0.96, 1.1)]
+                    {
                         cr.set_source_rgba(r, g, b, a);
                         cr.set_line_width(w);
                         cr.move_to(vx - arm, vy);
@@ -2487,7 +2590,12 @@ impl CanvasState {
                             cr.line_to(vx, vy);
                         }
                         cr.close_path();
-                        cr.set_source_rgba(138.0 / 255.0, 43.0 / 255.0, 226.0 / 255.0, 85.0 / 255.0);
+                        cr.set_source_rgba(
+                            138.0 / 255.0,
+                            43.0 / 255.0,
+                            226.0 / 255.0,
+                            85.0 / 255.0,
+                        );
                         let _ = cr.fill();
                     }
                     cr.move_to(view_pts[0].0, view_pts[0].1);
@@ -2696,7 +2804,11 @@ impl CanvasState {
                     let dx = ex - cx;
                     let dy = ey - cy;
                     let len = dx.hypot(dy);
-                    let (ux, uy) = if len > 1e-3 { (dx / len, dy / len) } else { (1.0, 0.0) };
+                    let (ux, uy) = if len > 1e-3 {
+                        (dx / len, dy / len)
+                    } else {
+                        (1.0, 0.0)
+                    };
                     let (nx, ny) = (-uy, ux);
 
                     if is_scale {
@@ -2792,7 +2904,10 @@ impl CanvasState {
                     let _ = cr.stroke();
                 }
             }
-            if ov.curve_pen.active || ov.curve_pen.placing || !ov.curve_pen.preview_points.is_empty() {
+            if ov.curve_pen.active
+                || ov.curve_pen.placing
+                || !ov.curve_pen.preview_points.is_empty()
+            {
                 let smooth_pts: Vec<(f64, f64)> = ov
                     .curve_pen
                     .preview_points
@@ -3233,7 +3348,6 @@ impl CanvasState {
                     let _ = cr.restore();
                 }
             }
-
         }
 
         let _ = cr.restore(); // End paintable clip
@@ -3290,11 +3404,12 @@ pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widg
     root.set_child(Some(&fallback_area));
 
     let initial_dark = theme.is_dark();
+    let initial_chrome = CanvasChrome::neutral(initial_dark);
     let backdrop_class = next_canvas_backdrop_class();
     let backdrop_css = gtk::CssProvider::new();
     backdrop_css.load_from_string(&canvas_backdrop_css(
         &backdrop_class,
-        native_bridge::dark_canvas_bg_rgb(),
+        initial_chrome.backdrop_rgb(),
         initial_dark,
     ));
     root.add_css_class(&backdrop_class);
@@ -3352,7 +3467,11 @@ pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widg
     report_gtk_render_backend(&root, Some("OpenGL"), None);
 
     let state = Rc::new(RefCell::new(CanvasState::new()));
-    state.borrow_mut().is_dark = initial_dark;
+    {
+        let mut st = state.borrow_mut();
+        st.is_dark = initial_dark;
+        st.chrome = initial_chrome;
+    }
 
     // 0. GTK4 IMMulticontext for direct in-canvas IME (Fcitx5 / IBus / Wayland text-input)
     let im = gtk::IMMulticontext::new();
@@ -3521,11 +3640,7 @@ pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widg
                 st.gl_fallback_reason = Some(reason);
                 let _ = native_bridge::misarin_bridge_invalidate_present();
                 st.pending_dirty = SyncDirty::ALL;
-                report_gtk_render_backend(
-                    &widgets_c.root,
-                    None,
-                    st.gl_fallback_reason.as_deref(),
-                );
+                report_gtk_render_backend(&widgets_c.root, None, st.gl_fallback_reason.as_deref());
                 widgets_c.switch_to_cairo_fallback();
                 return;
             }
@@ -3610,10 +3725,7 @@ pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widg
             let full_w = widgets_c.root.width().max(1);
             let full_h = widgets_c.root.height().max(1);
             let (origin_x, origin_y) = gl
-                .compute_point(
-                    &widgets_c.root,
-                    &gtk::graphene::Point::new(0.0, 0.0),
-                )
+                .compute_point(&widgets_c.root, &gtk::graphene::Point::new(0.0, 0.0))
                 .map(|p| (p.x(), p.y()))
                 .unwrap_or((st.gl_area_x as f32, st.gl_area_y as f32));
             match st.render_gl(full_w, full_h, origin_x, origin_y, lw, lh, scale) {
@@ -3885,7 +3997,9 @@ pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widg
             // so CoreState's deferred start stamp waits for the first real pressure sample
             // instead of baking a full-width blob.
             let pressure = if st.stylus_pressure_enabled {
-                g.axis(gdk::AxisUse::Pressure).unwrap_or(0.0).clamp(0.0, 1.0)
+                g.axis(gdk::AxisUse::Pressure)
+                    .unwrap_or(0.0)
+                    .clamp(0.0, 1.0)
             } else {
                 1.0
             };
@@ -4002,7 +4116,10 @@ pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widg
                 mods |= MOD_ALT | MOD_SECONDARY;
             }
             let now = st.now_ms();
-            let now_ts = st.event_clock.sample(g.current_event_time(), now).unwrap_or(now);
+            let now_ts = st
+                .event_clock
+                .sample(g.current_event_time(), now)
+                .unwrap_or(now);
             let mut any_changed = false;
 
             // Consume all coalesced high-frequency tablet samples from GTK4's stylus backlog
@@ -4052,16 +4169,18 @@ pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widg
                         } else {
                             1.0
                         };
-                        let btx = if flags.contains(gdk::AxisFlags::XTILT) && axes[xt_idx].is_finite() {
-                            axes[xt_idx].clamp(-1.0, 1.0)
-                        } else {
-                            0.0
-                        };
-                        let bty = if flags.contains(gdk::AxisFlags::YTILT) && axes[yt_idx].is_finite() {
-                            axes[yt_idx].clamp(-1.0, 1.0)
-                        } else {
-                            0.0
-                        };
+                        let btx =
+                            if flags.contains(gdk::AxisFlags::XTILT) && axes[xt_idx].is_finite() {
+                                axes[xt_idx].clamp(-1.0, 1.0)
+                            } else {
+                                0.0
+                            };
+                        let bty =
+                            if flags.contains(gdk::AxisFlags::YTILT) && axes[yt_idx].is_finite() {
+                                axes[yt_idx].clamp(-1.0, 1.0)
+                            } else {
+                                0.0
+                            };
                         let brot = if flags.contains(gdk::AxisFlags::ROTATION) {
                             axes.get(rot_idx)
                                 .copied()
@@ -4196,7 +4315,9 @@ pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widg
             }
             let ts = st.event_ms(g.current_event_time());
             let up_p = if st.stylus_pressure_enabled {
-                g.axis(gdk::AxisUse::Pressure).unwrap_or(0.0).clamp(0.0, 1.0)
+                g.axis(gdk::AxisUse::Pressure)
+                    .unwrap_or(0.0)
+                    .clamp(0.0, 1.0)
             } else {
                 0.0
             };
@@ -4206,16 +4327,7 @@ pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widg
                 .unwrap_or(0.0);
             st.last_stylus_pressure = 0.0;
             if native_bridge::dispatch_pointer_event_ext(
-                POINTER_UP,
-                cx,
-                cy,
-                up_p,
-                0.0,
-                0.0,
-                up_rot,
-                dev,
-                mods,
-                ts,
+                POINTER_UP, cx, cy, up_p, 0.0, 0.0, up_rot, dev, mods, ts,
             ) {
                 st.sync_metadata_from_bridge(false);
                 if st.sync_text_editing_state(&widgets_c.root, &im_c) {
@@ -4331,11 +4443,11 @@ pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widg
                 st.text_multiclick_active = false;
                 return;
             }
-            let is_touch = g.current_event_device().is_some_and(|d| {
-                d.source() == gdk::InputSource::Touchscreen
-            }) || g
-                .current_event()
-                .is_some_and(|ev| ev.event_type() == gdk::EventType::TouchBegin);
+            let is_touch = g
+                .current_event_device()
+                .is_some_and(|d| d.source() == gdk::InputSource::Touchscreen)
+                || g.current_event()
+                    .is_some_and(|ev| ev.event_type() == gdk::EventType::TouchBegin);
             if is_touch
                 && (!st.touch_drawing_enabled
                     || (st.block_ui_touch_while_drawing
@@ -4487,12 +4599,17 @@ pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widg
             // Avoid stamping a mouse dot before a light stroke gains pressure.
             let xi_pen = xi_history.as_ref().is_some_and(|history| {
                 let scale = widgets_c.scale_factor() as f64;
-                g.current_event().and_then(|event| {
-                    let (sx, sy) = event.position()?;
-                    history.borrow_mut().take(event.time(), sx * scale, sy * scale, true)
-                }).is_some()
+                g.current_event()
+                    .and_then(|event| {
+                        let (sx, sy) = event.position()?;
+                        history
+                            .borrow_mut()
+                            .take(event.time(), sx * scale, sy * scale, true)
+                    })
+                    .is_some()
             });
-            st.drag_input.begin(touch, xi_pen || source == Some(gdk::InputSource::Pen));
+            st.drag_input
+                .begin(touch, xi_pen || source == Some(gdk::InputSource::Pen));
             let (dev, pressure, tx, ty) = st.drag_sample(g, false);
             let mut mods = mods_base;
             if btn == 3 {
@@ -4629,16 +4746,30 @@ pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widg
                     if !bx.is_finite() || !by.is_finite() {
                         continue;
                     }
-                    let Some(ts) = st.event_clock.sample(coord.time(), now) else { continue };
-                    let axis = queue.as_mut()
+                    let Some(ts) = st.event_clock.sample(coord.time(), now) else {
+                        continue;
+                    };
+                    let axis = queue
+                        .as_mut()
                         .and_then(|q| q.take(coord.time(), bx * scale, by * scale, false))
-                        .or_else(|| flags.contains(gdk::AxisFlags::PRESSURE)
-                            .then(|| axes[gdk::AxisUse::Pressure.into_glib() as usize]));
+                        .or_else(|| {
+                            flags
+                                .contains(gdk::AxisFlags::PRESSURE)
+                                .then(|| axes[gdk::AxisUse::Pressure.into_glib() as usize])
+                        });
                     let (dev, pressure) = st.drag_input.sample(axis, false);
                     // History is in surface coordinates, drag offsets in widget coordinates.
                     let (cx, cy) = st.view_to_canvas(x + bx - sx, y + by - sy, vw, vh);
                     changed |= native_bridge::dispatch_pointer_event(
-                        POINTER_MOVE, cx, cy, pressure, 0.0, 0.0, dev, mods, ts,
+                        POINTER_MOVE,
+                        cx,
+                        cy,
+                        pressure,
+                        0.0,
+                        0.0,
+                        dev,
+                        mods,
+                        ts,
                     );
                 }
                 if let Some(queue) = queue.as_mut() {
@@ -4733,15 +4864,7 @@ pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widg
             let (cx, cy) = st.view_to_canvas(x, y, vw, vh);
             let ts = st.event_ms(g.current_event_time());
             if native_bridge::dispatch_pointer_event(
-                POINTER_UP,
-                cx,
-                cy,
-                pressure,
-                tx,
-                ty,
-                dev,
-                mods,
-                ts,
+                POINTER_UP, cx, cy, pressure, tx, ty, dev, mods, ts,
             ) {
                 st.sync_metadata_from_bridge(false);
                 if st.sync_text_editing_state(&widgets_c.root, &im_c) {
@@ -4803,17 +4926,7 @@ pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widg
             } else {
                 POINTER_CANCEL
             };
-            if native_bridge::dispatch_pointer_event(
-                ptr_kind,
-                cx,
-                cy,
-                0.0,
-                tx,
-                ty,
-                dev,
-                mods,
-                ts,
-            ) {
+            if native_bridge::dispatch_pointer_event(ptr_kind, cx, cy, 0.0, tx, ty, dev, mods, ts) {
                 st.sync_metadata_from_bridge(false);
                 widgets_c.apply_dirty(&mut st);
             }
@@ -5507,10 +5620,18 @@ pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widg
         let im_c = im.clone();
         key_ctrl.connect_key_pressed(move |ctrl, key, _, mod_state| {
             let mut m = 0u32;
-            if mod_state.contains(gdk::ModifierType::SHIFT_MASK) { m |= MOD_SHIFT; }
-            if mod_state.contains(gdk::ModifierType::ALT_MASK) { m |= MOD_ALT; }
-            if mod_state.contains(gdk::ModifierType::CONTROL_MASK) { m |= MOD_CTRL; }
-            if mod_state.contains(gdk::ModifierType::SUPER_MASK) { m |= MOD_META; }
+            if mod_state.contains(gdk::ModifierType::SHIFT_MASK) {
+                m |= MOD_SHIFT;
+            }
+            if mod_state.contains(gdk::ModifierType::ALT_MASK) {
+                m |= MOD_ALT;
+            }
+            if mod_state.contains(gdk::ModifierType::CONTROL_MASK) {
+                m |= MOD_CTRL;
+            }
+            if mod_state.contains(gdk::ModifierType::SUPER_MASK) {
+                m |= MOD_META;
+            }
             {
                 let mut st = state.borrow_mut();
                 st.modifiers = m;
@@ -5648,7 +5769,11 @@ pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widg
                                         native_bridge::dispatch_text_copy_selection(false)
                                     {
                                         if !selected.is_empty() {
-                                            widgets_c.root.display().clipboard().set_text(&selected);
+                                            widgets_c
+                                                .root
+                                                .display()
+                                                .clipboard()
+                                                .set_text(&selected);
                                         }
                                     }
                                     finish_text_mut(false);
@@ -5790,10 +5915,18 @@ pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widg
         let im_c = im.clone();
         key_ctrl.connect_key_released(move |ctrl, key, _, mod_state| {
             let mut m = 0u32;
-            if mod_state.contains(gdk::ModifierType::SHIFT_MASK) { m |= MOD_SHIFT; }
-            if mod_state.contains(gdk::ModifierType::ALT_MASK) { m |= MOD_ALT; }
-            if mod_state.contains(gdk::ModifierType::CONTROL_MASK) { m |= MOD_CTRL; }
-            if mod_state.contains(gdk::ModifierType::SUPER_MASK) { m |= MOD_META; }
+            if mod_state.contains(gdk::ModifierType::SHIFT_MASK) {
+                m |= MOD_SHIFT;
+            }
+            if mod_state.contains(gdk::ModifierType::ALT_MASK) {
+                m |= MOD_ALT;
+            }
+            if mod_state.contains(gdk::ModifierType::CONTROL_MASK) {
+                m |= MOD_CTRL;
+            }
+            if mod_state.contains(gdk::ModifierType::SUPER_MASK) {
+                m |= MOD_META;
+            }
             {
                 let mut st = state.borrow_mut();
                 st.modifiers = m;
@@ -5826,9 +5959,8 @@ pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widg
     {
         let root_key_ctrl: Rc<RefCell<Option<(gtk::Widget, gtk::EventControllerKey)>>> =
             Rc::new(RefCell::new(None));
-        let root_touch_guard_ctrl: Rc<
-            RefCell<Option<(gtk::Widget, gtk::EventControllerLegacy)>>,
-        > = Rc::new(RefCell::new(None));
+        let root_touch_guard_ctrl: Rc<RefCell<Option<(gtk::Widget, gtk::EventControllerLegacy)>>> =
+            Rc::new(RefCell::new(None));
         let toplevel_state_sig: Rc<RefCell<Option<(gdk::Toplevel, glib::SignalHandlerId)>>> =
             Rc::new(RefCell::new(None));
         let state_map = state.clone();
@@ -5851,11 +5983,10 @@ pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widg
             }
             if let Some(surface) = w.native().and_then(|n| n.surface()) {
                 if let Ok(toplevel) = surface.downcast::<gdk::Toplevel>() {
-                    let was_suspended = std::cell::Cell::new(
-                        toplevel
-                            .state()
-                            .intersects(gdk::ToplevelState::SUSPENDED | gdk::ToplevelState::MINIMIZED),
-                    );
+                    let was_suspended =
+                        std::cell::Cell::new(toplevel.state().intersects(
+                            gdk::ToplevelState::SUSPENDED | gdk::ToplevelState::MINIMIZED,
+                        ));
                     let handler_id = toplevel.connect_state_notify(move |top| {
                         let suspended = top.state().intersects(
                             gdk::ToplevelState::SUSPENDED | gdk::ToplevelState::MINIMIZED,
@@ -6100,11 +6231,18 @@ pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widg
         let state = state.clone();
         let widgets_c = widgets.clone();
         let im_c = im.clone();
+        let root_c = root.clone();
         bern_gtk::reactive::effect(move || {
             let mut st = state.borrow_mut();
             let next_dark = theme.is_dark();
-            if next_dark != st.is_dark {
+            let next_chrome = if (props.system_dynamic_color)() {
+                CanvasChrome::from_theme(&theme, root_c.upcast_ref())
+            } else {
+                CanvasChrome::neutral(next_dark)
+            };
+            if next_dark != st.is_dark || next_chrome != st.chrome {
                 st.is_dark = next_dark;
+                st.chrome = next_chrome;
                 st.ruler_cache.invalidate();
                 st.pending_dirty = SyncDirty::ALL;
             }
@@ -6229,9 +6367,7 @@ pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widg
             if lw >= 1 && lh >= 1 {
                 st.report_viewport_size_if_needed(lw as f64, lh as f64);
             }
-            if st.active_drawing
-                && !st.stylus_contact.is_cancelled()
-                && st.active_tool_is("spray")
+            if st.active_drawing && !st.stylus_contact.is_cancelled() && st.active_tool_is("spray")
             {
                 let ts = st.now_ms();
                 if native_bridge::dispatch_spray_tick(ts) {
@@ -6374,8 +6510,14 @@ mod cursor_tests {
             hover_pos_in_paint_area(RULER_SIZE, RULER_SIZE, w, h),
             Some((RULER_SIZE, RULER_SIZE))
         );
-        assert_eq!(hover_pos_in_paint_area(120.0, 240.0, w, h), Some((120.0, 240.0)));
-        assert_eq!(hover_pos_in_paint_area(799.5, 599.5, w, h), Some((799.5, 599.5)));
+        assert_eq!(
+            hover_pos_in_paint_area(120.0, 240.0, w, h),
+            Some((120.0, 240.0))
+        );
+        assert_eq!(
+            hover_pos_in_paint_area(799.5, 599.5, w, h),
+            Some((799.5, 599.5))
+        );
 
         // Top ruler, left ruler, corner, and negative coordinates
         assert_eq!(hover_pos_in_paint_area(0.0, 0.0, w, h), None);

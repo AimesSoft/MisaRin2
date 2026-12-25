@@ -907,7 +907,8 @@ struct ViewportBaseKey {
     show_pixel_grid: bool,
     filter_mode: i64,
     is_dark: bool,
-    dark_canvas_rgb: u32,
+    backdrop_rgb: u32,
+    paper_border_rgb: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -924,7 +925,8 @@ pub(super) struct CompositeParams {
     pub(super) show_pixel_grid: bool,
     pub(super) filter_mode: i64,
     pub(super) is_dark: bool,
-    pub(super) dark_canvas_rgb: u32,
+    pub(super) backdrop_rgb: u32,
+    pub(super) paper_border_rgb: u32,
 }
 
 pub(super) struct PaintTile {
@@ -1077,7 +1079,8 @@ impl ViewportCompositor {
             show_pixel_grid: p.show_pixel_grid,
             filter_mode: p.filter_mode,
             is_dark: p.is_dark,
-            dark_canvas_rgb: p.dark_canvas_rgb,
+            backdrop_rgb: p.backdrop_rgb,
+            paper_border_rgb: p.paper_border_rgb,
         };
 
         let dirty = source.take_dirty();
@@ -1241,19 +1244,20 @@ impl ViewportCompositor {
         let tile_w_us = tw as usize;
         let tile_h_us = th as usize;
 
-        // 1. Backdrop & border colors (matching `gl_renderer.rs` / `canvas.gtk.rs`)
-        let canvas_gray = (p.dark_canvas_rgb & 0xFF) as u8;
-        let backdrop_bgra: [u8; 4] = if p.is_dark {
-            [canvas_gray, canvas_gray, canvas_gray, 255]
-        } else {
-            [239, 236, 236, 255]
-        };
-        let border_bgra: [u8; 4] = if p.is_dark {
-            let fg = canvas_gray.saturating_add(46);
-            [fg, fg, fg, 255]
-        } else {
-            [198, 188, 188, 255]
-        };
+        // 1. Backdrop & border colors resolved from the active canvas chrome.
+        // `backdrop_rgb` / `paper_border_rgb` are packed 0xRRGGBB.
+        let backdrop_bgra: [u8; 4] = [
+            (p.backdrop_rgb & 0xFF) as u8,
+            ((p.backdrop_rgb >> 8) & 0xFF) as u8,
+            ((p.backdrop_rgb >> 16) & 0xFF) as u8,
+            255,
+        ];
+        let border_bgra: [u8; 4] = [
+            (p.paper_border_rgb & 0xFF) as u8,
+            ((p.paper_border_rgb >> 8) & 0xFF) as u8,
+            ((p.paper_border_rgb >> 16) & 0xFF) as u8,
+            255,
+        ];
 
         // Fast row-based backdrop fill for new/rebuilt tiles. Partial updates
         // retain the already composited pixels outside the dirty region.
@@ -1513,7 +1517,8 @@ mod tests {
             show_pixel_grid: false,
             filter_mode: 1,
             is_dark: false,
-            dark_canvas_rgb: 0,
+            backdrop_rgb: 0xECECEF,
+            paper_border_rgb: 0xBCBCC6,
         }
     }
 
@@ -1928,7 +1933,8 @@ mod tests {
             show_pixel_grid: false,
             filter_mode: 1,
             is_dark: false,
-            dark_canvas_rgb: 0,
+            backdrop_rgb: 0xECECEF,
+            paper_border_rgb: 0xBCBCC6,
         };
         ViewportCompositor::render_tile_region(
             &mut src,
@@ -2013,7 +2019,8 @@ mod tests {
             show_pixel_grid: false,
             filter_mode: 1,
             is_dark: false,
-            dark_canvas_rgb: 0,
+            backdrop_rgb: 0xECECEF,
+            paper_border_rgb: 0xBCBCC6,
         };
         assert_eq!(visible_local_tile_range(&p, 1024, 768), Some((0, 0, 3, 2)));
 
@@ -2046,7 +2053,8 @@ mod tests {
             show_pixel_grid: false,
             filter_mode: 1,
             is_dark: false,
-            dark_canvas_rgb: 0,
+            backdrop_rgb: 0xECECEF,
+            paper_border_rgb: 0xBCBCC6,
         };
         let local = CompositeParams {
             pan_x: 0.0,
@@ -2096,7 +2104,8 @@ mod tests {
             show_pixel_grid: false,
             filter_mode: 1,
             is_dark: false,
-            dark_canvas_rgb: 0,
+            backdrop_rgb: 0xECECEF,
+            paper_border_rgb: 0xBCBCC6,
         };
 
         // 1. All-negative tile (col = -1, row = -1 => tx = -256, ty = -256).

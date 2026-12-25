@@ -858,7 +858,10 @@ impl PluginManager {
         hex: &str,
         locale_tag: &str,
     ) -> Option<String> {
-        let p = self.plugins.iter().find(|p| p.manifest.id == pack_id.trim())?;
+        let p = self
+            .plugins
+            .iter()
+            .find(|p| p.manifest.id == pack_id.trim())?;
         let table = p.palette_lang_table.as_ref()?;
         table
             .localized_swatch_name(sub_key, index, hex, locale_tag)
@@ -3749,8 +3752,8 @@ pub fn render_procedural_palette_icon_rgba(
             if cov > 0.0 {
                 let u = px / wf;
                 let v = py / hf;
-                let glow = (1.0 - ((u - 0.28).powi(2) + (v - 0.22).powi(2)).sqrt() * 1.15)
-                    .clamp(0.0, 1.0);
+                let glow =
+                    (1.0 - ((u - 0.28).powi(2) + (v - 0.22).powi(2)).sqrt() * 1.15).clamp(0.0, 1.0);
                 let bg_r = (26.0 + glow * 14.0).round() as u8;
                 let bg_g = (28.0 + glow * 15.0).round() as u8;
                 let bg_b = (35.0 + glow * 18.0).round() as u8;
@@ -3785,8 +3788,7 @@ pub fn render_procedural_palette_icon_rgba(
         } else {
             cols
         };
-        let row_total_w =
-            row_items as f32 * cell_w + (row_items.saturating_sub(1) as f32) * gap;
+        let row_total_w = row_items as f32 * cell_w + (row_items.saturating_sub(1) as f32) * gap;
         let row_x0 = inner_pad + (avail_w - row_total_w) * 0.5;
         let x0 = row_x0 + c_idx as f32 * (cell_w + gap);
         let y0 = inner_pad + r_idx as f32 * (cell_h + gap);

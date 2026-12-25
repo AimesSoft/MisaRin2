@@ -1868,10 +1868,7 @@ mod tests {
             quad_pts.last().unwrap().pressure.abs() < 1e-9,
             "curve end pressure must taper to 0.0"
         );
-        let peak_p = quad_pts
-            .iter()
-            .map(|p| p.pressure)
-            .fold(0.0_f64, f64::max);
+        let peak_p = quad_pts.iter().map(|p| p.pressure).fold(0.0_f64, f64::max);
         assert!(
             peak_p > 0.95,
             "curve midpoint virtual pressure should reach peak ~1.0, got {peak_p}"

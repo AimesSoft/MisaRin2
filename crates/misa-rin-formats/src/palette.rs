@@ -805,9 +805,12 @@ impl PackPaletteLocalizationTable {
         let obj = root
             .as_object()
             .ok_or_else(|| FormatError::InvalidData("palette_lang.json 根节点必须是对象".into()))?;
-        let palettes_obj = obj.get("palettes").and_then(Value::as_object).ok_or_else(|| {
-            FormatError::InvalidData("palette_lang.json 缺少 palettes 对象".into())
-        })?;
+        let palettes_obj = obj
+            .get("palettes")
+            .and_then(Value::as_object)
+            .ok_or_else(|| {
+                FormatError::InvalidData("palette_lang.json 缺少 palettes 对象".into())
+            })?;
 
         let mut palettes = HashMap::new();
         for (pal_key, pal_val) in palettes_obj {
@@ -818,7 +821,9 @@ impl PackPaletteLocalizationTable {
             if let Some(title_map) = pal_map.get("title").and_then(Value::as_object) {
                 for (loc, val) in title_map {
                     if let Some(s) = val.as_str().map(str::trim).filter(|s| !s.is_empty()) {
-                        entry.titles.insert(canonical_palette_locale_key(loc), s.to_string());
+                        entry
+                            .titles
+                            .insert(canonical_palette_locale_key(loc), s.to_string());
                     }
                 }
             }
@@ -834,8 +839,7 @@ impl PackPaletteLocalizationTable {
                         }
                         let mut map = HashMap::new();
                         for (loc, val) in loc_map {
-                            if let Some(s) = val.as_str().map(str::trim).filter(|s| !s.is_empty())
-                            {
+                            if let Some(s) = val.as_str().map(str::trim).filter(|s| !s.is_empty()) {
                                 map.insert(canonical_palette_locale_key(loc), s.to_string());
                             }
                         }
@@ -885,9 +889,11 @@ impl PackPaletteLocalizationTable {
                 return Some(e);
             }
         }
-        self.palettes
-            .get("default")
-            .or_else(|| (self.palettes.len() == 1).then(|| self.palettes.values().next()).flatten())
+        self.palettes.get("default").or_else(|| {
+            (self.palettes.len() == 1)
+                .then(|| self.palettes.values().next())
+                .flatten()
+        })
     }
 
     pub fn localized_title(&self, sub_key: &str, locale_tag: &str) -> Option<&str> {
@@ -967,9 +973,7 @@ fn lookup_palette_locale_map<'a>(
 }
 
 fn normalize_hex_lookup_key(raw: &str) -> String {
-    parse_hex_color(raw)
-        .map(|c| c.to_hex())
-        .unwrap_or_default()
+    parse_hex_color(raw).map(|c| c.to_hex()).unwrap_or_default()
 }
 
 fn encode_json_palette(palette_name: &str, colors: &[PaletteColor]) -> Result<Vec<u8>> {

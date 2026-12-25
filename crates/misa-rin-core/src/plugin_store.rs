@@ -2425,7 +2425,11 @@ pub fn validate_package_bytes_with_sha256(
         }
     } else if pkg_lower.ends_with(".gpl") || kind_lower == "palette_gpl" {
         let head = String::from_utf8_lossy(&trimmed_bom[..trimmed_bom.len().min(64)]);
-        if !head.trim_start().to_ascii_lowercase().starts_with("gimp palette") {
+        if !head
+            .trim_start()
+            .to_ascii_lowercase()
+            .starts_with("gimp palette")
+        {
             return Err("不是有效的 GIMP .gpl 调色板文件".to_string());
         }
     } else if pkg_lower.ends_with(".ase")

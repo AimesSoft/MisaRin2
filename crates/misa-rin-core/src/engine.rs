@@ -901,8 +901,7 @@ impl MisaRinEngine {
         let bytes = file_io::read_bytes(path_str)?;
         let pal = import_palette(&bytes, &ext, stem.as_deref())
             .map_err(|e| CommandError::new("palette_import_failed", e.to_string()))?;
-        let card =
-            crate::core_state::create_palette_card_from_data(&pal, core.palette_cards.len());
+        let card = crate::core_state::create_palette_card_from_data(&pal, core.palette_cards.len());
         let name = card.name.clone();
         let count = card.color_count;
         core.add_palette_card_and_activate(card, true);

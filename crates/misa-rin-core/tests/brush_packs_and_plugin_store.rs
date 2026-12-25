@@ -1439,8 +1439,7 @@ fn test_plugin_store_palette_upload_install_localization_and_lifecycle() {
     {
         let core_arc = engine.shared_core();
         let mut guard = core_arc.lock().unwrap();
-        guard.prefs.locale_override =
-            Some(misa_rin_formats::preferences::LocaleOverride::En);
+        guard.prefs.locale_override = Some(misa_rin_formats::preferences::LocaleOverride::En);
         guard.refresh_for_locale_change();
         let cards_en = guard.localized_palette_cards();
         let card_en = cards_en
@@ -1530,10 +1529,10 @@ fn test_optional_real_korean_sheer_cel_palette_package() {
         assert_eq!(guard.sync_palette_pack_plugins(), 1);
 
         let expected_hexes = [
-            "#5E5758", "#8A6D68", "#413D42", "#FDF2EB", "#EAC7BC", "#D9A59B", "#F7B2B0",
-            "#E58A8E", "#C7E4FA", "#9ABCE0", "#EBF5FF", "#F2F4F8", "#CCD3E0", "#A7B2C6",
-            "#FAF0D7", "#DFC6A2", "#FFF9EB", "#5D5F66", "#46474F", "#F7F5F2", "#D5D8E0",
-            "#9887AD", "#D6BE8A", "#D8D2DF", "#FAF8F5",
+            "#5E5758", "#8A6D68", "#413D42", "#FDF2EB", "#EAC7BC", "#D9A59B", "#F7B2B0", "#E58A8E",
+            "#C7E4FA", "#9ABCE0", "#EBF5FF", "#F2F4F8", "#CCD3E0", "#A7B2C6", "#FAF0D7", "#DFC6A2",
+            "#FFF9EB", "#5D5F66", "#46474F", "#F7F5F2", "#D5D8E0", "#9887AD", "#D6BE8A", "#D8D2DF",
+            "#FAF8F5",
         ];
 
         for (loc, expected_title_substr) in [

@@ -4629,9 +4629,9 @@ impl CoreState {
                     let pack_id = card.pack_id.trim();
                     let sub_key = palette_card_pack_sub_key(&card.id, pack_id);
                     let mut cloned = card.clone();
-                    if let Some(title) =
-                        self.plugins
-                            .localized_pack_palette_title(pack_id, sub_key, locale)
+                    if let Some(title) = self
+                        .plugins
+                        .localized_pack_palette_title(pack_id, sub_key, locale)
                     {
                         cloned.name = title;
                     }
@@ -13925,9 +13925,8 @@ impl CoreState {
                                     canvas_rotation_deg: canvas_rot,
                                     ..StrokeSampleInfo::default()
                                 };
-                                let r =
-                                    ((base_r * session.brush_dynamics.eval_size(&info)) as f32)
-                                        .max(min_r);
+                                let r = ((base_r * session.brush_dynamics.eval_size(&info)) as f32)
+                                    .max(min_r);
                                 (mp, r)
                             }
                         })
@@ -14107,10 +14106,9 @@ impl CoreState {
                             );
                         }
                         let (_, last_r) = *sample_eval.last().unwrap();
-                        let end_step = (last_r.abs().max(min_r)
-                            * 2.0
-                            * params.spacing.clamp(0.02, 2.5))
-                        .max(0.25);
+                        let end_step =
+                            (last_r.abs().max(min_r) * 2.0 * params.spacing.clamp(0.02, 2.5))
+                                .max(0.25);
                         if (!sim_p || last_r > 0.05)
                             && (residual >= (end_step * 0.25).min(0.5) || batch.is_empty())
                             && let Some(last_pt) = sampled.last()
@@ -17006,9 +17004,11 @@ impl CoreState {
                 .collect();
             let pair_refs: Vec<(PaletteColor, &str)> =
                 pairs.iter().map(|(c, n)| (*c, n.as_str())).collect();
-            let json_bytes =
-                misa_rin_formats::palette::encode_json_palette_with_names(&resolved_name, &pair_refs)
-                    .map_err(|e| format!("序列化当前调色板失败: {e}"))?;
+            let json_bytes = misa_rin_formats::palette::encode_json_palette_with_names(
+                &resolved_name,
+                &pair_refs,
+            )
+            .map_err(|e| format!("序列化当前调色板失败: {e}"))?;
             for (c, _) in &pairs {
                 icon_colors.push(*c);
             }
@@ -21883,13 +21883,11 @@ fn palette_library_to_cards(lib: PaletteLibrary) -> (Vec<PaletteCardInfo>, Strin
             } else {
                 80.0 + (i as f64 * 24.0)
             };
-            let pack_id = stored
-                .pack_id
-                .unwrap_or_else(|| {
-                    id.strip_prefix("pack:")
-                        .map(|rest| rest.split(':').next().unwrap_or("").to_string())
-                        .unwrap_or_default()
-                });
+            let pack_id = stored.pack_id.unwrap_or_else(|| {
+                id.strip_prefix("pack:")
+                    .map(|rest| rest.split(':').next().unwrap_or("").to_string())
+                    .unwrap_or_default()
+            });
             create_palette_card_with_entries_and_pack(
                 id,
                 stored.name,

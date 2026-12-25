@@ -901,7 +901,8 @@ impl MisaRinEngine {
         let bytes = file_io::read_bytes(path_str)?;
         let pal = import_palette(&bytes, &ext, stem.as_deref())
             .map_err(|e| CommandError::new("palette_import_failed", e.to_string()))?;
-        let card = create_palette_card(pal.name, &pal.colors, core.palette_cards.len());
+        let card =
+            crate::core_state::create_palette_card_from_data(&pal, core.palette_cards.len());
         let name = card.name.clone();
         let count = card.color_count;
         core.add_palette_card_and_activate(card, true);
@@ -989,6 +990,15 @@ impl misarin::Engine for MisaRinEngine {
                     changed = true;
                 } else if plugin_poll.installed_plugins_changed {
                     if guard.sync_brush_pack_plugins() > 0 {
+                        changed = true;
+                    }
+                }
+                if !plugin_poll.pending_palette_imports.is_empty() {
+                    guard.import_pending_plugin_palettes(plugin_poll.pending_palette_imports, true);
+                    guard.sync_palette_pack_plugins();
+                    changed = true;
+                } else if plugin_poll.installed_plugins_changed {
+                    if guard.sync_palette_pack_plugins() > 0 {
                         changed = true;
                     }
                 }
@@ -10102,7 +10112,8 @@ impl misarin::Commands for MisaRinEngine {
                 core.cleanup_disabled_plugin(&plugin_id);
             }
             let synced = core.sync_brush_pack_plugins();
-            if synced == 0 {
+            let synced_pal = core.sync_palette_pack_plugins();
+            if synced == 0 && synced_pal == 0 {
                 core.status_notice = core.plugins.last_notice.clone();
             }
             Ok(())
@@ -10117,7 +10128,8 @@ impl misarin::Commands for MisaRinEngine {
                 .map_err(|e| CommandError::new("plugin_install_failed", e))?;
             core.reload_3d_plugin_hosts();
             let imported = core.sync_brush_pack_plugins();
-            if imported == 0 {
+            let imported_pal = core.sync_palette_pack_plugins();
+            if imported == 0 && imported_pal == 0 {
                 core.status_notice = core.plugins.last_notice.clone();
             }
             Ok(())
@@ -10132,6 +10144,7 @@ impl misarin::Commands for MisaRinEngine {
                 .map_err(|e| CommandError::new("plugin_uninstall_failed", e))?;
             core.reload_3d_plugin_hosts();
             core.sync_brush_pack_plugins();
+            core.sync_palette_pack_plugins();
             core.status_notice = core.plugins.last_notice.clone();
             Ok(())
         })
@@ -10239,6 +10252,32 @@ impl misarin::Commands for MisaRinEngine {
                 description,
                 source_path,
                 use_selected_brush,
+                repo_or_output_dir,
+            )
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn upload_palette_to_plugin_repo(
+        &mut self,
+        id: String,
+        name: String,
+        author: String,
+        version: String,
+        description: String,
+        source_path: String,
+        use_active_palette: bool,
+        repo_or_output_dir: String,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.upload_palette_to_plugin_repo(
+                id,
+                name,
+                author,
+                version,
+                description,
+                source_path,
+                use_active_palette,
                 repo_or_output_dir,
             )
         })

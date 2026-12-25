@@ -65,6 +65,26 @@ impl PaletteColor {
 pub struct PaletteData {
     pub name: String,
     pub colors: Vec<PaletteColor>,
+    #[serde(default)]
+    pub color_names: Vec<String>,
+}
+
+impl PaletteData {
+    /// 返回 `(argb32, name)` 列表，名称缺失时回退为空字符串。
+    pub fn entries(&self) -> Vec<(u32, String)> {
+        self.colors
+            .iter()
+            .enumerate()
+            .map(|(idx, c)| {
+                let name = self
+                    .color_names
+                    .get(idx)
+                    .map(|s| s.trim().to_string())
+                    .unwrap_or_default();
+                (c.to_argb32(), name)
+            })
+            .collect()
+    }
 }
 
 /// 支持的调色盘导出格式。
@@ -123,6 +143,8 @@ pub struct StoredPaletteCard {
     pub name: String,
     #[serde(default)]
     pub is_builtin: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pack_id: Option<String>,
     pub swatches: Vec<StoredPaletteSwatch>,
     #[serde(default)]
     pub pos_x: f64,
@@ -151,6 +173,7 @@ pub fn builtin_cel_rgb_card() -> StoredPaletteCard {
         id: "builtin_cel_rgb".to_string(),
         name: "赛璐璐色线".to_string(),
         is_builtin: true,
+        pack_id: None,
         swatches: vec![
             StoredPaletteSwatch::from_rgb(0xFF, 0x00, 0x00, "红线"),
             StoredPaletteSwatch::from_rgb(0x00, 0xFF, 0x00, "绿线"),
@@ -169,6 +192,7 @@ pub fn default_builtin_palette_library() -> PaletteLibrary {
         id: "builtin_basic".to_string(),
         name: "基础常用色".to_string(),
         is_builtin: true,
+        pack_id: None,
         swatches: vec![
             StoredPaletteSwatch::from_rgb(0x14, 0x14, 0x16, "墨黑"),
             StoredPaletteSwatch::from_rgb(0x4A, 0x4A, 0x52, "炭灰"),
@@ -195,6 +219,7 @@ pub fn default_builtin_palette_library() -> PaletteLibrary {
         id: "builtin_skin".to_string(),
         name: "人物肤色".to_string(),
         is_builtin: true,
+        pack_id: None,
         swatches: vec![
             StoredPaletteSwatch::from_rgb(0xFF, 0xF3, 0xEA, "瓷白高光"),
             StoredPaletteSwatch::from_rgb(0xFD, 0xE6, 0xD6, "浅象牙"),
@@ -217,6 +242,7 @@ pub fn default_builtin_palette_library() -> PaletteLibrary {
         id: "builtin_grayscale".to_string(),
         name: "灰度阶".to_string(),
         is_builtin: true,
+        pack_id: None,
         swatches: vec![
             StoredPaletteSwatch::from_rgb(0x00, 0x00, 0x00, "0%"),
             StoredPaletteSwatch::from_rgb(0x1C, 0x1C, 0x1C, "11%"),
@@ -372,6 +398,7 @@ fn parse_gimp_palette(data: &[u8], file_name: Option<&str>) -> Result<PaletteDat
 
     let mut name = file_name.unwrap_or("GIMP 调色盘").to_string();
     let mut colors = Vec::new();
+    let mut color_names = Vec::new();
     for raw in lines {
         let line = raw.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -381,22 +408,25 @@ fn parse_gimp_palette(data: &[u8], file_name: Option<&str>) -> Result<PaletteDat
             name = line[5..].trim().to_string();
             continue;
         }
-        let parts: Vec<&str> = line.split_whitespace().collect();
-        if parts.len() < 3 {
+        if line.len() >= 8 && line[..8].eq_ignore_ascii_case("columns:") {
             continue;
         }
-        let (Ok(r), Ok(g), Ok(b)) = (
-            parts[0].parse::<i32>(),
-            parts[1].parse::<i32>(),
-            parts[2].parse::<i32>(),
-        ) else {
+        let mut iter = line.split_whitespace();
+        let (Some(s_r), Some(s_g), Some(s_b)) = (iter.next(), iter.next(), iter.next()) else {
             continue;
         };
+        let (Ok(r), Ok(g), Ok(b)) = (s_r.parse::<i32>(), s_g.parse::<i32>(), s_b.parse::<i32>())
+        else {
+            continue;
+        };
+        let rest: Vec<&str> = iter.collect();
+        let swatch_name = rest.join(" ");
         colors.push(PaletteColor::from_rgb(
             r.clamp(0, 255) as u8,
             g.clamp(0, 255) as u8,
             b.clamp(0, 255) as u8,
         ));
+        color_names.push(swatch_name);
     }
 
     if colors.is_empty() {
@@ -413,6 +443,7 @@ fn parse_gimp_palette(data: &[u8], file_name: Option<&str>) -> Result<PaletteDat
     Ok(PaletteData {
         name: final_name,
         colors,
+        color_names,
     })
 }
 
@@ -478,16 +509,19 @@ fn parse_aseprite_palette(data: &[u8], file_name: Option<&str>) -> Result<Palett
             let chunk_type = reader.read_u16()?;
             let chunk_data_end = reader.offset.saturating_add(chunk_size.saturating_sub(6));
             if chunk_type == 0x2019 {
-                let colors = read_aseprite_palette_chunk(&mut reader)?;
+                let (colors, color_names) = read_aseprite_palette_chunk(&mut reader)?;
                 return Ok(PaletteData {
                     name: default_name,
                     colors,
+                    color_names,
                 });
             } else if chunk_type == 0x0004 || chunk_type == 0x0011 {
                 let colors = read_aseprite_old_palette_chunk(&mut reader, chunk_type == 0x0011)?;
+                let color_names = vec![String::new(); colors.len()];
                 return Ok(PaletteData {
                     name: default_name,
                     colors,
+                    color_names,
                 });
             }
             reader.seek(chunk_data_end);
@@ -499,27 +533,34 @@ fn parse_aseprite_palette(data: &[u8], file_name: Option<&str>) -> Result<Palett
     ))
 }
 
-fn read_aseprite_palette_chunk(reader: &mut PaletteLeReader<'_>) -> Result<Vec<PaletteColor>> {
+fn read_aseprite_palette_chunk(
+    reader: &mut PaletteLeReader<'_>,
+) -> Result<(Vec<PaletteColor>, Vec<String>)> {
     let palette_size = reader.read_u32()? as usize;
     let _first_index = reader.read_u32()?;
     let _last_index = reader.read_u32()?;
     reader.skip(8);
-    let mut colors = Vec::with_capacity(palette_size.min(4096));
+    let cap = palette_size.min(4096);
+    let mut colors = Vec::with_capacity(cap);
+    let mut names = Vec::with_capacity(cap);
     for _ in 0..palette_size {
         let flags = reader.read_u16()?;
         let r = reader.read_u8()?;
         let g = reader.read_u8()?;
         let b = reader.read_u8()?;
         let a = reader.read_u8()?;
-        if (flags & 0x0001) != 0 {
-            let _name = reader.read_string()?;
-        }
+        let name = if (flags & 0x0001) != 0 {
+            reader.read_string()?.trim().to_string()
+        } else {
+            String::new()
+        };
         colors.push(PaletteColor::from_rgba(r, g, b, a));
+        names.push(name);
     }
     if colors.is_empty() {
         return Err(FormatError::InvalidData("Aseprite 调色盘为空。".into()));
     }
-    Ok(colors)
+    Ok((colors, names))
 }
 
 fn read_aseprite_old_palette_chunk(
@@ -633,13 +674,16 @@ fn parse_json_palette(data: &[u8], file_name: Option<&str>) -> Result<PaletteDat
         .ok_or_else(|| FormatError::InvalidData("JSON 调色盘根节点必须是对象。".into()))?;
     let raw_colors = obj
         .get("colors")
+        .or_else(|| obj.get("swatches"))
         .and_then(Value::as_array)
         .ok_or_else(|| FormatError::InvalidData("JSON 调色盘缺少 colors 数组。".into()))?;
 
     let mut colors = Vec::new();
+    let mut color_names = Vec::new();
     for raw in raw_colors {
         if let Some(c) = parse_json_color(raw) {
             colors.push(c);
+            color_names.push(parse_json_color_name(raw));
         }
     }
     if colors.is_empty() {
@@ -648,6 +692,7 @@ fn parse_json_palette(data: &[u8], file_name: Option<&str>) -> Result<PaletteDat
 
     let name = obj
         .get("name")
+        .or_else(|| obj.get("title"))
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -655,7 +700,276 @@ fn parse_json_palette(data: &[u8], file_name: Option<&str>) -> Result<PaletteDat
         .unwrap_or("JSON 调色盘")
         .to_string();
 
-    Ok(PaletteData { name, colors })
+    Ok(PaletteData {
+        name,
+        colors,
+        color_names,
+    })
+}
+
+fn parse_json_color_name(raw: &Value) -> String {
+    let Some(map) = raw.as_object() else {
+        return String::new();
+    };
+    let name = map
+        .get("name")
+        .or_else(|| map.get("label"))
+        .or_else(|| map.get("title"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    let group = map
+        .get("group")
+        .or_else(|| map.get("category"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    if !group.is_empty() && !name.is_empty() && !name.starts_with(group) {
+        format!("{group} · {name}")
+    } else if !name.is_empty() {
+        name.to_string()
+    } else {
+        group.to_string()
+    }
+}
+
+/// 将带可选名称的调色盘色块编码为格式化 JSON（所有色块名均为空时退化为紧凑 Hex 字符串数组）。
+pub fn encode_json_palette_with_names(
+    palette_name: &str,
+    entries: &[(PaletteColor, &str)],
+) -> Result<Vec<u8>> {
+    let name = if palette_name.trim().is_empty() {
+        "调色盘"
+    } else {
+        palette_name.trim()
+    };
+    let has_any_name = entries.iter().any(|(_, n)| !n.trim().is_empty());
+    let payload = if has_any_name {
+        let items: Vec<Value> = entries
+            .iter()
+            .map(|(c, n)| {
+                let trimmed = n.trim();
+                if trimmed.is_empty() {
+                    serde_json::json!({ "hex": c.to_hex() })
+                } else {
+                    serde_json::json!({ "hex": c.to_hex(), "name": trimmed })
+                }
+            })
+            .collect();
+        serde_json::json!({
+            "name": name,
+            "colors": items,
+        })
+    } else {
+        let hex_list: Vec<String> = entries.iter().map(|(c, _)| c.to_hex()).collect();
+        serde_json::json!({
+            "name": name,
+            "colors": hex_list,
+        })
+    };
+    let text = serde_json::to_string_pretty(&payload)?;
+    Ok(text.into_bytes())
+}
+
+/// 商店调色板包多语言本地化表（`palette_lang.json`）。
+///
+/// JSON 结构示例：
+/// ```json
+/// {
+///   "palettes": {
+///     "default": {
+///       "title": { "zh-Hans": "...", "en": "..." },
+///       "swatches": {
+///         "#5E5758": { "zh-Hans": "...", "en": "..." }
+///       }
+///     }
+///   }
+/// }
+/// ```
+#[derive(Debug, Clone, Default)]
+pub struct PackPaletteLocalizationTable {
+    palettes: HashMap<String, PackPaletteLocaleEntry>,
+}
+
+#[derive(Debug, Clone, Default)]
+struct PackPaletteLocaleEntry {
+    titles: HashMap<String, String>,
+    swatches_by_hex: HashMap<String, HashMap<String, String>>,
+    swatches_by_index: Vec<HashMap<String, String>>,
+}
+
+impl PackPaletteLocalizationTable {
+    pub fn from_json_bytes(data: &[u8]) -> Result<Self> {
+        let root: Value = serde_json::from_slice(data)
+            .map_err(|e| FormatError::InvalidData(format!("palette_lang.json 解析失败: {e}")))?;
+        let obj = root
+            .as_object()
+            .ok_or_else(|| FormatError::InvalidData("palette_lang.json 根节点必须是对象".into()))?;
+        let palettes_obj = obj.get("palettes").and_then(Value::as_object).ok_or_else(|| {
+            FormatError::InvalidData("palette_lang.json 缺少 palettes 对象".into())
+        })?;
+
+        let mut palettes = HashMap::new();
+        for (pal_key, pal_val) in palettes_obj {
+            let Some(pal_map) = pal_val.as_object() else {
+                continue;
+            };
+            let mut entry = PackPaletteLocaleEntry::default();
+            if let Some(title_map) = pal_map.get("title").and_then(Value::as_object) {
+                for (loc, val) in title_map {
+                    if let Some(s) = val.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                        entry.titles.insert(canonical_palette_locale_key(loc), s.to_string());
+                    }
+                }
+            }
+            if let Some(sw_val) = pal_map.get("swatches") {
+                if let Some(sw_obj) = sw_val.as_object() {
+                    for (hex_key, loc_val) in sw_obj {
+                        let Some(loc_map) = loc_val.as_object() else {
+                            continue;
+                        };
+                        let norm_hex = normalize_hex_lookup_key(hex_key);
+                        if norm_hex.is_empty() {
+                            continue;
+                        }
+                        let mut map = HashMap::new();
+                        for (loc, val) in loc_map {
+                            if let Some(s) = val.as_str().map(str::trim).filter(|s| !s.is_empty())
+                            {
+                                map.insert(canonical_palette_locale_key(loc), s.to_string());
+                            }
+                        }
+                        if !map.is_empty() {
+                            entry.swatches_by_hex.insert(norm_hex, map);
+                        }
+                    }
+                } else if let Some(sw_arr) = sw_val.as_array() {
+                    for item in sw_arr {
+                        let mut map = HashMap::new();
+                        if let Some(loc_map) = item.as_object() {
+                            for (loc, val) in loc_map {
+                                if loc == "hex" {
+                                    continue;
+                                }
+                                if let Some(s) =
+                                    val.as_str().map(str::trim).filter(|s| !s.is_empty())
+                                {
+                                    map.insert(canonical_palette_locale_key(loc), s.to_string());
+                                }
+                            }
+                            if let Some(hex) = loc_map.get("hex").and_then(Value::as_str) {
+                                let norm_hex = normalize_hex_lookup_key(hex);
+                                if !norm_hex.is_empty() && !map.is_empty() {
+                                    entry.swatches_by_hex.insert(norm_hex, map.clone());
+                                }
+                            }
+                        }
+                        entry.swatches_by_index.push(map);
+                    }
+                }
+            }
+            palettes.insert(pal_key.trim().to_string(), entry);
+        }
+
+        Ok(Self { palettes })
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.palettes.is_empty()
+    }
+
+    fn resolve_entry(&self, sub_key: &str) -> Option<&PackPaletteLocaleEntry> {
+        let trimmed = sub_key.trim();
+        if !trimmed.is_empty() {
+            if let Some(e) = self.palettes.get(trimmed) {
+                return Some(e);
+            }
+        }
+        self.palettes
+            .get("default")
+            .or_else(|| (self.palettes.len() == 1).then(|| self.palettes.values().next()).flatten())
+    }
+
+    pub fn localized_title(&self, sub_key: &str, locale_tag: &str) -> Option<&str> {
+        let entry = self.resolve_entry(sub_key)?;
+        lookup_palette_locale_map(&entry.titles, locale_tag)
+    }
+
+    pub fn localized_swatch_name(
+        &self,
+        sub_key: &str,
+        index: usize,
+        hex: &str,
+        locale_tag: &str,
+    ) -> Option<&str> {
+        let entry = self.resolve_entry(sub_key)?;
+        let norm_hex = normalize_hex_lookup_key(hex);
+        if !norm_hex.is_empty() {
+            if let Some(map) = entry.swatches_by_hex.get(&norm_hex) {
+                if let Some(found) = lookup_palette_locale_map(map, locale_tag) {
+                    return Some(found);
+                }
+            }
+        }
+        if let Some(map) = entry.swatches_by_index.get(index) {
+            if let Some(found) = lookup_palette_locale_map(map, locale_tag) {
+                return Some(found);
+            }
+        }
+        None
+    }
+}
+
+fn canonical_palette_locale_key(raw: &str) -> String {
+    let norm = raw.replace('-', "_").trim().to_ascii_lowercase();
+    if norm.starts_with("zh_hant")
+        || norm.starts_with("zh_tw")
+        || norm.starts_with("zh_hk")
+        || norm.starts_with("zh_mo")
+    {
+        "zh-Hant".to_string()
+    } else if norm == "zh" || norm.starts_with("zh_") {
+        "zh-Hans".to_string()
+    } else if norm == "ja" || norm.starts_with("ja_") {
+        "ja".to_string()
+    } else if norm == "ko" || norm.starts_with("ko_") {
+        "ko".to_string()
+    } else if norm == "en" || norm.starts_with("en_") {
+        "en".to_string()
+    } else {
+        raw.trim().to_string()
+    }
+}
+
+fn lookup_palette_locale_map<'a>(
+    map: &'a HashMap<String, String>,
+    locale_tag: &str,
+) -> Option<&'a str> {
+    if map.is_empty() {
+        return None;
+    }
+    let chain: &[&str] = match canonical_palette_locale_key(locale_tag).as_str() {
+        "zh-Hant" => &["zh-Hant", "zh-Hans", "en"],
+        "zh-Hans" => &["zh-Hans", "zh-Hant", "en"],
+        "ja" => &["ja", "en", "zh-Hans"],
+        "ko" => &["ko", "en", "zh-Hans"],
+        _ => &["en", "zh-Hans"],
+    };
+    for cand in chain {
+        if let Some(val) = map.get(*cand) {
+            let t = val.trim();
+            if !t.is_empty() {
+                return Some(t);
+            }
+        }
+    }
+    None
+}
+
+fn normalize_hex_lookup_key(raw: &str) -> String {
+    parse_hex_color(raw)
+        .map(|c| c.to_hex())
+        .unwrap_or_default()
 }
 
 fn encode_json_palette(palette_name: &str, colors: &[PaletteColor]) -> Result<Vec<u8>> {

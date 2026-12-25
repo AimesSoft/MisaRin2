@@ -98,6 +98,9 @@ pub fn studio_workspace(
             if let Some(src) = draft.brush_upload_source_file {
                 Watch(value: draft.brush_upload_source_pick_trigger) => draft.brush_upload_source_path.set(src.url)
             }
+            if let Some(src) = draft.palette_upload_source_file {
+                Watch(value: draft.palette_upload_source_pick_trigger) => draft.palette_upload_source_path.set(src.url)
+            }
             if let Some(src) = draft.plugin_bedrock_import_file {
                 Watch(value: draft.plugin_bedrock_import_trigger) => app.host3d_open_bedrock_card(BedrockModelKind::Custom, src.url)
             }

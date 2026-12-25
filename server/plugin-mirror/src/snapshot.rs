@@ -271,7 +271,10 @@ pub fn is_distributable_snapshot_path(
     if file_name_lower.ends_with(".bundle") {
         return false;
     }
-    if segs.len() >= 4 && matches!(segs[0], "plugins" | "brushes") && segs[2] == "assets" {
+    if segs.len() >= 4
+        && matches!(segs[0], "plugins" | "brushes" | "palettes")
+        && segs[2] == "assets"
+    {
         return false;
     }
     if segs.len() >= 4
@@ -280,19 +283,23 @@ pub fn is_distributable_snapshot_path(
     {
         return false;
     }
+    if segs.len() >= 4 && segs[0] == "palettes" && segs[2] == "palettes" {
+        return false;
+    }
 
     // Include all packaged artifacts in dist/**
     if segs[0] == "dist" {
         return true;
     }
 
-    // Include store metadata & preview media under plugins/<name>/ and brushes/<name>/
-    if matches!(segs[0], "plugins" | "brushes") {
+    // Include store metadata & preview media under plugins/<name>/, brushes/<name>/, and palettes/<name>/
+    if matches!(segs[0], "plugins" | "brushes" | "palettes") {
         if segs.len() == 3 {
             if (file_name_lower.starts_with("icon.") && file_name_lower.len() > "icon.".len())
                 || (file_name_lower.starts_with("readme") && file_name_lower.ends_with(".md"))
                 || file_name_lower == "pack.json"
                 || file_name_lower == "brush_lang.json"
+                || file_name_lower == "palette_lang.json"
             {
                 return true;
             }
@@ -386,10 +393,11 @@ pub fn mime_for_path(rel_path: &str) -> String {
         Some("ico") => "image/x-icon".to_string(),
         Some("json") => "application/json".to_string(),
         Some("md") => "text/markdown; charset=utf-8".to_string(),
-        Some("txt") => "text/plain; charset=utf-8".to_string(),
+        Some("txt") | Some("gpl") => "text/plain; charset=utf-8".to_string(),
         Some("js") | Some("mjs") => "application/javascript; charset=utf-8".to_string(),
         Some("css") => "text/css; charset=utf-8".to_string(),
-        Some("msr") | Some("mrb") | Some("kpp") | Some("bundle") => {
+        Some("msr") | Some("mrb") | Some("kpp") | Some("bundle") | Some("ase")
+        | Some("aseprite") => {
             "application/octet-stream".to_string()
         }
         _ => mime_guess::from_path(rel_path)
@@ -1054,6 +1062,11 @@ mod tests {
             "brushes/watercolor/pack.json",
             "brushes/watercolor/brush_lang.json",
             "brushes/watercolor/media/stroke.gif",
+            "palettes/korean-sheer-cel/icon.png",
+            "palettes/korean-sheer-cel/pack.json",
+            "palettes/korean-sheer-cel/palette_lang.json",
+            "palettes/korean-sheer-cel/README.md",
+            "palettes/korean-sheer-cel/media/swatches.png",
         ] {
             assert!(
                 is_distributable_snapshot_path(kept, &refs),
@@ -1067,6 +1080,8 @@ mod tests {
             "brushes/watercolor/brushes/preset.kpp",
             "brushes/watercolor/tips/tip1.png",
             "brushes/watercolor/patterns/canvas.pat",
+            "palettes/korean-sheer-cel/palettes/korean_sheer_cel.json",
+            "palettes/korean-sheer-cel/assets/source.gpl",
             "plugins/pose-3d/assets/character.glb",
             "plugins/pose-3d/src/main.rs",
             "README.md",

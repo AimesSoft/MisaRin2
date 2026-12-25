@@ -124,6 +124,10 @@ pub struct PluginManifest {
     pub brush_format: String,
     #[serde(default)]
     pub brush_count: u32,
+    #[serde(default)]
+    pub palette_format: String,
+    #[serde(default)]
+    pub color_count: u32,
     #[serde(default, alias = "minHostVersion")]
     pub min_host_version: Option<String>,
     #[serde(default)]
@@ -156,6 +160,8 @@ pub struct PluginManifest {
     pub i18n: BTreeMap<String, LocalizedPluginMeta>,
     #[serde(default)]
     pub brush_i18n: Option<String>,
+    #[serde(default)]
+    pub palette_i18n: Option<String>,
 }
 
 impl PluginManifest {
@@ -245,6 +251,19 @@ impl PluginManifest {
         self.localized_i18n_media_caption(src, locale)
             .unwrap_or(fallback)
     }
+    pub fn is_palette_package(&self) -> bool {
+        let k = self.kind.trim().to_ascii_lowercase();
+        if matches!(
+            k.as_str(),
+            "palette_pack" | "palette" | "palette_json" | "palette_gpl" | "palette_ase"
+        ) {
+            return true;
+        }
+        self.category.trim().eq_ignore_ascii_case("palette")
+            && self.main.trim().is_empty()
+            && self.entry.trim().is_empty()
+    }
+
     pub fn is_brush_package(&self) -> bool {
         let k = self.kind.trim().to_ascii_lowercase();
         if matches!(
@@ -258,10 +277,16 @@ impl PluginManifest {
             && self.entry.trim().is_empty()
     }
 
+    pub fn is_asset_only_package(&self) -> bool {
+        self.is_brush_package() || self.is_palette_package()
+    }
+
     pub fn resolved_kind(&self) -> &str {
         let trimmed = self.kind.trim();
         if trimmed.is_empty() {
-            if self.is_brush_package() {
+            if self.is_palette_package() {
+                "palette_pack"
+            } else if self.is_brush_package() {
                 "brush_pack"
             } else {
                 "plugin"
@@ -282,8 +307,17 @@ impl PluginManifest {
         if self.name.trim().is_empty() {
             self.name = self.title.clone();
         }
-        let brush_pkg = self.is_brush_package();
-        if brush_pkg {
+        if self.is_palette_package() {
+            if self.kind.trim().is_empty() {
+                self.kind = "palette_pack".to_string();
+            }
+            if self.category.trim().is_empty() {
+                self.category = "palette".to_string();
+            }
+            if self.entry.trim().is_empty() && !self.main.trim().is_empty() {
+                self.entry = self.main.trim().to_string();
+            }
+        } else if self.is_brush_package() {
             if self.kind.trim().is_empty() {
                 self.kind = "brush_pack".to_string();
             }
@@ -345,6 +379,7 @@ struct LoadedPlugin {
     assets_vfs: Option<Arc<HashMap<String, Vec<u8>>>>,
     scene3d_models: Vec<PluginModelManifest>,
     brush_lang_json: Option<Vec<u8>>,
+    palette_lang_table: Option<misa_rin_formats::palette::PackPaletteLocalizationTable>,
     entry_source: String,
     icon_url: MediaSource,
     enabled: bool,
@@ -628,10 +663,28 @@ pub struct PendingBrushPackageImport {
     pub external_patterns: Vec<(String, Vec<u8>)>,
 }
 
+/// Metadata summary of an installed palette pack plugin managed by `PluginManager`.
+#[derive(Clone, Debug)]
+pub struct InstalledPalettePackInfo {
+    pub plugin_id: String,
+    pub title: String,
+    pub enabled: bool,
+}
+
+/// Extracted palette payload from an installed palette pack or single palette file,
+/// ready for `CoreState` to mount into `palette_cards`.
+#[derive(Clone, Debug)]
+pub struct PendingPalettePackageImport {
+    pub plugin_id: String,
+    pub title: String,
+    pub palette_files: Vec<(String, Vec<u8>)>,
+}
+
 pub struct PluginPollResult {
     pub state_changed: bool,
     pub installed_plugins_changed: bool,
     pub pending_brush_imports: Vec<PendingBrushPackageImport>,
+    pub pending_palette_imports: Vec<PendingPalettePackageImport>,
 }
 
 pub struct PluginManager {
@@ -645,6 +698,7 @@ pub struct PluginManager {
     wasm_packages: BTreeMap<String, Vec<u8>>,
     pending_evals: Vec<PendingPluginEval>,
     pending_brush_imports: Vec<PendingBrushPackageImport>,
+    pending_palette_imports: Vec<PendingPalettePackageImport>,
     locale: String,
     pub store: PluginStoreClient,
     pub detail: PluginDetailLoader,
@@ -676,6 +730,7 @@ impl PluginManager {
             wasm_packages: BTreeMap::new(),
             pending_evals: Vec::new(),
             pending_brush_imports: Vec::new(),
+            pending_palette_imports: Vec::new(),
             locale: "zh-Hans".to_string(),
             store: PluginStoreClient::with_cache_dir(store_cache_dir),
             detail: PluginDetailLoader::new(),
@@ -766,6 +821,48 @@ impl PluginManager {
 
     pub fn take_pending_brush_imports(&mut self) -> Vec<PendingBrushPackageImport> {
         std::mem::take(&mut self.pending_brush_imports)
+    }
+
+    pub fn take_pending_palette_imports(&mut self) -> Vec<PendingPalettePackageImport> {
+        std::mem::take(&mut self.pending_palette_imports)
+    }
+
+    pub fn localized_pack_palette_title(
+        &self,
+        pack_id: &str,
+        sub_key: &str,
+        locale_tag: &str,
+    ) -> Option<String> {
+        let trimmed = pack_id.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        if let Some(p) = self.plugins.iter().find(|p| p.manifest.id == trimmed) {
+            if let Some(ref table) = p.palette_lang_table {
+                if let Some(t) = table.localized_title(sub_key, locale_tag) {
+                    return Some(t.to_string());
+                }
+            }
+        }
+        if sub_key.is_empty() || sub_key == "default" {
+            return self.localized_pack_title(trimmed, locale_tag);
+        }
+        None
+    }
+
+    pub fn localized_pack_palette_swatch_name(
+        &self,
+        pack_id: &str,
+        sub_key: &str,
+        index: usize,
+        hex: &str,
+        locale_tag: &str,
+    ) -> Option<String> {
+        let p = self.plugins.iter().find(|p| p.manifest.id == pack_id.trim())?;
+        let table = p.palette_lang_table.as_ref()?;
+        table
+            .localized_swatch_name(sub_key, index, hex, locale_tag)
+            .map(ToString::to_string)
     }
 
     pub fn hydrate_store_from_cache(&mut self) {
@@ -1104,6 +1201,61 @@ impl PluginManager {
         }
     }
 
+    /// Return all installed palette pack plugins with their display title and enabled state.
+    pub fn installed_palette_packs(&self) -> Vec<InstalledPalettePackInfo> {
+        self.plugins
+            .iter()
+            .filter(|p| p.manifest.is_palette_package())
+            .map(|p| InstalledPalettePackInfo {
+                plugin_id: p.manifest.id.clone(),
+                title: self
+                    .localized_pack_title(&p.manifest.id, &self.locale)
+                    .unwrap_or_else(|| p.manifest.localized_title(&self.locale).to_string()),
+                enabled: p.enabled,
+            })
+            .collect()
+    }
+
+    /// Scan an installed palette pack plugin and build a `PendingPalettePackageImport`
+    /// ready to mount into `CoreState::palette_cards`.
+    pub fn load_palette_package_import(
+        &self,
+        plugin_id: &str,
+    ) -> Option<PendingPalettePackageImport> {
+        let plugin = self
+            .plugins
+            .iter()
+            .find(|p| p.manifest.id == plugin_id && p.manifest.is_palette_package())?;
+
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let root = plugin.root_dir.as_ref()?;
+            if !root.is_dir() {
+                return None;
+            }
+            let mut files = Vec::new();
+            collect_dir_files_recursive(root, root, &mut files);
+            let (pending, _, _) = extract_palette_import_from_files(
+                &plugin.manifest.id,
+                &plugin.manifest.title,
+                &files,
+            );
+            (!pending.palette_files.is_empty()).then_some(pending)
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            let bytes = self.wasm_packages.get(plugin_id)?;
+            let (_, extracted_files) =
+                load_plugin_and_files_from_zip_bytes(bytes, None, &self.persisted).ok()?;
+            let (pending, _, _) = extract_palette_import_from_files(
+                &plugin.manifest.id,
+                &plugin.manifest.title,
+                &extracted_files,
+            );
+            (!pending.palette_files.is_empty()).then_some(pending)
+        }
+    }
+
     /// Rescan bundled and user plugin directories, rasterizing icons into `mem_images`.
     pub fn refresh(&mut self) {
         // Preserve already-initialized JS runtimes for enabled plugins whose source has not changed.
@@ -1247,13 +1399,26 @@ impl PluginManager {
                         .map_err(|e| format!("清理旧插件目录失败: {e}"))?;
                 }
                 copy_dir_recursive(&resolved, &dest_dir)?;
-                if manifest.is_brush_package() {
+                let is_brush = manifest.is_brush_package();
+                let is_palette = manifest.is_palette_package();
+                if is_brush {
                     let mut collected = Vec::new();
                     collect_dir_files_recursive(&dest_dir, &dest_dir, &mut collected);
                     let (pending, _, _) =
                         extract_brush_import_from_files(&manifest.id, &manifest.title, &collected);
                     if !pending.brush_files.is_empty() {
                         self.pending_brush_imports.push(pending);
+                    }
+                } else if is_palette {
+                    let mut collected = Vec::new();
+                    collect_dir_files_recursive(&dest_dir, &dest_dir, &mut collected);
+                    let (pending, _, _) = extract_palette_import_from_files(
+                        &manifest.id,
+                        &manifest.title,
+                        &collected,
+                    );
+                    if !pending.palette_files.is_empty() {
+                        self.pending_palette_imports.push(pending);
                     }
                 }
                 self.persisted
@@ -1262,9 +1427,10 @@ impl PluginManager {
                 save_persisted_state(&self.state_file_path, &self.persisted);
                 let title = manifest.title.clone();
                 let id = manifest.id.clone();
-                let is_brush = manifest.is_brush_package();
                 self.refresh();
-                self.last_notice = if is_brush {
+                self.last_notice = if is_palette {
+                    format!("已安装调色板: {title}")
+                } else if is_brush {
                     format!("已安装笔刷包: {title}")
                 } else {
                     format!("已安装插件: {title}")
@@ -1302,6 +1468,18 @@ impl PluginManager {
         source_file_name: Option<&str>,
         expected_store: Option<&StoreListing>,
     ) -> Result<String, String> {
+        // Check whether `bytes` is a single-file palette (.gpl / .ase / .aseprite / palette .json) without pack.json.
+        if let Some(single_pal_ext) =
+            detect_single_palette_payload(bytes, source_file_name, expected_store)
+        {
+            return self.install_single_palette_bytes(
+                bytes,
+                single_pal_ext,
+                source_file_name,
+                expected_store,
+            );
+        }
+
         // Check whether `bytes` is a single-file brush (.mrb / .kpp / .bundle / .myb) without pack.json/plugin.json.
         if let Some(single_ext) =
             detect_single_brush_payload(bytes, source_file_name, expected_store)
@@ -1321,9 +1499,18 @@ impl PluginManager {
             let id = plugin.manifest.id.clone();
             let title = plugin.manifest.title.clone();
             let default_enabled = plugin.manifest.default_enabled;
-            let is_brush = plugin.manifest.is_brush_package()
-                || expected_store.is_some_and(StoreListing::is_brush_package);
-            if is_brush {
+            let is_palette = plugin.manifest.is_palette_package()
+                || expected_store.is_some_and(StoreListing::is_palette_package);
+            let is_brush = !is_palette
+                && (plugin.manifest.is_brush_package()
+                    || expected_store.is_some_and(StoreListing::is_brush_package));
+            if is_palette {
+                let (pending, _, _) =
+                    extract_palette_import_from_files(&id, &title, &extracted_files);
+                if !pending.palette_files.is_empty() {
+                    self.pending_palette_imports.push(pending);
+                }
+            } else if is_brush {
                 let (pending, _, _) =
                     extract_brush_import_from_files(&id, &title, &extracted_files);
                 if !pending.brush_files.is_empty() {
@@ -1335,7 +1522,9 @@ impl PluginManager {
             self.persisted.enabled.insert(id.clone(), default_enabled);
             save_persisted_state(&self.state_file_path, &self.persisted);
             self.refresh();
-            self.last_notice = if is_brush {
+            self.last_notice = if is_palette {
+                format!("已安装调色板: {title}")
+            } else if is_brush {
                 format!("已安装笔刷包: {title}")
             } else {
                 format!("已安装插件: {title}")
@@ -1418,8 +1607,11 @@ impl PluginManager {
             manifest.normalize();
             validate_plugin_manifest(&manifest, expected_store)?;
 
-            let is_brush = manifest.is_brush_package()
-                || expected_store.is_some_and(StoreListing::is_brush_package);
+            let is_palette = manifest.is_palette_package()
+                || expected_store.is_some_and(StoreListing::is_palette_package);
+            let is_brush = !is_palette
+                && (manifest.is_brush_package()
+                    || expected_store.is_some_and(StoreListing::is_brush_package));
 
             std::fs::create_dir_all(&self.user_plugins_dir)
                 .map_err(|e| format!("创建用户插件目录失败: {e}"))?;
@@ -1462,7 +1654,7 @@ impl PluginManager {
                     entry
                         .read_to_end(&mut buf)
                         .map_err(|e| format!("读取插件文件失败: {e}"))?;
-                    if is_brush {
+                    if is_brush || is_palette {
                         let key = stripped
                             .to_string_lossy()
                             .replace('\\', "/")
@@ -1474,7 +1666,16 @@ impl PluginManager {
                 }
             }
 
-            if is_brush {
+            if is_palette {
+                let (pending, _, _) = extract_palette_import_from_files(
+                    &manifest.id,
+                    &manifest.title,
+                    &extracted_files,
+                );
+                if !pending.palette_files.is_empty() {
+                    self.pending_palette_imports.push(pending);
+                }
+            } else if is_brush {
                 let (pending, _, _) = extract_brush_import_from_files(
                     &manifest.id,
                     &manifest.title,
@@ -1499,7 +1700,9 @@ impl PluginManager {
             let title = manifest.title.clone();
             let id = manifest.id.clone();
             self.refresh();
-            self.last_notice = if is_brush {
+            self.last_notice = if is_palette {
+                format!("已安装调色板: {title}")
+            } else if is_brush {
                 format!("已安装笔刷包: {title}")
             } else {
                 format!("已安装插件: {title}")
@@ -1644,6 +1847,145 @@ impl PluginManager {
         save_persisted_state(&self.state_file_path, &self.persisted);
         self.refresh();
         self.last_notice = format!("已安装笔刷包: {title}");
+        Ok(id)
+    }
+
+    fn install_single_palette_bytes(
+        &mut self,
+        bytes: &[u8],
+        ext: &str,
+        source_file_name: Option<&str>,
+        expected_store: Option<&StoreListing>,
+    ) -> Result<String, String> {
+        let base_file_name = source_file_name
+            .and_then(|s| s.rsplit(['/', '\\']).next())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .unwrap_or_else(|| format!("palette.{ext}"));
+        let stem = Path::new(&base_file_name)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("palette");
+
+        let parsed = misa_rin_formats::palette::import_palette(bytes, ext, Some(stem))
+            .map_err(|e| format!("解析调色板文件失败: {e}"))?;
+
+        let id = expected_store
+            .map(|s| s.id.trim().to_string())
+            .filter(|s| is_valid_plugin_id(s))
+            .unwrap_or_else(|| sanitize_brush_pack_id(stem));
+        let title = expected_store
+            .map(|s| s.display_title().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| {
+                if !parsed.name.trim().is_empty() {
+                    parsed.name.trim().to_string()
+                } else {
+                    stem.to_string()
+                }
+            });
+        let version = expected_store
+            .map(|s| s.version.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "1.0.0".to_string());
+        let author = expected_store
+            .map(|s| s.author.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "MisaRin User".to_string());
+        let description = expected_store
+            .map(|s| s.description.clone())
+            .unwrap_or_default();
+
+        let palette_format = match ext {
+            "gpl" => "gpl",
+            "ase" | "aseprite" => "ase",
+            _ => "json",
+        };
+        let color_count = parsed.colors.len() as u32;
+        let icon_rgba = render_procedural_palette_icon_rgba(&parsed.colors, 256, 256);
+        let icon_bytes = misa_rin_formats::export::encode_png_rgba(&icon_rgba, 256, 256).ok();
+
+        let mut pack_json = serde_json::json!({
+            "schema_version": 1,
+            "id": id,
+            "name": title,
+            "title": title,
+            "description": description,
+            "version": version,
+            "author": author,
+            "kind": "palette_pack",
+            "category": "palette",
+            "palette_format": palette_format,
+            "color_count": color_count,
+            "minHostVersion": "0.7.6",
+            "icon": icon_bytes.as_ref().map(|_| "icon.png"),
+        });
+        if let Some(store_i18n) = expected_store
+            .filter(|s| !s.i18n.is_empty())
+            .map(|s| &s.i18n)
+        {
+            if let Ok(val) = serde_json::to_value(store_i18n) {
+                pack_json["i18n"] = val;
+            }
+        }
+        let pack_json_bytes = serde_json::to_vec_pretty(&pack_json)
+            .map_err(|e| format!("序列化调色板清单失败: {e}"))?;
+        let rel_palette_path = format!("palettes/{base_file_name}");
+
+        #[cfg(not(target_family = "wasm"))]
+        {
+            std::fs::create_dir_all(&self.user_plugins_dir)
+                .map_err(|e| format!("创建用户插件目录失败: {e}"))?;
+            let dest_dir = self.user_plugins_dir.join(&id);
+            if dest_dir.exists() {
+                std::fs::remove_dir_all(&dest_dir)
+                    .map_err(|e| format!("清理旧调色板包目录失败: {e}"))?;
+            }
+            std::fs::create_dir_all(dest_dir.join("palettes"))
+                .map_err(|e| format!("创建调色板包目录失败: {e}"))?;
+            std::fs::write(dest_dir.join("pack.json"), &pack_json_bytes)
+                .map_err(|e| format!("写入调色板清单失败: {e}"))?;
+            std::fs::write(dest_dir.join(&rel_palette_path), bytes)
+                .map_err(|e| format!("写入调色板文件失败: {e}"))?;
+            if let Some(ref png) = icon_bytes {
+                let _ = std::fs::write(dest_dir.join("icon.png"), png);
+            }
+        }
+
+        #[cfg(target_family = "wasm")]
+        {
+            use std::io::Write;
+            let mut cursor = std::io::Cursor::new(Vec::new());
+            {
+                let mut zw = zip::ZipWriter::new(&mut cursor);
+                let opts = zip::write::SimpleFileOptions::default();
+                let _ = zw.start_file("pack.json", opts);
+                let _ = zw.write_all(&pack_json_bytes);
+                let _ = zw.start_file(&rel_palette_path, opts);
+                let _ = zw.write_all(bytes);
+                if let Some(ref png) = icon_bytes {
+                    let _ = zw.start_file("icon.png", opts);
+                    let _ = zw.write_all(png);
+                }
+                let _ = zw.finish();
+            }
+            let wrapped = cursor.into_inner();
+            self.wasm_packages.insert(id.clone(), wrapped.clone());
+            crate::web_plugin_bridge::idb_put_plugin(&id, &wrapped);
+        }
+
+        self.pending_palette_imports
+            .push(PendingPalettePackageImport {
+                plugin_id: id.clone(),
+                title: title.clone(),
+                palette_files: vec![(rel_palette_path, bytes.to_vec())],
+            });
+
+        self.persisted.enabled.insert(id.clone(), true);
+        save_persisted_state(&self.state_file_path, &self.persisted);
+        self.refresh();
+        self.last_notice = format!("已安装调色板: {title}");
         Ok(id)
     }
 
@@ -1891,7 +2233,8 @@ impl PluginManager {
         }
 
         let pending_brush_imports = self.take_pending_brush_imports();
-        if !pending_brush_imports.is_empty() {
+        let pending_palette_imports = self.take_pending_palette_imports();
+        if !pending_brush_imports.is_empty() || !pending_palette_imports.is_empty() {
             state_changed = true;
         }
 
@@ -1899,6 +2242,7 @@ impl PluginManager {
             state_changed,
             installed_plugins_changed,
             pending_brush_imports,
+            pending_palette_imports,
         }
     }
 
@@ -2023,6 +2367,8 @@ impl PluginManager {
                 kind: p.manifest.resolved_kind().to_string(),
                 brush_format: p.manifest.brush_format.clone(),
                 brush_count: p.manifest.brush_count as i64,
+                palette_format: p.manifest.palette_format.clone(),
+                color_count: p.manifest.color_count as i64,
                 license: p.manifest.license.clone().unwrap_or_default(),
                 min_host_version: p.manifest.min_host_version.clone().unwrap_or_default(),
                 repository_url: resolve_repository_url(
@@ -2089,6 +2435,8 @@ impl PluginManager {
                     kind: listing.resolved_kind().to_string(),
                     brush_format: listing.brush_format.clone(),
                     brush_count: listing.brush_count as i64,
+                    palette_format: listing.palette_format.clone(),
+                    color_count: listing.color_count as i64,
                     license: listing.license.clone().unwrap_or_default(),
                     min_host_version: listing.min_host_version.clone().unwrap_or_default(),
                     repository_url: resolve_repository_url(
@@ -2195,6 +2543,16 @@ impl PluginManager {
             .filter(|&c| c > 0)
             .or_else(|| installed.map(|p| p.manifest.brush_count as i64))
             .unwrap_or(0);
+        let palette_format = listing
+            .map(|l| l.palette_format.clone())
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| installed.map(|p| p.manifest.palette_format.clone()))
+            .unwrap_or_default();
+        let color_count = listing
+            .map(|l| l.color_count as i64)
+            .filter(|&c| c > 0)
+            .or_else(|| installed.map(|p| p.manifest.color_count as i64))
+            .unwrap_or(0);
         let license = listing
             .and_then(|l| l.license.clone())
             .filter(|s| !s.trim().is_empty())
@@ -2297,6 +2655,8 @@ impl PluginManager {
             category,
             brush_format,
             brush_count,
+            palette_format,
+            color_count,
             license,
             min_host_version,
             size_bytes,
@@ -2445,7 +2805,7 @@ fn scan_plugin_dir(
             .unwrap_or_else(mem_images::blank_placeholder);
 
         let (entry_source, has_error, error_message) =
-            if manifest.is_brush_package() && manifest.entry.trim().is_empty() {
+            if manifest.is_asset_only_package() && manifest.entry.trim().is_empty() {
                 (String::new(), false, String::new())
             } else {
                 match safe_join(&dir, &manifest.entry) {
@@ -2476,6 +2836,23 @@ fn scan_plugin_dir(
             })
             .and_then(|p| std::fs::read(&p).ok());
 
+        let palette_lang_table = manifest
+            .palette_i18n
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .and_then(|rel| safe_join(&dir, rel))
+            .filter(|p| p.is_file())
+            .or_else(|| {
+                let default_path = dir.join("palette_lang.json");
+                default_path.is_file().then_some(default_path)
+            })
+            .and_then(|p| std::fs::read(&p).ok())
+            .and_then(|raw| {
+                misa_rin_formats::palette::PackPaletteLocalizationTable::from_json_bytes(&raw).ok()
+            })
+            .filter(|t| !t.is_empty());
+
         let scene3d_models = discover_plugin_scene3d_models(&manifest, Some(&dir), None);
 
         out.push(LoadedPlugin {
@@ -2485,6 +2862,7 @@ fn scan_plugin_dir(
             assets_vfs: None,
             scene3d_models,
             brush_lang_json,
+            palette_lang_table,
             entry_source,
             icon_url,
             enabled,
@@ -2682,7 +3060,7 @@ fn load_plugin_and_files_from_zip_bytes(
         .unwrap_or_else(mem_images::blank_placeholder);
 
     let (entry_source, has_error, error_message) =
-        if manifest.is_brush_package() && manifest.entry.trim().is_empty() {
+        if manifest.is_asset_only_package() && manifest.entry.trim().is_empty() {
             (String::new(), false, String::new())
         } else {
             let entry_key = sanitize_archive_rel_path(&manifest.entry)
@@ -2715,6 +3093,24 @@ fn load_plugin_and_files_from_zip_bytes(
         })
         .or_else(|| files.get("brush_lang.json").cloned());
 
+    let palette_lang_table = manifest
+        .palette_i18n
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|rel| {
+            let norm = sanitize_archive_rel_path(rel)
+                .ok()?
+                .to_string_lossy()
+                .replace('\\', "/");
+            files.get(&norm).cloned()
+        })
+        .or_else(|| files.get("palette_lang.json").cloned())
+        .and_then(|raw| {
+            misa_rin_formats::palette::PackPaletteLocalizationTable::from_json_bytes(&raw).ok()
+        })
+        .filter(|t| !t.is_empty());
+
     let extracted_files: Vec<(String, Vec<u8>)> =
         files.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
 
@@ -2742,6 +3138,7 @@ fn load_plugin_and_files_from_zip_bytes(
             assets_vfs,
             scene3d_models,
             brush_lang_json,
+            palette_lang_table,
             entry_source,
             icon_url,
             enabled,
@@ -3127,6 +3524,309 @@ fn detect_single_brush_payload(
         return Some("myb");
     }
     None
+}
+
+fn detect_single_palette_payload(
+    bytes: &[u8],
+    source_file_name: Option<&str>,
+    expected_store: Option<&StoreListing>,
+) -> Option<&'static str> {
+    if bytes.is_empty() {
+        return None;
+    }
+    let ext_hint = source_file_name
+        .and_then(|s| s.rsplit('.').next())
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    let kind_hint = expected_store
+        .map(|s| s.kind.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+
+    let trimmed_bom = if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        &bytes[3..]
+    } else {
+        bytes
+    };
+
+    // Never hijack ZIP archives here; `.msr` / `.zip` archives go through standard manifest extraction.
+    if bytes.len() >= 4 && &bytes[..2] == b"PK" {
+        return None;
+    }
+
+    let head = String::from_utf8_lossy(&trimmed_bom[..trimmed_bom.len().min(64)]);
+    if ext_hint == "gpl"
+        || kind_hint == "palette_gpl"
+        || head
+            .trim_start()
+            .to_ascii_lowercase()
+            .starts_with("gimp palette")
+    {
+        if misa_rin_formats::palette::import_palette(bytes, "gpl", None).is_ok() {
+            return Some("gpl");
+        }
+    }
+
+    if ext_hint == "ase"
+        || ext_hint == "aseprite"
+        || kind_hint == "palette_ase"
+        || (bytes.len() >= 128 && u16::from_le_bytes([bytes[4], bytes[5]]) == 0xA5E0)
+    {
+        if misa_rin_formats::palette::import_palette(bytes, "ase", None).is_ok() {
+            return Some("ase");
+        }
+    }
+
+    let first_non_ws = trimmed_bom
+        .iter()
+        .copied()
+        .find(|b| !b.is_ascii_whitespace());
+    if first_non_ws == Some(b'{')
+        && (ext_hint == "json"
+            || kind_hint == "palette_json"
+            || expected_store.is_some_and(StoreListing::is_palette_package))
+        && misa_rin_formats::palette::import_palette(bytes, "json", None).is_ok()
+    {
+        return Some("json");
+    }
+
+    None
+}
+
+pub(crate) fn is_reserved_non_palette_json_name(lower_path: &str) -> bool {
+    let fname = lower_path.rsplit(['/', '\\']).next().unwrap_or(lower_path);
+    matches!(
+        fname,
+        "pack.json"
+            | "plugin.json"
+            | "plugins.json"
+            | "plugins_entry.json"
+            | "brush_lang.json"
+            | "palette_lang.json"
+    ) || fname.ends_with("_meta.json")
+        || fname.ends_with("_lang.json")
+}
+
+pub(crate) fn extract_palette_import_from_files(
+    plugin_id: &str,
+    title: &str,
+    files: &[(String, Vec<u8>)],
+) -> (PendingPalettePackageImport, String, u32) {
+    let mut palette_files = Vec::new();
+    let mut has_json = false;
+    let mut has_gpl = false;
+    let mut has_ase = false;
+    let mut total_colors = 0u32;
+
+    let mut sorted: Vec<&(String, Vec<u8>)> = files.iter().collect();
+    sorted.sort_by(|a, b| a.0.cmp(&b.0));
+
+    for (path, data) in sorted {
+        let norm = path.replace('\\', "/");
+        let lower = norm.to_ascii_lowercase();
+        if lower.starts_with("media/") || lower.starts_with("screenshots/") {
+            continue;
+        }
+        if lower.ends_with(".gpl") {
+            if let Ok(pal) = misa_rin_formats::palette::import_palette(data, "gpl", None) {
+                has_gpl = true;
+                total_colors = total_colors.saturating_add(pal.colors.len() as u32);
+                palette_files.push((norm, data.clone()));
+            }
+        } else if lower.ends_with(".ase") || lower.ends_with(".aseprite") {
+            if let Ok(pal) = misa_rin_formats::palette::import_palette(data, "ase", None) {
+                has_ase = true;
+                total_colors = total_colors.saturating_add(pal.colors.len() as u32);
+                palette_files.push((norm, data.clone()));
+            }
+        } else if lower.ends_with(".json") && !is_reserved_non_palette_json_name(&lower) {
+            if let Ok(pal) = misa_rin_formats::palette::import_palette(data, "json", None) {
+                has_json = true;
+                total_colors = total_colors.saturating_add(pal.colors.len() as u32);
+                palette_files.push((norm, data.clone()));
+            }
+        }
+    }
+
+    let kind_cnt = (has_json as u8) + (has_gpl as u8) + (has_ase as u8);
+    let palette_format = if kind_cnt > 1 {
+        "mixed"
+    } else if has_gpl {
+        "gpl"
+    } else if has_ase {
+        "ase"
+    } else {
+        "json"
+    }
+    .to_string();
+
+    (
+        PendingPalettePackageImport {
+            plugin_id: plugin_id.to_string(),
+            title: title.to_string(),
+            palette_files,
+        },
+        palette_format,
+        total_colors,
+    )
+}
+
+/// Render an anti-aliased `width × height` RGBA8888 procedural bento/grid swatch icon for a palette.
+pub fn render_procedural_palette_icon_rgba(
+    colors: &[misa_rin_formats::palette::PaletteColor],
+    width: u32,
+    height: u32,
+) -> Vec<u8> {
+    let w = width.max(32) as usize;
+    let h = height.max(32) as usize;
+    let mut out = vec![0u8; w * h * 4];
+
+    let fallback = [
+        misa_rin_formats::palette::PaletteColor::from_rgb(0x5E, 0x57, 0x58),
+        misa_rin_formats::palette::PaletteColor::from_rgb(0xFD, 0xF2, 0xEB),
+        misa_rin_formats::palette::PaletteColor::from_rgb(0xF7, 0xB2, 0xB0),
+        misa_rin_formats::palette::PaletteColor::from_rgb(0xC7, 0xE4, 0xFA),
+    ];
+    let list: &[misa_rin_formats::palette::PaletteColor] =
+        if colors.is_empty() { &fallback } else { colors };
+
+    let sdf_round_rect = |px: f32, py: f32, x0: f32, y0: f32, x1: f32, y1: f32, r: f32| -> f32 {
+        let cx = (x0 + x1) * 0.5;
+        let cy = (y0 + y1) * 0.5;
+        let hx = ((x1 - x0) * 0.5 - r).max(0.0);
+        let hy = ((y1 - y0) * 0.5 - r).max(0.0);
+        let dx = (px - cx).abs() - hx;
+        let dy = (py - cy).abs() - hy;
+        let outside = (dx.max(0.0).powi(2) + dy.max(0.0).powi(2)).sqrt();
+        let inside = dx.max(dy).min(0.0);
+        outside + inside - r
+    };
+
+    let blend_over = |dst: &mut [u8], sr: u8, sg: u8, sb: u8, sa_f: f32| {
+        let sa = sa_f.clamp(0.0, 1.0);
+        if sa <= 0.001 {
+            return;
+        }
+        let da = dst[3] as f32 / 255.0;
+        let out_a = sa + da * (1.0 - sa);
+        if out_a <= 0.001 {
+            return;
+        }
+        let sr_f = sr as f32 / 255.0;
+        let sg_f = sg as f32 / 255.0;
+        let sb_f = sb as f32 / 255.0;
+        let dr_f = dst[0] as f32 / 255.0;
+        let dg_f = dst[1] as f32 / 255.0;
+        let db_f = dst[2] as f32 / 255.0;
+        let r = (sr_f * sa + dr_f * da * (1.0 - sa)) / out_a;
+        let g = (sg_f * sa + dg_f * da * (1.0 - sa)) / out_a;
+        let b = (sb_f * sa + db_f * da * (1.0 - sa)) / out_a;
+        dst[0] = (r * 255.0).round().clamp(0.0, 255.0) as u8;
+        dst[1] = (g * 255.0).round().clamp(0.0, 255.0) as u8;
+        dst[2] = (b * 255.0).round().clamp(0.0, 255.0) as u8;
+        dst[3] = (out_a * 255.0).round().clamp(0.0, 255.0) as u8;
+    };
+
+    let wf = w as f32;
+    let hf = h as f32;
+    let pad_outer = wf * 0.045;
+    let card_r = wf * 0.19;
+
+    // Outer dark studio container with soft radial glow + crisp hairline border.
+    for y in 0..h {
+        let py = y as f32 + 0.5;
+        for x in 0..w {
+            let px = x as f32 + 0.5;
+            let d = sdf_round_rect(
+                px,
+                py,
+                pad_outer,
+                pad_outer,
+                wf - pad_outer,
+                hf - pad_outer,
+                card_r,
+            );
+            let cov = (0.5 - d).clamp(0.0, 1.0);
+            if cov > 0.0 {
+                let u = px / wf;
+                let v = py / hf;
+                let glow = (1.0 - ((u - 0.28).powi(2) + (v - 0.22).powi(2)).sqrt() * 1.15)
+                    .clamp(0.0, 1.0);
+                let bg_r = (26.0 + glow * 14.0).round() as u8;
+                let bg_g = (28.0 + glow * 15.0).round() as u8;
+                let bg_b = (35.0 + glow * 18.0).round() as u8;
+                let idx = (y * w + x) * 4;
+                blend_over(&mut out[idx..idx + 4], bg_r, bg_g, bg_b, cov);
+
+                let border_cov = (1.1 - (d + 0.8).abs()).clamp(0.0, 1.0) * cov;
+                if border_cov > 0.0 {
+                    blend_over(&mut out[idx..idx + 4], 96, 104, 124, border_cov * 0.45);
+                }
+            }
+        }
+    }
+
+    // Determine clean grid dimensions for up to 25 swatches inside the studio container.
+    let shown = list.len().min(25);
+    let cols = (shown as f32).sqrt().ceil().max(2.0) as usize;
+    let rows = shown.div_ceil(cols).max(1);
+    let inner_pad = wf * 0.145;
+    let avail_w = wf - inner_pad * 2.0;
+    let avail_h = hf - inner_pad * 2.0;
+    let gap = (wf * 0.028).max(2.0);
+    let cell_w = ((avail_w - gap * (cols.saturating_sub(1) as f32)) / cols as f32).max(4.0);
+    let cell_h = ((avail_h - gap * (rows.saturating_sub(1) as f32)) / rows as f32).max(4.0);
+    let tile_r = (cell_w.min(cell_h) * 0.26).clamp(2.0, wf * 0.06);
+
+    for i in 0..shown {
+        let r_idx = i / cols;
+        let c_idx = i % cols;
+        let row_items = if r_idx + 1 == rows {
+            shown - r_idx * cols
+        } else {
+            cols
+        };
+        let row_total_w =
+            row_items as f32 * cell_w + (row_items.saturating_sub(1) as f32) * gap;
+        let row_x0 = inner_pad + (avail_w - row_total_w) * 0.5;
+        let x0 = row_x0 + c_idx as f32 * (cell_w + gap);
+        let y0 = inner_pad + r_idx as f32 * (cell_h + gap);
+        let x1 = x0 + cell_w;
+        let y1 = y0 + cell_h;
+        let col = list[i];
+
+        let min_x = (x0 - 3.0).floor().max(0.0) as usize;
+        let max_x = (x1 + 3.0).ceil().min(wf) as usize;
+        let min_y = (y0 - 3.0).floor().max(0.0) as usize;
+        let max_y = (y1 + 5.0).ceil().min(hf) as usize;
+
+        for y in min_y..max_y {
+            let py = y as f32 + 0.5;
+            for x in min_x..max_x {
+                let px = x as f32 + 0.5;
+                let idx = (y * w + x) * 4;
+                // Subtle drop shadow
+                let sd = sdf_round_rect(px, py - 1.5, x0, y0, x1, y1, tile_r);
+                let scov = ((2.2 - sd) / 2.6).clamp(0.0, 1.0);
+                if scov > 0.0 {
+                    blend_over(&mut out[idx..idx + 4], 8, 9, 12, scov * 0.28);
+                }
+                // Swatch fill
+                let td = sdf_round_rect(px, py, x0, y0, x1, y1, tile_r);
+                let tcov = (0.5 - td).clamp(0.0, 1.0);
+                if tcov > 0.0 {
+                    let alpha = (col.a as f32 / 255.0) * tcov;
+                    blend_over(&mut out[idx..idx + 4], col.r, col.g, col.b, alpha);
+                    // Crisp inner highlight rim so very dark or very light tiles stay legible
+                    let rim = (1.0 - (td + 0.55).abs()).clamp(0.0, 1.0) * tcov;
+                    if rim > 0.0 {
+                        blend_over(&mut out[idx..idx + 4], 255, 255, 255, rim * 0.16);
+                    }
+                }
+            }
+        }
+    }
+
+    out
 }
 
 fn extract_brush_import_from_files(

@@ -617,7 +617,7 @@ pub fn plugin_manager_modal(app: misarin::Client, #[session] draft: StudioDraft)
                                 "ko" => "파일에서 설치…"
                             },
                             pick: draft.plugin_install_file,
-                            files: ".msr .zip .mrplugin .json .mrb .kpp .bundle .myb",
+                            files: ".msr .zip .mrplugin .json .mrb .kpp .bundle .myb .gpl .ase .aseprite",
                             variant: sharp_btn,
                         ) => draft.plugin_install_pick_trigger.add(1)
                         if draft.plugin_manager_tab == PluginManagerTab::Store {
@@ -734,7 +734,42 @@ pub fn plugin_manager_modal(app: misarin::Client, #[session] draft: StudioDraft)
                                                                     }
                                                                 }
                                                             }
-                                                            if p.kind != "plugin" {
+                                                            if p.kind == "palette_pack" || p.kind == "palette" {
+                                                                Stack(variant: sharp_tag_accent) {
+                                                                    Row(padding_x: 5, padding_y: 1, align: center) {
+                                                                        Text(
+                                                                            content: tr! {
+                                                                                "zh-Hans" => "调色板",
+                                                                                "zh-Hant" => "調色板",
+                                                                                "en" => "Palette",
+                                                                                "ja" => "パレット",
+                                                                                "ko" => "팔레트"
+                                                                            },
+                                                                            style: caption2,
+                                                                            lines: 1,
+                                                                        )
+                                                                    }
+                                                                }
+                                                                if p.color_count > 0 {
+                                                                    Stack(variant: sharp_tag) {
+                                                                        Row(padding_x: 5, padding_y: 1, align: center) {
+                                                                            Text(
+                                                                                content: tr! {
+                                                                                    "zh-Hans" => "{n} 色",
+                                                                                    "zh-Hant" => "{n} 色",
+                                                                                    "en" => "{n} colors",
+                                                                                    "ja" => "{n} 色",
+                                                                                    "ko" => "{n}색";
+                                                                                    n: p.color_count
+                                                                                },
+                                                                                style: caption2,
+                                                                                emphasis: secondary,
+                                                                                lines: 1,
+                                                                            )
+                                                                        }
+                                                                    }
+                                                                }
+                                                            } else if p.kind != "plugin" {
                                                                 if p.brush_format == "mrb" {
                                                                     Stack(variant: sharp_tag_accent) {
                                                                         Row(padding_x: 5, padding_y: 1, align: center) {
@@ -1012,6 +1047,33 @@ pub fn plugin_manager_modal(app: misarin::Client, #[session] draft: StudioDraft)
                                     variant: sharp_btn,
                                 ) => draft.plugin_store_filter.set("brush")
                             }
+                            if draft.plugin_store_filter == "palette" {
+                                Button(
+                                    id: pm_filter_palette_on,
+                                    label: tr! {
+                                        "zh-Hans" => "调色板",
+                                        "zh-Hant" => "調色板",
+                                        "en" => "Palettes",
+                                        "ja" => "パレット",
+                                        "ko" => "팔레트"
+                                    },
+                                    height: 24,
+                                    variant: sharp_primary,
+                                ) => draft.plugin_store_filter.set("palette")
+                            } else {
+                                Button(
+                                    id: pm_filter_palette_off,
+                                    label: tr! {
+                                        "zh-Hans" => "调色板",
+                                        "zh-Hant" => "調色板",
+                                        "en" => "Palettes",
+                                        "ja" => "パレット",
+                                        "ko" => "팔레트"
+                                    },
+                                    height: 24,
+                                    variant: sharp_btn,
+                                ) => draft.plugin_store_filter.set("palette")
+                            }
                             Spacer
                         }
 
@@ -1095,7 +1157,8 @@ pub fn plugin_manager_modal(app: misarin::Client, #[session] draft: StudioDraft)
                                     ForEach(items: app.plugins.store_items, key: id) |item| {
                                         if draft.plugin_store_filter == "all"
                                             || (draft.plugin_store_filter == "plugin" && (item.kind == "plugin" || item.kind == ""))
-                                            || (draft.plugin_store_filter == "brush" && item.kind != "plugin" && item.kind != "")
+                                            || (draft.plugin_store_filter == "palette" && (item.kind == "palette_pack" || item.kind == "palette" || item.category == "palette"))
+                                            || (draft.plugin_store_filter == "brush" && item.kind != "plugin" && item.kind != "" && item.kind != "palette_pack" && item.kind != "palette" && item.category != "palette")
                                         {
                                             Stack(variant: plugin_card_row) {
                                                 Column(gap: 6, padding: 12) {
@@ -1115,7 +1178,42 @@ pub fn plugin_manager_modal(app: misarin::Client, #[session] draft: StudioDraft)
                                                                     bold: true,
                                                                     lines: 1,
                                                                 )
-                                                                if item.kind != "plugin" {
+                                                                if item.kind == "palette_pack" || item.kind == "palette" || item.category == "palette" {
+                                                                    Stack(variant: sharp_tag_accent) {
+                                                                        Row(padding_x: 5, padding_y: 1, align: center) {
+                                                                            Text(
+                                                                                content: tr! {
+                                                                                    "zh-Hans" => "调色板",
+                                                                                    "zh-Hant" => "調色板",
+                                                                                    "en" => "Palette",
+                                                                                    "ja" => "パレット",
+                                                                                    "ko" => "팔레트"
+                                                                                },
+                                                                                style: caption2,
+                                                                                lines: 1,
+                                                                            )
+                                                                        }
+                                                                    }
+                                                                    if item.color_count > 0 {
+                                                                        Stack(variant: sharp_tag) {
+                                                                            Row(padding_x: 5, padding_y: 1, align: center) {
+                                                                                Text(
+                                                                                    content: tr! {
+                                                                                        "zh-Hans" => "{n} 色",
+                                                                                        "zh-Hant" => "{n} 色",
+                                                                                        "en" => "{n} colors",
+                                                                                        "ja" => "{n} 色",
+                                                                                        "ko" => "{n}색";
+                                                                                        n: item.color_count
+                                                                                    },
+                                                                                    style: caption2,
+                                                                                    emphasis: secondary,
+                                                                                    lines: 1,
+                                                                                )
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                } else if item.kind != "plugin" {
                                                                     if item.brush_format == "mrb" {
                                                                         Stack(variant: sharp_tag_accent) {
                                                                             Row(padding_x: 5, padding_y: 1, align: center) {
@@ -1329,109 +1427,273 @@ pub fn plugin_manager_modal(app: misarin::Client, #[session] draft: StudioDraft)
                         ScrollView {
                             Column(gap: 10) {
                                 Row(gap: 6, align: center) {
-                                    if draft.brush_upload_use_selected {
+                                    if draft.plugin_upload_kind == "palette" {
                                         Button(
-                                            id: pm_up_src_sel_on,
+                                            id: pm_up_kind_brush_off,
                                             label: tr! {
-                                                "zh-Hans" => "使用当前选中笔刷 (.mrb)",
-                                                "zh-Hant" => "使用目前選取筆刷 (.mrb)",
-                                                "en" => "Selected Brush (.mrb)",
-                                                "ja" => "選択中のブラシ (.mrb)",
-                                                "ko" => "선택한 브러시 (.mrb)"
-                                            },
-                                            height: 26,
-                                            variant: sharp_primary,
-                                        ) => draft.brush_upload_use_selected.set(true)
-                                        Button(
-                                            id: pm_up_src_file_off,
-                                            label: tr! {
-                                                "zh-Hans" => "选择本地笔刷文件",
-                                                "zh-Hant" => "選擇本機筆刷檔案",
-                                                "en" => "Local Brush File",
-                                                "ja" => "ローカルブラシファイル",
-                                                "ko" => "로컬 브러시 파일"
+                                                "zh-Hans" => "笔刷包",
+                                                "zh-Hant" => "筆刷包",
+                                                "en" => "Brush Pack",
+                                                "ja" => "ブラシパック",
+                                                "ko" => "브러시 팩"
                                             },
                                             height: 26,
                                             variant: sharp_btn,
-                                        ) => draft.brush_upload_use_selected.set(false)
+                                        ) => draft.plugin_upload_kind.set("brush")
+                                        Button(
+                                            id: pm_up_kind_palette_on,
+                                            label: tr! {
+                                                "zh-Hans" => "调色板",
+                                                "zh-Hant" => "調色板",
+                                                "en" => "Palette",
+                                                "ja" => "パレット",
+                                                "ko" => "팔레트"
+                                            },
+                                            height: 26,
+                                            variant: sharp_primary,
+                                        ) => draft.plugin_upload_kind.set("palette")
                                     } else {
                                         Button(
-                                            id: pm_up_src_sel_off,
+                                            id: pm_up_kind_brush_on,
                                             label: tr! {
-                                                "zh-Hans" => "使用当前选中笔刷 (.mrb)",
-                                                "zh-Hant" => "使用目前選取筆刷 (.mrb)",
-                                                "en" => "Selected Brush (.mrb)",
-                                                "ja" => "選択中のブラシ (.mrb)",
-                                                "ko" => "선택한 브러시 (.mrb)"
-                                            },
-                                            height: 26,
-                                            variant: sharp_btn,
-                                        ) => draft.brush_upload_use_selected.set(true)
-                                        Button(
-                                            id: pm_up_src_file_on,
-                                            label: tr! {
-                                                "zh-Hans" => "选择本地笔刷文件",
-                                                "zh-Hant" => "選擇本機筆刷檔案",
-                                                "en" => "Local Brush File",
-                                                "ja" => "ローカルブラシファイル",
-                                                "ko" => "로컬 브러시 파일"
+                                                "zh-Hans" => "笔刷包",
+                                                "zh-Hant" => "筆刷包",
+                                                "en" => "Brush Pack",
+                                                "ja" => "ブラシパック",
+                                                "ko" => "브러시 팩"
                                             },
                                             height: 26,
                                             variant: sharp_primary,
-                                        ) => draft.brush_upload_use_selected.set(false)
+                                        ) => draft.plugin_upload_kind.set("brush")
+                                        Button(
+                                            id: pm_up_kind_palette_off,
+                                            label: tr! {
+                                                "zh-Hans" => "调色板",
+                                                "zh-Hant" => "調色板",
+                                                "en" => "Palette",
+                                                "ja" => "パレット",
+                                                "ko" => "팔레트"
+                                            },
+                                            height: 26,
+                                            variant: sharp_btn,
+                                        ) => draft.plugin_upload_kind.set("palette")
                                     }
                                     Spacer
-                                    if draft.brush_upload_use_selected && app.selected_brush_name != "" {
-                                        Stack(variant: sharp_tag) {
-                                            Row(padding_x: 6, padding_y: 2, align: center) {
+                                }
+
+                                if draft.plugin_upload_kind == "palette" {
+                                    Row(gap: 6, align: center) {
+                                        if draft.palette_upload_use_active {
+                                            Button(
+                                                id: pm_up_pal_act_on,
+                                                label: tr! {
+                                                    "zh-Hans" => "使用当前激活调色板",
+                                                    "zh-Hant" => "使用目前啟用調色板",
+                                                    "en" => "Active Palette",
+                                                    "ja" => "現在のパレット",
+                                                    "ko" => "현재 활성 팔레트"
+                                                },
+                                                height: 26,
+                                                variant: sharp_primary,
+                                            ) => draft.palette_upload_use_active.set(true)
+                                            Button(
+                                                id: pm_up_pal_file_off,
+                                                label: tr! {
+                                                    "zh-Hans" => "选择本地色板文件",
+                                                    "zh-Hant" => "選擇本機色板檔案",
+                                                    "en" => "Local Palette File",
+                                                    "ja" => "ローカルパレット",
+                                                    "ko" => "로컬 팔레트 파일"
+                                                },
+                                                height: 26,
+                                                variant: sharp_btn,
+                                            ) => draft.palette_upload_use_active.set(false)
+                                        } else {
+                                            Button(
+                                                id: pm_up_pal_act_off,
+                                                label: tr! {
+                                                    "zh-Hans" => "使用当前激活调色板",
+                                                    "zh-Hant" => "使用目前啟用調色板",
+                                                    "en" => "Active Palette",
+                                                    "ja" => "現在のパレット",
+                                                    "ko" => "현재 활성 팔레트"
+                                                },
+                                                height: 26,
+                                                variant: sharp_btn,
+                                            ) => draft.palette_upload_use_active.set(true)
+                                            Button(
+                                                id: pm_up_pal_file_on,
+                                                label: tr! {
+                                                    "zh-Hans" => "选择本地色板文件",
+                                                    "zh-Hant" => "選擇本機色板檔案",
+                                                    "en" => "Local Palette File",
+                                                    "ja" => "ローカルパレット",
+                                                    "ko" => "로컬 팔레트 파일"
+                                                },
+                                                height: 26,
+                                                variant: sharp_primary,
+                                            ) => draft.palette_upload_use_active.set(false)
+                                        }
+                                        Spacer
+                                        if draft.palette_upload_use_active && app.color.active_palette_name != "" {
+                                            Stack(variant: sharp_tag) {
+                                                Row(padding_x: 6, padding_y: 2, align: center) {
+                                                    Text(
+                                                        content: app.color.active_palette_name,
+                                                        style: caption2,
+                                                        emphasis: secondary,
+                                                        lines: 1,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    if !draft.palette_upload_use_active {
+                                        Row(gap: 8, align: center) {
+                                            Button(
+                                                id: pm_up_pick_pal_file,
+                                                label: tr! {
+                                                    "zh-Hans" => "选择色板文件…",
+                                                    "zh-Hant" => "選擇色板檔案…",
+                                                    "en" => "Choose File…",
+                                                    "ja" => "ファイルを選択…",
+                                                    "ko" => "파일 선택…"
+                                                },
+                                                pick: draft.palette_upload_source_file,
+                                                files: ".json .gpl .ase .aseprite",
+                                                variant: sharp_btn,
+                                            ) => draft.palette_upload_source_pick_trigger.add(1)
+                                            if draft.palette_upload_source_path != "" {
                                                 Text(
-                                                    content: app.selected_brush_name,
-                                                    style: caption2,
+                                                    content: draft.palette_upload_source_path,
+                                                    style: code,
+                                                    emphasis: secondary,
+                                                    lines: 1,
+                                                )
+                                            } else {
+                                                Text(
+                                                    content: tr! {
+                                                        "zh-Hans" => ".json / .gpl / .ase",
+                                                        "zh-Hant" => ".json / .gpl / .ase",
+                                                        "en" => ".json / .gpl / .ase",
+                                                        "ja" => ".json / .gpl / .ase",
+                                                        "ko" => ".json / .gpl / .ase"
+                                                    },
+                                                    style: code,
                                                     emphasis: secondary,
                                                     lines: 1,
                                                 )
                                             }
+                                            Spacer
                                         }
                                     }
-                                }
-
-                                if !draft.brush_upload_use_selected {
-                                    Row(gap: 8, align: center) {
-                                        Button(
-                                            id: pm_up_pick_file,
-                                            label: tr! {
-                                                "zh-Hans" => "选择笔刷文件…",
-                                                "zh-Hant" => "選擇筆刷檔案…",
-                                                "en" => "Choose File…",
-                                                "ja" => "ファイルを選択…",
-                                                "ko" => "파일 선택…"
-                                            },
-                                            pick: draft.brush_upload_source_file,
-                                            files: ".mrb .kpp .bundle .myb",
-                                            variant: sharp_btn,
-                                        ) => draft.brush_upload_source_pick_trigger.add(1)
-                                        if draft.brush_upload_source_path != "" {
-                                            Text(
-                                                content: draft.brush_upload_source_path,
-                                                style: code,
-                                                emphasis: secondary,
-                                                lines: 1,
-                                            )
-                                        } else {
-                                            Text(
-                                                content: tr! {
-                                                    "zh-Hans" => ".mrb / .kpp / .bundle / .myb",
-                                                    "zh-Hant" => ".mrb / .kpp / .bundle / .myb",
-                                                    "en" => ".mrb / .kpp / .bundle / .myb",
-                                                    "ja" => ".mrb / .kpp / .bundle / .myb",
-                                                    "ko" => ".mrb / .kpp / .bundle / .myb"
+                                } else {
+                                    Row(gap: 6, align: center) {
+                                        if draft.brush_upload_use_selected {
+                                            Button(
+                                                id: pm_up_src_sel_on,
+                                                label: tr! {
+                                                    "zh-Hans" => "使用当前选中笔刷 (.mrb)",
+                                                    "zh-Hant" => "使用目前選取筆刷 (.mrb)",
+                                                    "en" => "Selected Brush (.mrb)",
+                                                    "ja" => "選択中のブラシ (.mrb)",
+                                                    "ko" => "선택한 브러시 (.mrb)"
                                                 },
-                                                style: code,
-                                                emphasis: secondary,
-                                                lines: 1,
-                                            )
+                                                height: 26,
+                                                variant: sharp_primary,
+                                            ) => draft.brush_upload_use_selected.set(true)
+                                            Button(
+                                                id: pm_up_src_file_off,
+                                                label: tr! {
+                                                    "zh-Hans" => "选择本地笔刷文件",
+                                                    "zh-Hant" => "選擇本機筆刷檔案",
+                                                    "en" => "Local Brush File",
+                                                    "ja" => "ローカルブラシファイル",
+                                                    "ko" => "로컬 브러시 파일"
+                                                },
+                                                height: 26,
+                                                variant: sharp_btn,
+                                            ) => draft.brush_upload_use_selected.set(false)
+                                        } else {
+                                            Button(
+                                                id: pm_up_src_sel_off,
+                                                label: tr! {
+                                                    "zh-Hans" => "使用当前选中笔刷 (.mrb)",
+                                                    "zh-Hant" => "使用目前選取筆刷 (.mrb)",
+                                                    "en" => "Selected Brush (.mrb)",
+                                                    "ja" => "選択中のブラシ (.mrb)",
+                                                    "ko" => "선택한 브러시 (.mrb)"
+                                                },
+                                                height: 26,
+                                                variant: sharp_btn,
+                                            ) => draft.brush_upload_use_selected.set(true)
+                                            Button(
+                                                id: pm_up_src_file_on,
+                                                label: tr! {
+                                                    "zh-Hans" => "选择本地笔刷文件",
+                                                    "zh-Hant" => "選擇本機筆刷檔案",
+                                                    "en" => "Local Brush File",
+                                                    "ja" => "ローカルブラシファイル",
+                                                    "ko" => "로컬 브러시 파일"
+                                                },
+                                                height: 26,
+                                                variant: sharp_primary,
+                                            ) => draft.brush_upload_use_selected.set(false)
                                         }
                                         Spacer
+                                        if draft.brush_upload_use_selected && app.selected_brush_name != "" {
+                                            Stack(variant: sharp_tag) {
+                                                Row(padding_x: 6, padding_y: 2, align: center) {
+                                                    Text(
+                                                        content: app.selected_brush_name,
+                                                        style: caption2,
+                                                        emphasis: secondary,
+                                                        lines: 1,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    if !draft.brush_upload_use_selected {
+                                        Row(gap: 8, align: center) {
+                                            Button(
+                                                id: pm_up_pick_file,
+                                                label: tr! {
+                                                    "zh-Hans" => "选择笔刷文件…",
+                                                    "zh-Hant" => "選擇筆刷檔案…",
+                                                    "en" => "Choose File…",
+                                                    "ja" => "ファイルを選択…",
+                                                    "ko" => "파일 선택…"
+                                                },
+                                                pick: draft.brush_upload_source_file,
+                                                files: ".mrb .kpp .bundle .myb",
+                                                variant: sharp_btn,
+                                            ) => draft.brush_upload_source_pick_trigger.add(1)
+                                            if draft.brush_upload_source_path != "" {
+                                                Text(
+                                                    content: draft.brush_upload_source_path,
+                                                    style: code,
+                                                    emphasis: secondary,
+                                                    lines: 1,
+                                                )
+                                            } else {
+                                                Text(
+                                                    content: tr! {
+                                                        "zh-Hans" => ".mrb / .kpp / .bundle / .myb",
+                                                        "zh-Hant" => ".mrb / .kpp / .bundle / .myb",
+                                                        "en" => ".mrb / .kpp / .bundle / .myb",
+                                                        "ja" => ".mrb / .kpp / .bundle / .myb",
+                                                        "ko" => ".mrb / .kpp / .bundle / .myb"
+                                                    },
+                                                    style: code,
+                                                    emphasis: secondary,
+                                                    lines: 1,
+                                                )
+                                            }
+                                            Spacer
+                                        }
                                     }
                                 }
 
@@ -1552,6 +1814,27 @@ pub fn plugin_manager_modal(app: misarin::Client, #[session] draft: StudioDraft)
                                             enabled: false,
                                             variant: sharp_primary,
                                         ) => app.refresh_plugins()
+                                    } else if draft.plugin_upload_kind == "palette" {
+                                        Button(
+                                            id: pm_up_submit_pal,
+                                            label: tr! {
+                                                "zh-Hans" => "打包并上传",
+                                                "zh-Hant" => "打包並上傳",
+                                                "en" => "Package & Upload",
+                                                "ja" => "パッケージして投稿",
+                                                "ko" => "패키지 및 업로드"
+                                            },
+                                            variant: sharp_primary,
+                                        ) => app.upload_palette_to_plugin_repo(
+                                            draft.brush_upload_id,
+                                            draft.brush_upload_name,
+                                            draft.brush_upload_author,
+                                            draft.brush_upload_version,
+                                            draft.brush_upload_description,
+                                            draft.palette_upload_source_path,
+                                            draft.palette_upload_use_active,
+                                            draft.brush_upload_target_dir,
+                                        )
                                     } else {
                                         Button(
                                             id: pm_up_submit,

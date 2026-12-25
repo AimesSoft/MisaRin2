@@ -1790,6 +1790,8 @@ pub mod misarin {
         #[content]
         pub name: String,
         pub is_builtin: bool,
+        #[content]
+        pub pack_id: String,
         pub color_count: i64,
         pub colors_argb: Vec<i64>,
         pub colors_hex: Vec<String>,
@@ -2663,6 +2665,9 @@ pub mod misarin {
         pub brush_format: String,
         pub brush_count: i64,
         #[content]
+        pub palette_format: String,
+        pub color_count: i64,
+        #[content]
         pub license: String,
         #[content]
         pub min_host_version: String,
@@ -2783,6 +2788,9 @@ pub mod misarin {
         pub brush_format: String,
         pub brush_count: i64,
         #[content]
+        pub palette_format: String,
+        pub color_count: i64,
+        #[content]
         pub license: String,
         #[content]
         pub min_host_version: String,
@@ -2845,6 +2853,9 @@ pub mod misarin {
         #[content]
         pub brush_format: String,
         pub brush_count: i64,
+        #[content]
+        pub palette_format: String,
+        pub color_count: i64,
         #[content]
         pub license: String,
         #[content]
@@ -4681,6 +4692,19 @@ pub mod misarin {
             description: String,
             source_path: String,
             use_selected_brush: bool,
+            repo_or_output_dir: String,
+        ) -> Result<(), CommandError>;
+        /// Package and upload (or export) a MisaRin2 active palette or external `.json`/`.gpl`/`.ase` color palette pack to a plugin repository, upload endpoint, or output directory.
+        #[allow(clippy::too_many_arguments)]
+        fn upload_palette_to_plugin_repo(
+            &mut self,
+            id: String,
+            name: String,
+            author: String,
+            version: String,
+            description: String,
+            source_path: String,
+            use_active_palette: bool,
             repo_or_output_dir: String,
         ) -> Result<(), CommandError>;
         /// Invoke a plugin menu action inside that plugin's isolated JS runtime (`onMenuAction`).

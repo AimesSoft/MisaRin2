@@ -203,7 +203,7 @@ pub enum PluginManagerTab {
     Installed,
     #[label(tr! { "zh-Hans" => "插件商店", "zh-Hant" => "外掛商店", "en" => "Store", "ja" => "ストア", "ko" => "스토어" })]
     Store,
-    #[label(tr! { "zh-Hans" => "上传笔刷", "zh-Hant" => "上傳筆刷", "en" => "Upload Brush", "ja" => "ブラシ投稿", "ko" => "브러시 업로드" })]
+    #[label(tr! { "zh-Hans" => "上传资源", "zh-Hant" => "上傳資源", "en" => "Upload", "ja" => "素材投稿", "ko" => "리소스 업로드" })]
     Upload,
 }
 
@@ -386,12 +386,14 @@ pub struct StudioDraft {
     // --- Bedrock 3D Bake modal active inspector tab ---
     pub bedrock_bake_tab: BedrockBakeTab,
 
-    // --- Plugin Manager modal active tab, store filter & brush upload draft ---
+    // --- Plugin Manager modal active tab, store filter & brush/palette upload draft ---
     pub plugin_manager_tab: PluginManagerTab,
     #[initial("all")]
     pub plugin_store_filter: String,
     #[initial("all")]
     pub brush_list_filter: String,
+    #[initial("brush")]
+    pub plugin_upload_kind: String,
     pub brush_upload_id: String,
     pub brush_upload_name: String,
     pub brush_upload_author: String,
@@ -403,6 +405,11 @@ pub struct StudioDraft {
     pub brush_upload_source_file: Option<MediaSource>,
     pub brush_upload_source_pick_trigger: i64,
     pub brush_upload_source_path: String,
+    #[initial(true)]
+    pub palette_upload_use_active: bool,
+    pub palette_upload_source_file: Option<MediaSource>,
+    pub palette_upload_source_pick_trigger: i64,
+    pub palette_upload_source_path: String,
     pub brush_upload_target_dir: String,
 
     // --- Autosave project manager multi-selection ---

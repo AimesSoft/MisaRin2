@@ -158,7 +158,26 @@ pub fn plugin_detail_window_body(app: misarin::Client) -> impl View {
                                             }
                                         }
                                         Flow(gap: 6) {
-                                            if app.plugins.detail.kind == "plugin" || app.plugins.detail.kind == "" {
+                                            if app.plugins.detail.kind == "palette_pack"
+                                                || app.plugins.detail.kind == "palette"
+                                                || app.plugins.detail.category == "palette"
+                                            {
+                                                Stack(variant: sharp_tag_accent) {
+                                                    Row(padding_x: 6, padding_y: 2, align: center) {
+                                                        Text(
+                                                            content: tr! {
+                                                                "zh-Hans" => "调色板",
+                                                                "zh-Hant" => "調色板",
+                                                                "en" => "Palette",
+                                                                "ja" => "パレット",
+                                                                "ko" => "팔레트"
+                                                            },
+                                                            style: caption2,
+                                                            lines: 1,
+                                                        )
+                                                    }
+                                                }
+                                            } else if app.plugins.detail.kind == "plugin" || app.plugins.detail.kind == "" {
                                                 Stack(variant: sharp_tag_accent) {
                                                     Row(padding_x: 6, padding_y: 2, align: center) {
                                                         Text(
@@ -218,6 +237,25 @@ pub fn plugin_detail_window_body(app: misarin::Client) -> impl View {
                                                                 "ko" => "KPP 브러시"
                                                             },
                                                             style: caption2,
+                                                            lines: 1,
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            if app.plugins.detail.color_count > 0 {
+                                                Stack(variant: sharp_tag) {
+                                                    Row(padding_x: 6, padding_y: 2, align: center) {
+                                                        Text(
+                                                            content: tr! {
+                                                                "zh-Hans" => "{n} 色",
+                                                                "zh-Hant" => "{n} 色",
+                                                                "en" => "{n} colors",
+                                                                "ja" => "{n} 色",
+                                                                "ko" => "{n}색";
+                                                                n: app.plugins.detail.color_count
+                                                            },
+                                                            style: caption2,
+                                                            emphasis: secondary,
                                                             lines: 1,
                                                         )
                                                     }
@@ -964,6 +1002,18 @@ pub fn plugin_detail_window_body(app: misarin::Client) -> impl View {
                                                         "en" => "Brushes",
                                                         "ja" => "ブラシ素材",
                                                         "ko" => "브러시 리소스"
+                                                    },
+                                                    style: caption,
+                                                    selectable: true,
+                                                )
+                                            } else if app.plugins.detail.category == "palette" {
+                                                Text(
+                                                    content: tr! {
+                                                        "zh-Hans" => "调色板",
+                                                        "zh-Hant" => "調色板",
+                                                        "en" => "Color Palette",
+                                                        "ja" => "カラーパレット",
+                                                        "ko" => "컬러 팔레트"
                                                     },
                                                     style: caption,
                                                     selectable: true,

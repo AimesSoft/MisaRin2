@@ -1207,3 +1207,377 @@ fn test_import_and_render_external_brush_packs_dir() {
 
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn test_plugin_store_palette_upload_install_localization_and_lifecycle() {
+    let tmp = unique_temp_dir("plugin_store_palettes");
+    let mock_repo = tmp.join("misarin2_plugin");
+    let user_dir_1 = tmp.join("user_1");
+    let user_dir_2 = tmp.join("user_2");
+    fs::create_dir_all(&mock_repo).unwrap();
+
+    fs::write(
+        mock_repo.join("plugins.json"),
+        r#"{
+  "version": 1,
+  "plugins": []
+}"#,
+    )
+    .unwrap();
+
+    let mut core1 = CoreState::initialize(Some(user_dir_1));
+    let repo_str = mock_repo.to_string_lossy().into_owned();
+
+    // 1. Upload active built-in palette from CoreState -> generates palettes/<id>/, procedural icon.png, dist/*.msr, plugins.json.
+    core1
+        .upload_palette_to_plugin_repo(
+            "active-basic-colors".into(),
+            "Active Basic Colors".into(),
+            "MisaRin".into(),
+            "1.0.0".into(),
+            "Exported active palette".into(),
+            String::new(),
+            true,
+            repo_str.clone(),
+        )
+        .expect("upload active palette");
+    assert!(core1.plugins.brush_upload_error.is_empty());
+    assert!(Path::new(&core1.plugins.brush_upload_output_path).is_file());
+
+    // 2. Upload a named JSON palette file (with group + swatch names).
+    let json_pal_path = tmp.join("korean_sheer.json");
+    fs::write(
+        &json_pal_path,
+        r##"{
+  "name": "韩系清透风（轻赛璐璐）通用色板",
+  "colors": [
+    { "hex": "#5E5758", "group": "线稿", "name": "万能暖灰线稿" },
+    { "hex": "#FDF2EB", "group": "皮肤", "name": "皮肤底色" },
+    { "hex": "#F7B2B0", "group": "腮红", "name": "软喷枪腮红" },
+    { "hex": "#C7E4FA", "group": "冰蓝发", "name": "底色" },
+    { "hex": "#D8D2DF", "group": "氛围", "name": "万能正片叠底阴影色" }
+  ]
+}"##,
+    )
+    .unwrap();
+
+    core1
+        .upload_palette_to_plugin_repo(
+            "korean-sheer-demo".into(),
+            "韩系清透风色板".into(),
+            "MisaRin".into(),
+            "1.0.0".into(),
+            "韩系清透风测试色板".into(),
+            json_pal_path.to_string_lossy().into_owned(),
+            false,
+            repo_str.clone(),
+        )
+        .expect("upload json palette");
+    assert!(core1.plugins.brush_upload_error.is_empty());
+
+    // 3. Upload a GIMP .gpl palette with trailing swatch names.
+    let gpl_pal_path = tmp.join("cel_accents.gpl");
+    fs::write(
+        &gpl_pal_path,
+        "GIMP Palette\nName: Cel Accents\nColumns: 3\n# comment\n152 135 173 Muted Violet\n214 190 138 Matte Gold\n250 248 245 Paper Glow\n",
+    )
+    .unwrap();
+
+    core1
+        .upload_palette_to_plugin_repo(
+            "cel-accents-gpl".into(),
+            "Cel Accents GPL".into(),
+            "Studio".into(),
+            "1.1.0".into(),
+            "GIMP palette pack".into(),
+            gpl_pal_path.to_string_lossy().into_owned(),
+            false,
+            repo_str,
+        )
+        .expect("upload gpl palette");
+    assert!(core1.plugins.brush_upload_error.is_empty());
+
+    let index_raw = fs::read_to_string(mock_repo.join("plugins.json")).unwrap();
+    let index: StoreIndex = serde_json::from_str(&index_raw).expect("parse plugins.json");
+    assert_eq!(index.plugins.len(), 3);
+
+    for (id, expected_fmt, expected_cnt) in [
+        ("active-basic-colors", "json", 16u32),
+        ("korean-sheer-demo", "json", 5u32),
+        ("cel-accents-gpl", "gpl", 3u32),
+    ] {
+        let listing = index
+            .plugins
+            .iter()
+            .find(|p| p.id == id)
+            .unwrap_or_else(|| panic!("missing palette listing {id}"));
+        assert_eq!(listing.resolved_kind(), "palette_pack");
+        assert!(listing.is_palette_package());
+        assert!(!listing.is_brush_package());
+        assert_eq!(listing.category, "palette");
+        assert_eq!(listing.palette_format, expected_fmt);
+        assert_eq!(listing.color_count, expected_cnt);
+        let msr_path = mock_repo.join(&listing.package);
+        assert!(msr_path.is_file());
+        let msr_bytes = fs::read(&msr_path).unwrap();
+        assert_eq!(listing.size, msr_bytes.len() as u64);
+        assert_eq!(listing.sha256, sha256_hex(&msr_bytes));
+        assert!(mock_repo.join(&listing.path).join("pack.json").is_file());
+        let icon_path = mock_repo.join(&listing.path).join("icon.png");
+        assert!(icon_path.is_file());
+        assert!(fs::read(&icon_path).unwrap().starts_with(b"\x89PNG"));
+    }
+
+    // 4. Full lifecycle + 5-language localization test in MisaRinEngine.
+    let mut engine = MisaRinEngine::with_user_data_dir(Some(user_dir_2.clone()));
+    engine
+        .create_palette_card("My Custom User Palette".into())
+        .expect("create user palette");
+    let baseline_palettes = engine.state().color.palette_cards.len();
+
+    // Build a localized `.msr` palette package with `palette_lang.json`.
+    let localized_msr_path = tmp.join("korean-sheer-i18n-1.0.0.msr");
+    let pack_json = serde_json::json!({
+        "schema_version": 1,
+        "id": "korean-sheer-i18n",
+        "name": "韩系清透风色板",
+        "title": "韩系清透风色板",
+        "description": "25-color Korean sheer cel palette",
+        "version": "1.0.0",
+        "author": "MisaRin",
+        "kind": "palette_pack",
+        "category": "palette",
+        "palette_format": "json",
+        "color_count": 3,
+        "palette_i18n": "palette_lang.json",
+        "i18n": {
+            "zh-Hans": { "title": "韩系清透风色板" },
+            "en": { "title": "Korean Sheer Cel Palette" },
+            "ja": { "title": "韓国風クリアセルパレット" }
+        }
+    });
+    let palette_json = serde_json::json!({
+        "name": "韩系清透风色板",
+        "colors": [
+            { "hex": "#5E5758", "name": "线稿 · 万能暖灰线稿" },
+            { "hex": "#FDF2EB", "name": "皮肤 · 皮肤底色" },
+            { "hex": "#C7E4FA", "name": "冰蓝发 · 底色" }
+        ]
+    });
+    let palette_lang_json = serde_json::json!({
+        "palettes": {
+            "default": {
+                "title": {
+                    "zh-Hans": "韩系清透风色板",
+                    "en": "Korean Sheer Cel Palette",
+                    "ja": "韓国風クリアセルパレット"
+                },
+                "swatches": {
+                    "#5E5758": {
+                        "zh-Hans": "线稿 · 万能暖灰线稿",
+                        "en": "Line Art · Universal Warm Gray",
+                        "ja": "線画 · 万能ウォームグレー"
+                    },
+                    "#FDF2EB": {
+                        "zh-Hans": "皮肤 · 皮肤底色",
+                        "en": "Skin · Warm Porcelain Base",
+                        "ja": "肌 · ウォームベース"
+                    },
+                    "#C7E4FA": {
+                        "zh-Hans": "冰蓝发 · 底色",
+                        "en": "Ice Blue Hair · Base",
+                        "ja": "アイスブルー髪 · ベース"
+                    }
+                }
+            }
+        }
+    });
+    {
+        let f = fs::File::create(&localized_msr_path).unwrap();
+        let mut zw = zip::ZipWriter::new(f);
+        let opts = zip::write::SimpleFileOptions::default();
+        zw.start_file("pack.json", opts).unwrap();
+        zw.write_all(&serde_json::to_vec_pretty(&pack_json).unwrap())
+            .unwrap();
+        zw.start_file("palette_lang.json", opts).unwrap();
+        zw.write_all(&serde_json::to_vec_pretty(&palette_lang_json).unwrap())
+            .unwrap();
+        zw.start_file("palettes/korean_sheer.json", opts).unwrap();
+        zw.write_all(&serde_json::to_vec_pretty(&palette_json).unwrap())
+            .unwrap();
+        zw.finish().unwrap();
+    }
+
+    engine
+        .install_plugin_from_path(localized_msr_path.to_string_lossy().into_owned())
+        .expect("install palette pack .msr");
+
+    let st = engine.state();
+    assert_eq!(st.color.palette_cards.len(), baseline_palettes + 1);
+    assert_eq!(st.color.active_palette_id, "pack:korean-sheer-i18n");
+    let mounted = st
+        .color
+        .palette_cards
+        .iter()
+        .find(|c| c.pack_id == "korean-sheer-i18n")
+        .expect("mounted palette card");
+    assert_eq!(mounted.color_count, 3);
+    assert_eq!(mounted.swatches[0].hex, "#5E5758");
+    assert!(mounted.swatches[0].tooltip.contains("#5E5758"));
+
+    let pinfo = st
+        .plugins
+        .items
+        .iter()
+        .find(|p| p.id == "korean-sheer-i18n")
+        .expect("installed palette plugin entry");
+    assert_eq!(pinfo.kind, "palette_pack");
+    assert_eq!(pinfo.color_count, 3);
+    assert!(!pinfo.has_error);
+
+    // Switch locale to English -> verify card name and swatch tooltips dynamically localize!
+    {
+        let core_arc = engine.shared_core();
+        let mut guard = core_arc.lock().unwrap();
+        guard.prefs.locale_override =
+            Some(misa_rin_formats::preferences::LocaleOverride::En);
+        guard.refresh_for_locale_change();
+        let cards_en = guard.localized_palette_cards();
+        let card_en = cards_en
+            .iter()
+            .find(|c| c.pack_id == "korean-sheer-i18n")
+            .unwrap();
+        assert_eq!(card_en.name, "Korean Sheer Cel Palette");
+        assert_eq!(card_en.swatches[0].name, "Line Art · Universal Warm Gray");
+        assert_eq!(
+            card_en.swatches[0].tooltip,
+            "Line Art · Universal Warm Gray · #5E5758"
+        );
+    }
+
+    // Disable palette pack -> removed from palette_cards, user custom palette preserved.
+    engine
+        .set_plugin_enabled("korean-sheer-i18n".into(), false)
+        .expect("disable palette pack");
+    assert_eq!(engine.state().color.palette_cards.len(), baseline_palettes);
+    assert!(
+        engine
+            .state()
+            .color
+            .palette_cards
+            .iter()
+            .any(|c| c.name == "My Custom User Palette")
+    );
+
+    // Re-enable palette pack -> restored cleanly without duplicates.
+    engine
+        .set_plugin_enabled("korean-sheer-i18n".into(), true)
+        .expect("re-enable palette pack");
+    assert_eq!(
+        engine.state().color.palette_cards.len(),
+        baseline_palettes + 1
+    );
+
+    // Cold restart -> no duplicate palette card mounted.
+    drop(engine);
+    let mut engine2 = MisaRinEngine::with_user_data_dir(Some(user_dir_2));
+    assert_eq!(
+        engine2.state().color.palette_cards.len(),
+        baseline_palettes + 1
+    );
+
+    // Uninstall palette pack -> permanently removed.
+    engine2
+        .uninstall_plugin("korean-sheer-i18n".into())
+        .expect("uninstall palette pack");
+    assert_eq!(engine2.state().color.palette_cards.len(), baseline_palettes);
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn test_optional_real_korean_sheer_cel_palette_package() {
+    let Ok(repo_dir) = std::env::var("MISARIN_VERIFY_REAL_PALETTE_REPO") else {
+        return;
+    };
+    let repo = Path::new(&repo_dir);
+    let index_raw = fs::read_to_string(repo.join("plugins.json")).expect("read plugins.json");
+    let index: StoreIndex = serde_json::from_str(&index_raw).expect("parse plugins.json");
+    let listing = index
+        .plugins
+        .iter()
+        .find(|p| p.id == "korean-sheer-cel-palette")
+        .expect("korean-sheer-cel-palette in plugins.json")
+        .clone();
+    assert_eq!(listing.resolved_kind(), "palette_pack");
+    assert!(listing.is_palette_package());
+    assert_eq!(listing.category, "palette");
+    assert_eq!(listing.color_count, 25);
+
+    let msr_bytes = fs::read(repo.join(&listing.package)).expect("read .msr");
+    validate_package_bytes(&msr_bytes, &listing).expect("validate_package_bytes");
+
+    let tmp = unique_temp_dir("verify_real_korean_palette");
+    let engine = MisaRinEngine::with_user_data_dir(Some(tmp.join("user")));
+    {
+        let core_arc = engine.shared_core();
+        let mut guard = core_arc.lock().unwrap();
+        let id = guard
+            .plugins
+            .install_from_zip_bytes(&msr_bytes, Some(&listing))
+            .expect("install korean-sheer-cel-palette");
+        assert_eq!(id, "korean-sheer-cel-palette");
+        assert_eq!(guard.sync_palette_pack_plugins(), 1);
+
+        let expected_hexes = [
+            "#5E5758", "#8A6D68", "#413D42", "#FDF2EB", "#EAC7BC", "#D9A59B", "#F7B2B0",
+            "#E58A8E", "#C7E4FA", "#9ABCE0", "#EBF5FF", "#F2F4F8", "#CCD3E0", "#A7B2C6",
+            "#FAF0D7", "#DFC6A2", "#FFF9EB", "#5D5F66", "#46474F", "#F7F5F2", "#D5D8E0",
+            "#9887AD", "#D6BE8A", "#D8D2DF", "#FAF8F5",
+        ];
+
+        for (loc, expected_title_substr) in [
+            (
+                misa_rin_formats::preferences::LocaleOverride::ZhCn,
+                "韩系清透风",
+            ),
+            (
+                misa_rin_formats::preferences::LocaleOverride::ZhTw,
+                "韓系清透風",
+            ),
+            (
+                misa_rin_formats::preferences::LocaleOverride::En,
+                "Korean Sheer Cel",
+            ),
+            (
+                misa_rin_formats::preferences::LocaleOverride::Ja,
+                "韓国風クリアセル",
+            ),
+            (
+                misa_rin_formats::preferences::LocaleOverride::Ko,
+                "한국풍 청투명 셀",
+            ),
+        ] {
+            guard.prefs.locale_override = Some(loc);
+            guard.refresh_for_locale_change();
+            let cards = guard.localized_palette_cards();
+            let card = cards
+                .iter()
+                .find(|c| c.pack_id == "korean-sheer-cel-palette")
+                .expect("mounted korean palette card");
+            assert!(
+                card.name.contains(expected_title_substr),
+                "unexpected card name '{}' for {:?}",
+                card.name,
+                loc
+            );
+            assert_eq!(card.swatches.len(), 25);
+            for (i, hex) in expected_hexes.iter().enumerate() {
+                assert_eq!(card.swatches[i].hex, *hex);
+                assert!(!card.swatches[i].name.is_empty());
+                assert!(card.swatches[i].tooltip.ends_with(hex));
+            }
+        }
+    }
+    let _ = fs::remove_dir_all(&tmp);
+}

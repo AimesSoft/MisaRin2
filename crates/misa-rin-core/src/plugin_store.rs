@@ -424,6 +424,10 @@ pub struct StoreListing {
     pub brush_format: String,
     #[serde(default)]
     pub brush_count: u32,
+    #[serde(default)]
+    pub palette_format: String,
+    #[serde(default)]
+    pub color_count: u32,
     #[serde(default, alias = "minHostVersion")]
     pub min_host_version: Option<String>,
     #[serde(default)]
@@ -448,6 +452,8 @@ pub struct StoreListing {
     pub i18n: BTreeMap<String, LocalizedPluginMeta>,
     #[serde(default)]
     pub brush_i18n: Option<String>,
+    #[serde(default)]
+    pub palette_i18n: Option<String>,
     #[serde(default)]
     pub package: String,
     #[serde(default)]
@@ -543,7 +549,9 @@ impl StoreListing {
     pub fn resolved_kind(&self) -> &str {
         let trimmed = self.kind.trim();
         if trimmed.is_empty() {
-            if self.is_brush_package() {
+            if self.is_palette_package() {
+                "palette_pack"
+            } else if self.is_brush_package() {
                 "brush_pack"
             } else {
                 "plugin"
@@ -551,6 +559,21 @@ impl StoreListing {
         } else {
             trimmed
         }
+    }
+
+    pub fn is_palette_package(&self) -> bool {
+        let k = self.kind.trim().to_ascii_lowercase();
+        if matches!(
+            k.as_str(),
+            "palette_pack" | "palette" | "palette_json" | "palette_gpl" | "palette_ase"
+        ) {
+            return true;
+        }
+        if self.category.trim().eq_ignore_ascii_case("palette") {
+            return true;
+        }
+        let pkg = self.package.trim().to_ascii_lowercase();
+        pkg.ends_with(".gpl") || pkg.ends_with(".ase") || pkg.ends_with(".aseprite")
     }
 
     pub fn is_brush_package(&self) -> bool {
@@ -2399,6 +2422,28 @@ pub fn validate_package_bytes_with_sha256(
             .find(|b| !b.is_ascii_whitespace());
         if first_non_ws != Some(b'{') {
             return Err("不是有效的 MyPaint .myb 笔刷文件".to_string());
+        }
+    } else if pkg_lower.ends_with(".gpl") || kind_lower == "palette_gpl" {
+        let head = String::from_utf8_lossy(&trimmed_bom[..trimmed_bom.len().min(64)]);
+        if !head.trim_start().to_ascii_lowercase().starts_with("gimp palette") {
+            return Err("不是有效的 GIMP .gpl 调色板文件".to_string());
+        }
+    } else if pkg_lower.ends_with(".ase")
+        || pkg_lower.ends_with(".aseprite")
+        || kind_lower == "palette_ase"
+    {
+        if bytes.len() < 128 || u16::from_le_bytes([bytes[4], bytes[5]]) != 0xA5E0 {
+            return Err("不是有效的 Aseprite .ase 调色板文件".to_string());
+        }
+    } else if kind_lower == "palette_json"
+        || (pkg_lower.ends_with(".json") && listing.is_palette_package())
+    {
+        let first_non_ws = trimmed_bom
+            .iter()
+            .copied()
+            .find(|b| !b.is_ascii_whitespace());
+        if first_non_ws != Some(b'{') {
+            return Err("不是有效的 JSON 调色板文件".to_string());
         }
     } else if bytes.len() < 4 || &bytes[..2] != b"PK" {
         return Err("不是有效的 .msr / .bundle 插件包".to_string());

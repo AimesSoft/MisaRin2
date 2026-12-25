@@ -426,14 +426,19 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
                 (static_cast<uint32_t>(c.G) << 8) | static_cast<uint32_t>(c.B);
         }
         static uint32_t Mix(uint32_t a, uint32_t b, double t) {
-            auto channel = [t](uint32_t x, uint32_t y) {
+            double clampedT = (std::clamp)(t, 0.0, 1.0);
+            auto channel = [clampedT](uint32_t x, uint32_t y) {
                 double value = static_cast<double>(std::lround(
-                    static_cast<double>(x) + (static_cast<double>(y) - static_cast<double>(x)) * t));
+                    static_cast<double>(x) + (static_cast<double>(y) - static_cast<double>(x)) * clampedT));
                 return static_cast<uint32_t>((std::clamp)(value, 0.0, 255.0));
             };
             return (channel((a >> 16) & 0xFFu, (b >> 16) & 0xFFu) << 16) |
                 (channel((a >> 8) & 0xFFu, (b >> 8) & 0xFFu) << 8) |
                 channel(a & 0xFFu, b & 0xFFu);
+        }
+        static uint32_t Over(winrt::Windows::UI::Color fg, uint32_t bg) {
+            double alpha = static_cast<double>(fg.A) / 255.0;
+            return Mix(bg, Pack(fg), alpha);
         }
         static uint32_t Gray(int v) {
             uint32_t g = static_cast<uint32_t>((std::clamp)(v, 0, 255));
@@ -446,20 +451,19 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
                 static_cast<float>(rgb & 0xFFu) / 255.0f,
                 alpha);
         }
-        static CanvasChrome FromTheme(Theme const& theme) {
+        static CanvasChrome FromTheme(Theme const& theme, bool dark) {
             CanvasChrome c;
-            uint32_t surface = Pack(theme.role("surface.canvas"));
-            uint32_t panel = Pack(theme.role("surface.panel"));
-            uint32_t accent = Pack(theme.role("accent"));
-            uint32_t border = Pack(theme.role("control.border"));
-            uint32_t textSecondary = Pack(theme.role("text.secondary"));
-            bool dark = ((surface >> 16) & 0xFFu) * 299u + ((surface >> 8) & 0xFFu) * 587u +
-                (surface & 0xFFu) * 114u < 128000u;
+            uint32_t baseBg = dark ? 0x1E1F25u : 0xF7F7FAu;
+            uint32_t canvasSurface = Over(theme.role("surface.canvas"), baseBg);
+            uint32_t panel = Over(theme.role("surface.panel"), canvasSurface);
+            uint32_t accent = Over(theme.role("accent"), panel);
+            uint32_t border = Over(theme.role("control.border"), panel);
+            uint32_t textPrimary = Over(theme.role("text.primary"), panel);
             c.backdrop = Mix(panel, accent, dark ? 0.06 : 0.05);
-            c.paperBorder = Mix(border, textSecondary, 0.15);
-            c.rulerBg = Mix(panel, Pack(theme.role("text.primary")), dark ? 0.12 : 0.07);
+            c.rulerBg = Mix(panel, textPrimary, dark ? 0.12 : 0.07);
+            c.rulerText = Over(theme.role("text.secondary"), c.rulerBg);
+            c.paperBorder = Mix(border, c.rulerText, 0.15);
             c.rulerBorder = c.paperBorder;
-            c.rulerText = textSecondary;
             c.rulerMajor = Mix(c.rulerBg, c.rulerText, 0.55);
             c.rulerMinor = Mix(c.rulerBg, c.paperBorder, 0.82);
             return c;
@@ -7401,10 +7405,13 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
     });
 
     state->host.ActualThemeChanged([state, theme](xaml::FrameworkElement const& el, auto const&) {
-        bool dark = (el.ActualTheme() != xaml::ElementTheme::Light);
+        auto act = el.ActualTheme();
+        bool dark = (act == xaml::ElementTheme::Default)
+            ? theme.is_dark()
+            : (act == xaml::ElementTheme::Dark);
         state->uiIsDark = dark;
         CanvasChrome chrome = state->uiSystemDynamicColor
-            ? CanvasChrome::FromTheme(theme)
+            ? CanvasChrome::FromTheme(theme, dark)
             : CanvasChrome::Neutral(dark);
         {
             CanvasSurfaceState::SrwGuard g(state->sharedLock);
@@ -7418,9 +7425,10 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
 
     Reactive::Run([state, props, theme]() mutable {
         bool visualChanged = (state->lastPropRevision == -1);
+        bool themeDark = theme.is_dark();
         auto act = state->host.ActualTheme();
         bool dark = (act == xaml::ElementTheme::Default)
-            ? theme.is_dark()
+            ? themeDark
             : (act == xaml::ElementTheme::Dark);
         if (dark != state->uiIsDark) {
             state->uiIsDark = dark;
@@ -7465,7 +7473,7 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
         bool dynamicColor = props.system_dynamic_color();
         state->uiSystemDynamicColor = dynamicColor;
         CanvasChrome chrome = dynamicColor
-            ? CanvasChrome::FromTheme(theme)
+            ? CanvasChrome::FromTheme(theme, dark)
             : CanvasChrome::Neutral(dark);
 
         int64_t rev = props.revision();

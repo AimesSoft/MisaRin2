@@ -161,16 +161,18 @@ private func misarin_bridge_dark_canvas_bg_rgb() -> UInt32
 @_silgen_name("misarin_bridge_dark_ruler_bg_rgb")
 private func misarin_bridge_dark_ruler_bg_rgb() -> UInt32
 
-private func misarinResolveColorRGB(_ color: Color, dark: Bool) -> UInt32 {
+private func misarinResolveColorRGBA(_ color: Color, dark: Bool) -> (rgb: UInt32, alpha: Double) {
     var red = 0.0
     var green = 0.0
     var blue = 0.0
+    var alpha = 0.0
     #if os(macOS)
     let resolve: () -> Void = {
         guard let c = NSColor(color).usingColorSpace(.sRGB) else { return }
         red = Double(c.redComponent)
         green = Double(c.greenComponent)
         blue = Double(c.blueComponent)
+        alpha = Double(c.alphaComponent)
     }
     if let appearance = NSAppearance(named: dark ? .darkAqua : .aqua) {
         appearance.performAsCurrentDrawingAppearance { resolve() }
@@ -179,23 +181,27 @@ private func misarinResolveColorRGB(_ color: Color, dark: Bool) -> UInt32 {
     }
     #elseif os(watchOS)
     var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
-    UIColor(color).getRed(&r, green: &g, blue: &b, alpha: &a)
-    red = Double(r)
-    green = Double(g)
-    blue = Double(b)
+    if UIColor(color).getRed(&r, green: &g, blue: &b, alpha: &a) {
+        red = Double(r)
+        green = Double(g)
+        blue = Double(b)
+        alpha = Double(a)
+    }
     #else
     let traits = UITraitCollection(userInterfaceStyle: dark ? .dark : .light)
     let uiColor = UIColor(color).resolvedColor(with: traits)
     var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
-    uiColor.getRed(&r, green: &g, blue: &b, alpha: &a)
-    red = Double(r)
-    green = Double(g)
-    blue = Double(b)
+    if uiColor.getRed(&r, green: &g, blue: &b, alpha: &a) {
+        red = Double(r)
+        green = Double(g)
+        blue = Double(b)
+        alpha = Double(a)
+    }
     #endif
     let ri = UInt32((min(max(red, 0.0), 1.0) * 255.0).rounded())
     let gi = UInt32((min(max(green, 0.0), 1.0) * 255.0).rounded())
     let bi = UInt32((min(max(blue, 0.0), 1.0) * 255.0).rounded())
-    return (ri << 16) | (gi << 8) | bi
+    return ((ri << 16) | (gi << 8) | bi, min(max(alpha, 0.0), 1.0))
 }
 
 private struct CanvasChrome: Hashable {
@@ -213,13 +219,18 @@ private struct CanvasChrome: Hashable {
     }
 
     private static func mix(_ a: UInt32, _ b: UInt32, _ t: Double) -> UInt32 {
+        let clampedT = min(max(t, 0.0), 1.0)
         func channel(_ x: UInt32, _ y: UInt32) -> UInt32 {
-            let value = (Double(x) + (Double(y) - Double(x)) * t).rounded()
+            let value = (Double(x) + (Double(y) - Double(x)) * clampedT).rounded()
             return min(max(UInt32(max(0.0, value)), 0), 255)
         }
         return (channel((a >> 16) & 0xFF, (b >> 16) & 0xFF) << 16)
             | (channel((a >> 8) & 0xFF, (b >> 8) & 0xFF) << 8)
             | channel(a & 0xFF, b & 0xFF)
+    }
+
+    private static func over(_ fg: (rgb: UInt32, alpha: Double), over bg: UInt32) -> UInt32 {
+        mix(bg, fg.rgb, fg.alpha)
     }
 
     static func neutral(dark: Bool) -> CanvasChrome {
@@ -248,14 +259,16 @@ private struct CanvasChrome: Hashable {
     }
 
     static func fromTheme(_ theme: BernNativeTheme, dark: Bool) -> CanvasChrome {
-        let panel = misarinResolveColorRGB(theme.role("surface.panel"), dark: dark)
-        let accent = misarinResolveColorRGB(theme.role("accent"), dark: dark)
-        let border = misarinResolveColorRGB(theme.role("control.border"), dark: dark)
-        let textPrimary = misarinResolveColorRGB(theme.role("text.primary"), dark: dark)
-        let text = misarinResolveColorRGB(theme.role("text.secondary"), dark: dark)
+        let baseBg: UInt32 = dark ? 0x1E1F25 : 0xF7F7FA
+        let canvasSurface = over(misarinResolveColorRGBA(theme.role("surface.canvas"), dark: dark), over: baseBg)
+        let panel = over(misarinResolveColorRGBA(theme.role("surface.panel"), dark: dark), over: canvasSurface)
+        let accent = over(misarinResolveColorRGBA(theme.role("accent"), dark: dark), over: panel)
+        let border = over(misarinResolveColorRGBA(theme.role("control.border"), dark: dark), over: panel)
+        let textPrimary = over(misarinResolveColorRGBA(theme.role("text.primary"), dark: dark), over: panel)
         let backdrop = mix(panel, accent, dark ? 0.06 : 0.05)
-        let paperBorder = mix(border, text, 0.15)
         let rulerBg = mix(panel, textPrimary, dark ? 0.12 : 0.07)
+        let text = over(misarinResolveColorRGBA(theme.role("text.secondary"), dark: dark), over: rulerBg)
+        let paperBorder = mix(border, text, 0.15)
         return CanvasChrome(
             backdrop: backdrop,
             paperBorder: paperBorder,

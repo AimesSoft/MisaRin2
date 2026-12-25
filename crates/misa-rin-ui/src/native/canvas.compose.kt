@@ -1453,13 +1453,17 @@ private data class CanvasChrome(
         private fun gray(v: Int): Int = neutralGrayArgb(v)
 
         private fun mix(a: Int, b: Int, t: Double): Int {
+            val clampedT = t.coerceIn(0.0, 1.0)
             fun channel(shift: Int): Int {
                 val x = (a ushr shift) and 0xFF
                 val y = (b ushr shift) and 0xFF
-                return (x + (y - x) * t).roundToInt().coerceIn(0, 255)
+                return (x + (y - x) * clampedT).roundToInt().coerceIn(0, 255)
             }
             return (0xFF shl 24) or (channel(16) shl 16) or (channel(8) shl 8) or channel(0)
         }
+
+        private fun over(fg: Color, bg: Int): Int =
+            mix(bg, fg.toArgb(), fg.alpha.toDouble().coerceIn(0.0, 1.0))
 
         fun neutral(dark: Boolean, canvasGray: Int, rulerGray: Int): CanvasChrome = if (dark) {
             CanvasChrome(
@@ -1484,15 +1488,17 @@ private data class CanvasChrome(
         }
 
         fun fromTheme(theme: Theme): CanvasChrome {
-            val panel = theme.role("surface.panel").toArgb()
-            val accent = theme.role("accent").toArgb()
-            val border = theme.role("control.border").toArgb()
-            val textPrimary = theme.role("text.primary").toArgb()
-            val text = theme.role("text.secondary").toArgb()
             val dark = theme.dark
+            val baseBg = if (dark) 0xFF1E1F25.toInt() else 0xFFF7F7FA.toInt()
+            val canvasSurface = over(theme.role("surface.canvas"), baseBg)
+            val panel = over(theme.role("surface.panel"), canvasSurface)
+            val accent = over(theme.role("accent"), panel)
+            val border = over(theme.role("control.border"), panel)
+            val textPrimary = over(theme.role("text.primary"), panel)
             val backdrop = mix(panel, accent, if (dark) 0.06 else 0.05)
-            val paperBorder = mix(border, text, 0.15)
             val rulerBg = mix(panel, textPrimary, if (dark) 0.12 else 0.07)
+            val text = over(theme.role("text.secondary"), rulerBg)
+            val paperBorder = mix(border, text, 0.15)
             return CanvasChrome(
                 backdrop = backdrop,
                 paperBorder = paperBorder,

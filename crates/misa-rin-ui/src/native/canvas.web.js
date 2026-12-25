@@ -233,38 +233,57 @@ function packRgb(r, g, b) {
 }
 
 function mixPackedRgb(a, b, t) {
+  const clampedT = clamp(t, 0, 1);
   const chan = (shift) => {
     const x = (a >>> shift) & 0xff;
     const y = (b >>> shift) & 0xff;
-    return x + (y - x) * t;
+    return x + (y - x) * clampedT;
   };
   return packRgb(chan(16), chan(8), chan(0));
 }
 
-function parseCssColorPacked(value, fallback) {
-  if (typeof value === "number" && Number.isFinite(value)) return value >>> 0;
+function parseCssColorRgba(value, fallbackRgb) {
+  const fallback = { rgb: (fallbackRgb >>> 0) & 0xffffff, alpha: 1 };
+  if (typeof value === "number" && Number.isFinite(value)) {
+    return { rgb: (value >>> 0) & 0xffffff, alpha: 1 };
+  }
   const text = String(value || "").trim();
   if (!text) return fallback;
-  const hex = /^#([0-9a-f]{3,8})$/i.exec(text);
+  const hex = /^#([0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.exec(text);
   if (hex) {
-    let h = hex[1];
-    if (h.length === 3 || h.length === 4) h = h.slice(0, 3).split("").map((c) => c + c).join("");
-    if (h.length >= 6) {
-      return parseInt(h.slice(0, 6), 16) >>> 0;
+    const h = hex[1];
+    if (h.length === 3 || h.length === 4) {
+      const rgbHex = h.slice(0, 3).split("").map((c) => c + c).join("");
+      const alpha = h.length === 4 ? parseInt(h[3] + h[3], 16) / 255 : 1;
+      return { rgb: parseInt(rgbHex, 16) >>> 0, alpha: clamp(alpha, 0, 1) };
     }
+    const alpha = h.length === 8 ? parseInt(h.slice(6, 8), 16) / 255 : 1;
+    return { rgb: parseInt(h.slice(0, 6), 16) >>> 0, alpha: clamp(alpha, 0, 1) };
   }
   const fn = /^rgba?\(([^)]+)\)$/i.exec(text);
   if (fn) {
-    const parts = fn[1].split(/[\s,/]+/).filter(Boolean);
+    const parts = fn[1].trim().split(/[\s,/]+/).filter(Boolean);
     if (parts.length >= 3) {
       const channel = (part) => part.endsWith("%") ? parseFloat(part) * 2.55 : parseFloat(part);
       const r = channel(parts[0]);
       const g = channel(parts[1]);
       const b = channel(parts[2]);
-      if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) return packRgb(r, g, b);
+      let alpha = 1;
+      if (parts.length >= 4) {
+        const rawA = parts[3].endsWith("%") ? parseFloat(parts[3]) / 100 : parseFloat(parts[3]);
+        if (!Number.isFinite(rawA)) return fallback;
+        alpha = clamp(rawA, 0, 1);
+      }
+      if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) {
+        return { rgb: packRgb(r, g, b), alpha };
+      }
     }
   }
   return fallback;
+}
+
+function overPackedRgb(fg, bg) {
+  return mixPackedRgb(bg, fg.rgb, clamp(fg.alpha, 0, 1));
 }
 
 function neutralCanvasChrome(isDark, darkCanvasRgb, darkRulerRgb) {
@@ -294,14 +313,34 @@ function neutralCanvasChrome(isDark, darkCanvasRgb, darkRulerRgb) {
 
 function themeCanvasChrome(theme) {
   const dark = Boolean(theme.dark());
-  const panel = parseCssColorPacked(theme.role("surface.panel"), 0x1e1f25);
-  const accent = parseCssColorPacked(theme.role("accent"), 0xb6c4ff);
-  const border = parseCssColorPacked(theme.role("control.border"), 0x444444);
-  const textPrimary = parseCssColorPacked(theme.role("text.primary"), 0xe3e1e9);
-  const text = parseCssColorPacked(theme.role("text.secondary"), 0xc6c6d0);
+  const baseBg = dark ? 0x1e1f25 : 0xf7f7fa;
+  const canvasSurface = overPackedRgb(
+    parseCssColorRgba(theme.role("surface.canvas"), baseBg),
+    baseBg,
+  );
+  const panel = overPackedRgb(
+    parseCssColorRgba(theme.role("surface.panel"), dark ? 0x24262e : 0xefeff4),
+    canvasSurface,
+  );
+  const accent = overPackedRgb(
+    parseCssColorRgba(theme.role("accent"), dark ? 0xb6c4ff : 0x3b6ef5),
+    panel,
+  );
+  const border = overPackedRgb(
+    parseCssColorRgba(theme.role("control.border"), dark ? 0x444444 : 0xc8c8d2),
+    panel,
+  );
+  const textPrimary = overPackedRgb(
+    parseCssColorRgba(theme.role("text.primary"), dark ? 0xe3e1e9 : 0x1c1d22),
+    panel,
+  );
   const backdrop = mixPackedRgb(panel, accent, dark ? 0.06 : 0.05);
-  const paperBorder = mixPackedRgb(border, text, 0.15);
   const rulerBg = mixPackedRgb(panel, textPrimary, dark ? 0.12 : 0.07);
+  const text = overPackedRgb(
+    parseCssColorRgba(theme.role("text.secondary"), dark ? 0xc6c6d0 : 0x5c5d66),
+    rulerBg,
+  );
+  const paperBorder = mixPackedRgb(border, text, 0.15);
   return {
     backdrop,
     paperBorder,

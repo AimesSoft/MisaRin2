@@ -95,20 +95,31 @@ impl CanvasChrome {
     }
 
     fn from_theme(theme: &Theme) -> Self {
-        let surface = rgba_to_rgb(theme.surface);
-        let accent = rgba_to_rgb(theme.accent);
-        let border = rgba_to_rgb(theme.border);
-        let text_primary = rgba_to_rgb(theme.text_primary);
-        let text_secondary = rgba_to_rgb(theme.text_secondary);
+        let dark = theme.dark;
+        let base_bg = if dark {
+            [0x1E, 0x1F, 0x25]
+        } else {
+            [0xF7, 0xF7, 0xFA]
+        };
+        let canvas_surface = over_rgb(rgba_components(theme.surface), base_bg);
+        let surface_text_primary = over_rgb(rgba_components(theme.text_primary), canvas_surface);
         // GPUI's generated Theme exposes the core roles only; approximate the
         // elevated panel color used by the surrounding chrome.
-        let panel = mix_rgb(surface, text_primary, if theme.dark { 0.06 } else { 0.045 });
+        let panel = mix_rgb(
+            canvas_surface,
+            surface_text_primary,
+            if dark { 0.06 } else { 0.045 },
+        );
+        let accent = over_rgb(rgba_components(theme.accent), panel);
+        let border = over_rgb(rgba_components(theme.border), panel);
+        let text_primary = over_rgb(rgba_components(theme.text_primary), panel);
         // The raw canvas role is the window background (near black in dark
         // dynamic palettes). Build a slightly tinted canvas from the panel
         // tone, and keep rulers one visible elevation step lighter/darker.
-        let backdrop = mix_rgb(panel, accent, if theme.dark { 0.06 } else { 0.05 });
+        let backdrop = mix_rgb(panel, accent, if dark { 0.06 } else { 0.05 });
+        let ruler_bg = mix_rgb(panel, text_primary, if dark { 0.12 } else { 0.07 });
+        let text_secondary = over_rgb(rgba_components(theme.text_secondary), ruler_bg);
         let paper_border = mix_rgb(border, text_secondary, 0.15);
-        let ruler_bg = mix_rgb(panel, text_primary, if theme.dark { 0.12 } else { 0.07 });
         let ruler_major = mix_rgb(ruler_bg, text_secondary, 0.55);
         let ruler_minor = mix_rgb(ruler_bg, paper_border, 0.82);
         Self {
@@ -127,9 +138,16 @@ fn rgb24(rgb: [u8; 3]) -> u32 {
     ((rgb[0] as u32) << 16) | ((rgb[1] as u32) << 8) | rgb[2] as u32
 }
 
-fn rgba_to_rgb(color: gpui::Rgba) -> [u8; 3] {
+fn rgba_components(color: gpui::Rgba) -> ([u8; 3], f32) {
     let channel = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-    [channel(color.r), channel(color.g), channel(color.b)]
+    (
+        [channel(color.r), channel(color.g), channel(color.b)],
+        color.a.clamp(0.0, 1.0),
+    )
+}
+
+fn over_rgb(fg: ([u8; 3], f32), bg: [u8; 3]) -> [u8; 3] {
+    mix_rgb(bg, fg.0, fg.1)
 }
 
 fn mix_rgb(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {

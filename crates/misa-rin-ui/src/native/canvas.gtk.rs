@@ -238,15 +238,21 @@ impl CanvasChrome {
     }
 
     fn from_theme(theme: &Theme, widget: &gtk::Widget) -> Self {
-        let panel = role_rgb(theme, "surface.panel", widget);
-        let accent = role_rgb(theme, "accent", widget);
-        let border = role_rgb(theme, "control.border", widget);
-        let text_primary = role_rgb(theme, "text.primary", widget);
-        let ruler_text = role_rgb(theme, "text.secondary", widget);
         let dark = theme.is_dark();
+        let base_bg = if dark {
+            [0x1E, 0x1F, 0x25]
+        } else {
+            [0xF7, 0xF7, 0xFA]
+        };
+        let canvas_surface = over_rgb(role_rgba(theme, "surface.canvas", widget), base_bg);
+        let panel = over_rgb(role_rgba(theme, "surface.panel", widget), canvas_surface);
+        let accent = over_rgb(role_rgba(theme, "accent", widget), panel);
+        let border = over_rgb(role_rgba(theme, "control.border", widget), panel);
+        let text_primary = over_rgb(role_rgba(theme, "text.primary", widget), panel);
         let backdrop = mix_rgb(panel, accent, if dark { 0.06 } else { 0.05 });
-        let paper_border = mix_rgb(border, ruler_text, 0.15);
         let ruler_bg = mix_rgb(panel, text_primary, if dark { 0.12 } else { 0.07 });
+        let ruler_text = over_rgb(role_rgba(theme, "text.secondary", widget), ruler_bg);
+        let paper_border = mix_rgb(border, ruler_text, 0.15);
         Self {
             backdrop,
             paper_border,
@@ -263,14 +269,21 @@ fn rgb24(rgb: [u8; 3]) -> u32 {
     ((rgb[0] as u32) << 16) | ((rgb[1] as u32) << 8) | rgb[2] as u32
 }
 
-fn role_rgb(theme: &Theme, role: &'static str, widget: &gtk::Widget) -> [u8; 3] {
+fn role_rgba(theme: &Theme, role: &'static str, widget: &gtk::Widget) -> ([u8; 3], f32) {
     let color = theme.role(role, widget);
     let channel = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-    [
-        channel(color.red()),
-        channel(color.green()),
-        channel(color.blue()),
-    ]
+    (
+        [
+            channel(color.red()),
+            channel(color.green()),
+            channel(color.blue()),
+        ],
+        color.alpha().clamp(0.0, 1.0),
+    )
+}
+
+fn over_rgb(fg: ([u8; 3], f32), bg: [u8; 3]) -> [u8; 3] {
+    mix_rgb(bg, fg.0, fg.1)
 }
 
 fn mix_rgb(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {

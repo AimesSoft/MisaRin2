@@ -572,15 +572,10 @@ struct CanvasChrome {
     }
     bool operator!=(CanvasChrome const& other) const { return !(*this == other); }
 
-    static QColor role(Theme const& theme, char const* name) {
-        QColor c = theme.role(name);
-        c.setAlpha(255);
-        return c;
-    }
-
     static QColor mix(QColor const& a, QColor const& b, double t) {
-        auto channel = [t](int x, int y) {
-            return static_cast<int>(std::lround(x + (y - x) * t));
+        double clampedT = std::clamp(t, 0.0, 1.0);
+        auto channel = [clampedT](int x, int y) {
+            return static_cast<int>(std::lround(x + (y - x) * clampedT));
         };
         return QColor(
             std::clamp(channel(a.red(), b.red()), 0, 255),
@@ -590,17 +585,26 @@ struct CanvasChrome {
         );
     }
 
+    static QColor over(QColor const& fg, QColor const& bg) {
+        if (!fg.isValid()) return bg;
+        double alpha = std::clamp(static_cast<double>(fg.alphaF()), 0.0, 1.0);
+        return mix(bg, fg, alpha);
+    }
+
     static CanvasChrome FromTheme(Theme const& theme) {
         CanvasChrome c;
-        QColor panel = role(theme, "surface.panel");
-        QColor accent = role(theme, "accent");
-        QColor border = role(theme, "control.border");
         bool dark = theme.is_dark();
+        QColor baseBg = dark ? QColor(0x1E, 0x1F, 0x25, 255) : QColor(0xF7, 0xF7, 0xFA, 255);
+        QColor canvasSurface = over(theme.role("surface.canvas"), baseBg);
+        QColor panel = over(theme.role("surface.panel"), canvasSurface);
+        QColor accent = over(theme.role("accent"), panel);
+        QColor border = over(theme.role("control.border"), panel);
+        QColor textPrimary = over(theme.role("text.primary"), panel);
         c.backdrop = mix(panel, accent, dark ? 0.06 : 0.05);
-        c.paperBorder = mix(border, role(theme, "text.secondary"), 0.15);
-        c.rulerBg = mix(panel, role(theme, "text.primary"), dark ? 0.12 : 0.07);
+        c.rulerBg = mix(panel, textPrimary, dark ? 0.12 : 0.07);
+        c.rulerText = over(theme.role("text.secondary"), c.rulerBg);
+        c.paperBorder = mix(border, c.rulerText, 0.15);
         c.rulerBorder = c.paperBorder;
-        c.rulerText = role(theme, "text.secondary");
         c.rulerMajor = mix(c.rulerBg, c.rulerText, 0.55);
         c.rulerMinor = mix(c.rulerBg, c.paperBorder, 0.82);
         return c;

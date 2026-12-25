@@ -9,9 +9,9 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot\..\..").Path
-$manifest = Get-Content -Raw "$root\Cargo.toml"
-if ($manifest -notmatch '(?m)^bern\s*=\s*\{\s*git\s*=\s*"([^"]+)",\s*rev\s*=\s*"([0-9a-f]{40})"') {
-    throw "Cannot identify the pinned Bern dependency in Cargo.toml"
+$lockfile = Get-Content -Raw "$root\Cargo.lock"
+if ($lockfile -notmatch '(?ms)\[\[package\]\]\s+name\s*=\s*"bern"\s+version\s*=\s*"[^"]+"\s+source\s*=\s*"git\+([^"?#]+)(?:\?[^"#]*)?#([0-9a-f]{40})"') {
+    throw "Cannot identify the locked Bern dependency in Cargo.lock"
 }
 $repository = $Matches[1]
 $revision = $Matches[2]

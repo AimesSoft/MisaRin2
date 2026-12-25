@@ -146,14 +146,14 @@ jobs:
             echo "::warning::Failed to download Binaryen ${binaryen_ver}; skipping wasm-opt."
           fi
 
-      # Keep bern-cli on the exact framework revision pinned by Cargo.toml.
+      # Keep bern-cli on the exact framework revision locked in Cargo.lock.
       - name: Bern
         if: runner.os != 'Windows'
         shell: bash
         run: |
-          rev=$(sed -n '/^bern = /s/.*rev = "\([^"]*\)".*/\1/p' Cargo.toml)
-          url=$(sed -n '/^bern = /s/.*git = "\([^"]*\)".*/\1/p' Cargo.toml)
-          test -n "$rev" && test -n "$url"
+          url=$(python3 tools/check_git_deps.py --print-bern-url)
+          rev=$(python3 tools/check_git_deps.py --print-bern-rev)
+          test -n "$url" && test -n "$rev"
           cargo install --locked --force --git "$url" --rev "$rev" bern-cli
 
       - name: Package

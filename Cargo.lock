@@ -253,8 +253,8 @@ checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
 
 [[package]]
 name = "bern"
-version = "0.7.3"
-source = "git+https://github.com/AimesSoft/Bern.git?rev=6e31c9d2f189c6abaabdc7a83f6444eecb513123#6e31c9d2f189c6abaabdc7a83f6444eecb513123"
+version = "0.7.4"
+source = "git+https://github.com/AimesSoft/Bern.git?tag=v0.7.4#d09320c033116d7484aabf3f9947d3323fb811b3"
 dependencies = [
  "bern-command",
  "bern-macros",
@@ -267,8 +267,8 @@ dependencies = [
 
 [[package]]
 name = "bern-command"
-version = "0.7.3"
-source = "git+https://github.com/AimesSoft/Bern.git?rev=6e31c9d2f189c6abaabdc7a83f6444eecb513123#6e31c9d2f189c6abaabdc7a83f6444eecb513123"
+version = "0.7.4"
+source = "git+https://github.com/AimesSoft/Bern.git?tag=v0.7.4#d09320c033116d7484aabf3f9947d3323fb811b3"
 dependencies = [
  "bern-protocol",
  "block2",
@@ -294,8 +294,8 @@ dependencies = [
 
 [[package]]
 name = "bern-ir"
-version = "0.7.3"
-source = "git+https://github.com/AimesSoft/Bern.git?rev=6e31c9d2f189c6abaabdc7a83f6444eecb513123#6e31c9d2f189c6abaabdc7a83f6444eecb513123"
+version = "0.7.4"
+source = "git+https://github.com/AimesSoft/Bern.git?tag=v0.7.4#d09320c033116d7484aabf3f9947d3323fb811b3"
 dependencies = [
  "bern-protocol",
  "serde",
@@ -304,8 +304,8 @@ dependencies = [
 
 [[package]]
 name = "bern-macros"
-version = "0.7.3"
-source = "git+https://github.com/AimesSoft/Bern.git?rev=6e31c9d2f189c6abaabdc7a83f6444eecb513123#6e31c9d2f189c6abaabdc7a83f6444eecb513123"
+version = "0.7.4"
+source = "git+https://github.com/AimesSoft/Bern.git?tag=v0.7.4#d09320c033116d7484aabf3f9947d3323fb811b3"
 dependencies = [
  "bern-ir",
  "bern-protocol",
@@ -318,16 +318,16 @@ dependencies = [
 
 [[package]]
 name = "bern-media"
-version = "0.7.3"
-source = "git+https://github.com/AimesSoft/Bern.git?rev=6e31c9d2f189c6abaabdc7a83f6444eecb513123#6e31c9d2f189c6abaabdc7a83f6444eecb513123"
+version = "0.7.4"
+source = "git+https://github.com/AimesSoft/Bern.git?tag=v0.7.4#d09320c033116d7484aabf3f9947d3323fb811b3"
 dependencies = [
  "bern-protocol",
 ]
 
 [[package]]
 name = "bern-protocol"
-version = "0.7.3"
-source = "git+https://github.com/AimesSoft/Bern.git?rev=6e31c9d2f189c6abaabdc7a83f6444eecb513123#6e31c9d2f189c6abaabdc7a83f6444eecb513123"
+version = "0.7.4"
+source = "git+https://github.com/AimesSoft/Bern.git?tag=v0.7.4#d09320c033116d7484aabf3f9947d3323fb811b3"
 dependencies = [
  "serde",
  "serde_json",
@@ -335,16 +335,16 @@ dependencies = [
 
 [[package]]
 name = "bern-runtime"
-version = "0.7.3"
-source = "git+https://github.com/AimesSoft/Bern.git?rev=6e31c9d2f189c6abaabdc7a83f6444eecb513123#6e31c9d2f189c6abaabdc7a83f6444eecb513123"
+version = "0.7.4"
+source = "git+https://github.com/AimesSoft/Bern.git?tag=v0.7.4#d09320c033116d7484aabf3f9947d3323fb811b3"
 dependencies = [
  "bern-protocol",
 ]
 
 [[package]]
 name = "bern-script"
-version = "0.7.3"
-source = "git+https://github.com/AimesSoft/Bern.git?rev=6e31c9d2f189c6abaabdc7a83f6444eecb513123#6e31c9d2f189c6abaabdc7a83f6444eecb513123"
+version = "0.7.4"
+source = "git+https://github.com/AimesSoft/Bern.git?tag=v0.7.4#d09320c033116d7484aabf3f9947d3323fb811b3"
 dependencies = [
  "bern-protocol",
  "cc",
@@ -354,8 +354,8 @@ dependencies = [
 
 [[package]]
 name = "bern-syntax"
-version = "0.7.3"
-source = "git+https://github.com/AimesSoft/Bern.git?rev=6e31c9d2f189c6abaabdc7a83f6444eecb513123#6e31c9d2f189c6abaabdc7a83f6444eecb513123"
+version = "0.7.4"
+source = "git+https://github.com/AimesSoft/Bern.git?tag=v0.7.4#d09320c033116d7484aabf3f9947d3323fb811b3"
 dependencies = [
  "bern-media",
  "bern-protocol",
@@ -1362,7 +1362,7 @@ dependencies = [
 
 [[package]]
 name = "misa-rin-core"
-version = "0.7.6"
+version = "0.7.7"
 dependencies = [
  "aimes-plugin-mirror-client",
  "base64 0.22.1",
@@ -1392,7 +1392,7 @@ dependencies = [
 
 [[package]]
 name = "misa-rin-creative"
-version = "0.7.6"
+version = "0.7.7"
 dependencies = [
  "cc",
  "clipper2-rust",
@@ -1412,14 +1412,14 @@ dependencies = [
 
 [[package]]
 name = "misa-rin-engine"
-version = "0.7.6"
+version = "0.7.7"
 dependencies = [
  "rayon",
 ]
 
 [[package]]
 name = "misa-rin-formats"
-version = "0.7.6"
+version = "0.7.7"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -1441,14 +1441,14 @@ dependencies = [
 
 [[package]]
 name = "misa-rin-protocol"
-version = "0.7.6"
+version = "0.7.7"
 dependencies = [
  "bern",
 ]
 
 [[package]]
 name = "misa-rin-ui"
-version = "0.7.6"
+version = "0.7.7"
 dependencies = [
  "bern",
  "misa-rin-protocol",

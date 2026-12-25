@@ -624,11 +624,11 @@ pub fn preferences_sidebar(app: misarin::Client) -> impl View {
                 Row(padding_x: 14, padding_y: 8, width: 196, align: center) {
                     Text(
                         content: tr! {
-                            "zh-Hans" => "MisaRin2 0.7.6",
-                            "zh-Hant" => "MisaRin2 0.7.6",
-                            "en" => "MisaRin2 0.7.6",
-                            "ja" => "MisaRin2 0.7.6",
-                            "ko" => "MisaRin2 0.7.6"
+                            "zh-Hans" => "MisaRin2 0.7.7",
+                            "zh-Hant" => "MisaRin2 0.7.7",
+                            "en" => "MisaRin2 0.7.7",
+                            "ja" => "MisaRin2 0.7.7",
+                            "ko" => "MisaRin2 0.7.7"
                         },
                         style: code,
                         emphasis: secondary,

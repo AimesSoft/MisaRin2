@@ -1686,7 +1686,7 @@ impl misarin::Commands for MisaRinEngine {
             }
             if dialog == DialogKind::Preferences {
                 core.capture_preferences_snapshot_if_none();
-                core.preferences_tab = PreferencesTab::BrushStylus;
+                core.preferences_tab = PreferencesTab::General;
                 core.preferences_search_query.clear();
                 core.highlighted_pref_item = PreferenceItemId::None;
                 core.highlighted_shortcut_id.clear();
@@ -15881,8 +15881,9 @@ mod platform_service_tests {
             assert_eq!(engine.state().active_dialog, DialogKind::Preferences);
             assert_eq!(
                 engine.state().preferences.active_tab,
-                PreferencesTab::BrushStylus
+                PreferencesTab::General
             );
+            engine.set_preferences_tab(PreferencesTab::BrushStylus).unwrap();
 
             engine.set_locale(AppLocale::Ja).unwrap();
             engine.set_theme_mode(AppThemeMode::Light).unwrap();
@@ -15929,8 +15930,12 @@ mod platform_service_tests {
             assert_eq!(engine.state().keymap.brush_larger, initial_brush_larger);
             assert!(engine.state().preferences.shortcut_conflict.is_empty());
 
-            // Open again, edit and confirm via close_dialog(); changes must persist.
+            // Open again: the tab always resets to General (the first sidebar item).
             engine.open_dialog(DialogKind::Preferences).unwrap();
+            assert_eq!(
+                engine.state().preferences.active_tab,
+                PreferencesTab::General
+            );
             engine.set_history_limit(75).unwrap();
             engine.set_dark_brightness(0.32).unwrap();
             engine.set_perf_overlay(true).unwrap();

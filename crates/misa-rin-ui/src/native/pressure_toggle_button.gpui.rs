@@ -84,39 +84,14 @@ impl gpui::Render for SwitchTooltipView {
         _window: &mut gpui::Window,
         _cx: &mut gpui::Context<Self>,
     ) -> impl gpui::IntoElement {
-        let bg = self.theme.surface;
-        gpui::div()
-            .occlude()
-            .flex()
-            .flex_col()
-            .gap(gpui::px(4.0))
-            .w(gpui::px(268.0))
-            .px(gpui::px(10.0))
-            .py(gpui::px(8.0))
-            .rounded(gpui::px(8.0))
-            .bg(bg)
-            .border_1()
-            .border_color(self.theme.border)
-            .shadow_md()
-            .child(
-                gpui::div()
-                    .w_full()
-                    .min_w(gpui::px(0.0))
-                    .text_size(gpui::px(12.0))
-                    .line_height(gpui::px(16.0))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(self.theme.text_primary)
-                    .child(self.title.clone()),
-            )
-            .child(
-                gpui::div()
-                    .w_full()
-                    .min_w(gpui::px(0.0))
-                    .text_size(gpui::px(11.5))
-                    .line_height(gpui::px(16.0))
-                    .text_color(self.theme.text_secondary)
-                    .child(self.hint.clone()),
-            )
+        bern_gpui::native_tooltip_card(
+            self.title.clone(),
+            self.hint.clone(),
+            self.theme.popup_surface,
+            self.theme.popup_border,
+            self.theme.text_primary,
+            self.theme.text_secondary,
+        )
     }
 }
 
@@ -219,11 +194,13 @@ pub fn render(props: Props, actions: Actions, theme: Theme) -> impl gpui::IntoEl
         .on_click(move |_, _, _| {
             (set)(!on);
         })
-        .tooltip(move |_, cx| {
-            let title = title.clone();
-            let hint = hint.clone();
-            cx.new(move |_| SwitchTooltipView { title, hint, theme })
-                .into()
+        .when(bern_gpui::tooltips_enabled(), move |el| {
+            el.tooltip(move |_, cx| {
+                let title = title.clone();
+                let hint = hint.clone();
+                cx.new(move |_| SwitchTooltipView { title, hint, theme })
+                    .into()
+            })
         })
         .child(preview_canvas)
         .child(

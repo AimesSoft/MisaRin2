@@ -148,6 +148,9 @@ pub struct AppearanceTuning {
     /// 退出应用时存在未保存内容的询问策略（默认所有画布未保存时询问）。
     #[serde(default)]
     pub exit_confirm_mode: ExitConfirmMode,
+    /// 是否在鼠标悬停时显示工具、按钮和面板的提示卡片（默认开启）。
+    #[serde(default = "default_true")]
+    pub show_tooltips: bool,
 }
 
 fn default_true() -> bool {
@@ -199,6 +202,7 @@ impl Default for AppearanceTuning {
             feature_favorite_brushes_area: true,
             feature_plugins: true,
             exit_confirm_mode: ExitConfirmMode::AllCanvases,
+            show_tooltips: true,
         }
     }
 }
@@ -1415,6 +1419,22 @@ mod appearance_tuning_tests {
             let raw = serde_json::to_string(&tuning).unwrap();
             let decoded: AppearanceTuning = serde_json::from_str(&raw).unwrap();
             assert_eq!(decoded.exit_confirm_mode, mode);
+        }
+    }
+
+    #[test]
+    fn show_tooltips_defaults_and_roundtrips() {
+        assert!(AppearanceTuning::default().show_tooltips);
+
+        let legacy: AppearanceTuning = serde_json::from_str("{}").unwrap();
+        assert!(legacy.show_tooltips);
+
+        for enabled in [false, true] {
+            let mut tuning = AppearanceTuning::default();
+            tuning.show_tooltips = enabled;
+            let raw = serde_json::to_string(&tuning).unwrap();
+            let decoded: AppearanceTuning = serde_json::from_str(&raw).unwrap();
+            assert_eq!(decoded.show_tooltips, enabled);
         }
     }
 

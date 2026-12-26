@@ -55,8 +55,17 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
     val pressed by interaction.collectIsPressedAsState()
     val hovered by interaction.collectIsHoveredAsState()
     var hintOpen by remember { mutableStateOf(false) }
-    LaunchedEffect(hovered) {
-        if (hovered) { kotlinx.coroutines.delay(380); hintOpen = true } else { hintOpen = false }
+    LaunchedEffect(hovered, bernTooltipsEnabled.value) {
+        if (!bernTooltipsEnabled.value) {
+            hintOpen = false
+        } else if (hovered) {
+            kotlinx.coroutines.delay(380)
+            if (bernTooltipsEnabled.value) {
+                hintOpen = true
+            }
+        } else {
+            hintOpen = false
+        }
     }
     val status = if (on) props.onText else props.offText
     Box(Modifier.size(width.dp, 28.dp)
@@ -65,7 +74,7 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
             interactionSource = interaction,
             indication = null,
             role = Role.Switch,
-            onLongClick = { hintOpen = true },
+            onLongClick = { if (bernTooltipsEnabled.value) hintOpen = true },
             onClick = { actions.setPressureEnabled(!on) },
         )
         .semantics(mergeDescendants = true) {
@@ -115,7 +124,7 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
                 style = TextStyle(color = theme.textPrimary.copy(alpha = if (on) 1f else 0.8f), fontSize = 12.sp),
             )
         }
-        if (hintOpen) {
+        if (hintOpen && bernTooltipsEnabled.value) {
             val dy = with(androidx.compose.ui.platform.LocalDensity.current) { 35.dp.roundToPx() }
             Popup(
                 Alignment.TopStart,

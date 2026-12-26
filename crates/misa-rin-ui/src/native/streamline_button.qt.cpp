@@ -55,10 +55,7 @@ public:
         m_slots[1].x = kFlowW + kGap;
         m_slots[1].w = kPressureW;
 
-        m_tooltip = CreateQmlObject("qrc:/Bern/BernToolTip.qml", nullptr, this);
-        if (m_tooltip) {
-            m_tooltip->setProperty("parent", QVariant::fromValue(static_cast<QObject*>(this)));
-        }
+        m_tooltip = CreateBernTooltip(this);
 
         m_animTimer = new QTimer(this);
         m_animTimer->setInterval(16);
@@ -255,21 +252,15 @@ private:
         if (!m_tooltip) return;
         if (m_hoverIdx >= 0 && m_hoverIdx < 2 && m_pressedIdx < 0) {
             auto const& slot = m_slots[m_hoverIdx];
-            QString combined = slot.label;
-            if (!slot.hint.isEmpty()) {
-                if (!combined.isEmpty()) combined += QLatin1Char('\n');
-                combined += slot.hint;
-            }
-            m_tooltip->setProperty("labelText", combined);
-            m_tooltip->setProperty("visible", !combined.isEmpty());
+            ShowBernTooltip(m_tooltip, this, slot.label, slot.hint, QString());
         } else {
-            m_tooltip->setProperty("visible", false);
+            HideBernTooltip(m_tooltip);
         }
     }
 
     void HideTooltip() {
         if (m_tooltip) {
-            m_tooltip->setProperty("visible", false);
+            HideBernTooltip(m_tooltip);
         }
     }
 

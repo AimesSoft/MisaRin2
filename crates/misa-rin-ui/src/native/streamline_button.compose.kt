@@ -65,14 +65,23 @@ private fun StrokeSwitch(props: Props, actions: Actions, theme: Theme, pressure:
     val pressed by interaction.collectIsPressedAsState()
     val hovered by interaction.collectIsHoveredAsState()
     var hintOpen by remember { mutableStateOf(false) }
-    LaunchedEffect(hovered) {
-        if (hovered) { kotlinx.coroutines.delay(380); hintOpen = true } else { hintOpen = false }
+    LaunchedEffect(hovered, bernTooltipsEnabled.value) {
+        if (!bernTooltipsEnabled.value) {
+            hintOpen = false
+        } else if (hovered) {
+            kotlinx.coroutines.delay(380)
+            if (bernTooltipsEnabled.value) {
+                hintOpen = true
+            }
+        } else {
+            hintOpen = false
+        }
     }
     val status = if (on) props.onText else props.offText
     Box(Modifier.size(width.dp, 28.dp)
         .hoverable(interaction)
         .combinedClickable(interactionSource = interaction, indication = null, role = Role.Switch,
-            onLongClick = { hintOpen = true }, onClick = {
+            onLongClick = { if (bernTooltipsEnabled.value) hintOpen = true }, onClick = {
                 if (pressure) actions.setVirtualPressure(!on) else actions.setPenStreamline(!on)
             })
         .semantics(mergeDescendants = true) {
@@ -105,7 +114,7 @@ private fun StrokeSwitch(props: Props, actions: Actions, theme: Theme, pressure:
         Box(Modifier.align(Alignment.CenterEnd).size(24.dp,28.dp), contentAlignment=Alignment.Center) {
             BasicText(status, style=TextStyle(color=theme.textPrimary.copy(alpha = if (on) 1f else 0.8f), fontSize=12.sp))
         }
-        if (hintOpen) {
+        if (hintOpen && bernTooltipsEnabled.value) {
             val dy = with(androidx.compose.ui.platform.LocalDensity.current) { 35.dp.roundToPx() }
             Popup(Alignment.TopStart, offset=IntOffset(0,dy), onDismissRequest={ hintOpen=false },
                 properties=PopupProperties(focusable=true)) {

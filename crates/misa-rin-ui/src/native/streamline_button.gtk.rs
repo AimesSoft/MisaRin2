@@ -129,6 +129,9 @@ fn stroke_switch(
     hold.set_touch_only(true);
     hold.set_propagation_phase(gtk::PropagationPhase::Capture);
     hold.connect_pressed(move |gesture, _, _| {
+        if !bern_gtk::tooltips_enabled() {
+            return;
+        }
         let Some(widget) = gesture.widget() else {
             return;
         };
@@ -200,11 +203,14 @@ fn stroke_switch(
             gtk::accessible::Property::Label(&title),
             gtk::accessible::Property::Description(&hint),
         ]);
-        button.set_tooltip_markup(Some(&format!(
-            "<b>{}</b>\n{}",
-            glib::markup_escape_text(&title),
-            glib::markup_escape_text(&hint)
-        )));
+        bern_gtk::set_tooltip_markup_gated(
+            &button,
+            Some(&format!(
+                "<b>{}</b>\n{}",
+                glib::markup_escape_text(&title),
+                glib::markup_escape_text(&hint)
+            )),
+        );
         let previous = target.replace(Some(on));
         applying_model.set(true);
         button.set_active(on);

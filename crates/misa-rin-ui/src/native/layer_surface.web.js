@@ -203,11 +203,18 @@ export function mount({ host, props, actions, effect, onCleanup }) {
     input.focus();
     input.select();
   }
+  let tooltipText = "";
+  const syncTooltip = () => {
+    const enabled = globalThis.__bernTooltipsEnabled ? globalThis.__bernTooltipsEnabled() : true;
+    button.title = enabled ? tooltipText : "";
+  };
+  globalThis.__bernTooltipListeners?.add(syncTooltip);
   effect(() => {
     button.setAttribute("aria-label", props.layerName());
     button.setAttribute("aria-pressed", props.selected());
-    button.title = props.layerName() + "\n" + props.hint();
+    tooltipText = props.layerName() + "\n" + props.hint();
+    syncTooltip();
     if (!props.selected()) close();
   });
-  onCleanup(() => { cancelDrag(); close(); });
+  onCleanup(() => { globalThis.__bernTooltipListeners?.delete(syncTooltip); cancelDrag(); close(); });
 }

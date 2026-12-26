@@ -99,16 +99,26 @@ private struct StrokeSwitch: View {
         #else
         .accessibilityHint(Text(verbatim: hint))
         .simultaneousGesture(LongPressGesture(minimumDuration: 0.48, maximumDistance: 8).onEnded { _ in
+            guard BernTooltipSettings.shared.enabled else { return }
             held = true
             showHint = true
         })
-        .popover(isPresented: $showHint) {
+        .popover(isPresented: Binding(
+            get: { showHint && BernTooltipSettings.shared.enabled },
+            set: { showHint = $0 }
+        )) {
             VStack(alignment: .leading, spacing: 3) {
                 Text(verbatim: title).bold()
                 Text(verbatim: hint)
             }.font(.caption).padding(10)
         }
         .onChange(of: showHint) { if !showHint { held = false } }
+        .onChange(of: BernTooltipSettings.shared.enabled) {
+            if !BernTooltipSettings.shared.enabled {
+                showHint = false
+                held = false
+            }
+        }
         #endif
     }
 }

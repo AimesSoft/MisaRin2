@@ -120,8 +120,10 @@ export function mount(context) {
   }
   function show(delay = 0) {
     hide();
+    if (globalThis.__bernTooltipsEnabled && !globalThis.__bernTooltipsEnabled()) return;
     openTimer = setTimeout(() => {
       if (!button.isConnected) return;
+      if (globalThis.__bernTooltipsEnabled && !globalThis.__bernTooltipsEnabled()) return;
       tip.hidden = false; tip.showPopover();
       const b = button.getBoundingClientRect(), r = tip.getBoundingClientRect();
       tip.style.left = Math.max(8, Math.min(b.left, innerWidth - r.width - 8)) + "px";
@@ -129,6 +131,9 @@ export function mount(context) {
     }, delay);
   }
   function leave() { clearTimeout(openTimer); closeTimer = setTimeout(hide, 120); }
+  const onTooltipToggle = (enabled) => { if (!enabled) hide(); };
+  globalThis.__bernTooltipListeners?.add(onTooltipToggle);
+  onCleanup(() => { globalThis.__bernTooltipListeners?.delete(onTooltipToggle); hide(); });
   listen(button, "click", e => {
     if (held && e.detail !== 0) { held = false; return; }
     actions.setPressureEnabled(!checked);

@@ -7594,6 +7594,12 @@ private struct MacCanvasSurfaceRepresentable: NSViewRepresentable {
 
     func makeNSView(context: Context) -> MacCanvasSurfaceView {
         let view = MacCanvasSurfaceView(frame: .zero)
+        let enabled = props.showTooltips
+        if BernTooltipSettings.shared.enabled != enabled {
+            DispatchQueue.main.async {
+                BernTooltipSettings.shared.setEnabled(enabled)
+            }
+        }
         view.onUndo = actions.undo
         view.onRedo = actions.redo
         view.onResetView = actions.resetView
@@ -7605,6 +7611,12 @@ private struct MacCanvasSurfaceRepresentable: NSViewRepresentable {
     }
 
     func updateNSView(_ view: MacCanvasSurfaceView, context: Context) {
+        let enabled = props.showTooltips
+        if BernTooltipSettings.shared.enabled != enabled {
+            DispatchQueue.main.async {
+                BernTooltipSettings.shared.setEnabled(enabled)
+            }
+        }
         view.onUndo = actions.undo
         view.onRedo = actions.redo
         view.onResetView = actions.resetView
@@ -9478,6 +9490,12 @@ private struct IOSCanvasSurfaceRepresentable: UIViewRepresentable {
 
     func makeUIView(context: Context) -> IOSCanvasSurfaceView {
         let view = IOSCanvasSurfaceView(frame: .zero)
+        let enabled = props.showTooltips
+        if BernTooltipSettings.shared.enabled != enabled {
+            DispatchQueue.main.async {
+                BernTooltipSettings.shared.setEnabled(enabled)
+            }
+        }
         view.onUndo = actions.undo
         view.onRedo = actions.redo
         view.onResetView = actions.resetView
@@ -9488,6 +9506,12 @@ private struct IOSCanvasSurfaceRepresentable: UIViewRepresentable {
     }
 
     func updateUIView(_ view: IOSCanvasSurfaceView, context: Context) {
+        let enabled = props.showTooltips
+        if BernTooltipSettings.shared.enabled != enabled {
+            DispatchQueue.main.async {
+                BernTooltipSettings.shared.setEnabled(enabled)
+            }
+        }
         view.onUndo = actions.undo
         view.onRedo = actions.redo
         view.onResetView = actions.resetView

@@ -679,6 +679,8 @@ pub mod misarin {
         RuntimeLogs,
         #[label(tr! { "zh-Hans" => "退出时未保存询问", "zh-Hant" => "退出時未儲存詢問", "en" => "Unsaved Exit Prompt", "ja" => "終了時の未保存確認", "ko" => "종료 시 미저장 확인" })]
         ExitConfirmMode,
+        #[label(tr! { "zh-Hans" => "显示悬停提示", "zh-Hant" => "顯示懸停提示", "en" => "Show Hover Tooltips", "ja" => "ホバーツールチップを表示", "ko" => "호버 툴팁 표시" })]
+        ShowTooltips,
     }
 
     /// Runtime log capture & viewer minimum severity level (`bern::logs::Level`).
@@ -2816,6 +2818,8 @@ pub mod misarin {
         pub timelapse_embed_in_rin: bool,
         /// Exit confirmation strategy when unsaved canvas changes exist.
         pub exit_confirm_mode: ExitConfirmMode,
+        /// Whether hover tooltip cards are shown across the UI.
+        pub show_tooltips: bool,
     }
 
     /// Dual-track timelapse recording, live HUD preview, and video export state for the active document.
@@ -4761,6 +4765,8 @@ pub mod misarin {
         fn set_canvas_filter_mode(&mut self, mode: CanvasFilterMode) -> Result<(), CommandError>;
         #[idempotent]
         fn set_exit_confirm_mode(&mut self, mode: ExitConfirmMode) -> Result<(), CommandError>;
+        #[idempotent]
+        fn set_show_tooltips(&mut self, enabled: bool) -> Result<(), CommandError>;
         #[idempotent]
         fn set_history_limit(&mut self, limit: i64) -> Result<(), CommandError>;
         #[idempotent]

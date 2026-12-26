@@ -750,6 +750,7 @@ pub fn preferences_search_results(
                                 }
                             }
                             PreferenceItemId::ExitConfirmMode => { pref_row_exit_confirm_mode(app: app) }
+                            PreferenceItemId::ShowTooltips => { pref_row_show_tooltips(app: app) }
                             PreferenceItemId::PerfOverlay => { pref_row_perf_hud(app: app) }
                             PreferenceItemId::PluginManager => {
                                 if app.features.plugins {
@@ -1356,6 +1357,57 @@ pub fn pref_row_onboarding(app: misarin::Client) -> impl View {
 }
 
 #[component]
+pub fn pref_row_show_tooltips(app: misarin::Client) -> impl View {
+    ui! {
+        Row(gap: 16, padding_y: 8, align: center) {
+            Stack(width: 156, align: leading) {
+                Row(gap: 8, align: center) {
+                    if app.preferences.highlighted_item == PreferenceItemId::ShowTooltips {
+                        Stack(variant: active_accent_line, width: 3, height: 18) {}
+                        Text(
+                            content: tr! {
+                                "zh-Hans" => "显示悬停提示",
+                                "zh-Hant" => "顯示懸停提示",
+                                "en" => "Show Hover Tooltips",
+                                "ja" => "ホバーツールチップを表示",
+                                "ko" => "호버 툴팁 표시"
+                            },
+                            bold: true,
+                            color: accent,
+                            lines: 1,
+                        )
+                    } else {
+                        Text(
+                            content: tr! {
+                                "zh-Hans" => "显示悬停提示",
+                                "zh-Hant" => "顯示懸停提示",
+                                "en" => "Show Hover Tooltips",
+                                "ja" => "ホバーツールチップを表示",
+                                "ko" => "호버 툴팁 표시"
+                            },
+                            lines: 1,
+                        )
+                    }
+                }
+            }
+            Switch(
+                id: pref_show_tooltips,
+                label: tr! {
+                    "zh-Hans" => "显示悬停提示",
+                    "zh-Hant" => "顯示懸停提示",
+                    "en" => "Show Hover Tooltips",
+                    "ja" => "ホバーツールチップを表示",
+                    "ko" => "호버 툴팁 표시"
+                },
+                label_hidden: true,
+                checked: app.preferences.show_tooltips,
+            ) => app.set_show_tooltips(app.preferences.show_tooltips)
+            Spacer
+        }
+    }
+}
+
+#[component]
 pub fn pref_section_optional_features(app: misarin::Client) -> impl View {
     ui! {
         Column(gap: 0) {
@@ -1699,6 +1751,8 @@ pub fn preferences_general_tab(app: misarin::Client) -> impl View {
             }
             Divider
             pref_row_exit_confirm_mode(app: app)
+            Divider
+            pref_row_show_tooltips(app: app)
 
             Stack(height: 10) {}
             pref_section_optional_features(app: app)

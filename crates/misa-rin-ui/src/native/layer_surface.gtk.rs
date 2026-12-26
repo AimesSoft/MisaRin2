@@ -222,11 +222,10 @@ pub fn build(props: Props, actions: Actions, _theme: Theme) -> impl IsA<gtk::Wid
     area.add_controller(drag);
     let target = area.clone();
     bern_gtk::reactive::effect(move || {
-        target.set_tooltip_text(Some(&format!(
-            "{}\n{}",
-            (props.layer_name)(),
-            (props.hint)()
-        )));
+        bern_gtk::set_tooltip_text_gated(
+            &target,
+            Some(&format!("{}\n{}", (props.layer_name)(), (props.hint)())),
+        );
     });
     area
 }

@@ -55,7 +55,7 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
     area.HorizontalAlignment(xaml::HorizontalAlignment::Stretch);
     area.VerticalAlignment(xaml::VerticalAlignment::Stretch);
     auto hint = controls::ToolTip();
-    controls::ToolTipService::SetToolTip(area, hint);
+    ::B::SetToolTip(area, hint);
     Reactive::Run([props, area, hint]() {
         xaml::Automation::AutomationProperties::SetName(area, props.layer_name());
         hint.Content(winrt::box_value(props.layer_name() + L"\n" + props.hint()));

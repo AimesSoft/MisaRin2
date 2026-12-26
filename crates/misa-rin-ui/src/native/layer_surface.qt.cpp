@@ -24,32 +24,26 @@ public:
         setAcceptHoverEvents(true);
         setCursor(Qt::PointingHandCursor);
 
-        m_tooltip = CreateQmlObject("qrc:/Bern/BernToolTip.qml", nullptr, this);
-        if (m_tooltip) {
-            m_tooltip->setProperty("parent", QVariant::fromValue(static_cast<QObject*>(this)));
-        }
+        m_tooltip = CreateBernTooltip(this);
     }
 
-    void UpdateTooltipText(QString const& text) {
-        m_tooltipText = text;
-        if (m_tooltip) {
-            m_tooltip->setProperty("labelText", m_tooltipText);
-        }
+    void UpdateTooltip(QString const& title, QString const& detail) {
+        m_tooltipTitle = title;
+        m_tooltipDetail = detail;
     }
 
 protected:
     void hoverEnterEvent(QHoverEvent* event) override {
         (void)event;
-        if (m_tooltip && !m_tooltipText.isEmpty() && !m_dragging) {
-            m_tooltip->setProperty("labelText", m_tooltipText);
-            m_tooltip->setProperty("visible", true);
+        if (m_tooltip && !m_dragging && (!m_tooltipTitle.isEmpty() || !m_tooltipDetail.isEmpty())) {
+            ShowBernTooltip(m_tooltip, this, m_tooltipTitle, m_tooltipDetail, QString());
         }
     }
 
     void hoverLeaveEvent(QHoverEvent* event) override {
         (void)event;
         if (m_tooltip) {
-            m_tooltip->setProperty("visible", false);
+            HideBernTooltip(m_tooltip);
         }
     }
 
@@ -60,7 +54,7 @@ protected:
         }
         if (event->button() == Qt::RightButton) {
             if (m_tooltip) {
-                m_tooltip->setProperty("visible", false);
+                HideBernTooltip(m_tooltip);
             }
             if (!m_props.selected() && m_actions.context_select_row) {
                 m_actions.context_select_row();
@@ -73,7 +67,7 @@ protected:
             return;
         }
         if (m_tooltip) {
-            m_tooltip->setProperty("visible", false);
+            HideBernTooltip(m_tooltip);
         }
         Qt::KeyboardModifiers mods = event->modifiers();
         bool shift = mods.testFlag(Qt::ShiftModifier);
@@ -247,7 +241,8 @@ private:
     bool m_doubleClicked = false;
     double m_startLocalY = 0.0;
     double m_startSceneY = 0.0;
-    QString m_tooltipText;
+    QString m_tooltipTitle;
+    QString m_tooltipDetail;
     QPointer<QObject> m_tooltip;
 };
 
@@ -266,12 +261,7 @@ inline QQuickItem* build(Props const& props, Actions const& actions, Theme const
         (void)props.row_count();
         (void)props.rename_open();
         if (!weak) return;
-        QString tip = name;
-        if (!hint.isEmpty()) {
-            if (!tip.isEmpty()) tip += QLatin1Char('\n');
-            tip += hint;
-        }
-        weak->UpdateTooltipText(tip);
+        weak->UpdateTooltip(name, hint);
     });
 
     return item;

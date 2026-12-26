@@ -28,10 +28,7 @@ public:
         setImplicitWidth(kWidth);
         setImplicitHeight(kHeight);
 
-        m_tooltip = CreateQmlObject("qrc:/Bern/BernToolTip.qml", nullptr, this);
-        if (m_tooltip) {
-            m_tooltip->setProperty("parent", QVariant::fromValue(static_cast<QObject*>(this)));
-        }
+        m_tooltip = CreateBernTooltip(this);
 
         m_animTimer = new QTimer(this);
         m_animTimer->setInterval(16);
@@ -202,21 +199,15 @@ private:
     void SyncTooltip() {
         if (!m_tooltip) return;
         if (m_hovered && !m_pressedDown) {
-            QString combined = m_label;
-            if (!m_hint.isEmpty()) {
-                if (!combined.isEmpty()) combined += QLatin1Char('\n');
-                combined += m_hint;
-            }
-            m_tooltip->setProperty("labelText", combined);
-            m_tooltip->setProperty("visible", !combined.isEmpty());
+            ShowBernTooltip(m_tooltip, this, m_label, m_hint, QString());
         } else {
-            m_tooltip->setProperty("visible", false);
+            HideBernTooltip(m_tooltip);
         }
     }
 
     void HideTooltip() {
         if (m_tooltip) {
-            m_tooltip->setProperty("visible", false);
+            HideBernTooltip(m_tooltip);
         }
     }
 

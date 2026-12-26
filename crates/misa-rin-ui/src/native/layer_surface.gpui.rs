@@ -52,36 +52,14 @@ impl gpui::Render for LayerTooltipView {
         _window: &mut gpui::Window,
         _cx: &mut gpui::Context<Self>,
     ) -> impl gpui::IntoElement {
-        let bg = if self.theme.dark {
-            gpui::rgba(0x232328f5)
-        } else {
-            gpui::rgba(0xfafafcf5)
-        };
-        gpui::div()
-            .flex()
-            .flex_col()
-            .gap(gpui::px(2.0))
-            .max_w(gpui::px(260.0))
-            .px(gpui::px(8.0))
-            .py(gpui::px(6.0))
-            .rounded(gpui::px(6.0))
-            .bg(bg)
-            .border_1()
-            .border_color(self.theme.border)
-            .shadow_md()
-            .child(
-                gpui::div()
-                    .text_size(gpui::px(12.0))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(self.theme.text_primary)
-                    .child(self.title.clone()),
-            )
-            .child(
-                gpui::div()
-                    .text_size(gpui::px(11.0))
-                    .text_color(self.theme.text_secondary)
-                    .child(self.hint.clone()),
-            )
+        bern_gpui::native_tooltip_card(
+            self.title.clone(),
+            self.hint.clone(),
+            self.theme.popup_surface,
+            self.theme.popup_border,
+            self.theme.text_primary,
+            self.theme.text_secondary,
+        )
     }
 }
 

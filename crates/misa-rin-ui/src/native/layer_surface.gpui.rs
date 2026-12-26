@@ -675,19 +675,19 @@ impl gpui::RenderOnce for LayerSurfaceView {
             },
         );
 
-        let tooltip_title = layer_name;
-        let tooltip_hint = hint;
         gpui::div()
             .id(gpui::ElementId::Name(
                 format!("layer-surface-row-{row_index}").into(),
             ))
             .size_full()
             .cursor_pointer()
-            .tooltip(move |_, cx| {
-                let title = tooltip_title.clone();
-                let hint = tooltip_hint.clone();
-                cx.new(move |_| LayerTooltipView { title, hint, theme })
-                    .into()
+            .when(bern_gpui::tooltips_enabled(), move |el| {
+                el.tooltip(move |_, cx| {
+                    let title = layer_name.clone();
+                    let hint = hint.clone();
+                    cx.new(move |_| LayerTooltipView { title, hint, theme })
+                        .into()
+                })
             })
             .child(interaction_layer)
             .children(rename_popover)

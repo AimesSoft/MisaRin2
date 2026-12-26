@@ -535,6 +535,13 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
   host.style.position = "relative";
   host.style.overflow = "hidden";
 
+  effect(() => {
+    globalThis.__bernSetTooltipsEnabled?.(!!props.showTooltips());
+  });
+  onCleanup(() => {
+    globalThis.__bernSetTooltipsEnabled?.(true);
+  });
+
   const container = document.createElement("div");
   container.tabIndex = 0;
   container.style.cssText =

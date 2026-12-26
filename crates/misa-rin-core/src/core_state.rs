@@ -19174,6 +19174,7 @@ impl CoreState {
                     exit_confirm_mode: exit_confirm_mode_from_pref(
                         self.appearance_tuning.exit_confirm_mode,
                     ),
+                    show_tooltips: self.appearance_tuning.show_tooltips,
                 }
             },
             actions: reused_actions.unwrap_or_else(|| self.actions.build_protocol_state()),

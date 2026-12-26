@@ -194,11 +194,13 @@ pub fn render(props: Props, actions: Actions, theme: Theme) -> impl gpui::IntoEl
         .on_click(move |_, _, _| {
             (set)(!on);
         })
-        .tooltip(move |_, cx| {
-            let title = title.clone();
-            let hint = hint.clone();
-            cx.new(move |_| SwitchTooltipView { title, hint, theme })
-                .into()
+        .when(bern_gpui::tooltips_enabled(), move |el| {
+            el.tooltip(move |_, cx| {
+                let title = title.clone();
+                let hint = hint.clone();
+                cx.new(move |_| SwitchTooltipView { title, hint, theme })
+                    .into()
+            })
         })
         .child(preview_canvas)
         .child(

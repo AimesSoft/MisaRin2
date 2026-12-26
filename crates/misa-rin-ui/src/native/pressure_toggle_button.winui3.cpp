@@ -148,7 +148,7 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
     tipBody.Children().Append(tipDetail);
 
     tip.Content(tipBody);
-    controls::ToolTipService::SetToolTip(input, tip);
+    ::B::SetToolTip(input, tip);
 
     auto relayoutTip = [tip, tipBody, tipDetail] {
         tipDetail.InvalidateMeasure();

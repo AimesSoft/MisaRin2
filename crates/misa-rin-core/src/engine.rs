@@ -8955,6 +8955,17 @@ impl misarin::Commands for MisaRinEngine {
         })
     }
 
+    fn set_show_tooltips(&mut self, enabled: bool) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.appearance_tuning.show_tooltips = enabled;
+            core.save_preferences_best_effort();
+            core.flush_preferences_sync();
+            native_bridge::bump_overlay_revision();
+            native_bridge::bump_revision();
+            Ok(())
+        })
+    }
+
     fn set_history_limit(&mut self, limit: i64) -> Result<(), CommandError> {
         self.with_core(false, |core| {
             let clamped = limit.clamp(5, 200) as u16;
@@ -15883,7 +15894,9 @@ mod platform_service_tests {
                 engine.state().preferences.active_tab,
                 PreferencesTab::General
             );
-            engine.set_preferences_tab(PreferencesTab::BrushStylus).unwrap();
+            engine
+                .set_preferences_tab(PreferencesTab::BrushStylus)
+                .unwrap();
 
             engine.set_locale(AppLocale::Ja).unwrap();
             engine.set_theme_mode(AppThemeMode::Light).unwrap();

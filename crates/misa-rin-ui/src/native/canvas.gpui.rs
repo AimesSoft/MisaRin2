@@ -1606,6 +1606,7 @@ fn handle_text_key_down(
 }
 
 pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement {
+    bern_gpui::set_tooltips_enabled(props.show_tooltips);
     let state = shared_state();
     let focus_handle = {
         let mut st = state.borrow_mut();

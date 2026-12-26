@@ -3945,7 +3945,7 @@ impl CoreState {
             new_canvas_aspect_ratio,
             new_canvas_checker_key: (0, 0),
             export_options,
-            preferences_tab: PreferencesTab::BrushStylus,
+            preferences_tab: PreferencesTab::General,
             preferences_search_query: String::new(),
             highlighted_pref_item: PreferenceItemId::None,
             highlighted_shortcut_id: String::new(),

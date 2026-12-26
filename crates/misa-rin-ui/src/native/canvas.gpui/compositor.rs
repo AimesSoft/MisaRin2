@@ -2,10 +2,19 @@ use bern_gpui::gpui;
 use misa_rin_core::native_bridge;
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 /// Maximum pixel dimension along either axis for the CPU viewport composite
 /// `RenderImage`, keeping memory bounded and pan/zoom/brush redraws fluid.
 const MAX_COMPOSITE_DIM: u32 = 2048;
+
+/// Maximum edge of the single low-resolution interactive preview frame drawn
+/// while a zoom gesture is in flight. Full-quality tiles are rebuilt once the
+/// gesture settles.
+const MAX_PREVIEW_DIM: u32 = 384;
+
+/// Quiet period after the last zoom change before rebuilding full-quality tiles.
+pub(super) const ZOOM_PREVIEW_SETTLE_DELAY: Duration = Duration::from_millis(120);
 
 /// Maximum mip level for box-filtered downscaling (`2^5 = 32x` reduction).
 const MAX_MIP_LEVEL: usize = 5;
@@ -911,6 +920,42 @@ struct ViewportBaseKey {
     paper_border_rgb: u32,
 }
 
+impl ViewportBaseKey {
+    /// True when two view snapshots differ only in zoom level. Zoom-only edits
+    /// can be previewed by scaling a cheap low-resolution frame instead of
+    /// dropping and re-rasterizing every full-resolution viewport tile.
+    fn same_except_zoom(&self, other: &Self) -> bool {
+        self.out_w == other.out_w
+            && self.out_h == other.out_h
+            && self.paint_w_bits == other.paint_w_bits
+            && self.paint_h_bits == other.paint_h_bits
+            && self.canvas_w == other.canvas_w
+            && self.canvas_h == other.canvas_h
+            && self.has_pixels == other.has_pixels
+            && self.rot_bits == other.rot_bits
+            && self.show_pixel_grid == other.show_pixel_grid
+            && self.filter_mode == other.filter_mode
+            && self.is_dark == other.is_dark
+            && self.backdrop_rgb == other.backdrop_rgb
+            && self.paper_border_rgb == other.paper_border_rgb
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct PreviewRenderKey {
+    base: ViewportBaseKey,
+    pan_x_bits: u64,
+    pan_y_bits: u64,
+    pixel_rev: u64,
+}
+
+struct PreviewFrame {
+    key: PreviewRenderKey,
+    image: Arc<gpui::RenderImage>,
+    width: f32,
+    height: f32,
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct CompositeParams {
     pub(super) paint_w: f64,
@@ -1032,6 +1077,13 @@ pub(super) struct ViewportCompositor {
     base_key: Option<ViewportBaseKey>,
     tiles: BTreeMap<(i64, i64), CachedTile>,
     generation: u64,
+    /// Last view configuration requested by the canvas, including zoom-only
+    /// changes that are currently previewed without touching the tile cache.
+    requested_key: Option<ViewportBaseKey>,
+    preview_active: bool,
+    preview_deadline: Option<Instant>,
+    preview: Option<PreviewFrame>,
+    preview_source_dirty: bool,
 }
 
 impl ViewportCompositor {
@@ -1040,6 +1092,11 @@ impl ViewportCompositor {
             base_key: None,
             tiles: BTreeMap::new(),
             generation: 0,
+            requested_key: None,
+            preview_active: false,
+            preview_deadline: None,
+            preview: None,
+            preview_source_dirty: false,
         }
     }
 
@@ -1047,6 +1104,51 @@ impl ViewportCompositor {
         for (_, tile) in std::mem::take(&mut self.tiles) {
             let _ = window.drop_image(tile.image);
         }
+    }
+
+    fn drop_preview(&mut self, window: &mut gpui::Window) {
+        if let Some(frame) = self.preview.take() {
+            let _ = window.drop_image(frame.image);
+        }
+    }
+
+    fn render_preview_frame(
+        source: &mut SourceCanvasCache,
+        p: &CompositeParams,
+        key: PreviewRenderKey,
+    ) -> Option<PreviewFrame> {
+        if p.paint_w < 1.0 || p.paint_h < 1.0 {
+            return None;
+        }
+        let longest = p.paint_w.max(p.paint_h);
+        let scale = (MAX_PREVIEW_DIM as f64 / longest).min(1.0);
+        let pw = (p.paint_w * scale)
+            .round()
+            .clamp(1.0, MAX_PREVIEW_DIM as f64) as u32;
+        let ph = (p.paint_h * scale)
+            .round()
+            .clamp(1.0, MAX_PREVIEW_DIM as f64) as u32;
+        let mut buf = vec![0u8; (pw as usize) * (ph as usize) * 4];
+        Self::render_tile_region(
+            source,
+            p,
+            pw,
+            ph,
+            0,
+            0,
+            pw,
+            ph,
+            &mut buf,
+            (0, 0, pw, ph),
+            true,
+        );
+        let image = bern_gpui::bgra_render_image(pw, ph, buf)?;
+        Some(PreviewFrame {
+            key,
+            image,
+            width: p.paint_w as f32,
+            height: p.paint_h as f32,
+        })
     }
 
     pub(super) fn ensure_tiles(
@@ -1084,6 +1186,94 @@ impl ViewportCompositor {
         };
 
         let dirty = source.take_dirty();
+        let now = Instant::now();
+        let requested_changed = self.requested_key != Some(base_key);
+        if requested_changed {
+            let previous = self.requested_key;
+            self.requested_key = Some(base_key);
+            if self.base_key == Some(base_key) {
+                // Returned exactly to the cached full-resolution view (e.g.
+                // dragged the slider back). Reuse its tiles unless the source
+                // changed while the preview was active.
+                self.drop_preview(window);
+                self.preview_active = false;
+                self.preview_deadline = None;
+                if self.preview_source_dirty || dirty.is_some() {
+                    self.drop_all_tiles(window);
+                }
+                self.preview_source_dirty = false;
+            } else if previous.is_some_and(|prev| prev.same_except_zoom(&base_key))
+                && self
+                    .base_key
+                    .is_some_and(|cached| cached.same_except_zoom(&base_key))
+            {
+                // Zoom-only change: keep the last full-resolution tile cache
+                // intact and present a single low-resolution interactive frame
+                // that is refreshed once the gesture settles.
+                self.preview_active = true;
+                self.preview_deadline = Some(now + ZOOM_PREVIEW_SETTLE_DELAY);
+                if dirty.is_some() {
+                    self.preview_source_dirty = true;
+                    self.drop_preview(window);
+                }
+            } else {
+                // Rotation, viewport size, colours, filter mode, etc. changed:
+                // rebuild full-quality tiles immediately as before.
+                self.drop_preview(window);
+                self.preview_active = false;
+                self.preview_deadline = None;
+                self.preview_source_dirty = false;
+                self.drop_all_tiles(window);
+                self.base_key = Some(base_key);
+            }
+        } else if self.preview_active {
+            if dirty.is_some() {
+                self.preview_source_dirty = true;
+                self.drop_preview(window);
+            }
+            if self
+                .preview_deadline
+                .is_some_and(|deadline| now >= deadline)
+            {
+                self.drop_preview(window);
+                self.preview_active = false;
+                self.preview_deadline = None;
+                self.preview_source_dirty = false;
+                self.drop_all_tiles(window);
+                self.base_key = Some(base_key);
+            }
+        }
+
+        if self.preview_active {
+            let preview_key = PreviewRenderKey {
+                base: base_key,
+                pan_x_bits: p.pan_x.to_bits(),
+                pan_y_bits: p.pan_y.to_bits(),
+                pixel_rev: source.last_pixel_rev,
+            };
+            if self.preview.as_ref().map(|frame| frame.key) != Some(preview_key) {
+                self.drop_preview(window);
+                if let Some(frame) = Self::render_preview_frame(source, p, preview_key) {
+                    self.preview = Some(frame);
+                }
+            }
+            if let Some(frame) = self.preview.as_ref() {
+                return vec![PaintTile {
+                    x: 0.0,
+                    y: 0.0,
+                    w: frame.width,
+                    h: frame.height,
+                    image: Arc::clone(&frame.image),
+                }];
+            }
+            // Preview allocation failed; fall back to a full-quality rebuild.
+            self.preview_active = false;
+            self.preview_deadline = None;
+            self.preview_source_dirty = false;
+            self.drop_all_tiles(window);
+            self.base_key = Some(base_key);
+        }
+
         if self.base_key != Some(base_key) {
             self.drop_all_tiles(window);
             self.base_key = Some(base_key);

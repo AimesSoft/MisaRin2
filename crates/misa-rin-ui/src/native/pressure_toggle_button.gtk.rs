@@ -168,11 +168,14 @@ pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widg
             gtk::accessible::Property::Label(&title),
             gtk::accessible::Property::Description(&hint),
         ]);
-        button.set_tooltip_markup(Some(&format!(
-            "<b>{}</b>\n{}",
-            glib::markup_escape_text(&title),
-            glib::markup_escape_text(&hint)
-        )));
+        bern_gtk::set_tooltip_markup_gated(
+            &button,
+            Some(&format!(
+                "<b>{}</b>\n{}",
+                glib::markup_escape_text(&title),
+                glib::markup_escape_text(&hint)
+            )),
+        );
         let previous = target.replace(Some(on));
         applying_model.set(true);
         button.set_active(on);

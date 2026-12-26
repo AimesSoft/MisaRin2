@@ -148,7 +148,7 @@ inline xaml::UIElement strokeSwitch(Props const& props, Actions const& actions, 
     tipBody.Children().Append(tipDetail);
 
     tip.Content(tipBody);
-    controls::ToolTipService::SetToolTip(input, tip);
+    ::B::SetToolTip(input, tip);
 
     auto relayoutTip = [tip, tipBody, tipDetail] {
         tipDetail.InvalidateMeasure();

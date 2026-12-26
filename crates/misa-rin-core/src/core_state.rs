@@ -3945,7 +3945,7 @@ impl CoreState {
             new_canvas_aspect_ratio,
             new_canvas_checker_key: (0, 0),
             export_options,
-            preferences_tab: PreferencesTab::BrushStylus,
+            preferences_tab: PreferencesTab::General,
             preferences_search_query: String::new(),
             highlighted_pref_item: PreferenceItemId::None,
             highlighted_shortcut_id: String::new(),
@@ -19174,6 +19174,7 @@ impl CoreState {
                     exit_confirm_mode: exit_confirm_mode_from_pref(
                         self.appearance_tuning.exit_confirm_mode,
                     ),
+                    show_tooltips: self.appearance_tuning.show_tooltips,
                 }
             },
             actions: reused_actions.unwrap_or_else(|| self.actions.build_protocol_state()),

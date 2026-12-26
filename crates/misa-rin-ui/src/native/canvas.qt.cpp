@@ -5905,6 +5905,7 @@ inline QQuickItem* build(Props const& props, Actions const& actions, Theme const
 
     bern::Reactive::Run([weak = QPointer<CanvasSurfaceItem>(item), props, theme]() {
         if (!weak) return;
+        SetBernTooltipsEnabled(props.show_tooltips());
         CanvasChrome chrome = props.system_dynamic_color()
             ? CanvasChrome::FromTheme(theme)
             : CanvasChrome::Neutral(theme.is_dark());

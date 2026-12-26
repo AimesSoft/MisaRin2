@@ -168,6 +168,11 @@ const CARET_BLINK_INTERVAL: Duration = Duration::from_millis(530);
 const MARCHING_ANTS_INTERVAL: Duration = Duration::from_millis(33);
 const SCROLL_SETTLE_DELAY: Duration = Duration::from_millis(120);
 
+/// Delay before asking for one full-quality canvas redraw after the last zoom
+/// change. Must exceed `compositor::ZOOM_PREVIEW_SETTLE_DELAY` so the settle
+/// paint never lands inside the low-resolution preview window.
+const VIEW_SETTLE_TIMER_DELAY: Duration = Duration::from_millis(160);
+
 fn wrap_angle_rad(mut rad: f64) -> f64 {
     while rad > std::f64::consts::PI {
         rad -= std::f64::consts::TAU;
@@ -507,6 +512,8 @@ pub(self) struct CanvasState {
     last_drag_y: f64,
     text_multiclick_active: bool,
     scroll_settle_gen: u64,
+    view_settle_gen: u64,
+    last_zoom_settle: f64,
 
     // Text editing caret blink (530 ms)
     pub(self) caret_visible: bool,
@@ -580,6 +587,8 @@ impl CanvasState {
             last_drag_y: 0.0,
             text_multiclick_active: false,
             scroll_settle_gen: 0,
+            view_settle_gen: 0,
+            last_zoom_settle: -1.0,
             caret_visible: true,
             caret_blink_at: now,
             caret_timer_gen: 0,
@@ -1391,6 +1400,24 @@ fn schedule_scroll_settle(state: &Rc<RefCell<CanvasState>>, cx: &mut gpui::App) 
     .detach();
 }
 
+fn schedule_view_settle(state: &Rc<RefCell<CanvasState>>, cx: &mut gpui::App) {
+    let token = {
+        let mut st = state.borrow_mut();
+        st.view_settle_gen = st.view_settle_gen.wrapping_add(1);
+        st.view_settle_gen
+    };
+    let state_c = Rc::clone(state);
+    cx.spawn(async move |cx| {
+        cx.background_executor()
+            .timer(VIEW_SETTLE_TIMER_DELAY)
+            .await;
+        if state_c.borrow().view_settle_gen == token {
+            cx.update(|_| bern_gpui::redraw());
+        }
+    })
+    .detach();
+}
+
 fn finish_text_mutation(state: &Rc<RefCell<CanvasState>>, changed: bool, window: &mut Window) {
     let mut st = state.borrow_mut();
     if changed {
@@ -1579,6 +1606,7 @@ fn handle_text_key_down(
 }
 
 pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement {
+    bern_gpui::set_tooltips_enabled(props.show_tooltips);
     let state = shared_state();
     let focus_handle = {
         let mut st = state.borrow_mut();
@@ -1636,6 +1664,7 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                 schedule_caret,
                 request_raf,
                 focus_for_text,
+                settle_view,
             ) = {
                 let mut st = state_paint.borrow_mut();
                 if !window_active {
@@ -1655,6 +1684,10 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                 }
 
                 st.sync_from_bridge(false);
+                let zoom_changed = (st.zoom - st.last_zoom_settle).abs() > 1e-9;
+                if zoom_changed {
+                    st.last_zoom_settle = st.zoom;
+                }
                 let ants_active = st.advance_marching_ants();
                 let (needs_text_focus, needs_caret_blink) = st.sync_text_editing_state();
 
@@ -1691,6 +1724,7 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                     needs_caret_blink,
                     spraying || continuous_input,
                     needs_text_focus,
+                    zoom_changed,
                 )
             };
 
@@ -1708,6 +1742,9 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
             }
             if schedule_caret {
                 schedule_caret_blink_timer(&state_paint, cx);
+            }
+            if settle_view {
+                schedule_view_settle(&state_paint, cx);
             }
 
             // 2. Cursor styling over the paintable canvas area (rulers keep normal arrow cursor)

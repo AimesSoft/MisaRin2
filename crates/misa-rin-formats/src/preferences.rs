@@ -148,6 +148,9 @@ pub struct AppearanceTuning {
     /// 退出应用时存在未保存内容的询问策略（默认所有画布未保存时询问）。
     #[serde(default)]
     pub exit_confirm_mode: ExitConfirmMode,
+    /// 是否在鼠标悬停时显示工具、按钮和面板的提示卡片（默认开启）。
+    #[serde(default = "default_true")]
+    pub show_tooltips: bool,
 }
 
 fn default_true() -> bool {
@@ -199,6 +202,7 @@ impl Default for AppearanceTuning {
             feature_favorite_brushes_area: true,
             feature_plugins: true,
             exit_confirm_mode: ExitConfirmMode::AllCanvases,
+            show_tooltips: true,
         }
     }
 }

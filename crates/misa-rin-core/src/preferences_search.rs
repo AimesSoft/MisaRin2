@@ -158,6 +158,19 @@ const SETTING_CATALOG: &[SettingCatalogEntry] = &[
         keywords: "应用行为 應用行為 退出 关闭 關閉 未保存 未儲存 询问 詢問 提示 确认 確認 不询问 不詢問 当前画布 目前畫布 所有画布 exit quit close unsaved confirm prompt save never current all canvas 終了 未保存 確認 종료 미저장 확인",
     },
     SettingCatalogEntry {
+        id: "general.show_tooltips",
+        item: PreferenceItemId::ShowTooltips,
+        tab: PreferencesTab::General,
+        titles: [
+            "显示悬停提示",
+            "顯示懸停提示",
+            "Show Hover Tooltips",
+            "ホバーツールチップを表示",
+            "호버 툴팁 표시",
+        ],
+        keywords: "应用行为 應用行為 悬停 懸停 提示 浮層 浮层 提示卡 提示卡片 显示提示 顯示提示 关闭提示 關閉提示 tooltip tooltips hover hint ホバー ツールチップ 호버 툴팁",
+    },
+    SettingCatalogEntry {
         id: "general.perf_hud",
         item: PreferenceItemId::PerfOverlay,
         tab: PreferencesTab::General,

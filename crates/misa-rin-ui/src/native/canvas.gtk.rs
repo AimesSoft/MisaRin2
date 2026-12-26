@@ -6246,6 +6246,7 @@ pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widg
         let im_c = im.clone();
         let root_c = root.clone();
         bern_gtk::reactive::effect(move || {
+            bern_gtk::set_tooltips_enabled((props.show_tooltips)());
             let mut st = state.borrow_mut();
             let next_dark = theme.is_dark();
             let next_chrome = if (props.system_dynamic_color)() {

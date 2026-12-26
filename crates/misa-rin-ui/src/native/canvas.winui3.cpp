@@ -7434,6 +7434,7 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
     });
 
     Reactive::Run([state, props, theme]() mutable {
+        ::B::SetTooltipsEnabled(props.show_tooltips());
         bool visualChanged = (state->lastPropRevision == -1);
         bool themeDark = theme.is_dark();
         auto act = state->host.ActualTheme();

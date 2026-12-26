@@ -1529,6 +1529,9 @@ private data class CanvasChrome(
 
 @Composable
 fun NativeContent(props: Props, actions: Actions, theme: Theme) {
+    androidx.compose.runtime.SideEffect {
+        setBernTooltipsEnabled(props.showTooltips)
+    }
     val holder = remember { CanvasSurfaceHolder() }
     val sprayState = remember { SprayTickState() }
     val uiTouchGuard = remember { UiTouchGuardState() }

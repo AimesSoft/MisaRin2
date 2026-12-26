@@ -61,7 +61,7 @@ impl gpui::Render for LayerTooltipView {
             .flex()
             .flex_col()
             .gap(gpui::px(2.0))
-            .max_w(gpui::px(260.0))
+            .w(gpui::px(260.0))
             .px(gpui::px(8.0))
             .py(gpui::px(6.0))
             .rounded(gpui::px(6.0))

@@ -795,3 +795,267 @@ fn live_strength_changes_match_independent_renders() {
         }
     }
 }
+
+fn layered(
+    paint: &[u32],
+    ink: &[u32],
+    w: u32,
+    h: u32,
+) -> misa_rin_engine::api::cpu_filters::EdgeSofteningPreview {
+    use misa_rin_engine::api::cpu_filters::EdgeSofteningPreview;
+    EdgeSofteningPreview::new(paint.to_vec().into(), w, h).with_overlays(vec![ink.to_vec().into()])
+}
+
+#[test]
+fn upper_stroke_separates_paint_faces_at_every_level() {
+    // At each diagonal step two different colours can touch at one corner.
+    // The lower layer is either empty under the ink or already painted.
+    let (w, h) = (155, 119);
+    let (left, right) = (0xffed_7840, 0xff28_b3c5);
+    let line = |y| 23 + y * 3 / 5;
+    for thickness in [1, 2, 5] {
+        let ink = render(w, h, |x, y| {
+            if (line(y)..line(y) + thickness).contains(&x) {
+                INK
+            } else {
+                0
+            }
+        });
+        let paint = render(w, h, |x, y| {
+            if x < line(y) {
+                left
+            } else if x >= line(y) + thickness {
+                right
+            } else if y % 9 < 6 {
+                0x00ff_00ff
+            } else {
+                right
+            }
+        });
+        let preview = layered(&paint, &ink, w, h);
+        assert_eq!(preview.render(0), paint);
+        for level in 1..=9 {
+            let out = preview.render(level);
+            for (i, &p) in out.iter().enumerate() {
+                if ink[i] == 0 || paint[i] >> 24 != 0 {
+                    assert_eq!(
+                        p, paint[i],
+                        "line width {thickness}, level {level}, index {i}"
+                    );
+                } else {
+                    assert_eq!(p >> 24, 255, "gap under the line at {i}");
+                    assert!((0x40..=0xc5).contains(&(p & 255)));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn protected_pinholes_and_uncovered_silhouettes_do_not_bleed() {
+    let (w, h) = (143, 104);
+    let hue = 0xffa8_7393;
+    let line = |y| 38 + y * 3 / 7;
+    let ink = render(w, h, |x, y| if x == line(y) { INK } else { 0 });
+    let paint = render(w, h, |x, y| {
+        if x < line(y) && !(y == 44 && x + 1 == line(y)) {
+            hue
+        } else {
+            0x0088_ff44
+        }
+    });
+    let preview = layered(&paint, &ink, w, h);
+    for level in [1, 5, 9] {
+        let out = preview.render(level);
+        for (i, &p) in out.iter().enumerate() {
+            if ink[i] == 0 {
+                assert_eq!(p, paint[i], "level {level}, pixel {i}");
+            }
+        }
+    }
+}
+
+#[test]
+fn nearby_shading_remains_softenable_behind_ink() {
+    let (w, h) = (241, 127);
+    let (a, b, c) = (0xffcd_4221, 0xffdc_ee8a, 0xff12_734e);
+    let start = |y| 22 + y / 3;
+    let ink = render(w, h, |x, y| if x == start(y) { 0xff81_205e } else { 0 });
+    let next = |y| start(y) + 4;
+    let paint = render(w, h, |x, y| {
+        if x < start(y) {
+            a
+        } else if x == start(y) {
+            0
+        } else if x < next(y) {
+            b
+        } else {
+            c
+        }
+    });
+    let preview = layered(&paint, &ink, w, h);
+    for level in [1, 3, 9] {
+        let out = preview.render(level);
+        let mut softened = 0;
+        for (i, &p) in out.iter().enumerate() {
+            let (x, y) = (i as u32 % w, i as u32 / w);
+            assert_eq!(p >> 24, 255);
+            if x < start(y) {
+                assert_eq!(p, a);
+            }
+            if x > start(y) && p != paint[i] {
+                assert!(x.abs_diff(next(y)) <= 3);
+                assert!((0x4e..=0x8a).contains(&(p & 255)));
+                softened += 1;
+            }
+        }
+        assert!(softened > 90, "only {softened} real transitions");
+        for op in 1..8 {
+            let (u, v) = if op & 4 == 0 { (w, h) } else { (h, w) };
+            let result = layered(
+                &transform(&paint, w, h, op),
+                &transform(&ink, w, h, op),
+                u,
+                v,
+            )
+            .render(level);
+            assert!(result == transform(&out, w, h, op), "op {op} level {level}");
+        }
+    }
+}
+
+#[test]
+fn previously_softened_ink_keeps_internal_fills_opaque() {
+    let (w, h) = (171, 123);
+    let ink = line(w, h);
+    let color = 0xffb8_6422;
+    let paint = ink
+        .iter()
+        .map(|&c| if c == 0 { color } else { 0 })
+        .collect::<Vec<_>>();
+    for level in [1, 5, 9] {
+        let soft = soften(ink.clone(), w, h, level, false).pixels;
+        for mask in [&ink, &soft] {
+            let out = layered(&paint, mask, w, h).render(level);
+            for i in 0..out.len() {
+                if mask[i] >> 24 != 255 {
+                    assert_eq!(out[i], color, "level {level}, visible sample {i}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn unrelated_opaque_fields_and_invalid_guides_leave_strokes_alone() {
+    let (w, h) = (137, 111);
+    let paint = render(w, h, |x, y| {
+        if (34..100).contains(&x) && y.abs_diff(43 + x / 7) <= 2 {
+            INK
+        } else {
+            0
+        }
+    });
+    for overlay in [
+        vec![],
+        vec![INK; 12],
+        vec![INK; paint.len()],
+        vec![0; paint.len()],
+        render(w, h, |x, y| {
+            if x > 15 && x + 15 < w && y > 10 && y + 10 < h {
+                PAPER
+            } else {
+                0
+            }
+        }),
+        render(w, h, |x, y| if x % 2 == y % 2 { 0x1000_2211 } else { 0 }),
+    ] {
+        let preview = layered(&paint, &overlay, w, h);
+        for level in [1, 9] {
+            let out = preview.render(level);
+            assert!(out == soften(paint.clone(), w, h, level, false).pixels);
+        }
+    }
+}
+
+#[test]
+fn a_flat_colour_step_inside_gentle_shading_gets_coverage() {
+    let (w, h) = (293, 182);
+    let face = |y| 105 + y / 5;
+    let paint = render(w, h, |x, y| {
+        if !(76..218).contains(&x) || !(45..142).contains(&y) {
+            return 0;
+        }
+        if x < face(y) {
+            0xffe1_b799
+        } else {
+            0xffbb_cca3 + ((x - 76) / 9) * 0x10000
+        }
+    });
+    let out = soften(paint.clone(), w, h, 1, false).pixels;
+    let mut aa = 0;
+    for y in 55..132 {
+        for x in 88..205 {
+            let i = (y * w + x) as usize;
+            assert_eq!(out[i] >> 24, 255);
+            if out[i] != paint[i] {
+                assert!(x.abs_diff(face(y)) <= 1, "untouched gradient at {x},{y}");
+                aa += 1;
+            }
+        }
+    }
+    assert!(aa > 45, "only {aa} edge samples");
+}
+
+#[test]
+fn broad_pencil_falloff_is_backed_by_solid_paint() {
+    let (w, h) = (437, 334);
+    let fill = 0xff47_a889;
+    let ink = render(w, h, |x, y| {
+        let center = 56. + 12. * (x as f64 * 0.035).sin();
+        if (15..w - 15).contains(&x) && (f64::from(y % 112) - center).abs() < 30. {
+            INK
+        } else {
+            0
+        }
+    });
+    let paint: Vec<_> = ink.iter().map(|&p| if p == 0 { fill } else { 0 }).collect();
+    let preview = layered(&paint, &ink, w, h);
+    for level in [1, 5, 9] {
+        let out = preview.render(level);
+        let soft = soften(ink.clone(), w, h, level, false).pixels;
+        let mut backed = 0;
+        for (i, (&p, &stroke)) in out.iter().zip(&soft).enumerate() {
+            if stroke >> 24 < 255 {
+                assert_eq!(p, fill, "level {level}, index {i}");
+                backed += usize::from(ink[i] != 0);
+            }
+        }
+        assert!(backed > 5000, "missing broad tip transitions");
+    }
+}
+
+#[test]
+fn translucent_tints_and_gradual_shadows_do_not_guide_the_fill() {
+    let (w, h) = (168, 125);
+    let paint = render(w, h, |x, y| if x < 28 + y / 3 { 0xffdb_9956 } else { 0 });
+    for upper in [
+        render(w, h, |x, y| {
+            if (28 + y / 3..65 + y / 3).contains(&x) {
+                0x8000_4cff
+            } else {
+                0
+            }
+        }),
+        render(w, h, |x, _| {
+            128_u32.saturating_sub(x.abs_diff(60) * 3) << 24
+        }),
+    ] {
+        let guided = layered(&paint, &upper, w, h);
+        for level in [1, 9] {
+            let reference = soften(paint.clone(), w, h, level, false).pixels;
+            assert!(reference != paint);
+            assert!(guided.render(level) == reference);
+        }
+    }
+}

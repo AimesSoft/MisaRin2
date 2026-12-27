@@ -5,7 +5,7 @@
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 /// Process-wide strictly monotonic non-zero pixel generation counter so restored snapshots
 /// never reset `pixel_gen` to `0` and collide with in-flight async thumbnail workers.
@@ -50,7 +50,7 @@ use misa_rin_creative::{
 use misa_rin_engine::{
     api::{
         bucket_fill::{flood_fill_patch, magic_wand_mask},
-        cpu_filters::{antialias_argb, cpu_filters_apply_filter_rgba_bytes},
+        cpu_filters::{EdgeSofteningPreview, antialias_argb, cpu_filters_apply_filter_rgba_bytes},
     },
     blend::blend_brush_pixel,
     brush_math::{StrokePaintMode, StrokeSpeedSmoother},
@@ -1219,10 +1219,20 @@ impl SelectionCache {
     }
 }
 
+/// The ink may already have been softened. Retain its exact original
+/// footprint while both buffers are still available through undo history.
+/// Weak links neither pin the buffers nor match a later edit (copy-on-write).
+struct SoftenedLayer {
+    output: Weak<Vec<u32>>,
+    input: Weak<Vec<u32>>,
+}
+
 /// Active filter live-preview backup.
 #[derive(Clone)]
 pub struct LiveFilterBackup {
     pub layer_id: String,
+    /// The contour belongs to this session, including its immutable upper layers.
+    pub(crate) edges: Option<Arc<EdgeSofteningPreview>>,
     pub original_pixels: Arc<Vec<u32>>,
     pub original_overflow: Option<LayerOverflowBuffer>,
     pub original_text: Option<RinTextData>,
@@ -1585,6 +1595,7 @@ pub struct LiveDocument {
     pub perspective: PerspectiveGuide,
     pub curve_pen: CurvePenPath,
     pub filter_backup: Option<LiveFilterBackup>,
+    softened_layers: Vec<SoftenedLayer>,
     pub(crate) color_range: Option<color_range::ColorRangeRuntime>,
     pub free_transform: Option<LiveTransformBackup>,
     pub layer_adjust_preview: Option<LayerAdjustPreview>,
@@ -1729,6 +1740,7 @@ impl LiveDocument {
             perspective: PerspectiveGuide::defaults(width as f64, height as f64),
             curve_pen: CurvePenPath::new(CurveInterpolationMode::CatmullRom),
             filter_backup: None,
+            softened_layers: Vec::new(),
             color_range: None,
             free_transform: None,
             layer_adjust_preview: None,
@@ -1896,6 +1908,7 @@ impl LiveDocument {
             perspective,
             curve_pen: CurvePenPath::new(CurveInterpolationMode::CatmullRom),
             filter_backup: None,
+            softened_layers: Vec::new(),
             color_range: None,
             free_transform: None,
             layer_adjust_preview: None,
@@ -8302,6 +8315,15 @@ impl LiveDocument {
     // All 12 Layer Filters & Color Range (live preview + commit/cancel)
     // -------------------------------------------------------------------------
 
+    fn ink_source(&self, pixels: &Arc<Vec<u32>>) -> Arc<Vec<u32>> {
+        self.softened_layers
+            .iter()
+            .rev()
+            .find(|s| s.output.as_ptr() == Arc::as_ptr(pixels))
+            .and_then(|s| s.input.upgrade())
+            .unwrap_or_else(|| Arc::clone(pixels))
+    }
+
     /// Initialize a live-filter session and lossless backup WITHOUT running the filter synchronously.
     /// Callers driving an async preview worker (`CoreState::begin_filter_async`) schedule the first
     /// preview frame immediately off-thread; synchronous callers can use `begin_filter`.
@@ -8369,8 +8391,24 @@ impl LiveDocument {
         let is_identity = filter_is_identity(&session);
         session.is_preview_pending = !is_identity;
 
+        // Only unmasked, normal layers can occlude the colour below independently
+        // of that colour. Capture references here, build the mask on first render.
+        let edges = (session.kind == FilterKind::EdgeSoftening).then(|| {
+            let overlays = self.layers[sel_idx + 1..]
+                .iter()
+                .filter(|l| {
+                    l.visible
+                        && l.opacity >= 1.0
+                        && !l.clipping_mask
+                        && l.blend_mode == BlendMode::Normal
+                })
+                .map(|l| self.ink_source(&l.pixels))
+                .collect();
+            Arc::new(EdgeSofteningPreview::new(Arc::clone(&orig), w, h).with_overlays(overlays))
+        });
         self.filter_backup = Some(LiveFilterBackup {
             layer_id,
+            edges,
             original_pixels: orig,
             original_overflow: orig_overflow,
             original_text: orig_text,
@@ -8399,18 +8437,14 @@ impl LiveDocument {
             return Err("未处于滤镜预览状态".to_string());
         };
         let layer_id = backup.layer_id.clone();
-        let orig = backup.original_pixels.clone();
-        let content_bbox = backup.original_content_bbox;
-        let w = self.width;
-        let h = self.height;
-
-        let (merged, updated_color_count) = compute_filter_full_preview(
-            &orig,
-            w,
-            h,
+        let (merged, updated_color_count) = compute_layer_filter_preview(
+            &backup.original_pixels,
+            self.width,
+            self.height,
             session,
-            content_bbox,
+            backup.original_content_bbox,
             self.selection_mask.as_deref().map(Vec::as_slice),
+            backup.edges.as_deref(),
         );
 
         let mut next_session = session.clone();
@@ -8478,26 +8512,16 @@ impl LiveDocument {
     /// Guarantee that the active filter layer contains the 100% full-resolution exact output
     /// for the latest parameters before `commit_filter` pushes the history entry.
     pub fn ensure_filter_full_res_before_commit(&mut self, expected_generation: u64) {
-        let needs_recompute = match self.filter_backup.as_ref() {
-            Some(b) => !(b.preview_is_full_res && b.applied_generation == expected_generation),
-            None => return,
+        let Some(backup) = self.filter_backup.as_ref() else {
+            return;
         };
-        if !needs_recompute {
+        if backup.preview_is_full_res && backup.applied_generation == expected_generation {
             return;
         }
-        let Some((layer_id, orig, content_bbox, session)) = self.filter_backup.as_ref().map(|b| {
-            (
-                b.layer_id.clone(),
-                b.original_pixels.clone(),
-                b.original_content_bbox,
-                b.session.clone(),
-            )
-        }) else {
-            return;
-        };
-        if filter_is_identity(&session) {
+        let layer_id = backup.layer_id.clone();
+        if filter_is_identity(&backup.session) {
             if let Some(idx) = self.layer_index(&layer_id) {
-                self.layers[idx].set_pixels_arc(orig);
+                self.layers[idx].set_pixels_arc(Arc::clone(&backup.original_pixels));
                 self.layers[idx].overflow = None;
                 self.layers[idx].thumb_dirty = true;
             }
@@ -8508,15 +8532,14 @@ impl LiveDocument {
             }
             return;
         }
-        let w = self.width;
-        let h = self.height;
-        let (merged, updated_color_count) = compute_filter_full_preview(
-            &orig,
-            w,
-            h,
-            &session,
-            content_bbox,
+        let (merged, updated_color_count) = compute_layer_filter_preview(
+            &backup.original_pixels,
+            self.width,
+            self.height,
+            &backup.session,
+            backup.original_content_bbox,
             self.selection_mask.as_deref().map(Vec::as_slice),
+            backup.edges.as_deref(),
         );
         if let Some(idx) = self.layer_index(&layer_id) {
             self.layers[idx].set_pixels_owned(merged);
@@ -8541,6 +8564,17 @@ impl LiveDocument {
             return false;
         };
         if let Some(idx) = self.layer_index(&backup.layer_id) {
+            if backup.session.kind == FilterKind::EdgeSoftening
+                && backup.session.edge_softening_level > 0
+                && self.selection_mask.is_none()
+            {
+                self.softened_layers
+                    .retain(|s| s.output.strong_count() != 0 && s.input.strong_count() != 0);
+                self.softened_layers.push(SoftenedLayer {
+                    output: Arc::downgrade(&self.layers[idx].pixels),
+                    input: Arc::downgrade(&self.ink_source(&backup.original_pixels)),
+                });
+            }
             self.layers[idx].overflow = None;
             self.layers[idx].text = None;
             self.layers[idx].text_box_size = None;
@@ -11110,6 +11144,29 @@ pub fn compute_filter_fast_preview(
     let upscaled = resample_argb_bilinear(&filtered_down, preview_w, preview_h, width, height);
     let merged = merge_filtered_with_selection(orig, upscaled, width, selection_mask);
     (merged, color_count)
+}
+
+/// Shared by the preview worker, synchronous preview, and immediate commit.
+pub(crate) fn compute_layer_filter_preview(
+    orig: &Arc<Vec<u32>>,
+    width: u32,
+    height: u32,
+    session: &FilterSessionState,
+    content_bbox: Option<(u32, u32, u32, u32)>,
+    selection_mask: Option<&[u8]>,
+    edges: Option<&EdgeSofteningPreview>,
+) -> (Vec<u32>, Option<i64>) {
+    if let Some(edges) = edges
+        .filter(|e| session.kind == FilterKind::EdgeSoftening && e.matches(orig, width, height))
+    {
+        let level = session.edge_softening_level.clamp(0, 9) as u32;
+        let filtered = edges.render(level);
+        return (
+            merge_filtered_with_selection(orig, filtered, width, selection_mask),
+            None,
+        );
+    }
+    compute_filter_full_preview(orig, width, height, session, content_bbox, selection_mask)
 }
 
 /// 100% full-resolution exact filter evaluation (with `content_bbox` acceleration for per-pixel filters).

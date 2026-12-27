@@ -6,7 +6,7 @@
 use super::{visible, Raster, AXES};
 #[cfg(not(target_family = "wasm"))]
 use rayon::prelude::*;
-const RADIUS: i32 = 18;
+pub(super) const RADIUS: i32 = 18;
 const FIXED: f32 = 65536.;
 
 #[derive(Clone, Copy, Default)]

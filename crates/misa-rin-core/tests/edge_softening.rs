@@ -297,3 +297,208 @@ fn preview_selection_commit_and_export_use_identical_native_pixels() {
         }
     });
 }
+
+fn cel_layers(doc: &mut misa_rin_core::document::LiveDocument) -> (usize, usize) {
+    use misa_rin_core::document::LiveLayer;
+    let (w, h) = (doc.width, doc.height);
+    let target = doc.selected_layer_index().unwrap();
+    let mut lines = LiveLayer::blank("轮廓", w, h);
+    let paint = doc.layers[target].pixels_mut();
+    let upper = lines.pixels_mut();
+    for i in 0..w * h {
+        let (x, y) = (i % w, i / w);
+        let cut = w / 5 + y / 4;
+        if x.abs_diff(cut) < 2 {
+            upper[i as usize] = 0xff38_4358;
+        } else {
+            paint[i as usize] = if x < cut {
+                0xffff_e2d0
+            } else if x < cut + 28 {
+                0xff4b_a47d
+            } else {
+                0xff29_667c
+            };
+        }
+    }
+    doc.layers.push(LiveLayer::blank("间隔", w, h));
+    doc.layers.push(lines);
+    doc.mark_changed(true);
+    (target, doc.layers.len() - 1)
+}
+
+#[test]
+fn only_visible_independent_ink_above_the_filter_target_guides_colour() {
+    use misa_rin_core::document::LiveDocument;
+    use misa_rin_protocol::misarin::BlendMode;
+    let (w, h) = (217, 139);
+    let mut doc = LiveDocument::new("上色", w, h, 0);
+    let (target, upper) = cel_layers(&mut doc);
+    let original = doc.layers[target].pixels.clone();
+    let ink = doc.layers[upper].pixels.clone();
+    let session = doc.begin_filter_session(FilterKind::EdgeSoftening).unwrap();
+    let plain = apply_filter_pixels(&original, w, h, &session);
+    assert!(plain.iter().any(|&p| p >> 24 != 255));
+    doc.cancel_filter();
+    for (visible, opacity, clipping, mode) in [
+        (false, 1., false, BlendMode::Normal),
+        (true, 0., false, BlendMode::Normal),
+        (true, 0.5, false, BlendMode::Normal),
+        (true, 1., true, BlendMode::Normal),
+        (true, 1., false, BlendMode::Multiply),
+        (true, 1., false, BlendMode::Normal),
+    ] {
+        let layer = &mut doc.layers[upper];
+        layer.visible = visible;
+        layer.opacity = opacity;
+        layer.clipping_mask = clipping;
+        layer.blend_mode = mode;
+        layer.locked = true;
+        doc.begin_filter(FilterKind::EdgeSoftening).unwrap();
+        let out = &doc.layers[target].pixels;
+        if visible
+            && opacity == 1.
+            && !clipping
+            && doc.layers[upper].blend_mode == BlendMode::Normal
+        {
+            assert!(out.iter().all(|&p| p >> 24 == 255));
+        } else {
+            assert!(**out == plain);
+        }
+        assert!(doc.layers[upper].pixels == ink);
+        assert!(doc.cancel_filter());
+        assert!(doc.layers[target].pixels == original);
+    }
+    doc.layers.swap(target, upper);
+    doc.begin_filter(FilterKind::EdgeSoftening).unwrap();
+    assert!(*doc.layers[upper].pixels == plain);
+}
+
+#[test]
+fn softening_ink_first_recovers_the_original_contact_until_an_edit() {
+    use misa_rin_core::document::LiveDocument;
+    let (w, h) = (211, 133);
+    let mut doc = LiveDocument::new("线稿", w, h, 0);
+    let (target, upper) = cel_layers(&mut doc);
+    let paint_id = doc.layers[target].id.clone();
+    let ink_id = doc.layers[upper].id.clone();
+    let paint = doc.layers[target].pixels.clone();
+    let apply = |doc: &mut LiveDocument, level| {
+        let mut session = doc.begin_filter_session(FilterKind::EdgeSoftening).unwrap();
+        session.edge_softening_level = level;
+        doc.preview_filter(&session).unwrap();
+    };
+    apply(&mut doc, 7);
+    let expected = doc.layers[target].pixels.clone();
+    doc.cancel_filter();
+    doc.set_single_selected_layer(ink_id);
+    apply(&mut doc, 9);
+    assert!(doc.commit_filter(8));
+    let softened = doc.layers[upper].pixels.clone();
+    assert!(softened.iter().any(|&p| (1..255).contains(&(p >> 24))));
+    doc.set_single_selected_layer(paint_id);
+    apply(&mut doc, 7);
+    assert!(doc.layers[target].pixels == expected);
+    assert!(doc.layers[upper].pixels == softened);
+    doc.cancel_filter();
+    // A pixel edit detaches the softened layer from its old coverage.
+    doc.layers[upper].pixels_mut().fill(0);
+    apply(&mut doc, 7);
+    let session = &doc.filter_backup.as_ref().unwrap().session;
+    assert!(*doc.layers[target].pixels == apply_filter_pixels(&paint, w, h, session));
+    assert!(doc.layers[target].pixels != expected);
+}
+
+#[test]
+fn layered_preview_early_commit_and_action_replay_use_the_same_selection() {
+    use misa_rin_core::{
+        actions::{CommandExecOutcome, execute_action_command},
+        document::merge_filtered_with_selection,
+    };
+    use serde_json::json;
+    let (w, h) = (577, 395);
+    with_canvas("layered", w, h, |engine| {
+        let shared = engine.shared_core();
+        let (original, expected, ink) = {
+            let mut guard = shared.lock().unwrap();
+            let doc = guard.active_doc_mut();
+            let (target, upper) = cel_layers(doc);
+            let original = doc.layers[target].pixels.clone();
+            let mut session = doc.begin_filter_session(FilterKind::EdgeSoftening).unwrap();
+            session.edge_softening_level = 6;
+            doc.preview_filter(&session).unwrap();
+            let full = doc.layers[target].pixels.to_vec();
+            assert!(full.iter().all(|&p| p >> 24 == 255));
+            doc.cancel_filter();
+            let mask = (0..w * h)
+                .map(|i| match (i / w) % 3 {
+                    0 => 255,
+                    1 => 128,
+                    _ => 0,
+                })
+                .collect::<Vec<_>>();
+            let expected = merge_filtered_with_selection(&original, full, w, Some(&mask));
+            doc.set_selection_mask_owned(Some(mask));
+            (original, expected, doc.layers[upper].pixels.clone())
+        };
+        engine.wake();
+        engine.begin_filter(FilterKind::EdgeSoftening).unwrap();
+        engine.set_filter_params(0., 0., 0., 6).unwrap();
+        let start = Instant::now();
+        while engine.state().filter_session.is_preview_pending {
+            engine.wake();
+            assert!(start.elapsed() < Duration::from_secs(10));
+            std::thread::yield_now();
+        }
+        assert!(pixels(engine) == expected);
+        engine.cancel_filter().unwrap();
+        assert!(pixels(engine) == *original);
+
+        engine.begin_filter(FilterKind::EdgeSoftening).unwrap();
+        for level in [9, 0, 1, 6] {
+            engine.set_filter_params(0., 0., 0., level).unwrap();
+        }
+        engine.commit_filter().unwrap();
+        assert!(pixels(engine) == expected);
+        engine.undo().unwrap();
+        assert!(pixels(engine) == *original);
+        engine.redo().unwrap();
+        assert!(pixels(engine) == expected);
+        engine.undo().unwrap();
+        let mut core = shared.lock().unwrap();
+        assert!(matches!(
+            execute_action_command(
+                &mut core,
+                "misarin.apply_filter_direct",
+                &json!({"kind":"EdgeSoftening","int_param":6}),
+                None
+            ),
+            CommandExecOutcome::Completed
+        ));
+        let doc = core.active_doc();
+        assert!(*doc.selected_layer().unwrap().pixels == expected);
+        assert!(doc.layers.last().unwrap().pixels == ink);
+    });
+}
+
+#[test]
+fn reopened_pencil_edges_protect_opaque_fill_without_undo_history() {
+    use misa_rin_core::document::LiveDocument;
+    let (w, h) = (211, 133);
+    for level in [1, 9] {
+        let mut doc = LiveDocument::new("重新打开", w, h, 0);
+        let (target, upper) = cel_layers(&mut doc);
+        doc.set_single_selected_layer(doc.layers[upper].id.clone());
+        let mut session = doc.begin_filter_session(FilterKind::EdgeSoftening).unwrap();
+        session.edge_softening_level = level;
+        doc.preview_filter(&session).unwrap();
+        assert!(doc.commit_filter(8));
+        let mut reopened = LiveDocument::from_project_document(doc.to_project_document());
+        let ink = reopened.layers[upper].pixels.clone();
+        assert!(ink.iter().any(|&p| (1..255).contains(&(p >> 24))));
+        reopened.set_single_selected_layer(reopened.layers[target].id.clone());
+        reopened.begin_filter(FilterKind::EdgeSoftening).unwrap();
+        let out = &reopened.layers[target].pixels;
+        assert!(out.iter().all(|&p| p >> 24 == 255));
+        assert!(reopened.layers[upper].pixels == ink);
+    }
+}

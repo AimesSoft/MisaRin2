@@ -99,7 +99,7 @@ use crate::{
         LAYER_THUMB_MAX_SIDE, LayerOverflowBuffer, LiveDocument, LiveLayer, LiveReferenceCard,
         NAV_THUMB_CHECKER_CELL, NAV_THUMB_MAX_SIDE, PendingTouchAction, PerspectivePenPreview,
         PressureSource, SelectionPreviewKind, SelectionPreviewOverlay, ShapePreviewOverlay,
-        blend_from_rin, blend_to_rin, compute_filter_full_preview, default_spray_settings,
+        blend_from_rin, blend_to_rin, compute_layer_filter_preview, default_spray_settings,
         expand_brush_dabs_with_symmetry, expand_spray_particles_with_symmetry,
         expand_stamp_points_with_symmetry, filter_is_identity, perspective_guide_eq,
         render_fallback_thumbnail_from_raw, sample_argb_raw_nearest, sample_rgba_raw_nearest,
@@ -2463,6 +2463,7 @@ impl BedrockBakeAsyncWorker {
 #[cfg(not(target_family = "wasm"))]
 struct FilterJob {
     doc_id: String,
+    edges: Option<Arc<EdgeSofteningPreview>>,
     layer_id: String,
     width: u32,
     height: u32,
@@ -2476,7 +2477,6 @@ struct FilterJob {
 #[cfg(not(target_family = "wasm"))]
 struct FilterWorkerState {
     latest: Option<FilterJob>,
-    edges: Option<Arc<EdgeSofteningPreview>>,
     shutdown: bool,
     core: Weak<Mutex<CoreState>>,
 }
@@ -2496,7 +2496,6 @@ impl FilterAsyncWorker {
         let worker = Arc::new(Self {
             state: Mutex::new(FilterWorkerState {
                 latest: None,
-                edges: None,
                 shutdown: false,
                 core: Weak::new(),
             }),
@@ -2508,7 +2507,7 @@ impl FilterAsyncWorker {
             .name("misarin-filter-worker".into())
             .spawn(move || {
                 loop {
-                    let (job, core_arc, edges) = {
+                    let (job, core_arc) = {
                         let mut guard =
                             bg.state.lock().unwrap_or_else(|poison| poison.into_inner());
                         loop {
@@ -2516,20 +2515,7 @@ impl FilterAsyncWorker {
                                 return;
                             }
                             if let Some(job) = guard.latest.take() {
-                                // Reuse only this session's immutable original. Actual
-                                // reconstruction runs after releasing the worker lock.
-                                if job.session.kind != FilterKind::EdgeSoftening {
-                                    guard.edges = None;
-                                } else if guard.edges.as_ref().is_none_or(|e| {
-                                    !e.matches(&job.original_pixels, job.width, job.height)
-                                }) {
-                                    guard.edges = Some(Arc::new(EdgeSofteningPreview::new(
-                                        Arc::clone(&job.original_pixels),
-                                        job.width,
-                                        job.height,
-                                    )));
-                                }
-                                break (job, guard.core.upgrade(), guard.edges.clone());
+                                break (job, guard.core.upgrade());
                             }
                             guard = bg
                                 .cv
@@ -2625,26 +2611,15 @@ impl FilterAsyncWorker {
 
                     // Stage 2 (or single-stage for per-pixel / small canvas filters):
                     // 100% full-resolution exact computation.
-                    let mask = job.selection_mask.as_deref().map(Vec::as_slice);
-                    let (full_pixels, full_colors) = if let Some(edges) = edges {
-                        let level = job.session.edge_softening_level.clamp(0, 9) as u32;
-                        let pixels = crate::document::merge_filtered_with_selection(
-                            &job.original_pixels,
-                            edges.render(level),
-                            job.width,
-                            mask,
-                        );
-                        (pixels, None)
-                    } else {
-                        compute_filter_full_preview(
-                            &job.original_pixels,
-                            job.width,
-                            job.height,
-                            &job.session,
-                            job.content_bbox,
-                            mask,
-                        )
-                    };
+                    let (full_pixels, full_colors) = compute_layer_filter_preview(
+                        &job.original_pixels,
+                        job.width,
+                        job.height,
+                        &job.session,
+                        job.content_bbox,
+                        job.selection_mask.as_deref().map(Vec::as_slice),
+                        job.edges.as_deref(),
+                    );
                     if bg.generation.load(Ordering::Acquire) != job.generation {
                         continue;
                     }
@@ -2705,7 +2680,6 @@ impl FilterAsyncWorker {
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner());
             guard.latest = None;
-            guard.edges = None;
         }
         self.cv.notify_one();
         next
@@ -2720,7 +2694,6 @@ impl FilterAsyncWorker {
                 .unwrap_or_else(|poison| poison.into_inner());
             guard.shutdown = true;
             guard.latest = None;
-            guard.edges = None;
         }
         self.cv.notify_one();
     }
@@ -8881,50 +8854,24 @@ impl CoreState {
         let next_gen = self.filter_generation.fetch_add(1, Ordering::AcqRel) + 1;
         #[cfg(target_family = "wasm")]
         {
-            let (
-                doc_id,
-                layer_id,
-                width,
-                height,
-                original_pixels,
-                selection_mask,
-                content_bbox,
-                session,
-            ) = {
-                let doc = self.active_doc();
-                let Some(backup) = doc.filter_backup.as_ref() else {
-                    return;
-                };
-                (
-                    doc.id.clone(),
-                    backup.layer_id.clone(),
-                    doc.width,
-                    doc.height,
-                    Arc::clone(&backup.original_pixels),
-                    doc.selection_mask.clone(),
-                    backup.original_content_bbox,
-                    backup.session.clone(),
-                )
+            let doc = self.active_doc();
+            let Some(backup) = doc.filter_backup.as_ref() else {
+                return;
             };
-            let (full_pixels, full_colors) = compute_filter_full_preview(
-                &original_pixels,
-                width,
-                height,
-                &session,
-                content_bbox,
-                selection_mask.as_deref().map(Vec::as_slice),
+            let layer_id = backup.layer_id.clone();
+            let (full_pixels, full_colors) = compute_layer_filter_preview(
+                &backup.original_pixels,
+                doc.width,
+                doc.height,
+                &backup.session,
+                backup.original_content_bbox,
+                doc.selection_mask.as_deref().map(Vec::as_slice),
+                backup.edges.as_deref(),
             );
-            if let Some(doc) = self.documents.iter_mut().find(|d| d.id == doc_id) {
-                if doc.apply_async_filter_preview(
-                    &layer_id,
-                    full_pixels,
-                    full_colors,
-                    next_gen,
-                    true,
-                ) {
-                    self.bridge_mutated = true;
-                    crate::native_bridge::bump_revision();
-                }
+            let doc = self.active_doc_mut();
+            if doc.apply_async_filter_preview(&layer_id, full_pixels, full_colors, next_gen, true) {
+                self.bridge_mutated = true;
+                crate::native_bridge::bump_revision();
             }
         }
         #[cfg(not(target_family = "wasm"))]
@@ -8934,6 +8881,7 @@ impl CoreState {
                 return;
             };
             let job = FilterJob {
+                edges: backup.edges.clone(),
                 doc_id: doc.id.clone(),
                 layer_id: backup.layer_id.clone(),
                 width: doc.width,

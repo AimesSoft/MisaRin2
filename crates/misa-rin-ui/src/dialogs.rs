@@ -6,7 +6,6 @@
 //! and Floating Palette Manager.
 
 use crate::AppWindows;
-use crate::palette_grid::{palette_card_grid, palette_card_grid_props};
 use crate::actions_dialogs::*;
 use crate::anime_pose_ui::*;
 use crate::dialogs_3d::*;
@@ -14,6 +13,7 @@ use crate::dialogs_project::*;
 use crate::handref_ui::*;
 use crate::new_canvas_dialog::*;
 use crate::onboarding::*;
+use crate::palette_grid::{palette_card_grid, palette_card_grid_props};
 use crate::plugin_ui::*;
 use crate::preferences_ui::*;
 use crate::state::StudioDraft;

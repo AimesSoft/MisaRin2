@@ -10,7 +10,7 @@ use crate::state::StudioDraft;
 use bern::prelude::*;
 use misa_rin_protocol::misarin::{
     self, CanvasTool, DialogKind, PerspectiveMode, SelectionShape, ShapeVariant, StrokeSliderRange,
-    SymmetryMode, WorkspaceLayout,
+    SymmetryMode, TouchActionBarMode, WorkspaceLayout,
 };
 
 /// Pure-Bern precision scale track (102×6) for normalized `f64` position (`0.0..=100.0`).
@@ -394,6 +394,7 @@ pub fn document_global_actions(app: misarin::Client, bar_height: f64) -> impl Vi
                     label: tr! { "zh-Hans" => "撤销", "zh-Hant" => "還原", "en" => "Undo", "ja" => "取り消す", "ko" => "실행 취소" },
                     height: 24,
                     enabled: app.can_undo,
+                    repeat: window.touch || app.touch_assist.bar_mode == TouchActionBarMode::Always,
                     variant: topbar_doc_action,
                 ) {
                     Label(
@@ -425,6 +426,7 @@ pub fn document_global_actions(app: misarin::Client, bar_height: f64) -> impl Vi
                     label: tr! { "zh-Hans" => "重做", "zh-Hant" => "重做", "en" => "Redo", "ja" => "やり直す", "ko" => "다시 실행" },
                     height: 24,
                     enabled: app.can_redo,
+                    repeat: window.touch || app.touch_assist.bar_mode == TouchActionBarMode::Always,
                     variant: topbar_doc_action,
                 ) {
                     Label(

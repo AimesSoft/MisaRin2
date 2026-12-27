@@ -9,7 +9,7 @@ use crate::plugin_ui::*;
 use crate::state::{AnimePoseHandTarget, AnimePoseTab, StudioDraft};
 use bern::prelude::*;
 use misa_rin_protocol::misarin::{
-    self, AnimePoseCameraPreset, AnimePoseLightingPreset, AnimePoseRenderMode,
+    self, AnimePoseCameraPreset, AnimePoseLightingPreset, AnimePoseRenderMode, TouchActionBarMode,
 };
 
 #[component]
@@ -76,6 +76,7 @@ pub fn anime_pose_studio_modal(app: misarin::Client, #[session] draft: StudioDra
                             id: ap_undo_pose,
                             label: tr! { "zh-Hans" => "撤销", "zh-Hant" => "復原", "en" => "Undo", "ja" => "元に戻す", "ko" => "실행 취소" },
                             enabled: app.anime_pose.can_undo_pose,
+                            repeat: window.touch || app.touch_assist.bar_mode == TouchActionBarMode::Always,
                             variant: sharp_btn,
                         ) {
                             Text(content: tr! { "zh-Hans" => "撤销", "zh-Hant" => "復原", "en" => "Undo", "ja" => "元に戻す", "ko" => "실행 취소" }, font_size: 12, lines: 1)
@@ -84,6 +85,7 @@ pub fn anime_pose_studio_modal(app: misarin::Client, #[session] draft: StudioDra
                             id: ap_redo_pose,
                             label: tr! { "zh-Hans" => "重做", "zh-Hant" => "重做", "en" => "Redo", "ja" => "やり直し", "ko" => "다시 실행" },
                             enabled: app.anime_pose.can_redo_pose,
+                            repeat: window.touch || app.touch_assist.bar_mode == TouchActionBarMode::Always,
                             variant: sharp_btn,
                         ) {
                             Text(content: tr! { "zh-Hans" => "重做", "zh-Hant" => "重做", "en" => "Redo", "ja" => "やり直し", "ko" => "다시 실행" }, font_size: 12, lines: 1)

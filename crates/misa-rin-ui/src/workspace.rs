@@ -21,7 +21,9 @@ use crate::state::{
 };
 use crate::tool_bar::*;
 use bern::prelude::*;
-use misa_rin_protocol::misarin::{self, BedrockModelKind, CanvasTool, DialogKind, WorkspaceLayout};
+use misa_rin_protocol::misarin::{
+    self, BedrockModelKind, CanvasTool, DialogKind, TouchActionBarMode, WorkspaceLayout,
+};
 
 #[component]
 pub fn studio_workspace(
@@ -674,6 +676,7 @@ pub fn phone_workspace(
                                 prominence: plain,
                                 variant: sharp_tool,
                                 enabled: app.can_undo,
+                                repeat: window.touch || app.touch_assist.bar_mode == TouchActionBarMode::Always,
                                 label: tr! { "zh-Hans" => "撤销", "zh-Hant" => "還原", "en" => "Undo", "ja" => "取り消す", "ko" => "실행 취소" },
                             ) => app.undo()
                         }
@@ -702,6 +705,7 @@ pub fn phone_workspace(
                                 prominence: plain,
                                 variant: sharp_tool,
                                 enabled: app.can_redo,
+                                repeat: window.touch || app.touch_assist.bar_mode == TouchActionBarMode::Always,
                                 label: tr! { "zh-Hans" => "重做", "zh-Hant" => "重做", "en" => "Redo", "ja" => "やり直す", "ko" => "다시 실행" },
                             ) => app.redo()
                         }

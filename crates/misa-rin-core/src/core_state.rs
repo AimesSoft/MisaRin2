@@ -9754,7 +9754,7 @@ impl CoreState {
 
         // Start stroke capture ONLY after `pointer_down_impl` confirmed an active drawing stroke
         // (avoids false captures during Free Transform, perspective handle drags, 3D camera/gizmo
-        // drags, locked/text layer rejections, deferred touch taps, or out-of-selection clicks).
+        // drags, locked/text layer rejections, or deferred touch taps).
         if kind == POINTER_DOWN
             && changed
             && !has_pending_touch
@@ -10526,7 +10526,12 @@ impl CoreState {
         if self.guard_active_scene3d_missing() || self.guard_active_scene3d_sublayer_locked() {
             return true;
         }
-        if !self.active_doc().is_point_inside_selection(pos) {
+        let fx = pos.x.round() as i32;
+        let fy = pos.y.round() as i32;
+        if !self
+            .active_doc()
+            .is_point_inside_selection(Point2::new(fx as f64, fy as f64))
+        {
             return false;
         }
         let tol = self.prefs.bucket_tolerance as i32;
@@ -10536,8 +10541,6 @@ impl CoreState {
         let contiguous = self.prefs.bucket_contiguous;
         let swallow = self.prefs.bucket_swallow_color_line;
         let swallow_mode = swallow_mode_from_pref(self.prefs.bucket_swallow_color_line_mode);
-        let fx = pos.x.round() as i32;
-        let fy = pos.y.round() as i32;
         let filled = self.active_doc_mut().apply_bucket_fill(
             fx,
             fy,
@@ -10648,9 +10651,6 @@ impl CoreState {
         }
         if self.guard_active_scene3d_missing() || self.guard_active_scene3d_sublayer_locked() {
             return true;
-        }
-        if !self.active_doc().is_point_inside_selection(pos) {
-            return false;
         }
         let existing_anchor = self
             .active_doc()
@@ -10903,9 +10903,6 @@ impl CoreState {
             .active_doc_mut()
             .perspective
             .snap_stroke_point(pos, None);
-        if !self.active_doc().is_point_inside_selection(snapped) {
-            return false;
-        }
         let base_r = (self.prefs.pen_stroke_width * 0.5).max(0.5);
         let sim_p =
             self.appearance_tuning.feature_virtual_pressure && self.prefs.simulate_pen_pressure;
@@ -11793,9 +11790,6 @@ impl CoreState {
                     .active_doc_mut()
                     .perspective
                     .snap_stroke_point(pos, current_anchor);
-                if !self.active_doc().is_point_inside_selection(snapped) {
-                    return false;
-                }
                 let base_r = (self.prefs.pen_stroke_width * 0.5).max(0.5);
                 // 2nd+ press: begin bending quadratic Bézier segment from anchor -> snapped.
                 let start = current_anchor.unwrap();
@@ -12292,9 +12286,6 @@ impl CoreState {
                 {
                     return true;
                 }
-                if !self.active_doc().is_point_inside_selection(pos) {
-                    return false;
-                }
                 self.active_doc_mut().perspective.reset_lock();
                 let variant = self.shape_variant.clone();
                 let filled = self.prefs.shape_tool_fill_enabled;
@@ -12379,9 +12370,6 @@ impl CoreState {
                         .active_doc()
                         .layer_index(&layer_id)
                         .is_some_and(|i| self.active_doc().layers[i].scene_3d.is_some());
-                    if !self.active_doc().is_point_inside_selection(pos) {
-                        return false;
-                    }
 
                     (layer_id, is_3d_layer)
                 };

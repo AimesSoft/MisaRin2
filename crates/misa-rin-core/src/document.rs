@@ -1182,6 +1182,7 @@ struct ThreeTierCompositeCache {
 struct SelectionCache {
     state_dirty: bool,
     polygons_dirty: bool,
+    mask_key: (usize, usize, usize),
     state: SelectionState,
     polygons: Vec<Vec<[u32; 2]>>,
 }
@@ -1191,6 +1192,7 @@ impl Default for SelectionCache {
         Self {
             state_dirty: true,
             polygons_dirty: true,
+            mask_key: (0, 0, 0),
             state: SelectionState {
                 has_selection: false,
                 bounds_x: 0,
@@ -1199,6 +1201,20 @@ impl Default for SelectionCache {
                 bounds_h: 0,
             },
             polygons: Vec::new(),
+        }
+    }
+}
+
+impl SelectionCache {
+    #[inline]
+    fn sync_mask_key(&mut self, selection_mask: Option<&Arc<Vec<u8>>>) {
+        let key = selection_mask.map_or((0, 0, 0), |m| {
+            (Arc::as_ptr(m) as usize, m.as_ptr() as usize, m.len())
+        });
+        if self.mask_key != key {
+            self.mask_key = key;
+            self.state_dirty = true;
+            self.polygons_dirty = true;
         }
     }
 }
@@ -5511,6 +5527,123 @@ impl LiveDocument {
     // Pixel Painting Helpers (calling misa-rin-engine CPU brush / spray / bucket)
     // -------------------------------------------------------------------------
 
+    /// Return the active selection mask and its cached bounding rectangle `[x0, x1) × [y0, y1)`
+    /// when a non-empty selection is active, `Some(None)` when a selection mask exists but has no
+    /// selected pixels, or `None` when no selection is active.
+    fn active_selection_clip_info(&self) -> Option<Option<(&[u8], (i32, i32, i32, i32))>> {
+        let mask = self.selection_mask.as_deref()?;
+        let canvas_len = (self.width as usize).saturating_mul(self.height as usize);
+        if mask.len() < canvas_len {
+            return Some(None);
+        }
+        let state = self.selection_state();
+        if !state.has_selection {
+            return Some(None);
+        }
+        let w = self.width as i32;
+        let h = self.height as i32;
+        let sx0 = (state.bounds_x as i32).clamp(0, w);
+        let sy0 = (state.bounds_y as i32).clamp(0, h);
+        let sx1 = ((state.bounds_x + state.bounds_w) as i32).clamp(0, w);
+        let sy1 = ((state.bounds_y + state.bounds_h) as i32).clamp(0, h);
+        if sx0 >= sx1 || sy0 >= sy1 {
+            return Some(None);
+        }
+        Some(Some((mask.as_slice(), (sx0, sy0, sx1, sy1))))
+    }
+
+    /// Clip `[rx0, rx1) × [ry0, ry1)` against `selection_mask` (when active) and return the
+    /// tightened bounding rect containing at least one selected pixel (`mask[i] != 0`), or `None`
+    /// if no pixel inside the rect is selected.
+    fn clip_rect_to_selection_info(
+        canvas_w: usize,
+        canvas_h: usize,
+        sel_info: Option<Option<(&[u8], (i32, i32, i32, i32))>>,
+        rx0: i32,
+        ry0: i32,
+        rx1: i32,
+        ry1: i32,
+        existing_union: Option<(i32, i32, i32, i32)>,
+    ) -> Option<(i32, i32, i32, i32)> {
+        let w = canvas_w as i32;
+        let h = canvas_h as i32;
+        let cx0 = rx0.clamp(0, w);
+        let cy0 = ry0.clamp(0, h);
+        let cx1 = rx1.clamp(0, w);
+        let cy1 = ry1.clamp(0, h);
+        if cx0 >= cx1 || cy0 >= cy1 {
+            return None;
+        }
+        let Some(active) = sel_info else {
+            return Some((cx0, cy0, cx1, cy1));
+        };
+        let Some((mask, (sx0, sy0, sx1, sy1))) = active else {
+            return None;
+        };
+        let ix0 = cx0.max(sx0);
+        let iy0 = cy0.max(sy0);
+        let ix1 = cx1.min(sx1);
+        let iy1 = cy1.min(sy1);
+        if ix0 >= ix1 || iy0 >= iy1 {
+            return None;
+        }
+        if let Some((ux0, uy0, ux1, uy1)) = existing_union
+            && ix0 >= ux0
+            && iy0 >= uy0
+            && ix1 <= ux1
+            && iy1 <= uy1
+        {
+            return Some((ux0, uy0, ux1, uy1));
+        }
+        let mut min_x = ix1;
+        let mut min_y = iy1;
+        let mut max_x = ix0;
+        let mut max_y = iy0;
+        let mut any = false;
+        for y in (iy0 as usize)..(iy1 as usize) {
+            let row = &mask[y * canvas_w + (ix0 as usize)..y * canvas_w + (ix1 as usize)];
+            if let Some(first) = row.iter().position(|&b| b != 0) {
+                let last = row.iter().rposition(|&b| b != 0).unwrap_or(first);
+                let gx0 = ix0 + first as i32;
+                let gx1 = ix0 + last as i32 + 1;
+                if !any {
+                    min_y = y as i32;
+                    min_x = gx0;
+                    max_x = gx1;
+                    any = true;
+                } else {
+                    if gx0 < min_x {
+                        min_x = gx0;
+                    }
+                    if gx1 > max_x {
+                        max_x = gx1;
+                    }
+                }
+                max_y = y as i32 + 1;
+            }
+        }
+        any.then_some((min_x, min_y, max_x, max_y))
+    }
+
+    fn clip_rect_to_active_selection(
+        &self,
+        rx0: i32,
+        ry0: i32,
+        rx1: i32,
+        ry1: i32,
+    ) -> Option<(i32, i32, i32, i32)> {
+        Self::clip_rect_to_selection_info(
+            self.width as usize,
+            self.height as usize,
+            self.active_selection_clip_info(),
+            rx0,
+            ry0,
+            rx1,
+            ry1,
+            None,
+        )
+    }
+
     pub fn draw_brush_stamp(
         &mut self,
         layer_id: &str,
@@ -5800,8 +5933,13 @@ impl LiveDocument {
         let w = self.width;
         let h = self.height;
         let softness = params.softness();
+        let sel_info = match surface {
+            BrushSurface::Selection => None,
+            BrushSurface::Layer(_) => self.active_selection_clip_info(),
+        };
 
-        let mut clipped_rect: Option<(i32, i32, i32, i32)> = None;
+        let mut canvas_rect: Option<(i32, i32, i32, i32)> = None;
+        let mut write_rect: Option<(i32, i32, i32, i32)> = None;
         for d in dabs {
             if !d.x.is_finite() || !d.y.is_finite() || !d.diameter.is_finite() || d.diameter <= 0.0
             {
@@ -5821,16 +5959,34 @@ impl LiveDocument {
             else {
                 continue;
             };
-            clipped_rect = Some(match clipped_rect {
+            canvas_rect = Some(match canvas_rect {
                 Some((rx0, ry0, rx1, ry1)) => {
                     (rx0.min(px0), ry0.min(py0), rx1.max(px1), ry1.max(py1))
                 }
                 None => (px0, py0, px1, py1),
             });
+            if let Some((sx0, sy0, sx1, sy1)) = Self::clip_rect_to_selection_info(
+                w as usize,
+                h as usize,
+                sel_info,
+                px0,
+                py0,
+                px1,
+                py1,
+                write_rect,
+            ) {
+                write_rect = Some(match write_rect {
+                    Some((ux0, uy0, ux1, uy1)) => {
+                        (ux0.min(sx0), uy0.min(sy0), ux1.max(sx1), uy1.max(sy1))
+                    }
+                    None => (sx0, sy0, sx1, sy1),
+                });
+            }
         }
-        let Some((rx0, ry0, rx1, ry1)) = clipped_rect else {
+        let Some((ux0, uy0, ux1, uy1)) = write_rect else {
             return false;
         };
+        let (rx0, ry0, rx1, ry1) = canvas_rect.unwrap_or((ux0, uy0, ux1, uy1));
         let effective_erase = erase || params.is_eraser;
         self.update_brush_target(layer_id);
         let alpha_lock = surface.layer(&self.layers).is_some_and(|l| l.alpha_lock);
@@ -5849,7 +6005,7 @@ impl LiveDocument {
             assets,
             (!extra_mask_slices.is_empty()).then_some(extra_mask_slices.as_slice()),
         );
-        self.record_tile_undo_rect(layer_id, rx0, ry0, rx1, ry1);
+        self.record_tile_undo_rect(layer_id, ux0, uy0, ux1, uy1);
 
         let overlay_backdrop = if params.smudge_enabled && !effective_erase && params.smudge_overlay
         {
@@ -5996,7 +6152,7 @@ impl LiveDocument {
                 )
             };
         let BrushSurface::Layer(idx) = surface else {
-            self.sync_selection_brush((rx0, ry0, rx1, ry1));
+            self.sync_selection_brush((ux0, uy0, ux1, uy1));
             return ok;
         };
         self.layers[idx].overflow = None;
@@ -6006,9 +6162,9 @@ impl LiveDocument {
             && ((color_argb >> 24) != 0 || params.smudge_enabled)
             && params.opacity > 0.0
         {
-            self.layers[idx].expand_content_bbox(rx0, ry0, rx1, ry1, w, h);
+            self.layers[idx].expand_content_bbox(ux0, uy0, ux1, uy1, w, h);
         }
-        self.mark_layer_changed_rect(layer_id, rx0, ry0, rx1, ry1, true);
+        self.mark_layer_changed_rect(layer_id, ux0, uy0, ux1, uy1, true);
         ok
     }
 
@@ -6059,6 +6215,10 @@ impl LiveDocument {
         let w = self.width;
         let h = self.height;
         let softness = params.softness();
+        let sel_info = match surface {
+            BrushSurface::Selection => None,
+            BrushSurface::Layer(_) => self.active_selection_clip_info(),
+        };
 
         let mut clipped_rect: Option<(i32, i32, i32, i32)> = None;
         for p in points {
@@ -6073,11 +6233,23 @@ impl LiveDocument {
             else {
                 continue;
             };
+            let Some((sx0, sy0, sx1, sy1)) = Self::clip_rect_to_selection_info(
+                w as usize,
+                h as usize,
+                sel_info,
+                px0,
+                py0,
+                px1,
+                py1,
+                clipped_rect,
+            ) else {
+                continue;
+            };
             clipped_rect = Some(match clipped_rect {
                 Some((rx0, ry0, rx1, ry1)) => {
-                    (rx0.min(px0), ry0.min(py0), rx1.max(px1), ry1.max(py1))
+                    (rx0.min(sx0), ry0.min(sy0), rx1.max(sx1), ry1.max(sy1))
                 }
-                None => (px0, py0, px1, py1),
+                None => (sx0, sy0, sx1, sy1),
             });
         }
         let Some((rx0, ry0, rx1, ry1)) = clipped_rect else {
@@ -6238,6 +6410,10 @@ impl LiveDocument {
             return false;
         }
         let softness = params.softness();
+        let sel_info = match surface {
+            BrushSurface::Selection => None,
+            BrushSurface::Layer(_) => self.active_selection_clip_info(),
+        };
         let mut clipped_rect: Option<(i32, i32, i32, i32)> = None;
         for p in points {
             if !p.x.is_finite() || !p.y.is_finite() || !p.radius.is_finite() || p.radius <= 0.0 {
@@ -6251,11 +6427,23 @@ impl LiveDocument {
             else {
                 continue;
             };
+            let Some((sx0, sy0, sx1, sy1)) = Self::clip_rect_to_selection_info(
+                w as usize,
+                h as usize,
+                sel_info,
+                px0,
+                py0,
+                px1,
+                py1,
+                clipped_rect,
+            ) else {
+                continue;
+            };
             clipped_rect = Some(match clipped_rect {
                 Some((rx0, ry0, rx1, ry1)) => {
-                    (rx0.min(px0), ry0.min(py0), rx1.max(px1), ry1.max(py1))
+                    (rx0.min(sx0), ry0.min(sy0), rx1.max(sx1), ry1.max(sy1))
                 }
-                None => (px0, py0, px1, py1),
+                None => (sx0, sy0, sx1, sy1),
             });
         }
         let Some((rx0, ry0, rx1, ry1)) = clipped_rect else {
@@ -6582,6 +6770,7 @@ impl LiveDocument {
         let soft = softness.clamp(0.0, 1.0);
         let w = self.width;
         let h = self.height;
+        let sel_info = self.active_selection_clip_info();
         let mut clipped_rect: Option<(i32, i32, i32, i32)> = None;
         for chunk in points.chunks_exact(4) {
             let (px, py, raw_r) = (chunk[0], chunk[1], chunk[2]);
@@ -6594,11 +6783,23 @@ impl LiveDocument {
                 else {
                     continue;
                 };
+                let Some((sx0, sy0, sx1, sy1)) = Self::clip_rect_to_selection_info(
+                    w as usize,
+                    h as usize,
+                    sel_info,
+                    px0,
+                    py0,
+                    px1,
+                    py1,
+                    clipped_rect,
+                ) else {
+                    continue;
+                };
                 clipped_rect = Some(match clipped_rect {
                     Some((rx0, ry0, rx1, ry1)) => {
-                        (rx0.min(px0), ry0.min(py0), rx1.max(px1), ry1.max(py1))
+                        (rx0.min(sx0), ry0.min(sy0), rx1.max(sx1), ry1.max(sy1))
                     }
-                    None => (px0, py0, px1, py1),
+                    None => (sx0, sy0, sx1, sy1),
                 });
             }
         }
@@ -6650,14 +6851,20 @@ impl LiveDocument {
             return false;
         }
 
-        let min_x = ((curr.x - r).floor() as i32).max(0);
-        let max_x = ((curr.x + r).ceil() as i32).min(w - 1);
-        let min_y = ((curr.y - r).floor() as i32).max(0);
-        let max_y = ((curr.y + r).ceil() as i32).min(h - 1);
-        if min_x > max_x || min_y > max_y {
+        let raw_min_x = ((curr.x - r).floor() as i32).max(0);
+        let raw_max_x = ((curr.x + r).ceil() as i32).min(w - 1);
+        let raw_min_y = ((curr.y - r).floor() as i32).max(0);
+        let raw_max_y = ((curr.y + r).ceil() as i32).min(h - 1);
+        if raw_min_x > raw_max_x || raw_min_y > raw_max_y {
             return false;
         }
-        self.record_tile_undo_rect(layer_id, min_x, min_y, max_x + 1, max_y + 1);
+        let Some((ux0, uy0, ux1, uy1)) =
+            self.clip_rect_to_active_selection(raw_min_x, raw_min_y, raw_max_x + 1, raw_max_y + 1)
+        else {
+            return false;
+        };
+        let (min_x, min_y, max_x, max_y) = (ux0, uy0, ux1 - 1, uy1 - 1);
+        self.record_tile_undo_rect(layer_id, ux0, uy0, ux1, uy1);
         let selection = self.selection_mask.as_deref();
 
         // Copy only the localized source patch needed for sampling instead of cloning the full layer.
@@ -6718,7 +6925,7 @@ impl LiveDocument {
         }
         self.layers[idx].overflow = None;
         self.layers[idx].thumb_dirty = true;
-        self.mark_layer_changed_rect(layer_id, min_x - 2, min_y - 2, max_x + 3, max_y + 3, true);
+        self.mark_layer_changed_rect(layer_id, ux0, uy0, ux1, uy1, true);
         true
     }
 
@@ -6752,14 +6959,20 @@ impl LiveDocument {
             return false;
         }
 
-        let min_x = ((curr.x - r).floor() as i32).max(0);
-        let max_x = ((curr.x + r).ceil() as i32).min(w - 1);
-        let min_y = ((curr.y - r).floor() as i32).max(0);
-        let max_y = ((curr.y + r).ceil() as i32).min(h - 1);
-        if min_x > max_x || min_y > max_y {
+        let raw_min_x = ((curr.x - r).floor() as i32).max(0);
+        let raw_max_x = ((curr.x + r).ceil() as i32).min(w - 1);
+        let raw_min_y = ((curr.y - r).floor() as i32).max(0);
+        let raw_max_y = ((curr.y + r).ceil() as i32).min(h - 1);
+        if raw_min_x > raw_max_x || raw_min_y > raw_max_y {
             return false;
         }
-        self.record_tile_undo_rect(layer_id, min_x, min_y, max_x + 1, max_y + 1);
+        let Some((ux0, uy0, ux1, uy1)) =
+            self.clip_rect_to_active_selection(raw_min_x, raw_min_y, raw_max_x + 1, raw_max_y + 1)
+        else {
+            return false;
+        };
+        let (min_x, min_y, max_x, max_y) = (ux0, uy0, ux1 - 1, uy1 - 1);
+        self.record_tile_undo_rect(layer_id, ux0, uy0, ux1, uy1);
         let selection = self.selection_mask.as_deref();
 
         // Copy only the localized source patch needed for bilinear sampling.
@@ -6828,7 +7041,7 @@ impl LiveDocument {
         }
         self.layers[idx].overflow = None;
         self.layers[idx].thumb_dirty = true;
-        self.mark_layer_changed_rect(layer_id, min_x - 2, min_y - 2, max_x + 3, max_y + 3, true);
+        self.mark_layer_changed_rect(layer_id, ux0, uy0, ux1, uy1, true);
         true
     }
 
@@ -7296,15 +7509,27 @@ impl LiveDocument {
                     verts.push(p.y as f32);
                 }
                 if let Some(idx) = self.layer_index(&layer_id) {
-                    if !is_3d_layer && min_x <= max_x && min_y <= max_y {
-                        let pad = (stroke_width * 0.5).ceil() as i32 + 4;
-                        self.record_tile_undo_rect(
-                            &layer_id,
+                    let pad = (stroke_width * 0.5).ceil() as i32 + 4;
+                    let clipped = if min_x <= max_x && min_y <= max_y {
+                        self.clip_rect_to_active_selection(
                             min_x.floor() as i32 - pad,
                             min_y.floor() as i32 - pad,
                             max_x.ceil() as i32 + pad + 1,
                             max_y.ceil() as i32 + pad + 1,
-                        );
+                        )
+                    } else {
+                        None
+                    };
+                    let Some((ux0, uy0, ux1, uy1)) = clipped else {
+                        if is_3d_layer {
+                            self.cancel_3d_stroke_proxy(&layer_id);
+                        } else {
+                            self.tile_undo_recorder = None;
+                        }
+                        return false;
+                    };
+                    if !is_3d_layer {
+                        self.record_tile_undo_rect(&layer_id, ux0, uy0, ux1, uy1);
                     }
                     let w = self.width;
                     let h = self.height;
@@ -7342,7 +7567,7 @@ impl LiveDocument {
                     self.layers[idx].thumb_dirty = true;
                     if ok {
                         let _ = self.commit_tile_undo(history_limit);
-                        self.mark_active_layer_changed(true);
+                        self.mark_layer_changed_rect(&layer_id, ux0, uy0, ux1, uy1, true);
                     } else {
                         self.tile_undo_recorder = None;
                     }
@@ -7378,12 +7603,16 @@ impl LiveDocument {
                 &mut residual,
             );
         }
-        self.draw_brush_points_with_hollow(&layer_id, &batch, color_argb, params, erase, None);
+        let drew = self.draw_brush_points_with_hollow(&layer_id, &batch, color_argb, params, erase, None);
         if is_3d_layer {
-            return self.commit_3d_stroke_proxy(&layer_id, None, history_limit);
+            if drew {
+                return self.commit_3d_stroke_proxy(&layer_id, None, history_limit);
+            } else {
+                self.cancel_3d_stroke_proxy(&layer_id);
+                return false;
+            }
         }
-        let _ = self.commit_tile_undo(history_limit);
-        true
+        self.commit_tile_undo(history_limit) && drew
     }
 
     /// Stroke the active CurvePenPath onto the selected layer.
@@ -7461,13 +7690,17 @@ impl LiveDocument {
                 &mut residual,
             );
         }
-        self.draw_brush_points_with_hollow(&layer_id, &batch, color_argb, params, erase, None);
+        let drew = self.draw_brush_points_with_hollow(&layer_id, &batch, color_argb, params, erase, None);
         self.curve_pen.clear();
         if is_3d_layer {
-            return self.commit_3d_stroke_proxy(&layer_id, None, history_limit);
+            if drew {
+                return self.commit_3d_stroke_proxy(&layer_id, None, history_limit);
+            } else {
+                self.cancel_3d_stroke_proxy(&layer_id);
+                return false;
+            }
         }
-        let _ = self.commit_tile_undo(history_limit);
-        true
+        self.commit_tile_undo(history_limit) && drew
     }
 
     /// Stroke the active Photoshop-style VectorPen cubic Bézier path onto the selected layer.
@@ -7556,12 +7789,16 @@ impl LiveDocument {
                 &mut residual,
             );
         }
-        self.draw_brush_points_with_hollow(&layer_id, &batch, color_argb, params, erase, None);
+        let drew = self.draw_brush_points_with_hollow(&layer_id, &batch, color_argb, params, erase, None);
         if is_3d_layer {
-            return self.commit_3d_stroke_proxy(&layer_id, None, history_limit);
+            if drew {
+                return self.commit_3d_stroke_proxy(&layer_id, None, history_limit);
+            } else {
+                self.cancel_3d_stroke_proxy(&layer_id);
+                return false;
+            }
         }
-        let _ = self.commit_tile_undo(history_limit);
-        true
+        self.commit_tile_undo(history_limit) && drew
     }
 
     /// Fill the active Photoshop-style VectorPen cubic Bézier path onto the selected layer.
@@ -7646,15 +7883,27 @@ impl LiveDocument {
             verts.push(p.y as f32);
         }
         if let Some(idx) = self.layer_index(&layer_id) {
-            if !is_3d_layer && min_x <= max_x && min_y <= max_y {
-                let pad = (stroke_width * 0.5).ceil() as i32 + 4;
-                self.record_tile_undo_rect(
-                    &layer_id,
+            let pad = (stroke_width * 0.5).ceil() as i32 + 4;
+            let clipped = if min_x <= max_x && min_y <= max_y {
+                self.clip_rect_to_active_selection(
                     min_x.floor() as i32 - pad,
                     min_y.floor() as i32 - pad,
                     max_x.ceil() as i32 + pad + 1,
                     max_y.ceil() as i32 + pad + 1,
-                );
+                )
+            } else {
+                None
+            };
+            let Some((ux0, uy0, ux1, uy1)) = clipped else {
+                if is_3d_layer {
+                    self.cancel_3d_stroke_proxy(&layer_id);
+                } else {
+                    self.tile_undo_recorder = None;
+                }
+                return false;
+            };
+            if !is_3d_layer {
+                self.record_tile_undo_rect(&layer_id, ux0, uy0, ux1, uy1);
             }
             let w = self.width;
             let h = self.height;
@@ -7692,7 +7941,7 @@ impl LiveDocument {
             self.layers[idx].thumb_dirty = true;
             if ok {
                 let _ = self.commit_tile_undo(history_limit);
-                self.mark_active_layer_changed(true);
+                self.mark_layer_changed_rect(&layer_id, ux0, uy0, ux1, uy1, true);
             } else {
                 self.tile_undo_recorder = None;
             }
@@ -7789,6 +8038,7 @@ impl LiveDocument {
             .selection_cache
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
+        cache.sync_mask_key(self.selection_mask.as_ref());
         if !cache.state_dirty {
             return cache.state.clone();
         }
@@ -7860,6 +8110,7 @@ impl LiveDocument {
             .selection_cache
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
+        cache.sync_mask_key(self.selection_mask.as_ref());
         if !cache.polygons_dirty {
             return cache.polygons.clone();
         }

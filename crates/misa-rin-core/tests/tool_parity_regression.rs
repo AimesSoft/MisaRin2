@@ -456,6 +456,17 @@ fn test_pen_streamline_virtual_pressure_shift_line_and_guards() {
     engine.select_tool(CanvasTool::Pen).unwrap();
     engine.wake();
     let undo_before = engine.state().undo_count;
+    let pixels_before_outside = {
+        let core = engine.shared_core();
+        let guard = core.lock().unwrap();
+        guard
+            .active_doc()
+            .selected_layer()
+            .unwrap()
+            .pixels
+            .as_slice()
+            .to_vec()
+    };
     assert_eq!(
         misarin_bridge_pointer_event(
             POINTER_DOWN,
@@ -468,15 +479,35 @@ fn test_pen_streamline_virtual_pressure_shift_line_and_guards() {
             0,
             360.0
         ),
+        1,
+        "选区外起笔应允许开启笔触会话（以便大笔刷或拖入选区时正常作画）"
+    );
+    let _ = misarin_bridge_pointer_event(
+        POINTER_UP,
+        100.0,
+        100.0,
+        0.0,
+        0.0,
+        0.0,
+        DEVICE_MOUSE,
         0,
-        "选区外起笔必须被拦截"
+        376.0,
     );
     engine.wake();
     assert_eq!(
         engine.state().undo_count,
         undo_before,
-        "选区外拦截不得压空 Undo"
+        "全程在选区外的空笔触不得压入空 Undo"
     );
+    {
+        let core = engine.shared_core();
+        let guard = core.lock().unwrap();
+        assert_eq!(
+            guard.active_doc().selected_layer().unwrap().pixels.as_slice(),
+            pixels_before_outside.as_slice(),
+            "全程在选区外的笔触不得修改任何像素"
+        );
+    }
     engine.deselect().unwrap();
 
     // 4. Drawing on a text layer must be blocked and prompt to rasterize.

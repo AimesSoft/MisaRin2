@@ -10,6 +10,7 @@
 //! - iPad Collapsible Dock (`right_inspector_dock`): reuses the exact same panels in a 244px dock.
 
 use crate::AppWindows;
+use crate::palette_grid::{active_palette_grid, active_palette_grid_props};
 use crate::actions_panel::*;
 use crate::plugin_ui::{pixel_image_view, pixel_image_view_props};
 use crate::sai2_workspace::{docked_tool_options_panel, docked_tool_options_panel_props};
@@ -1365,85 +1366,9 @@ pub fn color_palettes_and_recent_section(app: misarin::Client) -> impl View {
                     }
 
                     if app.color.picker_mode == ColorPickerMode::Swatches {
-                        Flow(gap: 4) {
-                            ForEach(items: app.color.active_palette_swatches, key: id) |swatch| {
-                                Stack(variant: swatch_cell, width: 24, height: 24) {
-                                    Tooltip(
-                                        content: tr! { "zh-Hans" => "{t}", "zh-Hant" => "{t}", "en" => "{t}", "ja" => "{t}", "ko" => "{t}"; t: swatch.tooltip },
-                                    ) {
-                                        Button(
-                                            id: pal_dock_sw_lg,
-                                            label: swatch.hex,
-                                            variant: swatch_btn,
-                                        ) {
-                                            Image(
-                                                source: swatch.image_url,
-                                                width: 24,
-                                                height: 24,
-                                                fit: fill,
-                                                label: swatch.hex,
-                                            )
-                                        } => app.set_primary_color_argb(swatch.argb)
-                                    }
-                                    ContextMenu {
-                                        MenuItem(
-                                            id: pal_dock_lg_fg,
-                                            label: tr! { "zh-Hans" => "设为前景色", "zh-Hant" => "設為前景色", "en" => "Set as Foreground", "ja" => "描画色に設定", "ko" => "전경색으로 설정" },
-                                        ) => app.set_primary_color_argb(swatch.argb)
-                                        MenuItem(
-                                            id: pal_dock_lg_bg,
-                                            label: tr! { "zh-Hans" => "设为背景色", "zh-Hant" => "設為背景色", "en" => "Set as Background", "ja" => "背景色に設定", "ko" => "배경색으로 설정" },
-                                        ) => app.set_secondary_color_argb(swatch.argb)
-                                        Divider
-                                        MenuItem(
-                                            id: pal_dock_lg_del,
-                                            label: tr! { "zh-Hans" => "从调色板移除", "zh-Hant" => "從調色盤移除", "en" => "Remove from Palette", "ja" => "パレットから削除", "ko" => "팔레트에서 제거" },
-                                            role: destructive,
-                                        ) => app.remove_color_from_palette(app.color.active_palette_id, swatch.index)
-                                    }
-                                }
-                            }
-                        }
+                        active_palette_grid(app: app, size: 24.0)
                     } else {
-                        Flow(gap: 4) {
-                            ForEach(items: app.color.active_palette_swatches, key: id) |swatch| {
-                                Stack(variant: swatch_cell, width: 20, height: 20) {
-                                    Tooltip(
-                                        content: tr! { "zh-Hans" => "{t}", "zh-Hant" => "{t}", "en" => "{t}", "ja" => "{t}", "ko" => "{t}"; t: swatch.tooltip },
-                                    ) {
-                                        Button(
-                                            id: pal_dock_sw,
-                                            label: swatch.hex,
-                                            variant: swatch_btn,
-                                        ) {
-                                            Image(
-                                                source: swatch.image_url,
-                                                width: 20,
-                                                height: 20,
-                                                fit: fill,
-                                                label: swatch.hex,
-                                            )
-                                        } => app.set_primary_color_argb(swatch.argb)
-                                    }
-                                    ContextMenu {
-                                        MenuItem(
-                                            id: pal_dock_cm_fg,
-                                            label: tr! { "zh-Hans" => "设为前景色", "zh-Hant" => "設為前景色", "en" => "Set as Foreground", "ja" => "描画色に設定", "ko" => "전경색으로 설정" },
-                                        ) => app.set_primary_color_argb(swatch.argb)
-                                        MenuItem(
-                                            id: pal_dock_cm_bg,
-                                            label: tr! { "zh-Hans" => "设为背景色", "zh-Hant" => "設為背景色", "en" => "Set as Background", "ja" => "背景色に設定", "ko" => "배경색으로 설정" },
-                                        ) => app.set_secondary_color_argb(swatch.argb)
-                                        Divider
-                                        MenuItem(
-                                            id: pal_dock_cm_del,
-                                            label: tr! { "zh-Hans" => "从调色板移除", "zh-Hant" => "從調色盤移除", "en" => "Remove from Palette", "ja" => "パレットから削除", "ko" => "팔레트에서 제거" },
-                                            role: destructive,
-                                        ) => app.remove_color_from_palette(app.color.active_palette_id, swatch.index)
-                                    }
-                                }
-                            }
-                        }
+                        active_palette_grid(app: app, size: 20.0)
                     }
                 }
             }

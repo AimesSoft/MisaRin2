@@ -917,6 +917,17 @@ impl PluginManager {
         None
     }
 
+    pub(crate) fn palette_localizations(
+        &self,
+        pack_id: &str,
+    ) -> Option<&misa_rin_formats::palette::PackPaletteLocalizationTable> {
+        self.plugins
+            .iter()
+            .find(|p| p.manifest.id == pack_id.trim())?
+            .palette_lang_table
+            .as_ref()
+    }
+
     pub fn localized_pack_palette_swatch_name(
         &self,
         pack_id: &str,
@@ -925,12 +936,7 @@ impl PluginManager {
         hex: &str,
         locale_tag: &str,
     ) -> Option<String> {
-        let p = self
-            .plugins
-            .iter()
-            .find(|p| p.manifest.id == pack_id.trim())?;
-        let table = p.palette_lang_table.as_ref()?;
-        table
+        self.palette_localizations(pack_id)?
             .localized_swatch_name(sub_key, index, hex, locale_tag)
             .map(ToString::to_string)
     }

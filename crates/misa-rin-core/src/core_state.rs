@@ -3196,6 +3196,7 @@ pub struct CoreState {
     pub color_picker_mode: ColorPickerMode,
     pub recent_colors_argb: Vec<u32>,
     pub last_recent_drag_push: Option<MonotonicInstant>,
+    pub(crate) palette_revision: i64,
     pub palette_cards: Vec<PaletteCardInfo>,
     pub active_palette_id: String,
     pub palette_extract_count: i64,
@@ -3901,6 +3902,7 @@ impl CoreState {
                 0xFF00_FF00,
             ],
             last_recent_drag_push: None,
+            palette_revision: 0,
             palette_cards,
             active_palette_id,
             palette_extract_count: 8,
@@ -4612,6 +4614,7 @@ impl CoreState {
     }
 
     pub fn refresh_for_locale_change(&mut self) {
+        self.palette_revision += 1;
         let locale = self.effective_locale_tag();
         self.plugins.set_locale(locale);
         self.sync_pack_brush_localizations();
@@ -4719,51 +4722,40 @@ impl CoreState {
     }
 
     pub fn localized_palette_cards(&self) -> Vec<PaletteCardInfo> {
-        let locale = self.effective_locale_tag();
         self.palette_cards
             .iter()
-            .map(|card| {
-                if card.is_builtin {
-                    let mut cloned = card.clone();
-                    cloned.name =
-                        crate::i18n::builtin_palette_card_name(&card.id, &card.name, locale);
-                    if matches!(
-                        card.id.as_str(),
-                        "builtin_basic" | "builtin_skin" | "builtin_cel_rgb"
-                    ) {
-                        for (idx, sw) in cloned.swatches.iter_mut().enumerate() {
-                            let s_name = crate::i18n::builtin_palette_swatch_name(
-                                &card.id, idx, &sw.name, locale,
-                            );
-                            sw.name = s_name.clone();
-                            sw.tooltip = format!("{s_name} · {}", sw.hex);
-                        }
-                    }
-                    return cloned;
-                }
-                if !card.pack_id.trim().is_empty() {
-                    let pack_id = card.pack_id.trim();
-                    let sub_key = palette_card_pack_sub_key(&card.id, pack_id);
-                    let mut cloned = card.clone();
-                    if let Some(title) = self
-                        .plugins
-                        .localized_pack_palette_title(pack_id, sub_key, locale)
-                    {
-                        cloned.name = title;
-                    }
-                    for (idx, sw) in cloned.swatches.iter_mut().enumerate() {
-                        if let Some(s_name) = self.plugins.localized_pack_palette_swatch_name(
-                            pack_id, sub_key, idx, &sw.hex, locale,
-                        ) {
-                            sw.name = s_name.clone();
-                            sw.tooltip = format!("{s_name} · {}", sw.hex);
-                        }
-                    }
-                    return cloned;
-                }
-                card.clone()
-            })
+            .map(|card| self.localized_palette_card(card))
             .collect()
+    }
+
+    pub(crate) fn localized_palette_card(&self, card: &PaletteCardInfo) -> PaletteCardInfo {
+        let locale = self.effective_locale_tag();
+        let mut cloned = card.clone();
+        let pack_id = card.pack_id.trim();
+        let sub_key = palette_card_pack_sub_key(&card.id, pack_id);
+        let mut table = None;
+        if card.is_builtin {
+            cloned.name = crate::i18n::builtin_palette_card_name(&card.id, &card.name, locale);
+            if matches!(
+                card.id.as_str(),
+                "builtin_basic" | "builtin_skin" | "builtin_cel_rgb"
+            ) {
+                for (idx, sw) in cloned.swatches.iter_mut().enumerate() {
+                    sw.name =
+                        crate::i18n::builtin_palette_swatch_name(&card.id, idx, &sw.name, locale);
+                }
+            }
+        } else if !pack_id.is_empty() {
+            if let Some(title) = self
+                .plugins
+                .localized_pack_palette_title(pack_id, sub_key, locale)
+            {
+                cloned.name = title;
+            }
+            table = self.plugins.palette_localizations(pack_id);
+        }
+        crate::palette_groups::populate(card, &mut cloned, table, sub_key, locale);
+        cloned
     }
 
     pub fn active_doc(&self) -> &LiveDocument {
@@ -16974,7 +16966,7 @@ impl CoreState {
                     pkg.title.trim().to_string()
                 };
                 let count_existing = self.palette_cards.len();
-                let card = create_palette_card_with_entries_and_pack(
+                let mut card = create_palette_card_with_entries_and_pack(
                     card_id.clone(),
                     card_name,
                     false,
@@ -16983,6 +16975,7 @@ impl CoreState {
                     32.0 + (count_existing as f64 * 24.0),
                     80.0 + (count_existing as f64 * 24.0),
                 );
+                crate::palette_groups::apply(&mut card, &parsed.groupings);
                 total_colors += entries.len();
                 total_cards += 1;
                 last_card_id = Some(card_id);
@@ -17196,22 +17189,14 @@ impl CoreState {
             if card.swatches.is_empty() {
                 return Err("当前激活调色板为空".to_string());
             }
-            let pairs: Vec<(PaletteColor, String)> = card
-                .swatches
-                .iter()
-                .map(|sw| (PaletteColor::from_argb32(sw.argb as u32), sw.name.clone()))
-                .collect();
-            let pair_refs: Vec<(PaletteColor, &str)> =
-                pairs.iter().map(|(c, n)| (*c, n.as_str())).collect();
-            let json_bytes = misa_rin_formats::palette::encode_json_palette_with_names(
-                &resolved_name,
-                &pair_refs,
-            )
-            .map_err(|e| format!("序列化当前调色板失败: {e}"))?;
-            for (c, _) in &pairs {
-                icon_colors.push(*c);
-            }
-            color_count = color_count.saturating_add(pairs.len() as u32);
+            let json_bytes = crate::palette_groups::encode_json(card, &resolved_name)
+                .map_err(|e| format!("序列化当前调色板失败: {e}"))?;
+            icon_colors.extend(
+                card.swatches
+                    .iter()
+                    .map(|sw| PaletteColor::from_argb32(sw.argb as u32)),
+            );
+            color_count = color_count.saturating_add(card.swatches.len() as u32);
             has_json = true;
             pack_files.insert(format!("palettes/{clean_id}.json"), json_bytes);
         }
@@ -18409,14 +18394,27 @@ impl CoreState {
         self.build_protocol_state_reusing(None, &mut rev, &mut act_fp)
     }
 
-    /// Build a protocol `State` snapshot, reusing unchanged font vectors and `ActionsState`
-    /// from `prev` in O(1) whenever their revisions/fingerprints match.
+    /// Reuse unchanged fonts, palettes and actions from the previous snapshot.
     pub fn build_protocol_state_reusing(
         &self,
         mut prev: Option<&mut State>,
         synced_fonts_revision: &mut u64,
         synced_actions_fp: &mut u64,
     ) -> State {
+        // Picking a color and drawing shouldn't relocalize hundreds of swatches.
+        let reused_palettes = prev
+            .as_deref_mut()
+            .filter(|p| {
+                p.color.palette_revision == self.palette_revision
+                    && p.color.active_palette_id == self.active_palette_id
+                    && p.preferences.locale == locale_from_pref(self.prefs.locale_override)
+            })
+            .map(|p| {
+                (
+                    std::mem::take(&mut p.color.palette_cards),
+                    std::mem::take(&mut p.color.active_palette_swatches),
+                )
+            });
         let reuse_fonts = prev.is_some() && *synced_fonts_revision == self.fonts_revision;
         let cur_actions_fp = self.actions.protocol_state_fingerprint();
         let reuse_actions = prev.is_some() && *synced_actions_fp == cur_actions_fp;
@@ -18758,7 +18756,10 @@ impl CoreState {
             )
         };
 
-        let localized_cards = self.localized_palette_cards();
+        let (localized_cards, cached_swatches) = match reused_palettes {
+            Some((cards, swatches)) => (cards, Some(swatches)),
+            None => (self.localized_palette_cards(), None),
+        };
         let active_palette = localized_cards
             .iter()
             .find(|c| c.id == self.active_palette_id)
@@ -19016,7 +19017,6 @@ impl CoreState {
                     .enumerate()
                     .map(|(idx, &c)| build_palette_swatch("recent", idx, c, String::new()))
                     .collect(),
-                palette_cards: localized_cards.clone(),
                 active_palette_id: active_palette.map(|c| c.id.clone()).unwrap_or_default(),
                 active_palette_name: active_palette
                     .map(|c| {
@@ -19034,9 +19034,12 @@ impl CoreState {
                     .unwrap_or_default(),
                 active_palette_is_builtin: active_palette.map(|c| c.is_builtin).unwrap_or(false),
                 active_palette_color_count: active_palette.map(|c| c.color_count).unwrap_or(0),
-                active_palette_swatches: active_palette
-                    .map(|c| c.swatches.clone())
-                    .unwrap_or_default(),
+                active_palette_swatches: cached_swatches.unwrap_or_else(|| {
+                    active_palette.map(|c| c.swatches.clone()).unwrap_or_default()
+                }),
+                palette_revision: self.palette_revision,
+                palette_cards: localized_cards,
+                palette_tones: crate::palette_groups::tone_options(self.effective_locale_tag()),
                 palette_extract_count: self.palette_extract_count,
             },
             text_tool,
@@ -22717,6 +22720,10 @@ pub fn build_palette_swatch(
         argb: argb as i64,
         hex,
         name: trimmed_name,
+        category: String::new(),
+        group: String::new(),
+        tone: String::new(),
+        tone_label: String::new(),
         tooltip,
         image_url: mem_images::put_or_get_swatch_png(argb),
     }
@@ -22781,6 +22788,12 @@ pub fn create_palette_card_with_entries_and_pack(
         colors_argb,
         colors_hex,
         swatches,
+        has_groups: false,
+        categories: Vec::new(),
+        selected_category: String::new(),
+        groups: Vec::new(),
+        show_tone_header: false,
+        editing_swatch: None,
         pos_x,
         pos_y,
     }
@@ -22792,14 +22805,16 @@ pub fn create_palette_card_from_data(
 ) -> PaletteCardInfo {
     let id = format!("pal_{}", generate_project_id());
     let entries = pal.entries();
-    create_palette_card_with_entries(
+    let mut card = create_palette_card_with_entries(
         id,
         pal.name.clone(),
         false,
         &entries,
         32.0 + (count_existing as f64 * 24.0),
         80.0 + (count_existing as f64 * 24.0),
-    )
+    );
+    crate::palette_groups::apply(&mut card, &pal.groupings);
+    card
 }
 
 pub fn create_palette_card(
@@ -22824,19 +22839,13 @@ pub fn create_palette_card(
 
 /// Synchronize `colors_argb`, `colors_hex`, `color_count`, and re-indexed `swatches` on a card.
 pub fn rebuild_palette_card_swatches(card: &mut PaletteCardInfo) {
-    let id = card.id.clone();
-    let entries: Vec<(u32, String)> = card
-        .swatches
-        .iter()
-        .map(|s| (s.argb as u32, s.name.clone()))
-        .collect();
-    card.colors_argb = entries.iter().map(|(c, _)| *c as i64).collect();
-    card.colors_hex = entries.iter().map(|(c, _)| argb_to_hex(*c)).collect();
-    card.swatches = entries
-        .into_iter()
-        .enumerate()
-        .map(|(idx, (c, name))| build_palette_swatch(&id, idx, c, name))
-        .collect();
+    card.editing_swatch = None;
+    for (index, swatch) in card.swatches.iter_mut().enumerate() {
+        swatch.index = index as i64;
+        swatch.id = format!("{}:{index}:{:08X}", card.id, swatch.argb);
+    }
+    card.colors_argb = card.swatches.iter().map(|s| s.argb).collect();
+    card.colors_hex = card.swatches.iter().map(|s| s.hex.clone()).collect();
     card.color_count = card.swatches.len() as i64;
 }
 
@@ -22853,8 +22862,8 @@ fn palette_library_to_cards(lib: PaletteLibrary) -> (Vec<PaletteCardInfo>, Strin
             };
             let entries: Vec<(u32, String)> = stored
                 .swatches
-                .into_iter()
-                .map(|s| (s.argb, s.name))
+                .iter()
+                .map(|s| (s.argb, s.name.clone()))
                 .collect();
             let pos_x = if stored.pos_x.is_finite() && stored.pos_x != 0.0 {
                 stored.pos_x
@@ -22871,7 +22880,7 @@ fn palette_library_to_cards(lib: PaletteLibrary) -> (Vec<PaletteCardInfo>, Strin
                     .map(|rest| rest.split(':').next().unwrap_or("").to_string())
                     .unwrap_or_default()
             });
-            create_palette_card_with_entries_and_pack(
+            let mut card = create_palette_card_with_entries_and_pack(
                 id,
                 stored.name,
                 stored.is_builtin,
@@ -22879,7 +22888,13 @@ fn palette_library_to_cards(lib: PaletteLibrary) -> (Vec<PaletteCardInfo>, Strin
                 &entries,
                 pos_x,
                 pos_y,
-            )
+            );
+            for (swatch, saved) in card.swatches.iter_mut().zip(stored.swatches) {
+                swatch.category = saved.category;
+                swatch.group = saved.group;
+                swatch.tone = saved.tone;
+            }
+            card
         })
         .collect();
     let active_id = if cards.iter().any(|c| c.id == lib.active_palette_id) {
@@ -22934,7 +22949,8 @@ impl CoreState {
         self.panels.palette_open_revision = self.panels.palette_open_revision.saturating_add(1);
     }
 
-    pub fn save_palette_library(&self) {
+    pub fn save_palette_library(&mut self) {
+        self.palette_revision += 1;
         let lib = PaletteLibrary {
             version: PALETTE_LIBRARY_VERSION,
             active_palette_id: self.active_palette_id.clone(),
@@ -22952,6 +22968,9 @@ impl CoreState {
                         .map(|s| StoredPaletteSwatch {
                             argb: s.argb as u32,
                             name: s.name.clone(),
+                            category: s.category.clone(),
+                            group: s.group.clone(),
+                            tone: s.tone.clone(),
                         })
                         .collect(),
                     pos_x: card.pos_x,

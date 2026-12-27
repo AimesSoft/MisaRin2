@@ -409,6 +409,9 @@ pub struct StudioDraft {
     pub palette_new_name: String,
     pub palette_rename_card_id: String,
     pub palette_rename_text: String,
+    pub swatch_category: String,
+    pub swatch_group: String,
+    pub swatch_tone: String,
 
     // --- New Canvas dialog draft ---
     #[initial("Untitled")]

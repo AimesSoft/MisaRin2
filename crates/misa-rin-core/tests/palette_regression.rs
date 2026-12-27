@@ -447,3 +447,154 @@ fn test_palette_export_extension_normalization_and_roundtrip_import_and_open_fil
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn regrouping_a_legacy_swatch_keeps_its_name_without_the_old_group() {
+    let dir = temp_test_dir("legacy-regroup");
+    let file = dir.join("one.json");
+    fs::write(
+        &file,
+        r##"{"colors":[{"hex":"#C7E4FA","group":"冰蓝发","name":"底色"}]}"##,
+    )
+    .unwrap();
+    let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+    engine
+        .import_palette_file(file.to_string_lossy().into_owned())
+        .unwrap();
+    let card = engine.state().color.palette_cards.last().unwrap();
+    assert_eq!(card.swatches[0].tooltip, "冰蓝发 · 底色 · #C7E4FA");
+    engine
+        .set_palette_swatch_group(
+            card.id.clone(),
+            card.swatches[0].id.clone(),
+            "眼珠".into(),
+            "浅蓝".into(),
+            "midtone".into(),
+        )
+        .unwrap();
+    let swatch = &engine.state().color.active_palette_swatches[0];
+    assert_eq!(swatch.name, "底色");
+    assert!(!swatch.tooltip.contains("冰蓝发"));
+    assert!(swatch.tooltip.contains("眼珠 · 浅蓝"));
+    drop(engine);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn grouped_palette_edit_reindex_and_json_roundtrip() {
+    let dir = temp_test_dir("group-edit");
+    let file = dir.join("ink.json");
+    let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+    engine.create_palette_card("水色".into()).unwrap();
+    let id = engine.state().color.active_palette_id.clone();
+    for argb in [0xFF9A_BCE0_u32, 0x80C7_E4FA, 0xFFEB_F5FF, 0xFF9A_BCE0] {
+        engine
+            .add_color_to_palette(id.clone(), argb as i64)
+            .unwrap();
+    }
+    let original = engine.state().color.active_palette_swatches.clone();
+    engine
+        .edit_palette_swatch(id.clone(), original[0].id.clone())
+        .unwrap();
+    let card = engine.state().color.palette_cards.last().unwrap();
+    assert_eq!(card.editing_swatch.as_ref().unwrap().hex, "#9ABCE0");
+    engine
+        .edit_palette_swatch(id.clone(), String::new())
+        .unwrap();
+    let card = engine.state().color.palette_cards.last().unwrap();
+    assert!(card.editing_swatch.is_none() && !card.has_groups);
+
+    for (swatch, tone) in original.iter().zip(["shadow", "midtone", "light"]) {
+        engine
+            .set_palette_swatch_group(
+                id.clone(),
+                swatch.id.clone(),
+                " 头发 ".into(),
+                " 冰蓝 ".into(),
+                tone.into(),
+            )
+            .unwrap();
+    }
+    let card = engine.state().color.palette_cards.last().unwrap();
+    assert_eq!(card.categories.len(), 2);
+    assert_eq!(card.categories[0].name, "头发");
+    assert!(card.show_tone_header);
+    assert_eq!(card.groups[0].name, "冰蓝");
+    let shades = &card.groups[0].swatches;
+    assert_eq!(
+        shades.iter().map(|s| s.index).collect::<Vec<_>>(),
+        [2, 1, 0]
+    );
+    assert_eq!(shades[1].argb, 0x80C7_E4FA);
+    let ungrouped = card.categories[1].id.clone();
+    engine
+        .select_palette_category(id.clone(), ungrouped)
+        .unwrap();
+    let card = engine.state().color.palette_cards.last().unwrap();
+    assert_eq!(card.groups[0].swatches[0].index, 3);
+    assert!(!card.show_tone_header);
+    assert!(
+        engine
+            .select_palette_category(id.clone(), "missing".into())
+            .is_err()
+    );
+    engine.remove_color_from_palette(id.clone(), 3).unwrap();
+    engine
+        .export_palette_file(
+            id.clone(),
+            PaletteExportFormat::Json,
+            file.to_string_lossy().into_owned(),
+        )
+        .unwrap();
+    drop(engine);
+
+    let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+    let stored = engine.state().color.palette_cards.last().unwrap();
+    assert!(stored.show_tone_header);
+    assert_eq!(stored.groups[0].swatches[0].tone, "light");
+    assert_eq!(stored.swatches[0].tone, "shadow");
+    engine
+        .import_palette_file(file.to_string_lossy().into_owned())
+        .unwrap();
+    let card = engine.state().color.palette_cards.last().unwrap();
+    assert_eq!(card.categories[0].name, "头发");
+    assert_eq!(card.groups[0].name, "冰蓝");
+    assert_eq!(card.groups[0].swatches[1].argb, 0x80C7_E4FA);
+    let imported_id = card.id.clone();
+    engine
+        .remove_color_from_palette(imported_id.clone(), 1)
+        .unwrap();
+    let card = engine.state().color.palette_cards.last().unwrap();
+    assert!(!card.show_tone_header);
+    assert_eq!(card.groups[0].swatches[0].index, 1);
+    assert_eq!(card.groups[0].swatches[1].tone, "shadow");
+    assert_eq!(card.groups[0].swatches[0].hex, "#EBF5FF");
+    engine
+        .add_primary_color_to_palette(imported_id.clone())
+        .unwrap();
+    let card = engine.state().color.palette_cards.last().unwrap();
+    assert_eq!(card.groups[0].swatches[0].index, 2);
+    assert!(card.swatches[2].category.is_empty());
+    for swatch in card.swatches[..2].to_vec() {
+        engine
+            .set_palette_swatch_group(
+                imported_id.clone(),
+                swatch.id,
+                String::new(),
+                String::new(),
+                String::new(),
+            )
+            .unwrap();
+    }
+    assert!(
+        !engine
+            .state()
+            .color
+            .palette_cards
+            .last()
+            .unwrap()
+            .has_groups
+    );
+    drop(engine);
+    let _ = fs::remove_dir_all(dir);
+}

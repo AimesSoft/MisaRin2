@@ -99,6 +99,7 @@
 - **全新偏好设置与可定制工作台**：
   - 5 分类侧栏偏好设置（常规 / 画布 / 笔刷与压感 / 快捷键 / 存储与诊断），内置全端交互式**压感实验室（Pressure Lab）**、**46 项可自定义快捷键**、**24 项设置 + 46 条快捷键的 5 语实时全文搜索定位**与六端真实**渲染诊断**；
   - 多实例**浮动参考图像窗口**（画布快照、图片导入与吸管取色）、独立**调色盘窗口**；
+  - **调色盘分组**。右键色块选择「编辑分组」，填写用途（如头发）、色组（如冰蓝）和明暗。相同用途与色组的色块会排在一起，完整的一套从左到右依次为亮部、中间色、暗部。导出 JSON 可保留分组；
   - 支持 `Floating` / `SAI2` / `CSP` 三种停靠布局、可调双栏与三档中性黑白灰暗房明度预设；关于弹窗提供**「对接外部 AI」**提示词一键复制入口；
   - 完整支持 **简体中文、繁體中文、English、日本語、한국어** 5 种界面语言（涵盖 UI、内置笔刷与插件商店/详情）及两段式渐进 Tooltip。
 
@@ -320,6 +321,7 @@ MisaRin2 also embraces a **lean core + sandboxed plugin ecosystem** architecture
 - **Redesigned Preferences & Customizable Workspace**:
   - 5-section sidebar Preferences (General / Canvas / Brush & Stylus / Shortcuts / Storage & Diagnostics) with a built-in cross-platform interactive **Pressure Lab**, **46 customizable shortcuts**, **real-time 5-language full-text search across 24 settings & 46 shortcuts**, and integrated **Render Diagnostics**;
   - Multi-instance **Floating Reference Image Windows** (canvas snapshots, image import, direct eyedropper sampling) and standalone **Palette Windows**;
+  - **Grouped palettes**. Right-click a swatch and choose **Edit Group** to set a category, such as Hair, a set name, such as Ice Blue, and a tone. Each complete set appears in one row from light to midtone to shadow. JSON export preserves these groups.
   - `Floating` / `SAI2` / `CSP` docking layouts, resizable dual sidebars, three neutral monochrome darkroom brightness presets, and a one-click **External AI prompt copy** button in the About dialog;
   - Complete **5-language localization** (**Simplified Chinese, Traditional Chinese, English, Japanese, Korean**) across UI, built-in brushes, and the plugin store, with two-stage progressive tooltips.
 

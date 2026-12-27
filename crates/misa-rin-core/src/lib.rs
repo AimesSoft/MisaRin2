@@ -16,6 +16,7 @@ pub mod handref_host;
 pub mod i18n;
 pub mod mem_images;
 pub mod native_bridge;
+mod palette_groups;
 pub mod plugin_detail;
 pub mod plugin_manager;
 pub mod plugin_store;

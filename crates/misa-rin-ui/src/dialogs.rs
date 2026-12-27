@@ -6,6 +6,7 @@
 //! and Floating Palette Manager.
 
 use crate::AppWindows;
+use crate::palette_grid::{palette_card_grid, palette_card_grid_props};
 use crate::actions_dialogs::*;
 use crate::anime_pose_ui::*;
 use crate::dialogs_3d::*;
@@ -4293,45 +4294,7 @@ pub fn palette_manager_modal(
                                                 }
                                             }
 
-                                            Flow(gap: 4) {
-                                                ForEach(items: card.swatches, key: id) |swatch| {
-                                                    Stack(variant: swatch_cell, width: 20, height: 20) {
-                                                        Tooltip(
-                                                            content: tr! { "zh-Hans" => "{t}", "zh-Hant" => "{t}", "en" => "{t}", "ja" => "{t}", "ko" => "{t}"; t: swatch.tooltip },
-                                                        ) {
-                                                            Button(
-                                                                id: pm_sw_a,
-                                                                label: swatch.hex,
-                                                                variant: swatch_btn,
-                                                            ) {
-                                                                Image(
-                                                                    source: swatch.image_url,
-                                                                    width: 20,
-                                                                    height: 20,
-                                                                    fit: fill,
-                                                                    label: swatch.hex,
-                                                                )
-                                                            } => app.set_primary_color_argb(swatch.argb)
-                                                        }
-                                                        ContextMenu {
-                                                            MenuItem(
-                                                                id: pm_cm_fg_a,
-                                                                label: tr! { "zh-Hans" => "设为前景色", "zh-Hant" => "設為前景色", "en" => "Set as Foreground", "ja" => "描画色に設定", "ko" => "전경색으로 설정" },
-                                                            ) => app.set_primary_color_argb(swatch.argb)
-                                                            MenuItem(
-                                                                id: pm_cm_bg_a,
-                                                                label: tr! { "zh-Hans" => "设为背景色", "zh-Hant" => "設為背景色", "en" => "Set as Background", "ja" => "背景色に設定", "ko" => "배경색으로 설정" },
-                                                            ) => app.set_secondary_color_argb(swatch.argb)
-                                                            Divider
-                                                            MenuItem(
-                                                                id: pm_cm_del_a,
-                                                                label: tr! { "zh-Hans" => "从调色板移除", "zh-Hant" => "從調色盤移除", "en" => "Remove from Palette", "ja" => "パレットから削除", "ko" => "팔레트에서 제거" },
-                                                                role: destructive,
-                                                            ) => app.remove_color_from_palette(card.id, swatch.index)
-                                                        }
-                                                    }
-                                                }
-                                            }
+                                            palette_card_grid(app: app, card: card, size: 20.0)
                                         }
                                     }
                                 } else {
@@ -4459,45 +4422,7 @@ pub fn palette_manager_modal(
                                                 }
                                             }
 
-                                            Flow(gap: 4) {
-                                                ForEach(items: card.swatches, key: id) |swatch| {
-                                                    Stack(variant: swatch_cell, width: 20, height: 20) {
-                                                        Tooltip(
-                                                            content: tr! { "zh-Hans" => "{t}", "zh-Hant" => "{t}", "en" => "{t}", "ja" => "{t}", "ko" => "{t}"; t: swatch.tooltip },
-                                                        ) {
-                                                            Button(
-                                                                id: pm_sw_i,
-                                                                label: swatch.hex,
-                                                                variant: swatch_btn,
-                                                            ) {
-                                                                Image(
-                                                                    source: swatch.image_url,
-                                                                    width: 20,
-                                                                    height: 20,
-                                                                    fit: fill,
-                                                                    label: swatch.hex,
-                                                                )
-                                                            } => app.set_primary_color_argb(swatch.argb)
-                                                        }
-                                                        ContextMenu {
-                                                            MenuItem(
-                                                                id: pm_cm_fg_i,
-                                                                label: tr! { "zh-Hans" => "设为前景色", "zh-Hant" => "設為前景色", "en" => "Set as Foreground", "ja" => "描画色に設定", "ko" => "전경색으로 설정" },
-                                                            ) => app.set_primary_color_argb(swatch.argb)
-                                                            MenuItem(
-                                                                id: pm_cm_bg_i,
-                                                                label: tr! { "zh-Hans" => "设为背景色", "zh-Hant" => "設為背景色", "en" => "Set as Background", "ja" => "背景色に設定", "ko" => "배경색으로 설정" },
-                                                            ) => app.set_secondary_color_argb(swatch.argb)
-                                                            Divider
-                                                            MenuItem(
-                                                                id: pm_cm_del_i,
-                                                                label: tr! { "zh-Hans" => "从调色板移除", "zh-Hant" => "從調色盤移除", "en" => "Remove from Palette", "ja" => "パレットから削除", "ko" => "팔레트에서 제거" },
-                                                                role: destructive,
-                                                            ) => app.remove_color_from_palette(card.id, swatch.index)
-                                                        }
-                                                    }
-                                                }
-                                            }
+                                            palette_card_grid(app: app, card: card, size: 20.0)
                                         }
                                     }
                                 }

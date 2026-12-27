@@ -17,6 +17,7 @@ pub mod handref_ui;
 pub mod menu;
 pub mod new_canvas_dialog;
 pub mod onboarding;
+pub mod palette_grid;
 pub mod palette_window;
 pub mod panels;
 pub mod plugin_detail_window;

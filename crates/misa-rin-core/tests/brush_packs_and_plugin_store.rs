@@ -22,7 +22,9 @@ use misa_rin_core::plugin_manager::default_plugin_modal_state;
 use misa_rin_core::plugin_store::{StoreIndex, sha256_hex, validate_package_bytes};
 use misa_rin_formats::PresetExternalResources;
 use misa_rin_formats::preferences::StrokePressureProfile as PrefPressureProfile;
-use misa_rin_protocol::misarin::{CanvasTool, Commands as _, Engine as _};
+use misa_rin_protocol::misarin::{
+    AppLocale, CanvasTool, Commands as _, DialogKind, Engine as _, PaletteCardInfo,
+};
 
 fn unique_temp_dir(prefix: &str) -> PathBuf {
     static SEQ: AtomicU64 = AtomicU64::new(1);
@@ -1208,6 +1210,18 @@ fn test_import_and_render_external_brush_packs_dir() {
     let _ = fs::remove_dir_all(&tmp);
 }
 
+fn mounted_palette<'a>(engine: &'a MisaRinEngine, pack_id: &str) -> &'a PaletteCardInfo {
+    let mut cards = engine
+        .state()
+        .color
+        .palette_cards
+        .iter()
+        .filter(|card| card.pack_id == pack_id);
+    let card = cards.next().expect("mounted palette card");
+    assert!(cards.next().is_none(), "duplicate palette for {pack_id}");
+    card
+}
+
 #[test]
 fn test_plugin_store_palette_upload_install_localization_and_lifecycle() {
     let tmp = unique_temp_dir("plugin_store_palettes");
@@ -1328,7 +1342,7 @@ fn test_plugin_store_palette_upload_install_localization_and_lifecycle() {
         assert!(fs::read(&icon_path).unwrap().starts_with(b"\x89PNG"));
     }
 
-    // 4. Full lifecycle + 5-language localization test in MisaRinEngine.
+    // 4. Full lifecycle and localization test, including legacy and grouped swatches.
     let mut engine = MisaRinEngine::with_user_data_dir(Some(user_dir_2.clone()));
     engine
         .create_palette_card("My Custom User Palette".into())
@@ -1342,13 +1356,13 @@ fn test_plugin_store_palette_upload_install_localization_and_lifecycle() {
         "id": "korean-sheer-i18n",
         "name": "韩系清透风色板",
         "title": "韩系清透风色板",
-        "description": "25-color Korean sheer cel palette",
+        "description": "Korean sheer cel palette",
         "version": "1.0.0",
         "author": "MisaRin",
         "kind": "palette_pack",
         "category": "palette",
         "palette_format": "json",
-        "color_count": 3,
+        "color_count": 6,
         "palette_i18n": "palette_lang.json",
         "i18n": {
             "zh-Hans": { "title": "韩系清透风色板" },
@@ -1360,8 +1374,11 @@ fn test_plugin_store_palette_upload_install_localization_and_lifecycle() {
         "name": "韩系清透风色板",
         "colors": [
             { "hex": "#5E5758", "name": "线稿 · 万能暖灰线稿" },
-            { "hex": "#FDF2EB", "name": "皮肤 · 皮肤底色" },
-            { "hex": "#C7E4FA", "name": "冰蓝发 · 底色" }
+            { "hex": "#FDF2EB", "group": "皮肤", "name": "皮肤底色" },
+            { "hex": "#C7E4FA", "category": "头发", "group": "冰蓝", "tone": "midtone", "name": "底色" },
+            { "hex": "#9ABCE0", "category": "头发", "group": "冰蓝", "tone": "shadow", "name": "发根" },
+            { "hex": "#5685B1", "category": "眼珠", "group": "冰蓝", "tone": "shadow", "name": "瞳孔" },
+            { "hex": "#EBF5FF", "category": "头发", "group": "冰蓝", "tone": "light", "name": "发梢" }
         ]
     });
     let palette_lang_json = serde_json::json!({
@@ -1371,6 +1388,13 @@ fn test_plugin_store_palette_upload_install_localization_and_lifecycle() {
                     "zh-Hans": "韩系清透风色板",
                     "en": "Korean Sheer Cel Palette",
                     "ja": "韓国風クリアセルパレット"
+                },
+                "categories": {
+                    "头发": { "zh-Hans": "头发", "en": "Hair" },
+                    "眼珠": { "zh-Hans": "眼珠", "en": "Eyes" }
+                },
+                "groups": {
+                    "冰蓝": { "zh-Hans": "冰蓝", "en": "Ice Blue" }
                 },
                 "swatches": {
                     "#5E5758": {
@@ -1384,9 +1408,9 @@ fn test_plugin_store_palette_upload_install_localization_and_lifecycle() {
                         "ja": "肌 · ウォームベース"
                     },
                     "#C7E4FA": {
-                        "zh-Hans": "冰蓝发 · 底色",
-                        "en": "Ice Blue Hair · Base",
-                        "ja": "アイスブルー髪 · ベース"
+                        "zh-Hans": "底色",
+                        "en": "Base",
+                        "ja": "ベース"
                     }
                 }
             }
@@ -1415,13 +1439,8 @@ fn test_plugin_store_palette_upload_install_localization_and_lifecycle() {
     let st = engine.state();
     assert_eq!(st.color.palette_cards.len(), baseline_palettes + 1);
     assert_eq!(st.color.active_palette_id, "pack:korean-sheer-i18n");
-    let mounted = st
-        .color
-        .palette_cards
-        .iter()
-        .find(|c| c.pack_id == "korean-sheer-i18n")
-        .expect("mounted palette card");
-    assert_eq!(mounted.color_count, 3);
+    let mounted = mounted_palette(&engine, "korean-sheer-i18n");
+    assert_eq!(mounted.color_count, 6);
     assert_eq!(mounted.swatches[0].hex, "#5E5758");
     assert!(mounted.swatches[0].tooltip.contains("#5E5758"));
 
@@ -1432,27 +1451,64 @@ fn test_plugin_store_palette_upload_install_localization_and_lifecycle() {
         .find(|p| p.id == "korean-sheer-i18n")
         .expect("installed palette plugin entry");
     assert_eq!(pinfo.kind, "palette_pack");
-    assert_eq!(pinfo.color_count, 3);
+    assert_eq!(pinfo.color_count, 6);
     assert!(!pinfo.has_error);
 
-    // Switch locale to English -> verify card name and swatch tooltips dynamically localize!
-    {
-        let core_arc = engine.shared_core();
-        let mut guard = core_arc.lock().unwrap();
-        guard.prefs.locale_override = Some(misa_rin_formats::preferences::LocaleOverride::En);
-        guard.refresh_for_locale_change();
-        let cards_en = guard.localized_palette_cards();
-        let card_en = cards_en
-            .iter()
-            .find(|c| c.pack_id == "korean-sheer-i18n")
-            .unwrap();
-        assert_eq!(card_en.name, "Korean Sheer Cel Palette");
-        assert_eq!(card_en.swatches[0].name, "Line Art · Universal Warm Gray");
-        assert_eq!(
-            card_en.swatches[0].tooltip,
-            "Line Art · Universal Warm Gray · #5E5758"
-        );
+    engine.set_locale(AppLocale::En).unwrap();
+    let card = mounted_palette(&engine, "korean-sheer-i18n");
+    assert_eq!(card.name, "Korean Sheer Cel Palette");
+    assert_eq!(card.swatches[0].name, "Line Art · Universal Warm Gray");
+    assert_eq!(
+        card.swatches[0].tooltip,
+        "Line Art · Universal Warm Gray · #5E5758"
+    );
+    assert_eq!(card.swatches[1].group, "皮肤");
+
+    // The same group name in another category must not enter this row. Display
+    // order changes, but indexes still point to the original swatches.
+    let hair = card.categories.iter().find(|c| c.name == "Hair").unwrap();
+    engine
+        .select_palette_category(card.id.clone(), hair.id.clone())
+        .unwrap();
+    let card = mounted_palette(&engine, "korean-sheer-i18n");
+    assert_eq!(card.groups.len(), 1);
+    assert_eq!(card.groups[0].name, "Ice Blue");
+    let row = &card.groups[0].swatches;
+    assert_eq!(row.iter().map(|sw| sw.index).collect::<Vec<_>>(), [5, 2, 3]);
+    for part in ["Hair", "Ice Blue", "Midtone", "Base", "#C7E4FA"] {
+        assert!(row[1].tooltip.contains(part), "{}", row[1].tooltip);
     }
+    let midtone = row[1].clone();
+    engine
+        .edit_palette_swatch(card.id.clone(), midtone.id.clone())
+        .unwrap();
+    let card = mounted_palette(&engine, "korean-sheer-i18n");
+    assert_eq!(card.editing_swatch.as_ref().unwrap().category, "Hair");
+    engine
+        .set_palette_swatch_group(
+            card.id.clone(),
+            midtone.id,
+            midtone.category,
+            midtone.group,
+            midtone.tone,
+        )
+        .unwrap();
+    engine.set_locale(AppLocale::ZhHans).unwrap();
+    let card = mounted_palette(&engine, "korean-sheer-i18n");
+    assert_eq!(card.groups[0].swatches.len(), 3);
+    assert_eq!(card.groups[0].swatches[1].group, "冰蓝");
+    assert_eq!(card.groups[0].name, "冰蓝");
+    assert_eq!(card.groups[0].swatches[1].category, "头发");
+
+    // Cancelling a language preview restores preferences without a set_locale command.
+    engine.open_dialog(DialogKind::Preferences).unwrap();
+    engine.set_locale(AppLocale::En).unwrap();
+    let card = mounted_palette(&engine, "korean-sheer-i18n");
+    assert_eq!(card.groups[0].name, "Ice Blue");
+    engine.cancel_preferences().unwrap();
+    let card = mounted_palette(&engine, "korean-sheer-i18n");
+    assert_eq!(card.groups[0].name, "冰蓝");
+    assert!(card.groups[0].swatches[1].tooltip.contains("头发 · 冰蓝"));
 
     // Disable palette pack -> removed from palette_cards, user custom palette preserved.
     engine
@@ -1484,6 +1540,9 @@ fn test_plugin_store_palette_upload_install_localization_and_lifecycle() {
         engine2.state().color.palette_cards.len(),
         baseline_palettes + 1
     );
+    let card = mounted_palette(&engine2, "korean-sheer-i18n");
+    assert_eq!(card.swatches[2].tone, "midtone");
+    assert_eq!(card.swatches[2].group, "冰蓝");
 
     // Uninstall palette pack -> permanently removed.
     engine2
@@ -1511,72 +1570,144 @@ fn test_optional_real_korean_sheer_cel_palette_package() {
     assert_eq!(listing.resolved_kind(), "palette_pack");
     assert!(listing.is_palette_package());
     assert_eq!(listing.category, "palette");
-    assert_eq!(listing.color_count, 25);
+    assert_eq!(listing.version, "2.0.0");
+    assert_eq!(listing.color_count, 240);
 
     let msr_bytes = fs::read(repo.join(&listing.package)).expect("read .msr");
     validate_package_bytes(&msr_bytes, &listing).expect("validate_package_bytes");
 
     let tmp = unique_temp_dir("verify_real_korean_palette");
-    let engine = MisaRinEngine::with_user_data_dir(Some(tmp.join("user")));
+    let user = tmp.join("user");
+    // A standalone JSON plugin is wrapped as v1.0.0 using its filename stem
+    // for the pack id. This keeps the upgrade test independent of old archives.
+    let legacy_hexes = [
+        "#5E5758", "#8A6D68", "#413D42", "#FDF2EB", "#EAC7BC", "#D9A59B", "#F7B2B0", "#E58A8E",
+        "#C7E4FA", "#9ABCE0", "#EBF5FF", "#F2F4F8", "#CCD3E0", "#A7B2C6", "#FAF0D7", "#DFC6A2",
+        "#FFF9EB", "#5D5F66", "#46474F", "#F7F5F2", "#D5D8E0", "#9887AD", "#D6BE8A", "#D8D2DF",
+        "#FAF8F5",
+    ];
+
+    let old_path = tmp.join(format!("{}.json", listing.id));
+    let legacy = serde_json::json!({ "name": listing.title, "colors": legacy_hexes });
+    fs::write(&old_path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+    let mut engine = MisaRinEngine::with_user_data_dir(Some(user.clone()));
+    engine
+        .install_plugin_from_path(old_path.to_string_lossy().into_owned())
+        .unwrap();
+    let old = mounted_palette(&engine, &listing.id);
+    assert_eq!(old.color_count, 25);
+    assert!(!old.has_groups);
+    let card_id = old.id.clone();
     {
         let core_arc = engine.shared_core();
         let mut guard = core_arc.lock().unwrap();
         let id = guard
             .plugins
             .install_from_zip_bytes(&msr_bytes, Some(&listing))
-            .expect("install korean-sheer-cel-palette");
-        assert_eq!(id, "korean-sheer-cel-palette");
+            .expect("upgrade korean-sheer-cel-palette");
+        assert_eq!(id, listing.id);
         assert_eq!(guard.sync_palette_pack_plugins(), 1);
+    }
 
-        let expected_hexes = [
-            "#5E5758", "#8A6D68", "#413D42", "#FDF2EB", "#EAC7BC", "#D9A59B", "#F7B2B0", "#E58A8E",
-            "#C7E4FA", "#9ABCE0", "#EBF5FF", "#F2F4F8", "#CCD3E0", "#A7B2C6", "#FAF0D7", "#DFC6A2",
-            "#FFF9EB", "#5D5F66", "#46474F", "#F7F5F2", "#D5D8E0", "#9887AD", "#D6BE8A", "#D8D2DF",
-            "#FAF8F5",
-        ];
+    for (locale, title, category, group, tones) in [
+        (
+            AppLocale::ZhHans,
+            "韩系清透风",
+            "肤色",
+            "暖瓷",
+            ["亮部", "中间色", "暗部"],
+        ),
+        (
+            AppLocale::ZhHant,
+            "韓系清透風",
+            "膚色",
+            "暖瓷",
+            ["亮部", "中間色", "暗部"],
+        ),
+        (
+            AppLocale::En,
+            "Korean Sheer Cel",
+            "Skin",
+            "Warm Porcelain",
+            ["Light", "Midtone", "Shadow"],
+        ),
+        (
+            AppLocale::Ja,
+            "韓国風クリアセル",
+            "肌",
+            "暖かな陶肌",
+            ["明部", "中間色", "暗部"],
+        ),
+        (
+            AppLocale::Ko,
+            "한국풍 청투명 셀",
+            "피부",
+            "웜 포슬린",
+            ["밝은색", "중간색", "어두운색"],
+        ),
+    ] {
+        engine.set_locale(locale).unwrap();
+        let card = mounted_palette(&engine, &listing.id);
+        assert_eq!(card.id, card_id);
+        assert!(card.name.contains(title), "{}", card.name);
+        assert_eq!(card.swatches.len(), 240);
+        assert_eq!(card.categories.len(), 8);
+        assert_eq!(card.categories[0].name, category);
+        assert_eq!(card.selected_category, card.categories[0].id);
+        assert_eq!(card.groups[0].name, group);
+        assert!(card.show_tone_header);
+        for (i, hex) in ["#FDF2EB", "#EAC7BC", "#D9A59B"].iter().enumerate() {
+            let sw = &card.groups[0].swatches[i];
+            assert_eq!(sw.hex, *hex);
+            assert_eq!(sw.tone_label, tones[i]);
+            for part in [category, group, tones[i]] {
+                assert!(sw.tooltip.contains(part), "{}", sw.tooltip);
+            }
+        }
+        for sw in &card.swatches {
+            assert!(!sw.name.is_empty());
+            assert!(sw.tooltip.ends_with(&sw.hex));
+        }
+    }
 
-        for (loc, expected_title_substr) in [
-            (
-                misa_rin_formats::preferences::LocaleOverride::ZhCn,
-                "韩系清透风",
-            ),
-            (
-                misa_rin_formats::preferences::LocaleOverride::ZhTw,
-                "韓系清透風",
-            ),
-            (
-                misa_rin_formats::preferences::LocaleOverride::En,
-                "Korean Sheer Cel",
-            ),
-            (
-                misa_rin_formats::preferences::LocaleOverride::Ja,
-                "韓国風クリアセル",
-            ),
-            (
-                misa_rin_formats::preferences::LocaleOverride::Ko,
-                "한국풍 청투명 셀",
-            ),
-        ] {
-            guard.prefs.locale_override = Some(loc);
-            guard.refresh_for_locale_change();
-            let cards = guard.localized_palette_cards();
-            let card = cards
-                .iter()
-                .find(|c| c.pack_id == "korean-sheer-cel-palette")
-                .expect("mounted korean palette card");
-            assert!(
-                card.name.contains(expected_title_substr),
-                "unexpected card name '{}' for {:?}",
-                card.name,
-                loc
-            );
-            assert_eq!(card.swatches.len(), 25);
-            for (i, hex) in expected_hexes.iter().enumerate() {
-                assert_eq!(card.swatches[i].hex, *hex);
-                assert!(!card.swatches[i].name.is_empty());
-                assert!(card.swatches[i].tooltip.ends_with(hex));
+    // Walk the actual post-restart category selector. Every swatch should be
+    // reachable exactly once, including every color shipped in the old pack.
+    drop(engine);
+    let mut engine = MisaRinEngine::with_user_data_dir(Some(user));
+    engine.set_locale(AppLocale::ZhHans).unwrap();
+    let categories = mounted_palette(&engine, &listing.id).categories.clone();
+    assert_eq!(categories.len(), 8);
+    let mut seen = std::collections::BTreeSet::new();
+    for category in categories {
+        engine
+            .select_palette_category(card_id.clone(), category.id.clone())
+            .unwrap();
+        let card = mounted_palette(&engine, &listing.id);
+        assert_eq!(card.selected_category, category.id);
+        assert!(!card.groups.is_empty());
+        assert!(card.show_tone_header);
+        for group in &card.groups {
+            assert!(!group.name.is_empty());
+            assert_eq!(group.swatches.len(), 3);
+            let mut last_luma = i64::MAX;
+            for (sw, tone) in group.swatches.iter().zip(["light", "midtone", "shadow"]) {
+                assert_eq!(sw.category, category.name);
+                assert_eq!(sw.group, group.name);
+                assert_eq!(sw.tone, tone);
+                assert_eq!(sw.hex, card.swatches[sw.index as usize].hex);
+                assert!(seen.insert(sw.hex.clone()), "duplicate {}", sw.hex);
+                let luma = 299 * ((sw.argb >> 16) & 255)
+                    + 587 * ((sw.argb >> 8) & 255)
+                    + 114 * (sw.argb & 255);
+                assert!(luma < last_luma, "non-descending ramp: {}", group.name);
+                last_luma = luma;
             }
         }
     }
+    assert_eq!(seen.len(), 240);
+    for hex in legacy_hexes {
+        assert!(seen.contains(hex), "missing legacy swatch {hex}");
+    }
+    drop(engine);
     let _ = fs::remove_dir_all(&tmp);
 }

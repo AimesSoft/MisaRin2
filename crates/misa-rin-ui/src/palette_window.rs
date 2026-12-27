@@ -6,6 +6,7 @@
 //! row, clickable dynamic swatch grid with right-click context menu, and bottom recent-color strip.
 
 use crate::AppWindows;
+use crate::palette_grid::{active_palette_grid, active_palette_grid_props};
 use crate::state::PaletteWindowDraft;
 use bern::prelude::*;
 use misa_rin_protocol::misarin;
@@ -25,9 +26,9 @@ pub fn palette_window_body(
             Column(gap: 0) {
                 // Compact 30px borderless header bar: drag handle + flat tools + pin + close
                 Stack(variant: floating_card_header, height: 30) {
-                    Row(gap: 2, padding_x: 4, padding_y: 0, height: 30, align: center) {
+                    Row(gap: 1, padding_x: 2, padding_y: 0, height: 30, align: center) {
                         WindowDragArea {
-                            Row(gap: 5, padding_x: 4, height: 30, align: center) {
+                            Row(gap: 3, padding_x: 2, height: 30, align: center) {
                                 Label(
                                     title: tr! {
                                         "zh-Hans" => "拖拽移动窗口",
@@ -427,70 +428,7 @@ pub fn palette_window_body(
                     ScrollView {
                         Column(gap: 8, padding_x: 8, padding_y: 4) {
                             if app.color.active_palette_color_count > 0 {
-                                Flow(gap: 4) {
-                                    ForEach(items: app.color.active_palette_swatches, key: id) |swatch| {
-                                        Stack(variant: swatch_cell, width: 24, height: 24) {
-                                            Tooltip(
-                                                content: tr! {
-                                                    "zh-Hans" => "{t}",
-                                                    "zh-Hant" => "{t}",
-                                                    "en" => "{t}",
-                                                    "ja" => "{t}",
-                                                    "ko" => "{t}";
-                                                    t: swatch.tooltip
-                                                },
-                                            ) {
-                                                Button(
-                                                    id: pal_win_sw,
-                                                    label: swatch.hex,
-                                                    variant: swatch_btn,
-                                                ) {
-                                                    Image(
-                                                        source: swatch.image_url,
-                                                        width: 24,
-                                                        height: 24,
-                                                        fit: fill,
-                                                        label: swatch.hex,
-                                                    )
-                                                } => app.set_primary_color_argb(swatch.argb)
-                                            }
-                                            ContextMenu {
-                                                MenuItem(
-                                                    id: pal_win_cm_fg,
-                                                    label: tr! {
-                                                        "zh-Hans" => "设为前景色",
-                                                        "zh-Hant" => "設為前景色",
-                                                        "en" => "Set as Foreground",
-                                                        "ja" => "描画色に設定",
-                                                        "ko" => "전경색으로 설정"
-                                                    },
-                                                ) => app.set_primary_color_argb(swatch.argb)
-                                                MenuItem(
-                                                    id: pal_win_cm_bg,
-                                                    label: tr! {
-                                                        "zh-Hans" => "设为背景色",
-                                                        "zh-Hant" => "設為背景色",
-                                                        "en" => "Set as Background",
-                                                        "ja" => "背景色に設定",
-                                                        "ko" => "배경색으로 설정"
-                                                    },
-                                                ) => app.set_secondary_color_argb(swatch.argb)
-                                                Divider
-                                                MenuItem(
-                                                    id: pal_win_cm_del,
-                                                    label: tr! {
-                                                        "zh-Hans" => "从调色板移除",
-                                                        "zh-Hant" => "從調色盤移除",
-                                                        "en" => "Remove from Palette",
-                                                        "ja" => "パレットから削除",
-                                                        "ko" => "팔레트에서 제거"
-                                                    },
-                                                    role: destructive,
-                                                ) => app.remove_color_from_palette(app.color.active_palette_id, swatch.index)
-                                            }
-                                        }
-                                    }
-                                }
+                                active_palette_grid(app: app, size: 24.0)
                             } else {
                                 Column(gap: 8, padding_y: 16, align: center) {
                                     Button(

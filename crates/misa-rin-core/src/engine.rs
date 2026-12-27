@@ -6809,6 +6809,107 @@ impl misarin::Commands for MisaRinEngine {
         })
     }
 
+    fn select_palette_category(
+        &mut self,
+        card_id: String,
+        category_id: String,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let idx = core
+                .resolve_palette_card_index(&card_id)
+                .ok_or_else(|| CommandError::new("not_found", "未找到调色盘卡片"))?;
+            let card = &mut core.palette_cards[idx];
+            if !card
+                .swatches
+                .iter()
+                .any(|s| category_id.strip_prefix("category:") == Some(s.category.as_str()))
+            {
+                return Err(CommandError::invalid_params("未找到色板分类"));
+            }
+            card.selected_category = category_id;
+            core.palette_revision += 1;
+            Ok(())
+        })
+    }
+
+    fn edit_palette_swatch(
+        &mut self,
+        card_id: String,
+        swatch_id: String,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let idx = core
+                .resolve_palette_card_index(&card_id)
+                .ok_or_else(|| CommandError::new("not_found", "未找到调色盘卡片"))?;
+            let edit = if swatch_id.is_empty() {
+                None
+            } else {
+                Some(
+                    core.palette_cards[idx]
+                        .swatches
+                        .iter()
+                        .find(|s| s.id == swatch_id)
+                        .ok_or_else(|| CommandError::new("not_found", "未找到色块"))?
+                        .clone(),
+                )
+            };
+            for card in &mut core.palette_cards {
+                card.editing_swatch = None;
+            }
+            core.palette_cards[idx].editing_swatch = edit;
+            core.palette_revision += 1;
+            Ok(())
+        })
+    }
+
+    fn set_palette_swatch_group(
+        &mut self,
+        card_id: String,
+        swatch_id: String,
+        category: String,
+        group: String,
+        tone: String,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let idx = core
+                .resolve_palette_card_index(&card_id)
+                .ok_or_else(|| CommandError::new("not_found", "未找到调色盘卡片"))?;
+            let card = &core.palette_cards[idx];
+            let index = card
+                .swatches
+                .iter()
+                .position(|s| s.id == swatch_id)
+                .ok_or_else(|| CommandError::new("not_found", "未找到色块"))?;
+            let mut category = category.trim().to_string();
+            let mut group = group.trim().to_string();
+            if !card.pack_id.is_empty() {
+                // Editing localized labels must not fork an existing set after a locale switch.
+                let display = core.localized_palette_card(card);
+                let indices = std::iter::once(index).chain(0..card.swatches.len());
+                if let Some(i) = indices
+                    .clone()
+                    .find(|&i| display.swatches[i].category == category)
+                {
+                    category.clone_from(&card.swatches[i].category);
+                }
+                if let Some(i) = indices.into_iter().find(|&i| {
+                    display.swatches[i].group == group && card.swatches[i].category == category
+                }) {
+                    group.clone_from(&card.swatches[i].group);
+                }
+            }
+            let card = &mut core.palette_cards[idx];
+            card.selected_category = crate::palette_groups::category_id(&category);
+            let swatch = &mut card.swatches[index];
+            swatch.category = category;
+            swatch.group = group;
+            swatch.tone = tone.trim().to_string();
+            card.editing_swatch = None;
+            core.save_palette_library();
+            Ok(())
+        })
+    }
+
     fn open_palette_card(&mut self, card_id: String) -> Result<(), CommandError> {
         self.with_core(false, |core| {
             let idx = core
@@ -6840,6 +6941,7 @@ impl misarin::Commands for MisaRinEngine {
                 None => return Err(CommandError::new("not_found", "未找到调色盘卡片")),
             };
             let card = &mut core.palette_cards[idx];
+            card.selected_category = crate::palette_groups::category_id("");
             let next_index = card.swatches.len();
             let card_id_owned = card.id.clone();
             card.swatches.push(build_palette_swatch(
@@ -6874,6 +6976,7 @@ impl misarin::Commands for MisaRinEngine {
                 None => return Err(CommandError::new("not_found", "未找到调色盘卡片")),
             };
             let card = &mut core.palette_cards[idx];
+            card.selected_category = crate::palette_groups::category_id("");
             let next_index = card.swatches.len();
             let card_id_owned = card.id.clone();
             card.swatches.push(build_palette_swatch(
@@ -6981,8 +7084,12 @@ impl misarin::Commands for MisaRinEngine {
                 PaletteExportFormat::Aseprite => (PaletteFormat::Aseprite, "aseprite"),
                 PaletteExportFormat::Json => (PaletteFormat::Json, "json"),
             };
-            let bytes = export_palette(fmt, &card.name, &colors)
-                .map_err(|e| CommandError::new("palette_export_failed", e.to_string()))?;
+            let bytes = if fmt == PaletteFormat::Json {
+                crate::palette_groups::encode_json(card, &card.name)
+            } else {
+                export_palette(fmt, &card.name, &colors)
+            }
+            .map_err(|e| CommandError::new("palette_export_failed", e.to_string()))?;
             let target = file_io::normalize_export_path_ext(&path, ext);
             let display = file_io::write_bytes(&target, &bytes)?;
             core.status_notice = format!("已导出调色盘: {display}");

@@ -1913,8 +1913,34 @@ pub mod misarin {
         #[content]
         pub name: String,
         #[content]
+        pub category: String,
+        #[content]
+        pub group: String,
+        #[content]
+        pub tone: String,
+        #[content]
+        pub tone_label: String,
+        #[content]
         pub tooltip: String,
         pub image_url: MediaSource,
+    }
+
+    #[value]
+    pub struct PaletteCategoryInfo {
+        #[content]
+        pub id: String,
+        #[content]
+        pub name: String,
+    }
+
+    /// A single set of related shades, retaining the source palette indices.
+    #[value]
+    pub struct PaletteGroupInfo {
+        #[content]
+        pub id: String,
+        #[content]
+        pub name: String,
+        pub swatches: Vec<PaletteSwatchInfo>,
     }
 
     /// Floating swatch palette card.
@@ -1931,6 +1957,13 @@ pub mod misarin {
         pub colors_argb: Vec<i64>,
         pub colors_hex: Vec<String>,
         pub swatches: Vec<PaletteSwatchInfo>,
+        pub has_groups: bool,
+        pub categories: Vec<PaletteCategoryInfo>,
+        #[content]
+        pub selected_category: String,
+        pub groups: Vec<PaletteGroupInfo>,
+        pub show_tone_header: bool,
+        pub editing_swatch: Option<PaletteSwatchInfo>,
         pub pos_x: f64,
         pub pos_y: f64,
     }
@@ -1958,6 +1991,7 @@ pub mod misarin {
         pub recent_colors_argb: Vec<i64>,
         pub recent_colors_hex: Vec<String>,
         pub recent_swatches: Vec<PaletteSwatchInfo>,
+        pub palette_revision: i64,
         pub palette_cards: Vec<PaletteCardInfo>,
         #[content]
         pub active_palette_id: String,
@@ -1966,6 +2000,7 @@ pub mod misarin {
         pub active_palette_is_builtin: bool,
         pub active_palette_color_count: i64,
         pub active_palette_swatches: Vec<PaletteSwatchInfo>,
+        pub palette_tones: Vec<PaletteCategoryInfo>,
         pub palette_extract_count: i64,
     }
 
@@ -4350,6 +4385,28 @@ pub mod misarin {
         /// Select an existing palette card as the active palette.
         #[idempotent]
         fn select_palette_card(&mut self, card_id: String) -> Result<(), CommandError>;
+        /// Change which sets are visible without changing the flat palette order.
+        #[idempotent]
+        fn select_palette_category(
+            &mut self,
+            card_id: String,
+            category_id: String,
+        ) -> Result<(), CommandError>;
+        /// An empty swatch ID closes the editor without saving.
+        #[idempotent]
+        fn edit_palette_swatch(
+            &mut self,
+            card_id: String,
+            swatch_id: String,
+        ) -> Result<(), CommandError>;
+        fn set_palette_swatch_group(
+            &mut self,
+            card_id: String,
+            swatch_id: String,
+            category: String,
+            group: String,
+            tone: String,
+        ) -> Result<(), CommandError>;
         /// Select an existing palette card and reveal the floating palette utility window.
         #[idempotent]
         fn open_palette_card(&mut self, card_id: String) -> Result<(), CommandError>;

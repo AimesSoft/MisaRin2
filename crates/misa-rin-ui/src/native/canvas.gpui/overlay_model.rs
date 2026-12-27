@@ -329,6 +329,7 @@ pub(super) struct SelectionPreviewData {
     pub(super) shape: String,
     #[allow(dead_code)]
     pub(super) additive: bool,
+    pub(super) fill: bool,
     pub(super) closed: bool,
     pub(super) bounds: [f64; 4],
     pub(super) points: Vec<(f64, f64)>,
@@ -519,6 +520,7 @@ impl OverlayData {
                     .get("additive")
                     .and_then(JsonVal::as_bool)
                     .unwrap_or(false);
+                let fill = sp.get("fill").and_then(JsonVal::as_bool).unwrap_or(true);
                 let closed = sp.get("closed").and_then(JsonVal::as_bool).unwrap_or(true);
                 let bounds = sp
                     .get("bounds")
@@ -533,6 +535,7 @@ impl OverlayData {
                 SelectionPreviewData {
                     shape,
                     additive,
+                    fill,
                     closed,
                     bounds,
                     points,

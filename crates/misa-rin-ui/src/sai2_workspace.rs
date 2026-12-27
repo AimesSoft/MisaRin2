@@ -23,13 +23,13 @@ use crate::tool_bar::{
     brush_size_background, brush_size_background_props, brush_size_readout,
     brush_size_readout_props, bucket_aa_popover, bucket_aa_popover_props, eraser_options_inline,
     eraser_options_inline_props, fg_bg_transparent_swatch_cluster,
-    fg_bg_transparent_swatch_cluster_props, pen_size_popover, pen_size_popover_props,
-    rotate_options_inline, rotate_options_inline_props, scrub_tick_track, scrub_tick_track_int,
-    scrub_tick_track_int_props, scrub_tick_track_props, selection_pen_pressure_switch,
-    selection_pen_pressure_switch_props, spray_size_popover, spray_size_popover_props,
-    streamline_switch, streamline_switch_props, text_size_popover, text_size_popover_props,
-    text_typography_popover, text_typography_popover_props, tool_rail_cell, tool_rail_cell_props,
-    wand_options_inline, wand_options_inline_props,
+    fg_bg_transparent_swatch_cluster_props, lasso_mask_switch, lasso_mask_switch_props,
+    pen_size_popover, pen_size_popover_props, rotate_options_inline, rotate_options_inline_props,
+    scrub_tick_track, scrub_tick_track_int, scrub_tick_track_int_props, scrub_tick_track_props,
+    selection_pen_pressure_switch, selection_pen_pressure_switch_props, spray_size_popover,
+    spray_size_popover_props, streamline_switch, streamline_switch_props, text_size_popover,
+    text_size_popover_props, text_typography_popover, text_typography_popover_props,
+    tool_rail_cell, tool_rail_cell_props, wand_options_inline, wand_options_inline_props,
 };
 use bern::prelude::*;
 use misa_rin_protocol::misarin::{self, CanvasTool, DialogKind};
@@ -477,13 +477,14 @@ pub fn sai2_studio_upper_content(
     }
 }
 
-/// Unified 18-tool compact grid reusing `tool_rail_cell` in the exact same order as `left_tool_rail`.
+/// Unified 19-tool compact grid reusing `tool_rail_cell` in the exact same order as `left_tool_rail`.
 #[component]
 pub fn sai2_tool_grid(app: misarin::Client) -> impl View {
     ui! {
         Column(gap: 0, padding_x: 8, padding_y: 4) {
             Flow(gap: 2) {
                 tool_rail_cell(app: app, tool: CanvasTool::Selection)
+                tool_rail_cell(app: app, tool: CanvasTool::Lasso)
                 tool_rail_cell(app: app, tool: CanvasTool::MagicWand)
                 tool_rail_cell(app: app, tool: CanvasTool::SelectionPen)
                 tool_rail_cell(app: app, tool: CanvasTool::LayerAdjust)
@@ -587,6 +588,31 @@ pub fn docked_tool_options_panel(app: misarin::Client) -> impl View {
                             Spacer
                             Button(
                                 id: sai2_opt_sel_desel,
+                                label: tr! { "zh-Hans" => "取消选区", "zh-Hant" => "取消選區", "en" => "Deselect", "ja" => "解除", "ko" => "해제" },
+                                height: 26,
+                                enabled: app.selection.has_selection,
+                                variant: sharp_btn,
+                            ) => app.deselect()
+                        }
+                    }
+                }
+                CanvasTool::Lasso => {
+                    Column(gap: 6) {
+                        lasso_mask_switch(app: app)
+                        Row(gap: 8, align: center) {
+                            Switch(
+                                id: sai2_opt_lasso_add,
+                                label: tr! { "zh-Hans" => "叠加", "zh-Hant" => "疊加", "en" => "Add", "ja" => "追加", "ko" => "추가" },
+                                checked: app.brush_options.selection_additive,
+                                style: checkbox,
+                            ) => app.set_selection_params(
+                                app.brush_options.selection_shape,
+                                app.brush_options.selection_additive,
+                                app.tools.selection_pen_size,
+                            )
+                            Spacer
+                            Button(
+                                id: sai2_opt_lasso_desel,
                                 label: tr! { "zh-Hans" => "取消选区", "zh-Hant" => "取消選區", "en" => "Deselect", "ja" => "解除", "ko" => "해제" },
                                 height: 26,
                                 enabled: app.selection.has_selection,

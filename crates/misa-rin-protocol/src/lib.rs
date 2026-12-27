@@ -54,6 +54,8 @@ pub mod misarin {
         Eyedropper,
         #[label(tr! { "zh-Hans" => "选区", "zh-Hant" => "選區", "en" => "Selection", "ja" => "選択範囲", "ko" => "선택 영역" })]
         Selection,
+        #[label(tr! { "zh-Hans" => "套索", "zh-Hant" => "套索", "en" => "Lasso", "ja" => "投げ縄", "ko" => "올가미" })]
+        Lasso,
         #[label(tr! { "zh-Hans" => "选区笔", "zh-Hant" => "選區筆", "en" => "Selection Pen", "ja" => "選択ペン", "ko" => "선택 펜" })]
         SelectionPen,
         #[label(tr! { "zh-Hans" => "文本", "zh-Hant" => "文字", "en" => "Text", "ja" => "テキスト", "ko" => "텍스트" })]
@@ -1316,6 +1318,7 @@ pub mod misarin {
         pub liquify_blend_pct: i64,
         pub selection_shape: SelectionShape,
         pub selection_additive: bool,
+        pub lasso_mask_enabled: bool,
         pub selection_pen_mode: SelectionPenMode,
         pub selection_pen_pressure_enabled: bool,
         pub vector_pen_mode: VectorPenMode,
@@ -1387,6 +1390,7 @@ pub mod misarin {
         pub wand_tolerance_pos: f64,
         pub selection_shape: SelectionShape,
         pub selection_additive: bool,
+        pub lasso_mask_enabled: bool,
         pub selection_pen_mode: SelectionPenMode,
         pub selection_pen_size: f64,
         pub selection_pen_size_pos: f64,
@@ -2649,6 +2653,8 @@ pub mod misarin {
         #[content]
         pub tool_selection: String,
         #[content]
+        pub tool_lasso: String,
+        #[content]
         pub tool_selection_pen: String,
         #[content]
         pub tool_text: String,
@@ -3904,6 +3910,9 @@ pub mod misarin {
         #[idempotent]
         fn set_selection_pen_pressure_enabled(&mut self, enabled: bool)
         -> Result<(), CommandError>;
+        /// Toggle semi-transparent selection mask preview/overlay for the lasso tool.
+        #[idempotent]
+        fn set_lasso_mask_enabled(&mut self, enabled: bool) -> Result<(), CommandError>;
         /// Toggle whether the brush cursor ring follows the live pressure-driven
         /// brush diameter during a stroke (off keeps the fixed maximum diameter).
         #[idempotent]

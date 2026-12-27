@@ -610,6 +610,7 @@ private object ComposeMotionEventAccessor {
 private data class SelectionPreviewData(
     val shape: String,
     val additive: Boolean,
+    val fill: Boolean,
     val closed: Boolean,
     val bounds: DoubleArray,
     val points: List<Pair<Double, Double>>,
@@ -1046,6 +1047,7 @@ private class CanvasSurfaceHolder {
             SelectionPreviewData(
                 shape = sp.optString("shape", "rectangle"),
                 additive = sp.optBoolean("additive", false),
+                fill = sp.optBoolean("fill", true),
                 closed = sp.optBoolean("closed", true),
                 bounds = parseRect4(sp.optJSONArray("bounds")) ?: doubleArrayOf(0.0, 0.0, 0.0, 0.0),
                 points = parsePt2List(sp.optJSONArray("points")),
@@ -3306,10 +3308,12 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
                 )
             }
 
-            // 3. Live selection preview (rectangle / ellipse / polygon rubber-band)
+            // 3. Live selection preview (rectangle / ellipse / polygon / freehand lasso)
             ov.selectionPreview?.let { sp ->
                 val canvasPts = if (sp.points.size >= 2) {
                     sp.points
+                } else if (sp.shape == "lasso") {
+                    emptyList()
                 } else {
                     val minX = sp.bounds[0]
                     val minY = sp.bounds[1]
@@ -3339,7 +3343,7 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
                 }
                 if (canvasPts.size >= 2) {
                     val viewPts = canvasPts.map { holder.canvasToView(it.first, it.second, size, rulerPx) }
-                    if (viewPts.size >= 3) {
+                    if (sp.fill && viewPts.size >= 3) {
                         val fillPath = Path().apply {
                             moveTo(viewPts[0].x, viewPts[0].y)
                             for (idx in 1 until viewPts.size) {
@@ -3356,16 +3360,29 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
                         }
                         if (sp.closed) close()
                     }
-                    val accent = Color(0xFA8A2BE2)
-                    drawPath(path, color = Color(0xEBFFFFFF), style = Stroke(width = 2.2f))
-                    drawPath(
-                        path,
-                        color = accent,
-                        style = Stroke(
-                            width = 2.0f,
-                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(9f, 9f), marchingPhase * 1.8f),
-                        ),
-                    )
+                    val isLasso = sp.shape == "lasso" || !sp.fill
+                    if (isLasso) {
+                        drawPath(path, color = Color(0xF2FFFFFF), style = Stroke(width = 2.0f))
+                        drawPath(
+                            path,
+                            color = Color(0xF20D0D14),
+                            style = Stroke(
+                                width = 2.0f,
+                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 10f), marchingPhase * 2f),
+                            ),
+                        )
+                    } else {
+                        val accent = Color(0xFA8A2BE2)
+                        drawPath(path, color = Color(0xEBFFFFFF), style = Stroke(width = 2.2f))
+                        drawPath(
+                            path,
+                            color = accent,
+                            style = Stroke(
+                                width = 2.0f,
+                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(9f, 9f), marchingPhase * 1.8f),
+                            ),
+                        )
+                    }
                     if (sp.shape == "polygon" && !sp.closed) {
                         val vertexCount = if (sp.hover != null) max(0, viewPts.size - 1) else viewPts.size
                         for (i in 0 until vertexCount) {

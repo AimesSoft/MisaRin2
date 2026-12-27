@@ -741,6 +741,9 @@ pub fn tool_options_bar_inner(
                             CanvasTool::Selection => {
                                 selection_options_inline(app: app)
                             }
+                            CanvasTool::Lasso => {
+                                lasso_options_inline(app: app)
+                            }
                             CanvasTool::SelectionPen => {
                                 selection_pen_options_inline(app: app)
                             }
@@ -1953,6 +1956,84 @@ pub fn selection_pen_pressure_switch(app: misarin::Client) -> impl View {
     }
 }
 
+/// Single translucent selection mask switch for Lasso, matching `streamline_switch`'s face.
+#[component]
+pub fn lasso_mask_switch(app: misarin::Client) -> impl View {
+    ui! {
+        Stack(width: 112, height: 28) {
+            NativeView(
+                id: lasso_mask_button,
+                label: tr! {
+                    "zh-Hans" => "套索遮罩",
+                    "zh-Hant" => "套索遮罩",
+                    "en" => "Lasso Mask",
+                    "ja" => "投げ縄マスク",
+                    "ko" => "올가미 마스크",
+                },
+                gtk: "native/lasso_mask_button.gtk.rs",
+                gpui: "native/lasso_mask_button.gpui.rs",
+                qt: "native/lasso_mask_button.qt.cpp",
+                web: "native/lasso_mask_button.web.js",
+                swiftui: "native/lasso_mask_button.swiftui.swift",
+                winui3: "native/lasso_mask_button.winui3.cpp",
+                compose: "native/lasso_mask_button.compose.kt",
+            ) {
+                NativeBool(
+                    id: mask_enabled,
+                    label: tr! {
+                        "zh-Hans" => "套索遮罩",
+                        "zh-Hant" => "套索遮罩",
+                        "en" => "Lasso Mask",
+                        "ja" => "投げ縄マスク",
+                        "ko" => "올가미 마스크",
+                    },
+                    checked: app.brush_options.lasso_mask_enabled,
+                ) => app.set_lasso_mask_enabled(app.brush_options.lasso_mask_enabled)
+                NativeText(
+                    name: caption,
+                    content: tr! {
+                        "zh-Hans" => "遮罩",
+                        "zh-Hant" => "遮罩",
+                        "en" => "Mask",
+                        "ja" => "マスク",
+                        "ko" => "마스크",
+                    },
+                )
+                NativeText(
+                    name: on_text,
+                    content: tr! {
+                        "zh-Hans" => "开",
+                        "zh-Hant" => "開",
+                        "en" => "On",
+                        "ja" => "入",
+                        "ko" => "켬",
+                    },
+                )
+                NativeText(
+                    name: off_text,
+                    content: tr! {
+                        "zh-Hans" => "关",
+                        "zh-Hant" => "關",
+                        "en" => "Off",
+                        "ja" => "切",
+                        "ko" => "끔",
+                    },
+                )
+                NativeText(
+                    name: hint,
+                    content: tr! {
+                        "zh-Hans" => "开启后套索选区显示半透明紫色遮罩；关闭后仅显示蚂蚁线。",
+                        "zh-Hant" => "開啟後套索選區顯示半透明紫色遮罩；關閉後僅顯示螞蟻線。",
+                        "en" => "Show a translucent purple mask overlay for Lasso selections; turn off for marching ants only.",
+                        "ja" => "オンにすると投げ縄選択に半透明の紫マスクを表示します。オフでは点線のみ表示します。",
+                        "ko" => "켜면 올가미 선택 영역에 반투명 보라색 마스크를 표시하고, 끄면 점선만 표시합니다.",
+                    },
+                )
+            }
+        }
+    }
+}
+
 /// The active highlight and draft synchronization are local to the slider.
 /// Keep pointer down/up from invalidating the surrounding tool options.
 #[component]
@@ -3091,6 +3172,68 @@ pub fn selection_options_inline(app: misarin::Client) -> impl View {
                 ) {
                     Button(
                         id: sel_desel_btn,
+                        label: tr! { "zh-Hans" => "取消选区", "zh-Hant" => "取消選區", "en" => "Deselect", "ja" => "解除", "ko" => "해제" },
+                        height: 26,
+                        enabled: app.selection.has_selection,
+                        variant: sharp_btn,
+                    ) => app.deselect()
+                }
+            }
+        }
+    }
+}
+
+/// Freehand Lasso inline controls (Mask toggle + Additive toggle + Deselect).
+#[component]
+pub fn lasso_options_inline(app: misarin::Client) -> impl View {
+    ui! {
+        Stack {
+            Row(gap: 8, align: center) {
+                lasso_mask_switch(app: app)
+
+                Tooltip(
+                    content: tr! {
+                        "zh-Hans" => "叠加选区",
+                        "zh-Hant" => "疊加選區",
+                        "en" => "Additive Selection",
+                        "ja" => "選択範囲を追加",
+                        "ko" => "선택 영역 추가",
+                    },
+                    detail: tr! {
+                        "zh-Hans" => "开启后无需按住 Shift 也可多次圈选，并自动合并到现有选区。",
+                        "zh-Hant" => "開啟後無需按住 Shift 也可多次圈選，並自動合併到現有選區。",
+                        "en" => "Add new freehand selections to the existing selection automatically without holding Shift.",
+                        "ja" => "Shift キーを押さずに複数回の投げ縄選択を既存範囲へ追加・結合します。",
+                        "ko" => "Shift 키를 누르지 않고도 새 올가미 선택 영역을 기존 선택에 계속 합칩니다.",
+                    },
+                ) {
+                    Switch(
+                        id: lasso_add,
+                        label: tr! { "zh-Hans" => "叠加", "zh-Hant" => "疊加", "en" => "Add", "ja" => "追加", "ko" => "추가" },
+                        checked: app.brush_options.selection_additive,
+                        style: checkbox,
+                    ) => app.set_selection_params(app.brush_options.selection_shape, app.brush_options.selection_additive, app.tools.selection_pen_size)
+                }
+
+                Tooltip(
+                    content: tr! {
+                        "zh-Hans" => "取消选区",
+                        "zh-Hant" => "取消選區",
+                        "en" => "Deselect",
+                        "ja" => "選択を解除",
+                        "ko" => "선택 해제",
+                    },
+                    keys: app.keymap.mb_desel,
+                    detail: tr! {
+                        "zh-Hans" => "清除当前画布上的全部选区范围，恢复全图自由编辑。",
+                        "zh-Hant" => "清除目前畫布上的全部選區範圍，恢復全圖自由編輯。",
+                        "en" => "Clear the active selection on the canvas to resume editing the full layer.",
+                        "ja" => "現在の選択範囲をすべて解除し、キャンバス全体を描画可能に戻します。",
+                        "ko" => "현재 캔버스의 선택 영역을 모두 해제하고 전체 편집 상태로 돌아갑니다.",
+                    },
+                ) {
+                    Button(
+                        id: lasso_desel_btn,
                         label: tr! { "zh-Hans" => "取消选区", "zh-Hant" => "取消選區", "en" => "Deselect", "ja" => "解除", "ko" => "해제" },
                         height: 26,
                         enabled: app.selection.has_selection,
@@ -4775,7 +4918,7 @@ pub fn text_size_popover(app: misarin::Client, #[session] draft: StudioDraft) ->
 }
 
 /// Compact single-column left tool rail for PC (`expanded`), 52px wide:
-/// - All 18 tools grouped vertically in crisp 32×32 cells (pure white `#F2F2F5` + black `#0D0D0F` active square)
+/// - All 19 tools grouped vertically in crisp 32×32 cells (pure white `#F2F2F5` + black `#0D0D0F` active square)
 /// - Bottom-anchored overlapping FG/BG color pickers, swap arrow `⇅`, reset D, and checkerboard transparent bar
 #[component(cached)]
 pub fn left_tool_rail(app: misarin::Client) -> impl View {
@@ -4785,6 +4928,7 @@ pub fn left_tool_rail(app: misarin::Client) -> impl View {
                 ScrollView(indicators: hidden) {
                     Column(gap: 2, align: center) {
                         tool_rail_cell(app: app, tool: CanvasTool::Selection)
+                        tool_rail_cell(app: app, tool: CanvasTool::Lasso)
                         tool_rail_cell(app: app, tool: CanvasTool::MagicWand)
                         tool_rail_cell(app: app, tool: CanvasTool::SelectionPen)
                         tool_rail_cell(app: app, tool: CanvasTool::LayerAdjust)
@@ -5013,6 +5157,7 @@ pub fn tablet_tool_rail(app: misarin::Client) -> impl View {
                 ScrollView(indicators: hidden) {
                     Column(gap: 2, align: center) {
                         tool_rail_cell(app: app, tool: CanvasTool::Selection)
+                        tool_rail_cell(app: app, tool: CanvasTool::Lasso)
                         tool_rail_cell(app: app, tool: CanvasTool::MagicWand)
                         tool_rail_cell(app: app, tool: CanvasTool::LayerAdjust)
                         tool_rail_cell(app: app, tool: CanvasTool::Pen)
@@ -5091,7 +5236,7 @@ pub fn tablet_tool_rail(app: misarin::Client) -> impl View {
     }
 }
 
-/// Compact 46px phone left rail with daily tools, expandable full 18-tool popover, and color swatch.
+/// Compact 46px phone left rail with daily tools, expandable full 19-tool popover, and color swatch.
 #[component]
 pub fn compact_tool_rail(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
     ui! {
@@ -5108,11 +5253,11 @@ pub fn compact_tool_rail(app: misarin::Client, #[session] draft: StudioDraft) ->
                 Divider
                 Tooltip(
                     content: tr! {
-                        "zh-Hans" => "展开全部 18 种工具",
-                        "zh-Hant" => "展開全部 18 種工具",
-                        "en" => "Show All 18 Tools",
-                        "ja" => "全 18 ツールを表示",
-                        "ko" => "전체 18개 도구 보기",
+                        "zh-Hans" => "展开全部 19 种工具",
+                        "zh-Hant" => "展開全部 19 種工具",
+                        "en" => "Show All 19 Tools",
+                        "ja" => "全 19 ツールを表示",
+                        "ko" => "전체 19개 도구 보기",
                     },
                     detail: tr! {
                         "zh-Hans" => "打开完整工具箱弹层，快速切换到任意绘画、选区与视图工具。",
@@ -5125,7 +5270,7 @@ pub fn compact_tool_rail(app: misarin::Client, #[session] draft: StudioDraft) ->
                     PopoverButton(
                         id: compact_more_tools,
                         icon: "ellipsis",
-                        label: tr! { "zh-Hans" => "全部 18 工具", "zh-Hant" => "全部 18 工具", "en" => "All 18 Tools", "ja" => "全 18 ツール", "ko" => "전체 18개 도구" },
+                        label: tr! { "zh-Hans" => "全部 19 工具", "zh-Hant" => "全部 19 工具", "en" => "All 19 Tools", "ja" => "全 19 ツール", "ko" => "전체 19개 도구" },
                         prominence: plain,
                         presented: draft.compact_all_tools_open,
                     ) {
@@ -5401,6 +5546,25 @@ pub fn compact_tool_rail(app: misarin::Client, #[session] draft: StudioDraft) ->
                                     },
                                 ) {
                                     Button(id: ct_m, label: tr! { "zh-Hans" => "选区", "zh-Hant" => "選區", "en" => "Select", "ja" => "選択", "ko" => "선택" }, variant: sharp_btn) => app.select_tool(CanvasTool::Selection)
+                                }
+                                Tooltip(
+                                    content: tr! {
+                                        "zh-Hans" => "套索",
+                                        "zh-Hant" => "套索",
+                                        "en" => "Lasso",
+                                        "ja" => "投げ縄",
+                                        "ko" => "올가미",
+                                    },
+                                    keys: app.keymap.tool_lasso,
+                                    detail: tr! {
+                                        "zh-Hans" => "手绘自由圈选任意轮廓选区，松手即自动闭合生成蚂蚁线选区。",
+                                        "zh-Hant" => "手繪自由圈選任意輪廓選區，放開即自動閉合產生螞蟻線選區。",
+                                        "en" => "Draw a freehand selection loop that closes automatically into marching ants on release.",
+                                        "ja" => "フリーハンドで自由に囲んで選択範囲を作成し、離すと自動で閉じて選択します。",
+                                        "ko" => "자유롭게 그려 원하는 윤곽을 선택하며, 손을 떼면 자동으로 닫혀 선택 영역이 생성됩니다.",
+                                    },
+                                ) {
+                                    Button(id: ct_lasso, label: tr! { "zh-Hans" => "套索", "zh-Hant" => "套索", "en" => "Lasso", "ja" => "投げ縄", "ko" => "올가미" }, variant: sharp_btn) => app.select_tool(CanvasTool::Lasso)
                                 }
                                 Tooltip(
                                     content: tr! {
@@ -5849,6 +6013,27 @@ pub fn tool_icon_button_active(app: misarin::Client, tool: CanvasTool) -> impl V
                     }
                 }
             }
+            CanvasTool::Lasso => {
+                Tooltip(
+                    content: tr! {
+                        "zh-Hans" => "套索",
+                        "zh-Hant" => "套索",
+                        "en" => "Lasso",
+                        "ja" => "投げ縄",
+                        "ko" => "올가미",
+                    },
+                    keys: app.keymap.tool_lasso,
+                    detail: tr! {
+                        "zh-Hans" => "手绘自由圈选任意轮廓选区，松手即自动闭合生成蚂蚁线选区。",
+                        "zh-Hant" => "手繪自由圈選任意輪廓選區，放開即自動閉合產生螞蟻線選區。",
+                        "en" => "Draw a freehand selection loop that closes automatically into marching ants on release.",
+                        "ja" => "フリーハンドで自由に囲んで選択範囲を作成し、離すと自動で閉じて選択します。",
+                        "ko" => "자유롭게 그려 원하는 윤곽을 선택하며, 손을 떼면 자동으로 닫혀 선택 영역이 생성됩니다.",
+                    },
+                ) {
+                    IconButton(id: ta_lasso, icon: "assets/icons/tool_lasso.svg", font_size: 19, height: 32, variant: sharp_tool_active, label: tr! { "zh-Hans" => "套索", "zh-Hant" => "套索", "en" => "Lasso", "ja" => "投げ縄", "ko" => "올가미" }) => app.select_tool(CanvasTool::Lasso)
+                }
+            }
             CanvasTool::SelectionPen => {
                 Tooltip(
                     content: tr! {
@@ -6256,6 +6441,27 @@ pub fn tool_icon_button_idle(app: misarin::Client, tool: CanvasTool) -> impl Vie
                             IconButton(id: ti_m_poly, icon: "assets/icons/tool_selection_polygon.svg", font_size: 19, height: 32, prominence: plain, variant: sharp_tool, label: tr! { "zh-Hans" => "选区", "zh-Hant" => "選區", "en" => "Selection", "ja" => "選択範囲", "ko" => "선택 영역" }) => app.select_tool(CanvasTool::Selection)
                         }
                     }
+                }
+            }
+            CanvasTool::Lasso => {
+                Tooltip(
+                    content: tr! {
+                        "zh-Hans" => "套索",
+                        "zh-Hant" => "套索",
+                        "en" => "Lasso",
+                        "ja" => "投げ縄",
+                        "ko" => "올가미",
+                    },
+                    keys: app.keymap.tool_lasso,
+                    detail: tr! {
+                        "zh-Hans" => "手绘自由圈选任意轮廓选区，松手即自动闭合生成蚂蚁线选区。",
+                        "zh-Hant" => "手繪自由圈選任意輪廓選區，放開即自動閉合產生螞蟻線選區。",
+                        "en" => "Draw a freehand selection loop that closes automatically into marching ants on release.",
+                        "ja" => "フリーハンドで自由に囲んで選択範囲を作成し、離すと自動で閉じて選択します。",
+                        "ko" => "자유롭게 그려 원하는 윤곽을 선택하며, 손을 떼면 자동으로 닫혀 선택 영역이 생성됩니다.",
+                    },
+                ) {
+                    IconButton(id: ti_lasso, icon: "assets/icons/tool_lasso.svg", font_size: 19, height: 32, prominence: plain, variant: sharp_tool, label: tr! { "zh-Hans" => "套索", "zh-Hant" => "套索", "en" => "Lasso", "ja" => "投げ縄", "ko" => "올가미" }) => app.select_tool(CanvasTool::Lasso)
                 }
             }
             CanvasTool::SelectionPen => {

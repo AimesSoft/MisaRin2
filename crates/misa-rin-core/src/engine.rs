@@ -2754,6 +2754,22 @@ impl misarin::Commands for MisaRinEngine {
         })
     }
 
+    fn set_lasso_mask_enabled(&mut self, enabled: bool) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            if core.prefs.lasso_mask_enabled != enabled {
+                core.prefs.lasso_mask_enabled = enabled;
+                if let Some(ref mut sp) = core.active_doc_mut().selection_preview
+                    && sp.shape == crate::document::SelectionPreviewKind::Lasso
+                {
+                    sp.fill = enabled;
+                }
+                core.active_doc_mut().mark_overlay_changed();
+                core.save_preferences_best_effort();
+            }
+            Ok(())
+        })
+    }
+
     fn set_brush_cursor_follows_pressure(&mut self, enabled: bool) -> Result<(), CommandError> {
         self.with_core(false, |core| {
             if core.prefs.brush_cursor_follows_pressure != enabled {

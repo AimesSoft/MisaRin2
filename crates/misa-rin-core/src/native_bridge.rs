@@ -1384,7 +1384,7 @@ pub fn overlay_snapshot() -> Option<OverlaySnapshot> {
         cursor_y: cursor_center.y,
         cursor_diameter,
         selection_polygons: guard.visible_selection_polygons(),
-        selection_fill_alpha: CoreState::selection_fill_alpha(&guard.active_tool),
+        selection_fill_alpha: guard.active_selection_fill_alpha(),
         perspective_visible,
         perspective_lines,
         perspective_handles,

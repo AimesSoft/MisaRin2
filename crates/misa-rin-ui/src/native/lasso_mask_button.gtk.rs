@@ -1,0 +1,214 @@
+use super::{Actions, Props, Theme};
+use bern_gtk::gtk::{self, cairo, gdk, glib, prelude::*};
+use std::cell::{Cell, RefCell};
+use std::f64::consts::TAU;
+use std::rc::Rc;
+
+const WIDTH: i32 = 112;
+
+fn source(cr: &cairo::Context, color: gdk::RGBA, opacity: f64) {
+    cr.set_source_rgba(
+        f64::from(color.red()),
+        f64::from(color.green()),
+        f64::from(color.blue()),
+        f64::from(color.alpha()) * opacity,
+    );
+}
+
+fn draw_lasso_mask_glyph(cr: &cairo::Context, t: f64, width: f64, primary: gdk::RGBA) {
+    let cx = width - 48.0;
+    let cy = 14.0;
+    cr.new_path();
+    for i in 0..32 {
+        let a = (i as f64 / 32.0) * TAU;
+        let wobble = 1.0 + 0.10 * (2.0 * a + 0.6).sin() - 0.08 * (3.0 * a - 0.4).cos();
+        let x = cx + 14.5 * wobble * a.cos();
+        let y = cy + 7.4 * wobble * a.sin();
+        if i == 0 {
+            cr.move_to(x, y);
+        } else {
+            cr.line_to(x, y);
+        }
+    }
+    cr.close_path();
+    if t > 0.01 {
+        cr.set_source_rgba(138.0 / 255.0, 43.0 / 255.0, 226.0 / 255.0, 0.48 * t);
+        let _ = cr.fill_preserve();
+    }
+    source(cr, primary, 0.72 + 0.28 * t);
+    cr.set_line_width(1.25);
+    cr.set_dash(&[3.0, 2.5], 0.0);
+    let _ = cr.stroke();
+    cr.set_dash(&[], 0.0);
+}
+
+thread_local! { static STYLED: Cell<bool> = const { Cell::new(false) }; }
+
+pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widget> {
+    STYLED.with(|installed| {
+        if installed.get() {
+            return;
+        }
+        if let Some(display) = gdk::Display::default() {
+            let css = gtk::CssProvider::new();
+            css.load_from_string(
+                "button.misa-lasso-mask-toggle, button.misa-lasso-mask-toggle:checked { min-width:0; min-height:0; padding:0; margin:0; border:1px solid @bern_palette_control_border; border-radius:2px; background:@bern_palette_fill_subtle; box-shadow:none; transition:none; }
+                 button.misa-lasso-mask-toggle:hover { border-color:@bern_palette_text_secondary; background:@bern_palette_fill_strong; }
+                 button.misa-lasso-mask-toggle:active { border-color:@bern_palette_text_primary; background:@bern_palette_selection_background; }
+                 button.misa-lasso-mask-toggle:focus-visible { outline:2px solid @bern_palette_focus_indicator; }
+                 button.misa-lasso-mask-toggle label { font-size:12px; font-weight:400; color:@bern_palette_text_primary; }
+                 button.misa-lasso-mask-toggle:not(:checked) label.state { opacity:0.8; }",
+            );
+            gtk::style_context_add_provider_for_display(
+                &display,
+                &css,
+                gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 10,
+            );
+            installed.set(true);
+        }
+    });
+
+    let button = gtk::ToggleButton::new();
+    button.add_css_class("misa-lasso-mask-toggle");
+    button.set_focus_on_click(false);
+    button.set_focusable(true);
+    button.set_cursor_from_name(Some("pointer"));
+    button.set_size_request(WIDTH, 28);
+    let area = gtk::DrawingArea::new();
+    area.set_can_target(false);
+    let face = gtk::Overlay::new();
+    face.set_child(Some(&area));
+    let caption = gtk::Label::new(None);
+    caption.set_margin_start(5);
+    caption.set_halign(gtk::Align::Start);
+    let status = gtk::Label::new(None);
+    status.add_css_class("state");
+    status.set_width_request(22);
+    status.set_halign(gtk::Align::End);
+    for label in [&caption, &status] {
+        label.set_valign(gtk::Align::Center);
+        label.set_can_target(false);
+        face.add_overlay(label);
+    }
+    button.set_child(Some(&face));
+
+    let hold = gtk::GestureLongPress::new();
+    hold.set_touch_only(true);
+    hold.set_propagation_phase(gtk::PropagationPhase::Capture);
+    hold.connect_pressed(move |gesture, _, _| {
+        if !bern_gtk::tooltips_enabled() {
+            return;
+        }
+        let Some(widget) = gesture.widget() else {
+            return;
+        };
+        let Some(markup) = widget.tooltip_markup() else {
+            return;
+        };
+        gesture.set_state(gtk::EventSequenceState::Claimed);
+        let help = gtk::Label::new(None);
+        help.set_markup(&markup);
+        help.set_wrap(true);
+        help.set_max_width_chars(34);
+        let popover = gtk::Popover::new();
+        popover.set_position(gtk::PositionType::Bottom);
+        popover.set_child(Some(&help));
+        popover.set_parent(&widget);
+        popover.connect_closed(|p| p.unparent());
+        popover.popup();
+    });
+    button.add_controller(hold);
+
+    let target = Rc::new(Cell::new(None::<bool>));
+    let progress = Rc::new(Cell::new(0.0_f64));
+    {
+        let progress = progress.clone();
+        let width = f64::from(WIDTH);
+        let theme = theme.clone();
+        area.set_draw_func(move |view, cr, w, height| {
+            cr.translate((w as f64 - width) / 2.0, (height as f64 - 28.0) / 2.0);
+            draw_lasso_mask_glyph(
+                cr,
+                progress.get(),
+                width,
+                theme.text_primary(view.upcast_ref()),
+            );
+            source(cr, theme.border(view.upcast_ref()), 1.0);
+            cr.rectangle(width - 24.0, 5.0, 1.0, 18.0);
+            let _ = cr.fill();
+        });
+    }
+    let applying_model = Rc::new(Cell::new(false));
+    {
+        let applying_model = applying_model.clone();
+        let set = actions.set_mask_enabled;
+        button.connect_toggled(move |b| {
+            if !applying_model.get() {
+                set(b.is_active());
+            }
+        });
+    }
+    let transition = Rc::new(RefCell::new(None::<(Option<i64>, f64, f64)>));
+    let weak_button = button.downgrade();
+    bern_gtk::reactive::effect(move || {
+        let Some(button) = weak_button.upgrade() else {
+            return;
+        };
+        let _ = theme.is_dark();
+        let on = (props.mask_enabled)();
+        let title = (props.mask_enabled_label)();
+        let hint = (props.hint)();
+        let on_text = (props.on_text)();
+        let off_text = (props.off_text)();
+        caption.set_text(&(props.caption)());
+        status.set_text(if on { &on_text } else { &off_text });
+        button.update_property(&[
+            gtk::accessible::Property::Label(&title),
+            gtk::accessible::Property::Description(&hint),
+        ]);
+        bern_gtk::set_tooltip_markup_gated(
+            &button,
+            Some(&format!(
+                "<b>{}</b>\n{}",
+                glib::markup_escape_text(&title),
+                glib::markup_escape_text(&hint)
+            )),
+        );
+        let previous = target.replace(Some(on));
+        applying_model.set(true);
+        button.set_active(on);
+        applying_model.set(false);
+        let end = if on { 1.0 } else { 0.0 };
+        if previous != Some(on) {
+            if previous.is_none() || !button.settings().is_gtk_enable_animations() {
+                transition.borrow_mut().take();
+                progress.set(end);
+            } else {
+                let next = (None, progress.get(), end);
+                let running = transition.borrow_mut().replace(next).is_some();
+                if !running {
+                    let transition = transition.clone();
+                    let progress = progress.clone();
+                    area.add_tick_callback(move |area, clock| {
+                        let mut current = transition.borrow_mut();
+                        let Some((start, from, end)) = current.as_mut() else {
+                            return glib::ControlFlow::Break;
+                        };
+                        let now = clock.frame_time();
+                        let start = *start.get_or_insert(now);
+                        let u = ((now - start) as f64 / 115_000.0).clamp(0.0, 1.0);
+                        progress.set(*from + (*end - *from) * (1.0 - (1.0 - u).powi(3)));
+                        area.queue_draw();
+                        if u < 1.0 {
+                            return glib::ControlFlow::Continue;
+                        }
+                        current.take();
+                        glib::ControlFlow::Break
+                    });
+                }
+            }
+        }
+        area.queue_draw();
+    });
+    button
+}

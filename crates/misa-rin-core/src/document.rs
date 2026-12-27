@@ -1271,11 +1271,31 @@ pub struct LiveReferenceCard {
     pub pan_y: f64,
 }
 
-/// Live preview overlay for interactive Selection dragging / polygon lasso.
+/// Shape kind for `SelectionPreviewOverlay`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SelectionPreviewKind {
+    Rectangle,
+    Ellipse,
+    Polygon,
+    Lasso,
+}
+
+impl From<SelectionShape> for SelectionPreviewKind {
+    fn from(shape: SelectionShape) -> Self {
+        match shape {
+            SelectionShape::Rectangle => Self::Rectangle,
+            SelectionShape::Ellipse => Self::Ellipse,
+            SelectionShape::Polygon => Self::Polygon,
+        }
+    }
+}
+
+/// Live preview overlay for interactive Selection dragging / polygon / freehand lasso.
 #[derive(Clone, Debug)]
 pub struct SelectionPreviewOverlay {
-    pub shape: SelectionShape,
+    pub shape: SelectionPreviewKind,
     pub additive: bool,
+    pub fill: bool,
     pub start: Point2,
     pub end: Point2,
     pub closed: bool,

@@ -720,6 +720,7 @@ public:
         bool active = false;
         QString shape;
         bool additive = true;
+        bool fill = true;
         bool closed = false;
         double bounds[4] = {0.0, 0.0, 0.0, 0.0};
         std::vector<Pt2> points;
@@ -3871,6 +3872,7 @@ private:
             m_selectionPreview.active = true;
             m_selectionPreview.shape = sp.value(QLatin1String("shape")).toString(QStringLiteral("rectangle"));
             m_selectionPreview.additive = sp.value(QLatin1String("additive")).toBool(true);
+            m_selectionPreview.fill = sp.value(QLatin1String("fill")).toBool(true);
             m_selectionPreview.closed = sp.value(QLatin1String("closed")).toBool(false);
             if (auto bv = sp.value(QLatin1String("bounds")); bv.isArray()) {
                 QJsonArray ba = bv.toArray();
@@ -3880,6 +3882,9 @@ private:
             }
             ReadPt2List(sp, QLatin1String("points"), m_selectionPreview.points);
             m_selectionPreview.hasHover = TryGetPt2(sp, QLatin1String("hover"), m_selectionPreview.hover);
+            if (m_selectionPreview.shape == QStringLiteral("lasso")) {
+                m_hasMarchingAnts = true;
+            }
         }
 
         // Live shape preview
@@ -4244,7 +4249,34 @@ private:
             violetDash.setJoinStyle(Qt::RoundJoin);
 
             auto const& pts = m_selectionPreview.points;
-            if (m_selectionPreview.shape == QStringLiteral("polygon")) {
+            if (m_selectionPreview.shape == QStringLiteral("lasso")) {
+                if (m_selectionPreview.fill && pts.size() >= 3) {
+                    QPolygonF fillPoly;
+                    fillPoly.reserve(static_cast<qsizetype>(pts.size()));
+                    for (auto const& pt : pts) fillPoly.append(CanvasToView(pt.x, pt.y, vw, vh));
+                    p->setPen(Qt::NoPen);
+                    p->setBrush(QColor(138, 43, 226, 85));
+                    p->drawPolygon(fillPoly);
+                }
+                if (pts.size() >= 2) {
+                    QPainterPath linePath;
+                    linePath.moveTo(CanvasToView(pts[0].x, pts[0].y, vw, vh));
+                    for (size_t i = 1; i < pts.size(); ++i) {
+                        linePath.lineTo(CanvasToView(pts[i].x, pts[i].y, vw, vh));
+                    }
+                    if (m_selectionPreview.closed) linePath.closeSubpath();
+                    double wrapped = std::fmod(m_marchingPhase, 10.0);
+                    if (wrapped < 0.0) wrapped += 10.0;
+                    p->setBrush(Qt::NoBrush);
+                    p->setPen(QPen(QColor(255, 255, 255, 245), 1.25));
+                    p->drawPath(linePath);
+                    QPen antPen(QColor(16, 16, 20, 245), 1.25);
+                    antPen.setDashPattern({5.0 / 1.25, 5.0 / 1.25});
+                    antPen.setDashOffset(wrapped / 1.25);
+                    p->setPen(antPen);
+                    p->drawPath(linePath);
+                }
+            } else if (m_selectionPreview.shape == QStringLiteral("polygon")) {
                 size_t committedCount = pts.size();
                 if (m_selectionPreview.hasHover && committedCount >= 2) {
                     auto const& back = pts.back();
@@ -4253,7 +4285,7 @@ private:
                         committedCount = pts.size() - 1;
                     }
                 }
-                if (pts.size() >= 3) {
+                if (m_selectionPreview.fill && pts.size() >= 3) {
                     QPolygonF fillPoly;
                     fillPoly.reserve(static_cast<qsizetype>(pts.size()));
                     for (auto const& pt : pts) fillPoly.append(CanvasToView(pt.x, pt.y, vw, vh));
@@ -4303,7 +4335,7 @@ private:
                 QPolygonF qpoly;
                 qpoly.reserve(static_cast<qsizetype>(polyPts.size()));
                 for (auto const& pt : polyPts) qpoly.append(CanvasToView(pt.x, pt.y, vw, vh));
-                p->setBrush(QColor(138, 43, 226, 85));
+                p->setBrush(m_selectionPreview.fill ? QBrush(QColor(138, 43, 226, 85)) : Qt::NoBrush);
                 p->setPen(QPen(QColor(255, 255, 255, 230), 1.5));
                 p->drawPolygon(qpoly);
                 p->setBrush(Qt::NoBrush);

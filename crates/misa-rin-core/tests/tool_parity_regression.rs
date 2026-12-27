@@ -291,6 +291,7 @@ fn test_hand_and_rotate_no_feedback_explosion_and_cursor_metadata() {
         (CanvasTool::Bucket, "bucket", "bucket"),
         (CanvasTool::MagicWand, "magic_wand", "wand"),
         (CanvasTool::Selection, "selection", "crosshair"),
+        (CanvasTool::Lasso, "lasso", "crosshair"),
         (CanvasTool::Text, "text", "text"),
     ] {
         engine.select_tool(tool).unwrap();
@@ -1725,8 +1726,45 @@ fn selection_fill_alpha_matches_misarin1_per_tool() {
     assert!(snap_sel_pen.selection_polygons.is_empty());
     assert!((snap_sel_pen.selection_fill_alpha - (51.0 / 255.0)).abs() < 1e-6);
 
-    // Selection tool (committed) & Pen / Eraser -> 0.0 (marching ants only)
+    // Lasso tool defaults to mask ON (85/255), and switches cleanly to 0.0 when mask is OFF.
     let mut prev_rev = rev2;
+    engine.select_tool(CanvasTool::Lasso).unwrap();
+    let lasso_rev = misarin_bridge_overlay_revision();
+    assert!(lasso_rev > prev_rev, "切到套索工具应刷新 overlay_revision");
+    prev_rev = lasso_rev;
+    let ov_lasso_on = read_overlay_json();
+    assert!(
+        !ov_lasso_on["selection_polygons"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        (ov_lasso_on["selection_fill_alpha"].as_f64().unwrap() - (85.0 / 255.0)).abs() < 1e-6,
+        "套索默认开启遮罩时应返回 85/255 半透明遮罩"
+    );
+
+    engine.set_lasso_mask_enabled(false).unwrap();
+    let lasso_off_rev = misarin_bridge_overlay_revision();
+    assert!(
+        lasso_off_rev > prev_rev,
+        "关闭套索遮罩应刷新 overlay_revision"
+    );
+    prev_rev = lasso_off_rev;
+    let ov_lasso_off = read_overlay_json();
+    assert!(
+        !ov_lasso_off["selection_polygons"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        ov_lasso_off["selection_fill_alpha"].as_f64().unwrap(),
+        0.0,
+        "套索关闭遮罩时仅显示蚂蚁线"
+    );
+
+    // Selection tool (committed) & Pen / Eraser -> 0.0 (marching ants only)
     for tool in [CanvasTool::Selection, CanvasTool::Pen, CanvasTool::Eraser] {
         engine.select_tool(tool).unwrap();
         let next_rev = misarin_bridge_overlay_revision();
@@ -1737,9 +1775,223 @@ fn selection_fill_alpha_matches_misarin1_per_tool() {
         assert_eq!(
             ov["selection_fill_alpha"].as_f64().unwrap(),
             0.0,
-            "非魔棒/选区笔工具下已确认选区仅显示蚂蚁线"
+            "非魔棒/选区笔/开启遮罩的套索工具下已确认选区仅显示蚂蚁线"
         );
     }
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_lasso_freehand_selection_marching_ants_and_mask_toggle() {
+    let _guard = TEST_BRIDGE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = temp_dir("lasso_tool");
+    {
+        let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+        engine.bind_native_bridge();
+        engine
+            .new_canvas_with_options("套索测试".into(), 128, 128, 0xFFFF_FFFFu32 as i64)
+            .unwrap();
+        engine.select_tool(CanvasTool::Lasso).unwrap();
+        engine
+            .set_selection_params(SelectionShape::Rectangle, false, 16.0)
+            .unwrap();
+
+        // Default: lasso mask switch is ON.
+        assert!(engine.state().brush_options.lasso_mask_enabled);
+        assert!(engine.state().tools.lasso_mask_enabled);
+
+        // 1. Drag a freehand lasso loop with mask ON: preview has shape="lasso" and fill=true.
+        assert_eq!(
+            misarin_bridge_pointer_event(
+                POINTER_DOWN,
+                16.0,
+                16.0,
+                1.0,
+                0.0,
+                0.0,
+                DEVICE_MOUSE,
+                0,
+                100.0
+            ),
+            1
+        );
+        for (idx, (x, y)) in [
+            (36.0, 16.0),
+            (64.0, 20.0),
+            (58.0, 56.0),
+            (24.0, 60.0),
+            (18.0, 34.0),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(
+                misarin_bridge_pointer_event(
+                    POINTER_MOVE,
+                    x,
+                    y,
+                    1.0,
+                    0.0,
+                    0.0,
+                    DEVICE_MOUSE,
+                    0,
+                    110.0 + idx as f64 * 10.0
+                ),
+                1
+            );
+        }
+
+        let mid_ov = read_overlay_json();
+        assert_eq!(mid_ov["active_tool"], "lasso");
+        assert_eq!(mid_ov["cursor_kind"], "crosshair");
+        assert!((mid_ov["selection_fill_alpha"].as_f64().unwrap() - (85.0 / 255.0)).abs() < 1e-6);
+        assert_eq!(mid_ov["selection_preview"]["shape"], "lasso");
+        assert_eq!(mid_ov["selection_preview"]["fill"], true);
+        assert_eq!(mid_ov["selection_preview"]["closed"], false);
+        assert!(
+            mid_ov["selection_preview"]["points"]
+                .as_array()
+                .is_some_and(|pts| pts.len() >= 5)
+        );
+
+        // 2. Release closes the loop into selection_mask: marching ants + translucent mask (85/255).
+        assert_eq!(
+            misarin_bridge_pointer_event(
+                POINTER_UP,
+                18.0,
+                34.0,
+                0.0,
+                0.0,
+                0.0,
+                DEVICE_MOUSE,
+                0,
+                180.0
+            ),
+            1
+        );
+        engine.wake();
+        assert!(engine.state().selection.has_selection);
+        let post_ov = read_overlay_json();
+        assert!(post_ov["selection_preview"].is_null());
+        assert!((post_ov["selection_fill_alpha"].as_f64().unwrap() - (85.0 / 255.0)).abs() < 1e-6);
+        assert!(
+            post_ov["selection_polygons"]
+                .as_array()
+                .is_some_and(|polys| !polys.is_empty())
+        );
+        let initial_w = engine.state().selection.bounds_w;
+        assert!(
+            initial_w >= 40,
+            "expected lasso bounds_w >= 40, got {initial_w}"
+        );
+
+        // 3. Turn OFF lasso mask: committed overlay drops fill alpha to 0.0, and Shift-drag preview has fill=false.
+        engine.set_lasso_mask_enabled(false).unwrap();
+        assert!(!engine.state().brush_options.lasso_mask_enabled);
+        assert!(!engine.state().tools.lasso_mask_enabled);
+        let off_ov = read_overlay_json();
+        assert_eq!(off_ov["selection_fill_alpha"], 0.0);
+        assert!(
+            off_ov["selection_polygons"]
+                .as_array()
+                .is_some_and(|polys| !polys.is_empty())
+        );
+
+        assert_eq!(
+            misarin_bridge_pointer_event(
+                POINTER_DOWN,
+                80.0,
+                72.0,
+                1.0,
+                0.0,
+                0.0,
+                DEVICE_MOUSE,
+                MOD_SHIFT,
+                200.0
+            ),
+            1
+        );
+        for (idx, (x, y)) in [(112.0, 72.0), (112.0, 108.0), (80.0, 108.0)]
+            .into_iter()
+            .enumerate()
+        {
+            assert_eq!(
+                misarin_bridge_pointer_event(
+                    POINTER_MOVE,
+                    x,
+                    y,
+                    1.0,
+                    0.0,
+                    0.0,
+                    DEVICE_MOUSE,
+                    MOD_SHIFT,
+                    210.0 + idx as f64 * 10.0
+                ),
+                1
+            );
+        }
+        let off_drag_ov = read_overlay_json();
+        assert_eq!(off_drag_ov["selection_preview"]["shape"], "lasso");
+        assert_eq!(off_drag_ov["selection_preview"]["fill"], false);
+
+        assert_eq!(
+            misarin_bridge_pointer_event(
+                POINTER_UP,
+                80.0,
+                108.0,
+                0.0,
+                0.0,
+                0.0,
+                DEVICE_MOUSE,
+                MOD_SHIFT,
+                250.0
+            ),
+            1
+        );
+        engine.wake();
+        assert!(engine.state().selection.bounds_w > initial_w);
+
+        // 4. Undo restores previous selection; non-additive click clears selection.
+        engine.undo().unwrap();
+        assert_eq!(engine.state().selection.bounds_w, initial_w);
+        assert_eq!(
+            misarin_bridge_pointer_event(
+                POINTER_DOWN,
+                5.0,
+                5.0,
+                1.0,
+                0.0,
+                0.0,
+                DEVICE_MOUSE,
+                0,
+                300.0
+            ),
+            1
+        );
+        assert_eq!(
+            misarin_bridge_pointer_event(
+                POINTER_UP,
+                5.0,
+                5.0,
+                0.0,
+                0.0,
+                0.0,
+                DEVICE_MOUSE,
+                0,
+                310.0
+            ),
+            1
+        );
+        engine.wake();
+        assert!(!engine.state().selection.has_selection);
+    }
+
+    // 5. Persistence: lasso_mask_enabled=false survives restart via v50 preferences.
+    let reloaded = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+    assert!(!reloaded.state().brush_options.lasso_mask_enabled);
+    assert!(!reloaded.state().tools.lasso_mask_enabled);
+    drop(reloaded);
 
     let _ = fs::remove_dir_all(&dir);
 }

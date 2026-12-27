@@ -305,6 +305,7 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
         bool active = false;
         std::wstring shape;
         bool additive = true;
+        bool fill = true;
         bool closed = false;
         double bounds[4] = {0.0, 0.0, 0.0, 0.0};
         std::vector<Pt2> points;
@@ -3036,6 +3037,7 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
             selectionPreview.active = true;
             selectionPreview.shape = GetStringOr(spObj, L"shape", L"rectangle");
             selectionPreview.additive = spObj.GetNamedBoolean(L"additive", true);
+            selectionPreview.fill = spObj.GetNamedBoolean(L"fill", true);
             selectionPreview.closed = spObj.GetNamedBoolean(L"closed", false);
             winrt::Windows::Data::Json::JsonArray bArr{nullptr};
             if (TryGetArray(spObj, L"bounds", bArr) && bArr.Size() >= 4) {
@@ -3045,6 +3047,9 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
             }
             ReadPt2List(spObj, L"points", selectionPreview.points);
             selectionPreview.hasHover = TryGetPt2(spObj, L"hover", selectionPreview.hover);
+            if (selectionPreview.shape == L"lasso") {
+                hasMarchingAnts = true;
+            }
         }
 
         // Live shape preview
@@ -3907,7 +3912,46 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
         if (selectionPreview.active) {
             ID2D1StrokeStyle* dashStyle = selectionPreviewDashStroke.get();
             auto const& pts = selectionPreview.points;
-            if (selectionPreview.shape == L"polygon") {
+            if (selectionPreview.shape == L"lasso") {
+                if (selectionPreview.fill && pts.size() >= 3) {
+                    winrt::com_ptr<ID2D1PathGeometry> fillGeo;
+                    winrt::com_ptr<ID2D1GeometrySink> sink;
+                    if (SUCCEEDED(d2dFactory->CreatePathGeometry(fillGeo.put())) &&
+                        SUCCEEDED(fillGeo->Open(sink.put()))) {
+                        sink->BeginFigure(CanvasToView(pts[0].x, pts[0].y, vw, vh), D2D1_FIGURE_BEGIN_FILLED);
+                        for (size_t i = 1; i < pts.size(); ++i) {
+                            sink->AddLine(CanvasToView(pts[i].x, pts[i].y, vw, vh));
+                        }
+                        sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+                        if (SUCCEEDED(sink->Close())) {
+                            solidBrush->SetColor(D2D1::ColorF(138.0f / 255.0f, 43.0f / 255.0f, 226.0f / 255.0f, 85.0f / 255.0f));
+                            d2dContext->FillGeometry(fillGeo.get(), solidBrush.get());
+                        }
+                    }
+                }
+                if (pts.size() >= 2) {
+                    winrt::com_ptr<ID2D1PathGeometry> lineGeo;
+                    winrt::com_ptr<ID2D1GeometrySink> sink;
+                    if (SUCCEEDED(d2dFactory->CreatePathGeometry(lineGeo.put())) &&
+                        SUCCEEDED(lineGeo->Open(sink.put()))) {
+                        sink->BeginFigure(CanvasToView(pts[0].x, pts[0].y, vw, vh), D2D1_FIGURE_BEGIN_HOLLOW);
+                        for (size_t i = 1; i < pts.size(); ++i) {
+                            sink->AddLine(CanvasToView(pts[i].x, pts[i].y, vw, vh));
+                        }
+                        sink->EndFigure(selectionPreview.closed ? D2D1_FIGURE_END_CLOSED : D2D1_FIGURE_END_OPEN);
+                        if (SUCCEEDED(sink->Close())) {
+                            double wrapped = std::fmod(marchingPhase, 10.0);
+                            if (wrapped < 0.0) wrapped += 10.0;
+                            size_t slot = static_cast<size_t>(wrapped * (static_cast<double>(kMarchingDashSlots) / 10.0)) % kMarchingDashSlots;
+                            ID2D1StrokeStyle* antDash = selectionDashStrokes[slot] ? selectionDashStrokes[slot].get() : dashStyle;
+                            solidBrush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.96f));
+                            d2dContext->DrawGeometry(lineGeo.get(), solidBrush.get(), 1.25f);
+                            solidBrush->SetColor(D2D1::ColorF(16.0f / 255.0f, 16.0f / 255.0f, 20.0f / 255.0f, 0.96f));
+                            d2dContext->DrawGeometry(lineGeo.get(), solidBrush.get(), 1.25f, antDash);
+                        }
+                    }
+                }
+            } else if (selectionPreview.shape == L"polygon") {
                 size_t committedCount = pts.size();
                 if (selectionPreview.hasHover && committedCount >= 2) {
                     auto const& back = pts.back();
@@ -3916,7 +3960,7 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
                         committedCount = pts.size() - 1;
                     }
                 }
-                if (pts.size() >= 3) {
+                if (selectionPreview.fill && pts.size() >= 3) {
                     winrt::com_ptr<ID2D1PathGeometry> fillGeo;
                     winrt::com_ptr<ID2D1GeometrySink> sink;
                     if (SUCCEEDED(d2dFactory->CreatePathGeometry(fillGeo.put())) &&
@@ -3985,8 +4029,10 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
                     }
                     sink->EndFigure(D2D1_FIGURE_END_CLOSED);
                     if (SUCCEEDED(sink->Close())) {
-                        solidBrush->SetColor(D2D1::ColorF(138.0f / 255.0f, 43.0f / 255.0f, 226.0f / 255.0f, 85.0f / 255.0f));
-                        d2dContext->FillGeometry(geo.get(), solidBrush.get());
+                        if (selectionPreview.fill) {
+                            solidBrush->SetColor(D2D1::ColorF(138.0f / 255.0f, 43.0f / 255.0f, 226.0f / 255.0f, 85.0f / 255.0f));
+                            d2dContext->FillGeometry(geo.get(), solidBrush.get());
+                        }
                         solidBrush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.90f));
                         d2dContext->DrawGeometry(geo.get(), solidBrush.get(), 1.5f);
                         solidBrush->SetColor(D2D1::ColorF(138.0f / 255.0f, 43.0f / 255.0f, 226.0f / 255.0f, 0.98f));

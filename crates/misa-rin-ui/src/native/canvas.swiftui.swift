@@ -700,6 +700,7 @@ private struct CanvasOverlayPayload: Decodable, Sendable {
     struct SelectionPreviewInfo: Decodable, Sendable {
         let shape: String
         let additive: Bool
+        let fill: Bool?
         let closed: Bool
         let bounds: [Double]
         let points: [[Double]]
@@ -2929,7 +2930,10 @@ private final class CanvasSurfaceRenderer {
     var cursorKind: String { overlay?.cursor_kind ?? overlay?.cursor.kind ?? "brush" }
     var textHoverCursor: String { overlay?.text_preview?.hover_cursor ?? "ibeam" }
     var hasSurface: Bool { metalBackend?.hasTexture ?? (cachedImage != nil) }
-    var hasMarchingAnts: Bool { !(overlay?.selection_polygons.isEmpty ?? true) }
+    var hasMarchingAnts: Bool {
+        !(overlay?.selection_polygons.isEmpty ?? true)
+            || (overlay?.selection_preview?.shape == "lasso")
+    }
 
     /// Returns `true` only when `CanvasOverlayLayer` actually has pixel grid or dynamic vector
     /// overlays to draw. When `false`, the 1px canvas outline is rendered by GPU `CAShapeLayer`
@@ -4376,7 +4380,43 @@ private final class CanvasSurfaceRenderer {
             h.count >= 2 ? CGPoint(x: h[0], y: h[1]) : nil
         }
 
-        if sp.shape == "polygon" {
+        let shouldFill = sp.fill ?? true
+        if sp.shape == "lasso" {
+            guard rawPts.count >= 2 else {
+                ctx.restoreGState()
+                return
+            }
+            let viewPts = rawPts.map { canvasToView($0, viewSize: viewSize) }
+            let path = CGMutablePath()
+            path.move(to: viewPts[0])
+            for pt in viewPts.dropFirst() {
+                path.addLine(to: pt)
+            }
+            if sp.closed {
+                path.closeSubpath()
+            }
+            if shouldFill && viewPts.count >= 3 {
+                let fillPath = CGMutablePath()
+                fillPath.move(to: viewPts[0])
+                for pt in viewPts.dropFirst() {
+                    fillPath.addLine(to: pt)
+                }
+                fillPath.closeSubpath()
+                ctx.setFillColor(red: 138.0 / 255.0, green: 43.0 / 255.0, blue: 226.0 / 255.0, alpha: 85.0 / 255.0)
+                ctx.addPath(fillPath)
+                ctx.fillPath(using: .evenOdd)
+            }
+            ctx.setLineWidth(1.25)
+            ctx.setLineDash(phase: 0, lengths: [])
+            ctx.setStrokeColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 0.95)
+            ctx.addPath(path)
+            ctx.strokePath()
+
+            ctx.setStrokeColor(red: 0.05, green: 0.05, blue: 0.08, alpha: 0.95)
+            ctx.setLineDash(phase: marchingPhase, lengths: [6.0, 6.0])
+            ctx.addPath(path)
+            ctx.strokePath()
+        } else if sp.shape == "polygon" {
             var committedCount = rawPts.count
             if let hp = hoverCanvasPt, committedCount >= 2 {
                 let last = rawPts[committedCount - 1]
@@ -4385,7 +4425,7 @@ private final class CanvasSurfaceRenderer {
                 }
             }
             let viewPts = rawPts.map { canvasToView($0, viewSize: viewSize) }
-            if viewPts.count >= 3 {
+            if shouldFill && viewPts.count >= 3 {
                 let fillPath = CGMutablePath()
                 fillPath.move(to: viewPts[0])
                 for pt in viewPts.dropFirst() {
@@ -4469,9 +4509,11 @@ private final class CanvasSurfaceRenderer {
             }
             path.closeSubpath()
 
-            ctx.setFillColor(red: 138.0 / 255.0, green: 43.0 / 255.0, blue: 226.0 / 255.0, alpha: 85.0 / 255.0)
-            ctx.addPath(path)
-            ctx.fillPath()
+            if shouldFill {
+                ctx.setFillColor(red: 138.0 / 255.0, green: 43.0 / 255.0, blue: 226.0 / 255.0, alpha: 85.0 / 255.0)
+                ctx.addPath(path)
+                ctx.fillPath()
+            }
 
             ctx.setLineWidth(1.5)
             ctx.setLineDash(phase: 0, lengths: [])

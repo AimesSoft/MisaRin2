@@ -465,10 +465,10 @@ fn paint_overlay_layers(
         }
     }
 
-    // 4. Live selection preview (rectangle / ellipse / polygon rubber-band)
+    // 4. Live selection preview (rectangle / ellipse / polygon / freehand lasso)
     if let Some(ref sp) = ov.selection_preview {
         let mut canvas_pts = sp.points.clone();
-        if canvas_pts.len() < 2 {
+        if canvas_pts.len() < 2 && sp.shape != "lasso" {
             let [min_x, min_y, max_x, max_y] = sp.bounds;
             if (max_x - min_x).abs() > 0.01 || (max_y - min_y).abs() > 0.01 {
                 if sp.shape == "ellipse" {
@@ -495,7 +495,7 @@ fn paint_overlay_layers(
                 .iter()
                 .map(|&(px, py)| st.canvas_to_view(px, py, vw, vh))
                 .collect();
-            if view_pts.len() >= 3 {
+            if sp.fill && view_pts.len() >= 3 {
                 fill_polygon(
                     window,
                     origin,
@@ -503,27 +503,43 @@ fn paint_overlay_layers(
                     rgba(138.0 / 255.0, 43.0 / 255.0, 226.0 / 255.0, 85.0 / 255.0),
                 );
             }
+            let is_lasso = sp.shape == "lasso" || !sp.fill;
+            let (stroke_w, dash_len, base_col, dash_col) = if is_lasso {
+                (
+                    1.25,
+                    6.0,
+                    rgba(1.0, 1.0, 1.0, 0.95),
+                    rgba(0.05, 0.05, 0.08, 0.95),
+                )
+            } else {
+                (
+                    1.4,
+                    5.0,
+                    rgba(1.0, 1.0, 1.0, 0.92),
+                    rgba(138.0 / 255.0, 43.0 / 255.0, 226.0 / 255.0, 0.98),
+                )
+            };
             stroke_polyline(
                 window,
                 origin,
                 &view_pts,
                 sp.closed,
-                1.4,
+                stroke_w,
                 LineCap::Butt,
                 LineJoin::Miter,
-                rgba(1.0, 1.0, 1.0, 0.92),
+                base_col,
             );
             stroke_dashed_polyline(
                 window,
                 origin,
                 &view_pts,
                 sp.closed,
-                5.0,
-                5.0,
+                dash_len,
+                dash_len,
                 st.marching_phase,
-                1.4,
+                stroke_w,
                 LineCap::Butt,
-                rgba(138.0 / 255.0, 43.0 / 255.0, 226.0 / 255.0, 0.98),
+                dash_col,
             );
             if sp.shape == "polygon" && !sp.closed {
                 let vertex_count = if sp.hover.is_some() {

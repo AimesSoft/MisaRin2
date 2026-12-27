@@ -95,13 +95,13 @@ use crate::{
         CurvePenInteractiveState, EyedropperCancelSnapshot, LAYER_THUMB_CHECKER_CELL,
         LAYER_THUMB_MAX_SIDE, LayerOverflowBuffer, LiveDocument, LiveLayer, LiveReferenceCard,
         NAV_THUMB_CHECKER_CELL, NAV_THUMB_MAX_SIDE, PendingTouchAction, PerspectivePenPreview,
-        PressureSource, SelectionPreviewOverlay, ShapePreviewOverlay, blend_from_rin, blend_to_rin,
-        compute_filter_full_preview, default_spray_settings, expand_brush_dabs_with_symmetry,
-        expand_spray_particles_with_symmetry, expand_stamp_points_with_symmetry,
-        filter_is_identity, perspective_guide_eq, render_fallback_thumbnail_from_raw,
-        sample_argb_raw_nearest, sample_rgba_raw_nearest, sanitize_perspective_guide,
-        symmetry_guide_lines, symmetry_transform_points, text_align_from_rin, text_align_to_rin,
-        text_orientation_from_rin, text_orientation_to_rin,
+        PressureSource, SelectionPreviewKind, SelectionPreviewOverlay, ShapePreviewOverlay,
+        blend_from_rin, blend_to_rin, compute_filter_full_preview, default_spray_settings,
+        expand_brush_dabs_with_symmetry, expand_spray_particles_with_symmetry,
+        expand_stamp_points_with_symmetry, filter_is_identity, perspective_guide_eq,
+        render_fallback_thumbnail_from_raw, sample_argb_raw_nearest, sample_rgba_raw_nearest,
+        sanitize_perspective_guide, symmetry_guide_lines, symmetry_transform_points,
+        text_align_from_rin, text_align_to_rin, text_orientation_from_rin, text_orientation_to_rin,
     },
     file_io,
     handref_host::{
@@ -4362,14 +4362,15 @@ impl CoreState {
                 "",
                 "tool:layer_adjust",
             ),
-            CanvasTool::Selection | CanvasTool::SelectionPen | CanvasTool::MagicWand => {
-                crate::timelapse::make_simple_action_event(
-                    misa_rin_formats::timelapse::TimelapseActionCategory::Selection,
-                    "编辑选区",
-                    "",
-                    "tool:selection",
-                )
-            }
+            CanvasTool::Selection
+            | CanvasTool::Lasso
+            | CanvasTool::SelectionPen
+            | CanvasTool::MagicWand => crate::timelapse::make_simple_action_event(
+                misa_rin_formats::timelapse::TimelapseActionCategory::Selection,
+                "编辑选区",
+                "",
+                "tool:selection",
+            ),
             _ => crate::timelapse::make_tool_action_event(
                 "绘制",
                 None,
@@ -5005,6 +5006,7 @@ impl CoreState {
             CanvasTool::MagicWand => "magic_wand",
             CanvasTool::Eyedropper => "eyedropper",
             CanvasTool::Selection => "selection",
+            CanvasTool::Lasso => "lasso",
             CanvasTool::SelectionPen => "selection_pen",
             CanvasTool::Text => "text",
             CanvasTool::Hand => "hand",
@@ -5021,6 +5023,13 @@ impl CoreState {
             CanvasTool::MagicWand => 85.0 / 255.0,
             CanvasTool::SelectionPen => 51.0 / 255.0,
             _ => 0.0,
+        }
+    }
+
+    pub fn active_selection_fill_alpha(&self) -> f64 {
+        match self.active_tool {
+            CanvasTool::Lasso if self.prefs.lasso_mask_enabled => 85.0 / 255.0,
+            _ => Self::selection_fill_alpha(&self.active_tool),
         }
     }
 
@@ -5044,6 +5053,7 @@ impl CoreState {
             CanvasTool::MagicWand => "wand",
             CanvasTool::Text => "text",
             CanvasTool::Selection
+            | CanvasTool::Lasso
             | CanvasTool::Shape
             | CanvasTool::PerspectivePen
             | CanvasTool::CurvePen
@@ -9349,8 +9359,9 @@ impl CoreState {
                 preview_pts.push(pos);
                 let doc = self.active_doc_mut();
                 doc.selection_preview = Some(SelectionPreviewOverlay {
-                    shape: SelectionShape::Polygon,
+                    shape: SelectionPreviewKind::Polygon,
                     additive,
+                    fill: true,
                     start,
                     end: pos,
                     closed: false,
@@ -9463,6 +9474,7 @@ impl CoreState {
                                 | CanvasTool::Rotate
                                 | CanvasTool::Eyedropper
                                 | CanvasTool::Selection
+                                | CanvasTool::Lasso
                                 | CanvasTool::SelectionPen
                                 | CanvasTool::MagicWand
                                 | CanvasTool::Text
@@ -9595,6 +9607,7 @@ impl CoreState {
         let is_overlay_tool = matches!(
             effective_tool,
             CanvasTool::Selection
+                | CanvasTool::Lasso
                 | CanvasTool::SelectionPen
                 | CanvasTool::Shape
                 | CanvasTool::PerspectivePen
@@ -11013,8 +11026,9 @@ impl CoreState {
             doc.polygon_last_tap_ms = Some(timestamp_ms);
             doc.polygon_last_tap_pos = Some(pos);
             doc.selection_preview = Some(SelectionPreviewOverlay {
-                shape: SelectionShape::Polygon,
+                shape: SelectionPreviewKind::Polygon,
                 additive,
+                fill: true,
                 start: pos,
                 end: pos,
                 closed: false,
@@ -11068,8 +11082,9 @@ impl CoreState {
         let pts = doc.polygon_selection_points.clone();
         let additive = doc.polygon_selection_additive;
         doc.selection_preview = Some(SelectionPreviewOverlay {
-            shape: SelectionShape::Polygon,
+            shape: SelectionPreviewKind::Polygon,
             additive,
+            fill: true,
             start: pts[0],
             end: pos,
             closed: false,
@@ -11483,6 +11498,7 @@ impl CoreState {
                             | CanvasTool::Rotate
                             | CanvasTool::Eyedropper
                             | CanvasTool::Selection
+                            | CanvasTool::Lasso
                             | CanvasTool::SelectionPen
                             | CanvasTool::MagicWand
                             | CanvasTool::Text
@@ -11898,12 +11914,51 @@ impl CoreState {
                 {
                     let doc = self.active_doc_mut();
                     doc.selection_preview = Some(SelectionPreviewOverlay {
-                        shape,
+                        shape: SelectionPreviewKind::from(shape),
                         additive,
+                        fill: true,
                         start: pos,
                         end: pos,
                         closed: true,
                         points: preview_pts,
+                        hover: None,
+                    });
+                    doc.mark_overlay_changed();
+                }
+                let mut session = self.build_new_stroke_session(
+                    String::new(),
+                    false,
+                    pos,
+                    1.0,
+                    1.0,
+                    timestamp_ms,
+                    PressureSource::Constant,
+                    primary_color,
+                    None,
+                    None,
+                    None,
+                    None,
+                    false,
+                );
+                session.selection_additive_drag = additive;
+                self.active_doc_mut().active_stroke = Some(session);
+                true
+            }),
+            CanvasTool::Lasso => run_tool_handler(|| {
+                // Freehand Lasso: live marching-ants stroke with optional translucent mask preview.
+                let additive = (self.selection_additive || (modifiers & MOD_SHIFT) != 0)
+                    && self.active_doc().selection_mask.is_some();
+                let fill = self.prefs.lasso_mask_enabled;
+                {
+                    let doc = self.active_doc_mut();
+                    doc.selection_preview = Some(SelectionPreviewOverlay {
+                        shape: SelectionPreviewKind::Lasso,
+                        additive,
+                        fill,
+                        start: pos,
+                        end: pos,
+                        closed: false,
+                        points: vec![pos],
                         hover: None,
                     });
                     doc.mark_overlay_changed();
@@ -13014,8 +13069,9 @@ impl CoreState {
             preview_pts.push(pos);
             let doc = self.active_doc_mut();
             doc.selection_preview = Some(SelectionPreviewOverlay {
-                shape: SelectionShape::Polygon,
+                shape: SelectionPreviewKind::Polygon,
                 additive,
+                fill: true,
                 start: pts[0],
                 end: pos,
                 closed: false,
@@ -13774,8 +13830,9 @@ impl CoreState {
                 let pts = Self::build_selection_preview_points(&shape, session.drag_origin, end);
                 let doc = self.active_doc_mut();
                 doc.selection_preview = Some(SelectionPreviewOverlay {
-                    shape,
+                    shape: SelectionPreviewKind::from(shape),
                     additive: session.selection_additive_drag,
+                    fill: true,
                     start: session.drag_origin,
                     end,
                     closed: true,
@@ -13785,6 +13842,49 @@ impl CoreState {
                 doc.mark_overlay_changed();
                 session.last_point = end;
                 true
+            }
+            CanvasTool::Lasso => {
+                let zoom = self.active_doc().view_zoom.max(0.05);
+                let min_step = (1.5 / zoom).clamp(0.5, 2.5);
+                let min_step_sq = min_step * min_step;
+                let fill = self.prefs.lasso_mask_enabled;
+                let doc = self.active_doc_mut();
+                let mut changed = false;
+                if let Some(ref mut sp) = doc.selection_preview
+                    && sp.shape == SelectionPreviewKind::Lasso
+                {
+                    let should_push = sp.points.last().is_none_or(|last| {
+                        let dx = pos.x - last.x;
+                        let dy = pos.y - last.y;
+                        dx * dx + dy * dy >= min_step_sq
+                    });
+                    if should_push {
+                        sp.points.push(pos);
+                        sp.start.x = sp.start.x.min(pos.x);
+                        sp.start.y = sp.start.y.min(pos.y);
+                        sp.end.x = sp.end.x.max(pos.x);
+                        sp.end.y = sp.end.y.max(pos.y);
+                        changed = true;
+                    }
+                } else {
+                    let p0 = session.drag_origin;
+                    doc.selection_preview = Some(SelectionPreviewOverlay {
+                        shape: SelectionPreviewKind::Lasso,
+                        additive: session.selection_additive_drag,
+                        fill,
+                        start: Point2::new(p0.x.min(pos.x), p0.y.min(pos.y)),
+                        end: Point2::new(p0.x.max(pos.x), p0.y.max(pos.y)),
+                        closed: false,
+                        points: vec![p0, pos],
+                        hover: None,
+                    });
+                    changed = true;
+                }
+                if changed {
+                    doc.mark_overlay_changed();
+                    session.last_point = pos;
+                }
+                changed
             }
             CanvasTool::LayerAdjust => {
                 let dx = (pos.x - session.drag_origin.x).round() as i32;
@@ -14390,8 +14490,9 @@ impl CoreState {
                     let pts = doc.polygon_selection_points.clone();
                     let additive = doc.polygon_selection_additive;
                     doc.selection_preview = Some(SelectionPreviewOverlay {
-                        shape: SelectionShape::Polygon,
+                        shape: SelectionPreviewKind::Polygon,
                         additive,
+                        fill: true,
                         start: pts[0],
                         end: *pts.last().unwrap(),
                         closed: false,
@@ -14401,6 +14502,12 @@ impl CoreState {
                 } else {
                     doc.selection_preview = None;
                 }
+                doc.mark_overlay_changed();
+                return true;
+            }
+            if tool == CanvasTool::Lasso {
+                let doc = self.active_doc_mut();
+                doc.selection_preview = None;
                 doc.mark_overlay_changed();
                 return true;
             }
@@ -15192,6 +15299,81 @@ impl CoreState {
                                 if ellipse { "椭圆" } else { "矩形" }
                             ),
                         ],
+                        false,
+                    );
+                }
+                true
+            }
+            CanvasTool::Lasso => {
+                let preview = self.active_doc_mut().selection_preview.take();
+                let additive = session.selection_additive_drag;
+                let mut pts = preview
+                    .map(|p| p.points)
+                    .unwrap_or_else(|| vec![session.drag_origin]);
+                if pts.last().is_none_or(|last| last.distance(pos) > 0.5) {
+                    pts.push(pos);
+                }
+                let (mut min_x, mut min_y, mut max_x, mut max_y) = (
+                    f64::INFINITY,
+                    f64::INFINITY,
+                    f64::NEG_INFINITY,
+                    f64::NEG_INFINITY,
+                );
+                for p in &pts {
+                    min_x = min_x.min(p.x);
+                    min_y = min_y.min(p.y);
+                    max_x = max_x.max(p.x);
+                    max_y = max_y.max(p.y);
+                }
+                let span_x = if max_x.is_finite() && min_x.is_finite() {
+                    max_x - min_x
+                } else {
+                    0.0
+                };
+                let span_y = if max_y.is_finite() && min_y.is_finite() {
+                    max_y - min_y
+                } else {
+                    0.0
+                };
+                if pts.len() < 3 || (span_x < 1.0 && span_y < 1.0) {
+                    if !additive && self.active_doc().selection_mask.is_some() {
+                        let doc = self.active_doc_mut();
+                        doc.push_undo(history_limit);
+                        doc.set_selection_mask_owned(None);
+                        doc.mark_overlay_changed();
+                        if self.actions.is_recording_active() {
+                            self.actions.record_command(
+                                "misarin.deselect",
+                                json!({}),
+                                None,
+                                "取消选择",
+                                "清除当前选区",
+                                vec!["选区: 无".to_string()],
+                                false,
+                            );
+                        }
+                    } else {
+                        self.active_doc_mut().mark_overlay_changed();
+                    }
+                    return true;
+                }
+                let doc = self.active_doc_mut();
+                doc.push_undo(history_limit);
+                doc.set_selection_polygon(&pts, additive);
+                if self.actions.is_recording_active() {
+                    let coords: Vec<[f64; 2]> = pts.iter().map(|p| [p.x, p.y]).collect();
+                    let points_json =
+                        serde_json::to_string(&coords).unwrap_or_else(|_| "[]".to_string());
+                    self.actions.record_command(
+                        "misarin.canvas_select_polygon",
+                        json!({
+                            "points_json": points_json,
+                            "additive": additive,
+                        }),
+                        None,
+                        "套索选区",
+                        format!("{} 个采样点", pts.len()),
+                        vec![format!("采样点: {}, 累加: {additive}", pts.len())],
                         false,
                     );
                 }
@@ -16749,9 +16931,10 @@ impl CoreState {
             .filter(|_| self.active_tool != CanvasTool::SelectionPen);
         let selection_preview = preview.map(|sp| {
             let shape_str = match sp.shape {
-                SelectionShape::Rectangle => "rectangle",
-                SelectionShape::Ellipse => "ellipse",
-                SelectionShape::Polygon => "polygon",
+                SelectionPreviewKind::Rectangle => "rectangle",
+                SelectionPreviewKind::Ellipse => "ellipse",
+                SelectionPreviewKind::Polygon => "polygon",
+                SelectionPreviewKind::Lasso => "lasso",
             };
             let min_x = sp.start.x.min(sp.end.x);
             let min_y = sp.start.y.min(sp.end.y);
@@ -16760,6 +16943,7 @@ impl CoreState {
             json!({
                 "shape": shape_str,
                 "additive": sp.additive,
+                "fill": sp.fill,
                 "closed": sp.closed,
                 "bounds": [min_x, min_y, max_x, max_y],
                 "points": sp.points.iter().map(|p| [p.x, p.y]).collect::<Vec<_>>(),
@@ -17039,7 +17223,7 @@ impl CoreState {
                 "hover_preview_enabled": self.apple_pencil_hover_preview_enabled,
             },
             "selection_polygons": ants,
-            "selection_fill_alpha": Self::selection_fill_alpha(&self.active_tool),
+            "selection_fill_alpha": self.active_selection_fill_alpha(),
             "selection_preview": selection_preview,
             "shape_preview": shape_preview,
             "perspective": {
@@ -18897,6 +19081,7 @@ impl CoreState {
             wand_tolerance_pos: int_to_linear_pos(self.prefs.magic_wand_tolerance, 255),
             selection_shape: self.selection_shape.clone(),
             selection_additive: self.selection_additive,
+            lasso_mask_enabled: self.prefs.lasso_mask_enabled,
             selection_pen_mode: self.selection_pen_mode.clone(),
             selection_pen_size,
             selection_pen_size_pos: size_to_log_pos(selection_pen_size, 1.0, 500.0),
@@ -19567,6 +19752,7 @@ impl CoreState {
                 liquify_blend_pct: tools.liquify_blend_pct,
                 selection_shape: tools.selection_shape.clone(),
                 selection_additive: tools.selection_additive,
+                lasso_mask_enabled: tools.lasso_mask_enabled,
                 selection_pen_mode: tools.selection_pen_mode.clone(),
                 selection_pen_pressure_enabled: tools.selection_pen_pressure_enabled,
                 vector_pen_mode: tools.vector_pen_mode.clone(),

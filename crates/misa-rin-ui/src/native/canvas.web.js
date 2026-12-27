@@ -2095,11 +2095,11 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
       c.lineDashOffset = 0;
     }
 
-    // 3c. Live selection preview (rectangle / ellipse / polygon rubber-band)
+    // 3c. Live selection preview (rectangle / ellipse / polygon / freehand lasso)
     const sp = ov.selection_preview;
     if (sp) {
       let canvasPts = Array.isArray(sp.points) ? sp.points : [];
-      if (canvasPts.length < 2 && Array.isArray(sp.bounds) && sp.bounds.length >= 4) {
+      if (canvasPts.length < 2 && sp.shape !== "lasso" && Array.isArray(sp.bounds) && sp.bounds.length >= 4) {
         const [minX, minY, maxX, maxY] = sp.bounds;
         if (Math.abs(maxX - minX) > 0.01 || Math.abs(maxY - minY) > 0.01) {
           if (sp.shape === "ellipse") {
@@ -2125,7 +2125,8 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
       if (canvasPts.length >= 2) {
         const viewPts = canvasPts.map((pt) => canvasToView(pt[0], pt[1]));
         const closed = sp.closed !== false;
-        if (viewPts.length >= 3) {
+        const fill = sp.fill !== false;
+        if (fill && viewPts.length >= 3) {
           c.beginPath();
           c.moveTo(viewPts[0][0], viewPts[0][1]);
           for (let i = 1; i < viewPts.length; i++) {
@@ -2141,13 +2142,14 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
           c.lineTo(viewPts[i][0], viewPts[i][1]);
         }
         if (closed) c.closePath();
-        c.lineWidth = 1.4;
+        const isLasso = sp.shape === "lasso" || !fill;
+        c.lineWidth = isLasso ? 1.25 : 1.4;
         c.setLineDash([]);
-        c.strokeStyle = "rgba(255, 255, 255, 0.92)";
+        c.strokeStyle = isLasso ? "rgba(255, 255, 255, 0.95)" : "rgba(255, 255, 255, 0.92)";
         c.stroke();
-        c.setLineDash([5, 5]);
+        c.setLineDash(isLasso ? [6, 6] : [5, 5]);
         c.lineDashOffset = -state.marchingPhase;
-        c.strokeStyle = "rgba(138, 43, 226, 0.98)";
+        c.strokeStyle = isLasso ? "rgba(13, 13, 20, 0.95)" : "rgba(138, 43, 226, 0.98)";
         c.stroke();
         c.setLineDash([]);
         c.lineDashOffset = 0;

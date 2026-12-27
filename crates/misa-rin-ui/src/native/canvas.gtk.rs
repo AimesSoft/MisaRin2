@@ -2565,10 +2565,10 @@ impl CanvasState {
                 cr.set_dash(&[], 0.0);
             }
 
-            // 3c. Live selection preview (rectangle / ellipse / polygon rubber-band)
+            // 3c. Live selection preview (rectangle / ellipse / polygon / freehand lasso)
             if let Some(ref sp) = ov.selection_preview {
                 let mut canvas_pts = sp.points.clone();
-                if canvas_pts.len() < 2 {
+                if canvas_pts.len() < 2 && sp.shape != "lasso" {
                     let [min_x, min_y, max_x, max_y] = sp.bounds;
                     if (max_x - min_x).abs() > 0.01 || (max_y - min_y).abs() > 0.01 {
                         if sp.shape == "ellipse" {
@@ -2595,7 +2595,7 @@ impl CanvasState {
                         .iter()
                         .map(|&(px, py)| self.canvas_to_view(px, py, vw, vh))
                         .collect();
-                    if view_pts.len() >= 3 {
+                    if sp.fill && view_pts.len() >= 3 {
                         cr.move_to(view_pts[0].0, view_pts[0].1);
                         for &(vx, vy) in &view_pts[1..] {
                             cr.line_to(vx, vy);
@@ -2616,12 +2616,22 @@ impl CanvasState {
                     if sp.closed {
                         cr.close_path();
                     }
-                    cr.set_line_width(1.4);
-                    cr.set_source_rgba(1.0, 1.0, 1.0, 0.92);
-                    let _ = cr.stroke_preserve();
-                    cr.set_dash(&[5.0, 5.0], self.marching_phase);
-                    cr.set_source_rgba(138.0 / 255.0, 43.0 / 255.0, 226.0 / 255.0, 0.98);
-                    let _ = cr.stroke();
+                    let is_lasso = sp.shape == "lasso" || !sp.fill;
+                    if is_lasso {
+                        cr.set_line_width(1.25);
+                        cr.set_source_rgba(1.0, 1.0, 1.0, 0.95);
+                        let _ = cr.stroke_preserve();
+                        cr.set_dash(&[6.0, 6.0], self.marching_phase);
+                        cr.set_source_rgba(0.05, 0.05, 0.08, 0.95);
+                        let _ = cr.stroke();
+                    } else {
+                        cr.set_line_width(1.4);
+                        cr.set_source_rgba(1.0, 1.0, 1.0, 0.92);
+                        let _ = cr.stroke_preserve();
+                        cr.set_dash(&[5.0, 5.0], self.marching_phase);
+                        cr.set_source_rgba(138.0 / 255.0, 43.0 / 255.0, 226.0 / 255.0, 0.98);
+                        let _ = cr.stroke();
+                    }
                     cr.set_dash(&[], 0.0);
 
                     if sp.shape == "polygon" && !sp.closed {

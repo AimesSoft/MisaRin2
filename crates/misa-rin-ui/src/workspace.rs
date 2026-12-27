@@ -186,7 +186,7 @@ pub fn studio_workspace(
 pub fn workspace_shortcuts(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
     ui! {
         Stack {
-            // Global single-key tool shortcuts (all 18 tools) + 3 view proof keys + colors + command palette
+            // Global single-key tool shortcuts (all 19 tools) + 3 view proof keys + colors + command palette
             Shortcut(key: app.keymap.brush_smaller, enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !draft.layer_rename_open && !app.text_tool.session_active && !app.free_transform.active) => app.step_brush_preset(false)
             Shortcut(key: app.keymap.brush_larger, enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !draft.layer_rename_open && !app.text_tool.session_active && !app.free_transform.active) => app.step_brush_preset(true)
             Shortcut(key: app.keymap.tool_layer_adjust, enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::LayerAdjust)
@@ -203,6 +203,7 @@ pub fn workspace_shortcuts(app: misarin::Client, #[session] draft: StudioDraft) 
             Shortcut(key: app.keymap.tool_magic_wand, enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::MagicWand)
             Shortcut(key: app.keymap.tool_eyedropper, enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::Eyedropper)
             Shortcut(key: app.keymap.tool_selection, enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::Selection)
+            Shortcut(key: app.keymap.tool_lasso, enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::Lasso)
             Shortcut(key: app.keymap.tool_selection_pen, enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::SelectionPen)
             Shortcut(key: app.keymap.tool_text, enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::Text)
             Shortcut(key: app.keymap.tool_hand, enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::Hand)

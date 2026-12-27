@@ -1206,7 +1206,6 @@ struct LayerSurfaceNativeView: View {
     let actions: LayerSurfaceNativeActions
     let theme: BernNativeTheme
     @State private var editing = false
-    @State private var hovering = false
     @State private var moving = false
 
     private func select() {
@@ -1241,7 +1240,6 @@ struct LayerSurfaceNativeView: View {
             rename: { editing = true },
             move: move
         )
-            .onHover { hovering = $0 }
             .bernTooltip(props.layerName, detail: props.hint)
         #elseif os(iOS)
         IOSLayerPointer(
@@ -1285,7 +1283,6 @@ struct LayerSurfaceNativeView: View {
     var body: some View {
         pointer
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(hovering && !moving ? theme.textPrimary.opacity(0.06) : Color.clear)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(Text(verbatim: props.layerName))
             .accessibilityHint(Text(verbatim: props.hint))

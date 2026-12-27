@@ -34,16 +34,20 @@ public:
 
 protected:
     void hoverEnterEvent(QHoverEvent* event) override {
-        (void)event;
         if (m_tooltip && !m_dragging && (!m_tooltipTitle.isEmpty() || !m_tooltipDetail.isEmpty())) {
             ShowBernTooltip(m_tooltip, this, m_tooltipTitle, m_tooltipDetail, QString());
+        }
+        if (event) {
+            event->ignore();
         }
     }
 
     void hoverLeaveEvent(QHoverEvent* event) override {
-        (void)event;
         if (m_tooltip) {
             HideBernTooltip(m_tooltip);
+        }
+        if (event) {
+            event->ignore();
         }
     }
 

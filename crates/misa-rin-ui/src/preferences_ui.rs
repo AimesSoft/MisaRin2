@@ -8,7 +8,7 @@ use bern::prelude::*;
 use misa_rin_protocol::misarin::{
     self, AppThemeMode, BrushDragBinding, CanvasFilterMode, DarkThemeTone, DialogKind,
     ExitConfirmMode, PreferenceItemId, PreferencesTab, RuntimeLogLevel, ShortcutPreset,
-    TimelapseResolution, WorkspaceLayout,
+    TimelapseResolution, TouchActionBarMode, WorkspaceLayout,
 };
 
 /// Pure-Bern darkroom precision scale track (`256×6`) for normalized `f64` position (`0.0..=254.0`).
@@ -840,6 +840,7 @@ pub fn preferences_search_results(
                             PreferenceItemId::BrushCursorFollowsPressure => { pref_row_brush_cursor_follows_pressure(app: app) }
                             PreferenceItemId::FingerTouchDrawing => { pref_row_touch_drawing(app: app) }
                             PreferenceItemId::BlockUiTouchWhileDrawing => { pref_row_block_ui_touch_while_drawing(app: app) }
+                            PreferenceItemId::TouchActionBar => { pref_row_touch_action_bar(app: app) }
                             PreferenceItemId::SimulatePressure => { pref_row_simulate_pressure(app: app) }
                             PreferenceItemId::CustomBrushTip => { pref_row_custom_tip(app: app) }
                             PreferenceItemId::BrushDragResize => { pref_row_brush_drag(app: app) }
@@ -2731,6 +2732,87 @@ pub fn pref_row_block_ui_touch_while_drawing(app: misarin::Client) -> impl View 
 }
 
 #[component]
+pub fn pref_row_touch_action_bar(app: misarin::Client) -> impl View {
+    ui! {
+        Row(gap: 16, padding_y: 8, align: center) {
+            Stack(width: 156, align: leading) {
+                Row(gap: 8, align: center) {
+                    if app.preferences.highlighted_item == PreferenceItemId::TouchActionBar {
+                        Stack(variant: active_accent_line, width: 3, height: 18) {}
+                        Text(
+                            content: tr! { "zh-Hans" => "触屏快捷浮钮", "zh-Hant" => "觸控快捷浮鈕", "en" => "Touch Quick Actions", "ja" => "タッチ操作ボタン", "ko" => "터치 빠른 버튼" },
+                            bold: true,
+                            color: accent,
+                            lines: 1,
+                        )
+                    } else {
+                        Text(
+                            content: tr! { "zh-Hans" => "触屏快捷浮钮", "zh-Hant" => "觸控快捷浮鈕", "en" => "Touch Quick Actions", "ja" => "タッチ操作ボタン", "ko" => "터치 빠른 버튼" },
+                            lines: 1,
+                        )
+                    }
+                }
+            }
+            Stack(variant: pref_seg_frame, height: 28) {
+                Row(gap: 0, height: 26, align: center) {
+                    if app.touch_assist.bar_mode == TouchActionBarMode::Auto {
+                        Button(
+                            id: pref_touch_bar_auto_on,
+                            label: tr! { "zh-Hans" => "自动（触屏）", "zh-Hant" => "自動（觸控）", "en" => "Auto (Touch)", "ja" => "自動（タッチ）", "ko" => "자동(터치)" },
+                            height: 26,
+                            variant: pref_seg_active,
+                        ) => app.set_touch_action_bar_mode(TouchActionBarMode::Auto)
+                    } else {
+                        Button(
+                            id: pref_touch_bar_auto_off,
+                            label: tr! { "zh-Hans" => "自动（触屏）", "zh-Hant" => "自動（觸控）", "en" => "Auto (Touch)", "ja" => "自動（タッチ）", "ko" => "자동(터치)" },
+                            height: 26,
+                            prominence: plain,
+                            variant: pref_seg_idle,
+                        ) => app.set_touch_action_bar_mode(TouchActionBarMode::Auto)
+                    }
+                    Stack(variant: pref_rule_line, width: 1, height: 26) {}
+                    if app.touch_assist.bar_mode == TouchActionBarMode::Always {
+                        Button(
+                            id: pref_touch_bar_always_on,
+                            label: tr! { "zh-Hans" => "始终显示", "zh-Hant" => "始終顯示", "en" => "Always", "ja" => "常に表示", "ko" => "항상 표시" },
+                            height: 26,
+                            variant: pref_seg_active,
+                        ) => app.set_touch_action_bar_mode(TouchActionBarMode::Always)
+                    } else {
+                        Button(
+                            id: pref_touch_bar_always_off,
+                            label: tr! { "zh-Hans" => "始终显示", "zh-Hant" => "始終顯示", "en" => "Always", "ja" => "常に表示", "ko" => "항상 표시" },
+                            height: 26,
+                            prominence: plain,
+                            variant: pref_seg_idle,
+                        ) => app.set_touch_action_bar_mode(TouchActionBarMode::Always)
+                    }
+                    Stack(variant: pref_rule_line, width: 1, height: 26) {}
+                    if app.touch_assist.bar_mode == TouchActionBarMode::Off {
+                        Button(
+                            id: pref_touch_bar_off_on,
+                            label: tr! { "zh-Hans" => "关闭", "zh-Hant" => "關閉", "en" => "Off", "ja" => "オフ", "ko" => "끄기" },
+                            height: 26,
+                            variant: pref_seg_active,
+                        ) => app.set_touch_action_bar_mode(TouchActionBarMode::Off)
+                    } else {
+                        Button(
+                            id: pref_touch_bar_off_off,
+                            label: tr! { "zh-Hans" => "关闭", "zh-Hant" => "關閉", "en" => "Off", "ja" => "オフ", "ko" => "끄기" },
+                            height: 26,
+                            prominence: plain,
+                            variant: pref_seg_idle,
+                        ) => app.set_touch_action_bar_mode(TouchActionBarMode::Off)
+                    }
+                }
+            }
+            Spacer
+        }
+    }
+}
+
+#[component]
 pub fn pref_row_simulate_pressure(app: misarin::Client) -> impl View {
     ui! {
         Row(gap: 16, padding_y: 8, align: center) {
@@ -2864,6 +2946,8 @@ pub fn preferences_brush_stylus_tab(app: misarin::Client) -> impl View {
             pref_row_touch_drawing(app: app)
             Divider
             pref_row_block_ui_touch_while_drawing(app: app)
+            Divider
+            pref_row_touch_action_bar(app: app)
             Divider
             pref_row_simulate_pressure(app: app)
             Divider

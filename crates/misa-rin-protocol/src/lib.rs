@@ -657,6 +657,8 @@ pub mod misarin {
         FingerTouchDrawing,
         #[label(tr! { "zh-Hans" => "作画时屏蔽界面触控", "zh-Hant" => "作畫時屏蔽介面觸控", "en" => "Block UI Touch While Drawing", "ja" => "描画中UIタッチ無効", "ko" => "그리기 중 UI 터치 차단" })]
         BlockUiTouchWhileDrawing,
+        #[label(tr! { "zh-Hans" => "触屏快捷浮钮", "zh-Hant" => "觸控快捷浮鈕", "en" => "Touch Quick Actions", "ja" => "タッチ操作ボタン", "ko" => "터치 빠른 버튼" })]
+        TouchActionBar,
         #[label(tr! { "zh-Hans" => "模拟压感", "zh-Hant" => "模擬筆壓", "en" => "Simulate Pressure", "ja" => "疑似筆圧", "ko" => "가상 필압" })]
         SimulatePressure,
         #[label(tr! { "zh-Hans" => "自定义笔尖", "zh-Hant" => "自訂筆尖", "en" => "Custom Brush Tip", "ja" => "カスタム筆先", "ko" => "사용자 지정 브러시 팁" })]
@@ -1284,6 +1286,45 @@ pub mod misarin {
         pub block_ui_touch_while_drawing: bool,
         pub stylus_pressure_enabled: bool,
         pub perf_overlay_enabled: bool,
+    }
+
+    /// Display mode for the top-left touch floating quick-action bar on the canvas.
+    #[value]
+    pub enum TouchActionBarMode {
+        #[label(tr! { "zh-Hans" => "自动（触屏）", "zh-Hant" => "自動（觸控）", "en" => "Auto (Touch)", "ja" => "自動（タッチ）", "ko" => "자동(터치)" })]
+        Auto,
+        #[label(tr! { "zh-Hans" => "始终显示", "zh-Hant" => "始終顯示", "en" => "Always", "ja" => "常に表示", "ko" => "항상 표시" })]
+        Always,
+        #[label(tr! { "zh-Hans" => "关闭", "zh-Hant" => "關閉", "en" => "Off", "ja" => "オフ", "ko" => "끄기" })]
+        Off,
+    }
+
+    /// Virtual keyboard modifier toggles exposed to touch/tablet canvas floating buttons.
+    #[value]
+    pub enum TouchModifierKind {
+        #[label(tr! { "zh-Hans" => "Shift", "zh-Hant" => "Shift", "en" => "Shift", "ja" => "Shift", "ko" => "Shift" })]
+        Shift,
+        #[label(tr! { "zh-Hans" => "Alt", "zh-Hant" => "Alt", "en" => "Alt", "ja" => "Alt", "ko" => "Alt" })]
+        Alt,
+        #[label(tr! { "zh-Hans" => "Ctrl", "zh-Hant" => "Ctrl", "en" => "Ctrl", "ja" => "Ctrl", "ko" => "Ctrl" })]
+        Ctrl,
+    }
+
+    /// Lightweight, discrete state for the touch-mode top-left canvas quick-action bar.
+    /// Kept isolated from continuous sliders/perf counters so Bern never rebuilds it during strokes.
+    #[value]
+    pub struct TouchAssistState {
+        pub bar_mode: TouchActionBarMode,
+        pub shift_active: bool,
+        pub alt_active: bool,
+        pub ctrl_active: bool,
+        pub polygon_selection_point_count: i64,
+        pub perspective_pen_has_anchor: bool,
+        pub has_brush_line_anchor: bool,
+        pub vector_pen_anchor_count: i64,
+        pub vector_pen_closed: bool,
+        pub has_clipboard: bool,
+        pub clipboard_revision: i64,
     }
 
     /// Displayed diameter of the selected tool. Its readout is sampled on the
@@ -3546,6 +3587,8 @@ pub mod misarin {
         pub active_scene3d: ActiveScene3dState,
         /// Active selection state.
         pub selection: SelectionState,
+        /// Touch-mode contextual quick-action bar & virtual modifier state.
+        pub touch_assist: TouchAssistState,
         /// Active 10-handle free transform state.
         pub free_transform: FreeTransformViewState,
         /// Real-time filter preview session.
@@ -3900,6 +3943,30 @@ pub mod misarin {
             additive: bool,
             selection_pen_size: f64,
         ) -> Result<(), CommandError>;
+        /// Toggle additive (multi-select) selection mode without touching other tool parameters.
+        #[idempotent]
+        fn set_selection_additive(&mut self, additive: bool) -> Result<(), CommandError>;
+        /// Commit an in-progress polygon selection (>= 3 vertices) into the active selection mask.
+        fn polygon_selection_commit(&mut self) -> Result<(), CommandError>;
+        /// Remove the most recently placed vertex of an in-progress polygon selection.
+        fn polygon_selection_undo_point(&mut self) -> Result<(), CommandError>;
+        /// Cancel an in-progress polygon selection without modifying the current selection mask.
+        fn polygon_selection_cancel(&mut self) -> Result<(), CommandError>;
+        /// Cancel the pending 1st start anchor of the Perspective Pen tool.
+        fn perspective_pen_clear_anchor(&mut self) -> Result<(), CommandError>;
+        /// Configure display policy for the touch-mode top-left canvas quick-action bar.
+        #[idempotent]
+        fn set_touch_action_bar_mode(&mut self, mode: TouchActionBarMode) -> Result<(), CommandError>;
+        /// Toggle a virtual keyboard modifier (`Shift` / `Alt` / `Ctrl`) for touch/tablet drawing.
+        #[idempotent]
+        fn set_touch_modifier(
+            &mut self,
+            modifier: TouchModifierKind,
+            active: bool,
+        ) -> Result<(), CommandError>;
+        /// Clear all active virtual touch keyboard modifiers.
+        #[idempotent]
+        fn clear_touch_modifiers(&mut self) -> Result<(), CommandError>;
         /// Set selection pen diameter from normalized logarithmic slider position (`0.0..=100.0`, `1..=500`).
         #[idempotent]
         fn set_selection_pen_size_pos(&mut self, pos: f64) -> Result<(), CommandError>;

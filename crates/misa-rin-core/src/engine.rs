@@ -45,7 +45,8 @@ use misa_rin_protocol::misarin::{
     PerspectiveMode, PluginModalState, PreferenceItemId, PreferencesTab, ResampleMode,
     RuntimeLogEntry, RuntimeLogLevel, RuntimeLogSnapshot, SelectionPenMode, SelectionShape,
     ShapeVariant, ShortcutPreset, SprayMode, State, StrokeSliderRange, SwallowColorLineMode,
-    SymmetryMode, TextAlign, TextOrientation, TextToolState, VectorPenMode, WorkspaceLayout,
+    SymmetryMode, TextAlign, TextOrientation, TextToolState, TouchActionBarMode, TouchModifierKind,
+    VectorPenMode, WorkspaceLayout,
 };
 use serde_json::{Value, json};
 
@@ -71,7 +72,7 @@ use crate::{
         normalize_opaque_color_argb, parse_floating_card_actions_json, parse_hex_argb,
         parse_plugin_modal_fields_json, pct_to_ratio, rebuild_palette_card_swatches,
         slider_range_to_pref, spray_mode_to_pref, step_ratio_by_delta, swallow_mode_from_pref,
-        swallow_mode_to_pref, theme_to_pref,
+        swallow_mode_to_pref, theme_to_pref, touch_action_bar_mode_to_pref,
     },
     cube3d_host::{Cube3dHost, apply_face_slot, default_cube_object, get_face_slot},
     document::{
@@ -2182,6 +2183,7 @@ impl misarin::Commands for MisaRinEngine {
             }
             if core.active_tool != tool {
                 core.previous_tool = core.active_tool.clone();
+                core.clear_touch_modifiers();
             }
             if tool != CanvasTool::Eraser {
                 core.previous_non_eraser_tool = tool.clone();
@@ -2728,6 +2730,71 @@ impl misarin::Commands for MisaRinEngine {
                 doc.polygon_last_tap_pos = None;
                 doc.mark_overlay_changed();
             }
+            Ok(())
+        })
+    }
+
+    fn set_selection_additive(&mut self, additive: bool) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.selection_additive = additive;
+            Ok(())
+        })
+    }
+
+    fn polygon_selection_commit(&mut self) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            if !core.commit_polygon_selection() {
+                core.status_notice = "至少需要 3 个顶点才能闭合多边形选区".to_string();
+            }
+            Ok(())
+        })
+    }
+
+    fn polygon_selection_undo_point(&mut self) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.undo_polygon_selection_point();
+            Ok(())
+        })
+    }
+
+    fn polygon_selection_cancel(&mut self) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.cancel_polygon_selection();
+            Ok(())
+        })
+    }
+
+    fn perspective_pen_clear_anchor(&mut self) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.clear_perspective_pen_anchor();
+            Ok(())
+        })
+    }
+
+    fn set_touch_action_bar_mode(&mut self, mode: TouchActionBarMode) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.appearance_tuning.touch_action_bar_mode = touch_action_bar_mode_to_pref(mode);
+            core.save_preferences_best_effort();
+            core.flush_preferences_sync();
+            Ok(())
+        })
+    }
+
+    fn set_touch_modifier(
+        &mut self,
+        modifier: TouchModifierKind,
+        active: bool,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.set_touch_modifier(modifier, active);
+            Ok(())
+        })
+    }
+
+    fn clear_touch_modifiers(&mut self) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.clear_touch_modifiers();
+            core.active_doc_mut().mark_overlay_changed();
             Ok(())
         })
     }
@@ -5443,6 +5510,7 @@ impl misarin::Commands for MisaRinEngine {
                 height: h,
                 pixels,
             });
+            core.clipboard_revision = core.clipboard_revision.saturating_add(1);
             core.status_notice = "已复制到剪贴板".to_string();
             core.actions.record_command(
                 "misarin.copy_selection",
@@ -5694,6 +5762,7 @@ impl misarin::Commands for MisaRinEngine {
             core.active_doc_mut()
                 .begin_free_transform()
                 .map_err(|e| CommandError::new("transform_failed", e))?;
+            core.clear_touch_modifiers();
             Ok(())
         })
     }
@@ -5759,6 +5828,7 @@ impl misarin::Commands for MisaRinEngine {
                     );
                 }
             }
+            core.clear_touch_modifiers();
             core.status_notice = "已应用自由变换".to_string();
             if core
                 .actions
@@ -5779,6 +5849,7 @@ impl misarin::Commands for MisaRinEngine {
             if core.active_doc_mut().cancel_free_transform() {
                 core.schedule_thumbnail_refresh();
             }
+            core.clear_touch_modifiers();
             core.actions
                 .on_dialog_cancelled(Some(WaitingDialogTarget::FreeTransform));
             Ok(())
@@ -16805,6 +16876,241 @@ mod platform_service_tests {
                 .iter()
                 .any(|h| h.item == PreferenceItemId::ShowTooltips)
         );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn touch_action_bar_mode_persist_cancel_reset_and_search() {
+        let dir = test_temp_dir("touch-action-bar-mode");
+        let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+
+        assert_eq!(engine.state().touch_assist.bar_mode, TouchActionBarMode::Auto);
+
+        engine
+            .set_touch_action_bar_mode(TouchActionBarMode::Always)
+            .unwrap();
+        assert_eq!(
+            engine.state().touch_assist.bar_mode,
+            TouchActionBarMode::Always
+        );
+
+        // Changing inside Preferences and cancelling rolls back.
+        engine.open_dialog(DialogKind::Preferences).unwrap();
+        engine
+            .set_touch_action_bar_mode(TouchActionBarMode::Off)
+            .unwrap();
+        assert_eq!(engine.state().touch_assist.bar_mode, TouchActionBarMode::Off);
+        engine.cancel_preferences().unwrap();
+        assert_eq!(
+            engine.state().touch_assist.bar_mode,
+            TouchActionBarMode::Always
+        );
+
+        // Persisted mode survives engine reload.
+        drop(engine);
+        let mut reloaded = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+        assert_eq!(
+            reloaded.state().touch_assist.bar_mode,
+            TouchActionBarMode::Always
+        );
+
+        // Resetting preferences restores Auto.
+        reloaded.reset_preferences_to_default().unwrap();
+        assert_eq!(
+            reloaded.state().touch_assist.bar_mode,
+            TouchActionBarMode::Auto
+        );
+
+        // Preferences search finds TouchActionBar.
+        reloaded.open_dialog(DialogKind::Preferences).unwrap();
+        reloaded
+            .set_preferences_search_query("触屏快捷".into())
+            .unwrap();
+        assert!(
+            reloaded
+                .state()
+                .preferences
+                .search_setting_hits
+                .iter()
+                .any(|h| h.item == PreferenceItemId::TouchActionBar)
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn touch_modifiers_polygon_selection_and_perspective_anchor_commands() {
+        let dir = test_temp_dir("touch-assist-ops");
+        let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+
+        // 1. VectorPen Alt/Ctrl mutual exclusion & tool switch auto-clear.
+        engine.select_tool(CanvasTool::VectorPen).unwrap();
+        engine
+            .set_touch_modifier(TouchModifierKind::Shift, true)
+            .unwrap();
+        engine
+            .set_touch_modifier(TouchModifierKind::Alt, true)
+            .unwrap();
+        assert!(engine.state().touch_assist.shift_active);
+        assert!(engine.state().touch_assist.alt_active);
+        assert!(!engine.state().touch_assist.ctrl_active);
+
+        engine
+            .set_touch_modifier(TouchModifierKind::Ctrl, true)
+            .unwrap();
+        assert!(engine.state().touch_assist.ctrl_active);
+        assert!(!engine.state().touch_assist.alt_active);
+
+        engine.select_tool(CanvasTool::Selection).unwrap();
+        assert!(!engine.state().touch_assist.shift_active);
+        assert!(!engine.state().touch_assist.alt_active);
+        assert!(!engine.state().touch_assist.ctrl_active);
+
+        // 2. Selection square constraint (`touch_mod_shift`) does NOT hijack additive mode,
+        //    whereas `set_selection_additive(true)` combines selections.
+        engine
+            .set_selection_params(SelectionShape::Rectangle, false, 24.0)
+            .unwrap();
+        // First selection at (10, 10) -> (40, 40).
+        {
+            let mut core = engine.inner.lock().unwrap();
+            core.handle_pointer_event_detailed_pencil(
+                POINTER_DOWN, 10.0, 10.0, 1.0, 0.0, 0.0, 0.0, 0.0, -1.0, -1.0,
+                DEVICE_STYLUS, 0, 10.0,
+            );
+            core.handle_pointer_event_detailed_pencil(
+                POINTER_MOVE, 40.0, 40.0, 1.0, 0.0, 0.0, 0.0, 0.0, -1.0, -1.0,
+                DEVICE_STYLUS, 0, 20.0,
+            );
+            core.handle_pointer_event_detailed_pencil(
+                POINTER_UP, 40.0, 40.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.0, -1.0,
+                DEVICE_STYLUS, 0, 30.0,
+            );
+        }
+        engine.state = engine.inner.lock().unwrap().build_protocol_state();
+        assert!(engine.state().selection.has_selection);
+
+        // Enable virtual Shift (1:1 aspect) with additive OFF: drawing a non-square drag (100,100)->(160,120)
+        // must constrain to a square AND replace the old selection (not add to it).
+        engine
+            .set_touch_modifier(TouchModifierKind::Shift, true)
+            .unwrap();
+        {
+            let mut core = engine.inner.lock().unwrap();
+            core.handle_pointer_event_detailed_pencil(
+                POINTER_DOWN, 100.0, 100.0, 1.0, 0.0, 0.0, 0.0, 0.0, -1.0, -1.0,
+                DEVICE_STYLUS, 0, 110.0,
+            );
+            core.handle_pointer_event_detailed_pencil(
+                POINTER_MOVE, 160.0, 120.0, 1.0, 0.0, 0.0, 0.0, 0.0, -1.0, -1.0,
+                DEVICE_STYLUS, 0, 120.0,
+            );
+            core.handle_pointer_event_detailed_pencil(
+                POINTER_UP, 160.0, 120.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.0, -1.0,
+                DEVICE_STYLUS, 0, 130.0,
+            );
+        }
+        engine.state = engine.inner.lock().unwrap().build_protocol_state();
+        let sel = engine.state().selection.clone();
+        assert!(sel.has_selection);
+        assert_eq!(sel.bounds_w, sel.bounds_h, "touch Shift must constrain selection to square");
+        assert!(sel.bounds_x >= 99, "touch Shift alone must not force additive selection");
+
+        // Now turn on additive (`set_selection_additive`) and draw at (10,10)->(30,30); bounds should expand to cover both.
+        engine.set_selection_additive(true).unwrap();
+        engine
+            .set_touch_modifier(TouchModifierKind::Shift, false)
+            .unwrap();
+        {
+            let mut core = engine.inner.lock().unwrap();
+            core.handle_pointer_event_detailed_pencil(
+                POINTER_DOWN, 10.0, 10.0, 1.0, 0.0, 0.0, 0.0, 0.0, -1.0, -1.0,
+                DEVICE_STYLUS, 0, 210.0,
+            );
+            core.handle_pointer_event_detailed_pencil(
+                POINTER_MOVE, 30.0, 30.0, 1.0, 0.0, 0.0, 0.0, 0.0, -1.0, -1.0,
+                DEVICE_STYLUS, 0, 220.0,
+            );
+            core.handle_pointer_event_detailed_pencil(
+                POINTER_UP, 30.0, 30.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.0, -1.0,
+                DEVICE_STYLUS, 0, 230.0,
+            );
+        }
+        engine.state = engine.inner.lock().unwrap().build_protocol_state();
+        assert!(engine.state().selection.bounds_x <= 11);
+        assert!(engine.state().selection.bounds_x + engine.state().selection.bounds_w >= 159);
+
+        // Copy bumps clipboard_revision and sets has_clipboard.
+        let prev_clip_rev = engine.state().touch_assist.clipboard_revision;
+        engine.copy_selection().unwrap();
+        assert!(engine.state().touch_assist.has_clipboard);
+        assert_eq!(
+            engine.state().touch_assist.clipboard_revision,
+            prev_clip_rev + 1
+        );
+
+        // 3. Polygon selection undo_point / commit / cancel.
+        engine.deselect().unwrap();
+        engine
+            .set_selection_params(SelectionShape::Polygon, false, 24.0)
+            .unwrap();
+        {
+            let mut core = engine.inner.lock().unwrap();
+            for (i, (px, py)) in [(20.0, 20.0), (80.0, 20.0), (80.0, 80.0), (20.0, 80.0)]
+                .into_iter()
+                .enumerate()
+            {
+                core.handle_pointer_event_detailed_pencil(
+                    POINTER_DOWN, px, py, 1.0, 0.0, 0.0, 0.0, 0.0, -1.0, -1.0,
+                    DEVICE_STYLUS, 0, 300.0 + (i as f64) * 500.0,
+                );
+            }
+        }
+        engine.state = engine.inner.lock().unwrap().build_protocol_state();
+        assert_eq!(engine.state().touch_assist.polygon_selection_point_count, 4);
+
+        engine.polygon_selection_undo_point().unwrap();
+        assert_eq!(engine.state().touch_assist.polygon_selection_point_count, 3);
+
+        engine.polygon_selection_commit().unwrap();
+        assert_eq!(engine.state().touch_assist.polygon_selection_point_count, 0);
+        assert!(engine.state().selection.has_selection);
+
+        // Cancel in-progress polygon selection.
+        engine.deselect().unwrap();
+        {
+            let mut core = engine.inner.lock().unwrap();
+            core.handle_pointer_event_detailed_pencil(
+                POINTER_DOWN, 10.0, 10.0, 1.0, 0.0, 0.0, 0.0, 0.0, -1.0, -1.0,
+                DEVICE_STYLUS, 0, 3000.0,
+            );
+            core.handle_pointer_event_detailed_pencil(
+                POINTER_DOWN, 50.0, 10.0, 1.0, 0.0, 0.0, 0.0, 0.0, -1.0, -1.0,
+                DEVICE_STYLUS, 0, 3500.0,
+            );
+        }
+        engine.state = engine.inner.lock().unwrap().build_protocol_state();
+        assert_eq!(engine.state().touch_assist.polygon_selection_point_count, 2);
+        engine.polygon_selection_cancel().unwrap();
+        assert_eq!(engine.state().touch_assist.polygon_selection_point_count, 0);
+        assert!(!engine.state().selection.has_selection);
+
+        // 4. PerspectivePen 1st anchor wake & clear command.
+        engine.set_perspective_mode(PerspectiveMode::OnePoint).unwrap();
+        engine.select_tool(CanvasTool::PerspectivePen).unwrap();
+        {
+            let mut core = engine.inner.lock().unwrap();
+            let (_changed, should_wake, _overlay) = core.handle_pointer_event_detailed_pencil(
+                POINTER_DOWN, 40.0, 40.0, 1.0, 0.0, 0.0, 0.0, 0.0, -1.0, -1.0,
+                DEVICE_STYLUS, 0, 4000.0,
+            );
+            assert!(should_wake, "placing 1st PerspectivePen anchor must wake UI");
+        }
+        engine.state = engine.inner.lock().unwrap().build_protocol_state();
+        assert!(engine.state().touch_assist.perspective_pen_has_anchor);
+        engine.perspective_pen_clear_anchor().unwrap();
+        assert!(!engine.state().touch_assist.perspective_pen_has_anchor);
 
         let _ = fs::remove_dir_all(&dir);
     }

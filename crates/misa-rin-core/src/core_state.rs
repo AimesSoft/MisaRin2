@@ -54,7 +54,8 @@ use misa_rin_formats::{
         AppPreferences, AppearanceTuning, BucketSwallowColorLineMode,
         CanvasFilterMode as PrefCanvasFilterMode, DarkThemeTone as PrefDarkThemeTone,
         ExitConfirmMode as PrefExitConfirmMode, LocaleOverride, PenStrokeSliderRange,
-        SprayMode as PrefSprayMode, ThemeMode as PrefThemeMode, WorkspaceLayoutPreference,
+        SprayMode as PrefSprayMode, ThemeMode as PrefThemeMode,
+        TouchActionBarMode as PrefTouchActionBarMode, WorkspaceLayoutPreference,
         round_ratio, round_stroke_width, round_stroke_width_clamped,
     },
     project_store::ProjectStore,
@@ -74,8 +75,9 @@ use misa_rin_protocol::misarin::{
     PreferencesState, PreferencesTab, ProjectRecordInfo, ReferenceCardInfo, RenderDiag,
     ResampleMode, SelectionPenMode, SelectionShape, ShapeVariant, SprayMode, State,
     StrokeSliderRange, StylusTelemetry, SwallowColorLineMode, SymmetryMode, SymmetryState,
-    TextAlign, TextLayerGuardState, TextOrientation, TextToolState, ToolSettings, VectorPenMode,
-    ViewTransformState, WorkspaceLayout, WorkspacePanelsState, WorkspaceTabSummary,
+    TextAlign, TextLayerGuardState, TextOrientation, TextToolState, ToolSettings,
+    TouchActionBarMode, TouchAssistState, TouchModifierKind, VectorPenMode, ViewTransformState,
+    WorkspaceLayout, WorkspacePanelsState, WorkspaceTabSummary,
 };
 use serde_json::{Value, json};
 
@@ -3204,6 +3206,10 @@ pub struct CoreState {
     pub documents: Vec<LiveDocument>,
     pub active_doc_index: usize,
     pub clipboard: Option<ClipboardPixels>,
+    pub clipboard_revision: i64,
+    pub touch_mod_shift: bool,
+    pub touch_mod_alt: bool,
+    pub touch_mod_ctrl: bool,
 
     brush_resize: Option<brush_resize::BrushResize>,
     pub(crate) shortcut_profile: crate::shortcuts::ShortcutProfile,
@@ -3928,6 +3934,10 @@ impl CoreState {
             documents: vec![doc],
             active_doc_index: 0,
             clipboard: None,
+            clipboard_revision: 0,
+            touch_mod_shift: false,
+            touch_mod_alt: false,
+            touch_mod_ctrl: false,
             active_tool: CanvasTool::Pen,
             previous_tool: CanvasTool::Pen,
             previous_non_eraser_tool: CanvasTool::Pen,
@@ -6477,6 +6487,7 @@ impl CoreState {
         self.documents[active_idx].mark_overlay_changed();
         self.schedule_thumbnail_refresh();
         self.record_text_layer_step(&td_for_record);
+        self.clear_touch_modifiers();
         self.status_notice = "已渲染文本图层".to_string();
         Ok(true)
     }
@@ -6497,6 +6508,7 @@ impl CoreState {
             self.active_doc_mut().set_active_text_preview(None);
         }
         self.active_doc_mut().mark_overlay_changed();
+        self.clear_touch_modifiers();
         self.sync_text_editing_flag();
         was_active
     }
@@ -9178,6 +9190,9 @@ impl CoreState {
             return (false, false, false);
         }
 
+        let hardware_modifiers = modifiers;
+        let modifiers = hardware_modifiers | self.effective_touch_modifiers();
+
         let barrel_rot = normalize_barrel_rotation_deg(barrel_rotation_deg);
         let mut tilt_x = if tilt_x.is_finite() {
             tilt_x.clamp(-1.0, 1.0)
@@ -9637,6 +9652,7 @@ impl CoreState {
         let prev_guard_gen = self.text_layer_guard_gen;
         let prev_actions_rev = self.actions.mutation_revision;
         let prev_history_rev = self.active_doc().history_revision;
+        let prev_touch_assist_sig = self.touch_assist_signature();
         let prev_notice = if kind != POINTER_MOVE {
             Some(self.status_notice.clone())
         } else {
@@ -9718,6 +9734,7 @@ impl CoreState {
                 source,
                 device_type,
                 modifiers,
+                hardware_modifiers,
                 timestamp_ms,
                 brush_params,
                 primary_color,
@@ -9748,6 +9765,7 @@ impl CoreState {
                 mapped_pressure,
                 timestamp_ms,
                 modifiers,
+                hardware_modifiers,
                 brush_params,
                 primary_color,
                 is_erase_tool,
@@ -9897,6 +9915,7 @@ impl CoreState {
             .is_some_and(|prev| prev != self.status_notice.as_str());
         let guard_changed = self.text_layer_guard_gen != prev_guard_gen;
         let actions_changed = self.actions.mutation_revision != prev_actions_rev;
+        let touch_assist_changed = self.touch_assist_signature() != prev_touch_assist_sig;
         let should_wake_ui = match kind {
             POINTER_MOVE => {
                 if changed && is_eyedropper {
@@ -9912,7 +9931,7 @@ impl CoreState {
                 }
             }
             POINTER_DOWN => {
-                if notice_changed || guard_changed || actions_changed {
+                if notice_changed || guard_changed || actions_changed || touch_assist_changed {
                     true
                 } else if changed && (is_painting_tool_down || is_viewport_tool) {
                     false
@@ -9925,7 +9944,11 @@ impl CoreState {
                     self.last_eyedropper_wake_ms = timestamp_ms;
                     true
                 } else {
-                    changed || notice_changed || guard_changed || actions_changed
+                    changed
+                        || notice_changed
+                        || guard_changed
+                        || actions_changed
+                        || touch_assist_changed
                 }
             }
             _ => false,
@@ -10998,6 +11021,176 @@ impl CoreState {
         true
     }
 
+    #[inline]
+    pub fn effective_touch_modifiers(&self) -> u32 {
+        let mut m = 0u32;
+        if self.touch_mod_shift {
+            m |= MOD_SHIFT;
+        }
+        if self.touch_mod_alt {
+            m |= MOD_ALT;
+        }
+        if self.touch_mod_ctrl {
+            m |= MOD_CTRL;
+        }
+        m
+    }
+
+    pub fn clear_touch_modifiers(&mut self) {
+        self.touch_mod_shift = false;
+        self.touch_mod_alt = false;
+        self.touch_mod_ctrl = false;
+    }
+
+    pub fn set_touch_modifier(&mut self, modifier: TouchModifierKind, active: bool) {
+        let in_scene3d_orbit = self.active_doc().selected_layer().is_some_and(|l| l.scene_3d.is_some())
+            && self.scene3d_orbit_mode
+            && self.active_doc().free_transform.is_none()
+            && self.active_doc().filter_backup.is_none();
+        match modifier {
+            TouchModifierKind::Shift => {
+                self.touch_mod_shift = active;
+                if active && in_scene3d_orbit {
+                    self.touch_mod_alt = false;
+                }
+            }
+            TouchModifierKind::Alt => {
+                self.touch_mod_alt = active;
+                if active {
+                    if self.active_tool == CanvasTool::VectorPen {
+                        self.touch_mod_ctrl = false;
+                    }
+                    if in_scene3d_orbit {
+                        self.touch_mod_shift = false;
+                    }
+                }
+            }
+            TouchModifierKind::Ctrl => {
+                self.touch_mod_ctrl = active;
+                if active && self.active_tool == CanvasTool::VectorPen {
+                    self.touch_mod_alt = false;
+                }
+            }
+        }
+        self.active_doc_mut().mark_overlay_changed();
+    }
+
+    #[inline]
+    fn touch_assist_signature(&self) -> (usize, bool, bool, i64, usize, bool) {
+        let doc = self.active_doc();
+        (
+            doc.polygon_selection_points.len(),
+            doc.perspective_pen_preview.is_some(),
+            doc.last_brush_anchor.is_some(),
+            doc.active_curve_point_count(),
+            doc.vector_pen.anchor_count(),
+            doc.vector_pen.closed,
+        )
+    }
+
+    /// Close and commit an in-progress polygon selection (>= 3 vertices).
+    pub fn commit_polygon_selection(&mut self) -> bool {
+        if self.active_doc().polygon_selection_points.len() < 3 {
+            return false;
+        }
+        let pts = self.active_doc().polygon_selection_points.clone();
+        let additive = self.active_doc().polygon_selection_additive;
+        let history_limit = self.prefs.history_limit as usize;
+        let doc = self.active_doc_mut();
+        doc.push_undo(history_limit);
+        doc.set_selection_polygon(&pts, additive);
+        doc.polygon_selection_points.clear();
+        doc.polygon_selection_additive = false;
+        doc.polygon_last_tap_ms = None;
+        doc.polygon_last_tap_pos = None;
+        doc.selection_preview = None;
+        doc.mark_overlay_changed();
+        if self.actions.is_recording_active() {
+            let coords: Vec<[f64; 2]> = pts.iter().map(|p| [p.x, p.y]).collect();
+            let points_json =
+                serde_json::to_string(&coords).unwrap_or_else(|_| "[]".to_string());
+            self.actions.record_command(
+                "misarin.canvas_select_polygon",
+                json!({
+                    "points_json": points_json,
+                    "additive": additive,
+                }),
+                None,
+                "多边形选区",
+                format!("{} 个顶点", pts.len()),
+                vec![format!("顶点数: {}, 累加: {additive}", pts.len())],
+                false,
+            );
+        }
+        true
+    }
+
+    /// Pop the most recently placed vertex of an in-progress polygon selection.
+    pub fn undo_polygon_selection_point(&mut self) -> bool {
+        let doc = self.active_doc_mut();
+        if doc.polygon_selection_points.pop().is_none() {
+            return false;
+        }
+        doc.polygon_last_tap_ms = None;
+        doc.polygon_last_tap_pos = doc.polygon_selection_points.last().copied();
+        if doc.polygon_selection_points.is_empty() {
+            doc.polygon_selection_additive = false;
+            doc.selection_preview = None;
+        } else {
+            let pts = doc.polygon_selection_points.clone();
+            let additive = doc.polygon_selection_additive;
+            let last = *pts.last().unwrap();
+            doc.selection_preview = Some(SelectionPreviewOverlay {
+                shape: SelectionPreviewKind::Polygon,
+                additive,
+                fill: true,
+                start: pts[0],
+                end: last,
+                closed: false,
+                points: pts,
+                hover: Some(last),
+            });
+        }
+        doc.mark_overlay_changed();
+        true
+    }
+
+    /// Cancel an in-progress polygon selection without altering the existing selection mask.
+    pub fn cancel_polygon_selection(&mut self) -> bool {
+        let doc = self.active_doc_mut();
+        let had = !doc.polygon_selection_points.is_empty()
+            || doc
+                .selection_preview
+                .as_ref()
+                .is_some_and(|p| p.shape == SelectionPreviewKind::Polygon);
+        if !had {
+            return false;
+        }
+        doc.polygon_selection_points.clear();
+        doc.polygon_selection_additive = false;
+        doc.polygon_last_tap_ms = None;
+        doc.polygon_last_tap_pos = None;
+        if doc
+            .selection_preview
+            .as_ref()
+            .is_some_and(|p| p.shape == SelectionPreviewKind::Polygon)
+        {
+            doc.selection_preview = None;
+        }
+        doc.mark_overlay_changed();
+        true
+    }
+
+    /// Cancel a pending 1st start anchor of Perspective Pen.
+    pub fn clear_perspective_pen_anchor(&mut self) -> bool {
+        let doc = self.active_doc_mut();
+        if doc.perspective_pen_preview.take().is_none() {
+            return false;
+        }
+        doc.mark_overlay_changed();
+        true
+    }
+
     fn commit_polygon_selection_tap(
         &mut self,
         pos: Point2,
@@ -11388,6 +11581,7 @@ impl CoreState {
         pressure_source: PressureSource,
         device_type: u32,
         modifiers: u32,
+        hardware_modifiers: u32,
         timestamp_ms: f64,
         params: BrushDrawParams,
         primary_color: u32,
@@ -11644,7 +11838,7 @@ impl CoreState {
                 self.execute_bucket_fill_at(pos, primary_color, history_limit)
             }),
             CanvasTool::MagicWand => run_tool_handler(|| {
-                let additive = self.selection_additive || (modifiers & MOD_SHIFT) != 0;
+                let additive = self.selection_additive || (hardware_modifiers & MOD_SHIFT) != 0;
                 if device_type == DEVICE_TOUCH {
                     let session = self.build_pending_touch_session(
                         pos,
@@ -11891,7 +12085,7 @@ impl CoreState {
                             PressureSource::Constant,
                             primary_color,
                             PendingTouchAction::PolygonTap {
-                                modifiers,
+                                modifiers: hardware_modifiers,
                                 prev_preview,
                             },
                         );
@@ -11900,14 +12094,14 @@ impl CoreState {
                     }
                     return self.commit_polygon_selection_tap(
                         pos,
-                        modifiers,
+                        hardware_modifiers,
                         timestamp_ms,
                         history_limit,
                     );
                 }
 
                 // Rectangle / Ellipse selection: update ONLY `selection_preview` during drag.
-                let additive = (self.selection_additive || (modifiers & MOD_SHIFT) != 0)
+                let additive = (self.selection_additive || (hardware_modifiers & MOD_SHIFT) != 0)
                     && self.active_doc().selection_mask.is_some();
                 let shape = self.selection_shape.clone();
                 let preview_pts = Self::build_selection_preview_points(&shape, pos, pos);
@@ -11946,7 +12140,7 @@ impl CoreState {
             }),
             CanvasTool::Lasso => run_tool_handler(|| {
                 // Freehand Lasso: live marching-ants stroke with optional translucent mask preview.
-                let additive = (self.selection_additive || (modifiers & MOD_SHIFT) != 0)
+                let additive = (self.selection_additive || (hardware_modifiers & MOD_SHIFT) != 0)
                     && self.active_doc().selection_mask.is_some();
                 let fill = self.prefs.lasso_mask_enabled;
                 {
@@ -14143,6 +14337,7 @@ impl CoreState {
         pressure: f64,
         timestamp_ms: f64,
         modifiers: u32,
+        hardware_modifiers: u32,
         params: BrushDrawParams,
         primary_color: u32,
         is_erase: bool,
@@ -14329,7 +14524,7 @@ impl CoreState {
                     ..
                 } => self.commit_polygon_selection_tap(
                     pos,
-                    down_mods | modifiers,
+                    down_mods | hardware_modifiers,
                     timestamp_ms,
                     history_limit,
                 ),
@@ -19807,6 +20002,21 @@ impl CoreState {
             active_layer_is_3d,
             active_scene3d,
             selection: doc.selection_state(),
+            touch_assist: TouchAssistState {
+                bar_mode: touch_action_bar_mode_from_pref(
+                    self.appearance_tuning.touch_action_bar_mode,
+                ),
+                shift_active: self.touch_mod_shift,
+                alt_active: self.touch_mod_alt,
+                ctrl_active: self.touch_mod_ctrl,
+                polygon_selection_point_count: doc.polygon_selection_points.len() as i64,
+                perspective_pen_has_anchor: doc.perspective_pen_preview.is_some(),
+                has_brush_line_anchor: doc.last_brush_anchor.is_some(),
+                vector_pen_anchor_count: doc.vector_pen.anchor_count() as i64,
+                vector_pen_closed: doc.vector_pen.closed,
+                has_clipboard: self.clipboard.is_some(),
+                clipboard_revision: self.clipboard_revision,
+            },
             free_transform: doc.free_transform_view(),
             filter_session,
             view: ViewTransformState {
@@ -22828,6 +23038,22 @@ pub fn exit_confirm_mode_to_pref(m: ExitConfirmMode) -> PrefExitConfirmMode {
         ExitConfirmMode::Never => PrefExitConfirmMode::Never,
         ExitConfirmMode::CurrentCanvas => PrefExitConfirmMode::CurrentCanvas,
         ExitConfirmMode::AllCanvases => PrefExitConfirmMode::AllCanvases,
+    }
+}
+
+pub fn touch_action_bar_mode_from_pref(m: PrefTouchActionBarMode) -> TouchActionBarMode {
+    match m {
+        PrefTouchActionBarMode::Auto => TouchActionBarMode::Auto,
+        PrefTouchActionBarMode::Always => TouchActionBarMode::Always,
+        PrefTouchActionBarMode::Off => TouchActionBarMode::Off,
+    }
+}
+
+pub fn touch_action_bar_mode_to_pref(m: TouchActionBarMode) -> PrefTouchActionBarMode {
+    match m {
+        TouchActionBarMode::Auto => PrefTouchActionBarMode::Auto,
+        TouchActionBarMode::Always => PrefTouchActionBarMode::Always,
+        TouchActionBarMode::Off => PrefTouchActionBarMode::Off,
     }
 }
 

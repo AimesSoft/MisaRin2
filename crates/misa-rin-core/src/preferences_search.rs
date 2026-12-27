@@ -336,6 +336,19 @@ const SETTING_CATALOG: &[SettingCatalogEntry] = &[
         keywords: "防误触 误触 手掌 屏蔽 按键 界面 触控 悬停 ipad surface 平板 palm rejection block ui touch hover drawing",
     },
     SettingCatalogEntry {
+        id: "brush.touch_action_bar",
+        item: PreferenceItemId::TouchActionBar,
+        tab: PreferencesTab::BrushStylus,
+        titles: [
+            "触屏快捷浮钮",
+            "觸控快捷浮鈕",
+            "Touch Quick Actions",
+            "タッチ操作ボタン",
+            "터치 빠른 버튼",
+        ],
+        keywords: "触屏 觸控 触摸 快捷 浮钮 悬浮 按钮 取消选区 多选 曲线笔 钢笔 shift alt ctrl 平板 ipad surface touch floating action bar",
+    },
+    SettingCatalogEntry {
         id: "brush.simulate_pressure",
         item: PreferenceItemId::SimulatePressure,
         tab: PreferencesTab::BrushStylus,

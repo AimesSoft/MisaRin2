@@ -110,6 +110,19 @@ pub enum ExitConfirmMode {
     AllCanvases,
 }
 
+/// 触屏画布左上角悬浮快捷操作条的显示策略。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TouchActionBarMode {
+    /// 自动（默认）：在触屏设备（`window.touch`）上显示。
+    #[default]
+    Auto,
+    /// 始终显示（便于无触屏数位屏或桌面调试使用）。
+    Always,
+    /// 关闭。
+    Off,
+}
+
 /// 独立持久化的外观与扩展精细调优配置（伴生 JSON `appearance_tuning.json`）。
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct AppearanceTuning {
@@ -155,6 +168,9 @@ pub struct AppearanceTuning {
     /// 是否在鼠标悬停时显示工具、按钮和面板的提示卡片（默认开启）。
     #[serde(default = "default_true")]
     pub show_tooltips: bool,
+    /// 触屏画布左上角悬浮快捷操作条显示策略（默认自动跟随触屏设备）。
+    #[serde(default)]
+    pub touch_action_bar_mode: TouchActionBarMode,
 }
 
 fn default_true() -> bool {
@@ -207,6 +223,7 @@ impl Default for AppearanceTuning {
             feature_plugins: true,
             exit_confirm_mode: ExitConfirmMode::AllCanvases,
             show_tooltips: true,
+            touch_action_bar_mode: TouchActionBarMode::Auto,
         }
     }
 }

@@ -30,6 +30,7 @@ pub mod scene3d_ui;
 pub mod state;
 pub mod timelapse_dialog;
 pub mod tool_bar;
+pub mod touch_canvas_bar;
 pub mod workspace;
 
 use crate::palette_window::*;
@@ -269,6 +270,26 @@ style! {
         padding: 4,
         hover: background(fill.strong) + foreground(text.primary) + border(control.border),
         pressed: background(selection.background) + foreground(selection.foreground),
+        disabled: background(disabled.surface) + foreground(disabled.foreground) + border(control.border),
+    }
+    Button.touch_hud_btn {
+        background: fill.subtle,
+        foreground: text.primary,
+        border: control.border,
+        corner: 2,
+        padding: 6,
+        hover: background(fill.strong) + foreground(text.primary) + border(control.border),
+        pressed: background(selection.background) + foreground(selection.foreground),
+        disabled: background(disabled.surface) + foreground(disabled.foreground) + border(control.border),
+    }
+    Button.touch_hud_active {
+        background: selection.background,
+        foreground: selection.foreground,
+        border: accent,
+        corner: 2,
+        padding: 6,
+        hover: background(selection.background) + foreground(selection.foreground) + border(accent) + opacity(0.88),
+        pressed: background(selection.background) + foreground(selection.foreground) + border(accent) + opacity(0.76),
         disabled: background(disabled.surface) + foreground(disabled.foreground) + border(control.border),
     }
     Button.sharp_toggle_on {

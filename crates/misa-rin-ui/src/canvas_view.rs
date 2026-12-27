@@ -6,6 +6,7 @@ use crate::dialogs::{filter_params_controls, filter_params_controls_props};
 use crate::plugin_ui::{plugin_floating_cards_overlay, plugin_floating_cards_overlay_props};
 use crate::scene3d_ui::{scene3d_overlay_bar, scene3d_overlay_bar_props};
 use crate::state::StudioDraft;
+use crate::touch_canvas_bar::{touch_canvas_action_bar, touch_canvas_action_bar_props};
 use bern::prelude::*;
 use misa_rin_protocol::misarin::{self, CanvasTool, DialogKind, FilterKind};
 
@@ -244,6 +245,9 @@ pub fn canvas_stage(app: misarin::Client, #[session] draft: StudioDraft) -> impl
                     quick_brush_wheel(app: app)
                 }
             }
+
+            // 5.5 Touch-mode top-left floating quick-action bar (keyboard-dependent desktop ops)
+            touch_canvas_action_bar(app: app)
 
             // 6. Touch/mobile/Web fallback: canvas-embedded draggable external plugin floating cards
             // (Desktop platforms host floating cards in multi-instance borderless OS utility windows,

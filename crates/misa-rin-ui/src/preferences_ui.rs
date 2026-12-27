@@ -3437,7 +3437,10 @@ pub fn pref_row_history_limit(app: misarin::Client, #[session] draft: StudioDraf
 }
 
 #[component]
-pub fn pref_row_autosave_threshold(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
+pub fn pref_row_autosave_threshold(
+    app: misarin::Client,
+    #[session] draft: StudioDraft,
+) -> impl View {
     ui! {
         Row(gap: 16, padding_y: 8, align: center) {
             Stack(width: 156, align: leading) {

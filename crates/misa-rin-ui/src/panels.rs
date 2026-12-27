@@ -10,8 +10,8 @@
 //! - iPad Collapsible Dock (`right_inspector_dock`): reuses the exact same panels in a 244px dock.
 
 use crate::AppWindows;
-use crate::palette_grid::{active_palette_grid, active_palette_grid_props};
 use crate::actions_panel::*;
+use crate::palette_grid::{active_palette_grid, active_palette_grid_props};
 use crate::plugin_ui::{pixel_image_view, pixel_image_view_props};
 use crate::sai2_workspace::{docked_tool_options_panel, docked_tool_options_panel_props};
 use crate::state::{

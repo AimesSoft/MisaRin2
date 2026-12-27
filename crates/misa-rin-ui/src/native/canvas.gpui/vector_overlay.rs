@@ -5,7 +5,6 @@ use bern_gpui::gpui::{
     PathBuilder, PathStyle, Pixels, Point, Rgba, StrokeOptions, Window, fill, point, px, size,
 };
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 #[inline]
 fn rgba(r: f32, g: f32, b: f32, a: f32) -> Hsla {
@@ -1651,300 +1650,294 @@ fn bgra_ruler_color(rgb: [f32; 3]) -> [u8; 4] {
     [b, g, r, 255]
 }
 
-/// Maximum pixel dimension along either axis for cached ruler strip bitmaps.
-const MAX_RULER_DIM: u32 = 4096;
+const TOP_GLYPH_CHARS: &[u8] = b"0123456789-px";
+const LEFT_GLYPH_CHARS: &[u8] = b"0123456789-";
+const TOP_GLYPH_W: u32 = 5;
+const TOP_GLYPH_H: u32 = 7;
+const LEFT_GLYPH_W: u32 = 5;
+const LEFT_GLYPH_H: u32 = 3;
 
-/// Compute bounded pixel dimensions and effective render scale for a ruler strip.
-fn ruler_strip_layout(logical_w: f64, logical_h: f64, scale: f64) -> (u32, u32, f64) {
-    let max_dim = MAX_RULER_DIM as f64;
-    let raw_w = (logical_w * scale).max(1.0);
-    let raw_h = (logical_h * scale).max(1.0);
-    let max_axis = raw_w.max(raw_h);
-    let eff_scale = if max_axis > max_dim {
-        scale * (max_dim / max_axis)
-    } else {
-        scale
-    };
-    let w = (logical_w * eff_scale).round().clamp(1.0, max_dim) as u32;
-    let h = (logical_h * eff_scale).round().clamp(1.0, max_dim) as u32;
-    (w, h, eff_scale)
+fn glyph_index(chars: &[u8], ch: u8) -> Option<usize> {
+    chars.iter().position(|&c| c == ch)
+}
+
+fn glyph_bgra_buffer(
+    width: u32,
+    height: u32,
+    color: [u8; 4],
+    lit: impl Fn(u32, u32) -> bool,
+) -> Vec<u8> {
+    let mut buf = vec![0u8; width as usize * height as usize * 4];
+    for y in 0..height {
+        for x in 0..width {
+            if lit(x, y) {
+                let idx = ((y * width + x) * 4) as usize;
+                buf[idx..idx + 4].copy_from_slice(&color);
+            }
+        }
+    }
+    buf
+}
+
+fn top_glyph_buffer(ch: u8, color: [u8; 4]) -> Vec<u8> {
+    let rows = ruler_glyph_5x7(ch);
+    glyph_bgra_buffer(TOP_GLYPH_W, TOP_GLYPH_H, color, |x, y| {
+        rows[y as usize] & (1u8 << (4 - x as u8)) != 0
+    })
+}
+
+/// Rotate a 3x5 left-ruler glyph into a 5x3 image. Columns follow the old
+/// rasterizer's row-major placement (`x = row`, `y = bit`).
+fn left_glyph_buffer(ch: u8, color: [u8; 4]) -> Vec<u8> {
+    let rows = micro_glyph_3x5(ch);
+    glyph_bgra_buffer(LEFT_GLYPH_W, LEFT_GLYPH_H, color, |x, y| {
+        rows[x as usize] & (1u8 << y as u8) != 0
+    })
+}
+
+/// Tiny cached text-colored glyph sprites for the rulers. Rebuilt only when
+/// the ruler text color changes; pan/zoom never touches these textures.
+pub(super) struct RulerGlyphCache {
+    text_bgra: [u8; 4],
+    top: Vec<Arc<gpui::RenderImage>>,
+    left: Vec<Arc<gpui::RenderImage>>,
+}
+
+impl RulerGlyphCache {
+    fn new(text_bgra: [u8; 4]) -> Self {
+        let top = TOP_GLYPH_CHARS
+            .iter()
+            .map(|&ch| {
+                bern_gpui::bgra_render_image(
+                    TOP_GLYPH_W,
+                    TOP_GLYPH_H,
+                    top_glyph_buffer(ch, text_bgra),
+                )
+                .expect("ruler glyph image is non-empty")
+            })
+            .collect();
+        let left = LEFT_GLYPH_CHARS
+            .iter()
+            .map(|&ch| {
+                bern_gpui::bgra_render_image(
+                    LEFT_GLYPH_W,
+                    LEFT_GLYPH_H,
+                    left_glyph_buffer(ch, text_bgra),
+                )
+                .expect("ruler glyph image is non-empty")
+            })
+            .collect();
+        Self {
+            text_bgra,
+            top,
+            left,
+        }
+    }
+
+    fn images(&self) -> impl Iterator<Item = Arc<gpui::RenderImage>> + '_ {
+        self.top.iter().chain(self.left.iter()).cloned()
+    }
+}
+
+fn ensure_ruler_glyph_cache(st: &mut CanvasState, text_bgra: [u8; 4], window: &mut Window) {
+    if st
+        .ruler_glyphs
+        .as_ref()
+        .is_some_and(|cache| cache.text_bgra == text_bgra)
+    {
+        return;
+    }
+    let old = st.ruler_glyphs.replace(RulerGlyphCache::new(text_bgra));
+    if let Some(old) = old {
+        for image in old.images() {
+            let _ = window.drop_image(image);
+        }
+    }
+}
+
+fn hsla_ruler_color(rgb: [f32; 3]) -> Hsla {
+    let bgra = bgra_ruler_color(rgb);
+    rgba(
+        bgra[2] as f32 / 255.0,
+        bgra[1] as f32 / 255.0,
+        bgra[0] as f32 / 255.0,
+        1.0,
+    )
+}
+
+/// Match the old CPU rasterizer's logical-to-device pixel snapping for 1px
+/// ticks and borders, returning strip-local logical rectangles.
+fn logical_rect_to_device(
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    scale: f64,
+    offset_y: f64,
+) -> (f64, f64, f64, f64) {
+    let x0 = (x * scale).round();
+    let y0 = ((y - offset_y) * scale).round();
+    let x1 = ((x + w) * scale).round();
+    let y1 = ((y + h - offset_y) * scale).round();
+    (
+        x0 / scale,
+        y0 / scale,
+        (x1 - x0).max(1.0) / scale,
+        (y1 - y0).max(1.0) / scale,
+    )
+}
+
+fn paint_logical_rect(
+    window: &mut Window,
+    origin: Point<Pixels>,
+    scale: f64,
+    offset_y: f64,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    color: Hsla,
+) {
+    if w <= 0.0 || h <= 0.0 {
+        return;
+    }
+    let (x0, y0, w0, h0) = logical_rect_to_device(x, y, w, h, scale, offset_y);
+    fill_rect(window, origin, x0, y0, w0, h0, color);
+}
+
+fn paint_physical_glyph(
+    window: &mut Window,
+    origin: Point<Pixels>,
+    image: &Arc<gpui::RenderImage>,
+    x_px: i32,
+    y_px: i32,
+    w_px: i32,
+    h_px: i32,
+    scale: f64,
+) {
+    if w_px <= 0 || h_px <= 0 {
+        return;
+    }
+    let inv_scale = 1.0 / scale;
+    let bounds = Bounds::new(
+        win_pt(origin, x_px as f64 * inv_scale, y_px as f64 * inv_scale),
+        size(
+            px(w_px as f32 * inv_scale as f32),
+            px(h_px as f32 * inv_scale as f32),
+        ),
+    );
+    let _ = window.paint_image_nearest(
+        bounds,
+        bounds,
+        Corners::default(),
+        Arc::clone(image),
+        0,
+        false,
+    );
+}
+
+fn paint_top_ruler_text(
+    window: &mut Window,
+    origin: Point<Pixels>,
+    glyphs: &RulerGlyphCache,
+    text: &str,
+    x_px: i32,
+    y_px: i32,
+    font: i32,
+    scale: f64,
+) {
+    let mut cursor_x = x_px;
+    for byte in text.bytes() {
+        if let Some(index) = glyph_index(TOP_GLYPH_CHARS, byte) {
+            paint_physical_glyph(
+                window,
+                origin,
+                &glyphs.top[index],
+                cursor_x,
+                y_px,
+                5 * font,
+                7 * font,
+                scale,
+            );
+        }
+        cursor_x += 6 * font;
+    }
+}
+
+fn paint_left_ruler_text(
+    window: &mut Window,
+    origin: Point<Pixels>,
+    glyphs: &RulerGlyphCache,
+    text: &str,
+    mut cursor_y: f64,
+    scale: f64,
+) {
+    let x0 = (4.0 * scale).round() as i32;
+    let x1 = (9.0 * scale).round() as i32;
+    for byte in text.bytes() {
+        if let Some(index) = glyph_index(LEFT_GLYPH_CHARS, byte) {
+            let top = (cursor_y - RULER_SIZE - 2.0) * scale;
+            let y0 = top.round() as i32;
+            let y1 = (top + 3.0 * scale).round() as i32;
+            paint_physical_glyph(
+                window,
+                origin,
+                &glyphs.left[index],
+                x0,
+                y0,
+                (x1 - x0).max(1),
+                (y1 - y0).max(1),
+                scale,
+            );
+        }
+        cursor_y -= 4.0;
+    }
 }
 
 fn ruler_glyph_scale(scale: f64) -> i32 {
     scale.floor().max(1.0) as i32
 }
 
-struct RasterRgb {
-    width: u32,
-    height: u32,
-    buf: Vec<u8>,
-}
-
-impl RasterRgb {
-    fn new(width: u32, height: u32, bg: [u8; 4]) -> Self {
-        let mut buf = vec![0u8; width as usize * height as usize * 4];
-        for px in buf.chunks_exact_mut(4) {
-            px.copy_from_slice(&bg);
-        }
-        Self { width, height, buf }
-    }
-
-    fn fill_rect(&mut self, x: i32, y: i32, w: i32, h: i32, color: [u8; 4]) {
-        if w <= 0 || h <= 0 {
-            return;
-        }
-        let x0 = x.clamp(0, self.width as i32);
-        let y0 = y.clamp(0, self.height as i32);
-        let x1 = (x + w).clamp(0, self.width as i32);
-        let y1 = (y + h).clamp(0, self.height as i32);
-        if x0 >= x1 || y0 >= y1 {
-            return;
-        }
-        let row_bytes = self.width as usize * 4;
-        for row in y0 as usize..y1 as usize {
-            let start = row * row_bytes + x0 as usize * 4;
-            let end = row * row_bytes + x1 as usize * 4;
-            for px in self.buf[start..end].chunks_exact_mut(4) {
-                px.copy_from_slice(&color);
-            }
-        }
-    }
-
-    fn fill_logical(
-        &mut self,
-        x: f64,
-        y: f64,
-        w: f64,
-        h: f64,
-        color: [u8; 4],
-        scale: f64,
-        offset_y: f64,
-    ) {
-        let x0 = (x * scale).round() as i32;
-        let y0 = ((y - offset_y) * scale).round() as i32;
-        let x1 = ((x + w) * scale).round() as i32;
-        let y1 = ((y + h - offset_y) * scale).round() as i32;
-        self.fill_rect(x0, y0, (x1 - x0).max(1), (y1 - y0).max(1), color);
-    }
-
-    fn draw_text(&mut self, x: i32, y: i32, text: &str, color: [u8; 4], scale: f64) {
-        let s = ruler_glyph_scale(scale);
-        let mut cursor_x = x;
-        for byte in text.bytes() {
-            let rows = ruler_glyph_5x7(byte);
-            for (ry, bits) in rows.iter().enumerate() {
-                for rx in 0..5 {
-                    if bits & (1 << (4 - rx)) != 0 {
-                        self.fill_rect(cursor_x + rx * s, y + ry as i32 * s, s, s, color);
-                    }
-                }
-            }
-            cursor_x += 6 * s;
-        }
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) struct RulerCacheKey {
-    top_w: u32,
-    top_h: u32,
-    left_w: u32,
-    left_h: u32,
-    scale_bits: u64,
-    vw_bits: u64,
-    vh_bits: u64,
-    zoom_bits: u64,
-    pan_x_bits: u64,
-    pan_y_bits: u64,
-    canvas_w: u32,
-    canvas_h: u32,
-    chrome: CanvasChrome,
-    is_dark: bool,
-    mirror_preview: bool,
-}
-
-impl RulerCacheKey {
-    fn same_static(&self, other: &Self) -> bool {
-        self.top_w == other.top_w
-            && self.top_h == other.top_h
-            && self.left_w == other.left_w
-            && self.left_h == other.left_h
-            && self.scale_bits == other.scale_bits
-            && self.vw_bits == other.vw_bits
-            && self.vh_bits == other.vh_bits
-            && self.canvas_w == other.canvas_w
-            && self.canvas_h == other.canvas_h
-            && self.chrome == other.chrome
-            && self.is_dark == other.is_dark
-            && self.mirror_preview == other.mirror_preview
-    }
-}
-
-/// During continuous zoom/pan the ruler strips are rebuilt at most this often;
-/// intermediate frames keep the previous strip and request another frame so
-/// the final ruler catches up promptly after the gesture ends.
-const RULER_REBUILD_MIN_INTERVAL: Duration = Duration::from_millis(50);
-
-fn build_ruler_images(
-    st: &CanvasState,
-    vw: f64,
-    vh: f64,
-    scale: f64,
-) -> (Arc<gpui::RenderImage>, Arc<gpui::RenderImage>) {
-    let paint_w = (vw - RULER_SIZE).max(1.0);
-    let paint_h = (vh - RULER_SIZE).max(1.0);
-    let z = st.zoom.max(0.05);
-    let (top_w, top_h, top_scale) = ruler_strip_layout(vw, RULER_SIZE, scale);
-    let (left_w, left_h, left_scale) = ruler_strip_layout(RULER_SIZE, paint_h, scale);
-    let (bg, bd, mj, mn, tx) = st.ruler_colors();
-    let bg = bgra_ruler_color(bg);
-    let bd = bgra_ruler_color(bd);
-    let mj = bgra_ruler_color(mj);
-    let mn = bgra_ruler_color(mn);
-    let tx = bgra_ruler_color(tx);
-
-    let step = select_ruler_step(z);
-    let sub_count: usize = if step >= 4.0 {
+fn sub_ruler_tick_count(step: f64) -> usize {
+    if step >= 4.0 {
         if (step as i64) % 4 == 0 { 4 } else { 5 }
     } else {
         1
-    };
+    }
+}
+
+/// Tick coordinates along one ruler axis: `(canvas_coordinate, snapped_view_coordinate, subdivision_index)`.
+fn ruler_axis_ticks(
+    origin: f64,
+    viewport_min: f64,
+    viewport_max: f64,
+    z: f64,
+    step: f64,
+    sub_count: usize,
+) -> Vec<(f64, f64, usize)> {
+    let min_val = (viewport_min - origin) / z;
+    let max_val = (viewport_max - origin) / z;
     let sub_step = step / sub_count as f64;
-
-    // Top strip (including the 18x18 corner box).
-    let mut top = RasterRgb::new(top_w, top_h, bg);
-    let top_glyph_s = ruler_glyph_scale(top_scale);
-    top.fill_logical(RULER_SIZE, 0.0, paint_w, RULER_SIZE, bg, top_scale, 0.0);
-    let origin_x = RULER_SIZE + paint_w * 0.5 + st.pan_x - st.canvas_width as f64 * 0.5 * z;
-    let min_cx = (RULER_SIZE - origin_x) / z;
-    let max_cx = (vw - origin_x) / z;
-    let mut cx_val = (min_cx / step).floor() * step - step;
-    let end_cx = (max_cx / step).ceil() * step + step;
-    while cx_val <= end_cx {
+    let mut val = (min_val / step).floor() * step - step;
+    let end = (max_val / step).ceil() * step + step;
+    let mut ticks = Vec::new();
+    while val <= end {
         for s in 0..sub_count {
-            let tc = cx_val + s as f64 * sub_step;
-            let sx = (origin_x + tc * z).round();
-            if sx < RULER_SIZE - 1.0 || sx > vw + 1.0 {
+            let tc = val + s as f64 * sub_step;
+            let coord = (origin + tc * z).round();
+            if coord < viewport_min - 1.0 || coord > viewport_max + 1.0 {
                 continue;
             }
-            let is_major = s == 0;
-            let is_mid = !is_major && sub_count == 4 && s == 2;
-            let tick_h = if is_major {
-                7.0
-            } else if is_mid {
-                5.0
-            } else {
-                3.0
-            };
-            top.fill_logical(
-                sx,
-                RULER_SIZE - tick_h,
-                1.0,
-                tick_h,
-                if is_major { mj } else { mn },
-                top_scale,
-                0.0,
-            );
-            if is_major {
-                let display_val = if st.mirror_preview {
-                    st.canvas_width as f64 - tc
-                } else {
-                    tc
-                };
-                let label = format!("{}", display_val.round() as i64);
-                let label_px = (((origin_x + tc * z).round() + 3.0) * top_scale).round() as i32;
-                top.draw_text(label_px, top_glyph_s, &label, tx, top_scale);
-            }
+            ticks.push((tc, coord, s));
         }
-        cx_val += step;
+        val += step;
     }
-    top.fill_logical(RULER_SIZE - 1.0, 0.0, 1.0, RULER_SIZE, bd, top_scale, 0.0);
-    top.fill_logical(0.0, RULER_SIZE - 1.0, vw, 1.0, bd, top_scale, 0.0);
-    let corner_inner = ((RULER_SIZE - 1.0) * top_scale).round() as i32;
-    let px_w = 11 * top_glyph_s;
-    let px_h = 7 * top_glyph_s;
-    if px_w <= corner_inner && px_h <= corner_inner {
-        let px_x = ((corner_inner - px_w) / 2).max(0);
-        let px_y = ((corner_inner - px_h) / 2 - top_glyph_s).max(0);
-        top.draw_text(
-            px_x, px_y, "px", // bern-ignore-l10n
-            tx, top_scale,
-        );
-    }
+    ticks
+}
 
-    // Left strip (below the corner box).
-    let mut left = RasterRgb::new(left_w, left_h, bg);
-    let origin_y = RULER_SIZE + paint_h * 0.5 + st.pan_y - st.canvas_height as f64 * 0.5 * z;
-    let min_cy = (RULER_SIZE - origin_y) / z;
-    let max_cy = (vh - origin_y) / z;
-    let mut cy_val = (min_cy / step).floor() * step - step;
-    let end_cy = (max_cy / step).ceil() * step + step;
-    while cy_val <= end_cy {
-        for s in 0..sub_count {
-            let tc = cy_val + s as f64 * sub_step;
-            let sy = (origin_y + tc * z).round();
-            if sy < RULER_SIZE - 1.0 || sy > vh + 1.0 {
-                continue;
-            }
-            let is_major = s == 0;
-            let is_mid = !is_major && sub_count == 4 && s == 2;
-            let tick_w = if is_major {
-                7.0
-            } else if is_mid {
-                5.0
-            } else {
-                3.0
-            };
-            left.fill_logical(
-                RULER_SIZE - tick_w,
-                sy,
-                tick_w,
-                1.0,
-                if is_major { mj } else { mn },
-                left_scale,
-                RULER_SIZE,
-            );
-            if is_major {
-                let label = format!("{}", tc.round() as i64);
-                let mut cursor_y = sy - 4.0;
-                for byte in label.bytes() {
-                    let rows = micro_glyph_3x5(byte);
-                    for (ry, bits) in rows.iter().enumerate() {
-                        for rx in 0..3 {
-                            if bits & (1 << (2 - rx)) != 0 {
-                                left.fill_logical(
-                                    4.0 + ry as f64,
-                                    cursor_y - rx as f64,
-                                    1.0,
-                                    1.0,
-                                    tx,
-                                    left_scale,
-                                    RULER_SIZE,
-                                );
-                            }
-                        }
-                    }
-                    cursor_y -= 4.0;
-                }
-            }
-        }
-        cy_val += step;
-    }
-    left.fill_logical(
-        RULER_SIZE - 1.0,
-        RULER_SIZE,
-        1.0,
-        paint_h,
-        bd,
-        left_scale,
-        RULER_SIZE,
-    );
-
-    let top_image =
-        bern_gpui::bgra_render_image(top_w, top_h, top.buf).expect("top ruler strip is non-empty");
-    let left_image = bern_gpui::bgra_render_image(left_w, left_h, left.buf)
-        .expect("left ruler strip is non-empty");
-    (top_image, left_image)
+fn ruler_tick_label(tc: f64, mirror: bool, canvas_width: u32) -> String {
+    let display_val = if mirror { canvas_width as f64 - tc } else { tc };
+    format!("{}", display_val.round() as i64)
 }
 
 pub(super) fn paint_rulers(
@@ -1958,72 +1951,158 @@ pub(super) fn paint_rulers(
         return;
     }
     let origin = bounds.origin;
+    let paint_w = (vw - RULER_SIZE).max(1.0);
     let paint_h = (vh - RULER_SIZE).max(1.0);
     let scale = (f64::from(window.scale_factor())).max(1.0);
-    let (top_w, top_h, _) = ruler_strip_layout(vw, RULER_SIZE, scale);
-    let (left_w, left_h, _) = ruler_strip_layout(RULER_SIZE, paint_h, scale);
-    let key = RulerCacheKey {
-        top_w,
-        top_h,
-        left_w,
-        left_h,
-        scale_bits: scale.to_bits(),
-        vw_bits: vw.to_bits(),
-        vh_bits: vh.to_bits(),
-        zoom_bits: st.zoom.to_bits(),
-        pan_x_bits: st.pan_x.to_bits(),
-        pan_y_bits: st.pan_y.to_bits(),
-        canvas_w: st.canvas_width,
-        canvas_h: st.canvas_height,
-        chrome: st.chrome,
-        is_dark: st.is_dark,
-        mirror_preview: st.mirror_preview,
-    };
-    let images_missing = st.ruler_top_image.is_none() || st.ruler_left_image.is_none();
-    if st.ruler_cache_key != Some(key) || images_missing {
-        let static_changed = match st.ruler_cache_key {
-            Some(prev) => !prev.same_static(&key),
-            None => true,
-        };
-        let now = Instant::now();
-        let throttled = !images_missing
-            && !static_changed
-            && st
-                .ruler_last_build
-                .is_some_and(|last| now.duration_since(last) < RULER_REBUILD_MIN_INTERVAL);
-        if throttled {
-            st.request_tracked_animation_frame(window);
-        } else {
-            let (top_image, left_image) = build_ruler_images(st, vw, vh, scale);
-            if let Some(old) = st.ruler_top_image.replace(top_image) {
-                let _ = window.drop_image(old);
-            }
-            if let Some(old) = st.ruler_left_image.replace(left_image) {
-                let _ = window.drop_image(old);
-            }
-            st.ruler_cache_key = Some(key);
-            st.ruler_last_build = Some(now);
-        }
-    }
+    let (bg_rgb, bd_rgb, mj_rgb, mn_rgb, tx_rgb) = st.ruler_colors();
+    ensure_ruler_glyph_cache(st, bgra_ruler_color(tx_rgb), window);
+    let bg = hsla_ruler_color(bg_rgb);
+    let bd = hsla_ruler_color(bd_rgb);
+    let mj = hsla_ruler_color(mj_rgb);
+    let mn = hsla_ruler_color(mn_rgb);
 
+    let st = &*st;
+    let glyphs = st
+        .ruler_glyphs
+        .as_ref()
+        .expect("ruler glyph cache was ensured above");
+    let z = st.zoom.max(0.05);
+    let step = select_ruler_step(z);
+    let sub_count = sub_ruler_tick_count(step);
+    let top_glyph_s = ruler_glyph_scale(scale);
+
+    // Top strip (including the 18x18 corner box).
     let top_bounds = Bounds::new(origin, size(px(vw as f32), px(RULER_SIZE as f32)));
-    if let Some(image) = st.ruler_top_image.as_ref().map(Arc::clone) {
-        let _ = window.paint_image(top_bounds, top_bounds, Corners::default(), image, 0, false);
-    }
-    let left_bounds = Bounds::new(
-        win_pt(origin, 0.0, RULER_SIZE),
-        size(px(RULER_SIZE as f32), px(paint_h as f32)),
-    );
-    if let Some(image) = st.ruler_left_image.as_ref().map(Arc::clone) {
-        let _ = window.paint_image(
-            left_bounds,
-            left_bounds,
-            Corners::default(),
-            image,
-            0,
-            false,
+    window.with_content_mask(Some(ContentMask { bounds: top_bounds }), |window| {
+        fill_rect(window, origin, 0.0, 0.0, vw, RULER_SIZE, bg);
+        let origin_x = RULER_SIZE + paint_w * 0.5 + st.pan_x - st.canvas_width as f64 * 0.5 * z;
+        for (tc, sx, s) in ruler_axis_ticks(origin_x, RULER_SIZE, vw, z, step, sub_count) {
+            let is_major = s == 0;
+            let is_mid = !is_major && sub_count == 4 && s == 2;
+            let tick_h = if is_major {
+                7.0
+            } else if is_mid {
+                5.0
+            } else {
+                3.0
+            };
+            paint_logical_rect(
+                window,
+                origin,
+                scale,
+                0.0,
+                sx,
+                RULER_SIZE - tick_h,
+                1.0,
+                tick_h,
+                if is_major { mj } else { mn },
+            );
+            if is_major {
+                let label = ruler_tick_label(tc, st.mirror_preview, st.canvas_width);
+                let label_px = (((origin_x + tc * z).round() + 3.0) * scale).round() as i32;
+                paint_top_ruler_text(
+                    window,
+                    origin,
+                    glyphs,
+                    &label,
+                    label_px,
+                    top_glyph_s,
+                    top_glyph_s,
+                    scale,
+                );
+            }
+        }
+        paint_logical_rect(
+            window,
+            origin,
+            scale,
+            0.0,
+            RULER_SIZE - 1.0,
+            0.0,
+            1.0,
+            RULER_SIZE,
+            bd,
         );
-    }
+        paint_logical_rect(
+            window,
+            origin,
+            scale,
+            0.0,
+            0.0,
+            RULER_SIZE - 1.0,
+            vw,
+            1.0,
+            bd,
+        );
+        let corner_inner = ((RULER_SIZE - 1.0) * scale).round() as i32;
+        let px_w = 11 * top_glyph_s;
+        let px_h = 7 * top_glyph_s;
+        if px_w <= corner_inner && px_h <= corner_inner {
+            let px_x = ((corner_inner - px_w) / 2).max(0);
+            let px_y = ((corner_inner - px_h) / 2 - top_glyph_s).max(0);
+            paint_top_ruler_text(
+                window,
+                origin,
+                glyphs,
+                "px", // bern-ignore-l10n
+                px_x,
+                px_y,
+                top_glyph_s,
+                scale,
+            );
+        }
+    });
+
+    // Left strip (below the corner box).
+    let left_origin = win_pt(origin, 0.0, RULER_SIZE);
+    let left_bounds = Bounds::new(left_origin, size(px(RULER_SIZE as f32), px(paint_h as f32)));
+    window.with_content_mask(
+        Some(ContentMask {
+            bounds: left_bounds,
+        }),
+        |window| {
+            fill_rect(window, left_origin, 0.0, 0.0, RULER_SIZE, paint_h, bg);
+            let origin_y =
+                RULER_SIZE + paint_h * 0.5 + st.pan_y - st.canvas_height as f64 * 0.5 * z;
+            for (tc, sy, s) in ruler_axis_ticks(origin_y, RULER_SIZE, vh, z, step, sub_count) {
+                let is_major = s == 0;
+                let is_mid = !is_major && sub_count == 4 && s == 2;
+                let tick_w = if is_major {
+                    7.0
+                } else if is_mid {
+                    5.0
+                } else {
+                    3.0
+                };
+                paint_logical_rect(
+                    window,
+                    left_origin,
+                    scale,
+                    RULER_SIZE,
+                    RULER_SIZE - tick_w,
+                    sy,
+                    tick_w,
+                    1.0,
+                    if is_major { mj } else { mn },
+                );
+                if is_major {
+                    let label = ruler_tick_label(tc, false, 0);
+                    paint_left_ruler_text(window, left_origin, glyphs, &label, sy - 4.0, scale);
+                }
+            }
+            paint_logical_rect(
+                window,
+                left_origin,
+                scale,
+                RULER_SIZE,
+                RULER_SIZE - 1.0,
+                RULER_SIZE,
+                1.0,
+                paint_h,
+                bd,
+            );
+        },
+    );
 
     let indicator_c = if st.is_dark {
         rgba(1.0, 1.0, 1.0, 0.94)
@@ -2047,15 +2126,97 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ruler_strip_layout_caps_dimensions_and_scales_proportionally() {
-        let (w, h, s) = ruler_strip_layout(1200.0, RULER_SIZE, 2.0);
-        assert_eq!((w, h), (2400, 36));
-        assert!((s - 2.0).abs() < 1e-9);
+    fn ruler_glyph_images_are_transparent_outside_ink() {
+        let color = [10u8, 20, 30, 255];
+        let pixel = |buf: &[u8], width: u32, x: u32, y: u32| -> [u8; 4] {
+            let idx = ((y * width + x) * 4) as usize;
+            buf[idx..idx + 4].try_into().expect("4-byte pixel")
+        };
 
-        let (cw, ch, cs) = ruler_strip_layout(3000.0, RULER_SIZE, 2.0);
-        assert_eq!(cw, MAX_RULER_DIM);
-        assert!(ch <= MAX_RULER_DIM && ch >= 1);
-        assert!((cs - (2.0 * MAX_RULER_DIM as f64 / 6000.0)).abs() < 1e-9);
+        let top = top_glyph_buffer(b'1', color);
+        assert_eq!(top.len(), (TOP_GLYPH_W * TOP_GLYPH_H * 4) as usize);
+        let top_rows = ruler_glyph_5x7(b'1');
+        for y in 0..TOP_GLYPH_H {
+            for x in 0..TOP_GLYPH_W {
+                let lit = top_rows[y as usize] & (1u8 << (4 - x as u8)) != 0;
+                let expected = if lit { color } else { [0, 0, 0, 0] };
+                assert_eq!(pixel(&top, TOP_GLYPH_W, x, y), expected);
+            }
+        }
+
+        let left = left_glyph_buffer(b'1', color);
+        assert_eq!(left.len(), (LEFT_GLYPH_W * LEFT_GLYPH_H * 4) as usize);
+        let left_rows = micro_glyph_3x5(b'1');
+        for y in 0..LEFT_GLYPH_H {
+            for x in 0..LEFT_GLYPH_W {
+                let lit = left_rows[x as usize] & (1u8 << y as u8) != 0;
+                let expected = if lit { color } else { [0, 0, 0, 0] };
+                assert_eq!(pixel(&left, LEFT_GLYPH_W, x, y), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn ruler_glyph_cache_contains_every_supported_character() {
+        let cache = RulerGlyphCache::new([1, 2, 3, 255]);
+        assert_eq!(cache.top.len(), TOP_GLYPH_CHARS.len());
+        assert_eq!(cache.left.len(), LEFT_GLYPH_CHARS.len());
+        assert_eq!(
+            cache.images().count(),
+            TOP_GLYPH_CHARS.len() + LEFT_GLYPH_CHARS.len()
+        );
+        for ch in b"0123456789-px" {
+            assert!(glyph_index(TOP_GLYPH_CHARS, *ch).is_some());
+        }
+        for ch in b"0123456789-" {
+            assert!(glyph_index(LEFT_GLYPH_CHARS, *ch).is_some());
+        }
+        assert!(glyph_index(LEFT_GLYPH_CHARS, b'p').is_none());
+    }
+
+    #[test]
+    fn ruler_axis_ticks_follow_zoom_pan_and_subdivisions() {
+        assert_eq!(sub_ruler_tick_count(2.0), 1);
+        assert_eq!(sub_ruler_tick_count(4.0), 4);
+        assert_eq!(sub_ruler_tick_count(25.0), 5);
+
+        let ticks = ruler_axis_ticks(100.0, RULER_SIZE, 300.0, 1.0, 40.0, 4);
+        assert_eq!(ticks.len(), 29);
+        assert_eq!(ticks.first().copied(), Some((-80.0, 20.0, 0)));
+        assert_eq!(ticks.last().copied(), Some((200.0, 300.0, 0)));
+        let majors: Vec<_> = ticks.iter().filter(|tick| tick.2 == 0).collect();
+        assert_eq!(majors.len(), 8);
+        for major in majors {
+            assert!((100.0 + major.0).fract().abs() < 1e-9);
+        }
+        assert_eq!(
+            ruler_axis_ticks(100.0, RULER_SIZE, 300.0, 1.0, 40.0, 5).len(),
+            36
+        );
+    }
+
+    #[test]
+    fn ruler_tick_labels_mirror_with_canvas_width() {
+        assert_eq!(ruler_tick_label(120.0, false, 1000), "120");
+        assert_eq!(ruler_tick_label(120.0, true, 1000), "880");
+        assert_eq!(ruler_tick_label(120.4, true, 1000), "880");
+        assert_eq!(ruler_tick_label(-7.0, false, 1000), "-7");
+    }
+
+    #[test]
+    fn logical_ruler_rects_snap_to_device_pixels() {
+        let (x, y, w, h) = logical_rect_to_device(3.0, 20.0, 1.0, 1.0, 2.0, 18.0);
+        assert_eq!((x, y, w, h), (3.0, 2.0, 1.0, 1.0));
+
+        let (x, y, w, h) = logical_rect_to_device(1.0, 1.0, 0.25, 0.25, 1.25, 0.0);
+        for (actual, expected) in [(x, 0.8), (y, 0.8), (w, 0.8), (h, 0.8)] {
+            assert!((actual - expected).abs() < 1e-9, "{actual} vs {expected}");
+        }
+
+        // Degenerate logical spans still produce a one-device-pixel stroke.
+        let (_, _, w, h) = logical_rect_to_device(0.0, 0.0, 0.0, 0.0, 1.5, 0.0);
+        assert!((w - 1.0 / 1.5).abs() < 1e-9);
+        assert!((h - 1.0 / 1.5).abs() < 1e-9);
     }
 
     #[test]

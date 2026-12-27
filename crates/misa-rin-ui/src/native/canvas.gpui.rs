@@ -616,7 +616,6 @@ pub(self) struct CanvasState {
     pending_pan_dy: f64,
     /// Pointer rotation delta (radians) coalesced into one gesture update per painted frame.
     pending_rotate_rad: f64,
-    last_pointer_was_mouse: bool,
     /// Owning window paired with `redraw_view`, captured during paint so
     /// tracked notifications only fire on the matching window.
     redraw_window_id: Option<gpui::WindowId>,
@@ -640,10 +639,7 @@ pub(self) struct CanvasState {
     last_text_session_seq: u64,
     last_text_caret_rev: u64,
     backend_reported: bool,
-    ruler_top_image: Option<std::sync::Arc<gpui::RenderImage>>,
-    ruler_left_image: Option<std::sync::Arc<gpui::RenderImage>>,
-    ruler_cache_key: Option<vector_overlay::RulerCacheKey>,
-    ruler_last_build: Option<Instant>,
+    ruler_glyphs: Option<vector_overlay::RulerGlyphCache>,
 }
 
 impl CanvasState {
@@ -695,7 +691,6 @@ impl CanvasState {
             pending_pan_dx: 0.0,
             pending_pan_dy: 0.0,
             pending_rotate_rad: 0.0,
-            last_pointer_was_mouse: false,
             redraw_window_id: None,
             redraw_view: None,
             view_panning: false,
@@ -712,10 +707,7 @@ impl CanvasState {
             last_text_session_seq: 0,
             last_text_caret_rev: 0,
             backend_reported: false,
-            ruler_top_image: None,
-            ruler_left_image: None,
-            ruler_cache_key: None,
-            ruler_last_build: None,
+            ruler_glyphs: None,
         }
     }
 
@@ -888,15 +880,13 @@ impl CanvasState {
     }
 
     fn continuous_input_active(&self) -> bool {
-        // While an active gesture (drawing, panning, rotating) is in flight,
-        // keep a tracked next-frame chain so both mouse and stylus drags
-        // present every frame even across high-rate input gaps. Mouse hover
-        // stays event-driven so its own tracked invalidations keep the canvas
-        // at output cadence without burning idle frames or breaking cached
-        // panel subtrees.
+        // While an active gesture (drawing, panning, rotating) is in flight or
+        // the pointer is hovering/moving over the canvas, keep a tracked
+        // next-frame chain so both the canvas and the ruler position indicator
+        // follow every frame even when input events arrive unevenly. The chain
+        // stops 120 ms after the last pointer movement and when hover is gone.
         let gesture_active = self.pointer_gesture_is_active();
-        self.pointer_input_is_recent()
-            && (gesture_active || (!self.last_pointer_was_mouse && self.hover_view_pos.is_some()))
+        self.pointer_input_is_recent() && (gesture_active || self.hover_view_pos.is_some())
     }
 
     /// Resolve whether `window_id` has a registered tracked view target.
@@ -1910,7 +1900,6 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                     let mut st = state.borrow_mut();
                     st.clear_pending_mouse_moves();
                     st.last_mouse_stroke_view_pos = None;
-                    st.last_pointer_was_mouse = pointer.device == DEVICE_MOUSE;
                     st.note_pointer_input();
                     st.modifiers = modifiers_to_core_bits(event.modifiers);
                     st.hover_view_pos = Some((lx, ly));
@@ -2022,7 +2011,6 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                     let pointer = PointerDetails::from_window(window);
                     let (lx, ly) = local_pos(bounds, event.position);
                     let mut st = state.borrow_mut();
-                    st.last_pointer_was_mouse = pointer.device == DEVICE_MOUSE;
                     st.note_pointer_input();
                     st.modifiers = modifiers_to_core_bits(event.modifiers);
 
@@ -2260,7 +2248,6 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                     }
                     let pointer = PointerDetails::from_window(window);
                     let mut st = state.borrow_mut();
-                    st.last_pointer_was_mouse = pointer.device == DEVICE_MOUSE;
                     st.note_pointer_input();
                     let Some(active_btn) = st.active_button else {
                         return;
@@ -2943,57 +2930,54 @@ mod tests {
     }
 
     #[test]
-    fn continuous_frames_require_active_gesture_and_recent_input() {
+    fn continuous_frames_require_active_gesture_or_hover_and_recent_input() {
         let mut st = CanvasState::new();
         assert!(!st.pointer_input_is_recent());
         st.note_pointer_input();
         assert!(st.pointer_input_is_recent());
-        assert!(!st.pointer_gesture_is_active());
+        assert!(!st.continuous_input_active());
+
+        st.hover_view_pos = Some((10.0, 20.0));
+        assert!(st.continuous_input_active());
 
         st.active_drawing = true;
         assert!(st.pointer_gesture_is_active());
         st.last_pointer_input_at
             .set(Some(Instant::now() - Duration::from_millis(121)));
         assert!(!st.pointer_input_is_recent());
+        assert!(!st.continuous_input_active());
 
         st.active_drawing = false;
         st.view_panning = true;
         st.note_pointer_input();
         assert!(st.pointer_gesture_is_active());
+        st.hover_view_pos = None;
+        assert!(st.continuous_input_active());
 
         st.view_panning = false;
-        st.hover_view_pos = Some((10.0, 20.0));
-        assert!(st.continuous_input_active());
-        st.last_pointer_input_at
-            .set(Some(Instant::now() - Duration::from_millis(121)));
         assert!(!st.continuous_input_active());
     }
 
     #[test]
-    fn mouse_hover_stays_event_driven_while_gestures_use_frame_chain() {
+    fn recent_pointer_hover_chains_frames_and_stops_when_idle_or_left() {
         let mut st = CanvasState::new();
-        st.last_pointer_was_mouse = true;
+        st.hover_view_pos = Some((10.0, 20.0));
         st.note_pointer_input();
-        st.view_panning = true;
         assert!(st.continuous_input_active());
 
-        st.view_panning = false;
-        st.hover_view_pos = Some((10.0, 20.0));
-        assert!(!st.continuous_input_active());
-
-        st.hover_view_pos = None;
-        st.active_drawing = true;
+        // Moving over the canvas, then resting briefly, keeps chaining until
+        // input goes stale; leaving the canvas stops immediately.
+        st.note_pointer_input();
         assert!(st.continuous_input_active());
         st.last_pointer_input_at
             .set(Some(Instant::now() - Duration::from_millis(121)));
         assert!(!st.continuous_input_active());
 
         st.note_pointer_input();
-        st.active_drawing = false;
-        st.hover_view_pos = Some((10.0, 20.0));
+        st.hover_view_pos = None;
         assert!(!st.continuous_input_active());
 
-        st.last_pointer_was_mouse = false;
+        st.hover_view_pos = Some((10.0, 20.0));
         assert!(st.continuous_input_active());
     }
 

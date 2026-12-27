@@ -67,8 +67,15 @@ const SINGLE_TAP_MAX_DURATION_MS = 260;
 const SINGLE_TAP_MAX_TRAVEL_PX = 20;
 const DOUBLE_TAP_MAX_GAP_MS = 320;
 const DOUBLE_TAP_MAX_DIST_PX = 44;
-const MULTI_TAP_MAX_DURATION_MS = 280;
-const MULTI_TAP_MAX_TRAVEL_PX = 24;
+const MULTI_TAP_MAX_DURATION_MS = 260;
+const MULTI_TAP_MAX_STAGGER_MS = 140;
+const MULTI_TAP_MAX_TRAVEL_PX = 14;
+const MULTI_TAP_MAX_CENTROID_PX = 12;
+const MULTI_TAP_MAX_SPAN_DELTA_PX = 10;
+const MULTI_TAP_MAX_SCALE_DELTA = 0.06;
+const MULTI_TAP_MIN_SCALE_SPAN_PX = 20;
+const MULTI_TAP_MAX_ROTATION_RAD = 0.087266; // ~5 deg
+const POST_MULTITOUCH_TRANSFORM_COOLDOWN_MS = 180;
 const RULER_STEPS = [
   1, 2, 5, 10, 20, 25, 50, 100, 200, 400, 500, 800, 1000, 2000, 4000, 8000,
 ];
@@ -924,6 +931,10 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
     // Multi-touch gesture tracking
     activeTouches: new Map(),
     pinchActive: false,
+    pinchInitCx: 0,
+    pinchInitCy: 0,
+    pinchInitDist: 0,
+    pinchInitAngle: 0,
     pinchPrevCx: 0,
     pinchPrevCy: 0,
     pinchPrevDist: 0,
@@ -932,6 +943,10 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
     touchMultiStartTime: 0,
     touchMultiMaxTravel: 0,
     touchMultiCancelled: false,
+    touchMultiTapEligible: false,
+    touchMultiTransformLocked: false,
+    touchMultiEverReleasedFinger: false,
+    lastMultiTouchTransformEndMs: -1e9,
     maxTouchCount: 0,
 
     // Single-finger double-tap undo tracking
@@ -3541,17 +3556,23 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
     // and single-finger double-tap undo
     if (e.pointerType === "touch") {
       const now = performance.now();
-      state.activeTouches.set(e.pointerId, { startX: vx, startY: vy, x: vx, y: vy });
+      state.activeTouches.set(e.pointerId, { startX: vx, startY: vy, x: vx, y: vy, downTime: now });
       state.maxTouchCount = Math.max(state.maxTouchCount, state.activeTouches.size);
-      if (state.activeTouches.size === 1) {
+      if (state.activeTouches.size === 1 && !state.touchMultiActive) {
         state.touchMultiActive = false;
         state.touchMultiCancelled = false;
+        state.touchMultiTapEligible = false;
+        state.touchMultiTransformLocked = false;
+        state.touchMultiEverReleasedFinger = false;
         state.touchMultiMaxTravel = 0;
         state.touchMultiStartTime = now;
         const tool = activeTool();
         const inPaintArea = vx >= r && vy >= r;
+        const inPostTransformCooldown =
+          now - state.lastMultiTouchTransformEndMs < POST_MULTITOUCH_TRANSFORM_COOLDOWN_MS;
         const allowDoubleTap =
           inPaintArea &&
+          !inPostTransformCooldown &&
           canTriggerSingleFingerDoubleTapUndo(bridge, state.touchDrawingEnabled, tool);
         if (allowDoubleTap) {
           const prevTap = state.lastSingleTouchTap;
@@ -3576,18 +3597,62 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
           state.lastSingleTouchTap = null;
         }
       }
-      if (state.activeTouches.size >= 2) {
+      if (state.activeTouches.size >= 2 || state.touchMultiActive) {
         state.singleTouchTrack = null;
         state.lastSingleTouchTap = null;
         if (!state.touchMultiActive) {
           state.touchMultiActive = true;
-          state.touchMultiStartTime = now;
+          let earliestDown = now;
           state.touchMultiMaxTravel = 0;
           state.touchMultiCancelled = false;
+          state.touchMultiEverReleasedFinger = false;
           for (const t of state.activeTouches.values()) {
+            if (typeof t.downTime === "number" && t.downTime < earliestDown) {
+              earliestDown = t.downTime;
+            }
             const distFromStart = Math.hypot(t.x - t.startX, t.y - t.startY);
             if (distFromStart > state.touchMultiMaxTravel) {
               state.touchMultiMaxTravel = distFromStart;
+            }
+          }
+          state.touchMultiStartTime = earliestDown;
+          const staggerMs = now - earliestDown;
+          state.touchMultiTapEligible =
+            staggerMs >= 0 &&
+            staggerMs <= MULTI_TAP_MAX_STAGGER_MS &&
+            state.touchMultiMaxTravel <= MULTI_TAP_MAX_TRAVEL_PX;
+          state.touchMultiTransformLocked = !state.touchMultiTapEligible;
+          const stats = computeTouchStats();
+          if (stats) {
+            state.pinchActive = true;
+            state.pinchInitCx = stats.cx;
+            state.pinchInitCy = stats.cy;
+            state.pinchInitDist = stats.dist;
+            state.pinchInitAngle = stats.angle;
+            state.pinchPrevCx = stats.cx;
+            state.pinchPrevCy = stats.cy;
+            state.pinchPrevDist = stats.dist;
+            state.pinchPrevAngle = stats.angle;
+          }
+        } else {
+          if (state.touchMultiEverReleasedFinger) {
+            state.touchMultiTapEligible = false;
+            state.touchMultiTransformLocked = true;
+          } else if (now - state.touchMultiStartTime > MULTI_TAP_MAX_STAGGER_MS) {
+            state.touchMultiTapEligible = false;
+          }
+          const stats = computeTouchStats();
+          if (stats) {
+            state.pinchActive = true;
+            state.pinchPrevCx = stats.cx;
+            state.pinchPrevCy = stats.cy;
+            state.pinchPrevDist = stats.dist;
+            state.pinchPrevAngle = stats.angle;
+            if (!state.touchMultiTransformLocked && state.pinchInitDist <= 0) {
+              state.pinchInitCx = stats.cx;
+              state.pinchInitCy = stats.cy;
+              state.pinchInitDist = stats.dist;
+              state.pinchInitAngle = stats.angle;
             }
           }
         }
@@ -3600,14 +3665,6 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
           armUiTouchGuardCooldown();
           state.needsSync = true;
           state.needsGlDraw = true;
-        }
-        const stats = computeTouchStats();
-        if (stats) {
-          state.pinchActive = true;
-          state.pinchPrevCx = stats.cx;
-          state.pinchPrevCy = stats.cy;
-          state.pinchPrevDist = stats.dist;
-          state.pinchPrevAngle = stats.angle;
         }
         try {
           container.setPointerCapture(e.pointerId);
@@ -3767,32 +3824,65 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
         if (travel > state.touchMultiMaxTravel) {
           state.touchMultiMaxTravel = travel;
         }
+        if (state.touchMultiMaxTravel > MULTI_TAP_MAX_TRAVEL_PX) {
+          state.touchMultiTapEligible = false;
+        }
         if (state.pinchActive && state.activeTouches.size >= 2) {
           const stats = computeTouchStats();
           if (stats && bridge) {
-            const dx = stats.cx - state.pinchPrevCx;
-            const dy = stats.cy - state.pinchPrevCy;
-            const scale = stats.dist / Math.max(1, state.pinchPrevDist);
-            const dAngle = wrapAngleRad(stats.angle - state.pinchPrevAngle);
-            const [centerX, centerY] = viewportPaintCenter();
-            const focalDx = stats.cx - centerX;
-            const focalDy = stats.cy - centerY;
-            bridge.gestureAt(
-              GESTURE_PINCH_PAN_ROTATE,
-              scale,
-              dAngle,
-              dx,
-              dy,
-              focalDx,
-              focalDy
-            );
-            state.pinchPrevCx = stats.cx;
-            state.pinchPrevCy = stats.cy;
-            state.pinchPrevDist = stats.dist;
-            state.pinchPrevAngle = stats.angle;
-            state.needsSync = true;
-            state.needsGlDraw = true;
-            state.needsOverlayDraw = true;
+            if (!state.touchMultiTransformLocked) {
+              const centroidDist = Math.hypot(
+                stats.cx - state.pinchInitCx,
+                stats.cy - state.pinchInitCy
+              );
+              const spanDelta = Math.abs(stats.dist - state.pinchInitDist);
+              const scaleRatio =
+                state.pinchInitDist >= MULTI_TAP_MIN_SCALE_SPAN_PX
+                  ? Math.max(
+                      stats.dist / state.pinchInitDist,
+                      state.pinchInitDist / Math.max(1, stats.dist)
+                    )
+                  : 1;
+              const rotDelta = Math.abs(wrapAngleRad(stats.angle - state.pinchInitAngle));
+              const elapsed = performance.now() - state.touchMultiStartTime;
+              if (
+                !state.touchMultiTapEligible ||
+                state.touchMultiMaxTravel > MULTI_TAP_MAX_TRAVEL_PX ||
+                centroidDist > MULTI_TAP_MAX_CENTROID_PX ||
+                spanDelta > MULTI_TAP_MAX_SPAN_DELTA_PX ||
+                scaleRatio > 1 + MULTI_TAP_MAX_SCALE_DELTA ||
+                rotDelta > MULTI_TAP_MAX_ROTATION_RAD ||
+                elapsed > MULTI_TAP_MAX_DURATION_MS
+              ) {
+                state.touchMultiTransformLocked = true;
+                state.touchMultiTapEligible = false;
+              }
+            }
+            if (state.touchMultiTransformLocked) {
+              const dx = stats.cx - state.pinchPrevCx;
+              const dy = stats.cy - state.pinchPrevCy;
+              const scale = stats.dist / Math.max(1, state.pinchPrevDist);
+              const dAngle = wrapAngleRad(stats.angle - state.pinchPrevAngle);
+              const [centerX, centerY] = viewportPaintCenter();
+              const focalDx = stats.cx - centerX;
+              const focalDy = stats.cy - centerY;
+              bridge.gestureAt(
+                GESTURE_PINCH_PAN_ROTATE,
+                scale,
+                dAngle,
+                dx,
+                dy,
+                focalDx,
+                focalDy
+              );
+              state.pinchPrevCx = stats.cx;
+              state.pinchPrevCy = stats.cy;
+              state.pinchPrevDist = stats.dist;
+              state.pinchPrevAngle = stats.angle;
+              state.needsSync = true;
+              state.needsGlDraw = true;
+              state.needsOverlayDraw = true;
+            }
           }
         }
         e.preventDefault();
@@ -4016,11 +4106,23 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
         if (finalTravel > state.touchMultiMaxTravel) {
           state.touchMultiMaxTravel = finalTravel;
         }
+        if (state.touchMultiMaxTravel > MULTI_TAP_MAX_TRAVEL_PX) {
+          state.touchMultiTapEligible = false;
+        }
         if (isCancel) {
           state.touchMultiCancelled = true;
+          state.touchMultiTapEligible = false;
         }
         if (state.activeTouches.size < 2) {
           state.pinchActive = false;
+        } else {
+          const stats = computeTouchStats();
+          if (stats) {
+            state.pinchPrevCx = stats.cx;
+            state.pinchPrevCy = stats.cy;
+            state.pinchPrevDist = stats.dist;
+            state.pinchPrevAngle = stats.angle;
+          }
         }
         try {
           if (container.hasPointerCapture(e.pointerId)) {
@@ -4030,29 +4132,50 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
           // Ignore
         }
         if (state.activeTouches.size === 0) {
-          const elapsed = performance.now() - state.touchMultiStartTime;
+          const now = performance.now();
+          const elapsed = now - state.touchMultiStartTime;
           const count = state.maxTouchCount;
           const maxTravel = state.touchMultiMaxTravel;
           const cancelled = state.touchMultiCancelled;
+          const tapEligible = state.touchMultiTapEligible;
+          const transformLocked = state.touchMultiTransformLocked;
           state.touchMultiActive = false;
           state.maxTouchCount = 0;
           state.touchMultiMaxTravel = 0;
           state.touchMultiCancelled = false;
+          state.touchMultiTapEligible = false;
+          state.touchMultiTransformLocked = false;
+          state.touchMultiEverReleasedFinger = false;
+          state.pinchInitDist = 0;
           state.singleTouchTrack = null;
           state.lastSingleTouchTap = null;
-          if (!cancelled && maxTravel <= MULTI_TAP_MAX_TRAVEL_PX && elapsed <= MULTI_TAP_MAX_DURATION_MS) {
+          if (
+            !cancelled &&
+            !transformLocked &&
+            tapEligible &&
+            maxTravel <= MULTI_TAP_MAX_TRAVEL_PX &&
+            elapsed >= 0 &&
+            elapsed <= MULTI_TAP_MAX_DURATION_MS
+          ) {
             if (count === 2) {
               triggerUnifiedUndo(bridge);
             } else if (count >= 3) {
               triggerUnifiedRedo(bridge);
             }
-          } else if (bridge) {
-            bridge.gestureAt(GESTURE_PINCH_PAN_ROTATE, 1, 0, 0, 0, 0, 0);
-            state.needsSync = true;
-            state.needsGlDraw = true;
-            state.needsOverlayDraw = true;
+          } else {
+            if (transformLocked) {
+              state.lastMultiTouchTransformEndMs = now;
+            }
+            if (bridge) {
+              bridge.gestureAt(GESTURE_PINCH_PAN_ROTATE, 1, 0, 0, 0, 0, 0);
+              state.needsSync = true;
+              state.needsGlDraw = true;
+              state.needsOverlayDraw = true;
+            }
           }
           updateCompositorCursorAndHairlines();
+        } else {
+          state.touchMultiEverReleasedFinger = true;
         }
         return;
       }
@@ -4653,9 +4776,13 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
     }
     state.activeTouches.clear();
     state.pinchActive = false;
+    state.pinchInitDist = 0;
     state.touchMultiActive = false;
     state.touchMultiMaxTravel = 0;
     state.touchMultiCancelled = false;
+    state.touchMultiTapEligible = false;
+    state.touchMultiTransformLocked = false;
+    state.touchMultiEverReleasedFinger = false;
     state.maxTouchCount = 0;
     state.singleTouchTrack = null;
     state.lastSingleTouchTap = null;

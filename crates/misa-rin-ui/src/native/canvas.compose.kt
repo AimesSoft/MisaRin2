@@ -740,12 +740,22 @@ private const val SINGLE_TAP_MAX_DURATION_MS = 260.0
 private const val SINGLE_TAP_MAX_MOVE_DP = 20f
 private const val DOUBLE_TAP_MAX_GAP_MS = 320.0
 private const val DOUBLE_TAP_MAX_DIST_DP = 44f
+private const val MULTI_TAP_MAX_DURATION_MS = 260.0
+private const val MULTI_TAP_MAX_STAGGER_MS = 140.0
+private const val MULTI_TAP_MAX_FINGER_TRAVEL_DP = 14f
+private const val MULTI_TAP_MAX_CENTROID_TRAVEL_DP = 12f
+private const val MULTI_TAP_MAX_SPAN_DELTA_DP = 10f
+private const val MULTI_TAP_MAX_SCALE_DELTA = 0.06
+private const val MULTI_TAP_MIN_SCALE_SPAN_DP = 20f
+private const val MULTI_TAP_MAX_ROTATION_RAD = 0.087266 // ~5 deg
+private const val POST_MULTITOUCH_TRANSFORM_COOLDOWN_MS = 180.0
 
 private class SingleFingerDoubleTapState {
     var hasLastTap: Boolean = false
     var lastTapUpMs: Double = 0.0
     var lastTapDownPos: Offset = Offset.Zero
     var tap1CommittedUndo: Boolean = false
+    var lastMultiTouchTransformEndMs: Double = -1e9
 
     fun reset() {
         hasLastTap = false
@@ -2180,16 +2190,30 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
                     var lastRotateAngle: Double? = null
                     var multiActive = false
                     var multiMaxCount = 0
-                    var multiStartMs = 0L
-                    var multiMoved = 0f
+                    var multiFirstDownMs = 0.0
+                    var multiMaxFingerTravelPx = 0f
+                    var multiTapEligible = false
+                    var multiTransformLocked = false
+                    var multiEverReleasedFinger = false
+                    var multiCanceled = false
+                    var multiPrevPressedCount = 0
+                    var multiInitialCentroid = Offset.Zero
+                    var multiInitialSpan = 0f
+                    var multiInitialAngle = 0f
                     var prevCentroid = Offset.Zero
                     var prevSpan = 0f
                     var prevAngle = 0f
+                    val touchStartPositions = HashMap<Long, Offset>()
+                    val touchDownTimesMs = HashMap<Long, Double>()
 
-                    // Single-finger double-tap undo tracking (pure PointerType.Touch only).
+                    // Single-finger double-tap undo & multi-touch tap/transform mutual-exclusion thresholds.
                     val densityScale = density.density.coerceAtLeast(1f)
                     val singleTapMaxMovePx = SINGLE_TAP_MAX_MOVE_DP * densityScale
                     val doubleTapMaxDistPx = DOUBLE_TAP_MAX_DIST_DP * densityScale
+                    val multiTapMaxFingerTravelPx = MULTI_TAP_MAX_FINGER_TRAVEL_DP * densityScale
+                    val multiTapMaxCentroidTravelPx = MULTI_TAP_MAX_CENTROID_TRAVEL_DP * densityScale
+                    val multiTapMaxSpanDeltaPx = MULTI_TAP_MAX_SPAN_DELTA_DP * densityScale
+                    val multiTapMinScaleSpanPx = MULTI_TAP_MIN_SCALE_SPAN_DP * densityScale
                     var singleTapTrackId: Long? = null
                     var singleTapDownMs = 0.0
                     var singleTapDownPos = Offset.Zero
@@ -2233,6 +2257,17 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
                                 ComposeMotionEventAccessor.extract(event)?.actionMasked == MotionEvent.ACTION_CANCEL
                             if (isSystemCancel) {
                                 clearSingleTapTracking(clearHistory = true)
+                                if (multiActive) {
+                                    multiCanceled = true
+                                    multiTapEligible = false
+                                }
+                            }
+                            for (ch in pressed) {
+                                val idVal = ch.id.value
+                                if (!touchStartPositions.containsKey(idVal)) {
+                                    touchStartPositions[idVal] = ch.position
+                                    touchDownTimesMs[idVal] = nowMs
+                                }
                             }
                             val paintW = max(1.0, viewSize.width - rulerPx.toDouble())
                             val paintH = max(1.0, viewSize.height - rulerPx.toDouble())
@@ -2296,9 +2331,25 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
                                     uiTouchGuard.drawingActive = false
                                     uiTouchGuard.armCooldown()
                                 }
+                                if (viewPanning || viewRotating) {
+                                    activeStrokeId = null
+                                }
                                 viewPanning = false
                                 viewRotating = false
                                 lastRotateAngle = null
+
+                                for (ch in pressed) {
+                                    val start = touchStartPositions[ch.id.value]
+                                    if (start != null) {
+                                        val travel = hypot(ch.position.x - start.x, ch.position.y - start.y)
+                                        if (travel > multiMaxFingerTravelPx) {
+                                            multiMaxFingerTravelPx = travel
+                                        }
+                                    }
+                                }
+                                if (multiMaxFingerTravelPx > multiTapMaxFingerTravelPx) {
+                                    multiTapEligible = false
+                                }
 
                                 val p0 = pressed[0].position
                                 val p1 = pressed[1].position
@@ -2310,47 +2361,131 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
 
                                 if (!multiActive) {
                                     multiActive = true
-                                    multiStartMs = System.currentTimeMillis()
-                                    multiMoved = 0f
+                                    val earliestDown = pressed.mapNotNull { touchDownTimesMs[it.id.value] }.minOrNull()
+                                        ?: nowMs
+                                    multiFirstDownMs = earliestDown
+                                    multiMaxCount = pressed.size
+                                    multiEverReleasedFinger = false
+                                    multiCanceled = isSystemCancel
+                                    val staggerMs = nowMs - earliestDown
+                                    multiTapEligible = !multiCanceled &&
+                                        staggerMs >= 0.0 &&
+                                        staggerMs <= MULTI_TAP_MAX_STAGGER_MS &&
+                                        multiMaxFingerTravelPx <= multiTapMaxFingerTravelPx
+                                    multiTransformLocked = !multiTapEligible
+                                    multiInitialCentroid = centroid
+                                    multiInitialSpan = span
+                                    multiInitialAngle = angle
                                     prevCentroid = centroid
                                     prevSpan = span
                                     prevAngle = angle
                                 } else {
-                                    val panDx = (centroid.x - prevCentroid.x).toDouble()
-                                    val panDy = (centroid.y - prevCentroid.y).toDouble()
-                                    multiMoved += hypot(panDx.toFloat(), panDy.toFloat())
-                                    val scale = if (prevSpan > 1f) (span / prevSpan).toDouble() else 1.0
-                                    val dAngle = wrapAngleRad((angle - prevAngle).toDouble())
-                                    val focalDx = prevCentroid.x.toDouble() - centerX
-                                    val focalDy = prevCentroid.y.toDouble() - centerY
-                                    prevCentroid = centroid
-                                    prevSpan = span
-                                    prevAngle = angle
-                                    runCatching {
-                                        if (MisaRinCanvasBridge.gestureAt(
-                                                GESTURE_PINCH_PAN_ROTATE,
-                                                scale,
-                                                dAngle,
-                                                panDx,
-                                                panDy,
-                                                focalDx,
-                                                focalDy,
-                                                holder.overlay.zoom,
-                                            ) != 0
+                                    if (pressed.size > multiPrevPressedCount) {
+                                        if (multiEverReleasedFinger) {
+                                            multiTapEligible = false
+                                            multiTransformLocked = true
+                                        } else if ((nowMs - multiFirstDownMs) > MULTI_TAP_MAX_STAGGER_MS) {
+                                            multiTapEligible = false
+                                        }
+                                        // Re-anchor incremental deltas when active touch count changes.
+                                        prevCentroid = centroid
+                                        prevSpan = span
+                                        prevAngle = angle
+                                    } else if (pressed.size < multiPrevPressedCount) {
+                                        multiEverReleasedFinger = true
+                                        prevCentroid = centroid
+                                        prevSpan = span
+                                        prevAngle = angle
+                                    }
+                                    if (!multiTransformLocked) {
+                                        val centroidDist = hypot(
+                                            centroid.x - multiInitialCentroid.x,
+                                            centroid.y - multiInitialCentroid.y,
+                                        )
+                                        val spanDelta = abs(span - multiInitialSpan)
+                                        val scaleRatio = if (multiInitialSpan >= multiTapMinScaleSpanPx) {
+                                            max(
+                                                (span / multiInitialSpan).toDouble(),
+                                                (multiInitialSpan / max(1f, span)).toDouble(),
+                                            )
+                                        } else {
+                                            1.0
+                                        }
+                                        val rotDelta = abs(wrapAngleRad((angle - multiInitialAngle).toDouble()))
+                                        val elapsedMs = nowMs - multiFirstDownMs
+                                        if (!multiTapEligible ||
+                                            multiMaxFingerTravelPx > multiTapMaxFingerTravelPx ||
+                                            centroidDist > multiTapMaxCentroidTravelPx ||
+                                            spanDelta > multiTapMaxSpanDeltaPx ||
+                                            scaleRatio > (1.0 + MULTI_TAP_MAX_SCALE_DELTA) ||
+                                            rotDelta > MULTI_TAP_MAX_ROTATION_RAD ||
+                                            elapsedMs > MULTI_TAP_MAX_DURATION_MS
                                         ) {
-                                            if (holder.syncIfNeeded(force = false)) frameCounter++
+                                            multiTransformLocked = true
+                                            multiTapEligible = false
+                                        }
+                                    }
+                                    if (multiTransformLocked) {
+                                        val panDx = (centroid.x - prevCentroid.x).toDouble()
+                                        val panDy = (centroid.y - prevCentroid.y).toDouble()
+                                        val scale = if (prevSpan > 1f) (span / prevSpan).toDouble() else 1.0
+                                        val dAngle = wrapAngleRad((angle - prevAngle).toDouble())
+                                        val focalDx = prevCentroid.x.toDouble() - centerX
+                                        val focalDy = prevCentroid.y.toDouble() - centerY
+                                        prevCentroid = centroid
+                                        prevSpan = span
+                                        prevAngle = angle
+                                        if (abs(scale - 1.0) > 1e-4 ||
+                                            abs(dAngle) > 1e-4 ||
+                                            abs(panDx) > 1e-4 ||
+                                            abs(panDy) > 1e-4
+                                        ) {
+                                            runCatching {
+                                                if (MisaRinCanvasBridge.gestureAt(
+                                                        GESTURE_PINCH_PAN_ROTATE,
+                                                        scale,
+                                                        dAngle,
+                                                        panDx,
+                                                        panDy,
+                                                        focalDx,
+                                                        focalDy,
+                                                        holder.overlay.zoom,
+                                                    ) != 0
+                                                ) {
+                                                    if (holder.syncIfNeeded(force = false)) frameCounter++
+                                                }
+                                            }
                                         }
                                     }
                                 }
+                                multiPrevPressedCount = pressed.size
                                 multiMaxCount = max(multiMaxCount, pressed.size)
                                 pressed.forEach { it.consume() }
                                 continue
                             }
 
                             if (multiActive) {
+                                for (ch in changes) {
+                                    val start = touchStartPositions[ch.id.value]
+                                    if (start != null) {
+                                        val travel = hypot(ch.position.x - start.x, ch.position.y - start.y)
+                                        if (travel > multiMaxFingerTravelPx) {
+                                            multiMaxFingerTravelPx = travel
+                                        }
+                                    }
+                                }
+                                if (multiMaxFingerTravelPx > multiTapMaxFingerTravelPx) {
+                                    multiTapEligible = false
+                                }
                                 if (pressed.isEmpty()) {
-                                    val elapsed = System.currentTimeMillis() - multiStartMs
-                                    if (elapsed < 280L && multiMoved < 24f) {
+                                    val elapsed = nowMs - multiFirstDownMs
+                                    val canTriggerTap = !multiCanceled &&
+                                        !multiTransformLocked &&
+                                        multiTapEligible &&
+                                        elapsed >= 0.0 &&
+                                        elapsed <= MULTI_TAP_MAX_DURATION_MS &&
+                                        multiMaxFingerTravelPx <= multiTapMaxFingerTravelPx
+                                    if (canTriggerTap) {
                                         if (multiMaxCount == 2) {
                                             // Route strictly through Bern's unified undo action (CoreState::perform_undo
                                             // + Bern UI state sync) so a two-finger tap executes exactly once.
@@ -2363,6 +2498,9 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
                                             if (holder.syncIfNeeded(force = false)) frameCounter++
                                         }
                                     } else {
+                                        if (multiTransformLocked) {
+                                            singleFingerDoubleTap.lastMultiTouchTransformEndMs = nowMs
+                                        }
                                         runCatching {
                                             MisaRinCanvasBridge.gestureAt(
                                                 GESTURE_PINCH_PAN_ROTATE,
@@ -2379,6 +2517,9 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
                                     }
                                     gestureEndedNormally = true
                                     break
+                                } else {
+                                    multiEverReleasedFinger = true
+                                    multiPrevPressedCount = pressed.size
                                 }
                                 continue
                             }
@@ -2429,7 +2570,11 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
                                 if (isPureFingerTouch && !isSystemCancel) {
                                     if (primary.pressed) {
                                         if (singleTapTrackId == null) {
-                                            if (primary.position.x < rulerPx ||
+                                            val inPostTransformCooldown =
+                                                (nowMs - singleFingerDoubleTap.lastMultiTouchTransformEndMs) <
+                                                    POST_MULTITOUCH_TRANSFORM_COOLDOWN_MS
+                                            if (inPostTransformCooldown ||
+                                                primary.position.x < rulerPx ||
                                                 primary.position.y < rulerPx ||
                                                 isSingleFingerDoubleTapBlocked(
                                                     activeTool = activeTool,
@@ -2556,7 +2701,11 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
                                     else -> activeTool
                                 }
                                 if (isPureFingerTouch) {
-                                    if (isSingleFingerDoubleTapBlocked(
+                                    val inPostTransformCooldown =
+                                        (nowMs - singleFingerDoubleTap.lastMultiTouchTransformEndMs) <
+                                            POST_MULTITOUCH_TRANSFORM_COOLDOWN_MS
+                                    if (inPostTransformCooldown ||
+                                        isSingleFingerDoubleTapBlocked(
                                             activeTool = effectiveTapTool,
                                             touchDrawingEnabled = touchDrawingEnabled,
                                             isTextEditing = isTextEditing,

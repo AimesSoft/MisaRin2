@@ -684,8 +684,15 @@ public:
     static constexpr uint32_t kGestureTwoFingerTapUndo = 1;
     static constexpr uint32_t kGestureThreeFingerTapRedo = 4;
 
-    static constexpr double kMultiFingerTapMaxMs = 280.0;
-    static constexpr double kMultiFingerTapMaxTravelPx = 24.0;
+    static constexpr double kMultiFingerTapMaxMs = 260.0;
+    static constexpr double kMultiFingerTapMaxStaggerMs = 140.0;
+    static constexpr double kMultiFingerTapMaxTravelPx = 14.0;
+    static constexpr double kMultiFingerTapMaxCentroidPx = 12.0;
+    static constexpr double kMultiFingerTapMaxSpanDeltaPx = 10.0;
+    static constexpr double kMultiFingerTapMaxScaleDelta = 0.06;
+    static constexpr double kMultiFingerTapMinScaleSpanPx = 20.0;
+    static constexpr double kMultiFingerTapMaxRotationRad = 0.087266; // ~5 deg
+    static constexpr double kPostMultiTouchTransformCooldownMs = 180.0;
     static constexpr double kSingleTapMaxMs = 260.0;
     static constexpr double kSingleTapMaxTravelPx = 20.0;
     static constexpr double kDoubleTapGapMaxMs = 320.0;
@@ -2685,7 +2692,14 @@ protected:
                 CancelActivePointer(kDevTouch);
             }
             if (m_touchGestureActive) {
+                if (m_touchTransformLocked) {
+                    m_lastMultiTouchTransformEndMs = NowMs();
+                }
                 m_touchGestureActive = false;
+                m_touchTapEligible = false;
+                m_touchTransformLocked = false;
+                m_touchEverReleasedFinger = false;
+                m_touchPrevActiveCount = 0;
                 m_pendingGestureEndFlush = true;
             }
             m_touchActive = false;
@@ -2715,7 +2729,14 @@ protected:
                 ArmUiTouchGuardCooldown();
             }
             if (m_touchGestureActive) {
+                if (m_touchTransformLocked) {
+                    m_lastMultiTouchTransformEndMs = nowMs;
+                }
                 m_touchGestureActive = false;
+                m_touchTapEligible = false;
+                m_touchTransformLocked = false;
+                m_touchEverReleasedFinger = false;
+                m_touchPrevActiveCount = 0;
                 m_pendingGestureEndFlush = true;
             }
             m_touchActive = false;
@@ -2733,18 +2754,32 @@ protected:
             if (m_touchGestureActive) {
                 ClearSingleTapState(true);
                 double elapsed = nowMs - m_touchGestureStartMs;
-                if (!m_modalOpen &&
+                bool canTriggerTap =
+                    !m_modalOpen &&
                     misarin_bridge_text_is_editing() == 0 &&
+                    !m_touchTransformLocked &&
+                    m_touchTapEligible &&
+                    elapsed >= 0.0 &&
                     elapsed <= kMultiFingerTapMaxMs &&
-                    m_touchMaxTravel <= kMultiFingerTapMaxTravelPx) {
+                    m_touchMaxTravel <= kMultiFingerTapMaxTravelPx;
+                bool wasTransformed = m_touchTransformLocked;
+                m_touchGestureActive = false;
+                m_touchTapEligible = false;
+                m_touchTransformLocked = false;
+                m_touchEverReleasedFinger = false;
+                m_touchPrevActiveCount = 0;
+                if (canTriggerTap) {
                     if (m_touchMaxFingers == 2) {
                         TriggerUndoAction();
                     } else if (m_touchMaxFingers >= 3) {
                         TriggerRedoAction();
                     }
+                } else {
+                    if (wasTransformed) {
+                        m_lastMultiTouchTransformEndMs = nowMs;
+                    }
+                    m_pendingGestureEndFlush = true;
                 }
-                m_touchGestureActive = false;
-                m_pendingGestureEndFlush = true;
                 RequestFrame();
             } else {
                 QPointF lp(m_singleTapDownX, m_singleTapDownY);
@@ -2873,6 +2908,10 @@ protected:
             }
             ClearSingleTapState(true);
 
+            if (m_touchMaxTravel > kMultiFingerTapMaxTravelPx) {
+                m_touchTapEligible = false;
+            }
+
             QPointF p0 = active[0].position();
             QPointF p1 = active[1].position();
             double cx = (p0.x() + p1.x()) * 0.5;
@@ -2882,37 +2921,105 @@ protected:
 
             if (!m_touchGestureActive) {
                 m_touchGestureActive = true;
+                m_touchEverReleasedFinger = false;
+                double staggerMs = nowMs - m_touchGestureStartMs;
+                m_touchTapEligible =
+                    staggerMs >= 0.0 &&
+                    staggerMs <= kMultiFingerTapMaxStaggerMs &&
+                    m_touchMaxTravel <= kMultiFingerTapMaxTravelPx;
+                m_touchTransformLocked = !m_touchTapEligible;
+                m_touchInitCentroidX = cx;
+                m_touchInitCentroidY = cy;
+                m_touchInitDist = dist;
+                m_touchInitAngle = angle;
                 m_touchPrevCentroidX = cx;
                 m_touchPrevCentroidY = cy;
                 m_touchPrevDist = dist;
                 m_touchPrevAngle = angle;
-            } else if (count == 2) {
-                double panDx = cx - m_touchPrevCentroidX;
-                double panDy = cy - m_touchPrevCentroidY;
-                double scale = std::clamp(dist / std::max(1.0, m_touchPrevDist), 0.25, 4.0);
-                double dAngle = angle - m_touchPrevAngle;
-                while (dAngle > kPi) dAngle -= 2.0 * kPi;
-                while (dAngle < -kPi) dAngle += 2.0 * kPi;
-
-                m_touchPrevCentroidX = cx;
-                m_touchPrevCentroidY = cy;
-                m_touchPrevDist = dist;
-                m_touchPrevAngle = angle;
-
-                double vw = width();
-                double vh = height();
-                double r = EffectiveRulerSize();
-                double paintW = std::max(1.0, vw - r);
-                double paintH = std::max(1.0, vh - r);
-                double focalDx = cx - (r + paintW * 0.5);
-                double focalDy = cy - (r + paintH * 0.5);
-
-                if (std::fabs(scale - 1.0) > 1e-4 || std::fabs(dAngle) > 1e-4 ||
-                    std::fabs(panDx) > 1e-4 || std::fabs(panDy) > 1e-4) {
-                    misarin_bridge_gesture_at(kGesturePinchPanRotate, scale, dAngle, panDx, panDy, focalDx, focalDy);
-                    m_renderDirty = true;
-                    RequestFrame();
+            } else {
+                if (count > m_touchPrevActiveCount) {
+                    if (m_touchEverReleasedFinger) {
+                        m_touchTapEligible = false;
+                        m_touchTransformLocked = true;
+                    } else if ((nowMs - m_touchGestureStartMs) > kMultiFingerTapMaxStaggerMs) {
+                        m_touchTapEligible = false;
+                    }
+                    m_touchPrevCentroidX = cx;
+                    m_touchPrevCentroidY = cy;
+                    m_touchPrevDist = dist;
+                    m_touchPrevAngle = angle;
+                } else if (count < m_touchPrevActiveCount) {
+                    m_touchEverReleasedFinger = true;
+                    m_touchPrevCentroidX = cx;
+                    m_touchPrevCentroidY = cy;
+                    m_touchPrevDist = dist;
+                    m_touchPrevAngle = angle;
                 }
+                if (count == 2) {
+                    if (!m_touchTransformLocked) {
+                        double centroidDist = std::hypot(
+                            cx - m_touchInitCentroidX,
+                            cy - m_touchInitCentroidY
+                        );
+                        double spanDelta = std::fabs(dist - m_touchInitDist);
+                        double scaleRatio = m_touchInitDist >= kMultiFingerTapMinScaleSpanPx
+                            ? std::max(dist / m_touchInitDist, m_touchInitDist / std::max(1.0, dist))
+                            : 1.0;
+                        double rotDelta = angle - m_touchInitAngle;
+                        while (rotDelta > kPi) rotDelta -= 2.0 * kPi;
+                        while (rotDelta < -kPi) rotDelta += 2.0 * kPi;
+                        double elapsed = nowMs - m_touchGestureStartMs;
+                        if (!m_touchTapEligible ||
+                            m_touchMaxTravel > kMultiFingerTapMaxTravelPx ||
+                            centroidDist > kMultiFingerTapMaxCentroidPx ||
+                            spanDelta > kMultiFingerTapMaxSpanDeltaPx ||
+                            scaleRatio > (1.0 + kMultiFingerTapMaxScaleDelta) ||
+                            std::fabs(rotDelta) > kMultiFingerTapMaxRotationRad ||
+                            elapsed > kMultiFingerTapMaxMs) {
+                            m_touchTransformLocked = true;
+                            m_touchTapEligible = false;
+                        }
+                    }
+                    if (m_touchTransformLocked) {
+                        double panDx = cx - m_touchPrevCentroidX;
+                        double panDy = cy - m_touchPrevCentroidY;
+                        double scale = std::clamp(dist / std::max(1.0, m_touchPrevDist), 0.25, 4.0);
+                        double dAngle = angle - m_touchPrevAngle;
+                        while (dAngle > kPi) dAngle -= 2.0 * kPi;
+                        while (dAngle < -kPi) dAngle += 2.0 * kPi;
+
+                        m_touchPrevCentroidX = cx;
+                        m_touchPrevCentroidY = cy;
+                        m_touchPrevDist = dist;
+                        m_touchPrevAngle = angle;
+
+                        double vw = width();
+                        double vh = height();
+                        double r = EffectiveRulerSize();
+                        double paintW = std::max(1.0, vw - r);
+                        double paintH = std::max(1.0, vh - r);
+                        double focalDx = cx - (r + paintW * 0.5);
+                        double focalDy = cy - (r + paintH * 0.5);
+
+                        if (std::fabs(scale - 1.0) > 1e-4 || std::fabs(dAngle) > 1e-4 ||
+                            std::fabs(panDx) > 1e-4 || std::fabs(panDy) > 1e-4) {
+                            misarin_bridge_gesture_at(kGesturePinchPanRotate, scale, dAngle, panDx, panDy, focalDx, focalDy);
+                            m_renderDirty = true;
+                            RequestFrame();
+                        }
+                    }
+                }
+            }
+            m_touchPrevActiveCount = count;
+            event->accept();
+            return;
+        }
+
+        if (m_touchGestureActive) {
+            m_touchEverReleasedFinger = true;
+            m_touchPrevActiveCount = count;
+            if (m_touchMaxTravel > kMultiFingerTapMaxTravelPx) {
+                m_touchTapEligible = false;
             }
             event->accept();
             return;
@@ -2926,7 +3033,9 @@ protected:
 
             if (!wasTouchActive) {
                 SyncViewportFast();
-                if (IsSingleTapUndoAllowedAt(p.x(), p.y())) {
+                bool inPostTransformCooldown =
+                    (nowMs - m_lastMultiTouchTransformEndMs) < kPostMultiTouchTransformCooldownMs;
+                if (!inPostTransformCooldown && IsSingleTapUndoAllowedAt(p.x(), p.y())) {
                     bool paired = false;
                     bool tap1Committed = false;
                     if (m_hasPrevSingleTap) {
@@ -5789,13 +5898,22 @@ private:
     bool m_touchActive = false;
     bool m_touchStrokeActive = false;
     bool m_touchGestureActive = false;
+    bool m_touchTapEligible = false;
+    bool m_touchTransformLocked = false;
+    bool m_touchEverReleasedFinger = false;
+    int m_touchPrevActiveCount = 0;
     int m_touchMaxFingers = 0;
     double m_touchGestureStartMs = 0.0;
     double m_touchMaxTravel = 0.0;
+    double m_touchInitCentroidX = 0.0;
+    double m_touchInitCentroidY = 0.0;
+    double m_touchInitDist = 1.0;
+    double m_touchInitAngle = 0.0;
     double m_touchPrevCentroidX = 0.0;
     double m_touchPrevCentroidY = 0.0;
     double m_touchPrevDist = 1.0;
     double m_touchPrevAngle = 0.0;
+    double m_lastMultiTouchTransformEndMs = -1e9;
     std::vector<TouchStartPoint> m_touchStartPoints;
 
     // Single-finger touch double-tap undo state (strictly touch-only)

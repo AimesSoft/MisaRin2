@@ -7873,14 +7873,36 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
     private var lastDispatchTsMs: Double = 0.0
     private var lastDispatchMediaMs: Double = 0.0
     private var multiTouchStartTime: TimeInterval = 0
+    private var multiTouchFirstDownTime: TimeInterval = 0
     private var multiTouchMaxCount: Int = 0
-    private var multiTouchMovedDistance: CGFloat = 0
+    private var multiTouchMaxFingerTravel: CGFloat = 0
+    private var multiTouchTapEligible: Bool = false
+    private var multiTouchTransformLocked: Bool = false
+    private var multiTouchEverReleasedFinger: Bool = false
+    private var multiTouchCanceled: Bool = false
+    private var multiInitialCentroid: CGPoint = .zero
+    private var multiInitialSpan: CGFloat = 0
+    private var multiInitialAngle: CGFloat = 0
     private var prevMultiCentroid: CGPoint = .zero
     private var prevMultiSpan: CGFloat = 0
     private var prevMultiAngle: CGFloat = 0
     private var isMultiTouchGestureActive = false
+    private var lastMultiTouchTransformEndTime: TimeInterval = 0
+    private var activeTouchStartLocations: [ObjectIdentifier: CGPoint] = [:]
+    private var activeTouchDownTimes: [ObjectIdentifier: TimeInterval] = [:]
     private let pencilTapFeedback = UISelectionFeedbackGenerator()
     private let pencilSqueezeFeedback = UIImpactFeedbackGenerator(style: .light)
+
+    // Multi-touch tap vs. pinch/pan/rotate mutual exclusion thresholds (points / seconds).
+    private static let multiTapMaxDuration: TimeInterval = 0.26
+    private static let multiTapMaxStagger: TimeInterval = 0.14
+    private static let multiTapMaxFingerTravelPt: CGFloat = 14.0
+    private static let multiTapMaxCentroidTravelPt: CGFloat = 12.0
+    private static let multiTapMaxSpanDeltaPt: CGFloat = 10.0
+    private static let multiTapMaxScaleDelta: CGFloat = 0.06
+    private static let multiTapMinScaleSpanPt: CGFloat = 20.0
+    private static let multiTapMaxRotationRad: CGFloat = 0.087266 // ~5 deg
+    private static let postMultiTouchTransformCooldown: TimeInterval = 0.18
 
     // Single-finger double-tap undo state (pure direct touch only; zero-residue rollback when touchDrawingEnabled).
     private static let singleTapMaxDuration: TimeInterval = 0.26
@@ -8212,6 +8234,7 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
             uiTouchGuardCooldownUntil = 0.0
             cancelPendingDirectTouch()
             resetSingleFingerTapTracking(clearHistory: true)
+            resetMultiTouchGestureState(clearTouchOrigins: true)
         }
     }
 
@@ -8230,6 +8253,7 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
             uiTouchGuardCooldownUntil = 0.0
             cancelPendingDirectTouch()
             resetSingleFingerTapTracking(clearHistory: true)
+            resetMultiTouchGestureState(clearTouchOrigins: true)
             detachLifecycleObservers()
             displayLink?.invalidate()
             displayLink = nil
@@ -9167,6 +9191,50 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
         }
     }
 
+    private func resetMultiTouchGestureState(clearTouchOrigins: Bool) {
+        isMultiTouchGestureActive = false
+        multiTouchStartTime = 0
+        multiTouchFirstDownTime = 0
+        multiTouchMaxCount = 0
+        multiTouchMaxFingerTravel = 0
+        multiTouchTapEligible = false
+        multiTouchTransformLocked = false
+        multiTouchEverReleasedFinger = false
+        multiTouchCanceled = false
+        multiInitialCentroid = .zero
+        multiInitialSpan = 0
+        multiInitialAngle = 0
+        prevMultiCentroid = .zero
+        prevMultiSpan = 0
+        prevMultiAngle = 0
+        if clearTouchOrigins {
+            activeTouchStartLocations.removeAll()
+            activeTouchDownTimes.removeAll()
+        }
+    }
+
+    private func wrapAngleRad(_ angle: CGFloat) -> CGFloat {
+        var wrapped = angle
+        while wrapped > .pi { wrapped -= 2 * .pi }
+        while wrapped < -.pi { wrapped += 2 * .pi }
+        return wrapped
+    }
+
+    private func recordMultiTouchFingerTravel(for touches: [UITouch]) {
+        for t in touches {
+            let key = ObjectIdentifier(t)
+            guard let startLoc = activeTouchStartLocations[key] else { continue }
+            let curLoc = t.location(in: self)
+            let travel = hypot(curLoc.x - startLoc.x, curLoc.y - startLoc.y)
+            if travel > multiTouchMaxFingerTravel {
+                multiTouchMaxFingerTravel = travel
+            }
+        }
+        if multiTouchMaxFingerTravel > Self.multiTapMaxFingerTravelPt {
+            multiTouchTapEligible = false
+        }
+    }
+
     private func multiTouchMetrics() -> (centroid: CGPoint, span: CGFloat, angle: CGFloat)? {
         guard activeTouchOrder.count >= 2 else { return nil }
         let p0 = activeTouchOrder[0].location(in: self)
@@ -9206,9 +9274,7 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
                 toolRotating = false
                 renderer.suppressCursorOverlay = false
             }
-            isMultiTouchGestureActive = false
-            multiTouchMaxCount = 0
-            multiTouchMovedDistance = 0
+            resetMultiTouchGestureState(clearTouchOrigins: true)
             activeTouchOrder.removeAll { $0.type != .pencil }
             if !activeTouchOrder.contains(pencil) {
                 activeTouchOrder.append(pencil)
@@ -9261,8 +9327,12 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
             incomingTouches = touches
         }
 
+        let touchBeganNow = CACurrentMediaTime()
         for t in incomingTouches where !activeTouchOrder.contains(t) {
             activeTouchOrder.append(t)
+            let key = ObjectIdentifier(t)
+            activeTouchStartLocations[key] = t.location(in: self)
+            activeTouchDownTimes[key] = touchBeganNow
         }
         _ = renderer.refreshOverlayDetailed(force: false)
 
@@ -9270,7 +9340,7 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
         let isScreenRotate = (renderer.activeTool == "rotate")
 
         // Two or more finger touches -> cancel any accidental finger stroke / tool nav and begin multi-touch gesture.
-        if activeTouchOrder.count >= 2 {
+        if activeTouchOrder.count >= 2 || isMultiTouchGestureActive {
             cancelPendingDirectTouch()
             resetSingleFingerTapTracking(clearHistory: true)
             if let stroke = activeStrokeTouch, stroke.type != .pencil {
@@ -9285,19 +9355,49 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
             }
             if !isMultiTouchGestureActive {
                 isMultiTouchGestureActive = true
-                multiTouchStartTime = CACurrentMediaTime()
-                multiTouchMovedDistance = 0
+                multiTouchStartTime = touchBeganNow
+                let earliestDown = activeTouchOrder.compactMap { activeTouchDownTimes[ObjectIdentifier($0)] }.min()
+                    ?? touchBeganNow
+                multiTouchFirstDownTime = earliestDown
+                multiTouchMaxCount = activeTouchOrder.count
+                multiTouchMaxFingerTravel = 0
+                multiTouchEverReleasedFinger = false
+                multiTouchCanceled = false
+                recordMultiTouchFingerTravel(for: activeTouchOrder)
+                let stagger = touchBeganNow - earliestDown
+                multiTouchTapEligible = stagger >= 0.0
+                    && stagger <= Self.multiTapMaxStagger
+                    && multiTouchMaxFingerTravel <= Self.multiTapMaxFingerTravelPt
+                multiTouchTransformLocked = !multiTouchTapEligible
+                if let m = multiTouchMetrics() {
+                    multiInitialCentroid = m.centroid
+                    multiInitialSpan = m.span
+                    multiInitialAngle = m.angle
+                    prevMultiCentroid = m.centroid
+                    prevMultiSpan = m.span
+                    prevMultiAngle = m.angle
+                }
+            } else {
+                // Re-placing a finger after lifting one (e.g. 2 -> 1 -> 2) is never a tap.
+                if multiTouchEverReleasedFinger {
+                    multiTouchTapEligible = false
+                    multiTouchTransformLocked = true
+                } else if (touchBeganNow - multiTouchFirstDownTime) > Self.multiTapMaxStagger {
+                    multiTouchTapEligible = false
+                }
+                multiTouchMaxCount = max(multiTouchMaxCount, activeTouchOrder.count)
+                recordMultiTouchFingerTravel(for: activeTouchOrder)
+                if let m = multiTouchMetrics() {
+                    prevMultiCentroid = m.centroid
+                    prevMultiSpan = m.span
+                    prevMultiAngle = m.angle
+                    if !multiTouchTransformLocked && multiInitialSpan <= 0 {
+                        multiInitialCentroid = m.centroid
+                        multiInitialSpan = m.span
+                        multiInitialAngle = m.angle
+                    }
+                }
             }
-            multiTouchMaxCount = max(multiTouchMaxCount, activeTouchOrder.count)
-            if let m = multiTouchMetrics() {
-                prevMultiCentroid = m.centroid
-                prevMultiSpan = m.span
-                prevMultiAngle = m.angle
-            }
-            return
-        }
-
-        if isMultiTouchGestureActive {
             return
         }
 
@@ -9316,13 +9416,15 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
             let activeTool = renderer.activeTool
             let canDirectTouchDraw = renderer.touchDrawingEnabled
             if finger.type == .direct {
-                if isSingleFingerDoubleTapBlocked(
+                let now = CACurrentMediaTime()
+                let inPostTransformCooldown =
+                    (now - lastMultiTouchTransformEndTime) < Self.postMultiTouchTransformCooldown
+                if inPostTransformCooldown || isSingleFingerDoubleTapBlocked(
                     activeTool: activeTool,
                     touchDrawingEnabled: canDirectTouchDraw
                 ) {
                     resetSingleFingerTapTracking(clearHistory: true)
                 } else {
-                    let now = CACurrentMediaTime()
                     let pixelRevBefore = misarin_bridge_pixel_revision()
                     let overlayRevBefore = misarin_bridge_overlay_revision()
                     let dt = now - lastSingleTapUpTime
@@ -9475,26 +9577,51 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
             return
         }
 
-        if isMultiTouchGestureActive, let m = multiTouchMetrics() {
-            let dx = m.centroid.x - prevMultiCentroid.x
-            let dy = m.centroid.y - prevMultiCentroid.y
-            multiTouchMovedDistance += hypot(dx, dy)
-            let scale = prevMultiSpan > 1.0 ? Double(m.span / prevMultiSpan) : 1.0
-            var dAngle = m.angle - prevMultiAngle
-            if dAngle > .pi { dAngle -= 2 * .pi }
-            if dAngle < -.pi { dAngle += 2 * .pi }
-            let (focalDx, focalDy) = renderer.focalOffset(for: m.centroid, viewSize: bounds.size)
-            prevMultiCentroid = m.centroid
-            prevMultiSpan = m.span
-            prevMultiAngle = m.angle
+        if isMultiTouchGestureActive {
+            recordMultiTouchFingerTravel(for: activeTouchOrder)
+            if let m = multiTouchMetrics() {
+                if !multiTouchTransformLocked {
+                    let centroidDist = hypot(
+                        m.centroid.x - multiInitialCentroid.x,
+                        m.centroid.y - multiInitialCentroid.y
+                    )
+                    let spanDelta = abs(m.span - multiInitialSpan)
+                    let scaleRatio: CGFloat = multiInitialSpan >= Self.multiTapMinScaleSpanPt
+                        ? max(m.span / multiInitialSpan, multiInitialSpan / max(1.0, m.span))
+                        : 1.0
+                    let rotDelta = abs(wrapAngleRad(m.angle - multiInitialAngle))
+                    let elapsed = CACurrentMediaTime() - multiTouchFirstDownTime
+                    let exceededDeadzone = !multiTouchTapEligible
+                        || multiTouchMaxFingerTravel > Self.multiTapMaxFingerTravelPt
+                        || centroidDist > Self.multiTapMaxCentroidTravelPt
+                        || spanDelta > Self.multiTapMaxSpanDeltaPt
+                        || scaleRatio > (1.0 + Self.multiTapMaxScaleDelta)
+                        || rotDelta > Self.multiTapMaxRotationRad
+                        || elapsed > Self.multiTapMaxDuration
+                    if exceededDeadzone {
+                        multiTouchTransformLocked = true
+                        multiTouchTapEligible = false
+                    }
+                }
+                if multiTouchTransformLocked {
+                    let dx = m.centroid.x - prevMultiCentroid.x
+                    let dy = m.centroid.y - prevMultiCentroid.y
+                    let scale = prevMultiSpan > 1.0 ? Double(m.span / prevMultiSpan) : 1.0
+                    let dAngle = wrapAngleRad(m.angle - prevMultiAngle)
+                    let (focalDx, focalDy) = renderer.focalOffset(for: m.centroid, viewSize: bounds.size)
+                    prevMultiCentroid = m.centroid
+                    prevMultiSpan = m.span
+                    prevMultiAngle = m.angle
 
-            pendingPanDx += Double(dx)
-            pendingPanDy += Double(dy)
-            pendingZoomFactor = max(0.1, min(10.0, pendingZoomFactor * scale))
-            pendingRotateRad += Double(dAngle)
-            pendingFocalDx = focalDx
-            pendingFocalDy = focalDy
-            resumeDisplayLink()
+                    pendingPanDx += Double(dx)
+                    pendingPanDy += Double(dy)
+                    pendingZoomFactor = max(0.1, min(10.0, pendingZoomFactor * scale))
+                    pendingRotateRad += Double(dAngle)
+                    pendingFocalDx = focalDx
+                    pendingFocalDy = focalDy
+                    resumeDisplayLink()
+                }
+            }
         }
     }
 
@@ -9675,38 +9802,68 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
             requestRedraw(metal: true, overlay: true, ruler: false, cursor: true)
         }
 
+        if isMultiTouchGestureActive {
+            recordMultiTouchFingerTravel(for: Array(touches))
+        }
+        for t in touches {
+            let key = ObjectIdentifier(t)
+            activeTouchStartLocations.removeValue(forKey: key)
+            activeTouchDownTimes.removeValue(forKey: key)
+        }
         activeTouchOrder.removeAll { touches.contains($0) }
 
-        if isMultiTouchGestureActive && activeTouchOrder.isEmpty {
-            let duration = CACurrentMediaTime() - multiTouchStartTime
-            let count = multiTouchMaxCount
-            let moved = multiTouchMovedDistance
-            isMultiTouchGestureActive = false
-            multiTouchMaxCount = 0
-            multiTouchMovedDistance = 0
+        if isMultiTouchGestureActive {
+            if activeTouchOrder.isEmpty {
+                let now = CACurrentMediaTime()
+                let duration = now - multiTouchFirstDownTime
+                let count = multiTouchMaxCount
+                let maxFingerTravel = multiTouchMaxFingerTravel
+                let canTriggerTap = !multiTouchCanceled
+                    && !multiTouchTransformLocked
+                    && multiTouchTapEligible
+                    && duration >= 0.0
+                    && duration <= Self.multiTapMaxDuration
+                    && maxFingerTravel <= Self.multiTapMaxFingerTravelPt
+                let wasTransformed = multiTouchTransformLocked
+                resetMultiTouchGestureState(clearTouchOrigins: true)
 
-            if duration < 0.28 && moved < 20.0 {
-                if count == 2 {
-                    if let onUndo {
-                        onUndo()
-                    } else {
-                        _ = misarin_bridge_gesture(BridgeGestureKind.twoFingerTapUndo, 1.0, 0.0, 0.0, 0.0)
+                if canTriggerTap {
+                    pendingPanDx = 0.0
+                    pendingPanDy = 0.0
+                    pendingZoomFactor = 1.0
+                    pendingRotateRad = 0.0
+                    if count == 2 {
+                        if let onUndo {
+                            onUndo()
+                        } else {
+                            _ = misarin_bridge_gesture(BridgeGestureKind.twoFingerTapUndo, 1.0, 0.0, 0.0, 0.0)
+                        }
+                        pendingBridgeSync = true
+                        requestRedraw(metal: true, overlay: true, ruler: false, cursor: true)
+                    } else if count >= 3 {
+                        if let onRedo {
+                            onRedo()
+                        } else {
+                            _ = misarin_bridge_gesture(BridgeGestureKind.threeFingerTapRedo, 1.0, 0.0, 0.0, 0.0)
+                        }
+                        pendingBridgeSync = true
+                        requestRedraw(metal: true, overlay: true, ruler: false, cursor: true)
                     }
-                    pendingBridgeSync = true
-                    requestRedraw(metal: true, overlay: true, ruler: false, cursor: true)
-                } else if count >= 3 {
-                    if let onRedo {
-                        onRedo()
-                    } else {
-                        _ = misarin_bridge_gesture(BridgeGestureKind.threeFingerTapRedo, 1.0, 0.0, 0.0, 0.0)
+                } else {
+                    if wasTransformed {
+                        lastMultiTouchTransformEndTime = now
                     }
-                    pendingBridgeSync = true
-                    requestRedraw(metal: true, overlay: true, ruler: false, cursor: true)
+                    pendingGestureEndFlush = true
+                    cursorNeedsSync = true
+                    resumeDisplayLink()
                 }
             } else {
-                pendingGestureEndFlush = true
-                cursorNeedsSync = true
-                resumeDisplayLink()
+                multiTouchEverReleasedFinger = true
+                if let m = multiTouchMetrics() {
+                    prevMultiCentroid = m.centroid
+                    prevMultiSpan = m.span
+                    prevMultiAngle = m.angle
+                }
             }
         }
     }
@@ -9759,11 +9916,26 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
             pendingBridgeSync = true
             requestRedraw(metal: true, overlay: false, ruler: false, cursor: true)
         }
+        if isMultiTouchGestureActive {
+            multiTouchCanceled = true
+            multiTouchTapEligible = false
+        }
+        for t in touches {
+            let key = ObjectIdentifier(t)
+            activeTouchStartLocations.removeValue(forKey: key)
+            activeTouchDownTimes.removeValue(forKey: key)
+        }
         activeTouchOrder.removeAll { touches.contains($0) }
         if activeTouchOrder.isEmpty {
-            isMultiTouchGestureActive = false
-            multiTouchMaxCount = 0
-            multiTouchMovedDistance = 0
+            let wasTransformed = multiTouchTransformLocked
+            resetMultiTouchGestureState(clearTouchOrigins: true)
+            if wasTransformed {
+                lastMultiTouchTransformEndTime = CACurrentMediaTime()
+            }
+        } else if isMultiTouchGestureActive, let m = multiTouchMetrics() {
+            prevMultiCentroid = m.centroid
+            prevMultiSpan = m.span
+            prevMultiAngle = m.angle
         }
     }
 }

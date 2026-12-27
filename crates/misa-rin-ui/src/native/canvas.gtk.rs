@@ -44,9 +44,24 @@ use std::time::{Duration, Instant};
 const RULER_SIZE: f64 = 18.0;
 const CARET_BLINK_INTERVAL: Duration = Duration::from_millis(530);
 const UI_TOUCH_GUARD_COOLDOWN: Duration = Duration::from_millis(220);
-const MULTI_FINGER_TAP_MAX_MS: f64 = 280.0;
-const MULTI_FINGER_TAP_MAX_TRAVEL_PX: f64 = 24.0;
+const MULTI_FINGER_TAP_MAX_MS: f64 = 260.0;
+const MULTI_FINGER_TAP_MAX_STAGGER_MS: f64 = 140.0;
+const MULTI_FINGER_TAP_MAX_TRAVEL_PX: f64 = 14.0;
+const MULTI_FINGER_TAP_MAX_CENTROID_PX: f64 = 12.0;
+const MULTI_FINGER_TAP_MAX_SPAN_DELTA_PX: f64 = 10.0;
+const MULTI_FINGER_TAP_MAX_SCALE_DELTA: f64 = 0.06;
+const MULTI_FINGER_TAP_MIN_SCALE_SPAN_PX: f64 = 20.0;
+const MULTI_FINGER_TAP_MAX_ROTATION_RAD: f64 = 0.087266; // ~5 deg
+const POST_MULTITOUCH_TRANSFORM_COOLDOWN_MS: f64 = 180.0;
 const SINGLE_TAP_MAX_MS: f64 = 260.0;
+
+#[derive(Clone, Copy)]
+struct ActiveTouchPoint {
+    start_x: f64,
+    start_y: f64,
+    cur_x: f64,
+    cur_y: f64,
+}
 const SINGLE_TAP_MAX_TRAVEL_PX: f64 = 20.0;
 const DOUBLE_TAP_GAP_MAX_MS: f64 = 320.0;
 const DOUBLE_TAP_MAX_DIST_PX: f64 = 44.0;
@@ -500,9 +515,13 @@ struct CanvasState {
     pen_hover_active: bool,
     ui_touch_guard_cooldown_until: Option<Instant>,
     blocked_touch_sequences: HashSet<gdk::EventSequence>,
-    touch_active_points: HashMap<gdk::EventSequence, (f64, f64)>,
+    touch_active_points: HashMap<gdk::EventSequence, ActiveTouchPoint>,
     touch_multitouch_active: bool,
     touch_gesture_cancelled: bool,
+    touch_multitouch_transformed: bool,
+    touch_multitouch_ever_released: bool,
+    touch_multi_initial: Option<(f64, f64, f64, f64)>,
+    last_multitouch_transform_end_ms: f64,
     touch_max_fingers: usize,
     touch_gesture_start_ms: f64,
     touch_max_travel: f64,
@@ -608,6 +627,10 @@ impl CanvasState {
             touch_active_points: HashMap::new(),
             touch_multitouch_active: false,
             touch_gesture_cancelled: false,
+            touch_multitouch_transformed: false,
+            touch_multitouch_ever_released: false,
+            touch_multi_initial: None,
+            last_multitouch_transform_end_ms: -1e9,
             touch_max_fingers: 0,
             touch_gesture_start_ms: 0.0,
             touch_max_travel: 0.0,
@@ -951,10 +974,26 @@ impl CanvasState {
         self.touch_active_points.clear();
         self.touch_multitouch_active = false;
         self.touch_gesture_cancelled = false;
+        self.touch_multitouch_transformed = false;
+        self.touch_multitouch_ever_released = false;
+        self.touch_multi_initial = None;
         self.touch_max_fingers = 0;
         self.touch_gesture_start_ms = 0.0;
         self.touch_max_travel = 0.0;
         self.clear_single_tap_state(true);
+    }
+
+    fn current_touch_pair_metrics(&self) -> Option<(f64, f64, f64, f64)> {
+        let mut iter = self.touch_active_points.values();
+        let a = iter.next()?;
+        let b = iter.next()?;
+        let cx = (a.cur_x + b.cur_x) * 0.5;
+        let cy = (a.cur_y + b.cur_y) * 0.5;
+        let dx = b.cur_x - a.cur_x;
+        let dy = b.cur_y - a.cur_y;
+        let span = dx.hypot(dy).max(1.0);
+        let angle = dy.atan2(dx);
+        Some((cx, cy, span, angle))
     }
 
     fn is_single_tap_undo_allowed_at(&self, x: f64, y: f64) -> bool {
@@ -5016,11 +5055,22 @@ pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widg
                             }
                         };
                         let was_empty = st.touch_active_points.is_empty();
-                        st.touch_active_points.insert(seq.clone(), (x, y));
+                        st.touch_active_points.insert(
+                            seq.clone(),
+                            ActiveTouchPoint {
+                                start_x: x,
+                                start_y: y,
+                                cur_x: x,
+                                cur_y: y,
+                            },
+                        );
                         let count = st.touch_active_points.len();
                         if was_empty {
                             st.touch_multitouch_active = false;
                             st.touch_gesture_cancelled = false;
+                            st.touch_multitouch_transformed = false;
+                            st.touch_multitouch_ever_released = false;
+                            st.touch_multi_initial = None;
                             st.touch_max_fingers = 1;
                             st.touch_gesture_start_ms = now_ms;
                             st.touch_max_travel = 0.0;
@@ -5029,7 +5079,7 @@ pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widg
                             st.touch_max_fingers = st.touch_max_fingers.max(count);
                         }
 
-                        if count >= 2 {
+                        if count >= 2 || st.touch_multitouch_active {
                             let rollback_instant_finger1 = if st.touch_drawing_enabled
                                 && st.drag_gesture_active
                                 && st.active_drawing
@@ -5049,7 +5099,20 @@ pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widg
                             } else {
                                 false
                             };
+                            let entering_multi = !st.touch_multitouch_active;
                             st.touch_multitouch_active = true;
+                            if entering_multi {
+                                if (now_ms - st.touch_gesture_start_ms) > MULTI_FINGER_TAP_MAX_STAGGER_MS
+                                    || st.touch_max_travel > MULTI_FINGER_TAP_MAX_TRAVEL_PX
+                                {
+                                    st.touch_gesture_cancelled = true;
+                                }
+                                st.touch_multi_initial = st.current_touch_pair_metrics();
+                            } else if st.touch_multitouch_ever_released
+                                || (now_ms - st.touch_gesture_start_ms) > MULTI_FINGER_TAP_MAX_STAGGER_MS
+                            {
+                                st.touch_gesture_cancelled = true;
+                            }
                             st.clear_single_tap_state(true);
                             st.cancel_active_touch_drag_for_gesture(&widgets_c.root);
                             if rollback_instant_finger1 {
@@ -5069,7 +5132,10 @@ pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widg
                             }
                             widgets_c.apply_dirty(&mut st);
                         } else if was_empty && !st.touch_multitouch_active {
-                            if st.is_single_tap_undo_allowed_at(x, y) {
+                            let in_post_transform_cooldown =
+                                (now_ms - st.last_multitouch_transform_end_ms)
+                                    < POST_MULTITOUCH_TRANSFORM_COOLDOWN_MS;
+                            if !in_post_transform_cooldown && st.is_single_tap_undo_allowed_at(x, y) {
                                 let (paired_tap1, tap1_committed_undo) =
                                     if let Some(prev) = st.prev_single_tap.as_ref() {
                                         let gap_ms = now_ms - prev.up_ms;
@@ -5108,9 +5174,36 @@ pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widg
                     }
                     gdk::EventType::TouchUpdate => {
                         if let Some((x, y)) = pos {
-                            if let Some(&(sx, sy)) = st.touch_active_points.get(&seq) {
-                                let travel = (x - sx).hypot(y - sy);
+                            if let Some(pt) = st.touch_active_points.get_mut(&seq) {
+                                pt.cur_x = x;
+                                pt.cur_y = y;
+                                let travel = (x - pt.start_x).hypot(y - pt.start_y);
                                 st.touch_max_travel = st.touch_max_travel.max(travel);
+                            }
+                            if st.touch_multitouch_active {
+                                if st.touch_max_travel > MULTI_FINGER_TAP_MAX_TRAVEL_PX {
+                                    st.touch_gesture_cancelled = true;
+                                }
+                                if let (Some((init_cx, init_cy, init_span, init_angle)), Some((cx, cy, span, angle))) =
+                                    (st.touch_multi_initial, st.current_touch_pair_metrics())
+                                {
+                                    let centroid_dist = (cx - init_cx).hypot(cy - init_cy);
+                                    let span_delta = (span - init_span).abs();
+                                    let scale_ratio = if init_span >= MULTI_FINGER_TAP_MIN_SCALE_SPAN_PX {
+                                        (span / init_span).max(init_span / span.max(1.0))
+                                    } else {
+                                        1.0
+                                    };
+                                    let rot_delta = wrap_angle_rad(angle - init_angle).abs();
+                                    if centroid_dist > MULTI_FINGER_TAP_MAX_CENTROID_PX
+                                        || span_delta > MULTI_FINGER_TAP_MAX_SPAN_DELTA_PX
+                                        || scale_ratio > (1.0 + MULTI_FINGER_TAP_MAX_SCALE_DELTA)
+                                        || rot_delta > MULTI_FINGER_TAP_MAX_ROTATION_RAD
+                                    {
+                                        st.touch_gesture_cancelled = true;
+                                        st.touch_multitouch_transformed = true;
+                                    }
+                                }
                             }
                             let invalidate_single =
                                 if let Some(cand) = st.single_tap_candidate.as_mut() {
@@ -5131,9 +5224,9 @@ pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widg
                         }
                     }
                     gdk::EventType::TouchEnd => {
-                        if let Some((sx, sy)) = st.touch_active_points.remove(&seq) {
+                        if let Some(pt) = st.touch_active_points.remove(&seq) {
                             if let Some((x, y)) = pos {
-                                let travel = (x - sx).hypot(y - sy);
+                                let travel = (x - pt.start_x).hypot(y - pt.start_y);
                                 st.touch_max_travel = st.touch_max_travel.max(travel);
                             }
                         }
@@ -5143,15 +5236,21 @@ pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widg
                                 let max_fingers = st.touch_max_fingers;
                                 let max_travel = st.touch_max_travel;
                                 let cancelled = st.touch_gesture_cancelled;
+                                let transformed = st.touch_multitouch_transformed;
                                 st.touch_multitouch_active = false;
                                 st.touch_gesture_cancelled = false;
+                                st.touch_multitouch_transformed = false;
+                                st.touch_multitouch_ever_released = false;
+                                st.touch_multi_initial = None;
                                 st.touch_max_fingers = 0;
                                 st.touch_max_travel = 0.0;
                                 st.clear_single_tap_state(true);
 
                                 if !cancelled
+                                    && !transformed
                                     && !st.modal_open
                                     && !native_bridge::text_is_editing()
+                                    && elapsed >= 0.0
                                     && elapsed <= MULTI_FINGER_TAP_MAX_MS
                                     && max_travel <= MULTI_FINGER_TAP_MAX_TRAVEL_PX
                                 {
@@ -5160,6 +5259,8 @@ pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widg
                                     } else if max_fingers >= 3 {
                                         action = TouchGestureAction::Redo;
                                     }
+                                } else if transformed {
+                                    st.last_multitouch_transform_end_ms = now_ms;
                                 }
                             } else {
                                 let cand_opt = st.single_tap_candidate.take();
@@ -5263,6 +5364,8 @@ pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widg
                                     st.clear_single_tap_state(true);
                                 }
                             }
+                        } else if st.touch_multitouch_active {
+                            st.touch_multitouch_ever_released = true;
                         }
                     }
                     gdk::EventType::TouchCancel => {
@@ -5509,6 +5612,10 @@ pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widg
             );
             let (step, focal_dx, focal_dy) = {
                 let mut st = state.borrow_mut();
+                if st.touch_multitouch_active && (scale - 1.0).abs() > 0.03 {
+                    st.touch_gesture_cancelled = true;
+                    st.touch_multitouch_transformed = true;
+                }
                 let step = scale / st.last_pinch_scale.max(1e-4);
                 st.last_pinch_scale = scale;
                 let focal = g.bounding_box_center().or(st.hover_view_pos);
@@ -5582,6 +5689,10 @@ pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widg
             );
             let (d_angle, focal_dx, focal_dy) = {
                 let mut st = state.borrow_mut();
+                if st.touch_multitouch_active && angle_delta.abs() > 0.05 {
+                    st.touch_gesture_cancelled = true;
+                    st.touch_multitouch_transformed = true;
+                }
                 let d_angle = wrap_angle_rad(angle_delta - st.last_pinch_angle);
                 st.last_pinch_angle = angle_delta;
                 let focal = g.bounding_box_center().or(st.hover_view_pos);

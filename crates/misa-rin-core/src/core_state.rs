@@ -3542,6 +3542,11 @@ impl CoreState {
             let fallback = PathBuf::from("misarin2-projects");
             ProjectStore::new(fallback).expect("temp project store")
         });
+        #[cfg(target_os = "ios")]
+        if !has_user_root_override {
+            let legacy_project_root = user_data_dir.join("projects");
+            project_store.migrate_legacy_root(&legacy_project_root);
+        }
 
         let init_locale: &'static str = match prefs.locale_override {
             Some(LocaleOverride::ZhCn) => "zh-Hans",

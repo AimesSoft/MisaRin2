@@ -229,7 +229,7 @@ pub fn recent_projects_modal(app: misarin::Client) -> impl View {
                 Divider
                 ScrollView {
                     Column(gap: 6) {
-                        ForEach(items: app.recent_projects, key: id) |proj| {
+                        ForEach(items: app.recent_projects, key: path) |proj| {
                             Stack(variant: layer_row) {
                             Row(gap: 8, padding_x: 8, padding_y: 6, align: center) {
                                 Stack(width: 42, height: 42) {

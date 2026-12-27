@@ -408,6 +408,89 @@ fn project_store_save_list_recent_cleanup_and_batch_delete() {
     let _ = fs::remove_dir_all(&root);
 }
 
+#[test]
+fn project_store_relocates_ios_rotated_container_paths_and_recovers_cleared_index() {
+    let base = temp_test_dir("project_store_ios_relocate");
+    let container_new = base
+        .join("Containers")
+        .join("Data")
+        .join("Application")
+        .join("NEW-UUID-2222");
+    let project_root = container_new.join("Documents").join("Projects");
+    let store = ProjectStore::new(&project_root).expect("init ProjectStore");
+
+    let doc1 = ProjectDocument::new_project(CanvasSettings::default(), "插画一");
+    let saved1 = store.save_document(&doc1).expect("save doc1");
+    let saved1_path = PathBuf::from(saved1.path.as_ref().unwrap());
+    let file_name = saved1_path
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .to_string();
+
+    // 1. 新写入的容器内路径应已归一化为相对路径
+    let stored_entries = store.recent_index().entries();
+    assert_eq!(stored_entries.len(), 1);
+    assert_eq!(stored_entries[0].path, format!("autosaves/{file_name}"));
+
+    // 2. 模拟旧版写入带旧 iOS 容器 UUID 的绝对路径，验证重定位成功且自动重写为相对路径
+    let stale_ios_path = format!(
+        "/private/var/mobile/Containers/Data/Application/OLD-UUID-1111/Documents/Projects/autosaves/{file_name}"
+    );
+    let legacy_json =
+        format!(r#"[{{"path":"{stale_ios_path}","lastOpened":"2026-12-27T18:36:43.264337Z"}}]"#);
+    fs::write(store.recent_index().index_file_path(), legacy_json).unwrap();
+
+    let recents = store.list_recent_projects().expect("relocate recent");
+    assert_eq!(recents.len(), 1);
+    assert_eq!(recents[0].name, "插画一");
+    assert_eq!(PathBuf::from(&recents[0].path), saved1_path);
+    assert_eq!(
+        store.recent_index().entries()[0].path,
+        format!("autosaves/{file_name}")
+    );
+
+    // 3. 模拟此前已被旧版清空成 `[]` 的 recent_projects.json，验证磁盘上的已有工程可自动恢复
+    fs::write(store.recent_index().index_file_path(), "[]").unwrap();
+    let recovered = store.list_recent_projects().expect("recover recent");
+    assert_eq!(recovered.len(), 1);
+    assert_eq!(recovered[0].name, "插画一");
+    assert_eq!(store.recent_index().entries().len(), 1);
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn project_store_migrates_legacy_ios_root_preserving_timestamps() {
+    let base = temp_test_dir("project_store_legacy_migrate");
+    let legacy_root = base.join("Library/Application Support/com.misarin.studio/projects");
+    let new_root = base.join("Documents/Projects");
+
+    let legacy_store = ProjectStore::new(&legacy_root).expect("legacy store");
+    let doc = ProjectDocument::new_project(CanvasSettings::default(), "早期作品");
+    let saved = legacy_store.save_document(&doc).expect("save legacy");
+    let file_name = std::path::Path::new(saved.path.as_ref().unwrap())
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .to_string();
+
+    let new_store = ProjectStore::new(&new_root).expect("new store");
+    new_store.migrate_legacy_root(&legacy_root);
+
+    let migrated_path = new_store.autosave_dir().join(&file_name);
+    assert!(
+        migrated_path.is_file(),
+        "legacy .rin should be migrated to new autosaves dir"
+    );
+    let recents = new_store.list_recent_projects().expect("list migrated");
+    assert_eq!(recents.len(), 1);
+    assert_eq!(recents[0].name, "早期作品");
+    assert_eq!(PathBuf::from(&recents[0].path), migrated_path);
+
+    let _ = fs::remove_dir_all(&base);
+}
+
 // =========================================================================
 // 3. .sai2 完整导入与导出往返
 // =========================================================================

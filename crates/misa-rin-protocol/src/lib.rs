@@ -3967,6 +3967,10 @@ pub mod misarin {
         /// Clear all active virtual touch keyboard modifiers.
         #[idempotent]
         fn clear_touch_modifiers(&mut self) -> Result<(), CommandError>;
+        /// Smart touch eyedropper action: sample immediately at the active hover cursor when
+        /// hovering inside the canvas, otherwise toggle a single-shot eyedropper (virtual Alt)
+        /// that disarms automatically after one canvas pick.
+        fn touch_eyedropper_trigger(&mut self) -> Result<(), CommandError>;
         /// Set selection pen diameter from normalized logarithmic slider position (`0.0..=100.0`, `1..=500`).
         #[idempotent]
         fn set_selection_pen_size_pos(&mut self, pos: f64) -> Result<(), CommandError>;

@@ -2799,6 +2799,13 @@ impl misarin::Commands for MisaRinEngine {
         })
     }
 
+    fn touch_eyedropper_trigger(&mut self) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.touch_eyedropper_trigger();
+            Ok(())
+        })
+    }
+
     fn set_selection_pen_size_pos(&mut self, pos: f64) -> Result<(), CommandError> {
         self.update_brush_size(|core| {
             core.set_brush_size_pos(&CanvasTool::SelectionPen, pos);
@@ -17111,6 +17118,145 @@ mod platform_service_tests {
         assert!(engine.state().touch_assist.perspective_pen_has_anchor);
         engine.perspective_pen_clear_anchor().unwrap();
         assert!(!engine.state().touch_assist.perspective_pen_has_anchor);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn touch_eyedropper_trigger_samples_live_hover_or_arms_oneshot() {
+        let dir = test_temp_dir("touch-eyedropper-smart");
+        let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+
+        // Paint distinct colored pixels on the active layer:
+        // (30, 30) = red (0xFFFF0000), (60, 60) = green (0xFF00FF00), (90, 90) = blue (0xFF0000FF).
+        {
+            let mut core = engine.inner.lock().unwrap();
+            let doc = core.active_doc_mut();
+            let w = doc.width as usize;
+            let layer = doc.selected_layer_mut().expect("active layer");
+            let pixels = std::sync::Arc::make_mut(&mut layer.pixels);
+            for (x, y, argb) in [
+                (30usize, 30usize, 0xFFFF_0000u32),
+                (60, 60, 0xFF00_FF00),
+                (90, 90, 0xFF00_00FF),
+            ] {
+                pixels[y * w + x] = argb;
+            }
+            doc.mark_full_dirty();
+        }
+        engine.set_primary_color_argb(0xFF11_2233).unwrap();
+        engine.select_tool(CanvasTool::Pen).unwrap();
+
+        // 1. Live stylus hover inside canvas -> immediate sample at hover cursor without arming Alt.
+        {
+            let mut core = engine.inner.lock().unwrap();
+            core.handle_pointer_event_detailed_pencil(
+                POINTER_HOVER, 30.0, 30.0, 0.0, 0.0, 0.0, 0.0, 0.5, 60.0, 0.0,
+                DEVICE_STYLUS, 0, 100.0,
+            );
+        }
+        engine.touch_eyedropper_trigger().unwrap();
+        assert_eq!(engine.state().color.primary_argb & 0x00FF_FFFF, 0x00FF_0000);
+        assert!(
+            !engine.state().touch_assist.alt_active,
+            "direct hover sample must not leave single-shot Alt armed"
+        );
+
+        // 2. After hover ends (POINTER_CANCEL) -> arms single-shot mode; tapping again cancels it.
+        {
+            let mut core = engine.inner.lock().unwrap();
+            core.handle_pointer_event_detailed_pencil(
+                POINTER_CANCEL, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 90.0, 0.0,
+                DEVICE_STYLUS, 0, 120.0,
+            );
+        }
+        engine.touch_eyedropper_trigger().unwrap();
+        assert!(engine.state().touch_assist.alt_active);
+        engine.touch_eyedropper_trigger().unwrap();
+        assert!(
+            !engine.state().touch_assist.alt_active,
+            "second tap while armed must cancel single-shot eyedropper"
+        );
+
+        // 3. Pure touch stroke (no hover) must NOT create a stale live hover cursor.
+        engine.select_tool(CanvasTool::Bucket).unwrap();
+        engine.set_primary_color_argb(0xFF11_2233).unwrap();
+        {
+            let mut core = engine.inner.lock().unwrap();
+            core.handle_pointer_event_detailed_pencil(
+                POINTER_DOWN, 90.0, 90.0, 1.0, 0.0, 0.0, 0.0, 0.0, -1.0, -1.0,
+                DEVICE_TOUCH, 0, 200.0,
+            );
+            core.handle_pointer_event_detailed_pencil(
+                POINTER_CANCEL, 90.0, 90.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.0, -1.0,
+                DEVICE_TOUCH, 0, 210.0,
+            );
+        }
+        engine.touch_eyedropper_trigger().unwrap();
+        assert!(
+            engine.state().touch_assist.alt_active,
+            "pure touch without live hover must arm single-shot eyedropper"
+        );
+
+        // 4. POINTER_CANCEL during armed eyedropper rolls back color and keeps single-shot armed.
+        {
+            let mut core = engine.inner.lock().unwrap();
+            core.handle_pointer_event_detailed_pencil(
+                POINTER_DOWN, 60.0, 60.0, 1.0, 0.0, 0.0, 0.0, 0.0, -1.0, -1.0,
+                DEVICE_TOUCH, 0, 300.0,
+            );
+            core.handle_pointer_event_detailed_pencil(
+                POINTER_CANCEL, 60.0, 60.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.0, -1.0,
+                DEVICE_TOUCH, 0, 310.0,
+            );
+        }
+        engine.state = engine.inner.lock().unwrap().build_protocol_state();
+        assert_eq!(engine.state().color.primary_argb & 0x00FF_FFFF, 0x0011_2233);
+        assert!(
+            engine.state().touch_assist.alt_active,
+            "cancelled eyedropper touch must keep single-shot armed"
+        );
+
+        // 5. Completed canvas pick samples color and auto-disarms on POINTER_UP while waking UI.
+        {
+            let mut core = engine.inner.lock().unwrap();
+            core.handle_pointer_event_detailed_pencil(
+                POINTER_DOWN, 60.0, 60.0, 1.0, 0.0, 0.0, 0.0, 0.0, -1.0, -1.0,
+                DEVICE_TOUCH, 0, 400.0,
+            );
+            let (_changed, should_wake, _overlay) = core.handle_pointer_event_detailed_pencil(
+                POINTER_UP, 60.0, 60.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.0, -1.0,
+                DEVICE_TOUCH, 0, 420.0,
+            );
+            assert!(should_wake, "eyedropper POINTER_UP must wake UI");
+        }
+        engine.state = engine.inner.lock().unwrap().build_protocol_state();
+        assert_eq!(engine.state().color.primary_argb & 0x00FF_FFFF, 0x0000_FF00);
+        assert!(
+            !engine.state().touch_assist.alt_active,
+            "single-shot eyedropper must auto-disarm after completed canvas pick"
+        );
+
+        // 6. Works with CurvePen & PerspectivePen while preserving pending anchor.
+        engine.set_perspective_mode(PerspectiveMode::OnePoint).unwrap();
+        engine.select_tool(CanvasTool::PerspectivePen).unwrap();
+        {
+            let mut core = engine.inner.lock().unwrap();
+            core.handle_pointer_event_detailed_pencil(
+                POINTER_DOWN, 40.0, 40.0, 1.0, 0.0, 0.0, 0.0, 0.0, -1.0, -1.0,
+                DEVICE_STYLUS, 0, 500.0,
+            );
+            core.handle_pointer_event_detailed_pencil(
+                POINTER_HOVER, 90.0, 90.0, 0.0, 0.0, 0.0, 0.0, 0.4, 70.0, 0.0,
+                DEVICE_STYLUS, 0, 520.0,
+            );
+        }
+        engine.touch_eyedropper_trigger().unwrap();
+        assert_eq!(engine.state().color.primary_argb & 0x00FF_FFFF, 0x0000_00FF);
+        assert!(
+            engine.state().touch_assist.perspective_pen_has_anchor,
+            "direct hover eyedropper must preserve PerspectivePen anchor"
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }

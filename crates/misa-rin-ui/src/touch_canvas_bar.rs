@@ -59,11 +59,12 @@ pub fn touch_canvas_action_bar(app: misarin::Client, #[session] draft: StudioDra
                                 touch_paste_ready_pill(app: app)
                             }
 
-                            // 2. Curve Pen active anchor disconnect (desktop: Esc / Cmd+Click)
+                            // 2. Curve Pen active anchor disconnect (desktop: Esc / Cmd+Click) & eyedropper
                             if app.canvas_controls.active_tool == CanvasTool::CurvePen
-                                && app.canvas_controls.curve_point_count > 0
                                 && !app.free_transform.active
                                 && !app.filter_session.active
+                                && (!app.active_scene3d.active
+                                    || app.canvas_controls.curve_point_count > 0)
                             {
                                 touch_curve_pen_strip(app: app)
                             }
@@ -100,13 +101,23 @@ pub fn touch_canvas_action_bar(app: misarin::Client, #[session] draft: StudioDra
                                 touch_vector_pen_strip(app: app)
                             }
 
-                            // 6. Perspective Pen pending 1st anchor cancel
+                            // 6. Perspective Pen pending 1st anchor cancel & eyedropper
                             if app.canvas_controls.active_tool == CanvasTool::PerspectivePen
-                                && app.touch_assist.perspective_pen_has_anchor
                                 && !app.free_transform.active
                                 && !app.filter_session.active
+                                && (!app.active_scene3d.active
+                                    || app.touch_assist.perspective_pen_has_anchor)
                             {
                                 touch_perspective_pen_strip(app: app)
+                            }
+
+                            // 6.5 Paint Bucket eyedropper
+                            if app.canvas_controls.active_tool == CanvasTool::Bucket
+                                && !app.free_transform.active
+                                && !app.filter_session.active
+                                && !app.active_scene3d.active
+                            {
+                                touch_bucket_strip(app: app)
                             }
 
                             // 7. Shape tool proportional / 45° Shift constraint
@@ -282,47 +293,52 @@ fn touch_curve_pen_strip(app: misarin::Client) -> impl View {
     ui! {
         Stack(variant: hud_panel) {
             Row(gap: 4, padding_x: 6, padding_y: 4, align: center) {
-                Tooltip(
-                    content: tr! {
-                        "zh-Hans" => "结束曲线笔",
-                        "zh-Hant" => "結束曲線筆",
-                        "en" => "End Curve Pen",
-                        "ja" => "曲線ペンを終了",
-                        "ko" => "곡선 펜 종료"
-                    },
-                    keys: "escape",
-                    detail: tr! {
-                        "zh-Hans" => "断开当前曲线笔锚点以结束连线并重新起笔。",
-                        "zh-Hant" => "斷開目前曲線筆錨點以結束連線並重新起筆。",
-                        "en" => "Disconnect the active curve pen anchor to end the current chain.",
-                        "ja" => "現在の曲線ペンアンカーを解除して新しい曲線を開始します。",
-                        "ko" => "현재 곡선 펜 앵커를 해제하고 선 연결을 마칩니다."
-                    },
-                ) {
-                    Button(
-                        id: touch_hud_end_curve,
-                        label: tr! {
+                if app.canvas_controls.curve_point_count > 0 {
+                    Tooltip(
+                        content: tr! {
                             "zh-Hans" => "结束曲线笔",
                             "zh-Hant" => "結束曲線筆",
-                            "en" => "End Curve",
-                            "ja" => "曲線終了",
-                            "ko" => "곡선 종료"
+                            "en" => "End Curve Pen",
+                            "ja" => "曲線ペンを終了",
+                            "ko" => "곡선 펜 종료"
                         },
-                        height: 28,
-                        variant: touch_hud_active,
+                        keys: "escape",
+                        detail: tr! {
+                            "zh-Hans" => "断开当前曲线笔锚点以结束连线并重新起笔。",
+                            "zh-Hant" => "斷開目前曲線筆錨點以結束連線並重新起筆。",
+                            "en" => "Disconnect the active curve pen anchor to end the current chain.",
+                            "ja" => "現在の曲線ペンアンカーを解除して新しい曲線を開始します。",
+                            "ko" => "현재 곡선 펜 앵커를 해제하고 선 연결을 마칩니다."
+                        },
                     ) {
-                        Text(
-                            content: tr! {
+                        Button(
+                            id: touch_hud_end_curve,
+                            label: tr! {
                                 "zh-Hans" => "结束曲线笔",
                                 "zh-Hant" => "結束曲線筆",
                                 "en" => "End Curve",
                                 "ja" => "曲線終了",
                                 "ko" => "곡선 종료"
                             },
-                            font_size: 12,
-                            lines: 1,
-                        )
-                    } => app.curve_pen_clear()
+                            height: 28,
+                            variant: touch_hud_active,
+                        ) {
+                            Text(
+                                content: tr! {
+                                    "zh-Hans" => "结束曲线笔",
+                                    "zh-Hant" => "結束曲線筆",
+                                    "en" => "End Curve",
+                                    "ja" => "曲線終了",
+                                    "ko" => "곡선 종료"
+                                },
+                                font_size: 12,
+                                lines: 1,
+                            )
+                        } => app.curve_pen_clear()
+                    }
+                }
+                if !app.active_scene3d.active {
+                    touch_eyedropper_btn(app: app)
                 }
             }
         }
@@ -609,30 +625,96 @@ fn touch_perspective_pen_strip(app: misarin::Client) -> impl View {
     ui! {
         Stack(variant: hud_panel) {
             Row(gap: 4, padding_x: 6, padding_y: 4, align: center) {
-                Button(
-                    id: touch_hud_persp_clear,
-                    label: tr! {
-                        "zh-Hans" => "取消起点",
-                        "zh-Hant" => "取消起點",
-                        "en" => "Cancel Anchor",
-                        "ja" => "始点解除",
-                        "ko" => "시작점 취소"
-                    },
-                    height: 28,
-                    variant: touch_hud_btn,
-                ) {
-                    Text(
-                        content: tr! {
+                if app.touch_assist.perspective_pen_has_anchor {
+                    Button(
+                        id: touch_hud_persp_clear,
+                        label: tr! {
                             "zh-Hans" => "取消起点",
                             "zh-Hant" => "取消起點",
                             "en" => "Cancel Anchor",
                             "ja" => "始点解除",
                             "ko" => "시작점 취소"
                         },
+                        height: 28,
+                        variant: touch_hud_btn,
+                    ) {
+                        Text(
+                            content: tr! {
+                                "zh-Hans" => "取消起点",
+                                "zh-Hant" => "取消起點",
+                                "en" => "Cancel Anchor",
+                                "ja" => "始点解除",
+                                "ko" => "시작점 취소"
+                            },
+                            font_size: 12,
+                            lines: 1,
+                        )
+                    } => app.perspective_pen_clear_anchor()
+                }
+                if !app.active_scene3d.active {
+                    touch_eyedropper_btn(app: app)
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn touch_bucket_strip(app: misarin::Client) -> impl View {
+    ui! {
+        Stack(variant: hud_panel) {
+            Row(gap: 4, padding_x: 6, padding_y: 4, align: center) {
+                touch_eyedropper_btn(app: app)
+            }
+        }
+    }
+}
+
+#[component]
+fn touch_eyedropper_btn(app: misarin::Client) -> impl View {
+    ui! {
+        Tooltip(
+            content: tr! {
+                "zh-Hans" => "取色 (Alt)",
+                "zh-Hant" => "取色 (Alt)",
+                "en" => "Eyedropper (Alt)",
+                "ja" => "スポイト (Alt)",
+                "ko" => "스포이드 (Alt)"
+            },
+            detail: tr! {
+                "zh-Hans" => "悬停光标时直接吸取光标处颜色；否则点击画布吸取一次后自动恢复当前工具。",
+                "zh-Hant" => "懸停游標時直接吸取游標處顏色；否則點擊畫布吸取一次後自動恢復目前工具。",
+                "en" => "Sample immediately under a hovering cursor, or tap the canvas once to pick a color.",
+                "ja" => "ホバー中はカーソル位置の色を直接取得し、非ホバー時はキャンバスを1回タップして色を取得します。",
+                "ko" => "호버 중에는 커서 위치의 색상을 바로 추출하고, 그렇지 않으면 캔버스를 한 번 탭해 추출합니다."
+            },
+        ) {
+            if app.touch_assist.alt_active {
+                Button(
+                    id: touch_hud_eyedropper_on,
+                    label: tr! { "zh-Hans" => "取色", "zh-Hant" => "取色", "en" => "Pick", "ja" => "スポイト", "ko" => "스포이드" },
+                    height: 28,
+                    variant: touch_hud_active,
+                ) {
+                    Text(
+                        content: tr! { "zh-Hans" => "取色", "zh-Hant" => "取色", "en" => "Pick", "ja" => "スポイト", "ko" => "스포이드" },
                         font_size: 12,
                         lines: 1,
                     )
-                } => app.perspective_pen_clear_anchor()
+                } => app.touch_eyedropper_trigger()
+            } else {
+                Button(
+                    id: touch_hud_eyedropper_off,
+                    label: tr! { "zh-Hans" => "取色", "zh-Hant" => "取色", "en" => "Pick", "ja" => "スポイト", "ko" => "스포이드" },
+                    height: 28,
+                    variant: touch_hud_btn,
+                ) {
+                    Text(
+                        content: tr! { "zh-Hans" => "取色", "zh-Hant" => "取色", "en" => "Pick", "ja" => "スポイト", "ko" => "스포이드" },
+                        font_size: 12,
+                        lines: 1,
+                    )
+                } => app.touch_eyedropper_trigger()
             }
         }
     }
@@ -723,6 +805,9 @@ fn touch_brush_line_strip(app: misarin::Client) -> impl View {
                             )
                         } => app.set_touch_modifier(TouchModifierKind::Shift, true)
                     }
+                }
+                if app.canvas_controls.active_tool == CanvasTool::Pen {
+                    touch_eyedropper_btn(app: app)
                 }
             }
         }

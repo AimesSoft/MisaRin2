@@ -3210,6 +3210,7 @@ pub struct CoreState {
     pub touch_mod_shift: bool,
     pub touch_mod_alt: bool,
     pub touch_mod_ctrl: bool,
+    pub touch_eyedropper_oneshot: bool,
 
     brush_resize: Option<brush_resize::BrushResize>,
     pub(crate) shortcut_profile: crate::shortcuts::ShortcutProfile,
@@ -3328,6 +3329,9 @@ pub struct CoreState {
     canvas_viewport_explicit: bool,
     /// Most recent canvas-space pointer position observed via `POINTER_HOVER`.
     pub last_hover_canvas_pos: Option<Point2>,
+    /// Live canvas-space hover cursor position currently hovering over the canvas
+    /// (cleared immediately on pointer cancel or active stroke contact).
+    pub live_hover_cursor: Option<Point2>,
     // Only one spare across all documents. Dropped on edits or tab changes.
     #[cfg(not(target_family = "wasm"))]
     pub(crate) hover_copy: Option<Arc<crate::document::BrushCopy>>,
@@ -3938,6 +3942,7 @@ impl CoreState {
             touch_mod_shift: false,
             touch_mod_alt: false,
             touch_mod_ctrl: false,
+            touch_eyedropper_oneshot: false,
             active_tool: CanvasTool::Pen,
             previous_tool: CanvasTool::Pen,
             previous_non_eraser_tool: CanvasTool::Pen,
@@ -4046,6 +4051,7 @@ impl CoreState {
             canvas_ruler_px: 18.0,
             canvas_viewport_explicit: false,
             last_hover_canvas_pos: None,
+            live_hover_cursor: None,
             #[cfg(not(target_family = "wasm"))]
             hover_copy: None,
             text_layer_guard: None,
@@ -9248,6 +9254,18 @@ impl CoreState {
         self.hover_x = x;
         self.hover_y = y;
         self.hover_active = kind != POINTER_CANCEL;
+        if kind == POINTER_HOVER
+            && matches!(
+                device_type,
+                DEVICE_MOUSE | DEVICE_STYLUS | DEVICE_STYLUS_ERASER
+            )
+            && x.is_finite()
+            && y.is_finite()
+        {
+            self.live_hover_cursor = Some(Point2::new(x, y));
+        } else {
+            self.live_hover_cursor = None;
+        }
         if kind == POINTER_CANCEL {
             self.hover_z = 0.0;
         } else {
@@ -11040,6 +11058,7 @@ impl CoreState {
         self.touch_mod_shift = false;
         self.touch_mod_alt = false;
         self.touch_mod_ctrl = false;
+        self.touch_eyedropper_oneshot = false;
     }
 
     pub fn set_touch_modifier(&mut self, modifier: TouchModifierKind, active: bool) {
@@ -11052,10 +11071,12 @@ impl CoreState {
                 self.touch_mod_shift = active;
                 if active && in_scene3d_orbit {
                     self.touch_mod_alt = false;
+                    self.touch_eyedropper_oneshot = false;
                 }
             }
             TouchModifierKind::Alt => {
                 self.touch_mod_alt = active;
+                self.touch_eyedropper_oneshot = false;
                 if active {
                     if self.active_tool == CanvasTool::VectorPen {
                         self.touch_mod_ctrl = false;
@@ -11069,14 +11090,64 @@ impl CoreState {
                 self.touch_mod_ctrl = active;
                 if active && self.active_tool == CanvasTool::VectorPen {
                     self.touch_mod_alt = false;
+                    self.touch_eyedropper_oneshot = false;
                 }
             }
         }
         self.active_doc_mut().mark_overlay_changed();
     }
 
+    /// Smart touch eyedropper action for Brush / Bucket / CurvePen / PerspectivePen:
+    /// - If single-shot eyedropper (or virtual Alt) is already armed, cancel it.
+    /// - If a live hover cursor (e.g. Apple Pencil hover) is currently inside the canvas,
+    ///   sample the color at that cursor immediately without changing tools.
+    /// - Otherwise arm single-shot eyedropper mode (virtual Alt) so the next canvas tap/drag
+    ///   samples a color and automatically disarms on pointer up.
+    pub fn touch_eyedropper_trigger(&mut self) {
+        if self.touch_eyedropper_oneshot || self.touch_mod_alt {
+            self.touch_mod_alt = false;
+            self.touch_eyedropper_oneshot = false;
+            self.active_doc_mut().mark_overlay_changed();
+            return;
+        }
+
+        if let Some(pos) = self.live_hover_cursor {
+            let doc = self.active_doc();
+            let doc_w = doc.width as f64;
+            let doc_h = doc.height as f64;
+            if pos.x.is_finite()
+                && pos.y.is_finite()
+                && pos.x >= 0.0
+                && pos.y >= 0.0
+                && pos.x < doc_w
+                && pos.y < doc_h
+                && self.sample_eyedropper_at(pos)
+            {
+                if self.actions.is_recording_active() {
+                    let ex = pos.x.round() as i64;
+                    let ey = pos.y.round() as i64;
+                    self.actions.record_command(
+                        "misarin.canvas_eyedropper",
+                        json!({ "x": ex, "y": ey }),
+                        None,
+                        "吸管采色",
+                        format!("取样坐标 ({ex}, {ey})"),
+                        vec![format!("坐标: ({ex}, {ey})")],
+                        false,
+                    );
+                }
+                self.active_doc_mut().mark_overlay_changed();
+                return;
+            }
+        }
+
+        self.touch_mod_alt = true;
+        self.touch_eyedropper_oneshot = true;
+        self.active_doc_mut().mark_overlay_changed();
+    }
+
     #[inline]
-    fn touch_assist_signature(&self) -> (usize, bool, bool, i64, usize, bool) {
+    fn touch_assist_signature(&self) -> (usize, bool, bool, i64, usize, bool, bool, bool, bool) {
         let doc = self.active_doc();
         (
             doc.polygon_selection_points.len(),
@@ -11085,6 +11156,9 @@ impl CoreState {
             doc.active_curve_point_count(),
             doc.vector_pen.anchor_count(),
             doc.vector_pen.closed,
+            self.touch_mod_shift,
+            self.touch_mod_alt,
+            self.touch_mod_ctrl,
         )
     }
 
@@ -15738,18 +15812,25 @@ impl CoreState {
                 true
             }
             CanvasTool::Eyedropper => {
-                if !cancelled && self.actions.is_recording_active() {
-                    let ex = pos.x.round() as i64;
-                    let ey = pos.y.round() as i64;
-                    self.actions.record_command(
-                        "misarin.canvas_eyedropper",
-                        json!({ "x": ex, "y": ey }),
-                        None,
-                        "吸管采色",
-                        format!("取样坐标 ({ex}, {ey})"),
-                        vec![format!("坐标: ({ex}, {ey})")],
-                        false,
-                    );
+                if !cancelled {
+                    if self.touch_eyedropper_oneshot {
+                        self.touch_eyedropper_oneshot = false;
+                        self.touch_mod_alt = false;
+                        self.active_doc_mut().mark_overlay_changed();
+                    }
+                    if self.actions.is_recording_active() {
+                        let ex = pos.x.round() as i64;
+                        let ey = pos.y.round() as i64;
+                        self.actions.record_command(
+                            "misarin.canvas_eyedropper",
+                            json!({ "x": ex, "y": ey }),
+                            None,
+                            "吸管采色",
+                            format!("取样坐标 ({ex}, {ey})"),
+                            vec![format!("坐标: ({ex}, {ey})")],
+                            false,
+                        );
+                    }
                 }
                 false
             }
@@ -16866,6 +16947,7 @@ impl CoreState {
                 self.hover_y = y;
                 self.hover_active = true;
                 self.last_hover_canvas_pos = Some(Point2::new(x, y));
+                self.live_hover_cursor = Some(Point2::new(x, y));
             }
             if hover_z.is_finite() {
                 self.hover_z = hover_z.clamp(0.0, 1.0);

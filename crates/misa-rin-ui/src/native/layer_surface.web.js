@@ -101,8 +101,6 @@ export function mount({ host, props, actions, effect, onCleanup }) {
   });
   button.addEventListener("pointercancel", cancelDrag);
   button.addEventListener("lostpointercapture", cancelDrag);
-  button.addEventListener("pointerenter", () => { button.style.background = "color-mix(in srgb, var(--bern-text-primary) 6%, transparent)"; });
-  button.addEventListener("pointerleave", () => { button.style.background = "transparent"; });
   button.addEventListener("click", (e) => {
     if (e.shiftKey || e.metaKey || e.ctrlKey || suppressClick) {
       suppressClick = false;

@@ -3911,8 +3911,10 @@ pub mod misarin {
         /// Toggle whether the eyedropper samples raw layer pixels ignoring blend modes,
         /// layer opacity, and clipping masks.
         #[idempotent]
-        fn set_eyedropper_ignore_layer_effects(&mut self, enabled: bool)
-        -> Result<(), CommandError>;
+        fn set_eyedropper_ignore_layer_effects(
+            &mut self,
+            enabled: bool,
+        ) -> Result<(), CommandError>;
         /// Set whether layer move crops pixels pushed outside canvas bounds.
         #[idempotent]
         fn set_layer_adjust_crop_outside(&mut self, crop: bool) -> Result<(), CommandError>;
@@ -4847,8 +4849,10 @@ pub mod misarin {
         fn set_autosave_cleanup_threshold(&mut self, threshold_mb: i64)
         -> Result<(), CommandError>;
         #[idempotent]
-        fn set_autosave_cleanup_threshold_track_pos(&mut self, pos: f64)
-        -> Result<(), CommandError>;
+        fn set_autosave_cleanup_threshold_track_pos(
+            &mut self,
+            pos: f64,
+        ) -> Result<(), CommandError>;
         #[idempotent]
         fn set_default_new_canvas(
             &mut self,

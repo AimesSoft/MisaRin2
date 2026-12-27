@@ -95,8 +95,8 @@ use crate::{
         CurvePenInteractiveState, EyedropperCancelSnapshot, LAYER_THUMB_CHECKER_CELL,
         LAYER_THUMB_MAX_SIDE, LayerOverflowBuffer, LiveDocument, LiveLayer, LiveReferenceCard,
         NAV_THUMB_CHECKER_CELL, NAV_THUMB_MAX_SIDE, PendingTouchAction, PerspectivePenPreview,
-        PressureSource, SelectionPreviewOverlay, ShapePreviewOverlay, blend_from_rin,
-        blend_to_rin, compute_filter_full_preview, default_spray_settings, expand_brush_dabs_with_symmetry,
+        PressureSource, SelectionPreviewOverlay, ShapePreviewOverlay, blend_from_rin, blend_to_rin,
+        compute_filter_full_preview, default_spray_settings, expand_brush_dabs_with_symmetry,
         expand_spray_particles_with_symmetry, expand_stamp_points_with_symmetry,
         filter_is_identity, perspective_guide_eq, render_fallback_thumbnail_from_raw,
         sample_argb_raw_nearest, sample_rgba_raw_nearest, sanitize_perspective_guide,
@@ -3552,12 +3552,12 @@ impl CoreState {
             }
         };
         let project_store = ProjectStore::new(project_root).unwrap_or_else(|_| {
-                #[cfg(not(target_family = "wasm"))]
-                let fallback = std::env::temp_dir().join("misarin2-projects");
-                #[cfg(target_family = "wasm")]
-                let fallback = PathBuf::from("misarin2-projects");
-                ProjectStore::new(fallback).expect("temp project store")
-            });
+            #[cfg(not(target_family = "wasm"))]
+            let fallback = std::env::temp_dir().join("misarin2-projects");
+            #[cfg(target_family = "wasm")]
+            let fallback = PathBuf::from("misarin2-projects");
+            ProjectStore::new(fallback).expect("temp project store")
+        });
 
         let init_locale: &'static str = match prefs.locale_override {
             Some(LocaleOverride::ZhCn) => "zh-Hans",
@@ -10578,12 +10578,7 @@ impl CoreState {
         filled
     }
 
-    fn execute_magic_wand_at(
-        &mut self,
-        pos: Point2,
-        additive: bool,
-        history_limit: usize,
-    ) -> bool {
+    fn execute_magic_wand_at(&mut self, pos: Point2, additive: bool, history_limit: usize) -> bool {
         let tol = self.prefs.magic_wand_tolerance as i32;
         let wx = pos.x.round() as i32;
         let wy = pos.y.round() as i32;
@@ -10682,8 +10677,7 @@ impl CoreState {
                     None => (pos, false),
                 };
                 if !valid {
-                    self.status_notice =
-                        "线段未对齐透视方向，请调整角度后再点击落笔".to_string();
+                    self.status_notice = "线段未对齐透视方向，请调整角度后再点击落笔".to_string();
                     let doc = self.active_doc_mut();
                     doc.perspective_pen_preview = Some(PerspectivePenPreview {
                         anchor,
@@ -10695,9 +10689,8 @@ impl CoreState {
                     return true;
                 }
                 // 2nd click valid: commit full perspective-aligned line and clear anchor.
-                let base_r =
-                    ((self.prefs.pen_stroke_width * 0.5) * pressure.clamp(0.05, 1.0)).max(0.5)
-                        as f32;
+                let base_r = ((self.prefs.pen_stroke_width * 0.5) * pressure.clamp(0.05, 1.0))
+                    .max(0.5) as f32;
                 let brush_tip = self.resolve_active_brush_tip();
                 let custom_mask = brush_tip.as_ref().map(|t| t.custom_mask.clone());
                 let masked_custom_mask = self.resolve_active_masked_brush_mask();
@@ -11275,12 +11268,7 @@ impl CoreState {
         true
     }
 
-    fn apply_text_interior_tap(
-        &mut self,
-        pos: Point2,
-        shift: bool,
-        enter_selecting: bool,
-    ) -> bool {
+    fn apply_text_interior_tap(&mut self, pos: Point2, shift: bool, enter_selecting: bool) -> bool {
         if !self.text_tool.session_active {
             return false;
         }
@@ -19712,7 +19700,9 @@ impl CoreState {
                 active_palette_is_builtin: active_palette.map(|c| c.is_builtin).unwrap_or(false),
                 active_palette_color_count: active_palette.map(|c| c.color_count).unwrap_or(0),
                 active_palette_swatches: cached_swatches.unwrap_or_else(|| {
-                    active_palette.map(|c| c.swatches.clone()).unwrap_or_default()
+                    active_palette
+                        .map(|c| c.swatches.clone())
+                        .unwrap_or_default()
                 }),
                 palette_revision: self.palette_revision,
                 palette_cards: localized_cards,
@@ -19817,7 +19807,9 @@ impl CoreState {
                     dark_tone: dark_tone_from_pref(self.appearance_tuning.dark_tone),
                     dark_brightness: (self.appearance_tuning.dark_brightness * 100.0).round()
                         / 100.0,
-                    dark_brightness_track_pos: (self.appearance_tuning.dark_brightness
+                    dark_brightness_track_pos: (self
+                        .appearance_tuning
+                        .dark_brightness
                         .clamp(0.0, 1.0)
                         * 254.0),
                     pressure_gamma_track_pos: (((self.prefs.stylus_pressure_curve - 0.25)
@@ -24472,7 +24464,10 @@ mod touch_cancel_and_commit_tests {
             assert!(!touch_evt(&mut core, POINTER_DOWN, 12.0, 32.0, 0, 30.0));
             assert!(touch_evt(&mut core, POINTER_UP, 12.0, 32.0, 0, 40.0));
             assert_eq!(
-                core.active_doc().perspective_pen_preview.as_ref().map(|p| p.anchor),
+                core.active_doc()
+                    .perspective_pen_preview
+                    .as_ref()
+                    .map(|p| p.anchor),
                 Some(Point2::new(12.0, 32.0))
             );
 
@@ -24481,7 +24476,10 @@ mod touch_cancel_and_commit_tests {
             let _ = touch_evt(&mut core, POINTER_MOVE, 26.0, 32.0, 0, 55.0);
             let _ = touch_evt(&mut core, POINTER_CANCEL, 26.0, 32.0, 0, 60.0);
             assert_eq!(
-                core.active_doc().perspective_pen_preview.as_ref().map(|p| p.anchor),
+                core.active_doc()
+                    .perspective_pen_preview
+                    .as_ref()
+                    .map(|p| p.anchor),
                 Some(Point2::new(12.0, 32.0))
             );
             assert_eq!(active_pixels(&core), before_px);
@@ -24539,7 +24537,10 @@ mod touch_cancel_and_commit_tests {
             assert!(core.active_doc().curve_pen_state.preview_points.is_empty());
             assert_eq!(core.active_doc().curve_pen_state.anchor, anchor1);
             assert_eq!(core.active_doc().curve_pen_state.last_commit_ms, commit_ms1);
-            assert_eq!(core.active_doc().curve_pen_state.last_commit_pos, commit_pos1);
+            assert_eq!(
+                core.active_doc().curve_pen_state.last_commit_pos,
+                commit_pos1
+            );
             assert_eq!(active_pixels(&core), after_first_px);
             assert_eq!(core.active_doc().undo_stack.len(), after_first_undo);
 
@@ -24664,13 +24665,36 @@ mod touch_cancel_and_commit_tests {
             assert!(!core.text_tool.session_active);
             let hit_pos = Point2::new(56.0, 58.0);
             if core.active_doc().hit_test_text_layer_any(hit_pos).is_some() {
-                assert!(!touch_evt(&mut core, POINTER_DOWN, hit_pos.x, hit_pos.y, 0, 110.0));
+                assert!(!touch_evt(
+                    &mut core,
+                    POINTER_DOWN,
+                    hit_pos.x,
+                    hit_pos.y,
+                    0,
+                    110.0
+                ));
                 assert!(!core.text_tool.session_active);
-                assert!(!touch_evt(&mut core, POINTER_CANCEL, hit_pos.x, hit_pos.y, 0, 120.0));
+                assert!(!touch_evt(
+                    &mut core,
+                    POINTER_CANCEL,
+                    hit_pos.x,
+                    hit_pos.y,
+                    0,
+                    120.0
+                ));
                 assert!(!core.text_tool.session_active);
 
-                assert!(!touch_evt(&mut core, POINTER_DOWN, hit_pos.x, hit_pos.y, 0, 130.0));
-                assert!(touch_evt(&mut core, POINTER_UP, hit_pos.x, hit_pos.y, 0, 140.0));
+                assert!(!touch_evt(
+                    &mut core,
+                    POINTER_DOWN,
+                    hit_pos.x,
+                    hit_pos.y,
+                    0,
+                    130.0
+                ));
+                assert!(touch_evt(
+                    &mut core, POINTER_UP, hit_pos.x, hit_pos.y, 0, 140.0
+                ));
                 assert!(core.text_tool.session_active);
                 assert_eq!(core.text_editor.pointer_mode, TextPointerMode::Idle);
             }
@@ -24695,14 +24719,26 @@ mod touch_cancel_and_commit_tests {
                 }
             }
             core.active_doc_mut().begin_free_transform().unwrap();
-            let ft_before = core.active_doc().free_transform.as_ref().unwrap().state.clone();
+            let ft_before = core
+                .active_doc()
+                .free_transform
+                .as_ref()
+                .unwrap()
+                .state
+                .clone();
             let corners_before = ft_before.corners();
             let px_before = active_pixels(&core);
 
             // Drag inside FreeTransform box then CANCEL -> full restoration.
             assert!(touch_evt(&mut core, POINTER_DOWN, 30.0, 30.0, 0, 10.0));
             assert!(touch_evt(&mut core, POINTER_MOVE, 45.0, 42.0, 0, 20.0));
-            let moved_t = core.active_doc().free_transform.as_ref().unwrap().state.translation;
+            let moved_t = core
+                .active_doc()
+                .free_transform
+                .as_ref()
+                .unwrap()
+                .state
+                .translation;
             assert!((moved_t.x - ft_before.translation.x).abs() > 10.0);
 
             assert!(touch_evt(&mut core, POINTER_CANCEL, 45.0, 42.0, 0, 30.0));
@@ -24738,9 +24774,23 @@ mod touch_cancel_and_commit_tests {
             let before_undo = core.active_doc().undo_stack.len();
 
             // Shift+touch DOWN -> CANCEL draws nothing and keeps anchor.
-            assert!(!touch_evt(&mut core, POINTER_DOWN, 40.0, 40.0, MOD_SHIFT, 10.0));
+            assert!(!touch_evt(
+                &mut core,
+                POINTER_DOWN,
+                40.0,
+                40.0,
+                MOD_SHIFT,
+                10.0
+            ));
             assert_eq!(active_pixels(&core), before_px);
-            assert!(!touch_evt(&mut core, POINTER_CANCEL, 40.0, 40.0, MOD_SHIFT, 20.0));
+            assert!(!touch_evt(
+                &mut core,
+                POINTER_CANCEL,
+                40.0,
+                40.0,
+                MOD_SHIFT,
+                20.0
+            ));
             assert_eq!(active_pixels(&core), before_px);
             assert_eq!(
                 core.active_doc().last_brush_anchor,
@@ -24749,8 +24799,17 @@ mod touch_cancel_and_commit_tests {
             assert_eq!(core.active_doc().undo_stack.len(), before_undo);
 
             // Shift+touch DOWN -> UP draws the straight line.
-            assert!(!touch_evt(&mut core, POINTER_DOWN, 40.0, 40.0, MOD_SHIFT, 30.0));
-            assert!(touch_evt(&mut core, POINTER_UP, 40.0, 40.0, MOD_SHIFT, 40.0));
+            assert!(!touch_evt(
+                &mut core,
+                POINTER_DOWN,
+                40.0,
+                40.0,
+                MOD_SHIFT,
+                30.0
+            ));
+            assert!(touch_evt(
+                &mut core, POINTER_UP, 40.0, 40.0, MOD_SHIFT, 40.0
+            ));
             assert_ne!(active_pixels(&core), before_px);
             assert_eq!(
                 core.active_doc().last_brush_anchor,

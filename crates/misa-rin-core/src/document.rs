@@ -12847,8 +12847,7 @@ mod tests {
             white_rgba[off_d + 3] = 255;
         }
 
-        let (nw, nh, nav_white) =
-            sample_rgba_raw_nearest(&white_rgba, w, h, NAV_THUMB_MAX_SIDE);
+        let (nw, nh, nav_white) = sample_rgba_raw_nearest(&white_rgba, w, h, NAV_THUMB_MAX_SIDE);
         assert_eq!((nw, nh), (512, 512));
         let mapped_y = horiz_y / 4;
         for x in 0..nw as usize {
@@ -12884,8 +12883,7 @@ mod tests {
             trans_argb[x * w as usize + x] = 0xFFFF0000;
         }
 
-        let (tnw, tnh, nav_trans) =
-            sample_rgba_raw_nearest(&trans_rgba, w, h, NAV_THUMB_MAX_SIDE);
+        let (tnw, tnh, nav_trans) = sample_rgba_raw_nearest(&trans_rgba, w, h, NAV_THUMB_MAX_SIDE);
         assert_eq!((tnw, tnh), (512, 512));
         for x in 0..tnw as usize {
             let off_h = (mapped_y * tnw as usize + x) * 4;

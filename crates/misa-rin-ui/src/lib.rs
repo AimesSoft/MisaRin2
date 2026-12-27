@@ -124,6 +124,17 @@ style! {
         background: surface.raised,
         corner: 0,
     }
+    Stack.layer_tree_row {
+        background: surface.raised,
+        corner: 0,
+    }
+    Stack.layer_tree_row_hover {
+        corner: 2,
+        hover: background(fill.subtle),
+    }
+    Stack.layer_tree_row_selected_fg {
+        foreground: selection.on_container,
+    }
     Stack.layer_row_active {
         background: fill.strong,
         corner: 2,

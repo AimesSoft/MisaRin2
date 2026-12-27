@@ -190,11 +190,6 @@ struct OverlayFingerprint {
     doc_overlay_rev: u64,
     active_tool: CanvasTool,
     dark_brightness_bits: u64,
-    view_zoom_bits: u64,
-    view_pan_x_bits: u64,
-    view_pan_y_bits: u64,
-    view_rotation_deg_bits: u64,
-    view_flags: u8,
     hover_active: bool,
     hover_x_bits: u64,
     hover_y_bits: u64,
@@ -240,10 +235,6 @@ struct OverlayFingerprint {
 impl OverlayFingerprint {
     fn capture(core: &CoreState) -> Self {
         let doc = core.active_doc();
-        let view_flags = u8::from(doc.pixel_grid_visible)
-            | (u8::from(doc.black_white_preview) << 1)
-            | (u8::from(doc.mirror_preview) << 2)
-            | (u8::from(doc.tile_preview) << 3);
         let cursor_diam_bits = core.visible_brush_diameter().map_or(0, f64::to_bits);
         let persp_mode = match doc.perspective.mode {
             misa_rin_creative::PerspectiveGuideMode::Off => 0,
@@ -273,11 +264,6 @@ impl OverlayFingerprint {
             doc_overlay_rev: doc.overlay_revision,
             active_tool: core.active_tool.clone(),
             dark_brightness_bits: core.appearance_tuning.dark_brightness.to_bits(),
-            view_zoom_bits: doc.view_zoom.to_bits(),
-            view_pan_x_bits: doc.view_pan_x.to_bits(),
-            view_pan_y_bits: doc.view_pan_y.to_bits(),
-            view_rotation_deg_bits: doc.view_rotation_deg.to_bits(),
-            view_flags,
             hover_active: core.hover_active,
             hover_x_bits: core.hover_x.to_bits(),
             hover_y_bits: core.hover_y.to_bits(),
@@ -381,7 +367,8 @@ impl ViewportFingerprint {
             | (u8::from(doc.black_white_preview) << 2)
             | (u8::from(core.has_active_overlay()) << 3)
             | (u8::from(core.is_spraying()) << 4)
-            | (u8::from(core.prefs.show_fps_overlay) << 5);
+            | (u8::from(core.prefs.show_fps_overlay) << 5)
+            | (u8::from(doc.tile_preview) << 6);
         Self {
             doc_width: doc.width,
             doc_height: doc.height,
@@ -6195,7 +6182,6 @@ impl misarin::Commands for MisaRinEngine {
             doc.view_pan_x = (doc.view_pan_x * ratio).clamp(-1e6, 1e6);
             doc.view_pan_y = (doc.view_pan_y * ratio).clamp(-1e6, 1e6);
             doc.view_user_adjusted = true;
-            doc.overlay_revision = doc.overlay_revision.saturating_add(1);
             Ok(())
         })
     }
@@ -6214,7 +6200,6 @@ impl misarin::Commands for MisaRinEngine {
             doc.view_pan_x = (doc.view_pan_x * ratio).clamp(-1e6, 1e6);
             doc.view_pan_y = (doc.view_pan_y * ratio).clamp(-1e6, 1e6);
             doc.view_user_adjusted = true;
-            doc.overlay_revision = doc.overlay_revision.saturating_add(1);
             Ok(())
         })
     }
@@ -6229,7 +6214,6 @@ impl misarin::Commands for MisaRinEngine {
                 doc.view_pan_y = pan_y.clamp(-1e6, 1e6);
             }
             doc.view_user_adjusted = true;
-            doc.overlay_revision = doc.overlay_revision.saturating_add(1);
             Ok(())
         })
     }
@@ -6241,7 +6225,6 @@ impl misarin::Commands for MisaRinEngine {
                 doc.view_rotation_deg = rotation_deg.clamp(-180.0, 180.0);
             }
             doc.view_user_adjusted = true;
-            doc.overlay_revision = doc.overlay_revision.saturating_add(1);
             Ok(())
         })
     }
@@ -6254,7 +6237,6 @@ impl misarin::Commands for MisaRinEngine {
             doc.view_pan_y = 0.0;
             doc.view_rotation_deg = 0.0;
             doc.view_user_adjusted = true;
-            doc.overlay_revision = doc.overlay_revision.saturating_add(1);
             Ok(())
         })
     }

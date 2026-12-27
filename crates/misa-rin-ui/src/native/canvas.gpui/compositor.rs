@@ -2,19 +2,10 @@ use bern_gpui::gpui;
 use misa_rin_core::native_bridge;
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 /// Maximum pixel dimension along either axis for the CPU viewport composite
 /// `RenderImage`, keeping memory bounded and pan/zoom/brush redraws fluid.
 const MAX_COMPOSITE_DIM: u32 = 2048;
-
-/// Maximum edge of the single low-resolution interactive preview frame drawn
-/// while a zoom gesture is in flight. Full-quality tiles are rebuilt once the
-/// gesture settles.
-const MAX_PREVIEW_DIM: u32 = 384;
-
-/// Quiet period after the last zoom change before rebuilding full-quality tiles.
-pub(super) const ZOOM_PREVIEW_SETTLE_DELAY: Duration = Duration::from_millis(120);
 
 /// Maximum mip level for box-filtered downscaling (`2^5 = 32x` reduction).
 const MAX_MIP_LEVEL: usize = 5;
@@ -920,42 +911,6 @@ struct ViewportBaseKey {
     paper_border_rgb: u32,
 }
 
-impl ViewportBaseKey {
-    /// True when two view snapshots differ only in zoom level. Zoom-only edits
-    /// can be previewed by scaling a cheap low-resolution frame instead of
-    /// dropping and re-rasterizing every full-resolution viewport tile.
-    fn same_except_zoom(&self, other: &Self) -> bool {
-        self.out_w == other.out_w
-            && self.out_h == other.out_h
-            && self.paint_w_bits == other.paint_w_bits
-            && self.paint_h_bits == other.paint_h_bits
-            && self.canvas_w == other.canvas_w
-            && self.canvas_h == other.canvas_h
-            && self.has_pixels == other.has_pixels
-            && self.rot_bits == other.rot_bits
-            && self.show_pixel_grid == other.show_pixel_grid
-            && self.filter_mode == other.filter_mode
-            && self.is_dark == other.is_dark
-            && self.backdrop_rgb == other.backdrop_rgb
-            && self.paper_border_rgb == other.paper_border_rgb
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct PreviewRenderKey {
-    base: ViewportBaseKey,
-    pan_x_bits: u64,
-    pan_y_bits: u64,
-    pixel_rev: u64,
-}
-
-struct PreviewFrame {
-    key: PreviewRenderKey,
-    image: Arc<gpui::RenderImage>,
-    width: f32,
-    height: f32,
-}
-
 #[derive(Clone, Copy)]
 pub(super) struct CompositeParams {
     pub(super) paint_w: f64,
@@ -981,6 +936,50 @@ pub(super) struct PaintTile {
     pub(super) w: f32,
     pub(super) h: f32,
     pub(super) image: Arc<gpui::RenderImage>,
+}
+
+/// GPU source-space canvas frame. All zoom/pan scaling happens in GPUI's
+/// shader from cached mip-level source textures, so pure zoom frames do no CPU
+/// rasterization and no texture uploads.
+pub(super) struct GpuFrame {
+    pub(super) image: Arc<gpui::RenderImage>,
+    pub(super) nearest: bool,
+    pub(super) x: f32,
+    pub(super) y: f32,
+    pub(super) w: f32,
+    pub(super) h: f32,
+    pub(super) backdrop_rgb: u32,
+    pub(super) paper_border_rgb: u32,
+    pub(super) is_dark: bool,
+}
+
+pub(super) enum CanvasFrame {
+    Cpu(Vec<PaintTile>),
+    Gpu(GpuFrame),
+}
+
+#[derive(Default)]
+struct GpuCanvasCache {
+    width: u32,
+    height: u32,
+    rev: u64,
+    checked: bool,
+    opaque: bool,
+    /// Upper bound learned when the GPU atlas rejects an oversized texture;
+    /// dimensions `>= rejected_max_dim` fall back directly to tiled CPU output.
+    rejected_max_dim: Option<u32>,
+    levels: [Option<Arc<gpui::RenderImage>>; MAX_MIP_LEVEL + 1],
+}
+
+fn choose_gpu_mip_level(tier: u8, effective_scale: f64, width: u32, height: u32) -> usize {
+    if tier == 0 || width < 2 || height < 2 {
+        return 0;
+    }
+    if tier == 2 && effective_scale > 0.0 && effective_scale < 1.0 {
+        let lod = -effective_scale.log2();
+        return (lod.round().max(0.0) as usize).min(MAX_MIP_LEVEL);
+    }
+    0
 }
 
 /// Visible local output tile range for a pan-independent tile cache. The
@@ -1077,13 +1076,7 @@ pub(super) struct ViewportCompositor {
     base_key: Option<ViewportBaseKey>,
     tiles: BTreeMap<(i64, i64), CachedTile>,
     generation: u64,
-    /// Last view configuration requested by the canvas, including zoom-only
-    /// changes that are currently previewed without touching the tile cache.
-    requested_key: Option<ViewportBaseKey>,
-    preview_active: bool,
-    preview_deadline: Option<Instant>,
-    preview: Option<PreviewFrame>,
-    preview_source_dirty: bool,
+    gpu: GpuCanvasCache,
 }
 
 impl ViewportCompositor {
@@ -1092,11 +1085,7 @@ impl ViewportCompositor {
             base_key: None,
             tiles: BTreeMap::new(),
             generation: 0,
-            requested_key: None,
-            preview_active: false,
-            preview_deadline: None,
-            preview: None,
-            preview_source_dirty: false,
+            gpu: GpuCanvasCache::default(),
         }
     }
 
@@ -1106,48 +1095,179 @@ impl ViewportCompositor {
         }
     }
 
-    fn drop_preview(&mut self, window: &mut gpui::Window) {
-        if let Some(frame) = self.preview.take() {
-            let _ = window.drop_image(frame.image);
+    fn drop_gpu_levels(&mut self, window: &mut gpui::Window) {
+        for slot in &mut self.gpu.levels {
+            if let Some(image) = slot.take() {
+                let _ = window.drop_image(image);
+            }
         }
     }
 
-    fn render_preview_frame(
-        source: &mut SourceCanvasCache,
+    /// Record a GPU atlas allocation failure for `dim` and release cached GPU
+    /// textures so subsequent frames fall back cleanly to tiled CPU output.
+    pub(super) fn mark_gpu_upload_failed(&mut self, dim: u32, window: &mut gpui::Window) {
+        self.drop_gpu_levels(window);
+        self.gpu.opaque = false;
+        self.gpu.rejected_max_dim = Some(match self.gpu.rejected_max_dim {
+            Some(prev) => prev.min(dim),
+            None => dim,
+        });
+    }
+
+    fn viewport_base_key(
+        source: &SourceCanvasCache,
         p: &CompositeParams,
-        key: PreviewRenderKey,
-    ) -> Option<PreviewFrame> {
+    ) -> Option<ViewportBaseKey> {
         if p.paint_w < 1.0 || p.paint_h < 1.0 {
             return None;
         }
-        let longest = p.paint_w.max(p.paint_h);
-        let scale = (MAX_PREVIEW_DIM as f64 / longest).min(1.0);
-        let pw = (p.paint_w * scale)
-            .round()
-            .clamp(1.0, MAX_PREVIEW_DIM as f64) as u32;
-        let ph = (p.paint_h * scale)
-            .round()
-            .clamp(1.0, MAX_PREVIEW_DIM as f64) as u32;
-        let mut buf = vec![0u8; (pw as usize) * (ph as usize) * 4];
-        Self::render_tile_region(
-            source,
-            p,
-            pw,
-            ph,
-            0,
-            0,
-            pw,
-            ph,
-            &mut buf,
-            (0, 0, pw, ph),
-            true,
-        );
-        let image = bern_gpui::bgra_render_image(pw, ph, buf)?;
-        Some(PreviewFrame {
-            key,
+        let (out_w, out_h) = composite_output_dimensions(p.paint_w, p.paint_h, p.scale_factor);
+        let z = p.zoom.max(0.05);
+        Some(ViewportBaseKey {
+            out_w,
+            out_h,
+            paint_w_bits: p.paint_w.to_bits(),
+            paint_h_bits: p.paint_h.to_bits(),
+            canvas_w: p.canvas_w.max(1),
+            canvas_h: p.canvas_h.max(1),
+            has_pixels: source.has_pixels,
+            zoom_bits: z.to_bits(),
+            rot_bits: p.rotation_deg.to_bits(),
+            show_pixel_grid: p.show_pixel_grid,
+            filter_mode: p.filter_mode,
+            is_dark: p.is_dark,
+            backdrop_rgb: p.backdrop_rgb,
+            paper_border_rgb: p.paper_border_rgb,
+        })
+    }
+
+    /// Build a full-quality canvas frame. Opaque, unrotated, non-grid views use
+    /// lazily cached source-space mip textures drawn by the GPU (zoom/pan only
+    /// changes sprite bounds). Other views fall back to the tiled CPU compositor.
+    pub(super) fn render_frame(
+        &mut self,
+        source: &mut SourceCanvasCache,
+        p: &CompositeParams,
+        allow_gpu: bool,
+        window: &mut gpui::Window,
+    ) -> CanvasFrame {
+        let dirty = source.take_dirty();
+        let max_dim = p
+            .canvas_w
+            .max(p.canvas_h)
+            .max(source.width.max(source.height));
+        let under_rejected_limit = self
+            .gpu
+            .rejected_max_dim
+            .is_none_or(|limit| max_dim < limit);
+        // When warm CPU tiles already exist for the exact same view (e.g.
+        // pointer-up right after a brush stroke or live filter preview at fixed
+        // zoom), incrementally update only the dirty tiles instead of scanning
+        // and uploading the full canvas only to drop the warm CPU tile cache.
+        let keep_warm_cpu_tiles = dirty.is_some()
+            && !self.tiles.is_empty()
+            && Self::viewport_base_key(source, p) == self.base_key;
+        let large_enough = p.paint_w >= 1.0 && p.paint_h >= 1.0;
+        let gpu_eligible = allow_gpu
+            && !keep_warm_cpu_tiles
+            && under_rejected_limit
+            && large_enough
+            && p.rotation_deg.abs() < 1e-6
+            && !(p.show_pixel_grid && p.zoom.max(0.05) >= 4.0)
+            && p.canvas_w > 0
+            && p.canvas_h > 0
+            && p.canvas_w <= 8192
+            && p.canvas_h <= 8192
+            && source.has_pixels
+            && source.width > 0
+            && source.height > 0
+            && source.width <= 8192
+            && source.height <= 8192;
+        if gpu_eligible {
+            let effective_scale = p.zoom.max(0.05) * p.scale_factor.max(1.0);
+            let tier = resolve_canvas_filter_tier(
+                p.filter_mode,
+                effective_scale,
+                p.canvas_w,
+                p.canvas_h,
+                p.rotation_deg,
+            );
+            if let Some(frame) = self.ensure_gpu_frame(source, p, effective_scale, tier, window) {
+                if dirty.is_some() {
+                    // Source pixels changed while the CPU tile cache was
+                    // bypassed; force a full rebuild if it is used again.
+                    self.base_key = None;
+                    self.drop_all_tiles(window);
+                }
+                return CanvasFrame::Gpu(frame);
+            }
+        }
+        CanvasFrame::Cpu(self.ensure_tiles_with_dirty(source, p, window, dirty))
+    }
+
+    fn ensure_gpu_frame(
+        &mut self,
+        source: &mut SourceCanvasCache,
+        p: &CompositeParams,
+        effective_scale: f64,
+        tier: u8,
+        window: &mut gpui::Window,
+    ) -> Option<GpuFrame> {
+        let rev = source.last_pixel_rev;
+        let dims_changed = self.gpu.width != source.width || self.gpu.height != source.height;
+        if !self.gpu.checked || self.gpu.rev != rev || dims_changed {
+            self.drop_gpu_levels(window);
+            self.gpu.width = source.width;
+            self.gpu.height = source.height;
+            self.gpu.rev = rev;
+            self.gpu.checked = true;
+            let opaque = source.bgra_premul.chunks_exact(4).all(|px| px[3] == 255);
+            self.gpu.opaque = opaque;
+            if !opaque {
+                return None;
+            }
+        }
+        if !self.gpu.opaque {
+            return None;
+        }
+        let level = choose_gpu_mip_level(tier, effective_scale, source.width, source.height);
+        if self.gpu.levels[level].is_none() {
+            let built = if level == 0 {
+                Some((source.width, source.height, source.bgra_premul.clone()))
+            } else {
+                source
+                    .ensure_mip_level(level)
+                    .map(|(w, h, bytes)| (w, h, bytes.to_vec()))
+            };
+            let Some((w, h, bytes)) = built else {
+                self.drop_gpu_levels(window);
+                self.gpu.opaque = false;
+                return None;
+            };
+            let Some(image) = bern_gpui::bgra_render_image(w, h, bytes) else {
+                self.drop_gpu_levels(window);
+                self.gpu.opaque = false;
+                return None;
+            };
+            self.gpu.levels[level] = Some(image);
+        }
+        let image = self.gpu.levels[level].clone()?;
+        let nearest = tier == 0;
+        let z = p.zoom.max(0.05);
+        let w = p.canvas_w as f64 * z;
+        let h = p.canvas_h as f64 * z;
+        let x = p.paint_w * 0.5 + p.pan_x - w * 0.5;
+        let y = p.paint_h * 0.5 + p.pan_y - h * 0.5;
+        Some(GpuFrame {
             image,
-            width: p.paint_w as f32,
-            height: p.paint_h as f32,
+            nearest,
+            x: x as f32,
+            y: y as f32,
+            w: w as f32,
+            h: h as f32,
+            backdrop_rgb: p.backdrop_rgb,
+            paper_border_rgb: p.paper_border_rgb,
+            is_dark: p.is_dark,
         })
     }
 
@@ -1156,6 +1276,17 @@ impl ViewportCompositor {
         source: &mut SourceCanvasCache,
         p: &CompositeParams,
         window: &mut gpui::Window,
+    ) -> Vec<PaintTile> {
+        let dirty = source.take_dirty();
+        self.ensure_tiles_with_dirty(source, p, window, dirty)
+    }
+
+    fn ensure_tiles_with_dirty(
+        &mut self,
+        source: &mut SourceCanvasCache,
+        p: &CompositeParams,
+        window: &mut gpui::Window,
+        dirty: Option<(Option<(u32, u32, u32, u32)>, bool)>,
     ) -> Vec<PaintTile> {
         if p.paint_w < 1.0 || p.paint_h < 1.0 {
             return Vec::new();
@@ -1185,94 +1316,7 @@ impl ViewportCompositor {
             paper_border_rgb: p.paper_border_rgb,
         };
 
-        let dirty = source.take_dirty();
-        let now = Instant::now();
-        let requested_changed = self.requested_key != Some(base_key);
-        if requested_changed {
-            let previous = self.requested_key;
-            self.requested_key = Some(base_key);
-            if self.base_key == Some(base_key) {
-                // Returned exactly to the cached full-resolution view (e.g.
-                // dragged the slider back). Reuse its tiles unless the source
-                // changed while the preview was active.
-                self.drop_preview(window);
-                self.preview_active = false;
-                self.preview_deadline = None;
-                if self.preview_source_dirty || dirty.is_some() {
-                    self.drop_all_tiles(window);
-                }
-                self.preview_source_dirty = false;
-            } else if previous.is_some_and(|prev| prev.same_except_zoom(&base_key))
-                && self
-                    .base_key
-                    .is_some_and(|cached| cached.same_except_zoom(&base_key))
-            {
-                // Zoom-only change: keep the last full-resolution tile cache
-                // intact and present a single low-resolution interactive frame
-                // that is refreshed once the gesture settles.
-                self.preview_active = true;
-                self.preview_deadline = Some(now + ZOOM_PREVIEW_SETTLE_DELAY);
-                if dirty.is_some() {
-                    self.preview_source_dirty = true;
-                    self.drop_preview(window);
-                }
-            } else {
-                // Rotation, viewport size, colours, filter mode, etc. changed:
-                // rebuild full-quality tiles immediately as before.
-                self.drop_preview(window);
-                self.preview_active = false;
-                self.preview_deadline = None;
-                self.preview_source_dirty = false;
-                self.drop_all_tiles(window);
-                self.base_key = Some(base_key);
-            }
-        } else if self.preview_active {
-            if dirty.is_some() {
-                self.preview_source_dirty = true;
-                self.drop_preview(window);
-            }
-            if self
-                .preview_deadline
-                .is_some_and(|deadline| now >= deadline)
-            {
-                self.drop_preview(window);
-                self.preview_active = false;
-                self.preview_deadline = None;
-                self.preview_source_dirty = false;
-                self.drop_all_tiles(window);
-                self.base_key = Some(base_key);
-            }
-        }
-
-        if self.preview_active {
-            let preview_key = PreviewRenderKey {
-                base: base_key,
-                pan_x_bits: p.pan_x.to_bits(),
-                pan_y_bits: p.pan_y.to_bits(),
-                pixel_rev: source.last_pixel_rev,
-            };
-            if self.preview.as_ref().map(|frame| frame.key) != Some(preview_key) {
-                self.drop_preview(window);
-                if let Some(frame) = Self::render_preview_frame(source, p, preview_key) {
-                    self.preview = Some(frame);
-                }
-            }
-            if let Some(frame) = self.preview.as_ref() {
-                return vec![PaintTile {
-                    x: 0.0,
-                    y: 0.0,
-                    w: frame.width,
-                    h: frame.height,
-                    image: Arc::clone(&frame.image),
-                }];
-            }
-            // Preview allocation failed; fall back to a full-quality rebuild.
-            self.preview_active = false;
-            self.preview_deadline = None;
-            self.preview_source_dirty = false;
-            self.drop_all_tiles(window);
-            self.base_key = Some(base_key);
-        }
+        Self::prepare_mip_levels(source, &local_p, out_w, out_h);
 
         if self.base_key != Some(base_key) {
             self.drop_all_tiles(window);
@@ -1304,7 +1348,7 @@ impl ViewportCompositor {
                             (ix1 - ix0) as u32,
                             (iy1 - iy0) as u32,
                         );
-                        Self::render_tile_region(
+                        Self::render_tile_region_shared(
                             source,
                             &local_p,
                             out_w,
@@ -1339,27 +1383,17 @@ impl ViewportCompositor {
         self.generation = self.generation.wrapping_add(1);
         let generation = self.generation;
 
+        let mut missing = Vec::new();
         for row in row0..=row1 {
             for col in col0..=col1 {
-                if self.tiles.contains_key(&(col, row)) {
-                    continue;
+                if !self.tiles.contains_key(&(col, row)) {
+                    missing.push((col, row));
                 }
-                let tx0 = col * TILE_SIZE as i64;
-                let ty0 = row * TILE_SIZE as i64;
-                let mut buf = vec![0u8; (TILE_SIZE * TILE_SIZE * 4) as usize];
-                Self::render_tile_region(
-                    source,
-                    &local_p,
-                    out_w,
-                    out_h,
-                    tx0,
-                    ty0,
-                    TILE_SIZE,
-                    TILE_SIZE,
-                    &mut buf,
-                    (0, 0, TILE_SIZE, TILE_SIZE),
-                    true,
-                );
+            }
+        }
+        if !missing.is_empty() {
+            let rendered = Self::render_missing_tiles(source, &local_p, out_w, out_h, &missing);
+            for (col, row, buf) in rendered {
                 let Some(image) = bern_gpui::bgra_render_image(TILE_SIZE, TILE_SIZE, buf.clone())
                 else {
                     self.base_key = None;
@@ -1418,8 +1452,131 @@ impl ViewportCompositor {
     }
 
     #[allow(clippy::too_many_arguments)]
+    fn render_missing_tile(
+        source: &SourceCanvasCache,
+        p: &CompositeParams,
+        out_w: u32,
+        out_h: u32,
+        col: i64,
+        row: i64,
+    ) -> (i64, i64, Vec<u8>) {
+        let tx0 = col * TILE_SIZE as i64;
+        let ty0 = row * TILE_SIZE as i64;
+        let mut buf = vec![0u8; (TILE_SIZE * TILE_SIZE * 4) as usize];
+        Self::render_tile_region_shared(
+            source,
+            p,
+            out_w,
+            out_h,
+            tx0,
+            ty0,
+            TILE_SIZE,
+            TILE_SIZE,
+            &mut buf,
+            (0, 0, TILE_SIZE, TILE_SIZE),
+            true,
+        );
+        (col, row, buf)
+    }
+
+    fn render_missing_tiles(
+        source: &SourceCanvasCache,
+        p: &CompositeParams,
+        out_w: u32,
+        out_h: u32,
+        missing: &[(i64, i64)],
+    ) -> Vec<(i64, i64, Vec<u8>)> {
+        let workers = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1)
+            .min(missing.len())
+            .min(16)
+            .max(1);
+        if workers <= 1 {
+            return missing
+                .iter()
+                .map(|&(col, row)| Self::render_missing_tile(source, p, out_w, out_h, col, row))
+                .collect();
+        }
+
+        let chunk_size = missing.len().div_ceil(workers);
+        let mut slots: Vec<Option<(i64, i64, Vec<u8>)>> =
+            (0..missing.len()).map(|_| None).collect();
+        std::thread::scope(|scope| {
+            for (tiles, slot_chunk) in missing.chunks(chunk_size).zip(slots.chunks_mut(chunk_size))
+            {
+                scope.spawn(move || {
+                    for (&(col, row), slot) in tiles.iter().zip(slot_chunk.iter_mut()) {
+                        *slot = Some(Self::render_missing_tile(source, p, out_w, out_h, col, row));
+                    }
+                });
+            }
+        });
+        slots.into_iter().flatten().collect()
+    }
+
+    fn prepare_mip_levels(
+        source: &mut SourceCanvasCache,
+        p: &CompositeParams,
+        out_w: u32,
+        out_h: u32,
+    ) {
+        if !source.has_pixels || p.paint_w < 1.0 || p.paint_h < 1.0 {
+            return;
+        }
+        let z = p.zoom.max(0.05);
+        let dpr_x = out_w as f64 / p.paint_w.max(1.0);
+        let dpr_y = out_h as f64 / p.paint_h.max(1.0);
+        let effective_scale = z * dpr_x.max(dpr_y);
+        let tier = resolve_canvas_filter_tier(
+            p.filter_mode,
+            effective_scale,
+            p.canvas_w.max(1),
+            p.canvas_h.max(1),
+            p.rotation_deg,
+        );
+        if tier == 2 && effective_scale > 0.0 && effective_scale < 1.0 {
+            let candidate = resolve_mip_sample_plan(effective_scale);
+            let needed = candidate.secondary_level.unwrap_or(candidate.primary_level);
+            if needed > 0 {
+                let _ = source.ensure_mip_level(needed);
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn render_tile_region(
         source: &mut SourceCanvasCache,
+        p: &CompositeParams,
+        out_w: u32,
+        out_h: u32,
+        tx: i64,
+        ty: i64,
+        tw: u32,
+        th: u32,
+        buf: &mut [u8],
+        region: (u32, u32, u32, u32),
+        fill_backdrop: bool,
+    ) {
+        Self::prepare_mip_levels(source, p, out_w, out_h);
+        Self::render_tile_region_shared(
+            source,
+            p,
+            out_w,
+            out_h,
+            tx,
+            ty,
+            tw,
+            th,
+            buf,
+            region,
+            fill_backdrop,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_tile_region_shared(
+        source: &SourceCanvasCache,
         p: &CompositeParams,
         out_w: u32,
         out_h: u32,
@@ -1537,7 +1694,7 @@ impl ViewportCompositor {
         if tier == 2 && source.has_pixels && effective_scale > 0.0 && effective_scale < 1.0 {
             let candidate = resolve_mip_sample_plan(effective_scale);
             let needed = candidate.secondary_level.unwrap_or(candidate.primary_level);
-            if needed == 0 || source.ensure_mip_level(needed).is_some() {
+            if needed == 0 || source.mips.len() >= needed {
                 plan = candidate;
             }
         }
@@ -1577,6 +1734,15 @@ impl ViewportCompositor {
         let start_ly = (y0 as f64 + 0.5) * inv_dpr_y - center_y;
         let mut row_cx = (start_lx * rot_cos + start_ly * rot_sin) * inv_z + half_cw;
         let mut row_cy = (-start_lx * rot_sin + start_ly * rot_cos) * inv_z + half_ch;
+        let checker_at = |x: f64, y: f64| -> [u8; 3] {
+            let cell_x = (x * inv_tile_c).floor() as i32;
+            let cell_y = (y * inv_tile_c).floor() as i32;
+            if ((cell_x + cell_y) & 1) == 0 {
+                checker_a
+            } else {
+                checker_b
+            }
+        };
 
         for by in y0..y1 {
             let mut cx = row_cx;
@@ -1608,15 +1774,6 @@ impl ViewportCompositor {
                         col[2] = ((col[2] as u32 * shadow_keep2) >> 8) as u8;
                     }
                 } else {
-                    // Checkerboard
-                    let cell_x = (cx * inv_tile_c).floor() as i32;
-                    let cell_y = (cy * inv_tile_c).floor() as i32;
-                    let chk = if ((cell_x + cell_y) & 1) == 0 {
-                        checker_a
-                    } else {
-                        checker_b
-                    };
-
                     if let Some(primary) = primary.as_ref() {
                         let (sb, sg, sr, sa) = if use_bilinear {
                             let (b0, g0, r0, a0) = primary.sample_bilinear(cx, cy);
@@ -1639,15 +1796,16 @@ impl ViewportCompositor {
                         if sa >= 255 {
                             col = [sb.min(255) as u8, sg.min(255) as u8, sr.min(255) as u8];
                         } else if sa == 0 {
-                            col = chk;
+                            col = checker_at(cx, cy);
                         } else {
+                            let chk = checker_at(cx, cy);
                             let inv_a = 255 - sa;
                             col[0] = (((chk[0] as u32 * inv_a + 127) / 255) + sb).min(255) as u8;
                             col[1] = (((chk[1] as u32 * inv_a + 127) / 255) + sg).min(255) as u8;
                             col[2] = (((chk[2] as u32 * inv_a + 127) / 255) + sr).min(255) as u8;
                         }
                     } else {
-                        col = chk;
+                        col = checker_at(cx, cy);
                     }
 
                     // 1-physical-pixel grid when zoomed >= 4x

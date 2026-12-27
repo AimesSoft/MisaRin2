@@ -104,3 +104,26 @@ opt-level = 3
 
 [profile.release.package.gpui-pre-wgpu]
 opt-level = 3
+
+# The generated md3e application crate embeds this crate's native UI,
+# canvas compositor, and interaction handlers; optimize it for speed.
+[profile.release.package.bern-app-misarin2]
+opt-level = 3
+
+[profile.release.package.bern-gpui]
+opt-level = 3
+
+[profile.release.package.bern-gpui-md3e]
+opt-level = 3
+
+[profile.release.package.gpui-base]
+opt-level = 3
+
+[profile.release.package.gpui-component]
+opt-level = 3
+
+[profile.release.package.gpui-kit]
+opt-level = 3
+
+[profile.release.package.gpui-kit-material]
+opt-level = 3

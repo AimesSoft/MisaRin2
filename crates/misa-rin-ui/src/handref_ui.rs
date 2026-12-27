@@ -18,7 +18,7 @@ use misa_rin_protocol::misarin::{
 #[component]
 pub fn handref_studio_modal(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
     ui! {
-        Modal(width: 1060, height: 700, cover: compact) {
+        Modal(width: 1060, height: 700) {
             Stack(variant: modal_surface) {
                 if let Some(src) = draft.handref_photo_file {
                     Watch(value: draft.handref_photo_pick_trigger) => app.host3d_handref_fit_photo_path(src.url)

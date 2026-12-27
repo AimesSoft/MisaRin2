@@ -15,7 +15,7 @@ use misa_rin_protocol::misarin::{
 #[component]
 pub fn anime_pose_studio_modal(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
     ui! {
-        Modal(width: 1020, height: 680, cover: compact) {
+        Modal(width: 1020, height: 680) {
             Stack(variant: modal_surface) {
                 if let Some(src) = draft.anime_pose_photo_file {
                     Watch(value: draft.anime_pose_photo_pick_trigger) => app.host3d_anime_pose_fit_photo_path(src.url)

@@ -12,7 +12,7 @@ use misa_rin_protocol::misarin::{self, DialogKind, TimelapseLayerHudPosition};
 #[component]
 pub fn timelapse_modal(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
     ui! {
-        Modal(width: 960, height: 636, cover: compact) {
+        Modal(width: 960, height: 636) {
             Stack(variant: modal_surface, width: 960, height: 636) {
                 // Dedicated ~30fps playback clock driven only while the modal is open and playing
                 Timer(

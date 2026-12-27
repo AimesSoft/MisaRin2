@@ -20,7 +20,7 @@ use misa_rin_protocol::misarin::{self, ShortcutPreset, WorkspaceLayout};
 #[component]
 pub fn onboarding_modal(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
     ui! {
-        Modal(width: 960, height: 620, cover: compact) {
+        Modal(width: 960, height: 620) {
             Stack(variant: pref_modal_shell, width: 960, height: 620) {
                 // Reset to Step 0 whenever the onboarding modal mounts/reopens.
                 Watch(value: app.active_dialog) => draft.onboarding_step.set(0)

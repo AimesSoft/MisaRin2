@@ -960,7 +960,7 @@ pub fn command_palette_modal(
     #[session] draft: StudioDraft,
 ) -> impl View {
     ui! {
-        Modal(width: 520, height: 540, cover: compact) {
+        Modal(width: 520, height: 540) {
             Stack(variant: modal_surface) {
             Column(gap: 10, padding: 16) {
                 Text(

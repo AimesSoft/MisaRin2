@@ -12,7 +12,7 @@ use misa_rin_protocol::misarin;
 #[component]
 pub fn autosave_manager_modal(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
     ui! {
-        Modal(width: 680, height: 520, cover: compact) {
+        Modal(width: 680, height: 520) {
             Stack(variant: modal_surface) {
             Column(gap: 10, padding: 18) {
                 Row(gap: 8, align: center) {
@@ -198,7 +198,7 @@ pub fn autosave_manager_modal(app: misarin::Client, #[session] draft: StudioDraf
 #[component]
 pub fn recent_projects_modal(app: misarin::Client) -> impl View {
     ui! {
-        Modal(width: 620, height: 520, cover: compact) {
+        Modal(width: 620, height: 520) {
             Stack(variant: modal_surface) {
             Column(gap: 10, padding: 18) {
                 Row(gap: 8, align: center) {
@@ -319,7 +319,7 @@ pub fn recent_projects_modal(app: misarin::Client) -> impl View {
 #[component]
 pub fn svg_raster_size_modal(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
     ui! {
-        Modal(width: 420, cover: compact) {
+        Modal(width: 420) {
             Stack(variant: modal_surface) {
             Column(gap: 12, padding: 18) {
                 Text(

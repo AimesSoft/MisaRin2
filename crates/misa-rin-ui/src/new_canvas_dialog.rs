@@ -17,7 +17,7 @@ use misa_rin_protocol::misarin::{self, NewCanvasCategory};
 #[component]
 pub fn new_canvas_modal(app: misarin::Client) -> impl View {
     ui! {
-        Modal(width: 940, height: 660, cover: compact) {
+        Modal(width: 940, height: 660) {
             Stack(variant: pref_modal_shell, width: 940, height: 660) {
                 Column(gap: 0, width: 940, height: 660) {
                     // Header (38px, matching Preferences title bar, no top-right X)

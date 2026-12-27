@@ -71,7 +71,7 @@ pub fn dialog_host(app: misarin::Client) -> impl View {
 #[component]
 pub fn about_modal(app: misarin::Client) -> impl View {
     ui! {
-        Modal(width: 440, cover: compact) {
+        Modal(width: 440) {
             Stack(variant: modal_surface) {
             Column(gap: 12, padding: 20) {
                 Row(align: center) {
@@ -174,7 +174,7 @@ pub fn about_modal(app: misarin::Client) -> impl View {
 #[component]
 pub fn canvas_size_modal(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
     ui! {
-        Modal(width: 440, cover: compact) {
+        Modal(width: 440) {
             Stack(variant: modal_surface) {
             Column(gap: 12, padding: 18) {
                 Text(
@@ -462,7 +462,7 @@ pub fn canvas_size_modal(app: misarin::Client, #[session] draft: StudioDraft) ->
 #[component]
 pub fn image_size_modal(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
     ui! {
-        Modal(width: 440, cover: compact) {
+        Modal(width: 440) {
             Stack(variant: modal_surface) {
             Column(gap: 12, padding: 18) {
                 Text(
@@ -586,7 +586,7 @@ pub fn image_size_modal(app: misarin::Client, #[session] draft: StudioDraft) -> 
 #[component]
 pub fn export_modal(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
     ui! {
-        Modal(width: 560, height: 520, cover: compact) {
+        Modal(width: 560, height: 520) {
             Stack(variant: modal_surface) {
             Column(gap: 12, padding: 18) {
                 Row(gap: 8, align: center) {
@@ -1089,7 +1089,7 @@ pub fn export_modal(app: misarin::Client, #[session] draft: StudioDraft) -> impl
 #[component]
 pub fn brush_studio_modal(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
     ui! {
-        Modal(width: 860, height: 620, cover: compact) {
+        Modal(width: 860, height: 620) {
             Stack(variant: modal_surface) {
                 Column(gap: 10, padding: 16) {
                     Row(gap: 8, align: center) {
@@ -3373,7 +3373,7 @@ fn brush_curve_text_input(app: misarin::Client) -> impl View {
 #[component]
 pub fn font_picker_modal(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
     ui! {
-        Modal(width: 520, height: 480, cover: compact) {
+        Modal(width: 520, height: 480) {
             Stack(variant: modal_surface) {
             Column(gap: 10, padding: 18) {
                 Row(gap: 8, align: center) {
@@ -4027,7 +4027,7 @@ pub fn filter_params_controls(app: misarin::Client) -> impl View {
 #[component]
 pub fn filter_modal(app: misarin::Client) -> impl View {
     ui! {
-        Modal(width: 440, cover: compact) {
+        Modal(width: 440) {
             Stack(variant: modal_surface) {
             Column(gap: 12, padding: 18) {
                 Row(gap: 8, align: center) {
@@ -4092,7 +4092,7 @@ pub fn palette_manager_modal(
     #[session] draft: StudioDraft,
 ) -> impl View {
     ui! {
-        Modal(width: 600, height: 560, cover: compact) {
+        Modal(width: 600, height: 560) {
             Stack(variant: modal_surface) {
                 Column(gap: 10, padding: 18) {
                     Row(gap: 8, align: center) {

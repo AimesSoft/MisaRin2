@@ -74,8 +74,8 @@ pub fn pref_checker_swatch() -> impl View {
 #[component]
 pub fn preferences_modal(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
     ui! {
-        Modal(width: 940, height: 660, cover: compact) {
-            Stack(variant: pref_modal_shell, width: 940, height: 660) {
+        Modal(width: 940, height: 660) {
+            Stack(variant: pref_modal_shell) {
                 // Keep precision scrub drafts synchronized with live engine state while idle.
                 if !draft.pref_brightness_active {
                     Watch(value: app.preferences.dark_brightness) => draft.pref_brightness_draft.set(app.preferences.dark_brightness)
@@ -96,10 +96,10 @@ pub fn preferences_modal(app: misarin::Client, #[session] draft: StudioDraft) ->
                     Watch(value: app.preferences.autosave_threshold_track_pos) => draft.pref_autosave_draft.set(app.preferences.autosave_threshold_track_pos)
                 }
 
-                Column(gap: 0, width: 940, height: 660) {
+                Column(gap: 0) {
                     // 38px Top Title Bar (no top-right close X button; quick dark/light toggle only)
-                    Stack(variant: pref_header_bar, width: 940, height: 38) {
-                        Row(gap: 8, padding_x: 14, padding_y: 0, width: 940, height: 38, align: center) {
+                    Stack(variant: pref_header_bar, height: 38) {
+                        Row(gap: 8, padding_x: 14, padding_y: 0, height: 38, align: center) {
                             Label(
                                 title: tr! {
                                     "zh-Hans" => "偏好设置",
@@ -170,13 +170,13 @@ pub fn preferences_modal(app: misarin::Client, #[session] draft: StudioDraft) ->
 
                     Divider
 
-                    // Middle Body: Left 196px Directory + 1px Vertical Rule + Right 743px Form Stream
-                    Row(gap: 0, width: 940, height: 576, align: top) {
+                    // Middle Body: Left 196px Directory + 1px Vertical Rule + Right Form Stream
+                    Row(gap: 0, align: top) {
                         preferences_sidebar(app: app)
 
-                        Stack(variant: pref_rule_line, width: 1, height: 576) {}
+                        Divider
 
-                        Stack(variant: pref_content_bg, width: 743, height: 576) {
+                        Stack(variant: pref_content_bg) {
                             if !app.preferences.search_active
                                 && app.preferences.active_tab == PreferencesTab::RuntimeLogs
                             {
@@ -215,8 +215,8 @@ pub fn preferences_modal(app: misarin::Client, #[session] draft: StudioDraft) ->
                     Divider
 
                     // 44px Fixed Footer Action Bar
-                    Stack(variant: pref_footer_bar, width: 940, height: 44) {
-                        Row(gap: 8, padding_x: 14, padding_y: 0, width: 940, height: 44, align: center) {
+                    Stack(variant: pref_footer_bar, height: 44) {
+                        Row(gap: 8, padding_x: 14, padding_y: 0, height: 44, align: center) {
                             Button(
                                 id: pref_reset_def,
                                 label: tr! {
@@ -268,8 +268,8 @@ pub fn preferences_modal(app: misarin::Client, #[session] draft: StudioDraft) ->
 #[component]
 pub fn preferences_sidebar(app: misarin::Client) -> impl View {
     ui! {
-        Stack(variant: pref_sidebar_bg, width: 196, height: 576) {
-            Column(gap: 0, width: 196, height: 576) {
+        Stack(variant: pref_sidebar_bg, width: 196) {
+            Column(gap: 0, width: 196) {
                 // Global settings search field (live engine-backed multi-token search)
                 Row(gap: 6, padding: 10, width: 196, align: center) {
                     TextInput(
@@ -358,7 +358,7 @@ fn preferences_sidebar_search_list(app: misarin::Client) -> impl View {
                 ) => app.set_preferences_search_query("")
             }
 
-            Stack(width: 196, height: 454) {
+            Stack(width: 196) {
                 ScrollView(indicators: hidden) {
                     Column(gap: 2, padding_x: 6, padding_y: 4, width: 196) {
                         ForEach(items: app.preferences.search_hits, key: id) |hit| {
@@ -4176,7 +4176,7 @@ pub fn preferences_runtime_logs_tab(
     #[session] draft: StudioDraft,
 ) -> impl View {
     ui! {
-        Column(gap: 10, padding_x: 24, padding_y: 16, width: 743, height: 576) {
+        Column(gap: 10, padding_x: 24, padding_y: 16) {
             // Row 1: Level segmented bar + Copy / Export / Clear actions
             Row(gap: 8, align: center) {
                 Stack(variant: pref_seg_frame, height: 28) {

@@ -372,6 +372,11 @@ pub fn bump_pixel_revision() -> u64 {
     if HAS_LIVE_CANVAS_REF.load(Ordering::Relaxed) {
         bump_ref_revision();
     }
+    bump_present_revision()
+}
+
+/// A display-only change must not invalidate live reference images.
+pub(crate) fn bump_present_revision() -> u64 {
     BRIDGE_PIXEL_REVISION.fetch_add(1, Ordering::AcqRel) + 1
 }
 
@@ -686,8 +691,7 @@ pub fn render_composite_rgba_into(
     if out_buf.len() < required {
         return Err((w, h, rev, required));
     }
-    let written = guard
-        .with_canvas_preview(|doc| doc.write_composite_rgba_into(&mut out_buf[..required], true));
+    let written = guard.write_canvas_rgba(&mut out_buf[..required]);
     Ok((w, h, rev, written))
 }
 
@@ -886,18 +890,20 @@ pub fn dispatch_pencil_interaction(
         let mut guard = core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
         let vp_before = capture_viewport_fingerprint(&guard);
         let ov_before = guard.active_doc().overlay_revision;
-        let ok = guard.handle_pencil_interaction(
-            interaction_kind,
-            phase,
-            preferred_action,
-            has_hover_pose,
-            x,
-            y,
-            hover_z,
-            altitude_deg,
-            azimuth_deg,
-            barrel_rotation_deg,
-        );
+        let ok = guard.with_selection_display_update(|core| {
+            core.handle_pencil_interaction(
+                interaction_kind,
+                phase,
+                preferred_action,
+                has_hover_pose,
+                x,
+                y,
+                hover_z,
+                altitude_deg,
+                azimuth_deg,
+                barrel_rotation_deg,
+            )
+        });
         let vp_after = capture_viewport_fingerprint(&guard);
         let ov_after = guard.active_doc().overlay_revision;
         (ok, vp_before != vp_after, ov_before != ov_after)
@@ -1188,7 +1194,9 @@ pub fn dispatch_gesture_at(
         let mut guard = core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
         let vp_before = capture_viewport_fingerprint(&guard);
         let ov_before = guard.active_doc().overlay_revision;
-        let ok = guard.handle_gesture_at(kind, scale, rotation_rad, dx, dy, focal_dx, focal_dy);
+        let ok = guard.with_selection_display_update(|core| {
+            core.handle_gesture_at(kind, scale, rotation_rad, dx, dy, focal_dx, focal_dy)
+        });
         let vp_after = capture_viewport_fingerprint(&guard);
         let ov_after = guard.active_doc().overlay_revision;
         (ok, vp_before != vp_after, ov_before != ov_after)
@@ -1375,7 +1383,7 @@ pub fn overlay_snapshot() -> Option<OverlaySnapshot> {
         cursor_x: cursor_center.x,
         cursor_y: cursor_center.y,
         cursor_diameter,
-        selection_polygons: doc.selection_ant_polygons(),
+        selection_polygons: guard.visible_selection_polygons(),
         selection_fill_alpha: CoreState::selection_fill_alpha(&guard.active_tool),
         perspective_visible,
         perspective_lines,
@@ -1738,7 +1746,7 @@ pub extern "C" fn misarin_bridge_render_composite_rgba(
 
     // SAFETY: `out_buf` is non-null and holds at least `buf_len >= required` writable bytes.
     let out_slice = unsafe { std::slice::from_raw_parts_mut(out_buf, required) };
-    let written = guard.with_canvas_preview(|doc| doc.write_composite_rgba_into(out_slice, true));
+    let written = guard.write_canvas_rgba(out_slice);
     written.min(i32::MAX as usize) as i32
 }
 
@@ -3183,12 +3191,27 @@ pub extern "C" fn misarin_pixel_image_copy_rgba(
 // Android JNI Exports (`canvas.compose.kt` -> `libbern_app.so`)
 // =============================================================================
 
+/// Bitmap.copyPixelsFromBuffer copies bytes verbatim into a premultiplied
+/// ARGB_8888 bitmap. Straight RGB would make faint selection edges glow on
+/// transparent paper. Keep the shared canvas RGBA API straight.
+#[cfg(any(target_os = "android", test))]
+pub(crate) fn premultiply_android_canvas(rgba: &mut [u8]) {
+    for pixel in rgba.chunks_exact_mut(4) {
+        let alpha = pixel[3] as u32;
+        if alpha != 255 {
+            for c in &mut pixel[..3] {
+                *c = ((*c as u32 * alpha + 127) / 255) as u8;
+            }
+        }
+    }
+}
+
 #[cfg(target_os = "android")]
 mod android_jni {
     use super::*;
     use jni_sys::{
-        JNIEnv, jbyte, jbyteArray, jdouble, jdoubleArray, jint, jintArray, jlong, jlongArray,
-        jobject, jsize, jstring,
+        JNIEnv, jbyte, jbyteArray, jdouble, jdoubleArray, jfloat, jint, jintArray, jlong,
+        jlongArray, jobject, jsize, jstring,
     };
 
     unsafe fn jni_read_jstring(env: *mut JNIEnv, s: jstring) -> String {
@@ -3307,6 +3330,11 @@ mod android_jni {
 
         let status =
             misarin_bridge_render_composite_rgba(ptr, cap, &mut out_w, &mut out_h, &mut out_rev);
+        if status > 0 {
+            // SAFETY: the successful pull initialized this many bytes in the direct buffer.
+            let pixels = unsafe { std::slice::from_raw_parts_mut(ptr, status as usize) };
+            premultiply_android_canvas(pixels);
+        }
         let values: [jlong; 4] = [
             status as jlong,
             out_w as jlong,
@@ -4782,21 +4810,8 @@ pub mod wasm_bridge {
             let mut guard = core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
             guard.flush_pending_scene3d_interactive_render();
             let pixel_rev = super::current_pixel_revision();
-            let (status, w, h, x, y, rw, rh) = guard.with_canvas_preview(|doc| {
-                DIRTY_RGBA_SCRATCH.with(|cell| {
-                    let mut buf = cell.borrow_mut();
-                    let res = doc.write_dirty_rgba_into(Some(buf.as_mut_slice()), force_full);
-                    if res.0 < 0 {
-                        let required = (-res.0) as usize;
-                        if buf.len() < required {
-                            buf.resize(required, 0);
-                        }
-                        doc.write_dirty_rgba_into(Some(&mut buf[..required]), force_full)
-                    } else {
-                        res
-                    }
-                })
-            });
+            let (status, w, h, x, y, rw, rh) = DIRTY_RGBA_SCRATCH
+                .with(|cell| guard.write_canvas_dirty_rgba(&mut cell.borrow_mut(), force_full));
 
             let staged_len = if status == 1 || status == 2 {
                 (rw as usize).saturating_mul(rh as usize).saturating_mul(4)
@@ -4863,8 +4878,7 @@ pub mod wasm_bridge {
                 return Vec::new();
             }
             let mut buf = vec![0u8; required];
-            let written =
-                guard.with_canvas_preview(|doc| doc.write_composite_rgba_into(&mut buf, true));
+            let written = guard.write_canvas_rgba(&mut buf);
             buf.truncate(written);
             buf
         }

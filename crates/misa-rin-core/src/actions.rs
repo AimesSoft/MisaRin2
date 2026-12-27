@@ -52,7 +52,10 @@ use crate::{
         CoreState, DEVICE_MOUSE, DEVICE_STYLUS, POINTER_DOWN, POINTER_MOVE, POINTER_UP,
         normalize_opaque_color_argb, parse_hex_argb, swallow_mode_from_pref,
     },
-    document::{LiveDocument, LiveLayer, blend_to_rin, text_align_to_rin, text_orientation_to_rin},
+    document::{
+        LiveDocument, LiveLayer, blend_to_rin, mix_selected_argb, text_align_to_rin,
+        text_orientation_to_rin,
+    },
     file_io, mem_images, native_bridge,
 };
 
@@ -615,6 +618,13 @@ pub fn parse_stroke_points_json(points_json: &str) -> Result<Vec<RecordedStrokeP
 pub fn parse_polygon_points_json(points_json: &str) -> Result<Vec<Point2>, String> {
     let pts = parse_stroke_points_json(points_json)?;
     Ok(pts.into_iter().map(|p| Point2::new(p.x, p.y)).collect())
+}
+
+fn uses_timed_samples(tool: &CanvasTool) -> bool {
+    matches!(
+        tool,
+        CanvasTool::Pen | CanvasTool::Eraser | CanvasTool::SelectionPen
+    )
 }
 
 /// Lightweight Douglas-Peucker simplification to keep recorded tool strokes compact
@@ -2268,7 +2278,7 @@ impl ActionsRuntime {
         let raw_count = points.len();
         // Freehand smoothing uses timed samples. Geometry-only thinning can
         // collapse a straight pressure ramp to just its two endpoints.
-        let points = if matches!(tool, CanvasTool::Pen | CanvasTool::Eraser) {
+        let points = if uses_timed_samples(tool) {
             points
         } else {
             simplify_stroke_points(points, 256)
@@ -2366,7 +2376,7 @@ impl ActionsRuntime {
             let dy = y - last.y;
             // Preserve subpixel movement and pressure-only changes for the
             // freehand fit. An unchanged lift need not add a duplicate move.
-            let redundant = if matches!(cap.tool, CanvasTool::Pen | CanvasTool::Eraser) {
+            let redundant = if uses_timed_samples(&cap.tool) {
                 dx == 0.0
                     && dy == 0.0
                     && pressure == last.pressure
@@ -4411,20 +4421,7 @@ pub fn execute_action_command(
                 return CommandExecOutcome::Failed("图层已锁定".to_string());
             }
             doc.push_undo(limit);
-            let sel = doc.selection_mask.clone();
-            if let Some(mask) = sel {
-                for (px, &m) in doc.layers[idx].pixels_mut().iter_mut().zip(mask.iter()) {
-                    if m != 0 {
-                        *px = 0;
-                    }
-                }
-            } else {
-                doc.layers[idx].pixels_mut().fill(0);
-            }
-            doc.layers[idx].overflow = None;
-            doc.layers[idx].text = None;
-            doc.layers[idx].text_box_size = None;
-            doc.layers[idx].thumb_dirty = true;
+            doc.fill_layer_selection(idx, 0);
             doc.mark_changed(true);
             core.schedule_thumbnail_refresh();
             CommandExecOutcome::Completed
@@ -4446,20 +4443,7 @@ pub fn execute_action_command(
                 return CommandExecOutcome::Failed("图层已锁定".to_string());
             }
             doc.push_undo(limit);
-            let sel = doc.selection_mask.clone();
-            if let Some(mask) = sel {
-                for (px, &m) in doc.layers[idx].pixels_mut().iter_mut().zip(mask.iter()) {
-                    if m != 0 {
-                        *px = color;
-                    }
-                }
-            } else {
-                doc.layers[idx].pixels_mut().fill(color);
-            }
-            doc.layers[idx].overflow = None;
-            doc.layers[idx].text = None;
-            doc.layers[idx].text_box_size = None;
-            doc.layers[idx].thumb_dirty = true;
+            doc.fill_layer_selection(idx, color);
             doc.mark_changed(true);
             core.schedule_thumbnail_refresh();
             CommandExecOutcome::Completed
@@ -4676,20 +4660,7 @@ pub fn execute_action_command(
 
         // --- Selection & Clipboard ---
         "misarin.select_all" => {
-            let doc = core.active_doc_mut();
-            let len = (doc.width as usize) * (doc.height as usize);
-            if len > 0 {
-                let already_all = doc
-                    .selection_mask
-                    .as_deref()
-                    .is_some_and(|m| m.len() == len && m.iter().all(|&v| v != 0));
-                if !already_all {
-                    let before = doc.selection_mask.clone();
-                    doc.push_selection_undo(before, limit);
-                    doc.set_selection_mask_owned(Some(vec![1u8; len]));
-                    doc.mark_overlay_changed();
-                }
-            }
+            core.active_doc_mut().select_all(limit);
             CommandExecOutcome::Completed
         }
         "misarin.deselect" => {
@@ -4705,43 +4676,13 @@ pub fn execute_action_command(
             CommandExecOutcome::Completed
         }
         "misarin.invert_selection" => {
-            let doc = core.active_doc_mut();
-            let len = (doc.width as usize) * (doc.height as usize);
-            if len > 0 {
-                let before = doc.selection_mask.clone();
-                let mut next = doc
-                    .selection_mask
-                    .as_deref()
-                    .cloned()
-                    .unwrap_or_else(|| vec![0u8; len]);
-                for v in &mut next {
-                    *v = if *v == 0 { 1 } else { 0 };
-                }
-                let next_opt = if next.iter().all(|&v| v == 0) {
-                    None
-                } else {
-                    Some(next)
-                };
-                doc.push_selection_undo(before, limit);
-                doc.set_selection_mask_owned(next_opt);
-                doc.mark_overlay_changed();
-            }
+            core.active_doc_mut().invert_selection(limit);
             CommandExecOutcome::Completed
         }
         "misarin.copy_selection" => {
             let doc = core.active_doc();
-            let Some(layer) = doc.selected_layer() else {
+            let Some(pixels) = doc.copy_selected_pixels() else {
                 return CommandExecOutcome::Failed("没有选中的图层".to_string());
-            };
-            let pixels: Vec<u32> = if let Some(mask) = doc.selection_mask.as_deref() {
-                layer
-                    .pixels
-                    .iter()
-                    .zip(mask.iter())
-                    .map(|(&px, &m)| if m != 0 { px } else { 0 })
-                    .collect()
-            } else {
-                (*layer.pixels).clone()
             };
             core.clipboard = Some(crate::core_state::ClipboardPixels {
                 width: doc.width,
@@ -5495,10 +5436,10 @@ fn apply_inline_sharpen(core: &mut CoreState, amount_pct: f64, limit: usize) -> 
     for y in 0..h {
         for x in 0..w {
             let i = y * w + x;
-            if mask
+            let coverage = mask
                 .as_deref()
-                .is_some_and(|m| m.get(i).copied().unwrap_or(0) == 0)
-            {
+                .map_or(255, |m| m.get(i).copied().unwrap_or(0));
+            if coverage == 0 {
                 continue;
             }
             let c = src[i];
@@ -5533,7 +5474,7 @@ fn apply_inline_sharpen(core: &mut CoreState, amount_pct: f64, limit: usize) -> 
             let nb = (cb + (cb - sum_b / count) * strength)
                 .round()
                 .clamp(0.0, 255.0) as u32;
-            dst[i] = a | (nr << 16) | (ng << 8) | nb;
+            dst[i] = mix_selected_argb(c, a | (nr << 16) | (ng << 8) | nb, coverage);
         }
     }
     doc.layers[idx].thumb_dirty = true;
@@ -5568,10 +5509,10 @@ fn apply_inline_noise(
         v
     };
     for (i, px) in dst.iter_mut().enumerate() {
-        if mask
+        let coverage = mask
             .as_deref()
-            .is_some_and(|m| m.get(i).copied().unwrap_or(0) == 0)
-        {
+            .map_or(255, |m| m.get(i).copied().unwrap_or(0));
+        if coverage == 0 {
             continue;
         }
         let a = *px & 0xFF00_0000;
@@ -5590,7 +5531,7 @@ fn apply_inline_noise(
         let nr = (r + dr).round().clamp(0.0, 255.0) as u32;
         let ng = (g + dg).round().clamp(0.0, 255.0) as u32;
         let nb = (b + db).round().clamp(0.0, 255.0) as u32;
-        *px = a | (nr << 16) | (ng << 8) | nb;
+        *px = mix_selected_argb(*px, a | (nr << 16) | (ng << 8) | nb, coverage);
     }
     doc.layers[idx].thumb_dirty = true;
     doc.mark_changed(true);
@@ -5722,6 +5663,7 @@ impl CoreState {
         let prev_liquify_size = self.prefs.liquify_stroke_width;
         let prev_selection_pen_size = self.selection_pen_size;
         let prev_selection_pen_mode = self.selection_pen_mode.clone();
+        let prev_selection_pressure = self.prefs.selection_pen_pressure_enabled;
         let prev_global_erase = self.prefs.brush_tools_eraser_mode;
         let prev_stylus_pressure = self.prefs.stylus_pressure_enabled;
         let prev_sim_pressure = self.prefs.simulate_pen_pressure;
@@ -5803,6 +5745,8 @@ impl CoreState {
             }
             CanvasTool::SelectionPen => {
                 self.selection_pen_size = round_stroke_width(brush_size);
+                // Recorded samples already reflect the recording-time pressure toggle.
+                self.prefs.selection_pen_pressure_enabled = true;
                 self.selection_pen_mode = if erase {
                     SelectionPenMode::Erase
                 } else {
@@ -5845,7 +5789,7 @@ impl CoreState {
         self.actions.replay_smoothing = previous;
         // Match live stabilization at high report rates, including coalesced
         // timestamps. Untimed legacy strokes and other tools retain the 4 ms floor.
-        let timed_brush = matches!(tool, CanvasTool::Pen | CanvasTool::Eraser)
+        let timed_brush = uses_timed_samples(&tool)
             && points[1..]
                 .iter()
                 .any(|p| p.dt_ms.is_finite() && p.dt_ms > 0.0);
@@ -5906,6 +5850,7 @@ impl CoreState {
         self.prefs.liquify_stroke_width = prev_liquify_size;
         self.selection_pen_size = prev_selection_pen_size;
         self.selection_pen_mode = prev_selection_pen_mode;
+        self.prefs.selection_pen_pressure_enabled = prev_selection_pressure;
         self.prefs.brush_tools_eraser_mode = prev_global_erase;
         self.prefs.stylus_pressure_enabled = prev_stylus_pressure;
         self.prefs.simulate_pen_pressure = prev_sim_pressure;

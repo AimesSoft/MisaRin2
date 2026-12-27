@@ -352,15 +352,6 @@ impl CoreState {
         }
     }
 
-    /// Pull the native presenter's dirty BGRA rectangle, including live streamline ink.
-    pub fn write_canvas_dirty_bgra(
-        &mut self,
-        output: Option<&mut [u8]>,
-        force_full: bool,
-    ) -> (i32, u32, u32, u32, u32, u32, u32) {
-        self.with_canvas_preview(|doc| doc.write_dirty_bgra_premul_into(output, force_full))
-    }
-
     /// Present the revisable tail using the real brush and layer composition. The
     /// temporary pixel and brush state exists only for the duration of this pull.
     pub(crate) fn with_canvas_preview<R>(
@@ -392,7 +383,7 @@ impl CoreState {
         {
             return present(self.active_doc_mut());
         }
-        let params = self.effective_brush_draw_params();
+        let params = self.stroke_draw_params(self.active_doc().painting_selection());
         let mut session = self.active_doc_mut().active_stroke.take().unwrap();
         if !self
             .active_doc_mut()
@@ -544,7 +535,9 @@ impl CoreState {
             session.last_tilt_y,
             session.last_barrel_rotation_deg,
         );
-        let tool = if session.is_erase {
+        let tool = if self.active_doc().painting_selection() {
+            super::CanvasTool::SelectionPen
+        } else if session.is_erase {
             super::CanvasTool::Eraser
         } else {
             super::CanvasTool::Pen

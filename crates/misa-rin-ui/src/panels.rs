@@ -297,7 +297,7 @@ pub fn csp_color_section(
 }
 
 /// Shared CSP left studio body (used by both desktop `csp_left_dock_column` and tablet `csp_tablet_left_dock`):
-/// - Brush tools (`Pen` / `PerspectivePen` / `CurvePen`) with `favorite_brushes_area`:
+/// - Brush tools (`Pen` / `PerspectivePen` / `CurvePen` / `SelectionPen`) with `favorite_brushes_area`:
 ///   scrollable `brush_quick_panel` (top) -> shared 18-tool `docked_tool_options_panel` (middle) -> compact `csp_color_section` (bottom).
 /// - All other tools: scrollable `docked_tool_options_panel` (top) -> compact `csp_color_section` (bottom).
 #[component]
@@ -306,7 +306,8 @@ pub fn csp_studio_body(app: misarin::Client, windows: AppWindows) -> impl View {
         if app.features.favorite_brushes_area
             && (app.canvas_controls.active_tool == CanvasTool::Pen
                 || app.canvas_controls.active_tool == CanvasTool::PerspectivePen
-                || app.canvas_controls.active_tool == CanvasTool::CurvePen)
+                || app.canvas_controls.active_tool == CanvasTool::CurvePen
+                || app.canvas_controls.active_tool == CanvasTool::SelectionPen)
         {
             Column(gap: 0) {
                 brush_quick_panel(app: app)

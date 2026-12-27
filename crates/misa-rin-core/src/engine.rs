@@ -478,7 +478,7 @@ impl MisaRinEngine {
                 .map_or(0, |m| m.total_frames);
             let overlay_before = OverlayFingerprint::capture(&guard);
             let viewport_before = ViewportFingerprint::capture(&guard);
-            let res = f(&mut guard);
+            let res = guard.with_selection_display_update(f);
             if res.is_ok() {
                 let doc_switched = guard.active_doc().id != prev_doc_id;
                 #[cfg(not(target_family = "wasm"))]
@@ -1015,7 +1015,7 @@ impl misarin::Engine for MisaRinEngine {
             let prev_pixel_rev = guard.active_doc().pixel_revision;
             let overlay_before = OverlayFingerprint::capture(&guard);
             let viewport_before = ViewportFingerprint::capture(&guard);
-            if actions::advance_actions(&mut guard) {
+            if guard.with_selection_display_update(actions::advance_actions) {
                 changed = true;
                 #[cfg(not(target_family = "wasm"))]
                 {
@@ -4449,21 +4449,8 @@ impl misarin::Commands for MisaRinEngine {
                 ));
             }
             doc.push_undo(limit);
-            let sel = doc.selection_mask.clone();
             for idx in target_indices {
-                if let Some(mask) = sel.as_ref() {
-                    for (px, &m) in doc.layers[idx].pixels_mut().iter_mut().zip(mask.iter()) {
-                        if m != 0 {
-                            *px = 0;
-                        }
-                    }
-                } else {
-                    doc.layers[idx].pixels_mut().fill(0);
-                }
-                doc.layers[idx].overflow = None;
-                doc.layers[idx].text = None;
-                doc.layers[idx].text_box_size = None;
-                doc.layers[idx].thumb_dirty = true;
+                doc.fill_layer_selection(idx, 0);
             }
             doc.mark_changed(true);
             core.schedule_thumbnail_refresh();
@@ -4504,21 +4491,8 @@ impl misarin::Commands for MisaRinEngine {
                 ));
             }
             doc.push_undo(limit);
-            let sel = doc.selection_mask.clone();
             for idx in target_indices {
-                if let Some(mask) = sel.as_ref() {
-                    for (px, &m) in doc.layers[idx].pixels_mut().iter_mut().zip(mask.iter()) {
-                        if m != 0 {
-                            *px = color;
-                        }
-                    }
-                } else {
-                    doc.layers[idx].pixels_mut().fill(color);
-                }
-                doc.layers[idx].overflow = None;
-                doc.layers[idx].text = None;
-                doc.layers[idx].text_box_size = None;
-                doc.layers[idx].thumb_dirty = true;
+                doc.fill_layer_selection(idx, color);
             }
             doc.mark_changed(true);
             core.schedule_thumbnail_refresh();
@@ -4796,20 +4770,7 @@ impl misarin::Commands for MisaRinEngine {
                 return Err(CommandError::new("not_found", "未找到图层"));
             };
             doc.push_undo(limit);
-            let sel = doc.selection_mask.clone();
-            if let Some(mask) = sel {
-                for (px, &m) in doc.layers[idx].pixels_mut().iter_mut().zip(mask.iter()) {
-                    if m != 0 {
-                        *px = 0;
-                    }
-                }
-            } else {
-                doc.layers[idx].pixels_mut().fill(0);
-            }
-            doc.layers[idx].overflow = None;
-            doc.layers[idx].text = None;
-            doc.layers[idx].text_box_size = None;
-            doc.layers[idx].thumb_dirty = true;
+            doc.fill_layer_selection(idx, 0);
             doc.mark_changed(true);
             core.schedule_thumbnail_refresh();
             core.actions.record_command(
@@ -4850,20 +4811,7 @@ impl misarin::Commands for MisaRinEngine {
                 return Err(CommandError::new("not_found", "未找到图层"));
             };
             doc.push_undo(limit);
-            let sel = doc.selection_mask.clone();
-            if let Some(mask) = sel {
-                for (px, &m) in doc.layers[idx].pixels_mut().iter_mut().zip(mask.iter()) {
-                    if m != 0 {
-                        *px = color;
-                    }
-                }
-            } else {
-                doc.layers[idx].pixels_mut().fill(color);
-            }
-            doc.layers[idx].overflow = None;
-            doc.layers[idx].text = None;
-            doc.layers[idx].text_box_size = None;
-            doc.layers[idx].thumb_dirty = true;
+            doc.fill_layer_selection(idx, color);
             doc.mark_changed(true);
             core.schedule_thumbnail_refresh();
             core.actions.record_command(
@@ -5403,22 +5351,9 @@ impl misarin::Commands for MisaRinEngine {
     fn select_all(&mut self) -> Result<(), CommandError> {
         self.with_core(true, |core| {
             let limit = core.prefs.history_limit as usize;
-            let doc = core.active_doc_mut();
-            let len = (doc.width as usize) * (doc.height as usize);
-            if len == 0 {
+            if !core.active_doc_mut().select_all(limit) {
                 return Ok(());
             }
-            let already_all = doc
-                .selection_mask
-                .as_deref()
-                .is_some_and(|m| m.len() == len && m.iter().all(|&v| v != 0));
-            if already_all {
-                return Ok(());
-            }
-            let before = doc.selection_mask.clone();
-            doc.push_selection_undo(before, limit);
-            doc.set_selection_mask_owned(Some(vec![1u8; len]));
-            doc.mark_overlay_changed();
             core.actions.record_command(
                 "misarin.select_all",
                 json!({}),
@@ -5463,36 +5398,9 @@ impl misarin::Commands for MisaRinEngine {
     fn invert_selection(&mut self) -> Result<(), CommandError> {
         self.with_core(true, |core| {
             let limit = core.prefs.history_limit as usize;
-            let doc = core.active_doc_mut();
-            let len = (doc.width as usize) * (doc.height as usize);
-            if len == 0 {
+            if !core.active_doc_mut().invert_selection(limit) {
                 return Ok(());
             }
-            let before = doc.selection_mask.clone();
-            let mut next = doc
-                .selection_mask
-                .as_deref()
-                .cloned()
-                .unwrap_or_else(|| vec![0u8; len]);
-            for v in &mut next {
-                *v = if *v == 0 { 1 } else { 0 };
-            }
-            let next_opt = if next.iter().all(|&v| v == 0) {
-                None
-            } else {
-                Some(next)
-            };
-            let unchanged = match (before.as_deref(), next_opt.as_deref()) {
-                (None, None) => true,
-                (Some(a), Some(b)) => a == b,
-                _ => false,
-            };
-            if unchanged {
-                return Ok(());
-            }
-            doc.push_selection_undo(before, limit);
-            doc.set_selection_mask_owned(next_opt);
-            doc.mark_overlay_changed();
             core.actions.record_command(
                 "misarin.invert_selection",
                 json!({}),
@@ -5517,18 +5425,8 @@ impl misarin::Commands for MisaRinEngine {
     fn copy_selection(&mut self) -> Result<(), CommandError> {
         self.with_core(false, |core| {
             let doc = core.active_doc();
-            let Some(layer) = doc.selected_layer() else {
+            let Some(pixels) = doc.copy_selected_pixels() else {
                 return Err(CommandError::new("not_found", "没有选中的图层"));
-            };
-            let pixels: Vec<u32> = if let Some(mask) = doc.selection_mask.as_deref() {
-                layer
-                    .pixels
-                    .iter()
-                    .zip(mask.iter())
-                    .map(|(&px, &m)| if m != 0 { px } else { 0 })
-                    .collect()
-            } else {
-                (*layer.pixels).clone()
             };
             let w = doc.width;
             let h = doc.height;

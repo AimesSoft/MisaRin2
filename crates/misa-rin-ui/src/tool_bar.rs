@@ -552,7 +552,7 @@ pub fn tablet_document_tab_bar(app: misarin::Client) -> impl View {
 }
 
 /// Direction-1 34px precision scale track & view inspection bar:
-/// - Left: active brush selector popover (Pen / PerspectivePen / CurvePen) or tool title
+/// - Left: active brush selector popover (Pen / PerspectivePen / CurvePen / SelectionPen) or tool title
 /// - Center: horizontal scrollable precision scale tracks & tool options for all 18 tools
 /// - Right: hard-bordered view inspection bay (`透视尺` | `水平镜像` | `像素网格` | `黑白校色`)
 #[component]
@@ -585,6 +585,7 @@ pub fn tool_options_bar_inner(
                 if app.canvas_controls.active_tool == CanvasTool::Pen
                     || app.canvas_controls.active_tool == CanvasTool::PerspectivePen
                     || app.canvas_controls.active_tool == CanvasTool::CurvePen
+                    || app.canvas_controls.active_tool == CanvasTool::SelectionPen
                 {
                     Tooltip(
                         content: tr! {

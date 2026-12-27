@@ -51,6 +51,13 @@ fn clamp01(v: f32) -> f32 {
     }
 }
 
+/// Selection masks store 8-bit coverage. Callers validate the mask size
+/// once before the pixel loops. No selection means full coverage.
+#[inline]
+fn selection_alpha(selection: Option<&[u8]>, index: usize) -> f32 {
+    selection.map_or(1.0, |mask| mask[index] as f32 * (1.0 / 255.0))
+}
+
 fn antialias_feather(level: u32) -> f32 {
     match level {
         0 => 0.0,
@@ -1273,10 +1280,9 @@ fn rasterize_single_circle_row(
     let apply_edge = |row_px: &mut [u32], xs: std::ops::RangeInclusive<i32>| {
         for x in xs {
             let xi = x as usize;
-            if let Some(sel) = row_sel {
-                if sel[xi] == 0 {
-                    continue;
-                }
+            let selected = selection_alpha(row_sel, xi);
+            if selected == 0.0 {
+                continue;
             }
             let dx = (x as f32 + 0.5) - stamp.x;
             let dist_sq = dx * dx + dy2;
@@ -1284,7 +1290,7 @@ fn rasterize_single_circle_row(
             if cov <= 0.0 {
                 continue;
             }
-            let paint_a = ((cov * full_a_f) * 255.0 + 0.5) as u32;
+            let paint_a = ((cov * full_a_f * selected) * 255.0 + 0.5) as u32;
             if paint_a == 0 {
                 continue;
             }
@@ -1316,24 +1322,16 @@ fn rasterize_single_circle_row(
                 }
             }
         } else if let Some(sel) = row_sel {
-            if !erase && full_a_u8 >= 255 {
-                for xi in s0..=s1 {
-                    if sel[xi] != 0 {
-                        row_pixels[xi] = opaque_argb;
-                    }
+            for xi in s0..=s1 {
+                let paint_a = (full_a_f * sel[xi] as f32 + 0.5) as u32;
+                if paint_a == 0 {
+                    continue;
                 }
-            } else if erase {
-                for xi in s0..=s1 {
-                    if sel[xi] != 0 {
-                        row_pixels[xi] = blend_erase_u8(row_pixels[xi], full_a_u8);
-                    }
-                }
-            } else {
-                for xi in s0..=s1 {
-                    if sel[xi] != 0 {
-                        row_pixels[xi] = blend_paint_u8(row_pixels[xi], sr, sg, sb, full_a_u8);
-                    }
-                }
+                row_pixels[xi] = if erase {
+                    blend_erase_u8(row_pixels[xi], paint_a)
+                } else {
+                    blend_paint_u8(row_pixels[xi], sr, sg, sb, paint_a)
+                };
             }
         }
         if solid_x1 < x1 {
@@ -1526,10 +1524,9 @@ fn draw_circle_stamps_multi(
         let coverage = circle_row_coverage(stamps, active, row_x0, row_x1, py, accumulate);
         for x in row_x0..=row_x1 {
             let xi = x as usize;
-            if let Some(sel) = row_sel {
-                if sel[xi] == 0 {
-                    continue;
-                }
+            let selected = selection_alpha(row_sel, xi);
+            if selected == 0.0 {
+                continue;
             }
             let px = x as f32 + 0.5;
             let cov = if let Some(values) = &coverage {
@@ -1585,7 +1582,7 @@ fn draw_circle_stamps_multi(
             if cov <= 0.0 {
                 continue;
             }
-            let paint_a = ((cov * base_a_f32).clamp(0.0, 1.0) * 255.0 + 0.5) as u32;
+            let paint_a = ((cov * base_a_f32 * selected).clamp(0.0, 1.0) * 255.0 + 0.5) as u32;
             if paint_a == 0 {
                 continue;
             }
@@ -1674,10 +1671,9 @@ fn draw_circle_stamps_multi_ex(
         let coverage = circle_row_coverage(stamps, active, row_x0, row_x1, py, accumulate);
         for x in row_x0..=row_x1 {
             let xi = x as usize;
-            if let Some(sel) = row_sel {
-                if sel[xi] == 0 {
-                    continue;
-                }
+            let selected = selection_alpha(row_sel, xi);
+            if selected == 0.0 {
+                continue;
             }
             let px = x as f32 + 0.5;
             let mut cov = if let Some(values) = &coverage {
@@ -1739,7 +1735,7 @@ fn draw_circle_stamps_multi_ex(
                     continue;
                 }
             }
-            let eff_a = (cov * base_a_f32).clamp(0.0, 1.0);
+            let eff_a = (cov * base_a_f32 * selected).clamp(0.0, 1.0);
             if eff_a <= 0.0 {
                 continue;
             }
@@ -2240,10 +2236,9 @@ fn draw_points_sampled_ex<'a>(
         let row_offset = y * w_usize;
         for x in rx0..=rx1 {
             let xi = x as usize;
-            if let Some(sel) = row_sel {
-                if sel[xi] == 0 {
-                    continue;
-                }
+            let selected = selection_alpha(row_sel, xi);
+            if selected == 0.0 {
+                continue;
             }
             let center_x = x as f32 + 0.5;
             let mut coverage = if plain_square && samples == 2 {
@@ -2292,7 +2287,7 @@ fn draw_points_sampled_ex<'a>(
                     continue;
                 }
             }
-            let eff_a = clamp01(coverage * base_a);
+            let eff_a = clamp01(coverage * base_a * selected);
             if eff_a <= 0.0 {
                 continue;
             }
@@ -3791,6 +3786,8 @@ pub fn cpu_brush_draw_dabs_wash(
 /// Keep absolute canvas coordinates for brushes, masks, texture and wash tiles.
 pub enum BrushTarget<'a> {
     Direct(&'a mut [u32]),
+    /// An initially transparent stroke. Allocate only rows actually touched by ink.
+    TransparentRows(&'a mut [Vec<u32>]),
     Rows {
         source: &'a [u32],
         rows: &'a mut [Vec<u32>],
@@ -3841,6 +3838,16 @@ impl BrushTarget<'_> {
                             paint(y, Self::writable_row(row, original), &mut scratch);
                         }
                     }),
+                Self::TransparentRows(rows) => rows[y0..y1]
+                    .par_chunks_mut(STRIPE)
+                    .enumerate()
+                    .for_each(|(i, stripe)| {
+                        let mut scratch = Vec::new();
+                        for (dy, row) in stripe.iter_mut().enumerate() {
+                            row.resize(width, 0);
+                            paint(y0 + i * STRIPE + dy, row, &mut scratch);
+                        }
+                    }),
             }
             return;
         }
@@ -3853,6 +3860,7 @@ impl BrushTarget<'_> {
     pub fn fits(&self, count: usize, height: u32) -> bool {
         match self {
             Self::Direct(pixels) => pixels.len() >= count,
+            Self::TransparentRows(rows) => rows.len() >= height as usize,
             Self::Rows { source, rows } => source.len() >= count && rows.len() >= height as usize,
         }
     }
@@ -3861,6 +3869,7 @@ impl BrushTarget<'_> {
     fn pixel(&self, x: usize, y: usize, width: usize) -> u32 {
         match self {
             Self::Direct(pixels) => pixels[y * width + x],
+            Self::TransparentRows(rows) => rows[y].get(x).copied().unwrap_or(0),
             Self::Rows { source, rows } if rows[y].is_empty() => source[y * width + x],
             Self::Rows { rows, .. } => rows[y][x],
         }
@@ -3880,6 +3889,10 @@ impl BrushTarget<'_> {
         let range = y * width..(y + 1) * width;
         match self {
             Self::Direct(pixels) => &mut pixels[range],
+            Self::TransparentRows(rows) => {
+                rows[y].resize(width, 0);
+                &mut rows[y]
+            }
             Self::Rows { source, rows } => Self::writable_row(&mut rows[y], &source[range]),
         }
     }
@@ -4130,10 +4143,9 @@ pub fn cpu_brush_draw_dabs_wash_ex<'a>(
                 }
                 for x in span_x0..=span_x1 {
                     let xi = x as usize;
-                    if let Some(sel) = row_sel {
-                        if sel[xi] == 0 {
-                            continue;
-                        }
+                    let selected = selection_alpha(row_sel, xi);
+                    if selected == 0.0 {
+                        continue;
                     }
                     let lx = (x - tile_x0) as usize;
                     let old_a16 = alpha16_row[lx];
@@ -4255,7 +4267,10 @@ pub fn cpu_brush_draw_dabs_wash_ex<'a>(
                         }
                     }
 
-                    let paint_a_f = update_alpha(&mut alpha16_row[lx], cov, has_per_dab_color);
+                    // Apply the selection after wash accumulation so repeated
+                    // dabs cannot build past the edge's fractional coverage.
+                    let paint_a_f =
+                        update_alpha(&mut alpha16_row[lx], cov, has_per_dab_color) * selected;
                     if paint_a_f <= 0.0 {
                         continue;
                     }
@@ -4497,10 +4512,9 @@ pub fn cpu_brush_draw_dabs_buildup_ex<'a>(
             let row_sel = selection.map(|s| &s[row_offset..(y + 1) * w_usize]);
             for x in min_x..=max_x {
                 let xi = x as usize;
-                if let Some(sel) = row_sel {
-                    if sel[xi] == 0 {
-                        continue;
-                    }
+                let selected = selection_alpha(row_sel, xi);
+                if selected == 0.0 {
+                    continue;
                 }
                 let px = (x as f32) + 0.5;
                 let dx = px - dab.x;
@@ -4607,7 +4621,7 @@ pub fn cpu_brush_draw_dabs_buildup_ex<'a>(
                         continue;
                     }
                 }
-                let eff_a = (cov * dab_alpha).clamp(0.0, 1.0);
+                let eff_a = (cov * dab_alpha * selected).clamp(0.0, 1.0);
                 if eff_a <= 0.0 {
                     continue;
                 }
@@ -4873,10 +4887,9 @@ pub fn cpu_brush_draw_smudge_ex(
                 for lx in 0..bw {
                     let x = min_x + lx as i32;
                     let xi = x as usize;
-                    if let Some(sel) = row_sel {
-                        if sel[xi] == 0 {
-                            continue;
-                        }
+                    let selected = selection_alpha(row_sel, xi);
+                    if selected == 0.0 {
+                        continue;
                     }
                     let px = (x as f32) + 0.5;
                     let dx = px - dab.x;
@@ -4935,6 +4948,7 @@ pub fn cpu_brush_draw_smudge_ex(
                             continue;
                         }
                     }
+                    cov *= selected;
                     mask_row[lx] = cov;
                     w_total += cov;
                     let spx = sample(xi, y);
@@ -5107,10 +5121,9 @@ pub fn cpu_brush_draw_smudge_ex(
                         let row_sel = selection.map(|s| &s[row_offset..(y + 1) * w_usize]);
                         for x in min_x..=max_x {
                             let xi = x as usize;
-                            if let Some(sel) = row_sel {
-                                if sel[xi] == 0 {
-                                    continue;
-                                }
+                            let selected = selection_alpha(row_sel, xi);
+                            if selected == 0.0 {
+                                continue;
                             }
                             let px = (x as f32) + 0.5;
                             let dx = px - dab.x;
@@ -5175,7 +5188,7 @@ pub fn cpu_brush_draw_smudge_ex(
                                 sample_patch_uv(state.width, state.height, &state.buffer, u, v);
                             let (paint_rgb, out_a) =
                                 mix_smudge_and_fg(carried, px_fg, w_smudge, w_color);
-                            let eff_a = (cov * base_dab_alpha * out_a).clamp(0.0, 1.0);
+                            let eff_a = (cov * base_dab_alpha * out_a * selected).clamp(0.0, 1.0);
                             if eff_a <= 0.0 {
                                 continue;
                             }
@@ -5209,10 +5222,9 @@ pub fn cpu_brush_draw_smudge_ex(
                     let row_sel = selection.map(|s| &s[row_offset..(y + 1) * w_usize]);
                     for x in min_x..=max_x {
                         let xi = x as usize;
-                        if let Some(sel) = row_sel {
-                            if sel[xi] == 0 {
-                                continue;
-                            }
+                        let selected = selection_alpha(row_sel, xi);
+                        if selected == 0.0 {
+                            continue;
                         }
                         let px = (x as f32) + 0.5;
                         let dx = px - dab.x;
@@ -5275,7 +5287,7 @@ pub fn cpu_brush_draw_smudge_ex(
                             sample_patch_uv(state.width, state.height, &state.buffer, u, v);
                         let (paint_rgb, out_a) =
                             mix_smudge_and_fg(carried, px_fg, w_smudge, w_color);
-                        let eff_a = (cov * base_dab_alpha * out_a).clamp(0.0, 1.0);
+                        let eff_a = (cov * base_dab_alpha * out_a * selected).clamp(0.0, 1.0);
                         if eff_a <= 0.0 {
                             continue;
                         }
@@ -5474,14 +5486,10 @@ fn draw_circle_stamps_wash_ex(
             let span_x1 = row_x1.min(tile_x0 + before_row.len() as i32 - 1);
             for x in span_x0..=span_x1 {
                 let xi = x as usize;
-                if let Some(sel) = row_sel {
-                    if sel[xi] == 0 {
-                        continue;
-                    }
-                }
+                let selected = row_sel.map_or(255, |sel| sel[xi]);
                 let lx = (x - tile_x0) as usize;
                 let old_cov = cov_row[lx];
-                if old_cov == 255 {
+                if old_cov >= selected {
                     continue;
                 }
                 let px = x as f32 + 0.5;
@@ -5515,7 +5523,7 @@ fn draw_circle_stamps_wash_ex(
                         continue;
                     }
                 }
-                let new_cov = (best.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                let new_cov = (best.clamp(0.0, 1.0) * selected as f32 + 0.5) as u8;
                 if new_cov <= old_cov {
                     continue;
                 }
@@ -5902,14 +5910,10 @@ pub fn cpu_brush_draw_points_wash_ex<'a>(
             let span_x1 = rx1.min(tile_x0 + before_row.len() as i32 - 1);
             for x in span_x0..=span_x1 {
                 let xi = x as usize;
-                if let Some(sel) = row_sel {
-                    if sel[xi] == 0 {
-                        continue;
-                    }
-                }
+                let selected = row_sel.map_or(255, |sel| sel[xi]);
                 let lx = (x - tile_x0) as usize;
                 let old_cov = cov_row[lx];
-                if old_cov == 255 {
+                if old_cov >= selected {
                     continue;
                 }
                 let center_x = x as f32 + 0.5;
@@ -5959,7 +5963,7 @@ pub fn cpu_brush_draw_points_wash_ex<'a>(
                         continue;
                     }
                 }
-                let new_cov = (coverage * 255.0 + 0.5) as u8;
+                let new_cov = (coverage * selected as f32 + 0.5) as u8;
                 if new_cov <= old_cov {
                     continue;
                 }
@@ -6319,10 +6323,9 @@ pub extern "C" fn cpu_brush_draw_capsule_segment(
             let row = (y as usize) * (width as usize);
             for x in min_x..=max_x {
                 let idx = row + (x as usize);
-                if let Some(mask) = selection {
-                    if mask.get(idx).copied().unwrap_or(0) == 0 {
-                        continue;
-                    }
+                let selected = selection_alpha(selection, idx);
+                if selected == 0.0 {
+                    continue;
                 }
                 let px = x as f32 + 0.5;
                 let dx = px - ax;
@@ -6345,7 +6348,7 @@ pub extern "C" fn cpu_brush_draw_capsule_segment(
                     src_a
                 } else {
                     clamp01(coverage * src_a)
-                };
+                } * selected;
                 if alpha <= 0.0 {
                     continue;
                 }
@@ -6377,10 +6380,9 @@ pub extern "C" fn cpu_brush_draw_capsule_segment(
         let row = (y as usize) * (width as usize);
         for x in min_x..=max_x {
             let idx = row + (x as usize);
-            if let Some(mask) = selection {
-                if mask.get(idx).copied().unwrap_or(0) == 0 {
-                    continue;
-                }
+            let selected = selection_alpha(selection, idx);
+            if selected == 0.0 {
+                continue;
             }
             let px = x as f32 + 0.5;
             let Some(center_sample) = capsule_coverage_sample(
@@ -6441,7 +6443,7 @@ pub extern "C" fn cpu_brush_draw_capsule_segment(
                 src_a
             } else {
                 clamp01(coverage * src_a)
-            };
+            } * selected;
             if alpha <= 0.0 {
                 continue;
             }
@@ -6570,10 +6572,9 @@ pub extern "C" fn cpu_brush_fill_polygon(
         let row = (y as usize) * (width as usize);
         for x in min_px..=max_px {
             let idx = row + (x as usize);
-            if let Some(mask) = selection {
-                if mask.get(idx).copied().unwrap_or(0) == 0 {
-                    continue;
-                }
+            let selected = selection_alpha(selection, idx);
+            if selected == 0.0 {
+                continue;
             }
             let coverage = if supersample <= 1 {
                 polygon_coverage_at_point(x as f32 + 0.5, py, &vertices, feather)
@@ -6599,7 +6600,7 @@ pub extern "C" fn cpu_brush_fill_polygon(
                 src_a
             } else {
                 clamp01(coverage * src_a)
-            };
+            } * selected;
             if alpha <= 0.0 {
                 continue;
             }
@@ -6791,10 +6792,9 @@ pub fn cpu_brush_draw_spray_ex(
                 let py = py_i as f32 + 0.5;
                 for px_i in min_x..=max_x {
                     let dst_idx = row + (px_i as usize);
-                    if let Some(sel) = selection {
-                        if sel[dst_idx] == 0 {
-                            continue;
-                        }
+                    let selected = selection_alpha(selection, dst_idx);
+                    if selected == 0.0 {
+                        continue;
                     }
                     let px = px_i as f32 + 0.5;
                     let dist = shape_distance_to_point(px, py, x, y, radius, 0.0, 1.0, brush_shape);
@@ -6802,7 +6802,7 @@ pub fn cpu_brush_draw_spray_ex(
                     if cov <= 0.0 {
                         continue;
                     }
-                    let eff_a = clamp01(cov * effective_base);
+                    let eff_a = clamp01(cov * effective_base * selected);
                     if eff_a <= 0.0 {
                         continue;
                     }
@@ -7837,6 +7837,128 @@ mod tests {
                 inv_valley_a >= 240 && inv_peak_a <= 20,
                 "inverted pattern mode {mode} failed: peak_a={inv_peak_a}, valley_a={inv_valley_a}"
             );
+        }
+    }
+
+    #[test]
+    fn selection_coverage_scales_paint_and_erase_once_per_wash_stroke() {
+        // Exercise every coverage value, including 1 (the lightest possible edge).
+        let selection: Vec<u8> = (0..=255).collect();
+        let mask = Some(selection.as_slice());
+        let dab = BrushDab::simple_circle(128.0, 0.5, 512.0);
+        for erase in [false, true] {
+            let initial = vec![if erase { 0xFF12_3456 } else { 0 }; 256];
+            let expected: Vec<u8> = selection
+                .iter()
+                .map(|&a| if erase { 255 - a } else { a })
+                .collect();
+            let alpha = |pixels: &[u32]| pixels.iter().map(|p| (p >> 24) as u8).collect::<Vec<_>>();
+            let mut build = initial.clone();
+            assert!(cpu_brush_draw_dabs_buildup(
+                &mut build,
+                256,
+                1,
+                &[dab],
+                0xFF12_3456,
+                1.0,
+                0,
+                3,
+                erase,
+                None,
+                mask,
+                false,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0,
+            ));
+            assert_eq!(alpha(&build), expected);
+
+            let mut pixels = initial;
+            let mut wash = FlatBrushWashStore::from_pixels(&pixels, 256, 1);
+            for _ in 0..2 {
+                assert!(cpu_brush_draw_dabs_wash(
+                    &mut pixels,
+                    256,
+                    1,
+                    &[dab; 4],
+                    0xFF12_3456,
+                    1.0,
+                    0,
+                    3,
+                    erase,
+                    true,
+                    None,
+                    mask,
+                    false,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0,
+                    &mut wash,
+                ));
+                assert_eq!(alpha(&pixels), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn selection_coverage_modulates_single_and_overlapping_stamps() {
+        let mask: &[u8] = &[0, 1, 64, 128, 192, 254, 255];
+        for shape in [0, 1] {
+            let point =
+                cpu_brush_single_stamp_point(3.5, 0.5, 16.0, shape, false, 0, 0.0, false, false);
+            let mut wash_pixels = vec![0; mask.len()];
+            let mut wash = FlatWashStore::from_pixels(&wash_pixels, 7, 1);
+            for points in [&[point][..], &[point, point][..]] {
+                let mut direct = vec![0; mask.len()];
+                assert!(cpu_brush_draw_points(
+                    &mut direct,
+                    7,
+                    1,
+                    points,
+                    0xFFFF_FFFF,
+                    shape,
+                    1,
+                    0.0,
+                    false,
+                    true,
+                    None,
+                    Some(mask),
+                    false,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0,
+                ));
+                assert!(cpu_brush_draw_points_wash(
+                    &mut wash_pixels,
+                    7,
+                    1,
+                    points,
+                    0xFFFF_FFFF,
+                    shape,
+                    1,
+                    0.0,
+                    false,
+                    None,
+                    Some(mask),
+                    false,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0,
+                    &mut wash,
+                ));
+                assert_eq!(direct, wash_pixels);
+                for (&pixel, &coverage) in direct.iter().zip(mask) {
+                    assert_eq!((pixel >> 24) as u8, coverage);
+                }
+            }
         }
     }
 

@@ -4825,6 +4825,7 @@ impl CoreState {
         match tool {
             CanvasTool::Pen
             | CanvasTool::Eraser
+            | CanvasTool::SelectionPen
             | CanvasTool::CurvePen
             | CanvasTool::PerspectivePen => {
                 meta.brush_id = Some(self.brush_library.selected_id().to_string());
@@ -4915,6 +4916,19 @@ impl CoreState {
             let def = BrushPreset::default();
             BrushDrawParams::from_preset_with_aa(&def, aa)
         }
+    }
+
+    // A mask uses tip coverage, including flow, opacity, texture and AA. Color
+    // mixing and the preset's eraser flag cannot override selection Add/Erase.
+    fn stroke_draw_params(&self, selection: bool) -> BrushDrawParams {
+        let mut params = self.effective_brush_draw_params();
+        if selection {
+            params.smudge_enabled = false;
+            params.is_eraser = false;
+            params.blend_mode = 0;
+            params.color_dynamics_enabled = false;
+        }
+        params
     }
 
     /// Return whether an active interactive stroke or drag is currently suspending background
@@ -9426,21 +9440,27 @@ impl CoreState {
             self.active_tool,
             CanvasTool::VectorPen | CanvasTool::SelectionPen
         ) || scene3d_camera_mode;
-        let effective_tool = if (modifiers & MOD_SPACE) != 0 && !vector_pen_dragging {
+        let effective_tool = if self.active_doc().painting_selection()
+            && matches!(kind, POINTER_MOVE | POINTER_UP | POINTER_CANCEL)
+        {
+            CanvasTool::SelectionPen
+        } else if (modifiers & MOD_SPACE) != 0 && !vector_pen_dragging {
             CanvasTool::Hand
         } else if (modifiers & MOD_ALT) != 0 && !alt_reserved_by_tool {
             CanvasTool::Eyedropper
-        } else if device_type == DEVICE_STYLUS_ERASER {
+        } else if device_type == DEVICE_STYLUS_ERASER
+            && self.active_tool != CanvasTool::SelectionPen
+        {
             CanvasTool::Eraser
         } else {
             self.active_tool.clone()
         };
 
         let history_limit = self.prefs.history_limit as usize;
-        let brush_params = self.effective_brush_draw_params();
+        let brush_params = self.stroke_draw_params(effective_tool == CanvasTool::SelectionPen);
         let primary_color = self.prefs.primary_color;
         let is_erase_tool = effective_tool == CanvasTool::Eraser
-            || self.prefs.brush_tools_eraser_mode
+            || (effective_tool != CanvasTool::SelectionPen && self.prefs.brush_tools_eraser_mode)
             || (effective_tool == CanvasTool::Pen && brush_params.is_eraser);
 
         // Pressure source selection ends here. Keep the original pointer identity
@@ -10048,7 +10068,6 @@ impl CoreState {
             seed: 1,
             eyedropper_backup: None,
             vector_pen_backup: None,
-            selection_pen_before_mask: None,
             pending_touch_action: None,
         }
     }
@@ -11895,55 +11914,6 @@ impl CoreState {
                 self.active_doc_mut().active_stroke = Some(session);
                 true
             }),
-            CanvasTool::SelectionPen => run_tool_handler(|| {
-                let erase = (self.selection_pen_mode == SelectionPenMode::Erase)
-                    ^ ((modifiers & MOD_ALT) != 0);
-                let base_r = (self.selection_pen_size * 0.5).max(0.5);
-                let use_pressure =
-                    self.prefs.selection_pen_pressure_enabled && pressure_source.enabled();
-                let eff_p = if use_pressure {
-                    pressure.clamp(0.0, 1.0)
-                } else {
-                    1.0
-                };
-                let pen_r = if use_pressure {
-                    Self::selection_pen_radius_for_pressure(base_r, eff_p)
-                } else {
-                    base_r
-                };
-                let should_paint = !erase || self.active_doc().selection_mask.is_some();
-                let before_mask = should_paint.then(|| self.active_doc().selection_mask.clone());
-                if should_paint {
-                    self.active_doc_mut()
-                        .paint_selection_circle(pos.x, pos.y, pen_r, erase);
-                }
-                let mut session = self.build_new_stroke_session(
-                    String::new(),
-                    false,
-                    pos,
-                    pen_r as f32,
-                    base_r,
-                    timestamp_ms,
-                    if self.prefs.selection_pen_pressure_enabled {
-                        pressure_source
-                    } else {
-                        PressureSource::Constant
-                    },
-                    primary_color,
-                    None,
-                    None,
-                    None,
-                    None,
-                    false,
-                );
-                session.start_raw_pressure = raw_pressure.clamp(0.0, 1.0);
-                session.last_mapped_pressure = eff_p;
-                session.smoothed_stylus_pressure = use_pressure.then_some(eff_p);
-                session.selection_pen_erase = erase;
-                session.selection_pen_before_mask = before_mask;
-                self.active_doc_mut().active_stroke = Some(session);
-                should_paint
-            }),
             CanvasTool::Text => run_tool_handler(|| {
                 let zoom = self.active_doc().view_zoom.max(0.05);
                 let cmd_or_ctrl = (modifiers & (MOD_CTRL | MOD_META)) != 0;
@@ -12343,46 +12313,65 @@ impl CoreState {
             }),
             CanvasTool::Pen
             | CanvasTool::Eraser
+            | CanvasTool::SelectionPen
             | CanvasTool::Spray
             | CanvasTool::Smudge
             | CanvasTool::Liquify => {
-                let Some((layer_id, locked, is_text)) = self
-                    .active_doc()
-                    .selected_layer()
-                    .map(|l| (l.id.clone(), l.locked, l.text.is_some()))
-                else {
-                    return false;
-                };
-                if locked {
-                    return false;
-                }
-                if is_text {
-                    if device_type == DEVICE_TOUCH {
-                        let session = self.build_pending_touch_session(
-                            pos,
-                            timestamp_ms,
-                            PressureSource::Constant,
-                            primary_color,
-                            PendingTouchAction::TextLayerGuard { down_pos: pos },
-                        );
-                        self.active_doc_mut().active_stroke = Some(session);
+                let selecting = tool == CanvasTool::SelectionPen;
+                let selection_erase = selecting
+                    && ((self.selection_pen_mode == SelectionPenMode::Erase
+                        || device_type == DEVICE_STYLUS_ERASER)
+                        ^ (modifiers & MOD_ALT != 0));
+                let (layer_id, is_3d_layer) = if selecting {
+                    // Selection strokes are independent of layer locks, text and the old mask.
+                    (String::new(), false)
+                } else {
+                    let Some((layer_id, locked, is_text)) = self
+                        .active_doc()
+                        .selected_layer()
+                        .map(|l| (l.id.clone(), l.locked, l.text.is_some()))
+                    else {
+                        return false;
+                    };
+                    if locked {
                         return false;
                     }
-                    self.trigger_text_layer_guard(Some(pos));
-                    return true;
-                }
-                if self.guard_active_scene3d_missing()
-                    || self.guard_active_scene3d_sublayer_locked()
-                {
-                    return true;
-                }
-                let is_3d_layer = self
-                    .active_doc()
-                    .layer_index(&layer_id)
-                    .is_some_and(|i| self.active_doc().layers[i].scene_3d.is_some());
-                if !self.active_doc().is_point_inside_selection(pos) {
-                    return false;
-                }
+                    if is_text {
+                        if device_type == DEVICE_TOUCH {
+                            let session = self.build_pending_touch_session(
+                                pos,
+                                timestamp_ms,
+                                PressureSource::Constant,
+                                primary_color,
+                                PendingTouchAction::TextLayerGuard { down_pos: pos },
+                            );
+                            self.active_doc_mut().active_stroke = Some(session);
+                            return false;
+                        }
+                        self.trigger_text_layer_guard(Some(pos));
+                        return true;
+                    }
+                    if self.guard_active_scene3d_missing()
+                        || self.guard_active_scene3d_sublayer_locked()
+                    {
+                        return true;
+                    }
+                    let is_3d_layer = self
+                        .active_doc()
+                        .layer_index(&layer_id)
+                        .is_some_and(|i| self.active_doc().layers[i].scene_3d.is_some());
+                    if !self.active_doc().is_point_inside_selection(pos) {
+                        return false;
+                    }
+
+                    (layer_id, is_3d_layer)
+                };
+                let is_erase = !selecting && is_erase;
+                let primary_color = if selecting {
+                    0xFFFF_FFFF
+                } else {
+                    primary_color
+                };
 
                 // Shift + click straight line from previous Pen/Eraser endpoint.
                 if matches!(tool, CanvasTool::Pen | CanvasTool::Eraser)
@@ -12428,13 +12417,7 @@ impl CoreState {
                     });
                 }
 
-                let base_diam = match tool {
-                    CanvasTool::Eraser => self.prefs.eraser_stroke_width,
-                    CanvasTool::Spray => self.prefs.spray_stroke_width,
-                    CanvasTool::Smudge => self.prefs.smudge_stroke_width,
-                    CanvasTool::Liquify => self.prefs.liquify_stroke_width,
-                    _ => self.prefs.pen_stroke_width,
-                };
+                let base_diam = self.tool_diameter(&tool);
                 let base_radius = (base_diam * 0.5).max(0.5);
                 let init_dynamics = self.effective_brush_preset().build_dynamics();
                 let init_paint_info = StrokeSampleInfo {
@@ -12461,9 +12444,18 @@ impl CoreState {
                     self.active_doc_mut().begin_3d_stroke_proxy(&layer_id, mode);
                 }
                 // Start incremental 64×64 tile-delta undo instead of cloning the full 8–33MB layer!
-                let tile_undo_started = self
-                    .active_doc_mut()
-                    .begin_tile_undo(&layer_id, history_limit);
+                let tile_undo_started = if selecting {
+                    if !self
+                        .active_doc_mut()
+                        .begin_selection_brush(selection_erase, history_limit)
+                    {
+                        return false;
+                    }
+                    true
+                } else {
+                    self.active_doc_mut()
+                        .begin_tile_undo(&layer_id, history_limit)
+                };
                 if tile_undo_started
                     && !is_3d_layer
                     && matches!(tool, CanvasTool::Pen | CanvasTool::Eraser)
@@ -12476,7 +12468,11 @@ impl CoreState {
                 }
                 self.active_doc_mut().perspective.reset_lock();
 
-                let cached_brush_tip = if matches!(tool, CanvasTool::Pen | CanvasTool::Eraser) {
+                let uses_brush = matches!(
+                    tool,
+                    CanvasTool::Pen | CanvasTool::Eraser | CanvasTool::SelectionPen
+                );
+                let cached_brush_tip = if uses_brush {
                     self.resolve_active_brush_tip()
                 } else {
                     None
@@ -12495,14 +12491,12 @@ impl CoreState {
                     ),
                     None => (None, None, Vec::new(), 0),
                 };
-                let cached_masked_custom_mask =
-                    if matches!(tool, CanvasTool::Pen | CanvasTool::Eraser) {
-                        self.resolve_active_masked_brush_mask()
-                    } else {
-                        None
-                    };
-                let cached_pattern_raster = if matches!(tool, CanvasTool::Pen | CanvasTool::Eraser)
-                {
+                let cached_masked_custom_mask = if uses_brush {
+                    self.resolve_active_masked_brush_mask()
+                } else {
+                    None
+                };
+                let cached_pattern_raster = if uses_brush {
                     self.resolve_active_pattern_raster()
                 } else {
                     None
@@ -12529,6 +12523,7 @@ impl CoreState {
                 session.masked_custom_mask = cached_masked_custom_mask;
                 session.pattern_raster = cached_pattern_raster;
                 session.tile_undo_active = tile_undo_started;
+                session.selection_pen_erase = selection_erase;
                 let streamline = self
                     .actions
                     .replay_smoothing
@@ -12537,7 +12532,7 @@ impl CoreState {
                         self.appearance_tuning.feature_streamline
                             && self.prefs.streamline_strength > 0.0,
                     );
-                if matches!(tool, CanvasTool::Pen | CanvasTool::Eraser) && streamline {
+                if uses_brush && streamline {
                     session.streamline = Some(LiveStreamline::new(self.active_doc().view_zoom));
                 }
                 session.last_tilt_x = tilt_x;
@@ -12551,7 +12546,7 @@ impl CoreState {
                         .next_speed(pos.x * init_zoom, pos.y * init_zoom, 0.0);
 
                 match tool {
-                    CanvasTool::Pen | CanvasTool::Eraser => {
+                    CanvasTool::Pen | CanvasTool::Eraser | CanvasTool::SelectionPen => {
                         let is_plain_mouse = device_type == DEVICE_MOUSE && !uses_pressure;
                         self.stroke_smoother.begin(
                             pos,
@@ -12692,12 +12687,6 @@ impl CoreState {
     }
 
     #[inline]
-    fn selection_pen_radius_for_pressure(base_r: f64, pressure: f64) -> f64 {
-        let p = pressure.clamp(0.0, 1.0);
-        (base_r * (0.15 + 0.85 * p)).max(0.5)
-    }
-
-    #[inline]
     fn spray_smudge_params_for_pressure(base_r: f64, pressure: f64) -> (f64, f32) {
         let p = pressure.clamp(0.0, 1.0);
         let r = (base_r * (0.28 + 0.72 * p)).max(0.5);
@@ -12744,7 +12733,7 @@ impl CoreState {
         (r, strength, mix)
     }
 
-    /// Distance-adaptive smoothing for non-Pen pressure tools (Spray, Smudge, Liquify, SelectionPen).
+    /// Distance-adaptive smoothing for non-Pen pressure tools (Spray, Smudge, Liquify).
     /// Returns `(prev_pressure, curr_pressure)` for smooth per-segment interpolation.
     fn smooth_pressure_for_tool(
         session: &mut crate::document::ActiveStrokeSession,
@@ -13120,7 +13109,7 @@ impl CoreState {
                 }
                 true
             }
-            CanvasTool::Pen | CanvasTool::Eraser => {
+            CanvasTool::Pen | CanvasTool::Eraser | CanvasTool::SelectionPen => {
                 // Dynamic stylus promotion: if pointerdown fell back to `DEVICE_MOUSE` (e.g.
                 // Wayland/AppKit missed initial proximity) and pointermove now delivers real
                 // stylus pressure, upgrade the active stroke cleanly instead of staying locked
@@ -13149,14 +13138,19 @@ impl CoreState {
                             self.active_doc_mut().restore_tile_undo_in_place()
                         {
                             if tx0 < tx1 && ty0 < ty1 {
-                                self.active_doc_mut().mark_layer_changed_rect(
-                                    &session.layer_id,
-                                    tx0,
-                                    ty0,
-                                    tx1,
-                                    ty1,
-                                    true,
-                                );
+                                if tool == CanvasTool::SelectionPen {
+                                    self.active_doc_mut()
+                                        .sync_selection_brush((tx0, ty0, tx1, ty1));
+                                } else {
+                                    self.active_doc_mut().mark_layer_changed_rect(
+                                        &session.layer_id,
+                                        tx0,
+                                        ty0,
+                                        tx1,
+                                        ty1,
+                                        true,
+                                    );
+                                }
                             }
                         }
                         let upgrade_info = StrokeSampleInfo {
@@ -13756,40 +13750,6 @@ impl CoreState {
                     }
                 }
                 ok
-            }
-            CanvasTool::SelectionPen => {
-                let erase = session.selection_pen_erase;
-                let base_r = (self.selection_pen_size * 0.5).max(0.5);
-                let dt_ms = (timestamp_ms - session.last_timestamp_ms).max(1.0);
-                let (r0, r1) = if self.prefs.selection_pen_pressure_enabled
-                    && session.pressure_source.enabled()
-                {
-                    let (prev_p, curr_p) =
-                        Self::smooth_pressure_for_tool(&mut session, pos, pressure, dt_ms);
-                    let r0 = if session.last_radius > 0.0 {
-                        session.last_radius as f64
-                    } else {
-                        Self::selection_pen_radius_for_pressure(base_r, prev_p)
-                    };
-                    let r1 = Self::selection_pen_radius_for_pressure(base_r, curr_p);
-                    (r0, r1)
-                } else {
-                    (base_r, base_r)
-                };
-                session.last_timestamp_ms = timestamp_ms;
-                let changed = !erase || self.active_doc().selection_mask.is_some();
-                if changed {
-                    self.active_doc_mut().paint_selection_tapered_segment(
-                        session.last_point,
-                        pos,
-                        r0,
-                        r1,
-                        erase,
-                    );
-                }
-                session.last_point = pos;
-                session.last_radius = r1 as f32;
-                changed
             }
             CanvasTool::Selection => {
                 // Only update `selection_preview` during drag; commit to `selection_mask` on pointer_up.
@@ -14438,11 +14398,7 @@ impl CoreState {
                 return true;
             }
             if tool == CanvasTool::SelectionPen {
-                if let Some(before_mask) = session.selection_pen_before_mask.take() {
-                    self.active_doc_mut().set_selection_mask_arc(before_mask);
-                    return true;
-                }
-                return false;
+                self.active_doc_mut().perspective.reset_lock();
             }
             if tool == CanvasTool::CurvePen {
                 let doc = self.active_doc_mut();
@@ -14490,7 +14446,7 @@ impl CoreState {
         }
 
         match tool {
-            CanvasTool::Pen | CanvasTool::Eraser => {
+            CanvasTool::Pen | CanvasTool::Eraser | CanvasTool::SelectionPen => {
                 // On pointer-up, always target the true release point rather than
                 // truncating 45% short through the low-pass EMA filter.
                 let end_pt = self
@@ -14687,8 +14643,10 @@ impl CoreState {
                 );
                 let doc = self.active_doc_mut();
                 doc.perspective.reset_lock();
-                doc.last_brush_anchor = Some(session.last_point);
-                self.schedule_thumbnail_refresh();
+                if tool != CanvasTool::SelectionPen {
+                    doc.last_brush_anchor = Some(session.last_point);
+                    self.schedule_thumbnail_refresh();
+                }
                 true
             }
             CanvasTool::CurvePen => {
@@ -15154,16 +15112,6 @@ impl CoreState {
                 }
                 self.active_doc_mut().mark_overlay_changed();
                 outcome.changed || outcome.just_closed
-            }
-            CanvasTool::SelectionPen => {
-                if session.selection_pen_erase {
-                    self.active_doc_mut().prune_empty_selection_mask();
-                }
-                if let Some(before_mask) = session.selection_pen_before_mask.take() {
-                    self.active_doc_mut()
-                        .push_selection_undo(before_mask, history_limit);
-                }
-                true
             }
             CanvasTool::Selection => {
                 let preview = self.active_doc_mut().selection_preview.take();
@@ -16699,7 +16647,7 @@ impl CoreState {
     /// brush cursor diameter, pixel grid step, and view matrix.
     pub fn build_overlay_json(&self) -> String {
         let doc = self.active_doc();
-        let ants = doc.selection_ant_polygons();
+        let ants = self.visible_selection_polygons();
 
         let perspective_lines: Vec<serde_json::Value> =
             if doc.perspective.visible && doc.perspective.mode != CreativePerspectiveMode::Off {
@@ -16788,7 +16736,11 @@ impl CoreState {
             self.vector_pen_rubber_band,
         );
 
-        let selection_preview = doc.selection_preview.as_ref().map(|sp| {
+        let preview = doc
+            .selection_preview
+            .as_ref()
+            .filter(|_| self.active_tool != CanvasTool::SelectionPen);
+        let selection_preview = preview.map(|sp| {
             let shape_str = match sp.shape {
                 SelectionShape::Rectangle => "rectangle",
                 SelectionShape::Ellipse => "ellipse",

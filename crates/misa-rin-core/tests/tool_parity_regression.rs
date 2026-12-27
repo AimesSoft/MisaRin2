@@ -616,6 +616,7 @@ fn test_smudge_liquify_selection_pen_and_spray_modes() {
 
     // 3. SelectionPen interpolates fast drag without gaps AND records undo.
     engine.select_tool(CanvasTool::SelectionPen).unwrap();
+    let display_before = misa_rin_core::native_bridge::current_pixel_revision();
     engine
         .set_selection_params(SelectionShape::Rectangle, false, 16.0)
         .unwrap();
@@ -649,6 +650,13 @@ fn test_smudge_liquify_selection_pen_and_spray_modes() {
         ),
         1
     );
+    assert!(misa_rin_core::native_bridge::current_pixel_revision() > display_before);
+    assert!(
+        read_overlay_json()["selection_polygons"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
     assert_eq!(
         misarin_bridge_pointer_event(
             POINTER_UP,
@@ -676,7 +684,7 @@ fn test_smudge_liquify_selection_pen_and_spray_modes() {
         // Midpoint (55, 10) must be covered by sub-step interpolation!
         assert_eq!(
             mask[10 * 128 + 55],
-            1,
+            255,
             "选区笔快拖中点必须插值闭合，不能断圆"
         );
     }
@@ -1111,7 +1119,11 @@ fn test_selection_preview_separation_shift_polygon_and_delete() {
         let core = engine.shared_core();
         let g = core.lock().unwrap();
         let mask = g.active_doc().selection_mask.as_ref().unwrap();
-        assert_eq!(mask[40 * 120 + 50], 1, "三角形内部质心 (50, 40) 应在选区内");
+        assert_eq!(
+            mask[40 * 120 + 50],
+            255,
+            "三角形内部质心 (50, 40) 应在选区内"
+        );
         assert_eq!(mask[5 * 120 + 5], 0, "三角形外部 (5, 5) 应在选区外");
     }
 
@@ -1657,6 +1669,7 @@ fn selection_fill_alpha_matches_misarin1_per_tool() {
     let rev1 = misarin_bridge_overlay_revision();
     assert!(rev1 > rev0, "切换至魔棒应刷新 overlay_revision");
     let ov_wand = read_overlay_json();
+    assert!(!ov_wand["selection_polygons"].as_array().unwrap().is_empty());
     assert!(
         (ov_wand["selection_fill_alpha"].as_f64().unwrap() - (85.0 / 255.0)).abs() < 1e-6,
         "魔棒下应使用 MisaRin1 的 0x55/255 半透明紫填充"
@@ -1668,10 +1681,17 @@ fn selection_fill_alpha_matches_misarin1_per_tool() {
     assert!(rev2 > rev1, "切换至选区笔应刷新 overlay_revision");
     let ov_sel_pen = read_overlay_json();
     assert!(
+        ov_sel_pen["selection_polygons"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
         (ov_sel_pen["selection_fill_alpha"].as_f64().unwrap() - (51.0 / 255.0)).abs() < 1e-6,
         "选区笔下应使用 MisaRin1 的 0x33/255 半透明紫填充"
     );
     let snap_sel_pen = misa_rin_core::native_bridge::overlay_snapshot().expect("overlay snapshot");
+    assert!(snap_sel_pen.selection_polygons.is_empty());
     assert!((snap_sel_pen.selection_fill_alpha - (51.0 / 255.0)).abs() < 1e-6);
 
     // Selection tool (committed) & Pen / Eraser -> 0.0 (marching ants only)
@@ -1682,6 +1702,7 @@ fn selection_fill_alpha_matches_misarin1_per_tool() {
         assert!(next_rev > prev_rev, "切回其他工具应刷新 overlay_revision");
         prev_rev = next_rev;
         let ov = read_overlay_json();
+        assert!(!ov["selection_polygons"].as_array().unwrap().is_empty());
         assert_eq!(
             ov["selection_fill_alpha"].as_f64().unwrap(),
             0.0,

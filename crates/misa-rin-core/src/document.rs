@@ -90,6 +90,10 @@ use crate::scene3d_layer::{
 };
 use crate::vector_pen::VectorPenState;
 
+mod selection_brush;
+mod selection_display;
+use selection_brush::{BrushSurface, SelectionBrush};
+
 /// Clip a half-open integer rectangle to the canvas `[0, w) × [0, h)`.
 /// Returns `None` when the rectangle has no overlap with the canvas.
 fn clip_canvas_rect(
@@ -876,7 +880,7 @@ fn restore_brush_tile(target: &mut BrushTarget<'_>, width: usize, tile: &SavedTi
     let x = (tile.tx * UNDO_TILE_SIZE) as usize;
     let y = (tile.ty * UNDO_TILE_SIZE) as usize;
     for (row, src) in tile.pixels.chunks_exact(tile.w as usize).enumerate() {
-        if let BrushTarget::Rows { rows, .. } = target
+        if let BrushTarget::Rows { rows, .. } | BrushTarget::TransparentRows(rows) = target
             && rows[y + row].is_empty()
         {
             // This row still reads directly from the pre-stroke snapshot.
@@ -891,7 +895,8 @@ fn restore_brush_tile(target: &mut BrushTarget<'_>, width: usize, tile: &SavedTi
 struct BrushPreview {
     base: StrokeTileRecorder,
     restore: Vec<SavedTile>,
-    layer_index: usize,
+    surface: BrushSurface,
+    had_mask: bool,
     content_bbox: Option<(u32, u32, u32, u32)>,
     bbox_dirty: bool,
     overflow: Option<LayerOverflowBuffer>,
@@ -1451,7 +1456,6 @@ pub struct ActiveStrokeSession {
     pub seed: u32,
     pub eyedropper_backup: Option<EyedropperCancelSnapshot>,
     pub vector_pen_backup: Option<VectorPenState>,
-    pub selection_pen_before_mask: Option<Option<Arc<Vec<u8>>>>,
     pub pending_touch_action: Option<PendingTouchAction>,
 }
 
@@ -1504,6 +1508,7 @@ pub struct LiveDocument {
     pub selected_layer_id: String,
     pub selected_layer_ids: Vec<String>,
     pub layer_selection_anchor_id: Option<String>,
+    /// Per-pixel coverage, 0 outside and 255 fully selected. None means no clipping.
     pub selection_mask: Option<Arc<Vec<u8>>>,
     selection_cache: Mutex<SelectionCache>,
     pub selection_preview: Option<SelectionPreviewOverlay>,
@@ -1520,6 +1525,7 @@ pub struct LiveDocument {
     pub redo_stack: Vec<HistoryEntry>,
     pub tile_undo_recorder: Option<StrokeTileRecorder>,
     brush_preview: Option<BrushPreview>,
+    selection_brush: Option<SelectionBrush>,
     shared_brush: Option<SharedBrush>,
     #[cfg(not(target_family = "wasm"))]
     pending_copy: std::sync::Weak<BrushCopy>,
@@ -1665,6 +1671,7 @@ impl LiveDocument {
             redo_stack: Vec::new(),
             tile_undo_recorder: None,
             brush_preview: None,
+            selection_brush: None,
             shared_brush: None,
             #[cfg(not(target_family = "wasm"))]
             pending_copy: std::sync::Weak::new(),
@@ -1830,6 +1837,7 @@ impl LiveDocument {
             redo_stack: Vec::new(),
             tile_undo_recorder: None,
             brush_preview: None,
+            selection_brush: None,
             shared_brush: None,
             #[cfg(not(target_family = "wasm"))]
             pending_copy: std::sync::Weak::new(),
@@ -2512,19 +2520,24 @@ impl LiveDocument {
         if cx0 >= cx1 || cy0 >= cy1 {
             return;
         }
-        let Some(idx) = self.layers.iter().position(|l| l.id == layer_id) else {
-            return;
-        };
-        let layer_pixels = self.layers[idx].pixels.as_slice();
-        let shared = self
-            .shared_brush
-            .as_ref()
-            .filter(|s| s.layer_id == layer_id);
         let canvas_w = self.width as usize;
         let canvas_h = self.height as usize;
-        if layer_pixels.len() < canvas_w.saturating_mul(canvas_h) {
-            return;
-        }
+        let layer_pixels = self
+            .layers
+            .iter()
+            .find(|l| l.id == layer_id)
+            .map(|l| l.pixels.as_slice());
+        let rows = if let Some(selection) = self.selection_brush.as_ref() {
+            Some(&selection.rows)
+        } else {
+            if layer_pixels.is_none_or(|pixels| pixels.len() < canvas_w.saturating_mul(canvas_h)) {
+                return;
+            }
+            self.shared_brush
+                .as_ref()
+                .filter(|s| s.layer_id == layer_id)
+                .map(|s| &s.rows)
+        };
         let tx0 = (cx0 as u32) / UNDO_TILE_SIZE;
         let tx1 = ((cx1 as u32) - 1) / UNDO_TILE_SIZE;
         let ty0 = (cy0 as u32) / UNDO_TILE_SIZE;
@@ -2544,9 +2557,12 @@ impl LiveDocument {
                 let mut tile_px = vec![0u32; tw_u * th_u];
                 for row in 0..th_u {
                     let y = py0 as usize + row;
-                    let src = match shared {
-                        Some(s) if !s.rows[y].is_empty() => s.rows[y].as_slice(),
-                        _ => &layer_pixels[y * canvas_w..(y + 1) * canvas_w],
+                    let src = match rows {
+                        Some(rows) if !rows[y].is_empty() => rows[y].as_slice(),
+                        _ => match layer_pixels {
+                            Some(pixels) => &pixels[y * canvas_w..(y + 1) * canvas_w],
+                            None => continue, // untouched selection stroke row is transparent
+                        },
                     };
                     let dst_start = row * tw_u;
                     tile_px[dst_start..dst_start + tw_u]
@@ -2597,7 +2613,7 @@ impl LiveDocument {
     }
 
     pub(crate) fn begin_brush_preview(&mut self, layer_id: &str, hollow: bool) -> bool {
-        let Some(idx) = self.layer_index(layer_id) else {
+        let Some(surface) = self.brush_surface(layer_id) else {
             return false;
         };
         let Some(base) = self.tile_undo_recorder.take() else {
@@ -2607,7 +2623,7 @@ impl LiveDocument {
             self.tile_undo_recorder = Some(base);
             return false;
         }
-        let layer = &self.layers[idx];
+        let layer = surface.layer(&self.layers);
         let mut temp = StrokeTileRecorder::new(
             layer_id.to_owned(),
             self.width,
@@ -2628,12 +2644,13 @@ impl LiveDocument {
         self.brush_preview = Some(BrushPreview {
             base,
             restore: Vec::new(),
-            layer_index: idx,
-            content_bbox: layer.content_bbox,
-            bbox_dirty: layer.content_bbox_dirty,
-            overflow: layer.overflow.clone(),
-            thumb_dirty: layer.thumb_dirty,
-            pixel_gen: layer.pixel_gen,
+            surface,
+            had_mask: self.selection_mask.is_some(),
+            content_bbox: layer.and_then(|l| l.content_bbox),
+            bbox_dirty: layer.is_some_and(|l| l.content_bbox_dirty),
+            overflow: layer.and_then(|l| l.overflow.clone()),
+            thumb_dirty: layer.is_some_and(|l| l.thumb_dirty),
+            pixel_gen: layer.map_or(0, |l| l.pixel_gen),
             bounds: None,
         });
         for (tx, ty) in hollow_tiles {
@@ -2647,17 +2664,34 @@ impl LiveDocument {
     pub(crate) fn end_brush_preview(&mut self) {
         // The next composite/present must also erase the OLD tail, including
         // on a reversal, cancel or release where the new dirty area is smaller.
-        if let Some((x0, y0, x1, y1)) = self.brush_preview.as_ref().and_then(|p| p.bounds) {
-            self.mark_dirty_rect(x0, y0, x1, y1);
-        }
-        let preview = self.brush_preview.take().unwrap();
-        let layer = &mut self.layers[preview.layer_index];
+        let preview = self.brush_preview.as_ref().unwrap();
+        let surface = preview.surface;
         if !preview.restore.is_empty() {
-            let mut target = SharedBrush::target(&mut self.shared_brush, layer, true);
+            let mut target = surface.target(
+                &mut self.shared_brush,
+                &mut self.layers,
+                &mut self.selection_brush,
+                true,
+            );
             for tile in &preview.restore {
                 restore_brush_tile(&mut target, self.width as usize, tile);
             }
         }
+        if let Some(rect) = preview.bounds {
+            match surface {
+                BrushSurface::Selection => self.sync_selection_brush(rect),
+                BrushSurface::Layer(_) => self.mark_dirty_rect(rect.0, rect.1, rect.2, rect.3),
+            }
+        }
+        let preview = self.brush_preview.take().unwrap();
+        self.tile_undo_recorder = Some(preview.base);
+        let BrushSurface::Layer(idx) = surface else {
+            if !preview.had_mask {
+                self.selection_mask = None;
+            }
+            return;
+        };
+        let layer = &mut self.layers[idx];
         layer.content_bbox = preview.content_bbox;
         layer.content_bbox_dirty = preview.bbox_dirty;
         layer.overflow = preview.overflow;
@@ -2666,7 +2700,6 @@ impl LiveDocument {
         if layer.id != self.selected_layer_id {
             self.invalidate_tier_cache();
         }
-        self.tile_undo_recorder = Some(preview.base);
     }
 
     /// Restore the active stroke's backed-up tiles in-place WITHOUT closing `tile_undo_recorder`.
@@ -2680,9 +2713,7 @@ impl LiveDocument {
         if rec.width != self.width || rec.height != self.height {
             return None;
         }
-        let Some(idx) = self.layers.iter().position(|l| l.id == rec.layer_id) else {
-            return None;
-        };
+        let surface = self.brush_surface(&rec.layer_id)?;
         let canvas_w = self.width as usize;
         let canvas_h = self.height as usize;
         let mut ux0 = self.width;
@@ -2690,9 +2721,10 @@ impl LiveDocument {
         let mut ux1 = 0u32;
         let mut uy1 = 0u32;
         {
-            let mut target = SharedBrush::target(
+            let mut target = surface.target(
                 &mut self.shared_brush,
-                &mut self.layers[idx],
+                &mut self.layers,
+                &mut self.selection_brush,
                 self.brush_preview.is_some(),
             );
             if !target.fits(canvas_w.saturating_mul(canvas_h), self.height) {
@@ -2708,10 +2740,12 @@ impl LiveDocument {
                 restore_brush_tile(&mut target, canvas_w, tile);
             }
         }
-        self.layers[idx].content_bbox = rec.before_content_bbox;
-        self.layers[idx].content_bbox_dirty = rec.before_content_bbox_dirty;
-        self.layers[idx].overflow = rec.before_overflow.clone();
-        self.layers[idx].thumb_dirty = true;
+        if let BrushSurface::Layer(idx) = surface {
+            self.layers[idx].content_bbox = rec.before_content_bbox;
+            self.layers[idx].content_bbox_dirty = rec.before_content_bbox_dirty;
+            self.layers[idx].overflow = rec.before_overflow.clone();
+            self.layers[idx].thumb_dirty = true;
+        }
         if let Some(rec_mut) = self.tile_undo_recorder.as_mut() {
             rec_mut.clear_wash_tiles();
         }
@@ -2724,6 +2758,9 @@ impl LiveDocument {
 
     /// Commit the active `StrokeTileRecorder` onto `undo_stack` as `HistoryEntry::PixelTiles`.
     pub fn commit_tile_undo(&mut self, history_limit: usize) -> bool {
+        if self.painting_selection() {
+            return self.finish_selection_brush(Some(history_limit));
+        }
         self.finish_shared_brush();
         let Some(rec) = self.tile_undo_recorder.take() else {
             return false;
@@ -2748,6 +2785,9 @@ impl LiveDocument {
     /// Cancel the active `StrokeTileRecorder`, restoring every modified tile in-place without
     /// pushing to `undo_stack` or `redo_stack`.
     pub fn cancel_tile_undo(&mut self) -> bool {
+        if self.painting_selection() {
+            return self.finish_selection_brush(None);
+        }
         let Some(rec) = self.tile_undo_recorder.take() else {
             return false;
         };
@@ -2854,6 +2894,7 @@ impl LiveDocument {
             self.end_brush_preview();
         }
         self.finish_shared_brush();
+        self.selection_brush = None;
         self.tile_undo_recorder = None;
     }
 
@@ -5750,10 +5791,10 @@ impl LiveDocument {
         if dabs.is_empty() {
             return false;
         }
-        let Some(idx) = self.layer_index(layer_id) else {
+        let Some(surface) = self.brush_surface(layer_id) else {
             return false;
         };
-        if self.layers[idx].locked {
+        if surface.layer(&self.layers).is_some_and(|l| l.locked) {
             return false;
         }
         let w = self.width;
@@ -5792,7 +5833,7 @@ impl LiveDocument {
         };
         let effective_erase = erase || params.is_eraser;
         self.update_brush_target(layer_id);
-        let alpha_lock = self.layers[idx].alpha_lock;
+        let alpha_lock = surface.layer(&self.layers).is_some_and(|l| l.alpha_lock);
         let extra_mask_slices: Vec<(u32, u32, &[u8])> = assets
             .extra_masks
             .map(|frames| {
@@ -5825,7 +5866,7 @@ impl LiveDocument {
         };
 
         let cm = custom_mask.map(|(cw, ch, d)| (*cw, *ch, d.as_slice()));
-        let sel = self.selection_mask.as_deref().map(|m| m.as_slice());
+        let sel = surface.clip(&self.selection_mask);
         let use_wash = params.use_wash_mode();
 
         let ok =
@@ -5838,9 +5879,10 @@ impl LiveDocument {
                     dulling: params.smudge_dulling,
                     overlay: params.smudge_overlay,
                 };
-                let pixels = SharedBrush::target(
+                let pixels = surface.target(
                     &mut self.shared_brush,
-                    &mut self.layers[idx],
+                    &mut self.layers,
+                    &mut self.selection_brush,
                     self.brush_preview.is_some(),
                 );
                 cpu_brush_draw_smudge_ex(
@@ -5865,9 +5907,10 @@ impl LiveDocument {
                 }) {
                     let rec = self.tile_undo_recorder.as_mut().unwrap();
                     rec.ensure_wash_alpha16_tiles();
-                    let pixels = SharedBrush::target(
+                    let pixels = surface.target(
                         &mut self.shared_brush,
-                        &mut self.layers[idx],
+                        &mut self.layers,
+                        &mut self.selection_brush,
                         self.brush_preview.is_some(),
                     );
                     cpu_brush_draw_dabs_wash_ex(
@@ -5894,6 +5937,9 @@ impl LiveDocument {
                         rec,
                     )
                 } else {
+                    let BrushSurface::Layer(idx) = surface else {
+                        return false;
+                    };
                     let pixels = self.layers[idx].pixels_mut_raw();
                     let mut flat = FlatBrushWashStore::from_pixels(pixels, w, h);
                     cpu_brush_draw_dabs_wash_ex(
@@ -5921,9 +5967,10 @@ impl LiveDocument {
                     )
                 }
             } else {
-                let pixels = SharedBrush::target(
+                let pixels = surface.target(
                     &mut self.shared_brush,
-                    &mut self.layers[idx],
+                    &mut self.layers,
+                    &mut self.selection_brush,
                     self.brush_preview.is_some(),
                 );
                 cpu_brush_draw_dabs_buildup_ex(
@@ -5948,6 +5995,10 @@ impl LiveDocument {
                     &extras,
                 )
             };
+        let BrushSurface::Layer(idx) = surface else {
+            self.sync_selection_brush((rx0, ry0, rx1, ry1));
+            return ok;
+        };
         self.layers[idx].overflow = None;
         self.layers[idx].thumb_dirty = true;
         if !effective_erase
@@ -5999,10 +6050,10 @@ impl LiveDocument {
         if points.is_empty() {
             return false;
         }
-        let Some(idx) = self.layer_index(layer_id) else {
+        let Some(surface) = self.brush_surface(layer_id) else {
             return false;
         };
-        if self.layers[idx].locked {
+        if surface.layer(&self.layers).is_some_and(|l| l.locked) {
             return false;
         }
         let w = self.width;
@@ -6034,7 +6085,7 @@ impl LiveDocument {
         };
         let effective_erase = erase || params.is_eraser;
         self.update_brush_target(layer_id);
-        let alpha_lock = self.layers[idx].alpha_lock;
+        let alpha_lock = surface.layer(&self.layers).is_some_and(|l| l.alpha_lock);
         let extra_mask_slices: Vec<(u32, u32, &[u8])> = assets
             .extra_masks
             .map(|frames| {
@@ -6054,7 +6105,7 @@ impl LiveDocument {
 
         let effective_color = apply_flow_to_argb(color_argb, params.flow);
         let cm = custom_mask.map(|(cw, ch, d)| (*cw, *ch, d.as_slice()));
-        let sel = self.selection_mask.as_deref().map(|m| m.as_slice());
+        let sel = surface.clip(&self.selection_mask);
         let use_wash = params.use_wash_mode();
 
         let ok = if use_wash
@@ -6065,9 +6116,10 @@ impl LiveDocument {
         {
             let rec = self.tile_undo_recorder.as_mut().unwrap();
             rec.ensure_wash_tiles();
-            let pixels = SharedBrush::target(
+            let pixels = surface.target(
                 &mut self.shared_brush,
-                &mut self.layers[idx],
+                &mut self.layers,
+                &mut self.selection_brush,
                 self.brush_preview.is_some(),
             );
             cpu_brush_draw_points_wash_ex(
@@ -6092,9 +6144,10 @@ impl LiveDocument {
                 rec,
             )
         } else {
-            let pixels = SharedBrush::target(
+            let pixels = surface.target(
                 &mut self.shared_brush,
-                &mut self.layers[idx],
+                &mut self.layers,
+                &mut self.selection_brush,
                 self.brush_preview.is_some(),
             );
             cpu_brush_draw_points_ex(
@@ -6118,6 +6171,10 @@ impl LiveDocument {
                 params.screentone_shape,
                 &extras,
             )
+        };
+        let BrushSurface::Layer(idx) = surface else {
+            self.sync_selection_brush((rx0, ry0, rx1, ry1));
+            return ok;
         };
         self.layers[idx].overflow = None;
         self.layers[idx].thumb_dirty = true;
@@ -6169,10 +6226,10 @@ impl LiveDocument {
         if points.is_empty() {
             return false;
         }
-        let Some(idx) = self.layer_index(layer_id) else {
+        let Some(surface) = self.brush_surface(layer_id) else {
             return false;
         };
-        if self.layers[idx].locked {
+        if surface.layer(&self.layers).is_some_and(|l| l.locked) {
             return false;
         }
         let w = self.width;
@@ -6205,7 +6262,7 @@ impl LiveDocument {
             return false;
         };
         self.update_brush_target(layer_id);
-        let alpha_lock = self.layers[idx].alpha_lock;
+        let alpha_lock = surface.layer(&self.layers).is_some_and(|l| l.alpha_lock);
         let extra_mask_slices: Vec<(u32, u32, &[u8])> = assets
             .extra_masks
             .map(|frames| {
@@ -6241,14 +6298,15 @@ impl LiveDocument {
         let cm = custom_mask.map(|(cw, ch, d)| (*cw, *ch, d.as_slice()));
 
         let ok = if params.hollow_erase_occluded_parts {
-            let sel = self.selection_mask.as_deref().map(|m| m.as_slice());
+            let sel = surface.clip(&self.selection_mask);
             let erase_extras = BrushRenderExtras {
                 alpha_lock,
                 ..BrushRenderExtras::default()
             };
-            let pixels = SharedBrush::target(
+            let pixels = surface.target(
                 &mut self.shared_brush,
-                &mut self.layers[idx],
+                &mut self.layers,
+                &mut self.selection_brush,
                 self.brush_preview.is_some(),
             );
             let pass1 = cpu_brush_draw_points_ex(
@@ -6272,9 +6330,10 @@ impl LiveDocument {
                 params.screentone_shape,
                 &extras,
             );
-            let pixels = SharedBrush::target(
+            let pixels = surface.target(
                 &mut self.shared_brush,
-                &mut self.layers[idx],
+                &mut self.layers,
+                &mut self.selection_brush,
                 self.brush_preview.is_some(),
             );
             let pass2 = cpu_brush_draw_points_ex(
@@ -6320,7 +6379,7 @@ impl LiveDocument {
                     ..*p
                 })
                 .collect();
-            let sel_sub: Option<Vec<u8>> = self.selection_mask.as_deref().map(|mask| {
+            let sel_sub: Option<Vec<u8>> = surface.clip(&self.selection_mask).map(|mask| {
                 let mut sub = vec![0u8; (bw as usize) * (bh as usize)];
                 let cw = w as usize;
                 let bw_u = bw as usize;
@@ -6382,7 +6441,7 @@ impl LiveDocument {
                 true,
                 true,
                 cm,
-                sel_ref,
+                None,
                 false,
                 10.0,
                 0.6,
@@ -6392,9 +6451,10 @@ impl LiveDocument {
                 &default_extras,
             );
             if pass1 {
-                let mut pixels = SharedBrush::target(
+                let mut pixels = surface.target(
                     &mut self.shared_brush,
-                    &mut self.layers[idx],
+                    &mut self.layers,
+                    &mut self.selection_brush,
                     self.brush_preview.is_some(),
                 );
                 let cw = w as usize;
@@ -6424,13 +6484,6 @@ impl LiveDocument {
             pass1
         };
 
-        self.layers[idx].overflow = None;
-        self.layers[idx].thumb_dirty = true;
-        if params.hollow_erase_occluded_parts {
-            self.layers[idx].content_bbox_dirty = true;
-        } else if !alpha_lock && (effective_color >> 24) != 0 {
-            self.layers[idx].expand_content_bbox(rx0, ry0, rx1, ry1, w, h);
-        }
         let (mut dirty_x0, mut dirty_y0, mut dirty_x1, mut dirty_y1) = (rx0, ry0, rx1, ry1);
         if let Some((tx0, ty0, tx1, ty1)) = restored_rect {
             if tx0 < tx1 && ty0 < ty1 {
@@ -6439,6 +6492,17 @@ impl LiveDocument {
                 dirty_x1 = dirty_x1.max(tx1);
                 dirty_y1 = dirty_y1.max(ty1);
             }
+        }
+        let BrushSurface::Layer(idx) = surface else {
+            self.sync_selection_brush((dirty_x0, dirty_y0, dirty_x1, dirty_y1));
+            return ok;
+        };
+        self.layers[idx].overflow = None;
+        self.layers[idx].thumb_dirty = true;
+        if params.hollow_erase_occluded_parts {
+            self.layers[idx].content_bbox_dirty = true;
+        } else if !alpha_lock && (effective_color >> 24) != 0 {
+            self.layers[idx].expand_content_bbox(rx0, ry0, rx1, ry1, w, h);
         }
         self.mark_layer_changed_rect(layer_id, dirty_x0, dirty_y0, dirty_x1, dirty_y1, true);
         ok
@@ -6617,10 +6681,9 @@ impl LiveDocument {
         for y in min_y..=max_y {
             for x in min_x..=max_x {
                 let p_idx = (y as usize) * (w as usize) + (x as usize);
-                if let Some(mask) = selection {
-                    if mask.get(p_idx).copied().unwrap_or(0) == 0 {
-                        continue;
-                    }
+                let coverage = selection.map_or(255, |mask| mask.get(p_idx).copied().unwrap_or(0));
+                if coverage == 0 {
+                    continue;
                 }
                 let dist = ((x as f64 - curr.x).hypot(y as f64 - curr.y)) / r;
                 if dist >= 1.0 {
@@ -6645,11 +6708,12 @@ impl LiveDocument {
                     continue;
                 }
                 let out = lerp_argb(d_px, s_px, t);
-                dst[p_idx] = if alpha_lock {
+                let out = if alpha_lock {
                     dst_a | (out & 0x00FF_FFFF)
                 } else {
                     out
                 };
+                dst[p_idx] = mix_selected_argb(d_px, out, coverage);
             }
         }
         self.layers[idx].overflow = None;
@@ -6723,10 +6787,9 @@ impl LiveDocument {
         for y in min_y..=max_y {
             for x in min_x..=max_x {
                 let p_idx = (y as usize) * (w as usize) + (x as usize);
-                if let Some(mask) = selection {
-                    if mask.get(p_idx).copied().unwrap_or(0) == 0 {
-                        continue;
-                    }
+                let coverage = selection.map_or(255, |mask| mask.get(p_idx).copied().unwrap_or(0));
+                if coverage == 0 {
+                    continue;
                 }
                 let dist = ((x as f64 - curr.x).hypot(y as f64 - curr.y)) / r;
                 if dist >= 1.0 {
@@ -6755,11 +6818,12 @@ impl LiveDocument {
                 } else {
                     sampled
                 };
-                dst[p_idx] = if alpha_lock {
+                let out = if alpha_lock {
                     dst_a | (out & 0x00FF_FFFF)
                 } else {
                     out
                 };
+                dst[p_idx] = mix_selected_argb(d_px, out, coverage);
             }
         }
         self.layers[idx].overflow = None;
@@ -7063,6 +7127,12 @@ impl LiveDocument {
         }
         let w = self.width as usize;
         let dst_pixels = self.layers[idx].pixels_mut();
+        // Flood connectivity uses nonzero membership. Apply coverage once,
+        // after any expansion or antialiasing of the fill.
+        let selection = self
+            .selection_mask
+            .as_deref()
+            .filter(|mask| mask.len() == dst_pixels.len());
         for py in 0..patch.height as usize {
             let cy = patch.top + py as i32;
             if cy < 0 || cy >= self.height as i32 {
@@ -7073,8 +7143,12 @@ impl LiveDocument {
                 if cx < 0 || cx >= self.width as i32 {
                     continue;
                 }
-                dst_pixels[(cy as usize) * w + (cx as usize)] =
-                    patch.pixels[py * (patch.width as usize) + px];
+                let i = cy as usize * w + cx as usize;
+                let fill = patch.pixels[py * patch.width as usize + px];
+                dst_pixels[i] = match selection {
+                    Some(mask) => mix_selected_argb(dst_pixels[i], fill, mask[i]),
+                    None => fill,
+                };
             }
         }
         if is_3d_layer {
@@ -7111,7 +7185,7 @@ impl LiveDocument {
         history_limit: usize,
     ) -> bool {
         let comp = self.composite_argb();
-        let Some(mask) = magic_wand_mask(
+        let Some(mut mask) = magic_wand_mask(
             self.width as i32,
             self.height as i32,
             comp,
@@ -7124,20 +7198,20 @@ impl LiveDocument {
         };
         let before_mask = self.selection_mask.clone();
         self.push_selection_undo(before_mask, history_limit);
-        if additive {
-            if let Some(existing_arc) = self.selection_mask.as_mut() {
-                let existing = Arc::make_mut(existing_arc);
-                for (dst, src) in existing.iter_mut().zip(mask.iter()) {
-                    if *src != 0 {
-                        *dst = 1;
-                    }
-                }
-            } else {
-                self.selection_mask = Some(Arc::new(mask));
+        // The flood search returns binary membership. Preserve any partially
+        // selected pixels outside its result when adding to a painted mask.
+        let existing = self
+            .selection_mask
+            .as_deref()
+            .filter(|previous| additive && previous.len() == mask.len());
+        for (i, v) in mask.iter_mut().enumerate() {
+            if *v != 0 {
+                *v = 255;
+            } else if let Some(previous) = existing {
+                *v = previous[i];
             }
-        } else {
-            self.selection_mask = Some(Arc::new(mask));
         }
+        self.selection_mask = Some(Arc::new(mask));
         self.invalidate_selection_cache();
         self.mark_overlay_changed();
         true
@@ -7648,6 +7722,68 @@ impl LiveDocument {
     // Selection Helpers (Arc-backed mask + cached bounds & marching-ants polygons)
     // -------------------------------------------------------------------------
 
+    pub(crate) fn select_all(&mut self, history_limit: usize) -> bool {
+        let len = self.width as usize * self.height as usize;
+        if len == 0
+            || self
+                .selection_mask
+                .as_deref()
+                .is_some_and(|mask| mask.len() == len && mask.iter().all(|&v| v == 255))
+        {
+            return false;
+        }
+        self.push_selection_undo(self.selection_mask.clone(), history_limit);
+        self.set_selection_mask_owned(Some(vec![255; len]));
+        self.mark_overlay_changed();
+        true
+    }
+
+    pub(crate) fn invert_selection(&mut self, history_limit: usize) -> bool {
+        let len = self.width as usize * self.height as usize;
+        if len == 0 {
+            return false;
+        }
+        let next = match self.selection_mask.as_deref() {
+            None => Some(vec![255; len]),
+            Some(mask) if mask.iter().all(|&v| v == 255) => None,
+            Some(mask) => Some(mask.iter().map(|&v| 255 - v).collect()),
+        };
+        self.push_selection_undo(self.selection_mask.clone(), history_limit);
+        self.set_selection_mask_owned(next);
+        self.mark_overlay_changed();
+        true
+    }
+
+    pub(crate) fn fill_layer_selection(&mut self, idx: usize, color: u32) {
+        let layer = &mut self.layers[idx];
+        let pixels = layer.pixels_mut();
+        if let Some(mask) = self.selection_mask.as_deref() {
+            for (px, &coverage) in pixels.iter_mut().zip(mask) {
+                *px = mix_selected_argb(*px, color, coverage);
+            }
+        } else {
+            pixels.fill(color);
+        }
+        layer.overflow = None;
+        layer.text = None;
+        layer.text_box_size = None;
+        layer.thumb_dirty = true;
+    }
+
+    pub(crate) fn copy_selected_pixels(&self) -> Option<Vec<u32>> {
+        let layer = self.selected_layer()?;
+        Some(if let Some(mask) = self.selection_mask.as_deref() {
+            layer
+                .pixels
+                .iter()
+                .zip(mask)
+                .map(|(&px, &coverage)| mix_selected_argb(0, px, coverage))
+                .collect()
+        } else {
+            (*layer.pixels).clone()
+        })
+    }
+
     pub fn selection_state(&self) -> SelectionState {
         let mut cache = self
             .selection_cache
@@ -7767,51 +7903,6 @@ impl LiveDocument {
             != 0
     }
 
-    pub fn paint_selection_circle(&mut self, cx: f64, cy: f64, radius: f64, erase: bool) {
-        let w = self.width as usize;
-        let h = self.height as usize;
-        if w == 0 || h == 0 || !cx.is_finite() || !cy.is_finite() || !radius.is_finite() {
-            return;
-        }
-        if erase && self.selection_mask.is_none() {
-            return;
-        }
-        let r = radius.max(0.5);
-        if cx + r < 0.0
-            || cy + r < 0.0
-            || cx - r > (self.width - 1) as f64
-            || cy - r > (self.height - 1) as f64
-        {
-            return;
-        }
-        let w_f = self.width as f64;
-        let h_f = self.height as f64;
-        let Some((min_x, min_y, max_x, max_y)) = clip_canvas_f32_bounds(
-            self.width,
-            self.height,
-            (cx - r).clamp(-1.0, w_f) as f32,
-            (cy - r).clamp(-1.0, h_f) as f32,
-            (cx + r).clamp(-1.0, w_f) as f32,
-            (cy + r).clamp(-1.0, h_f) as f32,
-        ) else {
-            return;
-        };
-        let mask_arc = self
-            .selection_mask
-            .get_or_insert_with(|| Arc::new(vec![0u8; w * h]));
-        let mask = Arc::make_mut(mask_arc);
-        let val = if erase { 0u8 } else { 1u8 };
-        for y in min_y as usize..max_y as usize {
-            for x in min_x as usize..max_x as usize {
-                if (x as f64 - cx).hypot(y as f64 - cy) <= r {
-                    mask[y * w + x] = val;
-                }
-            }
-        }
-        self.invalidate_selection_cache();
-        self.mark_overlay_changed();
-    }
-
     pub fn prune_empty_selection_mask(&mut self) {
         let is_empty = self
             .selection_mask
@@ -7823,65 +7914,6 @@ impl LiveDocument {
             self.invalidate_selection_cache();
             self.mark_overlay_changed();
         }
-    }
-
-    pub fn paint_selection_segment(&mut self, from: Point2, to: Point2, radius: f64, erase: bool) {
-        self.paint_selection_tapered_segment(from, to, radius, radius, erase);
-    }
-
-    pub fn paint_selection_tapered_segment(
-        &mut self,
-        from: Point2,
-        to: Point2,
-        r0: f64,
-        r1: f64,
-        erase: bool,
-    ) {
-        let w = self.width as usize;
-        let h = self.height as usize;
-        if w == 0 || h == 0 {
-            return;
-        }
-        if erase && self.selection_mask.is_none() {
-            return;
-        }
-        let r0 = r0.max(0.5);
-        let r1 = r1.max(0.5);
-        let dist = from.distance(to);
-        if dist <= 1e-4 {
-            self.paint_selection_circle(to.x, to.y, r1, erase);
-            return;
-        }
-        let mask_arc = self
-            .selection_mask
-            .get_or_insert_with(|| Arc::new(vec![0u8; w * h]));
-        let mask = Arc::make_mut(mask_arc);
-        let val = if erase { 0u8 } else { 1u8 };
-        let r_min = r0.min(r1);
-        let spacing = (r_min * 0.30).clamp(0.5, 4.0);
-        let steps = (dist / spacing).ceil().max(1.0) as usize;
-        for i in 1..=steps {
-            let t = i as f64 / steps as f64;
-            let p = from.lerp(to, t);
-            let r = (r0 + (r1 - r0) * t).max(0.5);
-            let min_x = ((p.x - r).floor() as i32).clamp(0, w as i32 - 1) as usize;
-            let max_x = ((p.x + r).ceil() as i32).clamp(0, w as i32 - 1) as usize;
-            let min_y = ((p.y - r).floor() as i32).clamp(0, h as i32 - 1) as usize;
-            let max_y = ((p.y + r).ceil() as i32).clamp(0, h as i32 - 1) as usize;
-            let r_sq = r * r;
-            for y in min_y..=max_y {
-                let dy = y as f64 - p.y;
-                let row = y * w;
-                for x in min_x..=max_x {
-                    let dx = x as f64 - p.x;
-                    if dx * dx + dy * dy <= r_sq {
-                        mask[row + x] = val;
-                    }
-                }
-            }
-        }
-        self.invalidate_selection_cache();
-        self.mark_overlay_changed();
     }
 
     pub fn set_selection_rect(&mut self, a: Point2, b: Point2, ellipse: bool, additive: bool) {
@@ -7928,7 +7960,7 @@ impl LiveDocument {
                         continue;
                     }
                 }
-                mask[y * w + x] = 1;
+                mask[y * w + x] = 255;
                 any = true;
             }
         }
@@ -7991,7 +8023,7 @@ impl LiveDocument {
                 }
                 let row = y * w;
                 for x in (x_start as usize)..=(x_end as usize) {
-                    mask[row + x] = 1;
+                    mask[row + x] = 255;
                     any = true;
                 }
             }
@@ -10385,6 +10417,30 @@ pub fn resample_argb_bilinear(
     out
 }
 
+/// Interpolate in premultiplied space so partial fills on a transparent layer
+/// retain their RGB and partial clears reduce alpha without darkening the edge.
+#[inline]
+pub(crate) fn mix_selected_argb(before: u32, after: u32, coverage: u8) -> u32 {
+    if coverage == 0 || before == after {
+        return before;
+    }
+    if coverage == 255 {
+        return after;
+    }
+    let m = u32::from(coverage);
+    let w0 = (before >> 24) * (255 - m);
+    let w1 = (after >> 24) * m;
+    let sum = w0 + w1;
+    let alpha = div_255_round(sum);
+    if alpha == 0 {
+        return 0;
+    }
+    let channel = |shift: u32| {
+        (((before >> shift) & 255) * w0 + ((after >> shift) & 255) * w1 + sum / 2) / sum
+    };
+    (alpha << 24) | (channel(16) << 16) | (channel(8) << 8) | channel(0)
+}
+
 /// Merge filtered ARGB pixels with `orig` under an optional byte selection mask (parallel on native).
 pub fn merge_filtered_with_selection(
     orig: &[u32],
@@ -10395,8 +10451,17 @@ pub fn merge_filtered_with_selection(
     let Some(mask) = mask else {
         return filtered;
     };
-    let len = orig.len().min(filtered.len());
+    let len = orig.len().min(filtered.len()).min(mask.len());
     let mut merged = orig.to_vec();
+    let merge = |offset: usize, pixels: &mut [u32]| {
+        for ((px, &v), &coverage) in pixels
+            .iter_mut()
+            .zip(&filtered[offset..])
+            .zip(&mask[offset..])
+        {
+            *px = mix_selected_argb(*px, v, coverage);
+        }
+    };
     #[cfg(not(target_family = "wasm"))]
     {
         if len >= COMPOSITE_PARALLEL_PIXEL_THRESHOLD {
@@ -10405,33 +10470,11 @@ pub fn merge_filtered_with_selection(
             merged[..len]
                 .par_chunks_mut(chunk_len)
                 .enumerate()
-                .for_each(|(ci, dst_chunk)| {
-                    let base = ci * chunk_len;
-                    let f_slice = &filtered[base..base + dst_chunk.len()];
-                    if let Some(m) = mask.get(base..base + dst_chunk.len()) {
-                        for ((px, &mv), &fv) in
-                            dst_chunk.iter_mut().zip(m.iter()).zip(f_slice.iter())
-                        {
-                            if mv != 0 {
-                                *px = fv;
-                            }
-                        }
-                    } else {
-                        for (offset, px) in dst_chunk.iter_mut().enumerate() {
-                            if mask.get(base + offset).copied().unwrap_or(0) != 0 {
-                                *px = f_slice[offset];
-                            }
-                        }
-                    }
-                });
+                .for_each(|(ci, dst_chunk)| merge(ci * chunk_len, dst_chunk));
             return merged;
         }
     }
-    for i in 0..len {
-        if mask.get(i).copied().unwrap_or(0) != 0 {
-            merged[i] = filtered[i];
-        }
-    }
+    merge(0, &mut merged[..len]);
     merged
 }
 
@@ -10451,6 +10494,13 @@ where
     if src.is_empty() || w == 0 || h == 0 {
         return src.to_vec();
     }
+    let apply_masked = |px: u32, coverage: u8| {
+        if coverage == 0 {
+            px
+        } else {
+            mix_selected_argb(px, f(px), coverage)
+        }
+    };
     match region {
         FilterRegion::Empty => src.to_vec(),
         FilterRegion::Rect(rx0, ry0, rx1, ry1) if src.len() >= w * h => {
@@ -10470,17 +10520,9 @@ where
             let apply_row = |rel_y: usize, row: &mut [u32]| {
                 let row_base = (y0 + rel_y) * w;
                 if let Some(mask) = selection_mask {
-                    if let Some(m_row) = mask.get(row_base + x0..row_base + x1) {
-                        for (px, &mv) in row[x0..x1].iter_mut().zip(m_row.iter()) {
-                            if mv != 0 {
-                                *px = f(*px);
-                            }
-                        }
-                    } else {
-                        for x in x0..x1 {
-                            if mask.get(row_base + x).copied().unwrap_or(0) != 0 {
-                                row[x] = f(row[x]);
-                            }
+                    if let Some(m_row) = mask.get(row_base + x0..) {
+                        for (px, &coverage) in row[x0..x1].iter_mut().zip(m_row) {
+                            *px = apply_masked(*px, coverage);
                         }
                     }
                 } else {
@@ -10532,17 +10574,14 @@ where
                                         .zip(src_chunk.iter())
                                         .zip(m_slice.iter())
                                     {
-                                        *d = if mv != 0 { f(s) } else { s };
+                                        *d = apply_masked(s, mv);
                                     }
                                 } else {
                                     for (off, (d, &s)) in
                                         dst_chunk.iter_mut().zip(src_chunk.iter()).enumerate()
                                     {
-                                        *d = if mask.get(base + off).copied().unwrap_or(0) != 0 {
-                                            f(s)
-                                        } else {
-                                            s
-                                        };
+                                        let coverage = mask.get(base + off).copied().unwrap_or(0);
+                                        *d = apply_masked(s, coverage);
                                     }
                                 }
                             } else {
@@ -10556,11 +10595,7 @@ where
             }
             if let Some(mask) = selection_mask {
                 for (i, (d, &s)) in out.iter_mut().zip(src.iter()).enumerate() {
-                    *d = if mask.get(i).copied().unwrap_or(0) != 0 {
-                        f(s)
-                    } else {
-                        s
-                    };
+                    *d = apply_masked(s, mask.get(i).copied().unwrap_or(0));
                 }
             } else {
                 for (d, &s) in out.iter_mut().zip(src.iter()) {

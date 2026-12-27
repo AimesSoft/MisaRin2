@@ -2211,24 +2211,23 @@ pub fn layers_panel_docked(app: misarin::Client, #[session] draft: StudioDraft) 
                 ScrollView(indicators: hidden) {
                     Column(gap: 0) {
                         ForEach(items: app.layers, key: id) |layer| {
-                            if layer.selected {
-                                Stack(variant: layer_tree_row_selected, height: 44) {
-                                    Row(gap: 0, height: 44, align: center) {
-                                        Canvas(width: 2, height: 34, opacity: 1.0) {
-                                            Shape(kind: rounded, corner: 1, fill: accent)
-                                        }
-                                        Spacer
-                                    }
-                                    Canvas(opacity: if draft.layer_move_to == layer.stack_index { 1.0 } else { 0.0 }) {
-                                        Shape(kind: rounded, corner: 2, stroke: accent, stroke_width: 2)
-                                    }
-                                    layer_row_content(app: app, layer: layer)
+                            // Keep a single stable outer Stack and hover overlay wrapping
+                            // `layer_row_content` so toggling `layer.selected` never unmounts
+                            // `NativeView(layer_surface)` or `ContextMenu` mid-drag/right-click.
+                            Stack(variant: layer_tree_row, height: 44) {
+                                Canvas(opacity: if layer.selected { 1.0 } else { 0.0 }) {
+                                    Shape(kind: rounded, corner: 2, fill: selection.container)
                                 }
-                            } else {
-                                Stack(variant: layer_tree_row, height: 44) {
+                                Stack(variant: layer_tree_row_hover, height: 44) {
                                     Row(gap: 0, height: 44, align: center) {
-                                        Canvas(width: 2, height: 34, opacity: 0.0) {
-                                            Shape(kind: rounded, corner: 1, fill: accent)
+                                        if layer.selected {
+                                            Canvas(
+                                                width: 2,
+                                                height: 34,
+                                                opacity: if !app.has_multi_layer_selection || layer.id == app.selected_layer_id { 1.0 } else { 0.45 },
+                                            ) {
+                                                Shape(kind: rounded, corner: 1, fill: accent)
+                                            }
                                         }
                                         Spacer
                                     }
@@ -2631,23 +2630,45 @@ pub fn layer_row_body(layer: LayerSummary) -> impl View {
     ui! {
         Row(gap: 0, align: center) {
             Column(gap: 1) {
-                Text(
-                    content: layer.name,
-                    style: body,
-                    lines: 1,
-                )
-                Row(gap: 4, align: center) {
+                if layer.selected {
+                    Stack(variant: layer_tree_row_selected_fg) {
+                        Text(
+                            content: layer.name,
+                            style: body,
+                            lines: 1,
+                        )
+                    }
+                } else {
                     Text(
-                        content: tr! { "zh-Hans" => "{mode}", "zh-Hant" => "{mode}", "en" => "{mode}", "ja" => "{mode}", "ko" => "{mode}"; mode: layer.blend_mode },
-                        style: caption2,
+                        content: layer.name,
+                        style: body,
                         lines: 1,
                     )
+                }
+                Row(gap: 4, align: center) {
+                    if layer.selected {
+                        Stack(variant: layer_tree_row_selected_fg) {
+                            Text(
+                                content: tr! { "zh-Hans" => "{mode}", "zh-Hant" => "{mode}", "en" => "{mode}", "ja" => "{mode}", "ko" => "{mode}"; mode: layer.blend_mode },
+                                style: caption2,
+                                lines: 1,
+                            )
+                        }
+                    } else {
+                        Text(
+                            content: tr! { "zh-Hans" => "{mode}", "zh-Hant" => "{mode}", "en" => "{mode}", "ja" => "{mode}", "ko" => "{mode}"; mode: layer.blend_mode },
+                            style: caption2,
+                            emphasis: secondary,
+                            lines: 1,
+                        )
+                    }
                     if layer.clipping_mask {
                         Stack(variant: sharp_tag) {
                             Row(padding_x: 4, padding_y: 1, align: center) {
                                 Text(
                                     content: tr! { "zh-Hans" => "剪贴", "zh-Hant" => "剪裁", "en" => "Clip", "ja" => "クリップ", "ko" => "클립" },
                                     style: caption2,
+                                    emphasis: secondary,
                                     lines: 1,
                                 )
                             }
@@ -2659,6 +2680,7 @@ pub fn layer_row_body(layer: LayerSummary) -> impl View {
                                 Text(
                                     content: tr! { "zh-Hans" => "锁透", "zh-Hant" => "鎖透", "en" => "Alpha", "ja" => "透明保護", "ko" => "투명 잠금" },
                                     style: caption2,
+                                    emphasis: secondary,
                                     lines: 1,
                                 )
                             }
@@ -2670,6 +2692,7 @@ pub fn layer_row_body(layer: LayerSummary) -> impl View {
                                 Text(
                                     content: tr! { "zh-Hans" => "锁", "zh-Hant" => "鎖", "en" => "Lock", "ja" => "鍵", "ko" => "잠금" },
                                     style: caption2,
+                                    emphasis: secondary,
                                     lines: 1,
                                 )
                             }
@@ -2681,6 +2704,7 @@ pub fn layer_row_body(layer: LayerSummary) -> impl View {
                                 Text(
                                     content: tr! { "zh-Hans" => "T", "zh-Hant" => "T", "en" => "T", "ja" => "T", "ko" => "T" },
                                     style: caption2,
+                                    emphasis: secondary,
                                     lines: 1,
                                 )
                             }
@@ -2704,6 +2728,7 @@ pub fn layer_row_body(layer: LayerSummary) -> impl View {
                                     Text(
                                         content: tr! { "zh-Hans" => "3D", "zh-Hant" => "3D", "en" => "3D", "ja" => "3D", "ko" => "3D" },
                                         style: caption2,
+                                        emphasis: secondary,
                                         lines: 1,
                                     )
                                 }

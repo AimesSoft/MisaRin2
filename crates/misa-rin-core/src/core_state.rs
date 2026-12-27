@@ -23,6 +23,8 @@ use misa_rin_creative::{
 use misa_rin_creative::{GpuPathTraceScenePacket, ProgressiveBakeSession};
 #[cfg(not(target_family = "wasm"))]
 use misa_rin_creative::{GpuPathTracerContext, gpu_pathtracer::gpu_safe_batch_spp};
+#[cfg(not(target_family = "wasm"))]
+use misa_rin_engine::api::cpu_filters::EdgeSofteningPreview;
 use misa_rin_engine::{
     brush_math::{
         MIN_DISTANCE_SPACING, StrokeSampleInfo, StrokeSpeedSmoother, apply_hsv_jitter,
@@ -2471,6 +2473,7 @@ struct FilterJob {
 #[cfg(not(target_family = "wasm"))]
 struct FilterWorkerState {
     latest: Option<FilterJob>,
+    edges: Option<Arc<EdgeSofteningPreview>>,
     shutdown: bool,
     core: Weak<Mutex<CoreState>>,
 }
@@ -2490,6 +2493,7 @@ impl FilterAsyncWorker {
         let worker = Arc::new(Self {
             state: Mutex::new(FilterWorkerState {
                 latest: None,
+                edges: None,
                 shutdown: false,
                 core: Weak::new(),
             }),
@@ -2501,7 +2505,7 @@ impl FilterAsyncWorker {
             .name("misarin-filter-worker".into())
             .spawn(move || {
                 loop {
-                    let (job, core_arc) = {
+                    let (job, core_arc, edges) = {
                         let mut guard =
                             bg.state.lock().unwrap_or_else(|poison| poison.into_inner());
                         loop {
@@ -2509,7 +2513,20 @@ impl FilterAsyncWorker {
                                 return;
                             }
                             if let Some(job) = guard.latest.take() {
-                                break (job, guard.core.upgrade());
+                                // Reuse only this session's immutable original. Actual
+                                // reconstruction runs after releasing the worker lock.
+                                if job.session.kind != FilterKind::EdgeSoftening {
+                                    guard.edges = None;
+                                } else if guard.edges.as_ref().is_none_or(|e| {
+                                    !e.matches(&job.original_pixels, job.width, job.height)
+                                }) {
+                                    guard.edges = Some(Arc::new(EdgeSofteningPreview::new(
+                                        Arc::clone(&job.original_pixels),
+                                        job.width,
+                                        job.height,
+                                    )));
+                                }
+                                break (job, guard.core.upgrade(), guard.edges.clone());
                             }
                             guard = bg
                                 .cv
@@ -2605,14 +2622,26 @@ impl FilterAsyncWorker {
 
                     // Stage 2 (or single-stage for per-pixel / small canvas filters):
                     // 100% full-resolution exact computation.
-                    let (full_pixels, full_colors) = compute_filter_full_preview(
-                        &job.original_pixels,
-                        job.width,
-                        job.height,
-                        &job.session,
-                        job.content_bbox,
-                        job.selection_mask.as_deref().map(Vec::as_slice),
-                    );
+                    let mask = job.selection_mask.as_deref().map(Vec::as_slice);
+                    let (full_pixels, full_colors) = if let Some(edges) = edges {
+                        let level = job.session.edge_softening_level.clamp(0, 9) as u32;
+                        let pixels = crate::document::merge_filtered_with_selection(
+                            &job.original_pixels,
+                            edges.render(level),
+                            job.width,
+                            mask,
+                        );
+                        (pixels, None)
+                    } else {
+                        compute_filter_full_preview(
+                            &job.original_pixels,
+                            job.width,
+                            job.height,
+                            &job.session,
+                            job.content_bbox,
+                            mask,
+                        )
+                    };
                     if bg.generation.load(Ordering::Acquire) != job.generation {
                         continue;
                     }
@@ -2673,6 +2702,7 @@ impl FilterAsyncWorker {
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner());
             guard.latest = None;
+            guard.edges = None;
         }
         self.cv.notify_one();
         next
@@ -2687,6 +2717,7 @@ impl FilterAsyncWorker {
                 .unwrap_or_else(|poison| poison.into_inner());
             guard.shutdown = true;
             guard.latest = None;
+            guard.edges = None;
         }
         self.cv.notify_one();
     }

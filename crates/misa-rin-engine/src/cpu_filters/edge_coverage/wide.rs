@@ -3,11 +3,10 @@
 //! then integrate the pencil falloff along neighbouring edge normals.
 //! Use short overlapping bands, so scratch memory is bounded by the active
 //! rows even on very tall canvases.
-use super::{mix, visible, Raster, AXES};
+use super::{visible, Raster, AXES};
 #[cfg(not(target_family = "wasm"))]
 use rayon::prelude::*;
 const RADIUS: i32 = 18;
-const TANGENT: f32 = 9.;
 const FIXED: f32 = 65536.;
 
 #[derive(Clone, Copy, Default)]
@@ -16,15 +15,24 @@ struct Influence {
     // fixed-point weights keeps flips and quarter turns independent of order.
     sum: u32,
     weight: u32,
+    ink: u32,
 }
 
 struct Band<'a> {
     src: Raster<'a>,
-    ink: u32,
     paper: u32,
     start: usize,
     end: usize,
     buf: Vec<Influence>,
+}
+
+struct Contour {
+    dx: f32,
+    dy: f32,
+    proj: f32,
+    shift: f32,
+    curvature: f32,
+    movement: bool,
 }
 
 // Mean and spread of the inward transition. Calibrated against a row of
@@ -66,24 +74,24 @@ fn pencil_coverage(t: f32, cap: f32) -> f32 {
 }
 
 impl Band<'_> {
-    fn face(&mut self, x: usize, y: usize, a: i32, b: i32) {
-        let Self {
-            src, ink, paper, ..
-        } = *self;
-        // Fit a local quadratic at the face midpoint. The first moment
-        // estimates the inward normal. Excess mass and tangential inertia
-        // in a disk determine the offset and curvature of the outline.
-        let at = |h, t| src.at(x, y, a * h - b * t, b * h + a * t);
+    // Fit a local quadratic at the face midpoint. The first moment
+    // estimates the inward normal. Excess mass and tangential inertia
+    // in a disk determine the offset and curvature of the outline.
+    fn contour(&self, x: usize, y: usize, a: i32, b: i32, ink: u32, size: i32) -> Option<Contour> {
+        let Self { src, paper, .. } = *self;
         let (mut area, mut mx, mut my, mut xx, mut yy, mut xy) = (0, 0, 0, 0, 0, 0);
         let mut movement = false;
-        const SIZE: i32 = 10;
-        for u in -SIZE..=SIZE {
-            for v in -SIZE..=SIZE {
+        for u in -size..=size {
+            for v in -size..=size {
                 let (x2, y2) = (2 * v - a, 2 * u - b);
-                if x2 * x2 + y2 * y2 > 4 * SIZE * SIZE {
+                if x2 * x2 + y2 * y2 > 4 * size * size {
                     continue;
                 }
-                let on = src.at(x, y, v, u) == ink;
+                let color = src.at(x, y, v, u);
+                if color != ink && color != paper {
+                    return None;
+                }
+                let on = color == ink;
                 movement |= on != (x2 * a + y2 * b < 0);
                 let sign = if on { 1 } else { -1 };
                 area += sign;
@@ -94,22 +102,62 @@ impl Band<'_> {
                 xy += sign * x2 * y2;
             }
         }
+        let r = size as f32;
         let len = ((mx * mx + my * my) as f32).sqrt();
-        if len < 648. {
-            return;
+        if len < 0.648 * r * r * r {
+            return None;
         }
         let dx = mx as f32 / len;
         let dy = my as f32 / len;
         let proj = -(dx * a as f32 + dy * b as f32);
         if proj <= 0. {
-            return;
+            return None;
         }
-        let r = SIZE as f32;
         let along = xx as f32 * dy * dy + yy as f32 * dx * dx - 2. * xy as f32 * (dx * dy);
         let height = -(area as f32) / (4. * r);
         let quadratic = -3. * along / (16. * r * r * r);
-        let curvature = (2. * (quadratic - height) / (r * r)).clamp(-0.19, 0.19);
+        // For y = h + k*t²/2 the two moments give h + k*r²/6 and
+        // h + 3*k*r²/10. Dampen the curvature on long, shallow runs
+        // where small grid errors would bend the entire shoulder.
+        let gain = if size < 10 { 7.5 } else { 2. };
+        let curvature = (gain * (quadratic - height) / (r * r)).clamp(-0.35, 0.35);
         let shift = height - curvature * (r * r / 6.);
+        Some(Contour {
+            dx,
+            dy,
+            proj,
+            shift,
+            curvature,
+            movement,
+        })
+    }
+
+    fn face(&mut self, x: usize, y: usize, a: i32, b: i32, ink: u32) {
+        let Self { src, paper, .. } = *self;
+        let at = |h, t| src.at(x, y, a * h - b * t, b * h + a * t);
+        let Some(mut fit) = self.contour(x, y, a, b, ink, 10) else {
+            return;
+        };
+        // An inward displacement beyond the ink pixel means that the
+        // disk may also see the other side of a tight cap. Refit closer
+        // to the face so that the two sides cannot create a second rim.
+        let tight = fit.shift > 0.5;
+        if tight {
+            let radius = ((10. - 1.6 * fit.shift).round() as i32).clamp(6, 8);
+            let Some(local) = self.contour(x, y, a, b, ink, radius) else {
+                return;
+            };
+            fit = local;
+            fit.shift = fit.shift.clamp(-0.5, 0.5);
+        }
+        let Contour {
+            dx,
+            dy,
+            proj,
+            shift,
+            curvature,
+            movement,
+        } = fit;
         let px = a as f32 * 0.5 + dx * shift;
         let py = b as f32 * 0.5 + dy * shift;
         let get = |n: f32, t: f32| {
@@ -120,7 +168,8 @@ impl Band<'_> {
                 (py + n * dy + t * dx).round() as i32,
             )
         };
-        if get(8., 0.) != ink {
+        let depth = if tight { 6. } else { 8. };
+        if get(depth, 0.) != ink {
             return;
         }
         if !movement
@@ -150,7 +199,7 @@ impl Band<'_> {
             (0.5, 0.8660254),
             (0.5, -0.8660254),
         ] {
-            let mut d = (8. * c) as i32;
+            let mut d = (depth * c) as i32;
             while d as f32 <= c * diam {
                 let sample = get(c * d as f32, s * d as f32);
                 if sample != ink {
@@ -163,7 +212,8 @@ impl Band<'_> {
                 d += 1;
             }
         }
-        if !(9.0..86.0).contains(&diam) {
+        let base = if tight { 8. } else { 9. };
+        if !(base..86.0).contains(&diam) {
             return;
         }
         // A stroke must continue beyond this disk.
@@ -181,7 +231,7 @@ impl Band<'_> {
         let scan = src.scanned * (1. - src.expanded);
         // Blend the large-tip fit into the local model around the
         // built-in tip's switch away from subpixel sampling at 10 px.
-        let weight = ((diam - 9.) / 5.).clamp(0., 1.);
+        let weight = ((diam - base) / if tight { 2.5 } else { 5. }).min(1.);
         // Round ends receive fewer overlapping impressions than the
         // central strip. Compare the two shoulders with a tangent disk.
         let mut cap = 0f32;
@@ -193,12 +243,21 @@ impl Band<'_> {
             }
         }
         let rounded = (cap * 0.23).min(1.);
-        let cap = rounded * ((diam - 13.) / 16.).clamp(0., 1.);
-        let convexity = rounded * (9. / diam).min(1.5);
+        let (cap, convexity, tangent) = if tight {
+            // Limit tangential averaging around an end. The local fit
+            // already accounts for most of the curvature of the tip.
+            (rounded, rounded * (1.5 / diam), (0.28 * diam).min(9.))
+        } else {
+            (
+                rounded * ((diam - 13.) / 16.).clamp(0., 1.),
+                rounded * (9. / diam),
+                9.,
+            )
+        };
 
         let (inset, offset) = pencil_tip(src, diam, scan, cap);
         let level = 0.5 - offset / inset;
-        let radius = ((inset + TANGENT).ceil() as i32).min(RADIUS);
+        let radius = ((inset + tangent).ceil() as i32).min(RADIUS);
         for u in -radius..=radius {
             let yi = y.wrapping_add_signed(u as isize);
             if !(self.start..self.end).contains(&yi) {
@@ -212,7 +271,7 @@ impl Band<'_> {
                 let rx = v as f32 - px;
                 let ry = u as f32 - py;
                 let t = ry * dx - rx * dy;
-                if t.abs() >= TANGENT {
+                if t.abs() >= tangent {
                     continue;
                 }
                 let d = rx * dx + ry * dy - 0.5 * curvature * t * t + convexity;
@@ -225,10 +284,21 @@ impl Band<'_> {
                     continue;
                 }
                 let opacity = pencil_coverage(d / inset + level, cap);
-                let k = (1. - t * t / (TANGENT * TANGENT)).powi(2) * proj;
+                let k = (1. - t * t / (tangent * tangent)).powi(2) * proj;
+                let v = k * weight * FIXED * (3. / tangent);
+                let contribution = v.round() as u32;
+                if contribution == 0 {
+                    continue;
+                }
                 let cell = &mut self.buf[i - self.start * src.width];
-                let v = k * weight * FIXED * (3. / TANGENT);
-                cell.weight += v.round() as u32;
+                // At a shared fringe keep the local junction estimate if
+                // another ink also projects onto this paper pixel.
+                if cell.weight == 0 {
+                    cell.ink = ink;
+                } else if cell.ink != ink {
+                    cell.ink = paper;
+                }
+                cell.weight += contribution;
                 cell.sum += (v * if raw == ink { 1. - opacity } else { opacity }).round() as u32;
             }
         }
@@ -237,7 +307,6 @@ impl Band<'_> {
     fn render(&mut self, out: &mut [u32]) {
         let Self {
             src,
-            ink,
             paper,
             start,
             end,
@@ -245,34 +314,36 @@ impl Band<'_> {
         } = *self;
         for y in start.saturating_sub(RADIUS as usize)..(end + RADIUS as usize).min(src.height) {
             for x in 0..src.width {
-                if visible(src.pixels[y * src.width + x]) != ink {
+                let ink = visible(src.pixels[y * src.width + x]);
+                if ink == paper {
                     continue;
                 }
                 for (a, b) in AXES {
                     if src.at(x, y, a, b) == paper {
-                        self.face(x, y, a, b);
+                        self.face(x, y, a, b, ink);
                     }
                 }
             }
         }
         for (i, (&cov, dst)) in self.buf.iter().zip(out).enumerate() {
-            if cov.weight == 0 {
+            if cov.weight == 0 || cov.ink == paper {
                 continue;
             }
+            let ink = cov.ink;
             let c = src.pixels[start * src.width + i];
             let raw = visible(c);
             let amount = (cov.sum as f32 * 255. / cov.weight as f32).round() as u32;
             let target = if amount == 0 {
                 c
             } else {
-                mix(raw, if raw == ink { paper } else { ink }, amount)
+                src.mix(raw, if raw == ink { paper } else { ink }, amount)
             };
             let strength = (cov.weight as f32 * 0.56 / FIXED).min(1.);
             if *dst != target {
                 *dst = if strength >= 1. {
                     target
                 } else {
-                    mix(*dst, target, (255. * strength).round() as u32)
+                    src.mix(*dst, target, (255. * strength).round() as u32)
                 };
                 *dst = super::keep_hidden(c, *dst);
             }
@@ -280,7 +351,7 @@ impl Band<'_> {
     }
 }
 
-pub(super) fn render(src: Raster<'_>, ink: u32, out: &mut [u32]) {
+pub(super) fn render(src: Raster<'_>, out: &mut [u32]) {
     let Some(paper) = src.paper else {
         return;
     };
@@ -289,7 +360,6 @@ pub(super) fn render(src: Raster<'_>, ink: u32, out: &mut [u32]) {
         let start = n * rows;
         Band {
             src,
-            ink,
             paper,
             start,
             end: start + chunk.len() / src.width,

@@ -1,14 +1,16 @@
-//! Pencil coverage reconstruction for flat-colour cel art (edge softening 1).
+//! Pencil coverage reconstruction for flat-colour cel art (edge softening 1–9).
 //!
 //! Estimate how much of a boundary pixel belongs to the other side. Geometry
 //! uses colour equality, not luminance, so an alpha step and two opaque inks
 //! can use the same estimator. All reads are from the unmodified raster.
 use super::Antialias;
+use std::sync::{Arc, OnceLock};
 mod coefficients;
 
 #[cfg(not(target_family = "wasm"))]
 use rayon::prelude::*;
 
+mod footprint;
 mod geometry;
 mod hairline;
 mod profiles;
@@ -32,6 +34,7 @@ struct Raster<'a> {
     width: usize,
     height: usize,
     paper: Option<u32>,
+    backdrop: Option<u32>,
     ramp_end: Option<u32>,
     line_art: f32,
     expanded: f32,
@@ -40,9 +43,50 @@ struct Raster<'a> {
 
 impl Raster<'_> {
     #[inline]
+    fn pigment(self, c: u32) -> u32 {
+        if self.backdrop == Some(c) {
+            0
+        } else {
+            visible(c)
+        }
+    }
+
+    // Keep ink coverage separate until the last step at every strength.
+    // This is the same operation as flattening the finished layer onto paper.
+    #[inline]
+    fn resolve(self, p: u32) -> u32 {
+        let Some(bg) = self.backdrop else {
+            return p;
+        };
+        let alpha = p >> 24;
+        if alpha == 255 {
+            return p;
+        }
+        let channel = |bit: u32| {
+            (((p >> bit) & 255) * alpha + ((bg >> bit) & 255) * (255 - alpha) + 127) / 255
+        };
+        0xff00_0000 | (channel(16) << 16) | (channel(8) << 8) | channel(0)
+    }
+
+    fn blend<const N: usize>(self, colors: [u32; N], weights: [u32; N], scale: u32) -> u32 {
+        let color = composite(colors.map(|p| self.pigment(p)), weights, scale);
+        // Keep zero coverage identical to untouched paper. A rounded-away
+        // contribution must not enable a new pair in the footprint.
+        if color == 0 {
+            self.backdrop.unwrap_or(0)
+        } else {
+            color
+        }
+    }
+
+    fn mix(self, a: u32, b: u32, t: u32) -> u32 {
+        self.blend([a, b], [255 - t, t], 255)
+    }
+
+    #[inline]
     fn at(self, x: usize, y: usize, dx: i32, dy: i32) -> u32 {
-        let x = x.saturating_add_signed(dx as isize).min(self.width - 1);
-        let y = y.saturating_add_signed(dy as isize).min(self.height - 1);
+        let x = (x as isize + dx as isize).clamp(0, self.width as isize - 1) as usize;
+        let y = (y as isize + dy as isize).clamp(0, self.height as isize - 1) as usize;
         visible(self.pixels[y * self.width + x])
     }
 
@@ -54,6 +98,7 @@ impl Raster<'_> {
         // a junction. Never smooth a gradient or textured patch.
         let mut other = [center; 2];
         let mut weights = [0; 2];
+        let mut first = (0, 0);
         let mut offset = (0, 0);
         let mut count = 0;
         for j in -1..=1 {
@@ -72,23 +117,45 @@ impl Raster<'_> {
                     other[slot] = c;
                     weights[slot] += if i == 0 || j == 0 { 3 } else { 1 };
                 }
+                if count == 0 {
+                    first = (i, j);
+                }
                 offset = (i, j);
                 count += 1;
             }
         }
-        if count == 0 || count == 8 {
+        if count == 0 {
             return raw;
         }
         let [opposite, third] = other;
-        // A single dot has no neighbouring contour to reconstruct.
-        if count == 1
-            && !AXES
-                .iter()
-                .any(|&(dx, dy)| sample(offset.0 + dx, offset.1 + dy) == opposite)
-        {
+        let junction = !TWO_COLORS && third != center;
+        let isolated = |(i, j): (i32, i32), diagonal: bool| {
+            let separate = |&(dx, dy): &(i32, i32)| sample(i + dx, j + dy) != opposite;
+            AXES.iter().all(separate)
+                && (!diagonal || [(-1, -1), (-1, 1), (1, -1), (1, 1)].iter().all(separate))
+        };
+        // Do not mistake consecutive diagonal pixels for separate dots.
+        let gap = count == 2
+            && !junction
+            && self.paper == Some(center)
+            && (first == (-offset.0, -offset.1) || isolated(first, true) && isolated(offset, true));
+        if count == 8 || count == 1 && isolated(offset, false) || gap {
+            // Most dots and disjoint caps should stay untouched. A cel
+            // taper can also leave isolated samples of a single faint line.
+            if !junction && self.line_art > 0.5 && self.expanded < 0.3 && self.ramp_end.is_none() {
+                let (ink, paper) = if count == 8 {
+                    (center, opposite)
+                } else {
+                    (opposite, center)
+                };
+                if self.paper == Some(paper) {
+                    if let Some(c) = hairline::sparse_tip(self, x, y, ink, paper) {
+                        return keep_hidden(raw, c);
+                    }
+                }
+            }
             return raw;
         }
-        let junction = !TWO_COLORS && third != center;
         if junction && is_ramp(center, opposite, third) {
             return raw;
         }
@@ -102,15 +169,6 @@ impl Raster<'_> {
                     return raw;
                 }
             }
-        }
-        // A white pixel between two disjoint end caps is a gap. Their
-        // contributions must not add up to a new opaque bridge.
-        if !junction
-            && count == 2
-            && self.paper == Some(center)
-            && sample(-offset.0, -offset.1) == opposite
-        {
-            return raw;
         }
         // On the outside of an antialiased line a 3x3 neighbourhood
         // can see the fringe but miss the solid core by one pixel.
@@ -146,8 +204,37 @@ impl Raster<'_> {
             }
             c != center
         };
-        let (shape, activity, normal) = describe(differs);
+        // Most two-colour edges are far from the canvas boundary. Only
+        // the long step trace can leave this window and needs clamping.
+        let r = geometry::LOCAL_RADIUS;
+        let (shape, activity, normal) =
+            if TWO_COLORS && x >= r && y >= r && x + r < self.width && y + r < self.height {
+                let here = (y * self.width + x) as isize;
+                describe(
+                    |a, b| {
+                        visible(
+                            self.pixels
+                                [(here + a as isize + b as isize * self.width as isize) as usize],
+                        ) != center
+                    },
+                    differs,
+                )
+            } else {
+                describe(differs, differs)
+            };
         if activity == 0. || ramp_found.get() {
+            return raw;
+        }
+        // Several isolated dots can be visible only through the corners
+        // of the window. They provide no continuous face to interpolate.
+        if !junction
+            && count > 1
+            && shape[0] == 0.
+            && ![(-1, -1), (1, -1), (-1, 1), (1, 1)].iter().any(|&(i, j)| {
+                sample(i, j) == opposite
+                    && (sample(i * 2, j) == opposite || sample(i, j * 2) == opposite)
+            })
+        {
             return raw;
         }
         let [neutral, exterior, interior, ex_paper, in_paper, fringe, expanded] = coverage(&shape);
@@ -185,13 +272,13 @@ impl Raster<'_> {
         }
         let value = if junction {
             let sum = weights[0] + weights[1];
-            composite(
+            self.blend(
                 [center, opposite, third],
                 [(255 - blend) * sum, blend * weights[0], blend * weights[1]],
                 255 * sum,
             )
         } else {
-            mix(center, opposite, blend)
+            self.mix(center, opposite, blend)
         };
         keep_hidden(raw, value)
     }
@@ -313,12 +400,6 @@ fn is_ramp(a: u32, b: u32, c: u32) -> bool {
     pp * qq - pq * pq < 16. * (pp + qq).max(1.)
 }
 
-// Blend in premultiplied space, returning straight ARGB. In particular RGB
-// stored under a transparent pixel never contaminates a coloured edge.
-fn mix(a: u32, b: u32, t: u32) -> u32 {
-    composite([a, b], [255 - t, t], 255)
-}
-
 // A tiny contribution may round to zero alpha. Leave the original RGB in
 // place in this case as well as when the pixel is never visited.
 fn keep_hidden(original: u32, result: u32) -> u32 {
@@ -329,7 +410,8 @@ fn keep_hidden(original: u32, result: u32) -> u32 {
     }
 }
 
-// Round once, even where three inks meet. This also keeps junctions
+// Blend in premultiplied space, returning straight ARGB. Hidden RGB must
+// never affect a coloured edge. Rounding once keeps three-colour junctions
 // independent of the order in which neighbours are encountered.
 fn composite<const N: usize>(colors: [u32; N], weights: [u32; N], scale: u32) -> u32 {
     let w: [u32; N] = std::array::from_fn(|i| (colors[i] >> 24) * weights[i]);
@@ -350,40 +432,130 @@ fn composite<const N: usize>(colors: [u32; N], weights: [u32; N], scale: u32) ->
     (alpha << 24) | (channel(16) << 16) | (channel(8) << 8) | channel(0)
 }
 
-pub(super) fn apply(pixels: &[u32], width: usize, height: usize, preview_only: bool) -> Antialias {
-    let Some(profiles::Profile {
-        paper,
-        ink,
-        ramp_end,
-        line_art,
-        scanned,
-        expanded,
-        starts,
-        wide,
-    }) = profiles::analyze(pixels, width, height)
-    else {
-        return Antialias::Unchanged;
-    };
-    let src = Raster {
-        pixels,
-        width,
-        height,
-        paper,
-        ramp_end,
-        line_art,
-        scanned,
-        expanded,
-    };
-    if ink.is_some() {
-        return render::<true>(src, preview_only, ink, &starts, wide);
+/// Immutable source and lazily reconstructed pencil edge for one live filter
+/// session. Selections are applied afterwards, never baked into the contour.
+pub struct EdgeSofteningPreview {
+    original: Arc<Vec<u32>>,
+    width: u32,
+    height: u32,
+    contour: OnceLock<Option<Contour>>,
+}
+
+struct Contour {
+    profile: profiles::Profile,
+    coverage: Vec<u32>,
+    backdrop: Option<u32>,
+}
+
+impl EdgeSofteningPreview {
+    pub fn new(original: Arc<Vec<u32>>, width: u32, height: u32) -> Self {
+        Self {
+            original,
+            width,
+            height,
+            contour: OnceLock::new(),
+        }
     }
-    render::<false>(src, preview_only, None, &starts, false)
+
+    pub fn matches(&self, original: &Arc<Vec<u32>>, width: u32, height: u32) -> bool {
+        self.width == width && self.height == height && Arc::ptr_eq(&self.original, original)
+    }
+
+    pub fn render(&self, level: u32) -> Vec<u32> {
+        let pixels = self.original.as_slice();
+        let (w, h) = (self.width, self.height);
+        if level == 0 || pixels.is_empty() || u64::from(w) * u64::from(h) != pixels.len() as u64 {
+            return pixels.to_vec();
+        }
+        let (w, h) = (w as usize, h as usize);
+        let Some(c) = self
+            .contour
+            .get_or_init(|| prepare(pixels, w, h, false).ok())
+        else {
+            return pixels.to_vec();
+        };
+        let mut out = c.coverage.clone();
+        footprint::sample(c.raster(pixels, w, h), &mut out, level.min(9));
+        out
+    }
+}
+
+impl Contour {
+    fn raster<'a>(&self, pixels: &'a [u32], width: usize, height: usize) -> Raster<'a> {
+        Raster {
+            pixels,
+            width,
+            height,
+            paper: self.profile.paper,
+            backdrop: self.backdrop,
+            ramp_end: self.profile.ramp_end,
+            line_art: self.profile.line_art,
+            scanned: self.profile.scanned,
+            expanded: self.profile.expanded,
+        }
+    }
+}
+
+// Both the single-use filter and the live preview build the same contour.
+// Drop the run starts as soon as the hairlines have been drawn.
+fn prepare(
+    pixels: &[u32],
+    width: usize,
+    height: usize,
+    preview_only: bool,
+) -> Result<Contour, Antialias> {
+    let profile = profiles::analyze(pixels, width, height).ok_or(Antialias::Unchanged)?;
+    // On opaque paper, keep alpha available for the footprint integration
+    // and composite the background only once, after all contributions.
+    let backdrop = profile
+        .paper
+        .filter(|&p| p >> 24 == 255 && pixels.iter().all(|p| p >> 24 == 255));
+    let mut contour = Contour {
+        profile,
+        backdrop,
+        coverage: Vec::new(),
+    };
+    let src = contour.raster(pixels, width, height);
+    let profile = &contour.profile;
+    let base = if profile.ink.is_some() {
+        render::<true>(src, preview_only, &profile.starts, profile.wide)
+    } else {
+        render::<false>(src, preview_only, &profile.starts, profile.wide)
+    };
+    let Antialias::Rendered(out) = base else {
+        return Err(base);
+    };
+    contour.profile.starts = Vec::new();
+    contour.coverage = out;
+    Ok(contour)
+}
+
+pub(super) fn apply(
+    pixels: &[u32],
+    width: usize,
+    height: usize,
+    level: u32,
+    preview_only: bool,
+) -> Antialias {
+    let mut contour = match prepare(pixels, width, height, preview_only && level == 1) {
+        Ok(c) => c,
+        Err(result) => return result,
+    };
+    let src = contour.raster(pixels, width, height);
+    footprint::sample(src, &mut contour.coverage, level);
+    if (level > 1 || src.backdrop.is_some()) && contour.coverage == pixels {
+        return Antialias::Unchanged;
+    }
+    if preview_only {
+        Antialias::WouldChange
+    } else {
+        Antialias::Rendered(contour.coverage)
+    }
 }
 
 fn render<const TWO_COLORS: bool>(
     src: Raster<'_>,
     preview_only: bool,
-    ink: Option<u32>,
     starts: &[hairline::Start],
     wide: bool,
 ) -> Antialias {
@@ -398,7 +570,7 @@ fn render<const TWO_COLORS: bool>(
         return if pixels
             .iter()
             .enumerate()
-            .any(|(i, &p)| src.pixel::<TWO_COLORS>(i % width, i / width) != p)
+            .any(|(i, &p)| src.resolve(src.pixel::<TWO_COLORS>(i % width, i / width)) != p)
         {
             Antialias::WouldChange
         } else {
@@ -432,14 +604,11 @@ fn render<const TWO_COLORS: bool>(
     if expanded < 0.3 {
         hairline::render(src, starts, &mut out);
     }
-    if let Some(ink) = ink.filter(|_| wide) {
-        wide::render(src, ink, &mut out);
+    if wide {
+        wide::render(src, &mut out);
     }
     if out == pixels {
-        return Antialias::Unchanged;
-    }
-    if preview_only {
-        Antialias::WouldChange
+        Antialias::Unchanged
     } else {
         Antialias::Rendered(out)
     }

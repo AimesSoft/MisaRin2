@@ -111,6 +111,58 @@ fn shallow_hairlines_have_continuous_coverage_across_subpixel_steps() {
 }
 
 #[test]
+fn sparse_taper_uses_both_neighbors_and_leaves_dotted_lines_alone() {
+    let (w, h) = (87, 65);
+    let mut src = vec![0; (w * h) as usize];
+    for (x, y) in [
+        (13, 37),
+        (16, 35),
+        (17, 34),
+        (19, 33),
+        (22, 31),
+        (24, 30),
+        (25, 29),
+        (27, 28),
+        (29, 27),
+        (32, 25),
+        (34, 24),
+        (36, 23),
+        (38, 22),
+        (40, 21),
+        (41, 21),
+        (43, 20),
+        (45, 19),
+    ] {
+        src[(y * w + x) as usize] = INK;
+    }
+    for i in 0..11 {
+        src[((16 + i) * w + 59 + i * 2) as usize] = INK;
+    }
+    let dst = soften(src.clone(), w, h, 1, false).pixels;
+    for x in 19..=38 {
+        let peak = (16..40)
+            .map(|y| dst[(y * w + x) as usize] >> 24)
+            .max()
+            .unwrap();
+        assert!(
+            (20..128).contains(&peak),
+            "discontinuous taper at {x} ({peak})"
+        );
+    }
+    for y in 0..h {
+        let end = ((y + 1) * w) as usize;
+        let dots = (y * w + 54) as usize..end;
+        assert_eq!(&src[dots.clone()], &dst[dots]);
+    }
+    for op in 1..8 {
+        let (a, b) = if op & 4 == 0 { (w, h) } else { (h, w) };
+        let turned = soften(transform(&src, w, h, op), a, b, 1, false).pixels;
+        assert!(turned == transform(&dst, w, h, op), "direction {op}");
+    }
+    assert!(!soften(dst, w, h, 1, false).ok);
+}
+
+#[test]
 fn subpixel_coverage_preserves_hue_and_matches_opaque_export() {
     let (w, h) = (181, 75);
     let src = line(w, h);
@@ -139,7 +191,7 @@ fn subpixel_coverage_preserves_hue_and_matches_opaque_export() {
     let mut fractional = 0;
     for i in 0..src.len() {
         let a = trans[i] >> 24;
-        assert_eq!(flat[i], INK | (255 - a) * 0x10101);
+        assert_eq!(flat[i], INK | ((255 - a) * 0x10101));
         assert_eq!(colored[i] >> 24, a);
         if a > 0 {
             assert_eq!(colored[i] & 0xffffff, color & 0xffffff);
@@ -189,7 +241,7 @@ fn equal_luminance_colors_get_a_clean_edge_and_gradients_are_preserved() {
             > 40
     );
     for pixels in [
-        render(w, h, |x, _| INK | x * 0x10101),
+        render(w, h, |x, _| INK | (x * 0x10101)),
         render(w, h, |x, _| x << 24),
         render(w, h, |x, y| match (x + y / 2).saturating_sub(84) {
             0 => 0,
@@ -197,8 +249,10 @@ fn equal_luminance_colors_get_a_clean_edge_and_gradients_are_preserved() {
             _ => INK,
         }),
     ] {
-        let out = soften(pixels.clone(), w, h, 1, false);
-        assert_eq!(out.pixels, pixels);
+        for level in [1, 2, 9] {
+            let out = soften(pixels.clone(), w, h, level, false);
+            assert_eq!(out.pixels, pixels);
+        }
     }
 }
 
@@ -334,6 +388,39 @@ fn subpixel_hairlines_have_no_preferred_direction() {
 }
 
 #[test]
+fn parallel_hairlines_share_the_gap_without_erasing_each_others_fringe() {
+    let (w, h) = (148, 54);
+    for skip in [0, 1, 2, 3] {
+        let src = render(w, h, |x, y| {
+            if !(8..w - 8).contains(&x) || (x - 8) % 11 < skip {
+                return 0;
+            }
+            let top = 5 + (x - 8) / 11;
+            if y == top {
+                INK
+            } else if y == top + 2 {
+                0xffaa_cc00
+            } else {
+                0
+            }
+        });
+        let dst = soften(src.clone(), w, h, 1, false).pixels;
+        let gap = (20..120).map(|x| dst[((6 + (x - 8) / 11) * w + x) as usize] >> 24);
+        assert!(gap.clone().all(|a| a < 128));
+        assert!(gap.filter(|&a| a > 0).count() > 24);
+        for op in 1..8 {
+            let (a, b) = if op & 4 == 0 { (w, h) } else { (h, w) };
+            let transformed = soften(transform(&src, w, h, op), a, b, 1, false).pixels;
+            assert!(
+                transformed == transform(&dst, w, h, op),
+                "skip={skip}, op={op}"
+            );
+        }
+        assert_eq!(soften(dst.clone(), w, h, 1, false).pixels, dst);
+    }
+}
+
+#[test]
 fn wide_curves_preserve_the_core_and_are_independent_of_orientation() {
     // This shallow arc crosses several of the parallel scratch bands.
     let (w, h) = (387, 281);
@@ -376,6 +463,70 @@ fn wide_curves_preserve_the_core_and_are_independent_of_orientation() {
         }
     }
     assert!(!soften(dst.pixels, w, h, 1, false).ok);
+}
+
+#[test]
+fn small_round_caps_have_no_dark_ring_outside_the_shoulder() {
+    // A large fitting window contains both shoulders of a narrow cap.
+    // Check each end separately so a long straight body cannot hide a dip.
+    let (w, h) = (252, 192);
+    let src = render(w, h, |x, y| {
+        let row = y / 32;
+        let radius = 6. + f64::from(row);
+        let (u, v) = (f64::from(x) - 22.3, f64::from(y % 32) - 15.7);
+        let t = (u / 207.).clamp(0., 1.);
+        if (u - t * 207.).hypot(v - 4.5 * (t * std::f64::consts::PI * 4.).sin()) < radius {
+            INK
+        } else {
+            0
+        }
+    });
+    let out = soften(src, w, h, 1, false).pixels;
+    for row in 0..6 {
+        for (start, y, step) in [(6, 16, 1), (246, 16, -1)] {
+            for dy in -2..=2 {
+                let mut peak = 0;
+                let mut partial = false;
+                for t in 0..=16 {
+                    let x = start + step * t;
+                    let a = out[((row * 32 + y + dy) * w as i32 + x) as usize] >> 24;
+                    assert!(peak <= a + 16, "cap {row} x={x}, dy={dy}: {peak} to {a}");
+                    partial |= (1..255).contains(&a);
+                    peak = peak.max(a);
+                }
+                assert!(partial && peak == 255, "cap {row} at y={y}, dy={dy}");
+            }
+        }
+    }
+}
+
+#[test]
+fn changing_ink_between_broad_strokes_preserves_tip_coverage() {
+    let (w, h) = (430, 320);
+    let inks = [0xff06_2a4a, 0xffb4_3628, 0xff27_9f72, 0xff9b_41a2];
+    let src = render(w, h, |x, y| {
+        let row = (y / 80) as usize;
+        let middle = 40. + 11. * (x as f64 * 0.027).sin();
+        if (16..w - 16).contains(&x) && (f64::from(y % 80) - middle).abs() <= 10. + 3. * row as f64
+        {
+            inks[row]
+        } else {
+            0
+        }
+    });
+    let mono = src.iter().map(|&c| c & INK).collect();
+    let reference = soften(mono, w, h, 1, false).pixels;
+    let out = soften(src, w, h, 1, false).pixels;
+    let mut partial = 0;
+    for (i, (&p, &q)) in out.iter().zip(&reference).enumerate() {
+        assert_eq!(p >> 24, q >> 24, "coverage at {i}");
+        if p >> 24 != 0 {
+            assert_eq!(p | INK, inks[i / (80 * w as usize)]);
+            partial += usize::from(p >> 24 < 255);
+        }
+    }
+    assert!(partial > 4_000);
+    assert!(!soften(out, w, h, 1, false).ok);
 }
 
 #[test]
@@ -436,7 +587,7 @@ fn existing_faint_tips_at_the_canvas_boundary_keep_their_coverage() {
                 _ => 0,
             };
             if opaque {
-                INK | (255 - alpha) * 0x10101
+                INK | ((255 - alpha) * 0x10101)
             } else {
                 alpha << 24
             }
@@ -454,6 +605,30 @@ fn existing_faint_tips_at_the_canvas_boundary_keep_their_coverage() {
 }
 
 #[test]
+fn sparse_ramps_and_disconnected_dots_do_not_grow_a_fringe() {
+    let (w, h) = (384, 384);
+    for opaque in [false, true] {
+        // Keep the entire opacity ramp between rows of the sampling grid.
+        let src = render(w, h, |x, y| {
+            let a = match (x, y) {
+                (56..=87, 48) => (x - 55) * 7,
+                (275, 307..=316) | (276, 317..=318) => 5,
+                (219 | 221 | 223 | 225, 299) => 255,
+                _ => 0,
+            };
+            if opaque {
+                INK | ((255 - a) * 0x10101)
+            } else {
+                a << 24
+            }
+        });
+        let out = soften(src.clone(), w, h, 1, false).pixels;
+        assert!(out == src);
+        assert!(!soften(src, w, h, 1, true).ok);
+    }
+}
+
+#[test]
 fn adjacent_curves_keep_a_one_pixel_paper_gap() {
     let (w, h) = (354, 227);
     let center = |x: u32| (113. + (x as f64 * 0.021).sin() * 33.).round() as u32;
@@ -465,18 +640,158 @@ fn adjacent_curves_keep_a_one_pixel_paper_gap() {
                 0
             }
         });
-        let dst = soften(src, w, h, 1, false).pixels;
-        for x in 40..w - 40 {
-            let i = (center(x) * w + x) as usize;
-            assert!(
-                dst[i] >> 24 < 128,
-                "closed the gap at x={x} for width {diameter}"
-            );
-            if diameter >= 6 {
-                let half = (diameter * w / 2) as usize;
-                assert_eq!(dst[i + half], INK);
-                assert_eq!(dst[i - half], INK);
+        for level in [1, 5, 9] {
+            let dst = soften(src.clone(), w, h, level, false).pixels;
+            for x in 40..w - 40 {
+                let i = (center(x) * w + x) as usize;
+                assert!(
+                    dst[i] >> 24 < 128,
+                    "closed the gap at x={x} for width {diameter}"
+                );
+                if diameter >= 6 {
+                    let half = (diameter * w / 2) as usize;
+                    assert_eq!(dst[i + half], INK);
+                    assert_eq!(dst[i - half], INK);
+                }
             }
+        }
+    }
+}
+
+#[test]
+fn every_strength_samples_one_contour_without_losing_ink() {
+    // Cross multiple parallel bands and include both a thin and a full tip.
+    let (w, h) = (479, 279);
+    let src = render(w, h, |x, y| {
+        let mid = 132.7 + 101.1 * (f64::from(x) * 0.0137).sin();
+        let d = (f64::from(y) - mid).abs();
+        if d < 2.2 || (15.9..17.6).contains(&d) {
+            INK
+        } else {
+            0x00de_4b21
+        }
+    });
+    let flat: Vec<_> = src
+        .iter()
+        .map(|&p| if p == INK { INK } else { PAPER })
+        .collect();
+    let filters = |level| soften(src.clone(), w, h, level, false).pixels;
+    let pencil = filters(1);
+    let widest = filters(9);
+    let mass = |image: &[u32]| image.iter().map(|p| u64::from(p >> 24)).sum::<u64>();
+    let total = mass(&pencil);
+    let mut previous = 0;
+    for level in 1..=9 {
+        let out = filters(level);
+        let white = soften(flat.clone(), w, h, level, false).pixels;
+        let mut softness = 0;
+        for (i, &p) in out.iter().enumerate() {
+            let a = p >> 24;
+            // Strength is linear in coverage, to within the final rounding.
+            let expected =
+                ((9 - level) * (pencil[i] >> 24) + (level - 1) * (widest[i] >> 24) + 4) / 8;
+            assert!(
+                a.abs_diff(expected) <= 1,
+                "nonlinear step at level {level}, pixel {i}"
+            );
+            assert_eq!(
+                white[i],
+                INK | ((255 - a) * 0x10101),
+                "paper at level {level}, pixel {i}"
+            );
+            if a > 0 {
+                assert_eq!(p & 0x00ff_ffff, 0);
+            } else if src[i] >> 24 == 0 {
+                assert_eq!(p, src[i]);
+            }
+            softness += u64::from(a * (255 - a));
+        }
+        assert!(softness > previous, "no progression at level {level}");
+        previous = softness;
+        assert!(
+            mass(&out).abs_diff(total) * 500 < total,
+            "ink at level {level}"
+        );
+        assert!(
+            !soften(out, w, h, level, false).ok,
+            "second pass at level {level}"
+        );
+    }
+    for op in [1, 2, 4, 7] {
+        let (a, b) = if op & 4 == 0 { (w, h) } else { (h, w) };
+        let rotated = soften(transform(&src, w, h, op), a, b, 9, false).pixels;
+        assert!(
+            rotated == transform(&widest, w, h, op),
+            "band boundary, direction {op}"
+        );
+    }
+}
+
+#[test]
+fn all_strengths_composite_paper_once_at_coloured_crossings() {
+    let (w, h) = (311, 256);
+    let src = render(w, h, |x, y| {
+        if y.abs_diff(8 + x * 2 / 3) < 3 {
+            0xff17_65bb
+        } else if y.abs_diff(216 - x / 2) < 4 {
+            0xffaf_2d59
+        } else if y.abs_diff(17 + x / 3) < 1 {
+            0xff26_3455
+        } else {
+            0
+        }
+    });
+    for bg in [PAPER, 0xffff_eac3] {
+        let over = |p: u32| {
+            let a = p >> 24;
+            let ch =
+                |bit: u32| (((p >> bit) & 255) * a + ((bg >> bit) & 255) * (255 - a) + 127) / 255;
+            INK | (ch(16) << 16) | (ch(8) << 8) | ch(0)
+        };
+        let merged: Vec<_> = src.iter().copied().map(over).collect();
+        for level in 1..=9 {
+            let layer = soften(src.clone(), w, h, level, false).pixels;
+            let paper = soften(merged.clone(), w, h, level, false).pixels;
+            for (i, (&p, &q)) in layer.iter().zip(&paper).enumerate() {
+                assert_eq!(over(p), q, "level {level}, paper {bg:08x}, pixel {i}");
+            }
+        }
+    }
+}
+
+#[test]
+fn live_strength_changes_match_independent_renders() {
+    use misa_rin_engine::api::cpu_filters::{antialias_argb, EdgeSofteningPreview};
+    use std::sync::Arc;
+
+    let (w, h) = (343, 234);
+    for paper in [0x00ff_eecc, PAPER, 0xffef_b560] {
+        let src = Arc::new(render(w, h, |x, y| {
+            if (y.abs_diff(21 + x / 2) < 13) && (9..w - 9).contains(&x) {
+                0xff36_4d7b
+            } else if y.abs_diff(194 - x / 4) < 2 {
+                0xffe5_1951
+            } else {
+                paper
+            }
+        }));
+        let preview = EdgeSofteningPreview::new(Arc::clone(&src), w, h);
+        assert!(preview.matches(&src, w, h));
+        assert!(!preview.matches(&src, h, w));
+        assert!(!preview.matches(&Arc::new(src.to_vec()), w, h));
+        for level in [1, 9, 3, 0, 7, 2, 5, 1, 99] {
+            let expected = antialias_argb(&src, w, h, level);
+            assert!(
+                preview.render(level) == expected,
+                "paper {paper:08x}, level {level}"
+            );
+        }
+    }
+    let tiny = Arc::new(vec![0, INK, INK, 0]);
+    for (w, h) in [(2, 2), (3, 1), (0, 1), (u32::MAX, u32::MAX)] {
+        let preview = EdgeSofteningPreview::new(Arc::clone(&tiny), w, h);
+        for level in [9, 1, 0] {
+            assert_eq!(preview.render(level), antialias_argb(&tiny, w, h, level));
         }
     }
 }

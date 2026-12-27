@@ -125,6 +125,28 @@ fn two_colors(pixels: &[u32], bg: u32, ink: u32) -> bool {
     pixels.iter().all(check)
 }
 
+// Separate flat strokes may use different inks on one layer. Each connected
+// patch must still be uniform. An antialiased edge, gradient or junction
+// will have two non-paper neighbours of different colours.
+fn separate_inks(pixels: &[u32], width: usize, paper: u32) -> bool {
+    for (y, row) in pixels.chunks_exact(width).enumerate() {
+        for (x, &p) in row.iter().enumerate() {
+            let c = visible(p);
+            if c == paper {
+                continue;
+            }
+            let different = |other| {
+                let q = visible(other);
+                q != c && q != paper
+            };
+            if x > 0 && different(row[x - 1]) || y > 0 && different(pixels[(y - 1) * width + x]) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 // An isolated speck or a clipped tip can be just one intermediate shade
 // surrounded by paper. Require several distinct samples on the same ramp
 // before treating those as existing coverage, not as a second flat ink.
@@ -183,11 +205,12 @@ pub(super) fn analyze(pixels: &[u32], width: usize, height: usize) -> Option<Pro
         .or_else(|| pixels.iter().map(|&c| visible(c)).find(|&c| c != paper))?;
     let multiple_inks = inks.any(|c| c != first);
     let ink = (!multiple_inks && two_colors(pixels, paper, first)).then_some(first);
+    let flat_strokes = ink.is_some() || separate_inks(pixels, width, paper);
     // Several different inks can belong to one drawing. Distinguish a
     // sparse set of thin strokes from broad fills and existing gradients.
     // A sampled boundary surrounded by other inks is a poor pencil cue.
     let mut line_art = 1.;
-    if marks >= 4 && multiple_inks {
+    if marks >= 4 && multiple_inks && !flat_strokes {
         let mut interior = 0;
         let mut ramp = 0;
         for (x, y) in grid {
@@ -222,10 +245,18 @@ pub(super) fn analyze(pixels: &[u32], width: usize, height: usize) -> Option<Pro
     let mut profile = Profile {
         paper: Some(paper),
         ink,
-        ramp_end: if multiple_inks {
-            ramp_end(samples, paper)
-        } else {
+        ramp_end: if flat_strokes {
             None
+        } else if marks < 32 {
+            // A sparse drawing can fall entirely between the sample rows.
+            // Look at the actual inks before treating a faint cut-off tip
+            // as a new opaque contour.
+            ramp_end(
+                pixels.iter().map(|&p| visible(p)).filter(|&c| c != paper),
+                paper,
+            )
+        } else {
+            ramp_end(samples, paper)
         },
         line_art,
         scanned: 0.23,
@@ -292,11 +323,14 @@ pub(super) fn analyze(pixels: &[u32], width: usize, height: usize) -> Option<Pro
         let [_, scan, clear, binary] = p.map(|v| v / norm);
         let certainty = sat((total - 55.) / 630.);
         let broad = sat((thickness - 5.) / 3.);
-        // For broad strokes both paper and midpoint cutoffs remove
-        // much of the shoulder. With limited evidence, favour cel.
-        let scanned = sat((scan + binary * broad - (0.24 + 0.17 * broad)) / (0.56 - 0.10 * broad));
-        let expanded = sat((clear - 0.30) / 0.54);
-        centered = sat((binary - 0.54) / 0.28) * certainty;
+        // Both paper and midpoint cutoffs remove part of the pencil
+        // shoulder. Pool their evidence more strongly at large widths.
+        // Retain a smooth transition when the mask is ambiguous.
+        let weight = |p: f32, lo: f32, hi: f32| sat((p - lo) / (hi - lo));
+        let cutoff = scan + binary * (0.28 + 0.72 * broad);
+        let scanned = weight(cutoff, 0.28 + 0.10 * broad, 0.80 - 0.06 * broad);
+        let expanded = weight(clear, 0.27, 0.77);
+        centered = weight(binary, 0.54, 0.84) * certainty;
         profile.scanned += certainty * (scanned - profile.scanned);
         profile.expanded = certainty * expanded;
     }
@@ -310,7 +344,7 @@ pub(super) fn analyze(pixels: &[u32], width: usize, height: usize) -> Option<Pro
         if broad {
             let weight = sat((slenderness - 25.) / 20.);
             profile.line_art *= weight;
-            profile.wide = ink.is_some() && profile.line_art > 0.;
+            profile.wide = flat_strokes && profile.line_art > 0.;
         }
     }
     profile.line_art *= 1. - centered;

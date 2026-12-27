@@ -79,13 +79,14 @@ def fit_coverage(path):
 
 
 def fit_source(paths):
-    torch.set_num_threads(2)
-    torch.manual_seed(17)
+    torch.set_num_threads(3)
+    torch.manual_seed(77)
 
     def histograms(path):
         # Every path has four binary rasters, one for each source.
         # 316 contour features followed by 376 local mask features.
-        data = np.fromfile(path, dtype="<u4").reshape(8192 * 4, 692)
+        panels = 24_576 if path.stem == "pressure" else 8_192
+        data = np.fromfile(path, dtype="<u4").reshape(panels * 4, 692)
         v = torch.from_numpy(data.astype("f"))
         return torch.sqrt(v / v.sum(1, keepdim=True).clamp(1.0)) * 15.0
 
@@ -97,11 +98,21 @@ def fit_source(paths):
     )
 
     def objective(index):
-        return nn.functional.cross_entropy(
-            model(x[index]), y[index], label_smoothing=0.012
-        )
+        # Keep the four versions of each drawing together. Subtracting
+        # their mean logits in the auxiliary loss removes the common
+        # composition and rewards the difference between the four edges.
+        group = index[: len(index) // 4] // 4
+        index = (4 * group[:, None] + torch.arange(4)).flatten()
+        scores = model(x[index])
+        grouped = scores.view(-1, 4, 4)
+        relative = grouped - grouped.mean(1, keepdim=True)
 
-    optimize(model, objective, len(x), 384, 18_000, 0.015)
+        def loss(logits):
+            return nn.functional.cross_entropy(logits, y[index], label_smoothing=0.012)
+
+        return 0.75 * loss(scores) + 0.25 * loss(relative.reshape(-1, 4))
+
+    optimize(model, objective, len(x), 384, 26_000, 0.015)
     with torch.no_grad():
         for path, v in zip(paths, samples, strict=True):
             correct = model(v[-1024:]).argmax(1) == y[:1024]
@@ -131,7 +142,9 @@ def main():
     args = cli.parse_args()
     args.samples.mkdir(parents=True, exist_ok=True)
     coverage = args.samples / "coverage.dat"
-    sources = [args.samples / f"{kind}.dat" for kind in ("tiny", "shoulders", "profiles")]
+    sources = [
+        args.samples / f"{kind}.dat" for kind in ("tiny", "shoulders", "profiles", "pressure")
+    ]
     if not args.reuse:
         for path in (coverage, *sources):
             with path.open("wb") as stream:

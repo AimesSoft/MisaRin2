@@ -10215,11 +10215,12 @@ pub fn filter_is_identity(session: &FilterSessionState) -> bool {
     }
 }
 
-fn is_heavy_spatial_filter(kind: &FilterKind) -> bool {
+// Pencil coverage at every strength depends on the original pixel grid.
+// A bilinear thumbnail would destroy the staircase before reconstruction.
+fn supports_downsampled_preview(kind: &FilterKind) -> bool {
     matches!(
         kind,
         FilterKind::GaussianBlur
-            | FilterKind::EdgeSoftening
             | FilterKind::LineNarrow
             | FilterKind::FillExpand
             | FilterKind::LeakRemoval
@@ -10234,12 +10235,7 @@ pub fn filter_fast_preview_dimensions(
     height: u32,
     session: &FilterSessionState,
 ) -> Option<(u32, u32)> {
-    if !is_heavy_spatial_filter(&session.kind) || filter_is_identity(session) {
-        return None;
-    }
-    // Pencil coverage is measured from the original grid steps. A bilinear
-    // thumbnail destroys those steps and would flash a blurred first frame.
-    if session.kind == FilterKind::EdgeSoftening && session.edge_softening_level == 1 {
+    if !supports_downsampled_preview(&session.kind) || filter_is_identity(session) {
         return None;
     }
     if width < 64 || height < 64 {

@@ -214,75 +214,86 @@ fn preview_selection_commit_and_export_use_identical_native_pixels() {
         engine.begin_filter(FilterKind::EdgeSoftening).unwrap();
         let mut session = engine.state().filter_session.clone();
         assert_eq!(session.edge_softening_level, 1);
-        assert!(filter_fast_preview_dimensions(w, h, &session).is_none());
-        session.edge_softening_level = 2;
-        assert!(filter_fast_preview_dimensions(w, h, &session).is_some());
-        session.edge_softening_level = 1;
-        let expected = apply_filter_pixels(&original, w, h, &session);
-        assert_ne!(expected, original);
-        let start = Instant::now();
-        while engine.state().filter_session.is_preview_pending {
-            engine.wake();
-            assert!(start.elapsed() < Duration::from_secs(10));
-            std::thread::yield_now();
-        }
-        assert_eq!(pixels(engine), expected);
-        engine.cancel_filter().unwrap();
-        assert_eq!(pixels(engine), original);
-        engine.begin_filter(FilterKind::EdgeSoftening).unwrap();
-        engine.set_filter_params(0., 0., 0., 0).unwrap();
-        assert_eq!(pixels(engine), original);
-        engine.set_filter_params(0., 0., 0., 1).unwrap();
-        engine.commit_filter().unwrap();
-        assert_eq!(pixels(engine), expected);
-        engine.undo().unwrap();
-        assert_eq!(pixels(engine), original);
-        engine.redo().unwrap();
-        assert_eq!(pixels(engine), expected);
-
         let mask: Vec<_> = (0..w * h)
             .map(|i| if (i % w) < w / 2 { 255 } else { 0 })
             .collect();
-        let (selected, _) =
-            compute_filter_full_preview(&original, w, h, &session, None, Some(&mask));
-        for i in 0..mask.len() {
-            assert_eq!(
-                selected[i],
-                if mask[i] == 0 {
-                    original[i]
-                } else {
-                    expected[i]
-                }
-            );
-        }
-        let defaults = ExportOptions::default();
-        assert!(!defaults.edge_softening_enabled);
-        assert_eq!(defaults.edge_softening_level, 1);
-        assert_eq!(
-            apply_edge_softening_argb(original.clone(), w, h, 1),
-            expected
-        );
         let rgba = |p: &[u32]| {
             p.iter()
                 .flat_map(|p| p.rotate_left(8).to_be_bytes())
                 .collect::<Vec<_>>()
         };
-        assert_eq!(
-            apply_edge_softening_rgba(&rgba(&original), w, h, 1),
-            rgba(&expected)
-        );
-        for (enabled, target) in [(false, &original), (true, &expected)] {
-            let options = ExportOptions {
-                edge_softening_enabled: enabled,
-                ..Default::default()
-            };
-            let png = export_document(&project, &options).unwrap();
+        let defaults = ExportOptions::default();
+        assert!(!defaults.edge_softening_enabled);
+        assert_eq!(defaults.edge_softening_level, 1);
+        let check_png = |options: &ExportOptions, target: &[u32]| {
+            let png = export_document(&project, options).unwrap();
             let decoded = decode_bitmap_image(&png).unwrap();
             assert_eq!((decoded.width, decoded.height), (w, h));
             assert!(
                 decoded.rgba == rgba(target),
-                "PNG mismatch, enabled={enabled}"
+                "PNG mismatch at level {}",
+                options.edge_softening_level
             );
+        };
+        check_png(&defaults, &original);
+        // Reverse direction several times. Each preview must start from the
+        // backup, including after returning to zero or changing a pending job.
+        for level in [1, 9, 2, 8, 3, 0, 4, 7, 5, 6] {
+            if level != 1 {
+                engine.set_filter_params(0., 0., 0., level).unwrap();
+            }
+            session.edge_softening_level = level;
+            assert!(filter_fast_preview_dimensions(w, h, &session).is_none());
+            let expected = apply_filter_pixels(&original, w, h, &session);
+            assert_eq!(expected != original, level != 0);
+            let start = Instant::now();
+            while engine.state().filter_session.is_preview_pending {
+                engine.wake();
+                assert!(start.elapsed() < Duration::from_secs(10));
+                std::thread::yield_now();
+            }
+            assert!(pixels(engine) == expected, "preview at level {level}");
+            let (selected, _) =
+                compute_filter_full_preview(&original, w, h, &session, None, Some(&mask));
+            for i in 0..mask.len() {
+                assert_eq!(
+                    selected[i],
+                    if mask[i] == 0 {
+                        original[i]
+                    } else {
+                        expected[i]
+                    }
+                );
+            }
+            let level = level as u32;
+            assert!(apply_edge_softening_argb(original.clone(), w, h, level) == expected);
+            assert!(apply_edge_softening_rgba(&rgba(&original), w, h, level) == rgba(&expected));
+            check_png(
+                &ExportOptions {
+                    edge_softening_enabled: true,
+                    edge_softening_level: level,
+                    ..Default::default()
+                },
+                &expected,
+            );
+        }
+        engine.cancel_filter().unwrap();
+        assert_eq!(pixels(engine), original);
+        for level in [1, 9] {
+            session.edge_softening_level = level;
+            let expected = apply_filter_pixels(&original, w, h, &session);
+            engine.begin_filter(FilterKind::EdgeSoftening).unwrap();
+            engine.set_filter_params(0., 0., 0., 0).unwrap();
+            assert_eq!(pixels(engine), original);
+            engine.set_filter_params(0., 0., 0., 5).unwrap();
+            engine.set_filter_params(0., 0., 0., level).unwrap();
+            engine.commit_filter().unwrap();
+            assert!(pixels(engine) == expected, "commit at level {level}");
+            engine.undo().unwrap();
+            assert_eq!(pixels(engine), original);
+            engine.redo().unwrap();
+            assert!(pixels(engine) == expected, "redo at level {level}");
+            engine.undo().unwrap();
         }
     });
 }

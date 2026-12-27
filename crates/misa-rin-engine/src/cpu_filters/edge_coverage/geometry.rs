@@ -1,4 +1,5 @@
 pub(super) const AXES: [(i32, i32); 4] = [(0, -1), (0, 1), (-1, 0), (1, 0)];
+pub(super) const LOCAL_RADIUS: usize = 14;
 const REACH: i32 = 32;
 const RINGS: usize = 22;
 const EDGE: usize = 42;
@@ -8,7 +9,10 @@ pub(super) type Features = [f32; RINGS + EDGE];
 // A 90-degree turn or reflection just permutes the samples within a ring.
 // Store counts per symmetry orbit plus magnitudes of its first two moments.
 // These separate a single edge, a narrow strip and a corner of equal area.
-pub(super) fn describe(differs: impl Fn(i32, i32) -> bool) -> (Features, f32, (i32, i32)) {
+pub(super) fn describe(
+    differs: impl Fn(i32, i32) -> bool,
+    trace_differs: impl Fn(i32, i32) -> bool,
+) -> (Features, f32, (i32, i32)) {
     let mut features = [0.; RINGS + EDGE];
     let mut n = 0;
     let mut normal = (0, 0);
@@ -16,15 +20,18 @@ pub(super) fn describe(differs: impl Fn(i32, i32) -> bool) -> (Features, f32, (i
         let mut counts = [0; 5];
         let (mut x, mut y, mut xx_yy, mut xy) = (0, 0, 0, 0);
         for t in -r..r {
-            for (a, b) in [(t, -r), (r, t), (-t, r), (-r, -t)] {
-                if differs(a, b) {
-                    counts[t.unsigned_abs() as usize] += 1;
-                    x += a;
-                    y += b;
-                    xx_yy += a * a - b * b;
-                    xy += 2 * a * b;
-                }
-            }
+            // Quarter turns negate the second moment. Opposite samples
+            // cancel in the first, so all four share the same products.
+            let a = differs(t, -r) as i32;
+            let b = differs(r, t) as i32;
+            let c = differs(-t, r) as i32;
+            let d = differs(-r, -t) as i32;
+            counts[t.unsigned_abs() as usize] += a + b + c + d;
+            x += t * (a - c) + r * (b - d);
+            y += r * (c - a) + t * (b - d);
+            let parity = a + c - b - d;
+            xx_yy += (t * t - r * r) * parity;
+            xy -= 2 * t * r * parity;
         }
         for (i, &v) in counts[..=r as usize].iter().enumerate() {
             features[n] = v as f32 / if i == 0 || i == r as usize { 4. } else { 8. };
@@ -41,11 +48,11 @@ pub(super) fn describe(differs: impl Fn(i32, i32) -> bool) -> (Features, f32, (i
     // Sum opposite directions first. This gives an identical floating-point
     // addition order even when a quarter turn swaps the axes at a junction.
     let mut activity: f32 = if features[0] == 0. { 1. } else { 0. };
-    for pair in AXES.chunks_exact(2) {
+    for pair in AXES.as_chunks::<2>().0 {
         let mut edge = [0.; EDGE];
         for &(a, b) in pair {
             if differs(a, b) {
-                activity = activity.max(describe_edge(&differs, a, b, &mut edge));
+                activity = activity.max(describe_edge(&differs, &trace_differs, a, b, &mut edge));
             }
         }
         for (slot, value) in features[RINGS..].iter_mut().zip(edge) {
@@ -60,6 +67,7 @@ pub(super) fn describe(differs: impl Fn(i32, i32) -> bool) -> (Features, f32, (i
 // between the two half-pixel crossings. At like turns fit a rounded peak.
 fn describe_edge(
     differs: impl Fn(i32, i32) -> bool,
+    trace_differs: impl Fn(i32, i32) -> bool,
     a: i32,
     b: i32,
     edge: &mut [f32; EDGE],
@@ -67,8 +75,8 @@ fn describe_edge(
     let trace = |sign| {
         for j in 1..=192 {
             let (u, v) = (-b * sign * j, a * sign * j);
-            let inner = differs(u, v);
-            let outer = differs(u + a, v + b);
+            let inner = trace_differs(u, v);
+            let outer = trace_differs(u + a, v + b);
             if inner || !outer {
                 let turn = match (inner, outer) {
                     (true, true) => -1.,
@@ -76,9 +84,9 @@ fn describe_edge(
                     _ => 0.,
                 };
                 let step = if inner {
-                    !differs(u - a, v - b)
+                    !trace_differs(u - a, v - b)
                 } else {
-                    differs(u + 2 * a, v + 2 * b)
+                    trace_differs(u + 2 * a, v + 2 * b)
                 };
                 let offset = if j > REACH {
                     (REACH as f32 + 0.5, 0.)
@@ -106,9 +114,9 @@ fn describe_edge(
         rs * t
     };
     let depth = |s, start| {
-        (1..=13)
+        (1..LOCAL_RADIUS as i32)
             .find(|&j| differs(a * (start + s * j), b * (start + s * j)) != (start != 0))
-            .unwrap_or(14) as f32
+            .unwrap_or(LOCAL_RADIUS as i32) as f32
     };
     let inside = depth(-1, 0);
     let outside = depth(1, 1);

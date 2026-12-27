@@ -1,3 +1,4 @@
+pub use crate::cpu_filters::EdgeSofteningPreview;
 use crate::cpu_filters::{antialias, cpu_filters_apply_filter_rgba, Antialias};
 
 pub struct CpuFiltersResult {

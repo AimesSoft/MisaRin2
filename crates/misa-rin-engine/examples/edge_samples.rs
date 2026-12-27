@@ -311,7 +311,7 @@ fn examples(id: u64) -> Vec<u8> {
                     + (x as i32 + a).clamp(0, N as i32 - 1) as usize]
                     != mask[i]
             };
-            let (features, _, _) = geometry::describe(differs);
+            let (features, _, _) = geometry::describe(differs, differs);
             for value in features {
                 bytes.extend_from_slice(&value.to_le_bytes());
             }
@@ -471,6 +471,139 @@ fn varied(seed: u64, wide: bool) -> Vec<u8> {
     encode(size, &hard, &soft)
 }
 
+// Elliptical arcs and changing curvature, including pressure tapers and
+// the final pen-up stamp. Walk the curve by distance for both presets.
+fn pressure(seed: u64) -> Vec<u8> {
+    let mut rng = Rng((seed + 314476).wrapping_mul(0x69ee14ac8453d95b));
+    rng.next();
+    let size = [224, 320, 360, 448][(rng.next() % 4) as usize];
+    let style = seed % 24;
+    let broad = matches!(style, 0..=4 | 20..=23);
+    let single = matches!(style, 0..=3 | 5..=9 | 16..=18 | 20 | 21);
+    let count = if single {
+        1
+    } else if broad {
+        2 + rng.next() % 6
+    } else {
+        6 + rng.next() % 22
+    };
+    let pressure_drawing = rng.u() < 0.67;
+    let snap = rng.u() < 0.56;
+    let mut hard = vec![];
+    let mut soft = vec![];
+    let fixed = rng.f(1.1, 9.4);
+    for _ in 0..count {
+        let width = match style {
+            0..=4 | 20..=23 => rng.f(9., 55.),
+            // Include isolated hairlines at each half-pixel setting.
+            16..=19 => 1. + 0.5 * ((seed / 24) % 3) as f32,
+            5 | 10 => rng.f(1., 2.),
+            6 | 11 => rng.f(1., 4.4),
+            7 | 12 => fixed,
+            13 | 14 => rng.f(1.2, 7.).powf(1.45),
+            _ => rng.f(2., 12.),
+        };
+        // The editor rounds sizes below 60 px to half-pixel increments.
+        let width = if snap && !(16..=19).contains(&style) {
+            width.round()
+        } else {
+            (width * 2.).round() * 0.5
+        };
+        let d = size as f32;
+        let spread = if single { 0.10 } else { 0.40 };
+        let x = d * (0.5 + rng.f(-spread, spread));
+        let y = d * (0.5 + rng.f(-spread, spread));
+        let (s, c) = rng.angle().sin_cos();
+        let len = d * if single {
+            rng.f(0.50, 1.07)
+        } else {
+            rng.f(0.12, 0.60)
+        };
+        let wave = rng.f(-0.18, 0.18);
+        let phase = rng.angle();
+        let freq = rng.f(2.8, 8.4);
+        let arc = rng.u() < 0.25;
+        let aspect = rng.f(0.45, 1.05);
+        let bend = rng.f(0.06, 0.55);
+        let power = rng.f(0.46, 1.35);
+        let start = rng.f(0.05, 0.55);
+        let end = rng.f(0.06, 0.38);
+        let taper = match style {
+            20 => false,
+            21 => true,
+            22 | 23 => rng.u() < 0.5,
+            _ => rng.u() < if pressure_drawing { 0.95 } else { 0.12 },
+        };
+        let path = |t: f32| {
+            let a = (t - 0.5) * freq;
+            let (u, v) = if arc {
+                let (p, q) = (a * 0.56 + phase).sin_cos();
+                (0.47 * p, 0.47 * q * aspect)
+            } else {
+                (t - 0.5, wave * (a + phase).sin() + bend * (t - 0.5).powi(2))
+            };
+            let low = start + (end - start) * t;
+            let diameter = if taper {
+                width * (low + (1. - low) * (PI * t).sin().max(0.).powf(power))
+            } else {
+                width
+            };
+            (
+                x + len * (u * c - v * s),
+                y + len * (v * c + u * s),
+                diameter,
+            )
+        };
+        let n = (len / 1.75).ceil() as usize;
+        for (pencil, dabs) in [(false, &mut hard), (true, &mut soft)] {
+            follow_path(dabs, pencil, n, path);
+        }
+    }
+    encode(size, &hard, &soft)
+}
+
+// Keep residual distance across successive chords, including short chords
+// which do not deposit a dab. Apply the same end-stamp rule as the editor.
+fn follow_path(
+    dabs: &mut Vec<BrushDab>,
+    pencil: bool,
+    n: usize,
+    path: impl Fn(f32) -> (f32, f32, f32),
+) {
+    let fade = if pencil { 0.65 } else { 1. };
+    let mut stamp = |x, y, d| {
+        let mut dab = BrushDab::simple_circle(x, y, d);
+        dab.hfade = fade;
+        dab.vfade = fade;
+        dabs.push(dab);
+    };
+    let (mut ax, mut ay, mut ad) = path(0.);
+    stamp(ax, ay, ad);
+    let spacing = |d| effective_spacing_2d(d, d, pencil, 0.8, 0.12, false, 1.).0;
+    let mut carry = 0f32;
+    for j in 1..=n {
+        let (bx, by, bd) = path(j as f32 / n as f32);
+        let length = (bx - ax).hypot(by - ay).max(0.0001);
+        let mut distance = 0.;
+        loop {
+            let step = spacing(ad + (bd - ad) * distance / length);
+            let next = distance + (step - carry).max(0.);
+            if next > length {
+                carry += length - distance;
+                break;
+            }
+            let t = next / length;
+            stamp(ax + (bx - ax) * t, ay + (by - ay) * t, ad + (bd - ad) * t);
+            distance = next;
+            carry = 0.;
+        }
+        (ax, ay, ad) = (bx, by, bd);
+    }
+    if carry >= (0.25 * spacing(ad)).min(0.5) {
+        stamp(ax, ay, ad);
+    }
+}
+
 fn encode(size: usize, hard: &[BrushDab], soft: &[BrushDab]) -> Vec<u8> {
     let mut cel = vec![0; size * size];
     let mut pencil = cel.clone();
@@ -512,11 +645,12 @@ fn main() -> std::io::Result<()> {
         Some("coverage") => (256, examples),
         Some("tiny") => (64, tiny),
         Some("profiles") => (64, profiles),
+        Some("pressure") => (192, pressure),
         Some("shoulders") => (64, shoulders),
         _ => {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
-                "expected coverage, tiny, profiles or shoulders",
+                "expected coverage, tiny, profiles, shoulders or pressure",
             ))
         }
     };

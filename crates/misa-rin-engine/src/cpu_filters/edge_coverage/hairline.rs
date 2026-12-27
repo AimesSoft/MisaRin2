@@ -1,7 +1,76 @@
-//! Reconstruct shallow, one-pixel strokes that momentarily fall between
-//! sample centres. Require a chain of at least three clean runs; never
-//! extend an isolated endpoint or bridge a gap on the same scanline.
-use super::{mix, visible, Raster};
+//! Reconstruct one-pixel strokes that momentarily fall between sample
+//! centres. Use the surrounding marks to distinguish an oblique taper
+//! from isolated dots, and successive step lengths for shallow slopes.
+use super::{visible, Raster};
+
+// Subpixel cel dabs may only hit every other row at the end of a taper.
+// Fit a line to the sparse samples, regressing on the longer axis. Require
+// a single narrow strip with ink on both sides of the candidate pixel.
+pub(super) fn sparse_tip(src: Raster<'_>, x: usize, y: usize, ink: u32, paper: u32) -> Option<u32> {
+    const R: i32 = 7;
+    let mut points = [(0, 0); (2 * R + 1) as usize];
+    let (mut sx, mut sy, mut xx, mut yy, mut xy, mut n) = (0, 0, 0, 0, 0, 0);
+    for j in -R..=R {
+        for i in -R..=R {
+            let c = src.at(x, y, i, j);
+            if c == paper {
+                continue;
+            }
+            if c != ink || n as usize == points.len() {
+                return None;
+            }
+            points[n as usize] = (i, j);
+            n += 1;
+            sx += i;
+            sy += j;
+            xx += i * i;
+            yy += j * j;
+            xy += i * j;
+        }
+    }
+    let (u, v, t) = (xx * n - sx * sx, yy * n - sy * sy, xy * n - sx * sy);
+    // Reject axis-aligned gaps, perfectly collinear dots and ties where
+    // choosing one regression axis would break reflection symmetry.
+    if n < 4 || u.min(v) < 2 * n || t == 0 || u == v || u * v == t * t {
+        return None;
+    }
+    let (dx, dy) = if u > v { (u, t) } else { (t, v) };
+    let norm = ((dx * dx + dy * dy) as f32).sqrt();
+    let offset = (dy * sx - dx * sy) as f32 / n as f32;
+    let mut columns = 0u32;
+    let (mut lo, mut hi, mut left, mut right) = (0, 0, R + 1, R + 1);
+    for &(i, j) in &points[..n as usize] {
+        if ((dy * i - dx * j) as f32 - offset).abs() > 0.55 * norm {
+            return None;
+        }
+        let k = if u > v { i } else { j };
+        let bit = 1 << (k + R);
+        if columns & bit != 0 {
+            return None;
+        }
+        columns |= bit;
+        lo = lo.min(k);
+        hi = hi.max(k);
+        if k < 0 {
+            left = left.min(-k);
+        } else if k > 0 {
+            right = right.min(k);
+        }
+    }
+    let span = hi - lo + 1;
+    if lo > -2 || hi < 2 || left > 5 || right > 5 || span < 8 || span == n {
+        return None;
+    }
+    if columns & (1 << R) == 0 && left + right > 4 {
+        return None;
+    }
+    // A sparser trace indicates lighter pressure. Keep new taps below
+    // half coverage to avoid turning a paper gap into a solid connection.
+    let peak = (132. * n as f32 / span as f32).max(46.);
+    let a = ((0.93 - offset.abs() / norm) / 0.86).clamp(0., 1.);
+    let weight = (a * a * (3. - 2. * a) * peak).round() as u32;
+    (weight >= 3).then(|| src.mix(paper, ink, weight))
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct Start {
@@ -82,7 +151,7 @@ impl Strip<'_> {
         })
     }
 
-    fn draw(self, x: isize, y: isize, out: &mut [u32]) {
+    fn draw(self, x: isize, y: isize, out: &mut [u32], reset: bool) {
         let Some(end) = self.end(x, y, 1) else {
             return;
         };
@@ -116,19 +185,31 @@ impl Strip<'_> {
                 let Some(i) = self.index(x + u, y + k) else {
                     continue;
                 };
+                let raw = self.src.pixels[i];
+                if reset {
+                    out[i] = raw;
+                    continue;
+                }
                 let w = if k == 0 {
                     total as u32 - side
                 } else if k as f32 * shift > 0. {
                     side
                 } else {
-                    0
+                    continue;
                 };
-                // Retain RGB hidden beneath a transparent background.
-                out[i] = if w == 0 {
-                    self.src.pixels[i]
-                } else {
-                    super::keep_hidden(self.src.pixels[i], mix(self.paper, self.ink, w))
+                if w == 0 {
+                    continue;
+                }
+                let value = super::keep_hidden(raw, self.src.mix(self.paper, self.ink, w));
+                let rank = |color| {
+                    (
+                        super::distance(self.src.pigment(self.paper), self.src.pigment(color)),
+                        color,
+                    )
                 };
+                if out[i] == raw || rank(value) > rank(out[i]) {
+                    out[i] = value;
+                }
             }
         }
     }
@@ -138,15 +219,20 @@ pub(super) fn render(src: Raster<'_>, starts: &[Start], out: &mut [u32]) {
     let Some(paper) = src.paper else {
         return;
     };
-    for &Start { index, vertical } in starts {
-        let strip = Strip {
-            src,
-            ink: visible(src.pixels[index]),
-            paper,
-            vertical,
-        };
-        let (x, y) = ((index % src.width) as isize, (index / src.width) as isize);
-        let (x, y) = if vertical { (y, x) } else { (x, y) };
-        strip.draw(x, y, out);
+    // Adjacent runs can share their fringe. First discard the generic
+    // estimate on those pixels, then keep the stronger of the two taps.
+    // This avoids both filling a narrow gap and favouring the last row.
+    for reset in [true, false] {
+        for &Start { index, vertical } in starts {
+            let strip = Strip {
+                src,
+                ink: visible(src.pixels[index]),
+                paper,
+                vertical,
+            };
+            let (x, y) = ((index % src.width) as isize, (index / src.width) as isize);
+            let (x, y) = if vertical { (y, x) } else { (x, y) };
+            strip.draw(x, y, out, reset);
+        }
     }
 }

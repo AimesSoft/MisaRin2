@@ -9986,8 +9986,11 @@ impl CoreState {
     }
 
     fn sample_eyedropper_at(&mut self, pos: Point2) -> bool {
-        let x = pos.x.round() as i32;
-        let y = pos.y.round() as i32;
+        if !pos.x.is_finite() || !pos.y.is_finite() {
+            return false;
+        }
+        let x = pos.x.floor() as i32;
+        let y = pos.y.floor() as i32;
         let doc = self.active_doc();
         if x < 0 || y < 0 || x >= doc.width as i32 || y >= doc.height as i32 {
             return false;
@@ -10580,12 +10583,12 @@ impl CoreState {
         if self.guard_active_scene3d_missing() || self.guard_active_scene3d_sublayer_locked() {
             return true;
         }
-        let fx = pos.x.round() as i32;
-        let fy = pos.y.round() as i32;
-        if !self
-            .active_doc()
-            .is_point_inside_selection(Point2::new(fx as f64, fy as f64))
-        {
+        if !pos.x.is_finite() || !pos.y.is_finite() {
+            return false;
+        }
+        let fx = pos.x.floor() as i32;
+        let fy = pos.y.floor() as i32;
+        if !self.active_doc().is_point_inside_selection(pos) {
             return false;
         }
         let tol = self.prefs.bucket_tolerance as i32;
@@ -10636,9 +10639,12 @@ impl CoreState {
     }
 
     fn execute_magic_wand_at(&mut self, pos: Point2, additive: bool, history_limit: usize) -> bool {
+        if !pos.x.is_finite() || !pos.y.is_finite() {
+            return false;
+        }
         let tol = self.prefs.magic_wand_tolerance as i32;
-        let wx = pos.x.round() as i32;
-        let wy = pos.y.round() as i32;
+        let wx = pos.x.floor() as i32;
+        let wy = pos.y.floor() as i32;
         let ok = self
             .active_doc_mut()
             .apply_magic_wand(wx, wy, tol, additive, history_limit);
@@ -14580,7 +14586,7 @@ impl CoreState {
                     if max_move_dist.max(pos.distance(down_pos)) > tap_thresh {
                         return false;
                     }
-                    self.execute_bucket_fill_at(pos, primary_color, history_limit)
+                    self.execute_bucket_fill_at(down_pos, primary_color, history_limit)
                 }
                 PendingTouchAction::MagicWand {
                     down_pos,
@@ -14591,7 +14597,7 @@ impl CoreState {
                     if max_move_dist.max(pos.distance(down_pos)) > tap_thresh {
                         return false;
                     }
-                    self.execute_magic_wand_at(pos, additive, history_limit)
+                    self.execute_magic_wand_at(down_pos, additive, history_limit)
                 }
                 PendingTouchAction::PolygonTap {
                     modifiers: down_mods,

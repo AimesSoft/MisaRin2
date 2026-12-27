@@ -1,8 +1,8 @@
 use misa_rin_core::{
     MisaRinEngine,
-    core_state::{DEVICE_STYLUS, POINTER_DOWN, POINTER_MOVE, POINTER_UP},
+    core_state::{DEVICE_STYLUS, DEVICE_TOUCH, POINTER_DOWN, POINTER_MOVE, POINTER_UP},
 };
-use misa_rin_protocol::misarin::{CanvasTool, Commands, SwallowColorLineMode};
+use misa_rin_protocol::misarin::{BlendMode, CanvasTool, Commands, SwallowColorLineMode};
 use std::{f64::consts::TAU, fs, sync::Arc};
 
 const SIDE: usize = 128;
@@ -245,4 +245,197 @@ fn check_swallowed_guides(pressure: f64) {
             }
         });
     }
+}
+
+#[test]
+fn bucket_click_at_pixel_center_hits_enclosed_gap_without_leaking_onto_adjacent_black_line_or_blue_guide()
+{
+    const W: usize = 32;
+    const H: usize = 32;
+    const BG: u32 = 0xff2f_3136;
+    const BLACK: u32 = 0xff00_0000;
+    const FILL: u32 = 0xff5f_616e;
+
+    let dir = std::env::temp_dir().join(format!("misarin-bucket-center-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+    engine
+        .new_canvas_with_options("油漆桶精度".into(), W as i64, H as i64, i64::from(BG))
+        .unwrap();
+    engine.add_layer().unwrap(); // active fill layer (Normal)
+    let fill_layer_id = {
+        let shared = engine.shared_core();
+        let core = shared.lock().unwrap();
+        core.active_doc().selected_layer().unwrap().id.clone()
+    };
+    engine.add_layer().unwrap(); // top artwork lineart layer (Multiply, locked)
+    let artwork_layer_id = {
+        let shared = engine.shared_core();
+        let core = shared.lock().unwrap();
+        core.active_doc().selected_layer().unwrap().id.clone()
+    };
+
+    {
+        let shared = engine.shared_core();
+        let mut core = shared.lock().unwrap();
+        let doc = core.active_doc_mut();
+        let art_idx = doc.layer_index(&artwork_layer_id).unwrap();
+        doc.layers[art_idx].blend_mode = BlendMode::Multiply;
+        {
+            let px = doc.layers[art_idx].pixels_mut();
+            // Horizontal thick black line from x=4..=22 at y=15..=17 with a 1x1 gap at (6, 16).
+            for y in 15..=17 {
+                for x in 4..=22 {
+                    if !(x == 6 && y == 16) {
+                        px[y * W + x] = BLACK;
+                    }
+                }
+            }
+            // Connected vertical black line at x=22, y=10..=22.
+            for y in 10..=22 {
+                px[y * W + 22] = BLACK;
+            }
+            // Blue cel-shading color line adjacent to the vertical black line at x=23, y=10..=22.
+            for y in 10..=22 {
+                px[y * W + 23] = BLUE;
+            }
+        }
+        doc.layers[art_idx].locked = true;
+        doc.selected_layer_id = fill_layer_id;
+        doc.view_zoom = 12.32;
+        doc.composite_dirty = true;
+    }
+
+    engine.select_tool(CanvasTool::Bucket).unwrap();
+    engine.set_primary_color_argb(i64::from(FILL)).unwrap();
+    engine
+        .set_bucket_params(0, 0, 0, true, true, true, SwallowColorLineMode::All)
+        .unwrap();
+
+    let assert_only_gap_filled = |engine: &MisaRinEngine, label: &str| {
+        let px = pixels(engine);
+        assert_eq!(px[16 * W + 6], FILL, "{label}: gap pixel (6, 16) must be filled");
+        assert_eq!(px[16 * W + 7], 0, "{label}: adjacent black line pixel must not be filled");
+        for y in 10..=22 {
+            assert_eq!(
+                px[y * W + 23],
+                0,
+                "{label}: blue guide line at (23, {y}) must not be filled"
+            );
+        }
+    };
+
+    // 1. Stylus tap at dead visual center (6.5, 16.5) of pixel (6, 16).
+    {
+        let shared = engine.shared_core();
+        let mut core = shared.lock().unwrap();
+        core.handle_pointer_event(POINTER_DOWN, 6.5, 16.5, 1.0, 0.0, 0.0, DEVICE_STYLUS, 0, 100.0);
+        core.handle_pointer_event(POINTER_UP, 6.5, 16.5, 0.0, 0.0, 0.0, DEVICE_STYLUS, 0, 110.0);
+    }
+    assert_only_gap_filled(&engine, "stylus center (6.5, 16.5)");
+    engine.undo().unwrap();
+
+    // 2. Stylus tap near bottom-right corner (6.9, 16.9) of pixel (6, 16).
+    {
+        let shared = engine.shared_core();
+        let mut core = shared.lock().unwrap();
+        core.handle_pointer_event(POINTER_DOWN, 6.9, 16.9, 1.0, 0.0, 0.0, DEVICE_STYLUS, 0, 200.0);
+        core.handle_pointer_event(POINTER_UP, 6.9, 16.9, 0.0, 0.0, 0.0, DEVICE_STYLUS, 0, 210.0);
+    }
+    assert_only_gap_filled(&engine, "stylus corner (6.9, 16.9)");
+    engine.undo().unwrap();
+
+    // 3. Touch tap down inside (6, 16) at (6.5, 16.5) with natural fingertip lift drift onto black
+    //    line (7.8, 16.9) within tap_thresh (24 / 12.32 ≈ 1.95 px): must still fill down_pos (6, 16).
+    {
+        let shared = engine.shared_core();
+        let mut core = shared.lock().unwrap();
+        core.handle_pointer_event(POINTER_DOWN, 6.5, 16.5, 1.0, 0.0, 0.0, DEVICE_TOUCH, 0, 300.0);
+        core.handle_pointer_event(POINTER_MOVE, 7.2, 16.7, 1.0, 0.0, 0.0, DEVICE_TOUCH, 0, 310.0);
+        core.handle_pointer_event(POINTER_UP, 7.8, 16.9, 0.0, 0.0, 0.0, DEVICE_TOUCH, 0, 320.0);
+    }
+    assert_only_gap_filled(&engine, "touch tap with lift drift");
+
+    drop(engine);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn point_sampling_tools_align_to_floor_pixel_cells_and_boundaries() {
+    const W: usize = 8;
+    const H: usize = 8;
+    let dir = std::env::temp_dir().join(format!("misarin-pixel-floor-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+    engine
+        .new_canvas_with_options("像素对齐".into(), W as i64, H as i64, 0xffff_ffff)
+        .unwrap();
+
+    {
+        let shared = engine.shared_core();
+        let mut core = shared.lock().unwrap();
+        let px = core.active_doc_mut().selected_layer_mut().unwrap().pixels_mut();
+        px[0] = RED;
+        px[3 * W + 2] = GREEN;
+        px[(H - 1) * W + (W - 1)] = BLUE;
+        core.active_doc_mut().view_zoom = 12.0;
+    }
+
+    // Eyedropper: (2.8, 3.9) -> pixel (2, 3) = GREEN; (7.9, 7.9) -> pixel (7, 7) = BLUE; (-0.2, 0.2) -> out of bounds.
+    engine.select_tool(CanvasTool::Eyedropper).unwrap();
+    {
+        let shared = engine.shared_core();
+        let mut core = shared.lock().unwrap();
+        core.handle_pointer_event(POINTER_DOWN, 2.8, 3.9, 1.0, 0.0, 0.0, DEVICE_STYLUS, 0, 10.0);
+        assert_eq!(core.prefs.primary_color, GREEN);
+        core.handle_pointer_event(POINTER_DOWN, 7.9, 7.9, 1.0, 0.0, 0.0, DEVICE_STYLUS, 0, 20.0);
+        assert_eq!(core.prefs.primary_color, BLUE);
+        core.handle_pointer_event(POINTER_DOWN, -0.2, 0.2, 1.0, 0.0, 0.0, DEVICE_STYLUS, 0, 30.0);
+        assert_eq!(core.prefs.primary_color, BLUE, "negative coord must stay out of bounds");
+    }
+
+    // MagicWand: touch tap down at (2.8, 3.9) (GREEN) lifting at (3.6, 3.9) (WHITE) must select only (2, 3).
+    engine.select_tool(CanvasTool::MagicWand).unwrap();
+    {
+        let shared = engine.shared_core();
+        let mut core = shared.lock().unwrap();
+        core.prefs.magic_wand_tolerance = 0;
+        core.handle_pointer_event(POINTER_DOWN, 2.8, 3.9, 1.0, 0.0, 0.0, DEVICE_TOUCH, 0, 40.0);
+        core.handle_pointer_event(POINTER_UP, 3.6, 3.9, 0.0, 0.0, 0.0, DEVICE_TOUCH, 0, 50.0);
+        let mask = core
+            .active_doc()
+            .selection_mask
+            .as_deref()
+            .expect("magic wand should select pixel (2, 3)");
+        assert_eq!(mask[3 * W + 2], 255);
+        assert_eq!(mask[3 * W + 3], 0);
+    }
+
+    // Bucket: negative coord (-0.2, 0.2) must NOT fill pixel (0, 0); right-bottom edge (7.9, 7.9) MUST fill (7, 7).
+    engine.deselect().unwrap();
+    engine.select_tool(CanvasTool::Bucket).unwrap();
+    engine.set_primary_color_argb(i64::from(GREEN)).unwrap();
+    engine
+        .set_bucket_params(0, 0, 0, false, true, false, SwallowColorLineMode::All)
+        .unwrap();
+    {
+        let shared = engine.shared_core();
+        let mut core = shared.lock().unwrap();
+        core.handle_pointer_event(POINTER_DOWN, -0.2, 0.2, 1.0, 0.0, 0.0, DEVICE_STYLUS, 0, 60.0);
+        assert_eq!(
+            core.active_doc().selected_layer().unwrap().pixels[0],
+            RED,
+            "negative coord must not fill pixel (0, 0)"
+        );
+        core.handle_pointer_event(POINTER_DOWN, 7.9, 7.9, 1.0, 0.0, 0.0, DEVICE_STYLUS, 0, 70.0);
+        assert_eq!(
+            core.active_doc().selected_layer().unwrap().pixels[(H - 1) * W + (W - 1)],
+            GREEN
+        );
+    }
+
+    drop(engine);
+    let _ = fs::remove_dir_all(dir);
 }

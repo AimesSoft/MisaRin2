@@ -6,9 +6,9 @@ use super::{Actions, Props, Theme};
 use bern_gpui::gpui::{
     self, Bounds, ClipboardItem, Corners, CursorStyle, DispatchPhase, FocusHandle, HitboxBehavior,
     InteractiveElement as _, IntoElement, KeyDownEvent, KeyUpEvent, Modifiers,
-    ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement as _, PinchEvent, Pixels, ScrollDelta, ScrollEvent, Styled as _, StylusDevice,
-    StylusPhase, Subscription, TouchPhase, Window, div, point, px, size,
+    ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent,
+    MouseUpEvent, ParentElement as _, PinchEvent, Pixels, ScrollDelta, ScrollEvent, Styled as _,
+    StylusDevice, StylusPhase, Subscription, TouchPhase, Window, div, point, px, size,
 };
 use misa_rin_core::core_state::{
     DEVICE_MOUSE, DEVICE_STYLUS, DEVICE_STYLUS_ERASER, GESTURE_PINCH_PAN_ROTATE, MOD_ALT, MOD_CTRL,
@@ -582,6 +582,9 @@ pub(self) struct CanvasState {
     last_reported_viewport: (f64, f64, f64),
     pub(self) hover_view_pos: Option<(f64, f64)>,
     pub(self) hover_canvas_pos: Option<(f64, f64)>,
+    /// Set on window pointer leave so stale overlay-cursor positions cannot
+    /// keep drawing the ruler indicator or vector cursor while outside.
+    pointer_outside_window: bool,
     pub(self) zoom: f64,
     pub(self) pan_x: f64,
     pub(self) pan_y: f64,
@@ -666,6 +669,7 @@ impl CanvasState {
             last_reported_viewport: (-1.0, -1.0, -1.0),
             hover_view_pos: None,
             hover_canvas_pos: None,
+            pointer_outside_window: false,
             zoom: 1.0,
             pan_x: 0.0,
             pan_y: 0.0,
@@ -868,6 +872,10 @@ impl CanvasState {
         self.last_pointer_input_at.set(Some(Instant::now()));
     }
 
+    fn note_pointer_entered_window(&mut self) {
+        self.pointer_outside_window = false;
+    }
+
     fn pointer_gesture_is_active(&self) -> bool {
         self.active_drawing || self.view_panning || self.view_rotating
     }
@@ -887,6 +895,56 @@ impl CanvasState {
         // stops 120 ms after the last pointer movement and when hover is gone.
         let gesture_active = self.pointer_gesture_is_active();
         self.pointer_input_is_recent() && (gesture_active || self.hover_view_pos.is_some())
+    }
+
+    /// Whether this painted frame must schedule the next tracked frame.
+    /// Spraying sustains its own cadence while the tool is held; otherwise
+    /// recent pointer input with an active gesture or hover chains frames.
+    fn frame_chain_requested(&self, spraying: bool) -> bool {
+        spraying || self.continuous_input_active()
+    }
+
+    /// Clear hover tracking when the pointer leaves the window. Returns `true`
+    /// when visible hover state changed and the canvas should redraw once.
+    /// Active drags keep their queued stroke samples and are not cancelled.
+    fn clear_hover_on_pointer_exit(&mut self, pointer: PointerDetails) -> bool {
+        let was_outside = self.pointer_outside_window;
+        self.pointer_outside_window = true;
+        let had_hover = self.hover_view_pos.is_some() || self.hover_canvas_pos.is_some();
+        let had_overlay_cursor = !was_outside
+            && self
+                .overlay
+                .as_ref()
+                .is_some_and(|overlay| overlay.cursor_visible || overlay.cursor_resizing);
+        self.hover_view_pos = None;
+        self.hover_canvas_pos = None;
+        if self.active_button.is_some() {
+            return had_hover || had_overlay_cursor;
+        }
+        let had_pending_hover = self
+            .pending_mouse_moves
+            .iter()
+            .any(|item| item.kind == POINTER_HOVER);
+        self.clear_pending_mouse_moves();
+        self.last_mouse_stroke_view_pos = None;
+        if !had_hover && !had_pending_hover && !had_overlay_cursor {
+            return false;
+        }
+        let ts = self.now_ms();
+        let _ = native_bridge::dispatch_pointer_event_ext(
+            POINTER_CANCEL,
+            0.0,
+            0.0,
+            0.0,
+            pointer.tilt_x,
+            pointer.tilt_y,
+            pointer.rotation_deg,
+            pointer.device,
+            0,
+            ts,
+        );
+        self.sync_overlay_if_dirty(false);
+        true
     }
 
     /// Resolve whether `window_id` has a registered tracked view target.
@@ -1052,6 +1110,9 @@ impl CanvasState {
     }
 
     pub(self) fn ruler_indicator_view_pos(&self, vw: f64, vh: f64) -> Option<(f64, f64)> {
+        if self.pointer_outside_window {
+            return None;
+        }
         self.hover_view_pos.or_else(|| {
             self.overlay.as_ref().and_then(|ov| {
                 if ov.cursor_visible {
@@ -1081,6 +1142,9 @@ impl CanvasState {
     }
 
     fn cursor_view_position(&self, vw: f64, vh: f64) -> Option<(f64, f64)> {
+        if self.pointer_outside_window {
+            return None;
+        }
         self.hover_view_pos
             .filter(|_| !self.overlay.as_ref().is_some_and(|o| o.cursor_resizing))
             .or_else(|| {
@@ -1800,13 +1864,13 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                 } = *st;
                 let frame = compositor.render_frame(source, &params, allow_gpu, window);
                 let cursor = st.resolve_cursor(vw, vh);
-                let continuous_input = st.continuous_input_active();
+                let request_raf = st.frame_chain_requested(spraying);
                 (
                     frame,
                     cursor,
                     ants_active,
                     needs_caret_blink,
-                    spraying || continuous_input,
+                    request_raf,
                     needs_text_focus,
                 )
             };
@@ -1898,6 +1962,7 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                     }
 
                     let mut st = state.borrow_mut();
+                    st.note_pointer_entered_window();
                     st.clear_pending_mouse_moves();
                     st.last_mouse_stroke_view_pos = None;
                     st.note_pointer_input();
@@ -2011,6 +2076,7 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                     let pointer = PointerDetails::from_window(window);
                     let (lx, ly) = local_pos(bounds, event.position);
                     let mut st = state.borrow_mut();
+                    st.note_pointer_entered_window();
                     st.note_pointer_input();
                     st.modifiers = modifiers_to_core_bits(event.modifiers);
 
@@ -2235,6 +2301,21 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                         st.request_canvas_redraw(window, cx);
                     } else if !st.pending_mouse_moves.is_empty() {
                         st.clear_pending_mouse_moves();
+                    }
+                });
+            }
+
+            // 6b. Mouse exit listener (pointer left the window; drop stale ruler indicator/chain)
+            {
+                let state = Rc::clone(&state_paint);
+                window.on_mouse_event(move |_event: &MouseExitEvent, phase, window, cx| {
+                    if phase != DispatchPhase::Bubble {
+                        return;
+                    }
+                    let pointer = PointerDetails::from_window(window);
+                    let mut st = state.borrow_mut();
+                    if st.clear_hover_on_pointer_exit(pointer) {
+                        st.request_canvas_redraw(window, cx);
                     }
                 });
             }
@@ -2959,14 +3040,14 @@ mod tests {
     }
 
     #[test]
-    fn recent_pointer_hover_chains_frames_and_stops_when_idle_or_left() {
+    fn recent_pointer_hover_chains_frames_and_stops_when_idle_or_hover_cleared() {
         let mut st = CanvasState::new();
         st.hover_view_pos = Some((10.0, 20.0));
         st.note_pointer_input();
         assert!(st.continuous_input_active());
 
         // Moving over the canvas, then resting briefly, keeps chaining until
-        // input goes stale; leaving the canvas stops immediately.
+        // input goes stale; clearing hover stops immediately.
         st.note_pointer_input();
         assert!(st.continuous_input_active());
         st.last_pointer_input_at
@@ -2979,6 +3060,123 @@ mod tests {
 
         st.hover_view_pos = Some((10.0, 20.0));
         assert!(st.continuous_input_active());
+    }
+
+    #[test]
+    fn frame_chain_decision_tracks_spray_hover_gesture_and_timeout() {
+        let mut st = CanvasState::new();
+        assert!(!st.frame_chain_requested(false));
+        // Spraying sustains its own cadence regardless of pointer state.
+        assert!(st.frame_chain_requested(true));
+
+        // Recent input alone without hover/gesture is not enough.
+        st.note_pointer_input();
+        assert!(!st.frame_chain_requested(false));
+
+        st.hover_view_pos = Some((120.0, 90.0));
+        assert!(st.frame_chain_requested(false));
+
+        st.hover_view_pos = None;
+        st.active_drawing = true;
+        assert!(st.frame_chain_requested(false));
+
+        st.active_drawing = false;
+        assert!(!st.frame_chain_requested(false));
+
+        st.view_panning = true;
+        assert!(st.frame_chain_requested(false));
+
+        // After 120 ms without pointer movement, gesture chaining stops too.
+        st.last_pointer_input_at
+            .set(Some(Instant::now() - Duration::from_millis(121)));
+        assert!(!st.frame_chain_requested(false));
+        assert!(st.frame_chain_requested(true));
+    }
+
+    #[test]
+    fn pointer_exit_clears_hover_indicator_and_stops_frame_chain() {
+        let pointer =
+            || PointerDetails::from_sample(sample(StylusDevice::Mouse, StylusPhase::Hover));
+        let mut st = CanvasState::new();
+        st.hover_view_pos = Some((120.0, 90.0));
+        st.hover_canvas_pos = Some((240.0, 180.0));
+        st.pending_mouse_moves
+            .push(mouse_pending(POINTER_HOVER, 120.0, 90.0, 0, 1.0, false));
+        st.note_pointer_input();
+        assert_eq!(
+            st.ruler_indicator_view_pos(800.0, 600.0),
+            Some((120.0, 90.0))
+        );
+        assert!(st.frame_chain_requested(false));
+
+        // Leaving the window directly clears the indicator/queued hover and
+        // requests one redraw without waiting for the 120 ms timeout.
+        assert!(st.clear_hover_on_pointer_exit(pointer()));
+        assert_eq!(st.hover_view_pos, None);
+        assert_eq!(st.hover_canvas_pos, None);
+        assert!(st.pending_mouse_moves.is_empty());
+        assert_eq!(st.ruler_indicator_view_pos(800.0, 600.0), None);
+        assert!(st.pointer_input_is_recent());
+        assert!(!st.continuous_input_active());
+        assert!(!st.frame_chain_requested(false));
+
+        // Repeating exit with no restored hover does not request another redraw.
+        assert!(!st.clear_hover_on_pointer_exit(pointer()));
+    }
+
+    #[test]
+    fn pointer_exit_during_drag_clears_indicator_but_preserves_stroke_chain() {
+        let pointer =
+            || PointerDetails::from_sample(sample(StylusDevice::Mouse, StylusPhase::Hover));
+        let mut st = CanvasState::new();
+        st.active_button = Some(MouseButton::Left);
+        st.active_drawing = true;
+        st.hover_view_pos = Some((120.0, 90.0));
+        st.hover_canvas_pos = Some((240.0, 180.0));
+        st.pending_mouse_moves
+            .push(mouse_pending(POINTER_MOVE, 120.0, 90.0, 0, 1.0, true));
+        st.note_pointer_input();
+
+        assert!(st.clear_hover_on_pointer_exit(pointer()));
+        assert_eq!(st.hover_view_pos, None);
+        assert_eq!(st.hover_canvas_pos, None);
+        assert_eq!(st.pending_mouse_moves.len(), 1);
+        // The stored sample and recent active gesture keep the drag chain alive.
+        assert!(st.frame_chain_requested(false));
+    }
+
+    #[test]
+    fn pointer_exit_suppresses_visible_overlay_cursor_until_reentry() {
+        let pointer =
+            || PointerDetails::from_sample(sample(StylusDevice::Mouse, StylusPhase::Hover));
+        let mut st = brush_cursor_state();
+        st.overlay.as_mut().expect("brush overlay").cursor_visible = true;
+        let (cursor_visible, fallback) = {
+            let overlay = st.overlay.as_ref().expect("brush overlay");
+            (
+                overlay.cursor_visible,
+                st.canvas_to_view(overlay.cursor_x, overlay.cursor_y, 800.0, 600.0),
+            )
+        };
+        assert!(cursor_visible);
+        assert_eq!(
+            st.ruler_indicator_view_pos(800.0, 600.0),
+            Some((100.0, 120.0))
+        );
+        st.hover_view_pos = None;
+        assert_eq!(st.ruler_indicator_view_pos(800.0, 600.0), Some(fallback));
+        assert!(st.cursor_view_position(800.0, 600.0).is_some());
+
+        assert!(st.clear_hover_on_pointer_exit(pointer()));
+        assert!(st.pointer_outside_window);
+        assert_eq!(st.ruler_indicator_view_pos(800.0, 600.0), None);
+        assert_eq!(st.cursor_view_position(800.0, 600.0), None);
+        assert!(!st.clear_hover_on_pointer_exit(pointer()));
+
+        st.note_pointer_entered_window();
+        assert!(!st.pointer_outside_window);
+        assert_eq!(st.ruler_indicator_view_pos(800.0, 600.0), Some(fallback));
+        assert!(st.cursor_view_position(800.0, 600.0).is_some());
     }
 
     #[test]

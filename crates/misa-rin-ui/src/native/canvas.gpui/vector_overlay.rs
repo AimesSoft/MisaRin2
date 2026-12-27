@@ -1695,16 +1695,34 @@ fn left_glyph_buffer(ch: u8, color: [u8; 4]) -> Vec<u8> {
     })
 }
 
-/// Tiny cached text-colored glyph sprites for the rulers. Rebuilt only when
-/// the ruler text color changes; pan/zoom never touches these textures.
-pub(super) struct RulerGlyphCache {
+/// Identifies the only property that changes the raster content of ruler glyph
+/// sprites: the text color. Pan, zoom, viewport size and DPR are intentionally
+/// absent because the tiny source glyphs are sampled nearest-neighbor at draw
+/// time and never need re-rasterizing for geometry changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct RulerGlyphCacheKey {
     text_bgra: [u8; 4],
+}
+
+impl RulerGlyphCacheKey {
+    fn from_text_rgb(rgb: [f32; 3]) -> Self {
+        Self {
+            text_bgra: bgra_ruler_color(rgb),
+        }
+    }
+}
+
+/// Tiny cached text-colored glyph sprites for the rulers. Rebuilt only when
+/// `key` changes; pan/zoom never touches these textures.
+pub(super) struct RulerGlyphCache {
+    key: RulerGlyphCacheKey,
     top: Vec<Arc<gpui::RenderImage>>,
     left: Vec<Arc<gpui::RenderImage>>,
 }
 
 impl RulerGlyphCache {
-    fn new(text_bgra: [u8; 4]) -> Self {
+    fn new(key: RulerGlyphCacheKey) -> Self {
+        let text_bgra = key.text_bgra;
         let top = TOP_GLYPH_CHARS
             .iter()
             .map(|&ch| {
@@ -1727,11 +1745,7 @@ impl RulerGlyphCache {
                 .expect("ruler glyph image is non-empty")
             })
             .collect();
-        Self {
-            text_bgra,
-            top,
-            left,
-        }
+        Self { key, top, left }
     }
 
     fn images(&self) -> impl Iterator<Item = Arc<gpui::RenderImage>> + '_ {
@@ -1739,20 +1753,29 @@ impl RulerGlyphCache {
     }
 }
 
-fn ensure_ruler_glyph_cache(st: &mut CanvasState, text_bgra: [u8; 4], window: &mut Window) {
-    if st
-        .ruler_glyphs
-        .as_ref()
-        .is_some_and(|cache| cache.text_bgra == text_bgra)
-    {
-        return;
+/// Rebuild the glyph cache only when `key` changes. Returns `true` when a new
+/// cache was built and every previously cached image was passed to `drop_image`.
+fn sync_ruler_glyph_cache(
+    cache: &mut Option<RulerGlyphCache>,
+    key: RulerGlyphCacheKey,
+    mut drop_image: impl FnMut(Arc<gpui::RenderImage>),
+) -> bool {
+    if cache.as_ref().is_some_and(|cache| cache.key == key) {
+        return false;
     }
-    let old = st.ruler_glyphs.replace(RulerGlyphCache::new(text_bgra));
+    let old = cache.replace(RulerGlyphCache::new(key));
     if let Some(old) = old {
         for image in old.images() {
-            let _ = window.drop_image(image);
+            drop_image(image);
         }
     }
+    true
+}
+
+fn ensure_ruler_glyph_cache(st: &mut CanvasState, key: RulerGlyphCacheKey, window: &mut Window) {
+    let _ = sync_ruler_glyph_cache(&mut st.ruler_glyphs, key, |image| {
+        let _ = window.drop_image(image);
+    });
 }
 
 fn hsla_ruler_color(rgb: [f32; 3]) -> Hsla {
@@ -1955,7 +1978,7 @@ pub(super) fn paint_rulers(
     let paint_h = (vh - RULER_SIZE).max(1.0);
     let scale = (f64::from(window.scale_factor())).max(1.0);
     let (bg_rgb, bd_rgb, mj_rgb, mn_rgb, tx_rgb) = st.ruler_colors();
-    ensure_ruler_glyph_cache(st, bgra_ruler_color(tx_rgb), window);
+    ensure_ruler_glyph_cache(st, RulerGlyphCacheKey::from_text_rgb(tx_rgb), window);
     let bg = hsla_ruler_color(bg_rgb);
     let bd = hsla_ruler_color(bd_rgb);
     let mj = hsla_ruler_color(mj_rgb);
@@ -2158,7 +2181,9 @@ mod tests {
 
     #[test]
     fn ruler_glyph_cache_contains_every_supported_character() {
-        let cache = RulerGlyphCache::new([1, 2, 3, 255]);
+        let cache = RulerGlyphCache::new(RulerGlyphCacheKey {
+            text_bgra: [1, 2, 3, 255],
+        });
         assert_eq!(cache.top.len(), TOP_GLYPH_CHARS.len());
         assert_eq!(cache.left.len(), LEFT_GLYPH_CHARS.len());
         assert_eq!(
@@ -2172,6 +2197,76 @@ mod tests {
             assert!(glyph_index(LEFT_GLYPH_CHARS, *ch).is_some());
         }
         assert!(glyph_index(LEFT_GLYPH_CHARS, b'p').is_none());
+    }
+
+    #[test]
+    fn ruler_glyph_cache_reuses_images_for_same_color_and_ignores_view_geometry() {
+        let mut st = CanvasState::new();
+        let key = RulerGlyphCacheKey::from_text_rgb(st.ruler_colors().4);
+        let mut cache = None;
+        let mut drops = 0usize;
+        assert!(sync_ruler_glyph_cache(&mut cache, key, |_| drops += 1));
+        assert_eq!(drops, 0);
+        let initial_top = Arc::clone(&cache.as_ref().expect("cache built").top[0]);
+        let initial_left = Arc::clone(&cache.as_ref().expect("cache built").left[0]);
+
+        // Same color: no rebuild, no dropped sprites, identical GPU images.
+        assert!(!sync_ruler_glyph_cache(&mut cache, key, |_| drops += 1));
+        assert_eq!(drops, 0);
+        let cached = cache.as_ref().expect("cache retained");
+        assert!(Arc::ptr_eq(&initial_top, &cached.top[0]));
+        assert!(Arc::ptr_eq(&initial_left, &cached.left[0]));
+
+        // Pan, zoom and canvas dimensions do not participate in the glyph key.
+        st.zoom = 7.5;
+        st.pan_x = -320.0;
+        st.pan_y = 840.0;
+        st.canvas_width = 4096;
+        st.canvas_height = 2048;
+        let after_view_change = RulerGlyphCacheKey::from_text_rgb(st.ruler_colors().4);
+        assert_eq!(after_view_change, key);
+        assert!(!sync_ruler_glyph_cache(
+            &mut cache,
+            after_view_change,
+            |_| { drops += 1 }
+        ));
+        assert_eq!(drops, 0);
+        let cached = cache.as_ref().expect("cache retained");
+        assert!(Arc::ptr_eq(&initial_top, &cached.top[0]));
+        assert!(Arc::ptr_eq(&initial_left, &cached.left[0]));
+    }
+
+    #[test]
+    fn ruler_glyph_cache_rebuilds_and_drops_all_old_images_when_color_changes() {
+        let key_a = RulerGlyphCacheKey::from_text_rgb([0.2, 0.3, 0.4]);
+        let key_b = RulerGlyphCacheKey::from_text_rgb([0.9, 0.8, 0.7]);
+        assert_ne!(key_a, key_b);
+
+        let mut cache = None;
+        assert!(sync_ruler_glyph_cache(&mut cache, key_a, |_| {}));
+        let expected_images = cache.as_ref().expect("initial cache").images().count();
+        assert_eq!(
+            expected_images,
+            TOP_GLYPH_CHARS.len() + LEFT_GLYPH_CHARS.len()
+        );
+        let old_top = Arc::clone(&cache.as_ref().expect("initial cache").top[0]);
+        let old_left = Arc::clone(&cache.as_ref().expect("initial cache").left[0]);
+
+        let mut dropped = 0usize;
+        assert!(sync_ruler_glyph_cache(&mut cache, key_b, |_| {
+            dropped += 1
+        }));
+        assert_eq!(dropped, expected_images);
+        let rebuilt = cache.as_ref().expect("rebuilt cache");
+        assert_eq!(rebuilt.key, key_b);
+        assert!(!Arc::ptr_eq(&old_top, &rebuilt.top[0]));
+        assert!(!Arc::ptr_eq(&old_left, &rebuilt.left[0]));
+
+        // Repeating the new color again is a no-op.
+        assert!(!sync_ruler_glyph_cache(&mut cache, key_b, |_| {
+            dropped += 1
+        }));
+        assert_eq!(dropped, expected_images);
     }
 
     #[test]

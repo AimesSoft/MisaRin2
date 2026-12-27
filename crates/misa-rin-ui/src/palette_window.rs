@@ -307,9 +307,20 @@ pub fn palette_window_body(
                                     "ko" => "만들기"
                                 },
                                 height: 24,
-                                prominence: prominent,
                                 variant: sharp_primary,
-                            ) => app.create_palette_card(pal_draft.new_palette_name)
+                            ) {
+                                Text(
+                                    content: tr! {
+                                        "zh-Hans" => "创建",
+                                        "zh-Hant" => "建立",
+                                        "en" => "Create",
+                                        "ja" => "作成",
+                                        "ko" => "만들기"
+                                    },
+                                    font_size: 12,
+                                    lines: 1,
+                                )
+                            } => app.create_palette_card(pal_draft.new_palette_name)
                         }
                     }
                     Divider
@@ -322,24 +333,34 @@ pub fn palette_window_body(
                             Flow(gap: 3) {
                                 ForEach(items: app.color.palette_cards, key: id) |card| {
                                     if card.id == app.color.active_palette_id {
-                                        Stack(variant: doc_tab_active, height: 22) {
+                                        Stack(variant: doc_tab_active, height: 24) {
                                             Button(
                                                 id: pal_win_tab_on,
                                                 label: card.name,
-                                                height: 22,
-                                                prominence: plain,
+                                                height: 24,
                                                 variant: bare_tab_active,
-                                            ) => app.select_palette_card(card.id)
+                                            ) {
+                                                Text(
+                                                    content: card.name,
+                                                    font_size: 11,
+                                                    lines: 1,
+                                                )
+                                            } => app.select_palette_card(card.id)
                                         }
                                     } else {
-                                        Stack(variant: doc_tab_idle, height: 22) {
+                                        Stack(variant: doc_tab_idle, height: 24) {
                                             Button(
                                                 id: pal_win_tab_off,
                                                 label: card.name,
-                                                height: 22,
-                                                prominence: plain,
+                                                height: 24,
                                                 variant: bare_tab_idle,
-                                            ) => app.select_palette_card(card.id)
+                                            ) {
+                                                Text(
+                                                    content: card.name,
+                                                    font_size: 11,
+                                                    lines: 1,
+                                                )
+                                            } => app.select_palette_card(card.id)
                                         }
                                     }
                                 }

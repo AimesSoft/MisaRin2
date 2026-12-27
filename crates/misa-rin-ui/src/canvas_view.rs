@@ -393,9 +393,15 @@ pub fn filter_floating_panel(app: misarin::Client, #[session] draft: StudioDraft
                                 Button(
                                     id: filter_hud_reset,
                                     label: tr! { "zh-Hans" => "复位", "zh-Hant" => "重設", "en" => "Reset", "ja" => "リセット", "ko" => "초기화" },
-                                    height: 22,
+                                    height: 24,
                                     variant: sharp_btn,
-                                ) => app.begin_filter(app.filter_session.kind)
+                                ) {
+                                    Text(
+                                        content: tr! { "zh-Hans" => "复位", "zh-Hant" => "重設", "en" => "Reset", "ja" => "リセット", "ko" => "초기화" },
+                                        font_size: 12,
+                                        lines: 1,
+                                    )
+                                } => app.begin_filter(app.filter_session.kind)
                             }
                         }
                         Tooltip(
@@ -418,10 +424,16 @@ pub fn filter_floating_panel(app: misarin::Client, #[session] draft: StudioDraft
                             Button(
                                 id: filter_hud_cancel,
                                 label: tr! { "zh-Hans" => "取消", "zh-Hant" => "取消", "en" => "Cancel", "ja" => "キャンセル", "ko" => "취소" },
-                                height: 22,
+                                height: 24,
                                 role: cancel,
                                 variant: sharp_btn,
-                            ) => app.cancel_filter()
+                            ) {
+                                Text(
+                                    content: tr! { "zh-Hans" => "取消", "zh-Hant" => "取消", "en" => "Cancel", "ja" => "キャンセル", "ko" => "취소" },
+                                    font_size: 12,
+                                    lines: 1,
+                                )
+                            } => app.cancel_filter()
                         }
                         Tooltip(
                             content: tr! {
@@ -442,10 +454,15 @@ pub fn filter_floating_panel(app: misarin::Client, #[session] draft: StudioDraft
                             Button(
                                 id: filter_hud_apply,
                                 label: tr! { "zh-Hans" => "应用", "zh-Hant" => "套用", "en" => "Apply", "ja" => "適用", "ko" => "적용" },
-                                height: 22,
-                                prominence: prominent,
+                                height: 24,
                                 variant: sharp_primary,
-                            ) => app.commit_filter()
+                            ) {
+                                Text(
+                                    content: tr! { "zh-Hans" => "应用", "zh-Hant" => "套用", "en" => "Apply", "ja" => "適用", "ko" => "적용" },
+                                    font_size: 12,
+                                    lines: 1,
+                                )
+                            } => app.commit_filter()
                         }
                     }
 
@@ -895,7 +912,19 @@ pub fn text_tool_overlay_bar(app: misarin::Client) -> impl View {
                             },
                             height: 24,
                             variant: view_toggle_active,
-                        ) => app.toggle_text_box_mode()
+                        ) {
+                            Text(
+                                content: tr! {
+                                    "zh-Hans" => "区域框",
+                                    "zh-Hant" => "區域框",
+                                    "en" => "Area",
+                                    "ja" => "エリア",
+                                    "ko" => "영역"
+                                },
+                                font_size: 12,
+                                lines: 1,
+                            )
+                        } => app.toggle_text_box_mode()
                     }
                 } else {
                     Tooltip(
@@ -925,7 +954,19 @@ pub fn text_tool_overlay_bar(app: misarin::Client) -> impl View {
                             },
                             height: 24,
                             variant: sharp_btn,
-                        ) => app.toggle_text_box_mode()
+                        ) {
+                            Text(
+                                content: tr! {
+                                    "zh-Hans" => "点文字",
+                                    "zh-Hant" => "點文字",
+                                    "en" => "Point",
+                                    "ja" => "ポイント",
+                                    "ko" => "포인트"
+                                },
+                                font_size: 12,
+                                lines: 1,
+                            )
+                        } => app.toggle_text_box_mode()
                     }
                 }
                 if let Some(tid) = app.text_tool.editing_layer_id {
@@ -956,7 +997,19 @@ pub fn text_tool_overlay_bar(app: misarin::Client) -> impl View {
                             },
                             height: 24,
                             variant: sharp_btn,
-                        ) => app.rasterize_text_layer(tid)
+                        ) {
+                            Text(
+                                content: tr! {
+                                    "zh-Hans" => "栅格化",
+                                    "zh-Hant" => "柵格化",
+                                    "en" => "Rasterize",
+                                    "ja" => "ラスタライズ",
+                                    "ko" => "래스터화"
+                                },
+                                font_size: 12,
+                                lines: 1,
+                            )
+                        } => app.rasterize_text_layer(tid)
                     }
                 }
                 Divider
@@ -989,7 +1042,19 @@ pub fn text_tool_overlay_bar(app: misarin::Client) -> impl View {
                         height: 24,
                         role: cancel,
                         variant: sharp_btn,
-                    ) => app.cancel_text_session()
+                    ) {
+                        Text(
+                            content: tr! {
+                                "zh-Hans" => "取消",
+                                "zh-Hant" => "取消",
+                                "en" => "Cancel",
+                                "ja" => "キャンセル",
+                                "ko" => "취소"
+                            },
+                            font_size: 12,
+                            lines: 1,
+                        )
+                    } => app.cancel_text_session()
                 }
                 Tooltip(
                     content: tr! {
@@ -1018,9 +1083,20 @@ pub fn text_tool_overlay_bar(app: misarin::Client) -> impl View {
                             "ko" => "확인"
                         },
                         height: 24,
-                        prominence: prominent,
                         variant: sharp_primary,
-                    ) => app.commit_text_session()
+                    ) {
+                        Text(
+                            content: tr! {
+                                "zh-Hans" => "确定",
+                                "zh-Hant" => "確定",
+                                "en" => "Done",
+                                "ja" => "確定",
+                                "ko" => "확인"
+                            },
+                            font_size: 12,
+                            lines: 1,
+                        )
+                    } => app.commit_text_session()
                 }
             }
         }

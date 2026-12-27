@@ -905,9 +905,14 @@ pub fn phone_workspace(
                                 label: tr! { "zh-Hans" => "笔刷", "zh-Hant" => "筆刷", "en" => "Brush", "ja" => "ブラシ", "ko" => "브러시" },
                                 width: fill,
                                 height: 32,
-                                prominence: plain,
                                 variant: bare_tab_active,
-                            ) => draft.compact_sheet.set(CompactSheet::ToolParams)
+                            ) {
+                                Text(
+                                    content: tr! { "zh-Hans" => "笔刷", "zh-Hant" => "筆刷", "en" => "Brush", "ja" => "ブラシ", "ko" => "브러시" },
+                                    font_size: 12,
+                                    lines: 1,
+                                )
+                            } => draft.compact_sheet.set(CompactSheet::ToolParams)
                         }
                         Divider
                         Tooltip(
@@ -931,9 +936,14 @@ pub fn phone_workspace(
                                 label: tr! { "zh-Hans" => "颜色", "zh-Hant" => "顏色", "en" => "Color", "ja" => "カラー", "ko" => "색상" },
                                 width: fill,
                                 height: 32,
-                                prominence: plain,
                                 variant: bare_tab_active,
-                            ) => draft.compact_sheet.set(CompactSheet::Color)
+                            ) {
+                                Text(
+                                    content: tr! { "zh-Hans" => "颜色", "zh-Hant" => "顏色", "en" => "Color", "ja" => "カラー", "ko" => "색상" },
+                                    font_size: 12,
+                                    lines: 1,
+                                )
+                            } => draft.compact_sheet.set(CompactSheet::Color)
                         }
                         Divider
                         Tooltip(
@@ -957,9 +967,14 @@ pub fn phone_workspace(
                                 label: tr! { "zh-Hans" => "图层", "zh-Hant" => "圖層", "en" => "Layers", "ja" => "レイヤー", "ko" => "레이어" },
                                 width: fill,
                                 height: 32,
-                                prominence: plain,
                                 variant: bare_tab_active,
-                            ) => draft.compact_sheet.set(CompactSheet::Layers)
+                            ) {
+                                Text(
+                                    content: tr! { "zh-Hans" => "图层", "zh-Hant" => "圖層", "en" => "Layers", "ja" => "レイヤー", "ko" => "레이어" },
+                                    font_size: 12,
+                                    lines: 1,
+                                )
+                            } => draft.compact_sheet.set(CompactSheet::Layers)
                         }
                         Divider
                         Tooltip(
@@ -983,9 +998,14 @@ pub fn phone_workspace(
                                 label: tr! { "zh-Hans" => "画布", "zh-Hant" => "畫布", "en" => "Canvas", "ja" => "キャンバス", "ko" => "캔버스" },
                                 width: fill,
                                 height: 32,
-                                prominence: plain,
                                 variant: bare_tab_active,
-                            ) => draft.compact_sheet.set(CompactSheet::Canvas3d)
+                            ) {
+                                Text(
+                                    content: tr! { "zh-Hans" => "画布", "zh-Hant" => "畫布", "en" => "Canvas", "ja" => "キャンバス", "ko" => "캔버스" },
+                                    font_size: 12,
+                                    lines: 1,
+                                )
+                            } => draft.compact_sheet.set(CompactSheet::Canvas3d)
                         }
                         Divider
                         Button(
@@ -993,9 +1013,14 @@ pub fn phone_workspace(
                             label: tr! { "zh-Hans" => "动作", "zh-Hant" => "動作", "en" => "Actions", "ja" => "アクション", "ko" => "액션" },
                             width: fill,
                             height: 32,
-                            prominence: plain,
                             variant: bare_tab_active,
-                        ) => draft.compact_sheet.set(CompactSheet::Actions)
+                        ) {
+                            Text(
+                                content: tr! { "zh-Hans" => "动作", "zh-Hant" => "動作", "en" => "Actions", "ja" => "アクション", "ko" => "액션" },
+                                font_size: 12,
+                                lines: 1,
+                            )
+                        } => draft.compact_sheet.set(CompactSheet::Actions)
                     }
                 }
 
@@ -1104,6 +1129,7 @@ pub fn micro_status_bar(app: misarin::Client, #[session] draft: StudioDraft) -> 
                                 deg: app.view.rotation_deg
                             },
                             style: code,
+                            font_size: 11,
                             emphasis: secondary,
                             lines: 1,
                         )
@@ -1138,9 +1164,20 @@ pub fn micro_status_bar(app: misarin::Client, #[session] draft: StudioDraft) -> 
                                 "ko" => "● 녹화"
                             },
                             height: 22,
-                            prominence: plain,
                             variant: sharp_toggle_on,
-                        ) => app.open_timelapse_dialog()
+                        ) {
+                            Text(
+                                content: tr! {
+                                    "zh-Hans" => "● 过程",
+                                    "zh-Hant" => "● 過程",
+                                    "en" => "● REC",
+                                    "ja" => "● 録画",
+                                    "ko" => "● 녹화"
+                                },
+                                font_size: 11,
+                                lines: 1,
+                            )
+                        } => app.open_timelapse_dialog()
                     } else {
                         Button(
                             id: status_timelapse_idle,
@@ -1152,9 +1189,20 @@ pub fn micro_status_bar(app: misarin::Client, #[session] draft: StudioDraft) -> 
                                 "ko" => "녹화"
                             },
                             height: 22,
-                            prominence: plain,
                             variant: sharp_toggle_off,
-                        ) => app.open_timelapse_dialog()
+                        ) {
+                            Text(
+                                content: tr! {
+                                    "zh-Hans" => "过程",
+                                    "zh-Hant" => "過程",
+                                    "en" => "Timelapse",
+                                    "ja" => "録画",
+                                    "ko" => "녹화"
+                                },
+                                font_size: 11,
+                                lines: 1,
+                            )
+                        } => app.open_timelapse_dialog()
                     }
                 }
                 Tooltip(
@@ -1177,9 +1225,14 @@ pub fn micro_status_bar(app: misarin::Client, #[session] draft: StudioDraft) -> 
                         id: status_wheel,
                         label: tr! { "zh-Hans" => "轮盘", "zh-Hant" => "輪盤", "en" => "Wheel", "ja" => "ホイール", "ko" => "휠" },
                         height: 22,
-                        prominence: plain,
                         variant: sharp_toggle_off,
-                    ) => app.set_brush_wheel_open(!app.panels.brush_wheel_open)
+                    ) {
+                        Text(
+                            content: tr! { "zh-Hans" => "轮盘", "zh-Hant" => "輪盤", "en" => "Wheel", "ja" => "ホイール", "ko" => "휠" },
+                            font_size: 11,
+                            lines: 1,
+                        )
+                    } => app.set_brush_wheel_open(!app.panels.brush_wheel_open)
                 }
                 if app.features.palette_area {
                     Tooltip(
@@ -1202,9 +1255,14 @@ pub fn micro_status_bar(app: misarin::Client, #[session] draft: StudioDraft) -> 
                             id: status_palette,
                             label: tr! { "zh-Hans" => "色卡", "zh-Hant" => "色卡", "en" => "Palettes", "ja" => "パレット", "ko" => "팔레트" },
                             height: 22,
-                            prominence: plain,
                             variant: sharp_toggle_off,
-                        ) => draft.palette_dialog_open.set(true)
+                        ) {
+                            Text(
+                                content: tr! { "zh-Hans" => "色卡", "zh-Hant" => "色卡", "en" => "Palettes", "ja" => "パレット", "ko" => "팔레트" },
+                                font_size: 11,
+                                lines: 1,
+                            )
+                        } => draft.palette_dialog_open.set(true)
                     }
                 }
                 Tooltip(
@@ -1227,9 +1285,14 @@ pub fn micro_status_bar(app: misarin::Client, #[session] draft: StudioDraft) -> 
                         id: status_right_toggle,
                         label: tr! { "zh-Hans" => "双栏", "zh-Hant" => "雙欄", "en" => "Dock", "ja" => "ドック", "ko" => "도크" },
                         height: 22,
-                        prominence: plain,
                         variant: sharp_toggle_off,
-                    ) => app.toggle_panel("right")
+                    ) {
+                        Text(
+                            content: tr! { "zh-Hans" => "双栏", "zh-Hant" => "雙欄", "en" => "Dock", "ja" => "ドック", "ko" => "도크" },
+                            font_size: 11,
+                            lines: 1,
+                        )
+                    } => app.toggle_panel("right")
                 }
             }
         }
@@ -1273,6 +1336,7 @@ pub fn history_status(app: misarin::Client) -> impl View {
                 r: app.redo_count
             },
             style: code,
+            font_size: 11,
             emphasis: secondary,
             lines: 1,
         )
@@ -1319,13 +1383,14 @@ pub fn performance_values(app: misarin::Client) -> impl View {
                     lat: app.perf.stroke_latency_label
                 },
                 style: code,
+                font_size: 11,
                 emphasis: secondary,
                 lines: 1,
             )
         } else {
             Text(
                 content: tr! { "zh-Hans" => "— FPS", "zh-Hant" => "— FPS", "en" => "— FPS", "ja" => "— FPS", "ko" => "— FPS" },
-                style: code, emphasis: secondary, lines: 1,
+                style: code, font_size: 11, emphasis: secondary, lines: 1,
             )
         }
     }

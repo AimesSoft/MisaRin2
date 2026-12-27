@@ -60,36 +60,48 @@ pub fn anime_pose_studio_modal(app: misarin::Client, #[session] draft: StudioDra
                                 id: ap_gizmo_on,
                                 label: tr! { "zh-Hans" => "骨骼控制", "zh-Hant" => "骨骼控制", "en" => "Rig Gizmo", "ja" => "ボーン操作", "ko" => "본 조작" },
                                 variant: sharp_toggle_on,
-                            ) => app.host3d_anime_pose_set_gizmo_options(false, app.anime_pose.pin_feet, app.anime_pose.symmetry_mode)
+                            ) {
+                                Text(content: tr! { "zh-Hans" => "骨骼控制", "zh-Hant" => "骨骼控制", "en" => "Rig Gizmo", "ja" => "ボーン操作", "ko" => "본 조작" }, font_size: 12, lines: 1)
+                            } => app.host3d_anime_pose_set_gizmo_options(false, app.anime_pose.pin_feet, app.anime_pose.symmetry_mode)
                         } else {
                             Button(
                                 id: ap_gizmo_off,
                                 label: tr! { "zh-Hans" => "骨骼控制", "zh-Hant" => "骨骼控制", "en" => "Rig Gizmo", "ja" => "ボーン操作", "ko" => "본 조작" },
                                 variant: sharp_toggle_off,
-                            ) => app.host3d_anime_pose_set_gizmo_options(true, app.anime_pose.pin_feet, app.anime_pose.symmetry_mode)
+                            ) {
+                                Text(content: tr! { "zh-Hans" => "骨骼控制", "zh-Hant" => "骨骼控制", "en" => "Rig Gizmo", "ja" => "ボーン操作", "ko" => "본 조작" }, font_size: 12, lines: 1)
+                            } => app.host3d_anime_pose_set_gizmo_options(true, app.anime_pose.pin_feet, app.anime_pose.symmetry_mode)
                         }
                         Button(
                             id: ap_undo_pose,
                             label: tr! { "zh-Hans" => "撤销", "zh-Hant" => "復原", "en" => "Undo", "ja" => "元に戻す", "ko" => "실행 취소" },
                             enabled: app.anime_pose.can_undo_pose,
                             variant: sharp_btn,
-                        ) => app.host3d_anime_pose_undo()
+                        ) {
+                            Text(content: tr! { "zh-Hans" => "撤销", "zh-Hant" => "復原", "en" => "Undo", "ja" => "元に戻す", "ko" => "실행 취소" }, font_size: 12, lines: 1)
+                        } => app.host3d_anime_pose_undo()
                         Button(
                             id: ap_redo_pose,
                             label: tr! { "zh-Hans" => "重做", "zh-Hant" => "重做", "en" => "Redo", "ja" => "やり直し", "ko" => "다시 실행" },
                             enabled: app.anime_pose.can_redo_pose,
                             variant: sharp_btn,
-                        ) => app.host3d_anime_pose_redo()
+                        ) {
+                            Text(content: tr! { "zh-Hans" => "重做", "zh-Hant" => "重做", "en" => "Redo", "ja" => "やり直し", "ko" => "다시 실행" }, font_size: 12, lines: 1)
+                        } => app.host3d_anime_pose_redo()
                         Button(
                             id: ap_open_card,
                             label: tr! { "zh-Hans" => "悬浮预览卡", "zh-Hant" => "懸浮預覽卡", "en" => "Floating Card", "ja" => "フローティング", "ko" => "플로팅 카드" },
                             variant: sharp_btn,
-                        ) => app.host3d_open_anime_pose_card()
+                        ) {
+                            Text(content: tr! { "zh-Hans" => "悬浮预览卡", "zh-Hant" => "懸浮預覽卡", "en" => "Floating Card", "ja" => "フローティング", "ko" => "플로팅 카드" }, font_size: 12, lines: 1)
+                        } => app.host3d_open_anime_pose_card()
                         Button(
                             id: ap_reset_cam,
                             label: tr! { "zh-Hans" => "复位视角", "zh-Hant" => "重設視角", "en" => "Reset View", "ja" => "視点リセット", "ko" => "시점 초기화" },
                             variant: sharp_btn,
-                        ) => app.host3d_viewport_reset("anime_pose:studio")
+                        ) {
+                            Text(content: tr! { "zh-Hans" => "复位视角", "zh-Hant" => "重設視角", "en" => "Reset View", "ja" => "視点リセット", "ko" => "시점 초기화" }, font_size: 12, lines: 1)
+                        } => app.host3d_viewport_reset("anime_pose:studio")
                     }
 
                     Divider
@@ -111,54 +123,54 @@ pub fn anime_pose_studio_modal(app: misarin::Client, #[session] draft: StudioDra
                             // 摄影机角度预设条（两行紧凑按钮）
                             Row(gap: 4, align: center) {
                                 if app.anime_pose.camera_preset == AnimePoseCameraPreset::FrontFull {
-                                    Button(id: ap_cam_full_on, label: tr! { "zh-Hans" => "正面全身", "zh-Hant" => "正面全身", "en" => "Full Front", "ja" => "正面全身", "ko" => "정면 전신" }, width: fill, variant: sharp_toggle_on)
+                                    Button(id: ap_cam_full_on, label: tr! { "zh-Hans" => "正面全身", "zh-Hant" => "正面全身", "en" => "Full Front", "ja" => "正面全身", "ko" => "정면 전신" }, width: fill, variant: sharp_toggle_on) { Text(content: tr! { "zh-Hans" => "正面全身", "zh-Hant" => "正面全身", "en" => "Full Front", "ja" => "正面全身", "ko" => "정면 전신" }, font_size: 12, lines: 1) }
                                         => app.host3d_anime_pose_set_camera_preset(AnimePoseCameraPreset::FrontFull)
                                 } else {
-                                    Button(id: ap_cam_full_off, label: tr! { "zh-Hans" => "正面全身", "zh-Hant" => "正面全身", "en" => "Full Front", "ja" => "正面全身", "ko" => "정면 전신" }, width: fill, variant: sharp_toggle_off)
+                                    Button(id: ap_cam_full_off, label: tr! { "zh-Hans" => "正面全身", "zh-Hant" => "正面全身", "en" => "Full Front", "ja" => "正面全身", "ko" => "정면 전신" }, width: fill, variant: sharp_toggle_off) { Text(content: tr! { "zh-Hans" => "正面全身", "zh-Hant" => "正面全身", "en" => "Full Front", "ja" => "正面全身", "ko" => "정면 전신" }, font_size: 12, lines: 1) }
                                         => app.host3d_anime_pose_set_camera_preset(AnimePoseCameraPreset::FrontFull)
                                 }
                                 if app.anime_pose.camera_preset == AnimePoseCameraPreset::FaceFront {
-                                    Button(id: ap_cam_ff_on, label: tr! { "zh-Hans" => "正面特写", "zh-Hant" => "正面特寫", "en" => "Face", "ja" => "正面アップ", "ko" => "정면 클로즈업" }, width: fill, variant: sharp_toggle_on)
+                                    Button(id: ap_cam_ff_on, label: tr! { "zh-Hans" => "正面特写", "zh-Hant" => "正面特寫", "en" => "Face", "ja" => "正面アップ", "ko" => "정면 클로즈업" }, width: fill, variant: sharp_toggle_on) { Text(content: tr! { "zh-Hans" => "正面特写", "zh-Hant" => "正面特寫", "en" => "Face", "ja" => "正面アップ", "ko" => "정면 클로즈업" }, font_size: 12, lines: 1) }
                                         => app.host3d_anime_pose_set_camera_preset(AnimePoseCameraPreset::FaceFront)
                                 } else {
-                                    Button(id: ap_cam_ff_off, label: tr! { "zh-Hans" => "正面特写", "zh-Hant" => "正面特寫", "en" => "Face", "ja" => "正面アップ", "ko" => "정면 클로즈업" }, width: fill, variant: sharp_toggle_off)
+                                    Button(id: ap_cam_ff_off, label: tr! { "zh-Hans" => "正面特写", "zh-Hant" => "正面特寫", "en" => "Face", "ja" => "正面アップ", "ko" => "정면 클로즈업" }, width: fill, variant: sharp_toggle_off) { Text(content: tr! { "zh-Hans" => "正面特写", "zh-Hant" => "正面特寫", "en" => "Face", "ja" => "正面アップ", "ko" => "정면 클로즈업" }, font_size: 12, lines: 1) }
                                         => app.host3d_anime_pose_set_camera_preset(AnimePoseCameraPreset::FaceFront)
                                 }
                                 if app.anime_pose.camera_preset == AnimePoseCameraPreset::Face34 {
-                                    Button(id: ap_cam_34_on, label: tr! { "zh-Hans" => "3/4 侧脸", "zh-Hant" => "3/4 側臉", "en" => "3/4 Face", "ja" => "斜め顔", "ko" => "3/4 측면" }, width: fill, variant: sharp_toggle_on)
+                                    Button(id: ap_cam_34_on, label: tr! { "zh-Hans" => "3/4 侧脸", "zh-Hant" => "3/4 側臉", "en" => "3/4 Face", "ja" => "斜め顔", "ko" => "3/4 측면" }, width: fill, variant: sharp_toggle_on) { Text(content: tr! { "zh-Hans" => "3/4 侧脸", "zh-Hant" => "3/4 側臉", "en" => "3/4 Face", "ja" => "斜め顔", "ko" => "3/4 측면" }, font_size: 12, lines: 1) }
                                         => app.host3d_anime_pose_set_camera_preset(AnimePoseCameraPreset::Face34)
                                 } else {
-                                    Button(id: ap_cam_34_off, label: tr! { "zh-Hans" => "3/4 侧脸", "zh-Hant" => "3/4 側臉", "en" => "3/4 Face", "ja" => "斜め顔", "ko" => "3/4 측면" }, width: fill, variant: sharp_toggle_off)
+                                    Button(id: ap_cam_34_off, label: tr! { "zh-Hans" => "3/4 侧脸", "zh-Hant" => "3/4 側臉", "en" => "3/4 Face", "ja" => "斜め顔", "ko" => "3/4 측면" }, width: fill, variant: sharp_toggle_off) { Text(content: tr! { "zh-Hans" => "3/4 侧脸", "zh-Hant" => "3/4 側臉", "en" => "3/4 Face", "ja" => "斜め顔", "ko" => "3/4 측면" }, font_size: 12, lines: 1) }
                                         => app.host3d_anime_pose_set_camera_preset(AnimePoseCameraPreset::Face34)
                                 }
                                 if app.anime_pose.camera_preset == AnimePoseCameraPreset::FaceProfile {
-                                    Button(id: ap_cam_prof_on, label: tr! { "zh-Hans" => "90° 侧颜", "zh-Hant" => "90° 側顏", "en" => "Profile", "ja" => "横顔", "ko" => "옆모습" }, width: fill, variant: sharp_toggle_on)
+                                    Button(id: ap_cam_prof_on, label: tr! { "zh-Hans" => "90° 侧颜", "zh-Hant" => "90° 側顏", "en" => "Profile", "ja" => "横顔", "ko" => "옆모습" }, width: fill, variant: sharp_toggle_on) { Text(content: tr! { "zh-Hans" => "90° 侧颜", "zh-Hant" => "90° 側顏", "en" => "Profile", "ja" => "横顔", "ko" => "옆모습" }, font_size: 12, lines: 1) }
                                         => app.host3d_anime_pose_set_camera_preset(AnimePoseCameraPreset::FaceProfile)
                                 } else {
-                                    Button(id: ap_cam_prof_off, label: tr! { "zh-Hans" => "90° 侧颜", "zh-Hant" => "90° 側顏", "en" => "Profile", "ja" => "横顔", "ko" => "옆모습" }, width: fill, variant: sharp_toggle_off)
+                                    Button(id: ap_cam_prof_off, label: tr! { "zh-Hans" => "90° 侧颜", "zh-Hant" => "90° 側顏", "en" => "Profile", "ja" => "横顔", "ko" => "옆모습" }, width: fill, variant: sharp_toggle_off) { Text(content: tr! { "zh-Hans" => "90° 侧颜", "zh-Hant" => "90° 側顏", "en" => "Profile", "ja" => "横顔", "ko" => "옆모습" }, font_size: 12, lines: 1) }
                                         => app.host3d_anime_pose_set_camera_preset(AnimePoseCameraPreset::FaceProfile)
                                 }
                             }
                             Row(gap: 4, align: center) {
                                 if app.anime_pose.camera_preset == AnimePoseCameraPreset::LowAngle {
-                                    Button(id: ap_cam_low_on, label: tr! { "zh-Hans" => "大仰视", "zh-Hant" => "大仰視", "en" => "Low Angle", "ja" => "煽り", "ko" => "로우 앵글" }, width: fill, variant: sharp_toggle_on)
+                                    Button(id: ap_cam_low_on, label: tr! { "zh-Hans" => "大仰视", "zh-Hant" => "大仰視", "en" => "Low Angle", "ja" => "煽り", "ko" => "로우 앵글" }, width: fill, variant: sharp_toggle_on) { Text(content: tr! { "zh-Hans" => "大仰视", "zh-Hant" => "大仰視", "en" => "Low Angle", "ja" => "煽り", "ko" => "로우 앵글" }, font_size: 12, lines: 1) }
                                         => app.host3d_anime_pose_set_camera_preset(AnimePoseCameraPreset::LowAngle)
                                 } else {
-                                    Button(id: ap_cam_low_off, label: tr! { "zh-Hans" => "大仰视", "zh-Hant" => "大仰視", "en" => "Low Angle", "ja" => "煽り", "ko" => "로우 앵글" }, width: fill, variant: sharp_toggle_off)
+                                    Button(id: ap_cam_low_off, label: tr! { "zh-Hans" => "大仰视", "zh-Hant" => "大仰視", "en" => "Low Angle", "ja" => "煽り", "ko" => "로우 앵글" }, width: fill, variant: sharp_toggle_off) { Text(content: tr! { "zh-Hans" => "大仰视", "zh-Hant" => "大仰視", "en" => "Low Angle", "ja" => "煽り", "ko" => "로우 앵글" }, font_size: 12, lines: 1) }
                                         => app.host3d_anime_pose_set_camera_preset(AnimePoseCameraPreset::LowAngle)
                                 }
                                 if app.anime_pose.camera_preset == AnimePoseCameraPreset::HighAngle {
-                                    Button(id: ap_cam_hi_on, label: tr! { "zh-Hans" => "大俯视", "zh-Hant" => "大俯視", "en" => "High Angle", "ja" => "俯瞰", "ko" => "하이 앵글" }, width: fill, variant: sharp_toggle_on)
+                                    Button(id: ap_cam_hi_on, label: tr! { "zh-Hans" => "大俯视", "zh-Hant" => "大俯視", "en" => "High Angle", "ja" => "俯瞰", "ko" => "하이 앵글" }, width: fill, variant: sharp_toggle_on) { Text(content: tr! { "zh-Hans" => "大俯视", "zh-Hant" => "大俯視", "en" => "High Angle", "ja" => "俯瞰", "ko" => "하이 앵글" }, font_size: 12, lines: 1) }
                                         => app.host3d_anime_pose_set_camera_preset(AnimePoseCameraPreset::HighAngle)
                                 } else {
-                                    Button(id: ap_cam_hi_off, label: tr! { "zh-Hans" => "大俯视", "zh-Hant" => "大俯視", "en" => "High Angle", "ja" => "俯瞰", "ko" => "하이 앵글" }, width: fill, variant: sharp_toggle_off)
+                                    Button(id: ap_cam_hi_off, label: tr! { "zh-Hans" => "大俯视", "zh-Hant" => "大俯視", "en" => "High Angle", "ja" => "俯瞰", "ko" => "하이 앵글" }, width: fill, variant: sharp_toggle_off) { Text(content: tr! { "zh-Hans" => "大俯视", "zh-Hant" => "大俯視", "en" => "High Angle", "ja" => "俯瞰", "ko" => "하이 앵글" }, font_size: 12, lines: 1) }
                                         => app.host3d_anime_pose_set_camera_preset(AnimePoseCameraPreset::HighAngle)
                                 }
                                 if app.anime_pose.camera_preset == AnimePoseCameraPreset::WideAction {
-                                    Button(id: ap_cam_wide_on, label: tr! { "zh-Hans" => "广角冲击", "zh-Hant" => "廣角衝擊", "en" => "Wide", "ja" => "広角パース", "ko" => "광각 액션" }, width: fill, variant: sharp_toggle_on)
+                                    Button(id: ap_cam_wide_on, label: tr! { "zh-Hans" => "广角冲击", "zh-Hant" => "廣角衝擊", "en" => "Wide", "ja" => "広角パース", "ko" => "광각 액션" }, width: fill, variant: sharp_toggle_on) { Text(content: tr! { "zh-Hans" => "广角冲击", "zh-Hant" => "廣角衝擊", "en" => "Wide", "ja" => "広角パース", "ko" => "광각 액션" }, font_size: 12, lines: 1) }
                                         => app.host3d_anime_pose_set_camera_preset(AnimePoseCameraPreset::WideAction)
                                 } else {
-                                    Button(id: ap_cam_wide_off, label: tr! { "zh-Hans" => "广角冲击", "zh-Hant" => "廣角衝擊", "en" => "Wide", "ja" => "広角パース", "ko" => "광각 액션" }, width: fill, variant: sharp_toggle_off)
+                                    Button(id: ap_cam_wide_off, label: tr! { "zh-Hans" => "广角冲击", "zh-Hant" => "廣角衝擊", "en" => "Wide", "ja" => "広角パース", "ko" => "광각 액션" }, width: fill, variant: sharp_toggle_off) { Text(content: tr! { "zh-Hans" => "广角冲击", "zh-Hant" => "廣角衝擊", "en" => "Wide", "ja" => "広角パース", "ko" => "광각 액션" }, font_size: 12, lines: 1) }
                                         => app.host3d_anime_pose_set_camera_preset(AnimePoseCameraPreset::WideAction)
                                 }
                             }
@@ -172,38 +184,38 @@ pub fn anime_pose_studio_modal(app: misarin::Client, #[session] draft: StudioDra
                                 // 页签切换
                                 Row(gap: 4, align: center) {
                                     if draft.anime_pose_tab == AnimePoseTab::PoseCamera {
-                                        Button(id: ap_tab_pose_on, label: tr! { "zh-Hans" => "姿势", "zh-Hant" => "姿勢", "en" => "Pose", "ja" => "ポーズ", "ko" => "포즈" }, width: fill, variant: view_toggle_active)
+                                        Button(id: ap_tab_pose_on, label: tr! { "zh-Hans" => "姿势", "zh-Hant" => "姿勢", "en" => "Pose", "ja" => "ポーズ", "ko" => "포즈" }, width: fill, variant: view_toggle_active) { Text(content: tr! { "zh-Hans" => "姿势", "zh-Hant" => "姿勢", "en" => "Pose", "ja" => "ポーズ", "ko" => "포즈" }, font_size: 12, lines: 1) }
                                             => draft.anime_pose_tab.set(AnimePoseTab::PoseCamera)
                                     } else {
-                                        Button(id: ap_tab_pose_off, label: tr! { "zh-Hans" => "姿势", "zh-Hant" => "姿勢", "en" => "Pose", "ja" => "ポーズ", "ko" => "포즈" }, width: fill, variant: sharp_btn)
+                                        Button(id: ap_tab_pose_off, label: tr! { "zh-Hans" => "姿势", "zh-Hant" => "姿勢", "en" => "Pose", "ja" => "ポーズ", "ko" => "포즈" }, width: fill, variant: sharp_btn) { Text(content: tr! { "zh-Hans" => "姿势", "zh-Hant" => "姿勢", "en" => "Pose", "ja" => "ポーズ", "ko" => "포즈" }, font_size: 12, lines: 1) }
                                             => draft.anime_pose_tab.set(AnimePoseTab::PoseCamera)
                                     }
                                     if draft.anime_pose_tab == AnimePoseTab::Body {
-                                        Button(id: ap_tab_body_on, label: tr! { "zh-Hans" => "体型", "zh-Hant" => "體型", "en" => "Body", "ja" => "体型", "ko" => "체형" }, width: fill, variant: view_toggle_active)
+                                        Button(id: ap_tab_body_on, label: tr! { "zh-Hans" => "体型", "zh-Hant" => "體型", "en" => "Body", "ja" => "体型", "ko" => "체형" }, width: fill, variant: view_toggle_active) { Text(content: tr! { "zh-Hans" => "体型", "zh-Hant" => "體型", "en" => "Body", "ja" => "体型", "ko" => "체형" }, font_size: 12, lines: 1) }
                                             => draft.anime_pose_tab.set(AnimePoseTab::Body)
                                     } else {
-                                        Button(id: ap_tab_body_off, label: tr! { "zh-Hans" => "体型", "zh-Hant" => "體型", "en" => "Body", "ja" => "体型", "ko" => "체형" }, width: fill, variant: sharp_btn)
+                                        Button(id: ap_tab_body_off, label: tr! { "zh-Hans" => "体型", "zh-Hant" => "體型", "en" => "Body", "ja" => "体型", "ko" => "체형" }, width: fill, variant: sharp_btn) { Text(content: tr! { "zh-Hans" => "体型", "zh-Hant" => "體型", "en" => "Body", "ja" => "体型", "ko" => "체형" }, font_size: 12, lines: 1) }
                                             => draft.anime_pose_tab.set(AnimePoseTab::Body)
                                     }
                                     if draft.anime_pose_tab == AnimePoseTab::Hands {
-                                        Button(id: ap_tab_hands_on, label: tr! { "zh-Hans" => "手部", "zh-Hant" => "手部", "en" => "Hands", "ja" => "手・指", "ko" => "손" }, width: fill, variant: view_toggle_active)
+                                        Button(id: ap_tab_hands_on, label: tr! { "zh-Hans" => "手部", "zh-Hant" => "手部", "en" => "Hands", "ja" => "手・指", "ko" => "손" }, width: fill, variant: view_toggle_active) { Text(content: tr! { "zh-Hans" => "手部", "zh-Hant" => "手部", "en" => "Hands", "ja" => "手・指", "ko" => "손" }, font_size: 12, lines: 1) }
                                             => draft.anime_pose_tab.set(AnimePoseTab::Hands)
                                     } else {
-                                        Button(id: ap_tab_hands_off, label: tr! { "zh-Hans" => "手部", "zh-Hant" => "手部", "en" => "Hands", "ja" => "手・指", "ko" => "손" }, width: fill, variant: sharp_btn)
+                                        Button(id: ap_tab_hands_off, label: tr! { "zh-Hans" => "手部", "zh-Hant" => "手部", "en" => "Hands", "ja" => "手・指", "ko" => "손" }, width: fill, variant: sharp_btn) { Text(content: tr! { "zh-Hans" => "手部", "zh-Hant" => "手部", "en" => "Hands", "ja" => "手・指", "ko" => "손" }, font_size: 12, lines: 1) }
                                             => draft.anime_pose_tab.set(AnimePoseTab::Hands)
                                     }
                                     if draft.anime_pose_tab == AnimePoseTab::Lighting {
-                                        Button(id: ap_tab_light_on, label: tr! { "zh-Hans" => "打光", "zh-Hant" => "打光", "en" => "Light", "ja" => "照明", "ko" => "조명" }, width: fill, variant: view_toggle_active)
+                                        Button(id: ap_tab_light_on, label: tr! { "zh-Hans" => "打光", "zh-Hant" => "打光", "en" => "Light", "ja" => "照明", "ko" => "조명" }, width: fill, variant: view_toggle_active) { Text(content: tr! { "zh-Hans" => "打光", "zh-Hant" => "打光", "en" => "Light", "ja" => "照明", "ko" => "조명" }, font_size: 12, lines: 1) }
                                             => draft.anime_pose_tab.set(AnimePoseTab::Lighting)
                                     } else {
-                                        Button(id: ap_tab_light_off, label: tr! { "zh-Hans" => "打光", "zh-Hant" => "打光", "en" => "Light", "ja" => "照明", "ko" => "조명" }, width: fill, variant: sharp_btn)
+                                        Button(id: ap_tab_light_off, label: tr! { "zh-Hans" => "打光", "zh-Hant" => "打光", "en" => "Light", "ja" => "照明", "ko" => "조명" }, width: fill, variant: sharp_btn) { Text(content: tr! { "zh-Hans" => "打光", "zh-Hant" => "打光", "en" => "Light", "ja" => "照明", "ko" => "조명" }, font_size: 12, lines: 1) }
                                             => draft.anime_pose_tab.set(AnimePoseTab::Lighting)
                                     }
                                     if draft.anime_pose_tab == AnimePoseTab::Bake {
-                                        Button(id: ap_tab_bake_on, label: tr! { "zh-Hans" => "烘焙", "zh-Hant" => "烘焙", "en" => "Bake", "ja" => "出力", "ko" => "베이크" }, width: fill, variant: view_toggle_active)
+                                        Button(id: ap_tab_bake_on, label: tr! { "zh-Hans" => "烘焙", "zh-Hant" => "烘焙", "en" => "Bake", "ja" => "出力", "ko" => "베이크" }, width: fill, variant: view_toggle_active) { Text(content: tr! { "zh-Hans" => "烘焙", "zh-Hant" => "烘焙", "en" => "Bake", "ja" => "出力", "ko" => "베이크" }, font_size: 12, lines: 1) }
                                             => draft.anime_pose_tab.set(AnimePoseTab::Bake)
                                     } else {
-                                        Button(id: ap_tab_bake_off, label: tr! { "zh-Hans" => "烘焙", "zh-Hant" => "烘焙", "en" => "Bake", "ja" => "出力", "ko" => "베이크" }, width: fill, variant: sharp_btn)
+                                        Button(id: ap_tab_bake_off, label: tr! { "zh-Hans" => "烘焙", "zh-Hant" => "烘焙", "en" => "Bake", "ja" => "出力", "ko" => "베이크" }, width: fill, variant: sharp_btn) { Text(content: tr! { "zh-Hans" => "烘焙", "zh-Hant" => "烘焙", "en" => "Bake", "ja" => "出力", "ko" => "베이크" }, font_size: 12, lines: 1) }
                                             => draft.anime_pose_tab.set(AnimePoseTab::Bake)
                                     }
                                 }
@@ -226,40 +238,40 @@ pub fn anime_pose_studio_modal(app: misarin::Client, #[session] draft: StudioDra
                                                 Column(gap: 4) {
                                                     Row(gap: 4, align: center) {
                                                         if app.anime_pose.render_mode == AnimePoseRenderMode::Cel {
-                                                            Button(id: ap_rm_cel_on, label: tr! { "zh-Hans" => "赛璐珞", "zh-Hant" => "賽璐珞", "en" => "Cel", "ja" => "セル", "ko" => "셀" }, width: fill, variant: sharp_toggle_on)
+                                                            Button(id: ap_rm_cel_on, label: tr! { "zh-Hans" => "赛璐珞", "zh-Hant" => "賽璐珞", "en" => "Cel", "ja" => "セル", "ko" => "셀" }, width: fill, variant: sharp_toggle_on) { Text(content: tr! { "zh-Hans" => "赛璐珞", "zh-Hant" => "賽璐珞", "en" => "Cel", "ja" => "セル", "ko" => "셀" }, font_size: 12, lines: 1) }
                                                                 => app.host3d_anime_pose_set_render_mode(AnimePoseRenderMode::Cel)
                                                         } else {
-                                                            Button(id: ap_rm_cel_off, label: tr! { "zh-Hans" => "赛璐珞", "zh-Hant" => "賽璐珞", "en" => "Cel", "ja" => "セル", "ko" => "셀" }, width: fill, variant: sharp_toggle_off)
+                                                            Button(id: ap_rm_cel_off, label: tr! { "zh-Hans" => "赛璐珞", "zh-Hant" => "賽璐珞", "en" => "Cel", "ja" => "セル", "ko" => "셀" }, width: fill, variant: sharp_toggle_off) { Text(content: tr! { "zh-Hans" => "赛璐珞", "zh-Hant" => "賽璐珞", "en" => "Cel", "ja" => "セル", "ko" => "셀" }, font_size: 12, lines: 1) }
                                                                 => app.host3d_anime_pose_set_render_mode(AnimePoseRenderMode::Cel)
                                                         }
                                                         if app.anime_pose.render_mode == AnimePoseRenderMode::Sketch {
-                                                            Button(id: ap_rm_sk_on, label: tr! { "zh-Hans" => "起稿线稿", "zh-Hant" => "起稿線稿", "en" => "Sketch", "ja" => "下描き", "ko" => "스케치" }, width: fill, variant: sharp_toggle_on)
+                                                            Button(id: ap_rm_sk_on, label: tr! { "zh-Hans" => "起稿线稿", "zh-Hant" => "起稿線稿", "en" => "Sketch", "ja" => "下描き", "ko" => "스케치" }, width: fill, variant: sharp_toggle_on) { Text(content: tr! { "zh-Hans" => "起稿线稿", "zh-Hant" => "起稿線稿", "en" => "Sketch", "ja" => "下描き", "ko" => "스케치" }, font_size: 12, lines: 1) }
                                                                 => app.host3d_anime_pose_set_render_mode(AnimePoseRenderMode::Sketch)
                                                         } else {
-                                                            Button(id: ap_rm_sk_off, label: tr! { "zh-Hans" => "起稿线稿", "zh-Hant" => "起稿線稿", "en" => "Sketch", "ja" => "下描き", "ko" => "스케치" }, width: fill, variant: sharp_toggle_off)
+                                                            Button(id: ap_rm_sk_off, label: tr! { "zh-Hans" => "起稿线稿", "zh-Hant" => "起稿線稿", "en" => "Sketch", "ja" => "下描き", "ko" => "스케치" }, width: fill, variant: sharp_toggle_off) { Text(content: tr! { "zh-Hans" => "起稿线稿", "zh-Hant" => "起稿線稿", "en" => "Sketch", "ja" => "下描き", "ko" => "스케치" }, font_size: 12, lines: 1) }
                                                                 => app.host3d_anime_pose_set_render_mode(AnimePoseRenderMode::Sketch)
                                                         }
                                                         if app.anime_pose.render_mode == AnimePoseRenderMode::Sculpt {
-                                                            Button(id: ap_rm_sc_on, label: tr! { "zh-Hans" => "素描体积", "zh-Hant" => "素描體積", "en" => "Sculpt", "ja" => "立体灰模", "ko" => "조소" }, width: fill, variant: sharp_toggle_on)
+                                                            Button(id: ap_rm_sc_on, label: tr! { "zh-Hans" => "素描体积", "zh-Hant" => "素描體積", "en" => "Sculpt", "ja" => "立体灰模", "ko" => "조소" }, width: fill, variant: sharp_toggle_on) { Text(content: tr! { "zh-Hans" => "素描体积", "zh-Hant" => "素描體積", "en" => "Sculpt", "ja" => "立体灰模", "ko" => "조소" }, font_size: 12, lines: 1) }
                                                                 => app.host3d_anime_pose_set_render_mode(AnimePoseRenderMode::Sculpt)
                                                         } else {
-                                                            Button(id: ap_rm_sc_off, label: tr! { "zh-Hans" => "素描体积", "zh-Hant" => "素描體積", "en" => "Sculpt", "ja" => "立体灰模", "ko" => "조소" }, width: fill, variant: sharp_toggle_off)
+                                                            Button(id: ap_rm_sc_off, label: tr! { "zh-Hans" => "素描体积", "zh-Hant" => "素描體積", "en" => "Sculpt", "ja" => "立体灰模", "ko" => "조소" }, width: fill, variant: sharp_toggle_off) { Text(content: tr! { "zh-Hans" => "素描体积", "zh-Hant" => "素描體積", "en" => "Sculpt", "ja" => "立体灰模", "ko" => "조소" }, font_size: 12, lines: 1) }
                                                                 => app.host3d_anime_pose_set_render_mode(AnimePoseRenderMode::Sculpt)
                                                         }
                                                     }
                                                     Row(gap: 4, align: center) {
                                                         if app.anime_pose.render_mode == AnimePoseRenderMode::Notan {
-                                                            Button(id: ap_rm_notan_on, label: tr! { "zh-Hans" => "二分", "zh-Hant" => "二分", "en" => "Notan", "ja" => "二階調", "ko" => "이분명암" }, width: fill, variant: sharp_toggle_on)
+                                                            Button(id: ap_rm_notan_on, label: tr! { "zh-Hans" => "二分", "zh-Hant" => "二分", "en" => "Notan", "ja" => "二階調", "ko" => "이분명암" }, width: fill, variant: sharp_toggle_on) { Text(content: tr! { "zh-Hans" => "二分", "zh-Hant" => "二分", "en" => "Notan", "ja" => "二階調", "ko" => "이분명암" }, font_size: 12, lines: 1) }
                                                                 => app.host3d_anime_pose_set_render_mode(AnimePoseRenderMode::Notan)
                                                         } else {
-                                                            Button(id: ap_rm_notan_off, label: tr! { "zh-Hans" => "二分", "zh-Hant" => "二分", "en" => "Notan", "ja" => "二階調", "ko" => "이분명암" }, width: fill, variant: sharp_toggle_off)
+                                                            Button(id: ap_rm_notan_off, label: tr! { "zh-Hans" => "二分", "zh-Hant" => "二分", "en" => "Notan", "ja" => "二階調", "ko" => "이분명암" }, width: fill, variant: sharp_toggle_off) { Text(content: tr! { "zh-Hans" => "二分", "zh-Hant" => "二分", "en" => "Notan", "ja" => "二階調", "ko" => "이분명암" }, font_size: 12, lines: 1) }
                                                                 => app.host3d_anime_pose_set_render_mode(AnimePoseRenderMode::Notan)
                                                         }
                                                         if app.anime_pose.render_mode == AnimePoseRenderMode::LineArt {
-                                                            Button(id: ap_rm_line_on, label: tr! { "zh-Hans" => "线稿", "zh-Hant" => "線稿", "en" => "Line Art", "ja" => "線画", "ko" => "선화" }, width: fill, variant: sharp_toggle_on)
+                                                            Button(id: ap_rm_line_on, label: tr! { "zh-Hans" => "线稿", "zh-Hant" => "線稿", "en" => "Line Art", "ja" => "線画", "ko" => "선화" }, width: fill, variant: sharp_toggle_on) { Text(content: tr! { "zh-Hans" => "线稿", "zh-Hant" => "線稿", "en" => "Line Art", "ja" => "線画", "ko" => "선화" }, font_size: 12, lines: 1) }
                                                                 => app.host3d_anime_pose_set_render_mode(AnimePoseRenderMode::LineArt)
                                                         } else {
-                                                            Button(id: ap_rm_line_off, label: tr! { "zh-Hans" => "线稿", "zh-Hant" => "線稿", "en" => "Line Art", "ja" => "線画", "ko" => "선화" }, width: fill, variant: sharp_toggle_off)
+                                                            Button(id: ap_rm_line_off, label: tr! { "zh-Hans" => "线稿", "zh-Hant" => "線稿", "en" => "Line Art", "ja" => "線画", "ko" => "선화" }, width: fill, variant: sharp_toggle_off) { Text(content: tr! { "zh-Hans" => "线稿", "zh-Hant" => "線稿", "en" => "Line Art", "ja" => "線画", "ko" => "선화" }, font_size: 12, lines: 1) }
                                                                 => app.host3d_anime_pose_set_render_mode(AnimePoseRenderMode::LineArt)
                                                         }
                                                     }
@@ -360,7 +372,7 @@ pub fn anime_pose_studio_modal(app: misarin::Client, #[session] draft: StudioDra
                                                             Stack(variant: pref_seg_frame) {
                                                                 Row(gap: 0, align: center) {
                                                                     if app.anime_pose.toon_steps <= 2 {
-                                                                        Button(id: ap_ls_2_on, label: tr! { "zh-Hans" => "2 阶", "zh-Hant" => "2 階", "en" => "2 Tones", "ja" => "2階調", "ko" => "2단계" }, height: 22, variant: pref_seg_active)
+                                                                        Button(id: ap_ls_2_on, label: tr! { "zh-Hans" => "2 阶", "zh-Hant" => "2 階", "en" => "2 Tones", "ja" => "2階調", "ko" => "2단계" }, height: 24, variant: pref_seg_active) { Text(content: tr! { "zh-Hans" => "2 阶", "zh-Hant" => "2 階", "en" => "2 Tones", "ja" => "2階調", "ko" => "2단계" }, font_size: 11, lines: 1) }
                                                                             => app.host3d_anime_pose_set_stylized_params(
                                                                                 app.anime_pose.notan_threshold,
                                                                                 app.anime_pose.line_width,
@@ -369,7 +381,7 @@ pub fn anime_pose_studio_modal(app: misarin::Client, #[session] draft: StudioDra
                                                                                 2,
                                                                             )
                                                                     } else {
-                                                                        Button(id: ap_ls_2_off, label: tr! { "zh-Hans" => "2 阶", "zh-Hant" => "2 階", "en" => "2 Tones", "ja" => "2階調", "ko" => "2단계" }, height: 22, variant: pref_seg_idle)
+                                                                        Button(id: ap_ls_2_off, label: tr! { "zh-Hans" => "2 阶", "zh-Hant" => "2 階", "en" => "2 Tones", "ja" => "2階調", "ko" => "2단계" }, height: 24, variant: pref_seg_idle) { Text(content: tr! { "zh-Hans" => "2 阶", "zh-Hant" => "2 階", "en" => "2 Tones", "ja" => "2階調", "ko" => "2단계" }, font_size: 11, lines: 1) }
                                                                             => app.host3d_anime_pose_set_stylized_params(
                                                                                 app.anime_pose.notan_threshold,
                                                                                 app.anime_pose.line_width,
@@ -378,9 +390,9 @@ pub fn anime_pose_studio_modal(app: misarin::Client, #[session] draft: StudioDra
                                                                                 2,
                                                                             )
                                                                     }
-                                                                    Stack(variant: pref_rule_line, width: 1, height: 22) {}
+                                                                    Stack(variant: pref_rule_line, width: 1, height: 24) {}
                                                                     if app.anime_pose.toon_steps >= 3 {
-                                                                        Button(id: ap_ls_3_on, label: tr! { "zh-Hans" => "3 阶", "zh-Hant" => "3 階", "en" => "3 Tones", "ja" => "3階調", "ko" => "3단계" }, height: 22, variant: pref_seg_active)
+                                                                        Button(id: ap_ls_3_on, label: tr! { "zh-Hans" => "3 阶", "zh-Hant" => "3 階", "en" => "3 Tones", "ja" => "3階調", "ko" => "3단계" }, height: 24, variant: pref_seg_active) { Text(content: tr! { "zh-Hans" => "3 阶", "zh-Hant" => "3 階", "en" => "3 Tones", "ja" => "3階調", "ko" => "3단계" }, font_size: 11, lines: 1) }
                                                                             => app.host3d_anime_pose_set_stylized_params(
                                                                                 app.anime_pose.notan_threshold,
                                                                                 app.anime_pose.line_width,
@@ -389,7 +401,7 @@ pub fn anime_pose_studio_modal(app: misarin::Client, #[session] draft: StudioDra
                                                                                 3,
                                                                             )
                                                                     } else {
-                                                                        Button(id: ap_ls_3_off, label: tr! { "zh-Hans" => "3 阶", "zh-Hant" => "3 階", "en" => "3 Tones", "ja" => "3階調", "ko" => "3단계" }, height: 22, variant: pref_seg_idle)
+                                                                        Button(id: ap_ls_3_off, label: tr! { "zh-Hans" => "3 阶", "zh-Hant" => "3 階", "en" => "3 Tones", "ja" => "3階調", "ko" => "3단계" }, height: 24, variant: pref_seg_idle) { Text(content: tr! { "zh-Hans" => "3 阶", "zh-Hant" => "3 階", "en" => "3 Tones", "ja" => "3階調", "ko" => "3단계" }, font_size: 11, lines: 1) }
                                                                             => app.host3d_anime_pose_set_stylized_params(
                                                                                 app.anime_pose.notan_threshold,
                                                                                 app.anime_pose.line_width,
@@ -410,47 +422,47 @@ pub fn anime_pose_studio_modal(app: misarin::Client, #[session] draft: StudioDra
                                                 Text(content: tr! { "zh-Hans" => "打光预设", "zh-Hant" => "打光預設", "en" => "Lighting Preset", "ja" => "照明プリセット", "ko" => "조명 프리셋" }, style: caption, emphasis: secondary)
                                                 Row(gap: 4, align: center) {
                                                     if app.anime_pose.lighting_preset == AnimePoseLightingPreset::Sun {
-                                                        Button(id: ap_lp_sun_on, label: tr! { "zh-Hans" => "太阳自然光", "zh-Hant" => "太陽自然光", "en" => "Sun", "ja" => "太陽光", "ko" => "태양광" }, width: fill, variant: sharp_toggle_on)
+                                                        Button(id: ap_lp_sun_on, label: tr! { "zh-Hans" => "太阳自然光", "zh-Hant" => "太陽自然光", "en" => "Sun", "ja" => "太陽光", "ko" => "태양광" }, width: fill, variant: sharp_toggle_on) { Text(content: tr! { "zh-Hans" => "太阳自然光", "zh-Hant" => "太陽自然光", "en" => "Sun", "ja" => "太陽光", "ko" => "태양광" }, font_size: 12, lines: 1) }
                                                             => app.host3d_anime_pose_set_lighting_preset(AnimePoseLightingPreset::Sun)
                                                     } else {
-                                                        Button(id: ap_lp_sun_off, label: tr! { "zh-Hans" => "太阳自然光", "zh-Hant" => "太陽自然光", "en" => "Sun", "ja" => "太陽光", "ko" => "태양광" }, width: fill, variant: sharp_toggle_off)
+                                                        Button(id: ap_lp_sun_off, label: tr! { "zh-Hans" => "太阳自然光", "zh-Hant" => "太陽自然光", "en" => "Sun", "ja" => "太陽光", "ko" => "태양광" }, width: fill, variant: sharp_toggle_off) { Text(content: tr! { "zh-Hans" => "太阳自然光", "zh-Hant" => "太陽自然光", "en" => "Sun", "ja" => "太陽光", "ko" => "태양광" }, font_size: 12, lines: 1) }
                                                             => app.host3d_anime_pose_set_lighting_preset(AnimePoseLightingPreset::Sun)
                                                     }
                                                     if app.anime_pose.lighting_preset == AnimePoseLightingPreset::Studio {
-                                                        Button(id: ap_lp_st_on, label: tr! { "zh-Hans" => "棚拍柔光", "zh-Hant" => "棚拍柔光", "en" => "Studio", "ja" => "スタジオ", "ko" => "스튜디오" }, width: fill, variant: sharp_toggle_on)
+                                                        Button(id: ap_lp_st_on, label: tr! { "zh-Hans" => "棚拍柔光", "zh-Hant" => "棚拍柔光", "en" => "Studio", "ja" => "スタジオ", "ko" => "스튜디오" }, width: fill, variant: sharp_toggle_on) { Text(content: tr! { "zh-Hans" => "棚拍柔光", "zh-Hant" => "棚拍柔光", "en" => "Studio", "ja" => "スタジオ", "ko" => "스튜디오" }, font_size: 12, lines: 1) }
                                                             => app.host3d_anime_pose_set_lighting_preset(AnimePoseLightingPreset::Studio)
                                                     } else {
-                                                        Button(id: ap_lp_st_off, label: tr! { "zh-Hans" => "棚拍柔光", "zh-Hant" => "棚拍柔光", "en" => "Studio", "ja" => "スタジオ", "ko" => "스튜디오" }, width: fill, variant: sharp_toggle_off)
+                                                        Button(id: ap_lp_st_off, label: tr! { "zh-Hans" => "棚拍柔光", "zh-Hant" => "棚拍柔光", "en" => "Studio", "ja" => "スタジオ", "ko" => "스튜디오" }, width: fill, variant: sharp_toggle_off) { Text(content: tr! { "zh-Hans" => "棚拍柔光", "zh-Hant" => "棚拍柔光", "en" => "Studio", "ja" => "スタジオ", "ko" => "스튜디오" }, font_size: 12, lines: 1) }
                                                             => app.host3d_anime_pose_set_lighting_preset(AnimePoseLightingPreset::Studio)
                                                     }
                                                     if app.anime_pose.lighting_preset == AnimePoseLightingPreset::Backlight {
-                                                        Button(id: ap_lp_bk_on, label: tr! { "zh-Hans" => "动漫逆光", "zh-Hant" => "動漫逆光", "en" => "Backlight", "ja" => "逆光", "ko" => "역광" }, width: fill, variant: sharp_toggle_on)
+                                                        Button(id: ap_lp_bk_on, label: tr! { "zh-Hans" => "动漫逆光", "zh-Hant" => "動漫逆光", "en" => "Backlight", "ja" => "逆光", "ko" => "역광" }, width: fill, variant: sharp_toggle_on) { Text(content: tr! { "zh-Hans" => "动漫逆光", "zh-Hant" => "動漫逆光", "en" => "Backlight", "ja" => "逆光", "ko" => "역광" }, font_size: 12, lines: 1) }
                                                             => app.host3d_anime_pose_set_lighting_preset(AnimePoseLightingPreset::Backlight)
                                                     } else {
-                                                        Button(id: ap_lp_bk_off, label: tr! { "zh-Hans" => "动漫逆光", "zh-Hant" => "動漫逆光", "en" => "Backlight", "ja" => "逆光", "ko" => "역광" }, width: fill, variant: sharp_toggle_off)
+                                                        Button(id: ap_lp_bk_off, label: tr! { "zh-Hans" => "动漫逆光", "zh-Hant" => "動漫逆光", "en" => "Backlight", "ja" => "逆光", "ko" => "역광" }, width: fill, variant: sharp_toggle_off) { Text(content: tr! { "zh-Hans" => "动漫逆光", "zh-Hant" => "動漫逆光", "en" => "Backlight", "ja" => "逆光", "ko" => "역광" }, font_size: 12, lines: 1) }
                                                             => app.host3d_anime_pose_set_lighting_preset(AnimePoseLightingPreset::Backlight)
                                                     }
                                                 }
                                                 Row(gap: 4, align: center) {
                                                     if app.anime_pose.lighting_preset == AnimePoseLightingPreset::TopDrama {
-                                                        Button(id: ap_lp_top_on, label: tr! { "zh-Hans" => "戏剧顶光", "zh-Hant" => "戲劇頂光", "en" => "Top Drama", "ja" => "トップライト", "ko" => "탑 라이트" }, width: fill, variant: sharp_toggle_on)
+                                                        Button(id: ap_lp_top_on, label: tr! { "zh-Hans" => "戏剧顶光", "zh-Hant" => "戲劇頂光", "en" => "Top Drama", "ja" => "トップライト", "ko" => "탑 라이트" }, width: fill, variant: sharp_toggle_on) { Text(content: tr! { "zh-Hans" => "戏剧顶光", "zh-Hant" => "戲劇頂光", "en" => "Top Drama", "ja" => "トップライト", "ko" => "탑 라이트" }, font_size: 12, lines: 1) }
                                                             => app.host3d_anime_pose_set_lighting_preset(AnimePoseLightingPreset::TopDrama)
                                                     } else {
-                                                        Button(id: ap_lp_top_off, label: tr! { "zh-Hans" => "戏剧顶光", "zh-Hant" => "戲劇頂光", "en" => "Top Drama", "ja" => "トップライト", "ko" => "탑 라이트" }, width: fill, variant: sharp_toggle_off)
+                                                        Button(id: ap_lp_top_off, label: tr! { "zh-Hans" => "戏剧顶光", "zh-Hant" => "戲劇頂光", "en" => "Top Drama", "ja" => "トップライト", "ko" => "탑 라이트" }, width: fill, variant: sharp_toggle_off) { Text(content: tr! { "zh-Hans" => "戏剧顶光", "zh-Hant" => "戲劇頂光", "en" => "Top Drama", "ja" => "トップライト", "ko" => "탑 라이트" }, font_size: 12, lines: 1) }
                                                             => app.host3d_anime_pose_set_lighting_preset(AnimePoseLightingPreset::TopDrama)
                                                     }
                                                     if app.anime_pose.lighting_preset == AnimePoseLightingPreset::Moonlight {
-                                                        Button(id: ap_lp_moon_on, label: tr! { "zh-Hans" => "月夜冷光", "zh-Hant" => "月夜冷光", "en" => "Moonlight", "ja" => "月明かり", "ko" => "달빛" }, width: fill, variant: sharp_toggle_on)
+                                                        Button(id: ap_lp_moon_on, label: tr! { "zh-Hans" => "月夜冷光", "zh-Hant" => "月夜冷光", "en" => "Moonlight", "ja" => "月明かり", "ko" => "달빛" }, width: fill, variant: sharp_toggle_on) { Text(content: tr! { "zh-Hans" => "月夜冷光", "zh-Hant" => "月夜冷光", "en" => "Moonlight", "ja" => "月明かり", "ko" => "달빛" }, font_size: 12, lines: 1) }
                                                             => app.host3d_anime_pose_set_lighting_preset(AnimePoseLightingPreset::Moonlight)
                                                     } else {
-                                                        Button(id: ap_lp_moon_off, label: tr! { "zh-Hans" => "月夜冷光", "zh-Hant" => "月夜冷光", "en" => "Moonlight", "ja" => "月明かり", "ko" => "달빛" }, width: fill, variant: sharp_toggle_off)
+                                                        Button(id: ap_lp_moon_off, label: tr! { "zh-Hans" => "月夜冷光", "zh-Hant" => "月夜冷光", "en" => "Moonlight", "ja" => "月明かり", "ko" => "달빛" }, width: fill, variant: sharp_toggle_off) { Text(content: tr! { "zh-Hans" => "月夜冷光", "zh-Hant" => "月夜冷光", "en" => "Moonlight", "ja" => "月明かり", "ko" => "달빛" }, font_size: 12, lines: 1) }
                                                             => app.host3d_anime_pose_set_lighting_preset(AnimePoseLightingPreset::Moonlight)
                                                     }
                                                     if app.anime_pose.lighting_preset == AnimePoseLightingPreset::NeonDual {
-                                                        Button(id: ap_lp_neon_on, label: tr! { "zh-Hans" => "双色霓虹", "zh-Hant" => "雙色霓虹", "en" => "Neon Dual", "ja" => "ネオン二色", "ko" => "네온 듀얼" }, width: fill, variant: sharp_toggle_on)
+                                                        Button(id: ap_lp_neon_on, label: tr! { "zh-Hans" => "双色霓虹", "zh-Hant" => "雙色霓虹", "en" => "Neon Dual", "ja" => "ネオン二色", "ko" => "네온 듀얼" }, width: fill, variant: sharp_toggle_on) { Text(content: tr! { "zh-Hans" => "双色霓虹", "zh-Hant" => "雙色霓虹", "en" => "Neon Dual", "ja" => "ネオン二色", "ko" => "네온 듀얼" }, font_size: 12, lines: 1) }
                                                             => app.host3d_anime_pose_set_lighting_preset(AnimePoseLightingPreset::NeonDual)
                                                     } else {
-                                                        Button(id: ap_lp_neon_off, label: tr! { "zh-Hans" => "双色霓虹", "zh-Hant" => "雙色霓虹", "en" => "Neon Dual", "ja" => "ネオン二色", "ko" => "네온 듀얼" }, width: fill, variant: sharp_toggle_off)
+                                                        Button(id: ap_lp_neon_off, label: tr! { "zh-Hans" => "双色霓虹", "zh-Hant" => "雙色霓虹", "en" => "Neon Dual", "ja" => "ネオン二色", "ko" => "네온 듀얼" }, width: fill, variant: sharp_toggle_off) { Text(content: tr! { "zh-Hans" => "双色霓虹", "zh-Hant" => "雙色霓虹", "en" => "Neon Dual", "ja" => "ネオン二色", "ko" => "네온 듀얼" }, font_size: 12, lines: 1) }
                                                             => app.host3d_anime_pose_set_lighting_preset(AnimePoseLightingPreset::NeonDual)
                                                     }
                                                 }
@@ -494,13 +506,13 @@ pub fn anime_pose_studio_modal(app: misarin::Client, #[session] draft: StudioDra
                                                     )
                                                     // 快捷时段按钮
                                                     Row(gap: 4, align: center) {
-                                                        Button(id: ap_sun_dawn, label: tr! { "zh-Hans" => "晨曦", "zh-Hant" => "晨曦", "en" => "Dawn", "ja" => "朝焼け", "ko" => "새벽" }, width: fill, variant: sharp_btn)
+                                                        Button(id: ap_sun_dawn, label: tr! { "zh-Hans" => "晨曦", "zh-Hant" => "晨曦", "en" => "Dawn", "ja" => "朝焼け", "ko" => "새벽" }, width: fill, variant: sharp_btn) { Text(content: tr! { "zh-Hans" => "晨曦", "zh-Hant" => "晨曦", "en" => "Dawn", "ja" => "朝焼け", "ko" => "새벽" }, font_size: 11, lines: 1) }
                                                             => app.host3d_anime_pose_set_studio_params(6.5, app.anime_pose.sun_azimuth_offset_deg, app.anime_pose.light_azimuth_deg, app.anime_pose.light_elevation_deg, app.anime_pose.follow_camera_light, app.anime_pose.ambient_strength, app.anime_pose.rim_strength, app.anime_pose.cel_threshold, app.anime_pose.fov_deg)
-                                                        Button(id: ap_sun_morn, label: tr! { "zh-Hans" => "上午", "zh-Hant" => "上午", "en" => "Morning", "ja" => "午前", "ko" => "오전" }, width: fill, variant: sharp_btn)
+                                                        Button(id: ap_sun_morn, label: tr! { "zh-Hans" => "上午", "zh-Hant" => "上午", "en" => "Morning", "ja" => "午前", "ko" => "오전" }, width: fill, variant: sharp_btn) { Text(content: tr! { "zh-Hans" => "上午", "zh-Hant" => "上午", "en" => "Morning", "ja" => "午前", "ko" => "오전" }, font_size: 11, lines: 1) }
                                                             => app.host3d_anime_pose_set_studio_params(10.0, app.anime_pose.sun_azimuth_offset_deg, app.anime_pose.light_azimuth_deg, app.anime_pose.light_elevation_deg, app.anime_pose.follow_camera_light, app.anime_pose.ambient_strength, app.anime_pose.rim_strength, app.anime_pose.cel_threshold, app.anime_pose.fov_deg)
-                                                        Button(id: ap_sun_noon, label: tr! { "zh-Hans" => "正午", "zh-Hant" => "正午", "en" => "Noon", "ja" => "正午", "ko" => "정오" }, width: fill, variant: sharp_btn)
+                                                        Button(id: ap_sun_noon, label: tr! { "zh-Hans" => "正午", "zh-Hant" => "正午", "en" => "Noon", "ja" => "正午", "ko" => "정오" }, width: fill, variant: sharp_btn) { Text(content: tr! { "zh-Hans" => "正午", "zh-Hant" => "正午", "en" => "Noon", "ja" => "正午", "ko" => "정오" }, font_size: 11, lines: 1) }
                                                             => app.host3d_anime_pose_set_studio_params(12.5, app.anime_pose.sun_azimuth_offset_deg, app.anime_pose.light_azimuth_deg, app.anime_pose.light_elevation_deg, app.anime_pose.follow_camera_light, app.anime_pose.ambient_strength, app.anime_pose.rim_strength, app.anime_pose.cel_threshold, app.anime_pose.fov_deg)
-                                                        Button(id: ap_sun_sunset, label: tr! { "zh-Hans" => "日落", "zh-Hant" => "日落", "en" => "Sunset", "ja" => "夕暮れ", "ko" => "노을" }, width: fill, variant: sharp_btn)
+                                                        Button(id: ap_sun_sunset, label: tr! { "zh-Hans" => "日落", "zh-Hant" => "日落", "en" => "Sunset", "ja" => "夕暮れ", "ko" => "노을" }, width: fill, variant: sharp_btn) { Text(content: tr! { "zh-Hans" => "日落", "zh-Hant" => "日落", "en" => "Sunset", "ja" => "夕暮れ", "ko" => "노을" }, font_size: 11, lines: 1) }
                                                             => app.host3d_anime_pose_set_studio_params(17.75, app.anime_pose.sun_azimuth_offset_deg, app.anime_pose.light_azimuth_deg, app.anime_pose.light_elevation_deg, app.anime_pose.follow_camera_light, app.anime_pose.ambient_strength, app.anime_pose.rim_strength, app.anime_pose.cel_threshold, app.anime_pose.fov_deg)
                                                     }
 
@@ -780,14 +792,29 @@ fn anime_pose_pose_camera_panel(app: misarin::Client, #[session] draft: StudioDr
                                 enabled: false,
                                 width: fill,
                                 variant: sharp_micro,
-                            ) => app.host3d_anime_pose_download_pose_model()
+                            ) {
+                                Text(
+                                    content: tr! {
+                                        "zh-Hans" => "下载中 {pct}%",
+                                        "zh-Hant" => "下載中 {pct}%",
+                                        "en" => "Downloading {pct}%",
+                                        "ja" => "取得中 {pct}%",
+                                        "ko" => "다운로드 {pct}%";
+                                        pct: app.anime_pose.download_pose_progress_pct
+                                    },
+                                    font_size: 11,
+                                    lines: 1,
+                                )
+                            } => app.host3d_anime_pose_download_pose_model()
                         } else {
                             Button(
                                 id: ap_dl_pose_idle,
                                 label: tr! { "zh-Hans" => "下载识姿模型", "zh-Hant" => "下載識姿模型", "en" => "Download Model", "ja" => "モデル取得", "ko" => "모델 다운로드" },
                                 width: fill,
                                 variant: sharp_micro,
-                            ) => app.host3d_anime_pose_download_pose_model()
+                            ) {
+                                Text(content: tr! { "zh-Hans" => "下载识姿模型", "zh-Hant" => "下載識姿模型", "en" => "Download Model", "ja" => "モデル取得", "ko" => "모델 다운로드" }, font_size: 11, lines: 1)
+                            } => app.host3d_anime_pose_download_pose_model()
                         }
                         Button(
                             id: ap_import_pose_model,
@@ -795,7 +822,9 @@ fn anime_pose_pose_camera_panel(app: misarin::Client, #[session] draft: StudioDr
                             pick: draft.anime_pose_model_file,
                             files: ".task .gzip",
                             variant: sharp_micro,
-                        ) => draft.anime_pose_model_pick_trigger.add(1)
+                        ) {
+                            Text(content: tr! { "zh-Hans" => "导入模型", "zh-Hant" => "匯入模型", "en" => "Import Model", "ja" => "モデル読込", "ko" => "모델 가져오기" }, font_size: 11, lines: 1)
+                        } => draft.anime_pose_model_pick_trigger.add(1)
                     }
                 }
 
@@ -808,14 +837,18 @@ fn anime_pose_pose_camera_panel(app: misarin::Client, #[session] draft: StudioDr
                         enabled: !app.anime_pose.photo_fitting,
                         width: fill,
                         variant: sharp_btn,
-                    ) => draft.anime_pose_photo_pick_trigger.add(1)
+                    ) {
+                        Text(content: tr! { "zh-Hans" => "选择参考图", "zh-Hant" => "選擇參考圖", "en" => "Choose Photo", "ja" => "画像を選択", "ko" => "참고 이미지" }, font_size: 12, lines: 1)
+                    } => draft.anime_pose_photo_pick_trigger.add(1)
                     Button(
                         id: ap_clip_photo,
                         label: tr! { "zh-Hans" => "剪贴板识姿", "zh-Hant" => "剪貼簿識姿", "en" => "From Clipboard", "ja" => "クリップボード", "ko" => "클립보드" },
                         enabled: !app.anime_pose.photo_fitting,
                         width: fill,
                         variant: sharp_btn,
-                    ) => app.host3d_anime_pose_fit_photo_clipboard()
+                    ) {
+                        Text(content: tr! { "zh-Hans" => "剪贴板识姿", "zh-Hant" => "剪貼簿識姿", "en" => "From Clipboard", "ja" => "クリップボード", "ko" => "클립보드" }, font_size: 12, lines: 1)
+                    } => app.host3d_anime_pose_fit_photo_clipboard()
                 }
 
                 if app.anime_pose.photo_fitting {
@@ -850,7 +883,9 @@ fn anime_pose_pose_camera_panel(app: misarin::Client, #[session] draft: StudioDr
                             id: ap_clear_ref,
                             label: tr! { "zh-Hans" => "清除", "zh-Hant" => "清除", "en" => "Clear", "ja" => "消去", "ko" => "지우기" },
                             variant: sharp_micro,
-                        ) => app.host3d_anime_pose_clear_ref_image()
+                        ) {
+                            Text(content: tr! { "zh-Hans" => "清除", "zh-Hant" => "清除", "en" => "Clear", "ja" => "消去", "ko" => "지우기" }, font_size: 11, lines: 1)
+                        } => app.host3d_anime_pose_clear_ref_image()
                     }
                     Slider(
                         id: ap_ref_op_sl,
@@ -894,27 +929,35 @@ fn anime_pose_pose_camera_panel(app: misarin::Client, #[session] draft: StudioDr
                         label: tr! { "zh-Hans" => "看向镜头", "zh-Hant" => "看向鏡頭", "en" => "Look Camera", "ja" => "カメラ目線", "ko" => "카메라 응시" },
                         width: fill,
                         variant: sharp_btn,
-                    ) => app.host3d_anime_pose_look_at_camera()
+                    ) {
+                        Text(content: tr! { "zh-Hans" => "看向镜头", "zh-Hant" => "看向鏡頭", "en" => "Look Camera", "ja" => "カメラ目線", "ko" => "카메라 응시" }, font_size: 12, lines: 1)
+                    } => app.host3d_anime_pose_look_at_camera()
                     Button(
                         id: ap_flip_h,
                         label: tr! { "zh-Hans" => "左右翻转", "zh-Hant" => "左右翻轉", "en" => "Flip L/R", "ja" => "左右反転", "ko" => "좌우 반전" },
                         width: fill,
                         variant: sharp_btn,
-                    ) => app.host3d_anime_pose_flip_horizontal()
+                    ) {
+                        Text(content: tr! { "zh-Hans" => "左右翻转", "zh-Hant" => "左右翻轉", "en" => "Flip L/R", "ja" => "左右反転", "ko" => "좌우 반전" }, font_size: 12, lines: 1)
+                    } => app.host3d_anime_pose_flip_horizontal()
                     if app.anime_pose.symmetry_mode {
                         Button(
                             id: ap_sym_on,
                             label: tr! { "zh-Hans" => "对称同步", "zh-Hant" => "對稱同步", "en" => "Symmetry", "ja" => "左右対称", "ko" => "대칭 동기" },
                             width: fill,
                             variant: sharp_toggle_on,
-                        ) => app.host3d_anime_pose_set_gizmo_options(app.anime_pose.show_gizmo, app.anime_pose.pin_feet, false)
+                        ) {
+                            Text(content: tr! { "zh-Hans" => "对称同步", "zh-Hant" => "對稱同步", "en" => "Symmetry", "ja" => "左右対称", "ko" => "대칭 동기" }, font_size: 12, lines: 1)
+                        } => app.host3d_anime_pose_set_gizmo_options(app.anime_pose.show_gizmo, app.anime_pose.pin_feet, false)
                     } else {
                         Button(
                             id: ap_sym_off,
                             label: tr! { "zh-Hans" => "对称同步", "zh-Hant" => "對稱同步", "en" => "Symmetry", "ja" => "左右対称", "ko" => "대칭 동기" },
                             width: fill,
                             variant: sharp_toggle_off,
-                        ) => app.host3d_anime_pose_set_gizmo_options(app.anime_pose.show_gizmo, app.anime_pose.pin_feet, true)
+                        ) {
+                            Text(content: tr! { "zh-Hans" => "对称同步", "zh-Hant" => "對稱同步", "en" => "Symmetry", "ja" => "左右対称", "ko" => "대칭 동기" }, font_size: 12, lines: 1)
+                        } => app.host3d_anime_pose_set_gizmo_options(app.anime_pose.show_gizmo, app.anime_pose.pin_feet, true)
                     }
                 }
 
@@ -924,27 +967,35 @@ fn anime_pose_pose_camera_panel(app: misarin::Client, #[session] draft: StudioDr
                         label: tr! { "zh-Hans" => "左→右", "zh-Hant" => "左→右", "en" => "L → R", "ja" => "左→右", "ko" => "좌→우" },
                         width: fill,
                         variant: sharp_btn,
-                    ) => app.host3d_anime_pose_mirror_side(true)
+                    ) {
+                        Text(content: tr! { "zh-Hans" => "左→右", "zh-Hant" => "左→右", "en" => "L → R", "ja" => "左→右", "ko" => "좌→우" }, font_size: 12, lines: 1)
+                    } => app.host3d_anime_pose_mirror_side(true)
                     Button(
                         id: ap_mir_r2l,
                         label: tr! { "zh-Hans" => "右→左", "zh-Hant" => "右→左", "en" => "R → L", "ja" => "右→左", "ko" => "우→좌" },
                         width: fill,
                         variant: sharp_btn,
-                    ) => app.host3d_anime_pose_mirror_side(false)
+                    ) {
+                        Text(content: tr! { "zh-Hans" => "右→左", "zh-Hant" => "右→左", "en" => "R → L", "ja" => "右→左", "ko" => "우→좌" }, font_size: 12, lines: 1)
+                    } => app.host3d_anime_pose_mirror_side(false)
                     if app.anime_pose.pin_feet {
                         Button(
                             id: ap_pin_on,
                             label: tr! { "zh-Hans" => "贴地锁定", "zh-Hant" => "貼地鎖定", "en" => "Pin Feet", "ja" => "足接地", "ko" => "발 고정" },
                             width: fill,
                             variant: sharp_toggle_on,
-                        ) => app.host3d_anime_pose_set_gizmo_options(app.anime_pose.show_gizmo, false, app.anime_pose.symmetry_mode)
+                        ) {
+                            Text(content: tr! { "zh-Hans" => "贴地锁定", "zh-Hant" => "貼地鎖定", "en" => "Pin Feet", "ja" => "足接地", "ko" => "발 고정" }, font_size: 12, lines: 1)
+                        } => app.host3d_anime_pose_set_gizmo_options(app.anime_pose.show_gizmo, false, app.anime_pose.symmetry_mode)
                     } else {
                         Button(
                             id: ap_pin_off,
                             label: tr! { "zh-Hans" => "贴地锁定", "zh-Hant" => "貼地鎖定", "en" => "Pin Feet", "ja" => "足接地", "ko" => "발 고정" },
                             width: fill,
                             variant: sharp_toggle_off,
-                        ) => app.host3d_anime_pose_set_gizmo_options(app.anime_pose.show_gizmo, true, app.anime_pose.symmetry_mode)
+                        ) {
+                            Text(content: tr! { "zh-Hans" => "贴地锁定", "zh-Hant" => "貼地鎖定", "en" => "Pin Feet", "ja" => "足接地", "ko" => "발 고정" }, font_size: 12, lines: 1)
+                        } => app.host3d_anime_pose_set_gizmo_options(app.anime_pose.show_gizmo, true, app.anime_pose.symmetry_mode)
                     }
                 }
 
@@ -1003,12 +1054,16 @@ fn anime_pose_pose_camera_panel(app: misarin::Client, #[session] draft: StudioDr
                                     id: ap_reset_sel_bone,
                                     label: tr! { "zh-Hans" => "复位关节", "zh-Hant" => "重設關節", "en" => "Reset Joint", "ja" => "関節リセット", "ko" => "관절 초기화" },
                                     variant: sharp_micro,
-                                ) => app.host3d_anime_pose_reset_part("selected")
+                                ) {
+                                    Text(content: tr! { "zh-Hans" => "复位关节", "zh-Hant" => "重設關節", "en" => "Reset Joint", "ja" => "関節リセット", "ko" => "관절 초기화" }, font_size: 11, lines: 1)
+                                } => app.host3d_anime_pose_reset_part("selected")
                                 Button(
                                     id: ap_reset_all_bones,
                                     label: tr! { "zh-Hans" => "全部复位", "zh-Hant" => "全部重設", "en" => "Reset All", "ja" => "全リセット", "ko" => "전체 초기화" },
                                     variant: sharp_micro,
-                                ) => app.host3d_anime_pose_reset_part("all")
+                                ) {
+                                    Text(content: tr! { "zh-Hans" => "全部复位", "zh-Hant" => "全部重設", "en" => "Reset All", "ja" => "全リセット", "ko" => "전체 초기화" }, font_size: 11, lines: 1)
+                                } => app.host3d_anime_pose_reset_part("all")
                             }
 
                             if app.anime_pose.selected_bone_has_x {
@@ -1124,7 +1179,9 @@ fn anime_pose_pose_camera_panel(app: misarin::Client, #[session] draft: StudioDr
                                 id: ap_cpose_del,
                                 label: tr! { "zh-Hans" => "×", "zh-Hant" => "×", "en" => "×", "ja" => "×", "ko" => "×" },
                                 variant: sharp_micro,
-                            ) => app.host3d_anime_pose_delete_custom_pose(cp.id)
+                            ) {
+                                Text(content: tr! { "zh-Hans" => "×", "zh-Hant" => "×", "en" => "×", "ja" => "×", "ko" => "×" }, font_size: 11, lines: 1)
+                            } => app.host3d_anime_pose_delete_custom_pose(cp.id)
                         }
                     }
                 }
@@ -1412,40 +1469,40 @@ fn anime_pose_body_panel(app: misarin::Client) -> impl View {
             Column(gap: 4) {
                 Row(gap: 4, align: center) {
                     if app.anime_pose.bust_preset == "flat" {
-                        Button(id: ap_bp_flat_on, label: tr! { "zh-Hans" => "平胸", "zh-Hant" => "平胸", "en" => "Flat", "ja" => "フラット", "ko" => "슬림" }, width: fill, variant: sharp_toggle_on)
+                        Button(id: ap_bp_flat_on, label: tr! { "zh-Hans" => "平胸", "zh-Hant" => "平胸", "en" => "Flat", "ja" => "フラット", "ko" => "슬림" }, width: fill, variant: sharp_toggle_on) { Text(content: tr! { "zh-Hans" => "平胸", "zh-Hant" => "平胸", "en" => "Flat", "ja" => "フラット", "ko" => "슬림" }, font_size: 12, lines: 1) }
                             => app.host3d_anime_pose_set_bust_preset("flat")
                     } else {
-                        Button(id: ap_bp_flat_off, label: tr! { "zh-Hans" => "平胸", "zh-Hant" => "平胸", "en" => "Flat", "ja" => "フラット", "ko" => "슬림" }, width: fill, variant: sharp_toggle_off)
+                        Button(id: ap_bp_flat_off, label: tr! { "zh-Hans" => "平胸", "zh-Hant" => "平胸", "en" => "Flat", "ja" => "フラット", "ko" => "슬림" }, width: fill, variant: sharp_toggle_off) { Text(content: tr! { "zh-Hans" => "平胸", "zh-Hant" => "平胸", "en" => "Flat", "ja" => "フラット", "ko" => "슬림" }, font_size: 12, lines: 1) }
                             => app.host3d_anime_pose_set_bust_preset("flat")
                     }
                     if app.anime_pose.bust_preset == "petite" {
-                        Button(id: ap_bp_petite_on, label: tr! { "zh-Hans" => "纤细", "zh-Hant" => "纖細", "en" => "Petite", "ja" => "控えめ", "ko" => "아담" }, width: fill, variant: sharp_toggle_on)
+                        Button(id: ap_bp_petite_on, label: tr! { "zh-Hans" => "纤细", "zh-Hant" => "纖細", "en" => "Petite", "ja" => "控えめ", "ko" => "아담" }, width: fill, variant: sharp_toggle_on) { Text(content: tr! { "zh-Hans" => "纤细", "zh-Hant" => "纖細", "en" => "Petite", "ja" => "控えめ", "ko" => "아담" }, font_size: 12, lines: 1) }
                             => app.host3d_anime_pose_set_bust_preset("petite")
                     } else {
-                        Button(id: ap_bp_petite_off, label: tr! { "zh-Hans" => "纤细", "zh-Hant" => "纖細", "en" => "Petite", "ja" => "控えめ", "ko" => "아담" }, width: fill, variant: sharp_toggle_off)
+                        Button(id: ap_bp_petite_off, label: tr! { "zh-Hans" => "纤细", "zh-Hant" => "纖細", "en" => "Petite", "ja" => "控えめ", "ko" => "아담" }, width: fill, variant: sharp_toggle_off) { Text(content: tr! { "zh-Hans" => "纤细", "zh-Hant" => "纖細", "en" => "Petite", "ja" => "控えめ", "ko" => "아담" }, font_size: 12, lines: 1) }
                             => app.host3d_anime_pose_set_bust_preset("petite")
                     }
                     if app.anime_pose.bust_preset == "standard" {
-                        Button(id: ap_bp_std_on, label: tr! { "zh-Hans" => "标准", "zh-Hant" => "標準", "en" => "Standard", "ja" => "標準", "ko" => "표준" }, width: fill, variant: sharp_toggle_on)
+                        Button(id: ap_bp_std_on, label: tr! { "zh-Hans" => "标准", "zh-Hant" => "標準", "en" => "Standard", "ja" => "標準", "ko" => "표준" }, width: fill, variant: sharp_toggle_on) { Text(content: tr! { "zh-Hans" => "标准", "zh-Hant" => "標準", "en" => "Standard", "ja" => "標準", "ko" => "표준" }, font_size: 12, lines: 1) }
                             => app.host3d_anime_pose_set_bust_preset("standard")
                     } else {
-                        Button(id: ap_bp_std_off, label: tr! { "zh-Hans" => "标准", "zh-Hant" => "標準", "en" => "Standard", "ja" => "標準", "ko" => "표준" }, width: fill, variant: sharp_toggle_off)
+                        Button(id: ap_bp_std_off, label: tr! { "zh-Hans" => "标准", "zh-Hant" => "標準", "en" => "Standard", "ja" => "標準", "ko" => "표준" }, width: fill, variant: sharp_toggle_off) { Text(content: tr! { "zh-Hans" => "标准", "zh-Hant" => "標準", "en" => "Standard", "ja" => "標準", "ko" => "표준" }, font_size: 12, lines: 1) }
                             => app.host3d_anime_pose_set_bust_preset("standard")
                     }
                 }
                 Row(gap: 4, align: center) {
                     if app.anime_pose.bust_preset == "full" {
-                        Button(id: ap_bp_full_on, label: tr! { "zh-Hans" => "丰满", "zh-Hant" => "豐滿", "en" => "Full", "ja" => "豊満", "ko" => "풍만" }, width: fill, variant: sharp_toggle_on)
+                        Button(id: ap_bp_full_on, label: tr! { "zh-Hans" => "丰满", "zh-Hant" => "豐滿", "en" => "Full", "ja" => "豊満", "ko" => "풍만" }, width: fill, variant: sharp_toggle_on) { Text(content: tr! { "zh-Hans" => "丰满", "zh-Hant" => "豐滿", "en" => "Full", "ja" => "豊満", "ko" => "풍만" }, font_size: 12, lines: 1) }
                             => app.host3d_anime_pose_set_bust_preset("full")
                     } else {
-                        Button(id: ap_bp_full_off, label: tr! { "zh-Hans" => "丰满", "zh-Hant" => "豐滿", "en" => "Full", "ja" => "豊満", "ko" => "풍만" }, width: fill, variant: sharp_toggle_off)
+                        Button(id: ap_bp_full_off, label: tr! { "zh-Hans" => "丰满", "zh-Hant" => "豐滿", "en" => "Full", "ja" => "豊満", "ko" => "풍만" }, width: fill, variant: sharp_toggle_off) { Text(content: tr! { "zh-Hans" => "丰满", "zh-Hant" => "豐滿", "en" => "Full", "ja" => "豊満", "ko" => "풍만" }, font_size: 12, lines: 1) }
                             => app.host3d_anime_pose_set_bust_preset("full")
                     }
                     if app.anime_pose.bust_preset == "voluptuous" {
-                        Button(id: ap_bp_vol_on, label: tr! { "zh-Hans" => "夸张巨乳", "zh-Hant" => "誇張巨乳", "en" => "Voluptuous", "ja" => "グラマー", "ko" => "글래머" }, width: fill, variant: sharp_toggle_on)
+                        Button(id: ap_bp_vol_on, label: tr! { "zh-Hans" => "夸张巨乳", "zh-Hant" => "誇張巨乳", "en" => "Voluptuous", "ja" => "グラマー", "ko" => "글래머" }, width: fill, variant: sharp_toggle_on) { Text(content: tr! { "zh-Hans" => "夸张巨乳", "zh-Hant" => "誇張巨乳", "en" => "Voluptuous", "ja" => "グラマー", "ko" => "글래머" }, font_size: 12, lines: 1) }
                             => app.host3d_anime_pose_set_bust_preset("voluptuous")
                     } else {
-                        Button(id: ap_bp_vol_off, label: tr! { "zh-Hans" => "夸张巨乳", "zh-Hant" => "誇張巨乳", "en" => "Voluptuous", "ja" => "グラマー", "ko" => "글래머" }, width: fill, variant: sharp_toggle_off)
+                        Button(id: ap_bp_vol_off, label: tr! { "zh-Hans" => "夸张巨乳", "zh-Hant" => "誇張巨乳", "en" => "Voluptuous", "ja" => "グラマー", "ko" => "글래머" }, width: fill, variant: sharp_toggle_off) { Text(content: tr! { "zh-Hans" => "夸张巨乳", "zh-Hant" => "誇張巨乳", "en" => "Voluptuous", "ja" => "グラマー", "ko" => "글래머" }, font_size: 12, lines: 1) }
                             => app.host3d_anime_pose_set_bust_preset("voluptuous")
                     }
                 }
@@ -1514,24 +1571,24 @@ fn anime_pose_hands_panel(app: misarin::Client, #[session] draft: StudioDraft) -
             // 左右手控制目标切换
             Row(gap: 4, align: center) {
                 if draft.anime_pose_hand_target == AnimePoseHandTarget::Both {
-                    Button(id: ap_ht_both_on, label: tr! { "zh-Hans" => "同步双手", "zh-Hant" => "同步雙手", "en" => "Both", "ja" => "両手同期", "ko" => "양손" }, width: fill, variant: sharp_toggle_on)
+                    Button(id: ap_ht_both_on, label: tr! { "zh-Hans" => "同步双手", "zh-Hant" => "同步雙手", "en" => "Both", "ja" => "両手同期", "ko" => "양손" }, width: fill, variant: sharp_toggle_on) { Text(content: tr! { "zh-Hans" => "同步双手", "zh-Hant" => "同步雙手", "en" => "Both", "ja" => "両手同期", "ko" => "양손" }, font_size: 12, lines: 1) }
                         => draft.anime_pose_hand_target.set(AnimePoseHandTarget::Both)
                 } else {
-                    Button(id: ap_ht_both_off, label: tr! { "zh-Hans" => "同步双手", "zh-Hant" => "同步雙手", "en" => "Both", "ja" => "両手同期", "ko" => "양손" }, width: fill, variant: sharp_toggle_off)
+                    Button(id: ap_ht_both_off, label: tr! { "zh-Hans" => "同步双手", "zh-Hant" => "同步雙手", "en" => "Both", "ja" => "両手同期", "ko" => "양손" }, width: fill, variant: sharp_toggle_off) { Text(content: tr! { "zh-Hans" => "同步双手", "zh-Hant" => "同步雙手", "en" => "Both", "ja" => "両手同期", "ko" => "양손" }, font_size: 12, lines: 1) }
                         => draft.anime_pose_hand_target.set(AnimePoseHandTarget::Both)
                 }
                 if draft.anime_pose_hand_target == AnimePoseHandTarget::Left {
-                    Button(id: ap_ht_l_on, label: tr! { "zh-Hans" => "左手", "zh-Hant" => "左手", "en" => "Left", "ja" => "左手", "ko" => "왼손" }, width: fill, variant: sharp_toggle_on)
+                    Button(id: ap_ht_l_on, label: tr! { "zh-Hans" => "左手", "zh-Hant" => "左手", "en" => "Left", "ja" => "左手", "ko" => "왼손" }, width: fill, variant: sharp_toggle_on) { Text(content: tr! { "zh-Hans" => "左手", "zh-Hant" => "左手", "en" => "Left", "ja" => "左手", "ko" => "왼손" }, font_size: 12, lines: 1) }
                         => draft.anime_pose_hand_target.set(AnimePoseHandTarget::Left)
                 } else {
-                    Button(id: ap_ht_l_off, label: tr! { "zh-Hans" => "左手", "zh-Hant" => "左手", "en" => "Left", "ja" => "左手", "ko" => "왼손" }, width: fill, variant: sharp_toggle_off)
+                    Button(id: ap_ht_l_off, label: tr! { "zh-Hans" => "左手", "zh-Hant" => "左手", "en" => "Left", "ja" => "左手", "ko" => "왼손" }, width: fill, variant: sharp_toggle_off) { Text(content: tr! { "zh-Hans" => "左手", "zh-Hant" => "左手", "en" => "Left", "ja" => "左手", "ko" => "왼손" }, font_size: 12, lines: 1) }
                         => draft.anime_pose_hand_target.set(AnimePoseHandTarget::Left)
                 }
                 if draft.anime_pose_hand_target == AnimePoseHandTarget::Right {
-                    Button(id: ap_ht_r_on, label: tr! { "zh-Hans" => "右手", "zh-Hant" => "右手", "en" => "Right", "ja" => "右手", "ko" => "오른손" }, width: fill, variant: sharp_toggle_on)
+                    Button(id: ap_ht_r_on, label: tr! { "zh-Hans" => "右手", "zh-Hant" => "右手", "en" => "Right", "ja" => "右手", "ko" => "오른손" }, width: fill, variant: sharp_toggle_on) { Text(content: tr! { "zh-Hans" => "右手", "zh-Hant" => "右手", "en" => "Right", "ja" => "右手", "ko" => "오른손" }, font_size: 12, lines: 1) }
                         => draft.anime_pose_hand_target.set(AnimePoseHandTarget::Right)
                 } else {
-                    Button(id: ap_ht_r_off, label: tr! { "zh-Hans" => "右手", "zh-Hant" => "右手", "en" => "Right", "ja" => "右手", "ko" => "오른손" }, width: fill, variant: sharp_toggle_off)
+                    Button(id: ap_ht_r_off, label: tr! { "zh-Hans" => "右手", "zh-Hant" => "右手", "en" => "Right", "ja" => "右手", "ko" => "오른손" }, width: fill, variant: sharp_toggle_off) { Text(content: tr! { "zh-Hans" => "右手", "zh-Hant" => "右手", "en" => "Right", "ja" => "右手", "ko" => "오른손" }, font_size: 12, lines: 1) }
                         => draft.anime_pose_hand_target.set(AnimePoseHandTarget::Right)
                 }
             }
@@ -1553,81 +1610,81 @@ fn anime_pose_hand_controls_both(app: misarin::Client) -> impl View {
             Column(gap: 4) {
                 Row(gap: 4, align: center) {
                     if app.anime_pose.left_hand.preset_id == "relax" && app.anime_pose.right_hand.preset_id == "relax" {
-                        Button(id: ap_hpb_relax_on, label: tr! { "zh-Hans" => "自然放松", "zh-Hant" => "自然放鬆", "en" => "Relaxed", "ja" => "リラックス", "ko" => "자연스럽게" }, width: fill, variant: sharp_toggle_on)
+                        Button(id: ap_hpb_relax_on, label: tr! { "zh-Hans" => "自然放松", "zh-Hant" => "自然放鬆", "en" => "Relaxed", "ja" => "リラックス", "ko" => "자연스럽게" }, width: fill, variant: sharp_toggle_on) { Text(content: tr! { "zh-Hans" => "自然放松", "zh-Hant" => "自然放鬆", "en" => "Relaxed", "ja" => "リラックス", "ko" => "자연스럽게" }, font_size: 12, lines: 1) }
                             => app.host3d_anime_pose_set_hand_preset("both", "relax")
                     } else {
-                        Button(id: ap_hpb_relax_off, label: tr! { "zh-Hans" => "自然放松", "zh-Hant" => "自然放鬆", "en" => "Relaxed", "ja" => "リラックス", "ko" => "자연스럽게" }, width: fill, variant: sharp_toggle_off)
+                        Button(id: ap_hpb_relax_off, label: tr! { "zh-Hans" => "自然放松", "zh-Hant" => "自然放鬆", "en" => "Relaxed", "ja" => "リラックス", "ko" => "자연스럽게" }, width: fill, variant: sharp_toggle_off) { Text(content: tr! { "zh-Hans" => "自然放松", "zh-Hant" => "自然放鬆", "en" => "Relaxed", "ja" => "リラックス", "ko" => "자연스럽게" }, font_size: 12, lines: 1) }
                             => app.host3d_anime_pose_set_hand_preset("both", "relax")
                     }
                     if app.anime_pose.left_hand.preset_id == "open" && app.anime_pose.right_hand.preset_id == "open" {
-                        Button(id: ap_hpb_open_on, label: tr! { "zh-Hans" => "五指张开", "zh-Hant" => "五指張開", "en" => "Open", "ja" => "パー", "ko" => "활짝 펴기" }, width: fill, variant: sharp_toggle_on)
+                        Button(id: ap_hpb_open_on, label: tr! { "zh-Hans" => "五指张开", "zh-Hant" => "五指張開", "en" => "Open", "ja" => "パー", "ko" => "활짝 펴기" }, width: fill, variant: sharp_toggle_on) { Text(content: tr! { "zh-Hans" => "五指张开", "zh-Hant" => "五指張開", "en" => "Open", "ja" => "パー", "ko" => "활짝 펴기" }, font_size: 12, lines: 1) }
                             => app.host3d_anime_pose_set_hand_preset("both", "open")
                     } else {
-                        Button(id: ap_hpb_open_off, label: tr! { "zh-Hans" => "五指张开", "zh-Hant" => "五指張開", "en" => "Open", "ja" => "パー", "ko" => "활짝 펴기" }, width: fill, variant: sharp_toggle_off)
+                        Button(id: ap_hpb_open_off, label: tr! { "zh-Hans" => "五指张开", "zh-Hant" => "五指張開", "en" => "Open", "ja" => "パー", "ko" => "활짝 펴기" }, width: fill, variant: sharp_toggle_off) { Text(content: tr! { "zh-Hans" => "五指张开", "zh-Hant" => "五指張開", "en" => "Open", "ja" => "パー", "ko" => "활짝 펴기" }, font_size: 12, lines: 1) }
                             => app.host3d_anime_pose_set_hand_preset("both", "open")
                     }
                 }
                 Row(gap: 4, align: center) {
                     if app.anime_pose.left_hand.preset_id == "fist" && app.anime_pose.right_hand.preset_id == "fist" {
-                        Button(id: ap_hpb_fist_on, label: tr! { "zh-Hans" => "紧握拳头", "zh-Hant" => "緊握拳頭", "en" => "Fist", "ja" => "グー", "ko" => "주먹" }, width: fill, variant: sharp_toggle_on)
+                        Button(id: ap_hpb_fist_on, label: tr! { "zh-Hans" => "紧握拳头", "zh-Hant" => "緊握拳頭", "en" => "Fist", "ja" => "グー", "ko" => "주먹" }, width: fill, variant: sharp_toggle_on) { Text(content: tr! { "zh-Hans" => "紧握拳头", "zh-Hant" => "緊握拳頭", "en" => "Fist", "ja" => "グー", "ko" => "주먹" }, font_size: 12, lines: 1) }
                             => app.host3d_anime_pose_set_hand_preset("both", "fist")
                     } else {
-                        Button(id: ap_hpb_fist_off, label: tr! { "zh-Hans" => "紧握拳头", "zh-Hant" => "緊握拳頭", "en" => "Fist", "ja" => "グー", "ko" => "주먹" }, width: fill, variant: sharp_toggle_off)
+                        Button(id: ap_hpb_fist_off, label: tr! { "zh-Hans" => "紧握拳头", "zh-Hant" => "緊握拳頭", "en" => "Fist", "ja" => "グー", "ko" => "주먹" }, width: fill, variant: sharp_toggle_off) { Text(content: tr! { "zh-Hans" => "紧握拳头", "zh-Hant" => "緊握拳頭", "en" => "Fist", "ja" => "グー", "ko" => "주먹" }, font_size: 12, lines: 1) }
                             => app.host3d_anime_pose_set_hand_preset("both", "fist")
                     }
                     if app.anime_pose.left_hand.preset_id == "peace" && app.anime_pose.right_hand.preset_id == "peace" {
-                        Button(id: ap_hpb_peace_on, label: tr! { "zh-Hans" => "剪刀手", "zh-Hant" => "剪刀手", "en" => "Peace", "ja" => "ピース", "ko" => "브이" }, width: fill, variant: sharp_toggle_on)
+                        Button(id: ap_hpb_peace_on, label: tr! { "zh-Hans" => "剪刀手", "zh-Hant" => "剪刀手", "en" => "Peace", "ja" => "ピース", "ko" => "브이" }, width: fill, variant: sharp_toggle_on) { Text(content: tr! { "zh-Hans" => "剪刀手", "zh-Hant" => "剪刀手", "en" => "Peace", "ja" => "ピース", "ko" => "브이" }, font_size: 12, lines: 1) }
                             => app.host3d_anime_pose_set_hand_preset("both", "peace")
                     } else {
-                        Button(id: ap_hpb_peace_off, label: tr! { "zh-Hans" => "剪刀手", "zh-Hant" => "剪刀手", "en" => "Peace", "ja" => "ピース", "ko" => "브이" }, width: fill, variant: sharp_toggle_off)
+                        Button(id: ap_hpb_peace_off, label: tr! { "zh-Hans" => "剪刀手", "zh-Hant" => "剪刀手", "en" => "Peace", "ja" => "ピース", "ko" => "브이" }, width: fill, variant: sharp_toggle_off) { Text(content: tr! { "zh-Hans" => "剪刀手", "zh-Hant" => "剪刀手", "en" => "Peace", "ja" => "ピース", "ko" => "브이" }, font_size: 12, lines: 1) }
                             => app.host3d_anime_pose_set_hand_preset("both", "peace")
                     }
                 }
                 Row(gap: 4, align: center) {
                     if app.anime_pose.left_hand.preset_id == "point" && app.anime_pose.right_hand.preset_id == "point" {
-                        Button(id: ap_hpb_point_on, label: tr! { "zh-Hans" => "食指指向", "zh-Hant" => "食指指向", "en" => "Point", "ja" => "指差し", "ko" => "가리키기" }, width: fill, variant: sharp_toggle_on)
+                        Button(id: ap_hpb_point_on, label: tr! { "zh-Hans" => "食指指向", "zh-Hant" => "食指指向", "en" => "Point", "ja" => "指差し", "ko" => "가리키기" }, width: fill, variant: sharp_toggle_on) { Text(content: tr! { "zh-Hans" => "食指指向", "zh-Hant" => "食指指向", "en" => "Point", "ja" => "指差し", "ko" => "가리키기" }, font_size: 12, lines: 1) }
                             => app.host3d_anime_pose_set_hand_preset("both", "point")
                     } else {
-                        Button(id: ap_hpb_point_off, label: tr! { "zh-Hans" => "食指指向", "zh-Hant" => "食指指向", "en" => "Point", "ja" => "指差し", "ko" => "가리키기" }, width: fill, variant: sharp_toggle_off)
+                        Button(id: ap_hpb_point_off, label: tr! { "zh-Hans" => "食指指向", "zh-Hant" => "食指指向", "en" => "Point", "ja" => "指差し", "ko" => "가리키기" }, width: fill, variant: sharp_toggle_off) { Text(content: tr! { "zh-Hans" => "食指指向", "zh-Hant" => "食指指向", "en" => "Point", "ja" => "指差し", "ko" => "가리키기" }, font_size: 12, lines: 1) }
                             => app.host3d_anime_pose_set_hand_preset("both", "point")
                     }
                     if app.anime_pose.left_hand.preset_id == "hold" && app.anime_pose.right_hand.preset_id == "hold" {
-                        Button(id: ap_hpb_hold_on, label: tr! { "zh-Hans" => "轻握道具", "zh-Hant" => "輕握道具", "en" => "Hold", "ja" => "持ち手", "ko" => "쥐기" }, width: fill, variant: sharp_toggle_on)
+                        Button(id: ap_hpb_hold_on, label: tr! { "zh-Hans" => "轻握道具", "zh-Hant" => "輕握道具", "en" => "Hold", "ja" => "持ち手", "ko" => "쥐기" }, width: fill, variant: sharp_toggle_on) { Text(content: tr! { "zh-Hans" => "轻握道具", "zh-Hant" => "輕握道具", "en" => "Hold", "ja" => "持ち手", "ko" => "쥐기" }, font_size: 12, lines: 1) }
                             => app.host3d_anime_pose_set_hand_preset("both", "hold")
                     } else {
-                        Button(id: ap_hpb_hold_off, label: tr! { "zh-Hans" => "轻握道具", "zh-Hant" => "輕握道具", "en" => "Hold", "ja" => "持ち手", "ko" => "쥐기" }, width: fill, variant: sharp_toggle_off)
+                        Button(id: ap_hpb_hold_off, label: tr! { "zh-Hans" => "轻握道具", "zh-Hant" => "輕握道具", "en" => "Hold", "ja" => "持ち手", "ko" => "쥐기" }, width: fill, variant: sharp_toggle_off) { Text(content: tr! { "zh-Hans" => "轻握道具", "zh-Hant" => "輕握道具", "en" => "Hold", "ja" => "持ち手", "ko" => "쥐기" }, font_size: 12, lines: 1) }
                             => app.host3d_anime_pose_set_hand_preset("both", "hold")
                     }
                 }
                 Row(gap: 4, align: center) {
                     if app.anime_pose.left_hand.preset_id == "ok" && app.anime_pose.right_hand.preset_id == "ok" {
-                        Button(id: ap_hpb_ok_on, label: tr! { "zh-Hans" => "OK 捏持", "zh-Hant" => "OK 捏持", "en" => "OK", "ja" => "OK", "ko" => "OK" }, width: fill, variant: sharp_toggle_on)
+                        Button(id: ap_hpb_ok_on, label: tr! { "zh-Hans" => "OK 捏持", "zh-Hant" => "OK 捏持", "en" => "OK", "ja" => "OK", "ko" => "OK" }, width: fill, variant: sharp_toggle_on) { Text(content: tr! { "zh-Hans" => "OK 捏持", "zh-Hant" => "OK 捏持", "en" => "OK", "ja" => "OK", "ko" => "OK" }, font_size: 12, lines: 1) }
                             => app.host3d_anime_pose_set_hand_preset("both", "ok")
                     } else {
-                        Button(id: ap_hpb_ok_off, label: tr! { "zh-Hans" => "OK 捏持", "zh-Hant" => "OK 捏持", "en" => "OK", "ja" => "OK", "ko" => "OK" }, width: fill, variant: sharp_toggle_off)
+                        Button(id: ap_hpb_ok_off, label: tr! { "zh-Hans" => "OK 捏持", "zh-Hant" => "OK 捏持", "en" => "OK", "ja" => "OK", "ko" => "OK" }, width: fill, variant: sharp_toggle_off) { Text(content: tr! { "zh-Hans" => "OK 捏持", "zh-Hant" => "OK 捏持", "en" => "OK", "ja" => "OK", "ko" => "OK" }, font_size: 12, lines: 1) }
                             => app.host3d_anime_pose_set_hand_preset("both", "ok")
                     }
                     if app.anime_pose.left_hand.preset_id == "thumbs_up" && app.anime_pose.right_hand.preset_id == "thumbs_up" {
-                        Button(id: ap_hpb_tu_on, label: tr! { "zh-Hans" => "竖大拇指", "zh-Hant" => "豎大拇指", "en" => "Thumbs Up", "ja" => "いいね", "ko" => "엄지척" }, width: fill, variant: sharp_toggle_on)
+                        Button(id: ap_hpb_tu_on, label: tr! { "zh-Hans" => "竖大拇指", "zh-Hant" => "豎大拇指", "en" => "Thumbs Up", "ja" => "いいね", "ko" => "엄지척" }, width: fill, variant: sharp_toggle_on) { Text(content: tr! { "zh-Hans" => "竖大拇指", "zh-Hant" => "豎大拇指", "en" => "Thumbs Up", "ja" => "いいね", "ko" => "엄지척" }, font_size: 12, lines: 1) }
                             => app.host3d_anime_pose_set_hand_preset("both", "thumbs_up")
                     } else {
-                        Button(id: ap_hpb_tu_off, label: tr! { "zh-Hans" => "竖大拇指", "zh-Hant" => "豎大拇指", "en" => "Thumbs Up", "ja" => "いいね", "ko" => "엄지척" }, width: fill, variant: sharp_toggle_off)
+                        Button(id: ap_hpb_tu_off, label: tr! { "zh-Hans" => "竖大拇指", "zh-Hant" => "豎大拇指", "en" => "Thumbs Up", "ja" => "いいね", "ko" => "엄지척" }, width: fill, variant: sharp_toggle_off) { Text(content: tr! { "zh-Hans" => "竖大拇指", "zh-Hant" => "豎大拇指", "en" => "Thumbs Up", "ja" => "いいね", "ko" => "엄지척" }, font_size: 12, lines: 1) }
                             => app.host3d_anime_pose_set_hand_preset("both", "thumbs_up")
                     }
                 }
                 Row(gap: 4, align: center) {
                     if app.anime_pose.left_hand.preset_id == "flat" && app.anime_pose.right_hand.preset_id == "flat" {
-                        Button(id: ap_hpb_flat_on, label: tr! { "zh-Hans" => "并拢手刀", "zh-Hant" => "併攏手刀", "en" => "Flat", "ja" => "手刀", "ko" => "모으기" }, width: fill, variant: sharp_toggle_on)
+                        Button(id: ap_hpb_flat_on, label: tr! { "zh-Hans" => "并拢手刀", "zh-Hant" => "併攏手刀", "en" => "Flat", "ja" => "手刀", "ko" => "모으기" }, width: fill, variant: sharp_toggle_on) { Text(content: tr! { "zh-Hans" => "并拢手刀", "zh-Hant" => "併攏手刀", "en" => "Flat", "ja" => "手刀", "ko" => "모으기" }, font_size: 12, lines: 1) }
                             => app.host3d_anime_pose_set_hand_preset("both", "flat")
                     } else {
-                        Button(id: ap_hpb_flat_off, label: tr! { "zh-Hans" => "并拢手刀", "zh-Hant" => "併攏手刀", "en" => "Flat", "ja" => "手刀", "ko" => "모으기" }, width: fill, variant: sharp_toggle_off)
+                        Button(id: ap_hpb_flat_off, label: tr! { "zh-Hans" => "并拢手刀", "zh-Hant" => "併攏手刀", "en" => "Flat", "ja" => "手刀", "ko" => "모으기" }, width: fill, variant: sharp_toggle_off) { Text(content: tr! { "zh-Hans" => "并拢手刀", "zh-Hant" => "併攏手刀", "en" => "Flat", "ja" => "手刀", "ko" => "모으기" }, font_size: 12, lines: 1) }
                             => app.host3d_anime_pose_set_hand_preset("both", "flat")
                     }
                     if app.anime_pose.left_hand.preset_id == "cute_paw" && app.anime_pose.right_hand.preset_id == "cute_paw" {
-                        Button(id: ap_hpb_paw_on, label: tr! { "zh-Hans" => "轻勾手势", "zh-Hant" => "輕勾手勢", "en" => "Soft Curl", "ja" => "軽カール", "ko" => "살짝 굽힘" }, width: fill, variant: sharp_toggle_on)
+                        Button(id: ap_hpb_paw_on, label: tr! { "zh-Hans" => "轻勾手势", "zh-Hant" => "輕勾手勢", "en" => "Soft Curl", "ja" => "軽カール", "ko" => "살짝 굽힘" }, width: fill, variant: sharp_toggle_on) { Text(content: tr! { "zh-Hans" => "轻勾手势", "zh-Hant" => "輕勾手勢", "en" => "Soft Curl", "ja" => "軽カール", "ko" => "살짝 굽힘" }, font_size: 12, lines: 1) }
                             => app.host3d_anime_pose_set_hand_preset("both", "cute_paw")
                     } else {
-                        Button(id: ap_hpb_paw_off, label: tr! { "zh-Hans" => "轻勾手势", "zh-Hant" => "輕勾手勢", "en" => "Soft Curl", "ja" => "軽カール", "ko" => "살짝 굽힘" }, width: fill, variant: sharp_toggle_off)
+                        Button(id: ap_hpb_paw_off, label: tr! { "zh-Hans" => "轻勾手势", "zh-Hant" => "輕勾手勢", "en" => "Soft Curl", "ja" => "軽カール", "ko" => "살짝 굽힘" }, width: fill, variant: sharp_toggle_off) { Text(content: tr! { "zh-Hans" => "轻勾手势", "zh-Hant" => "輕勾手勢", "en" => "Soft Curl", "ja" => "軽カール", "ko" => "살짝 굽힘" }, font_size: 12, lines: 1) }
                             => app.host3d_anime_pose_set_hand_preset("both", "cute_paw")
                     }
                 }
@@ -1704,81 +1761,81 @@ fn anime_pose_hand_controls_left(app: misarin::Client) -> impl View {
             Column(gap: 4) {
                 Row(gap: 4, align: center) {
                     if app.anime_pose.left_hand.preset_id == "relax" {
-                        Button(id: ap_hpl_relax_on, label: tr! { "zh-Hans" => "自然放松", "zh-Hant" => "自然放鬆", "en" => "Relaxed", "ja" => "リラックス", "ko" => "자연스럽게" }, width: fill, variant: sharp_toggle_on)
+                        Button(id: ap_hpl_relax_on, label: tr! { "zh-Hans" => "自然放松", "zh-Hant" => "自然放鬆", "en" => "Relaxed", "ja" => "リラックス", "ko" => "자연스럽게" }, width: fill, variant: sharp_toggle_on) { Text(content: tr! { "zh-Hans" => "自然放松", "zh-Hant" => "自然放鬆", "en" => "Relaxed", "ja" => "リラックス", "ko" => "자연스럽게" }, font_size: 12, lines: 1) }
                             => app.host3d_anime_pose_set_hand_preset("left", "relax")
                     } else {
-                        Button(id: ap_hpl_relax_off, label: tr! { "zh-Hans" => "自然放松", "zh-Hant" => "自然放鬆", "en" => "Relaxed", "ja" => "リラックス", "ko" => "자연스럽게" }, width: fill, variant: sharp_toggle_off)
+                        Button(id: ap_hpl_relax_off, label: tr! { "zh-Hans" => "自然放松", "zh-Hant" => "自然放鬆", "en" => "Relaxed", "ja" => "リラックス", "ko" => "자연스럽게" }, width: fill, variant: sharp_toggle_off) { Text(content: tr! { "zh-Hans" => "自然放松", "zh-Hant" => "自然放鬆", "en" => "Relaxed", "ja" => "リラックス", "ko" => "자연스럽게" }, font_size: 12, lines: 1) }
                             => app.host3d_anime_pose_set_hand_preset("left", "relax")
                     }
                     if app.anime_pose.left_hand.preset_id == "open" {
-                        Button(id: ap_hpl_open_on, label: tr! { "zh-Hans" => "五指张开", "zh-Hant" => "五指張開", "en" => "Open", "ja" => "パー", "ko" => "활짝 펴기" }, width: fill, variant: sharp_toggle_on)
+                        Button(id: ap_hpl_open_on, label: tr! { "zh-Hans" => "五指张开", "zh-Hant" => "五指張開", "en" => "Open", "ja" => "パー", "ko" => "활짝 펴기" }, width: fill, variant: sharp_toggle_on) { Text(content: tr! { "zh-Hans" => "五指张开", "zh-Hant" => "五指張開", "en" => "Open", "ja" => "パー", "ko" => "활짝 펴기" }, font_size: 12, lines: 1) }
                             => app.host3d_anime_pose_set_hand_preset("left", "open")
                     } else {
-                        Button(id: ap_hpl_open_off, label: tr! { "zh-Hans" => "五指张开", "zh-Hant" => "五指張開", "en" => "Open", "ja" => "パー", "ko" => "활짝 펴기" }, width: fill, variant: sharp_toggle_off)
+                        Button(id: ap_hpl_open_off, label: tr! { "zh-Hans" => "五指张开", "zh-Hant" => "五指張開", "en" => "Open", "ja" => "パー", "ko" => "활짝 펴기" }, width: fill, variant: sharp_toggle_off) { Text(content: tr! { "zh-Hans" => "五指张开", "zh-Hant" => "五指張開", "en" => "Open", "ja" => "パー", "ko" => "활짝 펴기" }, font_size: 12, lines: 1) }
                             => app.host3d_anime_pose_set_hand_preset("left", "open")
                     }
                 }
                 Row(gap: 4, align: center) {
                     if app.anime_pose.left_hand.preset_id == "fist" {
-                        Button(id: ap_hpl_fist_on, label: tr! { "zh-Hans" => "紧握拳头", "zh-Hant" => "緊握拳頭", "en" => "Fist", "ja" => "グー", "ko" => "주먹" }, width: fill, variant: sharp_toggle_on)
+                        Button(id: ap_hpl_fist_on, label: tr! { "zh-Hans" => "紧握拳头", "zh-Hant" => "緊握拳頭", "en" => "Fist", "ja" => "グー", "ko" => "주먹" }, width: fill, variant: sharp_toggle_on) { Text(content: tr! { "zh-Hans" => "紧握拳头", "zh-Hant" => "緊握拳頭", "en" => "Fist", "ja" => "グー", "ko" => "주먹" }, font_size: 12, lines: 1) }
                             => app.host3d_anime_pose_set_hand_preset("left", "fist")
                     } else {
-                        Button(id: ap_hpl_fist_off, label: tr! { "zh-Hans" => "紧握拳头", "zh-Hant" => "緊握拳頭", "en" => "Fist", "ja" => "グー", "ko" => "주먹" }, width: fill, variant: sharp_toggle_off)
+                        Button(id: ap_hpl_fist_off, label: tr! { "zh-Hans" => "紧握拳头", "zh-Hant" => "緊握拳頭", "en" => "Fist", "ja" => "グー", "ko" => "주먹" }, width: fill, variant: sharp_toggle_off) { Text(content: tr! { "zh-Hans" => "紧握拳头", "zh-Hant" => "緊握拳頭", "en" => "Fist", "ja" => "グー", "ko" => "주먹" }, font_size: 12, lines: 1) }
                             => app.host3d_anime_pose_set_hand_preset("left", "fist")
                     }
                     if app.anime_pose.left_hand.preset_id == "peace" {
-                        Button(id: ap_hpl_peace_on, label: tr! { "zh-Hans" => "剪刀手", "zh-Hant" => "剪刀手", "en" => "Peace", "ja" => "ピース", "ko" => "브이" }, width: fill, variant: sharp_toggle_on)
+                        Button(id: ap_hpl_peace_on, label: tr! { "zh-Hans" => "剪刀手", "zh-Hant" => "剪刀手", "en" => "Peace", "ja" => "ピース", "ko" => "브이" }, width: fill, variant: sharp_toggle_on) { Text(content: tr! { "zh-Hans" => "剪刀手", "zh-Hant" => "剪刀手", "en" => "Peace", "ja" => "ピース", "ko" => "브이" }, font_size: 12, lines: 1) }
                             => app.host3d_anime_pose_set_hand_preset("left", "peace")
                     } else {
-                        Button(id: ap_hpl_peace_off, label: tr! { "zh-Hans" => "剪刀手", "zh-Hant" => "剪刀手", "en" => "Peace", "ja" => "ピース", "ko" => "브이" }, width: fill, variant: sharp_toggle_off)
+                        Button(id: ap_hpl_peace_off, label: tr! { "zh-Hans" => "剪刀手", "zh-Hant" => "剪刀手", "en" => "Peace", "ja" => "ピース", "ko" => "브이" }, width: fill, variant: sharp_toggle_off) { Text(content: tr! { "zh-Hans" => "剪刀手", "zh-Hant" => "剪刀手", "en" => "Peace", "ja" => "ピース", "ko" => "브이" }, font_size: 12, lines: 1) }
                             => app.host3d_anime_pose_set_hand_preset("left", "peace")
                     }
                 }
                 Row(gap: 4, align: center) {
                     if app.anime_pose.left_hand.preset_id == "point" {
-                        Button(id: ap_hpl_point_on, label: tr! { "zh-Hans" => "食指指向", "zh-Hant" => "食指指向", "en" => "Point", "ja" => "指差し", "ko" => "가리키기" }, width: fill, variant: sharp_toggle_on)
+                        Button(id: ap_hpl_point_on, label: tr! { "zh-Hans" => "食指指向", "zh-Hant" => "食指指向", "en" => "Point", "ja" => "指差し", "ko" => "가리키기" }, width: fill, variant: sharp_toggle_on) { Text(content: tr! { "zh-Hans" => "食指指向", "zh-Hant" => "食指指向", "en" => "Point", "ja" => "指差し", "ko" => "가리키기" }, font_size: 12, lines: 1) }
                             => app.host3d_anime_pose_set_hand_preset("left", "point")
                     } else {
-                        Button(id: ap_hpl_point_off, label: tr! { "zh-Hans" => "食指指向", "zh-Hant" => "食指指向", "en" => "Point", "ja" => "指差し", "ko" => "가리키기" }, width: fill, variant: sharp_toggle_off)
+                        Button(id: ap_hpl_point_off, label: tr! { "zh-Hans" => "食指指向", "zh-Hant" => "食指指向", "en" => "Point", "ja" => "指差し", "ko" => "가리키기" }, width: fill, variant: sharp_toggle_off) { Text(content: tr! { "zh-Hans" => "食指指向", "zh-Hant" => "食指指向", "en" => "Point", "ja" => "指差し", "ko" => "가리키기" }, font_size: 12, lines: 1) }
                             => app.host3d_anime_pose_set_hand_preset("left", "point")
                     }
                     if app.anime_pose.left_hand.preset_id == "hold" {
-                        Button(id: ap_hpl_hold_on, label: tr! { "zh-Hans" => "轻握道具", "zh-Hant" => "輕握道具", "en" => "Hold", "ja" => "持ち手", "ko" => "쥐기" }, width: fill, variant: sharp_toggle_on)
+                        Button(id: ap_hpl_hold_on, label: tr! { "zh-Hans" => "轻握道具", "zh-Hant" => "輕握道具", "en" => "Hold", "ja" => "持ち手", "ko" => "쥐기" }, width: fill, variant: sharp_toggle_on) { Text(content: tr! { "zh-Hans" => "轻握道具", "zh-Hant" => "輕握道具", "en" => "Hold", "ja" => "持ち手", "ko" => "쥐기" }, font_size: 12, lines: 1) }
                             => app.host3d_anime_pose_set_hand_preset("left", "hold")
                     } else {
-                        Button(id: ap_hpl_hold_off, label: tr! { "zh-Hans" => "轻握道具", "zh-Hant" => "輕握道具", "en" => "Hold", "ja" => "持ち手", "ko" => "쥐기" }, width: fill, variant: sharp_toggle_off)
+                        Button(id: ap_hpl_hold_off, label: tr! { "zh-Hans" => "轻握道具", "zh-Hant" => "輕握道具", "en" => "Hold", "ja" => "持ち手", "ko" => "쥐기" }, width: fill, variant: sharp_toggle_off) { Text(content: tr! { "zh-Hans" => "轻握道具", "zh-Hant" => "輕握道具", "en" => "Hold", "ja" => "持ち手", "ko" => "쥐기" }, font_size: 12, lines: 1) }
                             => app.host3d_anime_pose_set_hand_preset("left", "hold")
                     }
                 }
                 Row(gap: 4, align: center) {
                     if app.anime_pose.left_hand.preset_id == "ok" {
-                        Button(id: ap_hpl_ok_on, label: tr! { "zh-Hans" => "OK 捏持", "zh-Hant" => "OK 捏持", "en" => "OK", "ja" => "OK", "ko" => "OK" }, width: fill, variant: sharp_toggle_on)
+                        Button(id: ap_hpl_ok_on, label: tr! { "zh-Hans" => "OK 捏持", "zh-Hant" => "OK 捏持", "en" => "OK", "ja" => "OK", "ko" => "OK" }, width: fill, variant: sharp_toggle_on) { Text(content: tr! { "zh-Hans" => "OK 捏持", "zh-Hant" => "OK 捏持", "en" => "OK", "ja" => "OK", "ko" => "OK" }, font_size: 12, lines: 1) }
                             => app.host3d_anime_pose_set_hand_preset("left", "ok")
                     } else {
-                        Button(id: ap_hpl_ok_off, label: tr! { "zh-Hans" => "OK 捏持", "zh-Hant" => "OK 捏持", "en" => "OK", "ja" => "OK", "ko" => "OK" }, width: fill, variant: sharp_toggle_off)
+                        Button(id: ap_hpl_ok_off, label: tr! { "zh-Hans" => "OK 捏持", "zh-Hant" => "OK 捏持", "en" => "OK", "ja" => "OK", "ko" => "OK" }, width: fill, variant: sharp_toggle_off) { Text(content: tr! { "zh-Hans" => "OK 捏持", "zh-Hant" => "OK 捏持", "en" => "OK", "ja" => "OK", "ko" => "OK" }, font_size: 12, lines: 1) }
                             => app.host3d_anime_pose_set_hand_preset("left", "ok")
                     }
                     if app.anime_pose.left_hand.preset_id == "thumbs_up" {
-                        Button(id: ap_hpl_tu_on, label: tr! { "zh-Hans" => "竖大拇指", "zh-Hant" => "豎大拇指", "en" => "Thumbs Up", "ja" => "いいね", "ko" => "엄지척" }, width: fill, variant: sharp_toggle_on)
+                        Button(id: ap_hpl_tu_on, label: tr! { "zh-Hans" => "竖大拇指", "zh-Hant" => "豎大拇指", "en" => "Thumbs Up", "ja" => "いいね", "ko" => "엄지척" }, width: fill, variant: sharp_toggle_on) { Text(content: tr! { "zh-Hans" => "竖大拇指", "zh-Hant" => "豎大拇指", "en" => "Thumbs Up", "ja" => "いいね", "ko" => "엄지척" }, font_size: 12, lines: 1) }
                             => app.host3d_anime_pose_set_hand_preset("left", "thumbs_up")
                     } else {
-                        Button(id: ap_hpl_tu_off, label: tr! { "zh-Hans" => "竖大拇指", "zh-Hant" => "豎大拇指", "en" => "Thumbs Up", "ja" => "いいね", "ko" => "엄지척" }, width: fill, variant: sharp_toggle_off)
+                        Button(id: ap_hpl_tu_off, label: tr! { "zh-Hans" => "竖大拇指", "zh-Hant" => "豎大拇指", "en" => "Thumbs Up", "ja" => "いいね", "ko" => "엄지척" }, width: fill, variant: sharp_toggle_off) { Text(content: tr! { "zh-Hans" => "竖大拇指", "zh-Hant" => "豎大拇指", "en" => "Thumbs Up", "ja" => "いいね", "ko" => "엄지척" }, font_size: 12, lines: 1) }
                             => app.host3d_anime_pose_set_hand_preset("left", "thumbs_up")
                     }
                 }
                 Row(gap: 4, align: center) {
                     if app.anime_pose.left_hand.preset_id == "flat" {
-                        Button(id: ap_hpl_flat_on, label: tr! { "zh-Hans" => "并拢手刀", "zh-Hant" => "併攏手刀", "en" => "Flat", "ja" => "手刀", "ko" => "모으기" }, width: fill, variant: sharp_toggle_on)
+                        Button(id: ap_hpl_flat_on, label: tr! { "zh-Hans" => "并拢手刀", "zh-Hant" => "併攏手刀", "en" => "Flat", "ja" => "手刀", "ko" => "모으기" }, width: fill, variant: sharp_toggle_on) { Text(content: tr! { "zh-Hans" => "并拢手刀", "zh-Hant" => "併攏手刀", "en" => "Flat", "ja" => "手刀", "ko" => "모으기" }, font_size: 12, lines: 1) }
                             => app.host3d_anime_pose_set_hand_preset("left", "flat")
                     } else {
-                        Button(id: ap_hpl_flat_off, label: tr! { "zh-Hans" => "并拢手刀", "zh-Hant" => "併攏手刀", "en" => "Flat", "ja" => "手刀", "ko" => "모으기" }, width: fill, variant: sharp_toggle_off)
+                        Button(id: ap_hpl_flat_off, label: tr! { "zh-Hans" => "并拢手刀", "zh-Hant" => "併攏手刀", "en" => "Flat", "ja" => "手刀", "ko" => "모으기" }, width: fill, variant: sharp_toggle_off) { Text(content: tr! { "zh-Hans" => "并拢手刀", "zh-Hant" => "併攏手刀", "en" => "Flat", "ja" => "手刀", "ko" => "모으기" }, font_size: 12, lines: 1) }
                             => app.host3d_anime_pose_set_hand_preset("left", "flat")
                     }
                     if app.anime_pose.left_hand.preset_id == "cute_paw" {
-                        Button(id: ap_hpl_paw_on, label: tr! { "zh-Hans" => "轻勾手势", "zh-Hant" => "輕勾手勢", "en" => "Soft Curl", "ja" => "軽カール", "ko" => "살짝 굽힘" }, width: fill, variant: sharp_toggle_on)
+                        Button(id: ap_hpl_paw_on, label: tr! { "zh-Hans" => "轻勾手势", "zh-Hant" => "輕勾手勢", "en" => "Soft Curl", "ja" => "軽カール", "ko" => "살짝 굽힘" }, width: fill, variant: sharp_toggle_on) { Text(content: tr! { "zh-Hans" => "轻勾手势", "zh-Hant" => "輕勾手勢", "en" => "Soft Curl", "ja" => "軽カール", "ko" => "살짝 굽힘" }, font_size: 12, lines: 1) }
                             => app.host3d_anime_pose_set_hand_preset("left", "cute_paw")
                     } else {
-                        Button(id: ap_hpl_paw_off, label: tr! { "zh-Hans" => "轻勾手势", "zh-Hant" => "輕勾手勢", "en" => "Soft Curl", "ja" => "軽カール", "ko" => "살짝 굽힘" }, width: fill, variant: sharp_toggle_off)
+                        Button(id: ap_hpl_paw_off, label: tr! { "zh-Hans" => "轻勾手势", "zh-Hant" => "輕勾手勢", "en" => "Soft Curl", "ja" => "軽カール", "ko" => "살짝 굽힘" }, width: fill, variant: sharp_toggle_off) { Text(content: tr! { "zh-Hans" => "轻勾手势", "zh-Hant" => "輕勾手勢", "en" => "Soft Curl", "ja" => "軽カール", "ko" => "살짝 굽힘" }, font_size: 12, lines: 1) }
                             => app.host3d_anime_pose_set_hand_preset("left", "cute_paw")
                     }
                 }
@@ -1855,81 +1912,81 @@ fn anime_pose_hand_controls_right(app: misarin::Client) -> impl View {
             Column(gap: 4) {
                 Row(gap: 4, align: center) {
                     if app.anime_pose.right_hand.preset_id == "relax" {
-                        Button(id: ap_hpr_relax_on, label: tr! { "zh-Hans" => "自然放松", "zh-Hant" => "自然放鬆", "en" => "Relaxed", "ja" => "リラックス", "ko" => "자연스럽게" }, width: fill, variant: sharp_toggle_on)
+                        Button(id: ap_hpr_relax_on, label: tr! { "zh-Hans" => "自然放松", "zh-Hant" => "自然放鬆", "en" => "Relaxed", "ja" => "リラックス", "ko" => "자연스럽게" }, width: fill, variant: sharp_toggle_on) { Text(content: tr! { "zh-Hans" => "自然放松", "zh-Hant" => "自然放鬆", "en" => "Relaxed", "ja" => "リラックス", "ko" => "자연스럽게" }, font_size: 12, lines: 1) }
                             => app.host3d_anime_pose_set_hand_preset("right", "relax")
                     } else {
-                        Button(id: ap_hpr_relax_off, label: tr! { "zh-Hans" => "自然放松", "zh-Hant" => "自然放鬆", "en" => "Relaxed", "ja" => "リラックス", "ko" => "자연스럽게" }, width: fill, variant: sharp_toggle_off)
+                        Button(id: ap_hpr_relax_off, label: tr! { "zh-Hans" => "自然放松", "zh-Hant" => "自然放鬆", "en" => "Relaxed", "ja" => "リラックス", "ko" => "자연스럽게" }, width: fill, variant: sharp_toggle_off) { Text(content: tr! { "zh-Hans" => "自然放松", "zh-Hant" => "自然放鬆", "en" => "Relaxed", "ja" => "リラックス", "ko" => "자연스럽게" }, font_size: 12, lines: 1) }
                             => app.host3d_anime_pose_set_hand_preset("right", "relax")
                     }
                     if app.anime_pose.right_hand.preset_id == "open" {
-                        Button(id: ap_hpr_open_on, label: tr! { "zh-Hans" => "五指张开", "zh-Hant" => "五指張開", "en" => "Open", "ja" => "パー", "ko" => "활짝 펴기" }, width: fill, variant: sharp_toggle_on)
+                        Button(id: ap_hpr_open_on, label: tr! { "zh-Hans" => "五指张开", "zh-Hant" => "五指張開", "en" => "Open", "ja" => "パー", "ko" => "활짝 펴기" }, width: fill, variant: sharp_toggle_on) { Text(content: tr! { "zh-Hans" => "五指张开", "zh-Hant" => "五指張開", "en" => "Open", "ja" => "パー", "ko" => "활짝 펴기" }, font_size: 12, lines: 1) }
                             => app.host3d_anime_pose_set_hand_preset("right", "open")
                     } else {
-                        Button(id: ap_hpr_open_off, label: tr! { "zh-Hans" => "五指张开", "zh-Hant" => "五指張開", "en" => "Open", "ja" => "パー", "ko" => "활짝 펴기" }, width: fill, variant: sharp_toggle_off)
+                        Button(id: ap_hpr_open_off, label: tr! { "zh-Hans" => "五指张开", "zh-Hant" => "五指張開", "en" => "Open", "ja" => "パー", "ko" => "활짝 펴기" }, width: fill, variant: sharp_toggle_off) { Text(content: tr! { "zh-Hans" => "五指张开", "zh-Hant" => "五指張開", "en" => "Open", "ja" => "パー", "ko" => "활짝 펴기" }, font_size: 12, lines: 1) }
                             => app.host3d_anime_pose_set_hand_preset("right", "open")
                     }
                 }
                 Row(gap: 4, align: center) {
                     if app.anime_pose.right_hand.preset_id == "fist" {
-                        Button(id: ap_hpr_fist_on, label: tr! { "zh-Hans" => "紧握拳头", "zh-Hant" => "緊握拳頭", "en" => "Fist", "ja" => "グー", "ko" => "주먹" }, width: fill, variant: sharp_toggle_on)
+                        Button(id: ap_hpr_fist_on, label: tr! { "zh-Hans" => "紧握拳头", "zh-Hant" => "緊握拳頭", "en" => "Fist", "ja" => "グー", "ko" => "주먹" }, width: fill, variant: sharp_toggle_on) { Text(content: tr! { "zh-Hans" => "紧握拳头", "zh-Hant" => "緊握拳頭", "en" => "Fist", "ja" => "グー", "ko" => "주먹" }, font_size: 12, lines: 1) }
                             => app.host3d_anime_pose_set_hand_preset("right", "fist")
                     } else {
-                        Button(id: ap_hpr_fist_off, label: tr! { "zh-Hans" => "紧握拳头", "zh-Hant" => "緊握拳頭", "en" => "Fist", "ja" => "グー", "ko" => "주먹" }, width: fill, variant: sharp_toggle_off)
+                        Button(id: ap_hpr_fist_off, label: tr! { "zh-Hans" => "紧握拳头", "zh-Hant" => "緊握拳頭", "en" => "Fist", "ja" => "グー", "ko" => "주먹" }, width: fill, variant: sharp_toggle_off) { Text(content: tr! { "zh-Hans" => "紧握拳头", "zh-Hant" => "緊握拳頭", "en" => "Fist", "ja" => "グー", "ko" => "주먹" }, font_size: 12, lines: 1) }
                             => app.host3d_anime_pose_set_hand_preset("right", "fist")
                     }
                     if app.anime_pose.right_hand.preset_id == "peace" {
-                        Button(id: ap_hpr_peace_on, label: tr! { "zh-Hans" => "剪刀手", "zh-Hant" => "剪刀手", "en" => "Peace", "ja" => "ピース", "ko" => "브이" }, width: fill, variant: sharp_toggle_on)
+                        Button(id: ap_hpr_peace_on, label: tr! { "zh-Hans" => "剪刀手", "zh-Hant" => "剪刀手", "en" => "Peace", "ja" => "ピース", "ko" => "브이" }, width: fill, variant: sharp_toggle_on) { Text(content: tr! { "zh-Hans" => "剪刀手", "zh-Hant" => "剪刀手", "en" => "Peace", "ja" => "ピース", "ko" => "브이" }, font_size: 12, lines: 1) }
                             => app.host3d_anime_pose_set_hand_preset("right", "peace")
                     } else {
-                        Button(id: ap_hpr_peace_off, label: tr! { "zh-Hans" => "剪刀手", "zh-Hant" => "剪刀手", "en" => "Peace", "ja" => "ピース", "ko" => "브이" }, width: fill, variant: sharp_toggle_off)
+                        Button(id: ap_hpr_peace_off, label: tr! { "zh-Hans" => "剪刀手", "zh-Hant" => "剪刀手", "en" => "Peace", "ja" => "ピース", "ko" => "브이" }, width: fill, variant: sharp_toggle_off) { Text(content: tr! { "zh-Hans" => "剪刀手", "zh-Hant" => "剪刀手", "en" => "Peace", "ja" => "ピース", "ko" => "브이" }, font_size: 12, lines: 1) }
                             => app.host3d_anime_pose_set_hand_preset("right", "peace")
                     }
                 }
                 Row(gap: 4, align: center) {
                     if app.anime_pose.right_hand.preset_id == "point" {
-                        Button(id: ap_hpr_point_on, label: tr! { "zh-Hans" => "食指指向", "zh-Hant" => "食指指向", "en" => "Point", "ja" => "指差し", "ko" => "가리키기" }, width: fill, variant: sharp_toggle_on)
+                        Button(id: ap_hpr_point_on, label: tr! { "zh-Hans" => "食指指向", "zh-Hant" => "食指指向", "en" => "Point", "ja" => "指差し", "ko" => "가리키기" }, width: fill, variant: sharp_toggle_on) { Text(content: tr! { "zh-Hans" => "食指指向", "zh-Hant" => "食指指向", "en" => "Point", "ja" => "指差し", "ko" => "가리키기" }, font_size: 12, lines: 1) }
                             => app.host3d_anime_pose_set_hand_preset("right", "point")
                     } else {
-                        Button(id: ap_hpr_point_off, label: tr! { "zh-Hans" => "食指指向", "zh-Hant" => "食指指向", "en" => "Point", "ja" => "指差し", "ko" => "가리키기" }, width: fill, variant: sharp_toggle_off)
+                        Button(id: ap_hpr_point_off, label: tr! { "zh-Hans" => "食指指向", "zh-Hant" => "食指指向", "en" => "Point", "ja" => "指差し", "ko" => "가리키기" }, width: fill, variant: sharp_toggle_off) { Text(content: tr! { "zh-Hans" => "食指指向", "zh-Hant" => "食指指向", "en" => "Point", "ja" => "指差し", "ko" => "가리키기" }, font_size: 12, lines: 1) }
                             => app.host3d_anime_pose_set_hand_preset("right", "point")
                     }
                     if app.anime_pose.right_hand.preset_id == "hold" {
-                        Button(id: ap_hpr_hold_on, label: tr! { "zh-Hans" => "轻握道具", "zh-Hant" => "輕握道具", "en" => "Hold", "ja" => "持ち手", "ko" => "쥐기" }, width: fill, variant: sharp_toggle_on)
+                        Button(id: ap_hpr_hold_on, label: tr! { "zh-Hans" => "轻握道具", "zh-Hant" => "輕握道具", "en" => "Hold", "ja" => "持ち手", "ko" => "쥐기" }, width: fill, variant: sharp_toggle_on) { Text(content: tr! { "zh-Hans" => "轻握道具", "zh-Hant" => "輕握道具", "en" => "Hold", "ja" => "持ち手", "ko" => "쥐기" }, font_size: 12, lines: 1) }
                             => app.host3d_anime_pose_set_hand_preset("right", "hold")
                     } else {
-                        Button(id: ap_hpr_hold_off, label: tr! { "zh-Hans" => "轻握道具", "zh-Hant" => "輕握道具", "en" => "Hold", "ja" => "持ち手", "ko" => "쥐기" }, width: fill, variant: sharp_toggle_off)
+                        Button(id: ap_hpr_hold_off, label: tr! { "zh-Hans" => "轻握道具", "zh-Hant" => "輕握道具", "en" => "Hold", "ja" => "持ち手", "ko" => "쥐기" }, width: fill, variant: sharp_toggle_off) { Text(content: tr! { "zh-Hans" => "轻握道具", "zh-Hant" => "輕握道具", "en" => "Hold", "ja" => "持ち手", "ko" => "쥐기" }, font_size: 12, lines: 1) }
                             => app.host3d_anime_pose_set_hand_preset("right", "hold")
                     }
                 }
                 Row(gap: 4, align: center) {
                     if app.anime_pose.right_hand.preset_id == "ok" {
-                        Button(id: ap_hpr_ok_on, label: tr! { "zh-Hans" => "OK 捏持", "zh-Hant" => "OK 捏持", "en" => "OK", "ja" => "OK", "ko" => "OK" }, width: fill, variant: sharp_toggle_on)
+                        Button(id: ap_hpr_ok_on, label: tr! { "zh-Hans" => "OK 捏持", "zh-Hant" => "OK 捏持", "en" => "OK", "ja" => "OK", "ko" => "OK" }, width: fill, variant: sharp_toggle_on) { Text(content: tr! { "zh-Hans" => "OK 捏持", "zh-Hant" => "OK 捏持", "en" => "OK", "ja" => "OK", "ko" => "OK" }, font_size: 12, lines: 1) }
                             => app.host3d_anime_pose_set_hand_preset("right", "ok")
                     } else {
-                        Button(id: ap_hpr_ok_off, label: tr! { "zh-Hans" => "OK 捏持", "zh-Hant" => "OK 捏持", "en" => "OK", "ja" => "OK", "ko" => "OK" }, width: fill, variant: sharp_toggle_off)
+                        Button(id: ap_hpr_ok_off, label: tr! { "zh-Hans" => "OK 捏持", "zh-Hant" => "OK 捏持", "en" => "OK", "ja" => "OK", "ko" => "OK" }, width: fill, variant: sharp_toggle_off) { Text(content: tr! { "zh-Hans" => "OK 捏持", "zh-Hant" => "OK 捏持", "en" => "OK", "ja" => "OK", "ko" => "OK" }, font_size: 12, lines: 1) }
                             => app.host3d_anime_pose_set_hand_preset("right", "ok")
                     }
                     if app.anime_pose.right_hand.preset_id == "thumbs_up" {
-                        Button(id: ap_hpr_tu_on, label: tr! { "zh-Hans" => "竖大拇指", "zh-Hant" => "豎大拇指", "en" => "Thumbs Up", "ja" => "いいね", "ko" => "엄지척" }, width: fill, variant: sharp_toggle_on)
+                        Button(id: ap_hpr_tu_on, label: tr! { "zh-Hans" => "竖大拇指", "zh-Hant" => "豎大拇指", "en" => "Thumbs Up", "ja" => "いいね", "ko" => "엄지척" }, width: fill, variant: sharp_toggle_on) { Text(content: tr! { "zh-Hans" => "竖大拇指", "zh-Hant" => "豎大拇指", "en" => "Thumbs Up", "ja" => "いいね", "ko" => "엄지척" }, font_size: 12, lines: 1) }
                             => app.host3d_anime_pose_set_hand_preset("right", "thumbs_up")
                     } else {
-                        Button(id: ap_hpr_tu_off, label: tr! { "zh-Hans" => "竖大拇指", "zh-Hant" => "豎大拇指", "en" => "Thumbs Up", "ja" => "いいね", "ko" => "엄지척" }, width: fill, variant: sharp_toggle_off)
+                        Button(id: ap_hpr_tu_off, label: tr! { "zh-Hans" => "竖大拇指", "zh-Hant" => "豎大拇指", "en" => "Thumbs Up", "ja" => "いいね", "ko" => "엄지척" }, width: fill, variant: sharp_toggle_off) { Text(content: tr! { "zh-Hans" => "竖大拇指", "zh-Hant" => "豎大拇指", "en" => "Thumbs Up", "ja" => "いいね", "ko" => "엄지척" }, font_size: 12, lines: 1) }
                             => app.host3d_anime_pose_set_hand_preset("right", "thumbs_up")
                     }
                 }
                 Row(gap: 4, align: center) {
                     if app.anime_pose.right_hand.preset_id == "flat" {
-                        Button(id: ap_hpr_flat_on, label: tr! { "zh-Hans" => "并拢手刀", "zh-Hant" => "併攏手刀", "en" => "Flat", "ja" => "手刀", "ko" => "모으기" }, width: fill, variant: sharp_toggle_on)
+                        Button(id: ap_hpr_flat_on, label: tr! { "zh-Hans" => "并拢手刀", "zh-Hant" => "併攏手刀", "en" => "Flat", "ja" => "手刀", "ko" => "모으기" }, width: fill, variant: sharp_toggle_on) { Text(content: tr! { "zh-Hans" => "并拢手刀", "zh-Hant" => "併攏手刀", "en" => "Flat", "ja" => "手刀", "ko" => "모으기" }, font_size: 12, lines: 1) }
                             => app.host3d_anime_pose_set_hand_preset("right", "flat")
                     } else {
-                        Button(id: ap_hpr_flat_off, label: tr! { "zh-Hans" => "并拢手刀", "zh-Hant" => "併攏手刀", "en" => "Flat", "ja" => "手刀", "ko" => "모으기" }, width: fill, variant: sharp_toggle_off)
+                        Button(id: ap_hpr_flat_off, label: tr! { "zh-Hans" => "并拢手刀", "zh-Hant" => "併攏手刀", "en" => "Flat", "ja" => "手刀", "ko" => "모으기" }, width: fill, variant: sharp_toggle_off) { Text(content: tr! { "zh-Hans" => "并拢手刀", "zh-Hant" => "併攏手刀", "en" => "Flat", "ja" => "手刀", "ko" => "모으기" }, font_size: 12, lines: 1) }
                             => app.host3d_anime_pose_set_hand_preset("right", "flat")
                     }
                     if app.anime_pose.right_hand.preset_id == "cute_paw" {
-                        Button(id: ap_hpr_paw_on, label: tr! { "zh-Hans" => "轻勾手势", "zh-Hant" => "輕勾手勢", "en" => "Soft Curl", "ja" => "軽カール", "ko" => "살짝 굽힘" }, width: fill, variant: sharp_toggle_on)
+                        Button(id: ap_hpr_paw_on, label: tr! { "zh-Hans" => "轻勾手势", "zh-Hant" => "輕勾手勢", "en" => "Soft Curl", "ja" => "軽カール", "ko" => "살짝 굽힘" }, width: fill, variant: sharp_toggle_on) { Text(content: tr! { "zh-Hans" => "轻勾手势", "zh-Hant" => "輕勾手勢", "en" => "Soft Curl", "ja" => "軽カール", "ko" => "살짝 굽힘" }, font_size: 12, lines: 1) }
                             => app.host3d_anime_pose_set_hand_preset("right", "cute_paw")
                     } else {
-                        Button(id: ap_hpr_paw_off, label: tr! { "zh-Hans" => "轻勾手势", "zh-Hant" => "輕勾手勢", "en" => "Soft Curl", "ja" => "軽カール", "ko" => "살짝 굽힘" }, width: fill, variant: sharp_toggle_off)
+                        Button(id: ap_hpr_paw_off, label: tr! { "zh-Hans" => "轻勾手势", "zh-Hant" => "輕勾手勢", "en" => "Soft Curl", "ja" => "軽カール", "ko" => "살짝 굽힘" }, width: fill, variant: sharp_toggle_off) { Text(content: tr! { "zh-Hans" => "轻勾手势", "zh-Hant" => "輕勾手勢", "en" => "Soft Curl", "ja" => "軽カール", "ko" => "살짝 굽힘" }, font_size: 12, lines: 1) }
                             => app.host3d_anime_pose_set_hand_preset("right", "cute_paw")
                     }
                 }

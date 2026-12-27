@@ -116,9 +116,22 @@ pub fn document_tab_items(app: misarin::Client, tab_height: f64) -> impl View {
                                             z: app.view.zoom_pct
                                         },
                                         height: 24,
-                                        prominence: plain,
                                         variant: sharp_tab_active,
-                                    ) => app.switch_tab(tab.id)
+                                    ) {
+                                        Text(
+                                            content: tr! {
+                                                "zh-Hans" => "• {name}  {z}%",
+                                                "zh-Hant" => "• {name}  {z}%",
+                                                "en" => "• {name}  {z}%",
+                                                "ja" => "• {name}  {z}%",
+                                                "ko" => "• {name}  {z}%";
+                                                name: tab.title,
+                                                z: app.view.zoom_pct
+                                            },
+                                            font_size: 12,
+                                            lines: 1,
+                                        )
+                                    } => app.switch_tab(tab.id)
                                 }
                             } else {
                                 Tooltip(
@@ -149,9 +162,22 @@ pub fn document_tab_items(app: misarin::Client, tab_height: f64) -> impl View {
                                             z: app.view.zoom_pct
                                         },
                                         height: 24,
-                                        prominence: plain,
                                         variant: sharp_tab_active,
-                                    ) => app.switch_tab(tab.id)
+                                    ) {
+                                        Text(
+                                            content: tr! {
+                                                "zh-Hans" => "{name}  {z}%",
+                                                "zh-Hant" => "{name}  {z}%",
+                                                "en" => "{name}  {z}%",
+                                                "ja" => "{name}  {z}%",
+                                                "ko" => "{name}  {z}%";
+                                                name: tab.title,
+                                                z: app.view.zoom_pct
+                                            },
+                                            font_size: 12,
+                                            lines: 1,
+                                        )
+                                    } => app.switch_tab(tab.id)
                                 }
                             }
                             Tooltip(
@@ -220,9 +246,21 @@ pub fn document_tab_items(app: misarin::Client, tab_height: f64) -> impl View {
                                             name: tab.title
                                         },
                                         height: 24,
-                                        prominence: plain,
                                         variant: sharp_tab,
-                                    ) => app.switch_tab(tab.id)
+                                    ) {
+                                        Text(
+                                            content: tr! {
+                                                "zh-Hans" => "• {name}",
+                                                "zh-Hant" => "• {name}",
+                                                "en" => "• {name}",
+                                                "ja" => "• {name}",
+                                                "ko" => "• {name}";
+                                                name: tab.title
+                                            },
+                                            font_size: 12,
+                                            lines: 1,
+                                        )
+                                    } => app.switch_tab(tab.id)
                                 }
                             } else {
                                 Tooltip(
@@ -245,9 +283,14 @@ pub fn document_tab_items(app: misarin::Client, tab_height: f64) -> impl View {
                                         id: tab_select_idle_clean,
                                         label: tab.title,
                                         height: 24,
-                                        prominence: plain,
                                         variant: sharp_tab,
-                                    ) => app.switch_tab(tab.id)
+                                    ) {
+                                        Text(
+                                            content: tab.title,
+                                            font_size: 12,
+                                            lines: 1,
+                                        )
+                                    } => app.switch_tab(tab.id)
                                 }
                             }
                             Tooltip(
@@ -349,12 +392,16 @@ pub fn document_global_actions(app: misarin::Client, bar_height: f64) -> impl Vi
                 Button(
                     id: doc_undo,
                     label: tr! { "zh-Hans" => "撤销", "zh-Hant" => "還原", "en" => "Undo", "ja" => "取り消す", "ko" => "실행 취소" },
-                    icon: "assets/icons/undo.svg",
                     height: 24,
-                    prominence: plain,
                     enabled: app.can_undo,
                     variant: topbar_doc_action,
-                ) => app.undo()
+                ) {
+                    Label(
+                        title: tr! { "zh-Hans" => "撤销", "zh-Hant" => "還原", "en" => "Undo", "ja" => "取り消す", "ko" => "실행 취소" },
+                        icon: "assets/icons/undo.svg",
+                        font_size: 12,
+                    )
+                } => app.undo()
             }
             Tooltip(
                 content: tr! {
@@ -376,23 +423,31 @@ pub fn document_global_actions(app: misarin::Client, bar_height: f64) -> impl Vi
                 Button(
                     id: doc_redo,
                     label: tr! { "zh-Hans" => "重做", "zh-Hant" => "重做", "en" => "Redo", "ja" => "やり直す", "ko" => "다시 실행" },
-                    icon: "assets/icons/redo.svg",
                     height: 24,
-                    prominence: plain,
                     enabled: app.can_redo,
                     variant: topbar_doc_action,
-                ) => app.redo()
+                ) {
+                    Label(
+                        title: tr! { "zh-Hans" => "重做", "zh-Hant" => "重做", "en" => "Redo", "ja" => "やり直す", "ko" => "다시 실행" },
+                        icon: "assets/icons/redo.svg",
+                        font_size: 12,
+                    )
+                } => app.redo()
             }
             if app.features.plugins {
                 Divider
                 Button(
                     id: doc_plugins,
                     label: tr! { "zh-Hans" => "插件", "zh-Hant" => "外掛", "en" => "Plugins", "ja" => "プラグイン", "ko" => "플러그인" },
-                    icon: "assets/icons/plugin.svg",
                     height: 24,
-                    prominence: plain,
                     variant: topbar_doc_action,
-                ) => app.open_dialog(DialogKind::PluginManager)
+                ) {
+                    Label(
+                        title: tr! { "zh-Hans" => "插件", "zh-Hant" => "外掛", "en" => "Plugins", "ja" => "プラグイン", "ko" => "플러그인" },
+                        icon: "assets/icons/plugin.svg",
+                        font_size: 12,
+                    )
+                } => app.open_dialog(DialogKind::PluginManager)
             }
             Divider
             Tooltip(
@@ -415,11 +470,15 @@ pub fn document_global_actions(app: misarin::Client, bar_height: f64) -> impl Vi
                 Button(
                     id: doc_save,
                     label: tr! { "zh-Hans" => "保存", "zh-Hant" => "儲存", "en" => "Save", "ja" => "保存", "ko" => "저장" },
-                    icon: "assets/icons/save_disk.svg",
                     height: 24,
-                    prominence: plain,
                     variant: topbar_doc_action,
-                ) => app.save_project()
+                ) {
+                    Label(
+                        title: tr! { "zh-Hans" => "保存", "zh-Hant" => "儲存", "en" => "Save", "ja" => "保存", "ko" => "저장" },
+                        icon: "assets/icons/save_disk.svg",
+                        font_size: 12,
+                    )
+                } => app.save_project()
             }
             Tooltip(
                 content: tr! {
@@ -447,10 +506,21 @@ pub fn document_global_actions(app: misarin::Client, bar_height: f64) -> impl Vi
                         "ja" => "書き出し",
                         "ko" => "내보내기"
                     },
-                    icon: "assets/icons/export.svg",
                     height: 24,
                     variant: export_sharp,
-                ) => app.open_dialog(DialogKind::Export)
+                ) {
+                    Label(
+                        title: tr! {
+                            "zh-Hans" => "导出",
+                            "zh-Hant" => "匯出",
+                            "en" => "Export",
+                            "ja" => "書き出し",
+                            "ko" => "내보내기"
+                        },
+                        icon: "assets/icons/export.svg",
+                        font_size: 12,
+                    )
+                } => app.open_dialog(DialogKind::Export)
             }
         }
     }
@@ -509,7 +579,7 @@ pub fn document_tab_bar_row(
                     exit_fullscreen_button(windows: windows)
                 }
 
-                ScrollView(axis: horizontal, indicators: hidden, wheel: cross, drag_scroll: true) {
+                ScrollView(axis: horizontal, indicators: hidden, wheel: cross, drag_scroll: true, clip: true) {
                     Row(gap: 0, height: bar_height, align: center) {
                         document_tab_items(app: app, tab_height: bar_height)
                     }
@@ -534,7 +604,7 @@ pub fn tablet_document_tab_bar(app: misarin::Client) -> impl View {
     ui! {
         Stack(variant: tab_strip, height: 32) {
             Row(gap: 0, padding_x: 0, padding_y: 0, height: 32, align: center) {
-                ScrollView(axis: horizontal, indicators: hidden) {
+                ScrollView(axis: horizontal, indicators: hidden, wheel: cross, drag_scroll: true, clip: true) {
                     Row(gap: 6, height: 32, align: center) {
                         document_tab_items(app: app, tab_height: 32.0)
                         if app.panels.layout != WorkspaceLayout::Floating {
@@ -930,7 +1000,13 @@ pub fn view_inspection_bay_compact(
                                     label: tr! { "zh-Hans" => "1点", "zh-Hant" => "1點", "en" => "1P", "ja" => "1点", "ko" => "1점" },
                                     height: 24,
                                     variant: view_toggle_active,
-                                ) => draft.persp_pop_open.toggle()
+                                ) {
+                                    Text(
+                                        content: tr! { "zh-Hans" => "1点", "zh-Hant" => "1點", "en" => "1P", "ja" => "1点", "ko" => "1점" },
+                                        font_size: 11,
+                                        lines: 1,
+                                    )
+                                } => draft.persp_pop_open.toggle()
                             }
                             PerspectiveMode::TwoPoint => {
                                 Button(
@@ -938,7 +1014,13 @@ pub fn view_inspection_bay_compact(
                                     label: tr! { "zh-Hans" => "2点", "zh-Hant" => "2點", "en" => "2P", "ja" => "2点", "ko" => "2점" },
                                     height: 24,
                                     variant: view_toggle_active,
-                                ) => draft.persp_pop_open.toggle()
+                                ) {
+                                    Text(
+                                        content: tr! { "zh-Hans" => "2点", "zh-Hant" => "2點", "en" => "2P", "ja" => "2点", "ko" => "2점" },
+                                        font_size: 11,
+                                        lines: 1,
+                                    )
+                                } => draft.persp_pop_open.toggle()
                             }
                             PerspectiveMode::ThreePoint => {
                                 Button(
@@ -946,7 +1028,13 @@ pub fn view_inspection_bay_compact(
                                     label: tr! { "zh-Hans" => "3点", "zh-Hant" => "3點", "en" => "3P", "ja" => "3点", "ko" => "3점" },
                                     height: 24,
                                     variant: view_toggle_active,
-                                ) => draft.persp_pop_open.toggle()
+                                ) {
+                                    Text(
+                                        content: tr! { "zh-Hans" => "3点", "zh-Hant" => "3點", "en" => "3P", "ja" => "3点", "ko" => "3점" },
+                                        font_size: 11,
+                                        lines: 1,
+                                    )
+                                } => draft.persp_pop_open.toggle()
                             }
                         }
                     }
@@ -990,7 +1078,13 @@ pub fn view_inspection_bay_compact(
                                     label: tr! { "zh-Hans" => "V", "zh-Hant" => "V", "en" => "V", "ja" => "V", "ko" => "V" },
                                     height: 24,
                                     variant: view_toggle_active,
-                                ) => draft.symmetry_pop_open.toggle()
+                                ) {
+                                    Text(
+                                        content: tr! { "zh-Hans" => "V", "zh-Hant" => "V", "en" => "V", "ja" => "V", "ko" => "V" },
+                                        font_size: 11,
+                                        lines: 1,
+                                    )
+                                } => draft.symmetry_pop_open.toggle()
                             }
                             SymmetryMode::Horizontal => {
                                 Button(
@@ -998,7 +1092,13 @@ pub fn view_inspection_bay_compact(
                                     label: tr! { "zh-Hans" => "H", "zh-Hant" => "H", "en" => "H", "ja" => "H", "ko" => "H" },
                                     height: 24,
                                     variant: view_toggle_active,
-                                ) => draft.symmetry_pop_open.toggle()
+                                ) {
+                                    Text(
+                                        content: tr! { "zh-Hans" => "H", "zh-Hant" => "H", "en" => "H", "ja" => "H", "ko" => "H" },
+                                        font_size: 11,
+                                        lines: 1,
+                                    )
+                                } => draft.symmetry_pop_open.toggle()
                             }
                             SymmetryMode::Both => {
                                 Button(
@@ -1006,7 +1106,13 @@ pub fn view_inspection_bay_compact(
                                     label: tr! { "zh-Hans" => "4", "zh-Hant" => "4", "en" => "4", "ja" => "4", "ko" => "4" },
                                     height: 24,
                                     variant: view_toggle_active,
-                                ) => draft.symmetry_pop_open.toggle()
+                                ) {
+                                    Text(
+                                        content: tr! { "zh-Hans" => "4", "zh-Hant" => "4", "en" => "4", "ja" => "4", "ko" => "4" },
+                                        font_size: 11,
+                                        lines: 1,
+                                    )
+                                } => draft.symmetry_pop_open.toggle()
                             }
                             SymmetryMode::Radial => {
                                 Button(
@@ -1021,7 +1127,20 @@ pub fn view_inspection_bay_compact(
                                     },
                                     height: 24,
                                     variant: view_toggle_active,
-                                ) => draft.symmetry_pop_open.toggle()
+                                ) {
+                                    Text(
+                                        content: tr! {
+                                            "zh-Hans" => "{n}×",
+                                            "zh-Hant" => "{n}×",
+                                            "en" => "{n}×",
+                                            "ja" => "{n}×",
+                                            "ko" => "{n}×";
+                                            n: app.symmetry.radial_count
+                                        },
+                                        font_size: 11,
+                                        lines: 1,
+                                    )
+                                } => draft.symmetry_pop_open.toggle()
                             }
                         }
                     }
@@ -2379,11 +2498,21 @@ pub fn pen_size_popover(app: misarin::Client, #[session] draft: StudioDraft) -> 
             ) => app.set_pen_size(draft.pen_size_input)
 
             Row(gap: 4, align: center) {
-                Button(id: pen_pre_2, label: tr! { "zh-Hans" => "2", "zh-Hant" => "2", "en" => "2", "ja" => "2", "ko" => "2" }, width: fill, height: 24, variant: sharp_btn) => app.set_pen_size(2.0)
-                Button(id: pen_pre_5, label: tr! { "zh-Hans" => "5", "zh-Hant" => "5", "en" => "5", "ja" => "5", "ko" => "5" }, width: fill, height: 24, variant: sharp_btn) => app.set_pen_size(5.0)
-                Button(id: pen_pre_12, label: tr! { "zh-Hans" => "12", "zh-Hant" => "12", "en" => "12", "ja" => "12", "ko" => "12" }, width: fill, height: 24, variant: sharp_btn) => app.set_pen_size(12.0)
-                Button(id: pen_pre_24, label: tr! { "zh-Hans" => "24", "zh-Hant" => "24", "en" => "24", "ja" => "24", "ko" => "24" }, width: fill, height: 24, variant: sharp_btn) => app.set_pen_size(24.0)
-                Button(id: pen_pre_60, label: tr! { "zh-Hans" => "60", "zh-Hant" => "60", "en" => "60", "ja" => "60", "ko" => "60" }, width: fill, height: 24, variant: sharp_btn) => app.set_pen_size(60.0)
+                Button(id: pen_pre_2, label: tr! { "zh-Hans" => "2", "zh-Hant" => "2", "en" => "2", "ja" => "2", "ko" => "2" }, width: fill, height: 24, variant: sharp_btn) {
+                    Text(content: tr! { "zh-Hans" => "2", "zh-Hant" => "2", "en" => "2", "ja" => "2", "ko" => "2" }, font_size: 12, lines: 1)
+                } => app.set_pen_size(2.0)
+                Button(id: pen_pre_5, label: tr! { "zh-Hans" => "5", "zh-Hant" => "5", "en" => "5", "ja" => "5", "ko" => "5" }, width: fill, height: 24, variant: sharp_btn) {
+                    Text(content: tr! { "zh-Hans" => "5", "zh-Hant" => "5", "en" => "5", "ja" => "5", "ko" => "5" }, font_size: 12, lines: 1)
+                } => app.set_pen_size(5.0)
+                Button(id: pen_pre_12, label: tr! { "zh-Hans" => "12", "zh-Hant" => "12", "en" => "12", "ja" => "12", "ko" => "12" }, width: fill, height: 24, variant: sharp_btn) {
+                    Text(content: tr! { "zh-Hans" => "12", "zh-Hant" => "12", "en" => "12", "ja" => "12", "ko" => "12" }, font_size: 12, lines: 1)
+                } => app.set_pen_size(12.0)
+                Button(id: pen_pre_24, label: tr! { "zh-Hans" => "24", "zh-Hant" => "24", "en" => "24", "ja" => "24", "ko" => "24" }, width: fill, height: 24, variant: sharp_btn) {
+                    Text(content: tr! { "zh-Hans" => "24", "zh-Hant" => "24", "en" => "24", "ja" => "24", "ko" => "24" }, font_size: 12, lines: 1)
+                } => app.set_pen_size(24.0)
+                Button(id: pen_pre_60, label: tr! { "zh-Hans" => "60", "zh-Hant" => "60", "en" => "60", "ja" => "60", "ko" => "60" }, width: fill, height: 24, variant: sharp_btn) {
+                    Text(content: tr! { "zh-Hans" => "60", "zh-Hant" => "60", "en" => "60", "ja" => "60", "ko" => "60" }, font_size: 12, lines: 1)
+                } => app.set_pen_size(60.0)
             }
 
             Divider
@@ -2513,11 +2642,21 @@ pub fn eraser_size_popover(app: misarin::Client, #[session] draft: StudioDraft) 
             ) => app.set_eraser_size(draft.eraser_size_input)
 
             Row(gap: 4, align: center) {
-                Button(id: er_pre_4, label: tr! { "zh-Hans" => "4", "zh-Hant" => "4", "en" => "4", "ja" => "4", "ko" => "4" }, width: fill, height: 24, variant: sharp_btn) => app.set_eraser_size(4.0)
-                Button(id: er_pre_12, label: tr! { "zh-Hans" => "12", "zh-Hant" => "12", "en" => "12", "ja" => "12", "ko" => "12" }, width: fill, height: 24, variant: sharp_btn) => app.set_eraser_size(12.0)
-                Button(id: er_pre_24, label: tr! { "zh-Hans" => "24", "zh-Hant" => "24", "en" => "24", "ja" => "24", "ko" => "24" }, width: fill, height: 24, variant: sharp_btn) => app.set_eraser_size(24.0)
-                Button(id: er_pre_60, label: tr! { "zh-Hans" => "60", "zh-Hant" => "60", "en" => "60", "ja" => "60", "ko" => "60" }, width: fill, height: 24, variant: sharp_btn) => app.set_eraser_size(60.0)
-                Button(id: er_pre_120, label: tr! { "zh-Hans" => "120", "zh-Hant" => "120", "en" => "120", "ja" => "120", "ko" => "120" }, width: fill, height: 24, variant: sharp_btn) => app.set_eraser_size(120.0)
+                Button(id: er_pre_4, label: tr! { "zh-Hans" => "4", "zh-Hant" => "4", "en" => "4", "ja" => "4", "ko" => "4" }, width: fill, height: 24, variant: sharp_btn) {
+                    Text(content: tr! { "zh-Hans" => "4", "zh-Hant" => "4", "en" => "4", "ja" => "4", "ko" => "4" }, font_size: 12, lines: 1)
+                } => app.set_eraser_size(4.0)
+                Button(id: er_pre_12, label: tr! { "zh-Hans" => "12", "zh-Hant" => "12", "en" => "12", "ja" => "12", "ko" => "12" }, width: fill, height: 24, variant: sharp_btn) {
+                    Text(content: tr! { "zh-Hans" => "12", "zh-Hant" => "12", "en" => "12", "ja" => "12", "ko" => "12" }, font_size: 12, lines: 1)
+                } => app.set_eraser_size(12.0)
+                Button(id: er_pre_24, label: tr! { "zh-Hans" => "24", "zh-Hant" => "24", "en" => "24", "ja" => "24", "ko" => "24" }, width: fill, height: 24, variant: sharp_btn) {
+                    Text(content: tr! { "zh-Hans" => "24", "zh-Hant" => "24", "en" => "24", "ja" => "24", "ko" => "24" }, font_size: 12, lines: 1)
+                } => app.set_eraser_size(24.0)
+                Button(id: er_pre_60, label: tr! { "zh-Hans" => "60", "zh-Hant" => "60", "en" => "60", "ja" => "60", "ko" => "60" }, width: fill, height: 24, variant: sharp_btn) {
+                    Text(content: tr! { "zh-Hans" => "60", "zh-Hant" => "60", "en" => "60", "ja" => "60", "ko" => "60" }, font_size: 12, lines: 1)
+                } => app.set_eraser_size(60.0)
+                Button(id: er_pre_120, label: tr! { "zh-Hans" => "120", "zh-Hant" => "120", "en" => "120", "ja" => "120", "ko" => "120" }, width: fill, height: 24, variant: sharp_btn) {
+                    Text(content: tr! { "zh-Hans" => "120", "zh-Hant" => "120", "en" => "120", "ja" => "120", "ko" => "120" }, font_size: 12, lines: 1)
+                } => app.set_eraser_size(120.0)
             }
 
             Divider
@@ -2672,11 +2811,21 @@ pub fn spray_size_popover(app: misarin::Client, #[session] draft: StudioDraft) -
             ) => app.set_spray_params(draft.spray_size_input, app.tools.spray_slider_range, app.brush_options.spray_mode)
 
             Row(gap: 4, align: center) {
-                Button(id: sp_pre_8, label: tr! { "zh-Hans" => "8", "zh-Hant" => "8", "en" => "8", "ja" => "8", "ko" => "8" }, width: fill, height: 24, variant: sharp_btn) => app.set_spray_params(8.0, app.tools.spray_slider_range, app.brush_options.spray_mode)
-                Button(id: sp_pre_24, label: tr! { "zh-Hans" => "24", "zh-Hant" => "24", "en" => "24", "ja" => "24", "ko" => "24" }, width: fill, height: 24, variant: sharp_btn) => app.set_spray_params(24.0, app.tools.spray_slider_range, app.brush_options.spray_mode)
-                Button(id: sp_pre_60, label: tr! { "zh-Hans" => "60", "zh-Hant" => "60", "en" => "60", "ja" => "60", "ko" => "60" }, width: fill, height: 24, variant: sharp_btn) => app.set_spray_params(60.0, app.tools.spray_slider_range, app.brush_options.spray_mode)
-                Button(id: sp_pre_120, label: tr! { "zh-Hans" => "120", "zh-Hant" => "120", "en" => "120", "ja" => "120", "ko" => "120" }, width: fill, height: 24, variant: sharp_btn) => app.set_spray_params(120.0, app.tools.spray_slider_range, app.brush_options.spray_mode)
-                Button(id: sp_pre_240, label: tr! { "zh-Hans" => "240", "zh-Hant" => "240", "en" => "240", "ja" => "240", "ko" => "240" }, width: fill, height: 24, variant: sharp_btn) => app.set_spray_params(240.0, app.tools.spray_slider_range, app.brush_options.spray_mode)
+                Button(id: sp_pre_8, label: tr! { "zh-Hans" => "8", "zh-Hant" => "8", "en" => "8", "ja" => "8", "ko" => "8" }, width: fill, height: 24, variant: sharp_btn) {
+                    Text(content: tr! { "zh-Hans" => "8", "zh-Hant" => "8", "en" => "8", "ja" => "8", "ko" => "8" }, font_size: 12, lines: 1)
+                } => app.set_spray_params(8.0, app.tools.spray_slider_range, app.brush_options.spray_mode)
+                Button(id: sp_pre_24, label: tr! { "zh-Hans" => "24", "zh-Hant" => "24", "en" => "24", "ja" => "24", "ko" => "24" }, width: fill, height: 24, variant: sharp_btn) {
+                    Text(content: tr! { "zh-Hans" => "24", "zh-Hant" => "24", "en" => "24", "ja" => "24", "ko" => "24" }, font_size: 12, lines: 1)
+                } => app.set_spray_params(24.0, app.tools.spray_slider_range, app.brush_options.spray_mode)
+                Button(id: sp_pre_60, label: tr! { "zh-Hans" => "60", "zh-Hant" => "60", "en" => "60", "ja" => "60", "ko" => "60" }, width: fill, height: 24, variant: sharp_btn) {
+                    Text(content: tr! { "zh-Hans" => "60", "zh-Hant" => "60", "en" => "60", "ja" => "60", "ko" => "60" }, font_size: 12, lines: 1)
+                } => app.set_spray_params(60.0, app.tools.spray_slider_range, app.brush_options.spray_mode)
+                Button(id: sp_pre_120, label: tr! { "zh-Hans" => "120", "zh-Hant" => "120", "en" => "120", "ja" => "120", "ko" => "120" }, width: fill, height: 24, variant: sharp_btn) {
+                    Text(content: tr! { "zh-Hans" => "120", "zh-Hant" => "120", "en" => "120", "ja" => "120", "ko" => "120" }, font_size: 12, lines: 1)
+                } => app.set_spray_params(120.0, app.tools.spray_slider_range, app.brush_options.spray_mode)
+                Button(id: sp_pre_240, label: tr! { "zh-Hans" => "240", "zh-Hant" => "240", "en" => "240", "ja" => "240", "ko" => "240" }, width: fill, height: 24, variant: sharp_btn) {
+                    Text(content: tr! { "zh-Hans" => "240", "zh-Hant" => "240", "en" => "240", "ja" => "240", "ko" => "240" }, font_size: 12, lines: 1)
+                } => app.set_spray_params(240.0, app.tools.spray_slider_range, app.brush_options.spray_mode)
             }
 
             Divider
@@ -3676,13 +3825,57 @@ pub fn bucket_options_inline(app: misarin::Client, #[session] draft: StudioDraft
                                 bucket_aa_popover(app: app)
                             }
                             if app.tools.bucket_antialias_level == 0 {
-                                Button(id: bkt_aa_0, label: tr! { "zh-Hans" => "抗锯齿: 关闭", "zh-Hant" => "抗鋸齒: 關閉", "en" => "AA: Off", "ja" => "AA: 切", "ko" => "AA: 끔" }, height: 24, prominence: plain, variant: bare_tab_active) => draft.bkt_aa_pop_open.toggle()
+                                Button(
+                                    id: bkt_aa_0,
+                                    label: tr! { "zh-Hans" => "抗锯齿: 关闭", "zh-Hant" => "抗鋸齒: 關閉", "en" => "AA: Off", "ja" => "AA: 切", "ko" => "AA: 끔" },
+                                    height: 24,
+                                    variant: bare_tab_active,
+                                ) {
+                                    Text(
+                                        content: tr! { "zh-Hans" => "抗锯齿: 关闭", "zh-Hant" => "抗鋸齒: 關閉", "en" => "AA: Off", "ja" => "AA: 切", "ko" => "AA: 끔" },
+                                        font_size: 12,
+                                        lines: 1,
+                                    )
+                                } => draft.bkt_aa_pop_open.toggle()
                             } else if app.tools.bucket_antialias_level <= 3 {
-                                Button(id: bkt_aa_std, label: tr! { "zh-Hans" => "抗锯齿: 标准", "zh-Hant" => "抗鋸齒: 標準", "en" => "AA: Std", "ja" => "AA: 標準", "ko" => "AA: 표준" }, height: 24, prominence: plain, variant: bare_tab_active) => draft.bkt_aa_pop_open.toggle()
+                                Button(
+                                    id: bkt_aa_std,
+                                    label: tr! { "zh-Hans" => "抗锯齿: 标准", "zh-Hant" => "抗鋸齒: 標準", "en" => "AA: Std", "ja" => "AA: 標準", "ko" => "AA: 표준" },
+                                    height: 24,
+                                    variant: bare_tab_active,
+                                ) {
+                                    Text(
+                                        content: tr! { "zh-Hans" => "抗锯齿: 标准", "zh-Hant" => "抗鋸齒: 標準", "en" => "AA: Std", "ja" => "AA: 標準", "ko" => "AA: 표준" },
+                                        font_size: 12,
+                                        lines: 1,
+                                    )
+                                } => draft.bkt_aa_pop_open.toggle()
                             } else if app.tools.bucket_antialias_level <= 6 {
-                                Button(id: bkt_aa_sm, label: tr! { "zh-Hans" => "抗锯齿: 平滑", "zh-Hant" => "抗鋸齒: 平滑", "en" => "AA: Smooth", "ja" => "AA: 滑らか", "ko" => "AA: 부드럽게" }, height: 24, prominence: plain, variant: bare_tab_active) => draft.bkt_aa_pop_open.toggle()
+                                Button(
+                                    id: bkt_aa_sm,
+                                    label: tr! { "zh-Hans" => "抗锯齿: 平滑", "zh-Hant" => "抗鋸齒: 平滑", "en" => "AA: Smooth", "ja" => "AA: 滑らか", "ko" => "AA: 부드럽게" },
+                                    height: 24,
+                                    variant: bare_tab_active,
+                                ) {
+                                    Text(
+                                        content: tr! { "zh-Hans" => "抗锯齿: 平滑", "zh-Hant" => "抗鋸齒: 平滑", "en" => "AA: Smooth", "ja" => "AA: 滑らか", "ko" => "AA: 부드럽게" },
+                                        font_size: 12,
+                                        lines: 1,
+                                    )
+                                } => draft.bkt_aa_pop_open.toggle()
                             } else {
-                                Button(id: bkt_aa_sf, label: tr! { "zh-Hans" => "抗锯齿: 柔和", "zh-Hant" => "抗鋸齒: 柔和", "en" => "AA: Soft", "ja" => "AA: ソフト", "ko" => "AA: 소프트" }, height: 24, prominence: plain, variant: bare_tab_active) => draft.bkt_aa_pop_open.toggle()
+                                Button(
+                                    id: bkt_aa_sf,
+                                    label: tr! { "zh-Hans" => "抗锯齿: 柔和", "zh-Hant" => "抗鋸齒: 柔和", "en" => "AA: Soft", "ja" => "AA: ソフト", "ko" => "AA: 소프트" },
+                                    height: 24,
+                                    variant: bare_tab_active,
+                                ) {
+                                    Text(
+                                        content: tr! { "zh-Hans" => "抗锯齿: 柔和", "zh-Hant" => "抗鋸齒: 柔和", "en" => "AA: Soft", "ja" => "AA: ソフト", "ko" => "AA: 소프트" },
+                                        font_size: 12,
+                                        lines: 1,
+                                    )
+                                } => draft.bkt_aa_pop_open.toggle()
                             }
                         }
                     }
@@ -4539,19 +4732,29 @@ pub fn text_options_inline(app: misarin::Client, #[session] draft: StudioDraft) 
                                 Button(
                                     id: txt_typo_badge_stroke,
                                     label: tr! { "zh-Hans" => "描边", "zh-Hant" => "描邊", "en" => "Stroke", "ja" => "縁", "ko" => "외곽선" },
-                                    height: 20,
-                                    prominence: plain,
+                                    height: 24,
                                     variant: sharp_toggle_on,
-                                ) => draft.text_typo_pop_open.toggle()
+                                ) {
+                                    Text(
+                                        content: tr! { "zh-Hans" => "描边", "zh-Hant" => "描邊", "en" => "Stroke", "ja" => "縁", "ko" => "외곽선" },
+                                        font_size: 11,
+                                        lines: 1,
+                                    )
+                                } => draft.text_typo_pop_open.toggle()
                             }
                             if app.text_tool.rotation_deg > 0.05 || app.text_tool.rotation_deg < -0.05 {
                                 Button(
                                     id: txt_typo_badge_rot,
                                     label: tr! { "zh-Hans" => "{deg}°", "zh-Hant" => "{deg}°", "en" => "{deg}°", "ja" => "{deg}°", "ko" => "{deg}°"; deg: app.text_tool.rotation_deg },
-                                    height: 20,
-                                    prominence: plain,
+                                    height: 24,
                                     variant: sharp_toggle_on,
-                                ) => draft.text_typo_pop_open.toggle()
+                                ) {
+                                    Text(
+                                        content: tr! { "zh-Hans" => "{deg}°", "zh-Hant" => "{deg}°", "en" => "{deg}°", "ja" => "{deg}°", "ko" => "{deg}°"; deg: app.text_tool.rotation_deg },
+                                        font_size: 11,
+                                        lines: 1,
+                                    )
+                                } => draft.text_typo_pop_open.toggle()
                             }
                         }
                     }
@@ -4746,7 +4949,13 @@ pub fn text_typography_popover(app: misarin::Client, #[session] draft: StudioDra
                         label: tr! { "zh-Hans" => "0°", "zh-Hant" => "0°", "en" => "0°", "ja" => "0°", "ko" => "0°" },
                         height: 24,
                         variant: sharp_btn,
-                    ) => app.set_text_tool_rotation(0.0)
+                    ) {
+                        Text(
+                            content: tr! { "zh-Hans" => "0°", "zh-Hant" => "0°", "en" => "0°", "ja" => "0°", "ko" => "0°" },
+                            font_size: 12,
+                            lines: 1,
+                        )
+                    } => app.set_text_tool_rotation(0.0)
                 }
             }
 
@@ -4902,16 +5111,32 @@ pub fn text_size_popover(app: misarin::Client, #[session] draft: StudioDraft) ->
             )
 
             Row(gap: 4, align: center) {
-                Button(id: txt_pre_12, label: tr! { "zh-Hans" => "12", "zh-Hant" => "12", "en" => "12", "ja" => "12", "ko" => "12" }, width: fill, height: 24, variant: sharp_btn) => app.set_text_tool_style(12.0, app.text_tool.line_height, app.text_tool.letter_spacing, app.text_tool.align, app.text_tool.orientation, app.text_tool.antialias, app.text_tool.stroke_enabled, app.text_tool.stroke_color_argb, app.text_tool.stroke_width)
-                Button(id: txt_pre_18, label: tr! { "zh-Hans" => "18", "zh-Hant" => "18", "en" => "18", "ja" => "18", "ko" => "18" }, width: fill, height: 24, variant: sharp_btn) => app.set_text_tool_style(18.0, app.text_tool.line_height, app.text_tool.letter_spacing, app.text_tool.align, app.text_tool.orientation, app.text_tool.antialias, app.text_tool.stroke_enabled, app.text_tool.stroke_color_argb, app.text_tool.stroke_width)
-                Button(id: txt_pre_24, label: tr! { "zh-Hans" => "24", "zh-Hant" => "24", "en" => "24", "ja" => "24", "ko" => "24" }, width: fill, height: 24, variant: sharp_btn) => app.set_text_tool_style(24.0, app.text_tool.line_height, app.text_tool.letter_spacing, app.text_tool.align, app.text_tool.orientation, app.text_tool.antialias, app.text_tool.stroke_enabled, app.text_tool.stroke_color_argb, app.text_tool.stroke_width)
-                Button(id: txt_pre_36, label: tr! { "zh-Hans" => "36", "zh-Hant" => "36", "en" => "36", "ja" => "36", "ko" => "36" }, width: fill, height: 24, variant: sharp_btn) => app.set_text_tool_style(36.0, app.text_tool.line_height, app.text_tool.letter_spacing, app.text_tool.align, app.text_tool.orientation, app.text_tool.antialias, app.text_tool.stroke_enabled, app.text_tool.stroke_color_argb, app.text_tool.stroke_width)
+                Button(id: txt_pre_12, label: tr! { "zh-Hans" => "12", "zh-Hant" => "12", "en" => "12", "ja" => "12", "ko" => "12" }, width: fill, height: 24, variant: sharp_btn) {
+                    Text(content: tr! { "zh-Hans" => "12", "zh-Hant" => "12", "en" => "12", "ja" => "12", "ko" => "12" }, font_size: 12, lines: 1)
+                } => app.set_text_tool_style(12.0, app.text_tool.line_height, app.text_tool.letter_spacing, app.text_tool.align, app.text_tool.orientation, app.text_tool.antialias, app.text_tool.stroke_enabled, app.text_tool.stroke_color_argb, app.text_tool.stroke_width)
+                Button(id: txt_pre_18, label: tr! { "zh-Hans" => "18", "zh-Hant" => "18", "en" => "18", "ja" => "18", "ko" => "18" }, width: fill, height: 24, variant: sharp_btn) {
+                    Text(content: tr! { "zh-Hans" => "18", "zh-Hant" => "18", "en" => "18", "ja" => "18", "ko" => "18" }, font_size: 12, lines: 1)
+                } => app.set_text_tool_style(18.0, app.text_tool.line_height, app.text_tool.letter_spacing, app.text_tool.align, app.text_tool.orientation, app.text_tool.antialias, app.text_tool.stroke_enabled, app.text_tool.stroke_color_argb, app.text_tool.stroke_width)
+                Button(id: txt_pre_24, label: tr! { "zh-Hans" => "24", "zh-Hant" => "24", "en" => "24", "ja" => "24", "ko" => "24" }, width: fill, height: 24, variant: sharp_btn) {
+                    Text(content: tr! { "zh-Hans" => "24", "zh-Hant" => "24", "en" => "24", "ja" => "24", "ko" => "24" }, font_size: 12, lines: 1)
+                } => app.set_text_tool_style(24.0, app.text_tool.line_height, app.text_tool.letter_spacing, app.text_tool.align, app.text_tool.orientation, app.text_tool.antialias, app.text_tool.stroke_enabled, app.text_tool.stroke_color_argb, app.text_tool.stroke_width)
+                Button(id: txt_pre_36, label: tr! { "zh-Hans" => "36", "zh-Hant" => "36", "en" => "36", "ja" => "36", "ko" => "36" }, width: fill, height: 24, variant: sharp_btn) {
+                    Text(content: tr! { "zh-Hans" => "36", "zh-Hant" => "36", "en" => "36", "ja" => "36", "ko" => "36" }, font_size: 12, lines: 1)
+                } => app.set_text_tool_style(36.0, app.text_tool.line_height, app.text_tool.letter_spacing, app.text_tool.align, app.text_tool.orientation, app.text_tool.antialias, app.text_tool.stroke_enabled, app.text_tool.stroke_color_argb, app.text_tool.stroke_width)
             }
             Row(gap: 4, align: center) {
-                Button(id: txt_pre_48, label: tr! { "zh-Hans" => "48", "zh-Hant" => "48", "en" => "48", "ja" => "48", "ko" => "48" }, width: fill, height: 24, variant: sharp_btn) => app.set_text_tool_style(48.0, app.text_tool.line_height, app.text_tool.letter_spacing, app.text_tool.align, app.text_tool.orientation, app.text_tool.antialias, app.text_tool.stroke_enabled, app.text_tool.stroke_color_argb, app.text_tool.stroke_width)
-                Button(id: txt_pre_72, label: tr! { "zh-Hans" => "72", "zh-Hant" => "72", "en" => "72", "ja" => "72", "ko" => "72" }, width: fill, height: 24, variant: sharp_btn) => app.set_text_tool_style(72.0, app.text_tool.line_height, app.text_tool.letter_spacing, app.text_tool.align, app.text_tool.orientation, app.text_tool.antialias, app.text_tool.stroke_enabled, app.text_tool.stroke_color_argb, app.text_tool.stroke_width)
-                Button(id: txt_pre_120, label: tr! { "zh-Hans" => "120", "zh-Hant" => "120", "en" => "120", "ja" => "120", "ko" => "120" }, width: fill, height: 24, variant: sharp_btn) => app.set_text_tool_style(120.0, app.text_tool.line_height, app.text_tool.letter_spacing, app.text_tool.align, app.text_tool.orientation, app.text_tool.antialias, app.text_tool.stroke_enabled, app.text_tool.stroke_color_argb, app.text_tool.stroke_width)
-                Button(id: txt_pre_200, label: tr! { "zh-Hans" => "200", "zh-Hant" => "200", "en" => "200", "ja" => "200", "ko" => "200" }, width: fill, height: 24, variant: sharp_btn) => app.set_text_tool_style(200.0, app.text_tool.line_height, app.text_tool.letter_spacing, app.text_tool.align, app.text_tool.orientation, app.text_tool.antialias, app.text_tool.stroke_enabled, app.text_tool.stroke_color_argb, app.text_tool.stroke_width)
+                Button(id: txt_pre_48, label: tr! { "zh-Hans" => "48", "zh-Hant" => "48", "en" => "48", "ja" => "48", "ko" => "48" }, width: fill, height: 24, variant: sharp_btn) {
+                    Text(content: tr! { "zh-Hans" => "48", "zh-Hant" => "48", "en" => "48", "ja" => "48", "ko" => "48" }, font_size: 12, lines: 1)
+                } => app.set_text_tool_style(48.0, app.text_tool.line_height, app.text_tool.letter_spacing, app.text_tool.align, app.text_tool.orientation, app.text_tool.antialias, app.text_tool.stroke_enabled, app.text_tool.stroke_color_argb, app.text_tool.stroke_width)
+                Button(id: txt_pre_72, label: tr! { "zh-Hans" => "72", "zh-Hant" => "72", "en" => "72", "ja" => "72", "ko" => "72" }, width: fill, height: 24, variant: sharp_btn) {
+                    Text(content: tr! { "zh-Hans" => "72", "zh-Hant" => "72", "en" => "72", "ja" => "72", "ko" => "72" }, font_size: 12, lines: 1)
+                } => app.set_text_tool_style(72.0, app.text_tool.line_height, app.text_tool.letter_spacing, app.text_tool.align, app.text_tool.orientation, app.text_tool.antialias, app.text_tool.stroke_enabled, app.text_tool.stroke_color_argb, app.text_tool.stroke_width)
+                Button(id: txt_pre_120, label: tr! { "zh-Hans" => "120", "zh-Hant" => "120", "en" => "120", "ja" => "120", "ko" => "120" }, width: fill, height: 24, variant: sharp_btn) {
+                    Text(content: tr! { "zh-Hans" => "120", "zh-Hant" => "120", "en" => "120", "ja" => "120", "ko" => "120" }, font_size: 12, lines: 1)
+                } => app.set_text_tool_style(120.0, app.text_tool.line_height, app.text_tool.letter_spacing, app.text_tool.align, app.text_tool.orientation, app.text_tool.antialias, app.text_tool.stroke_enabled, app.text_tool.stroke_color_argb, app.text_tool.stroke_width)
+                Button(id: txt_pre_200, label: tr! { "zh-Hans" => "200", "zh-Hant" => "200", "en" => "200", "ja" => "200", "ko" => "200" }, width: fill, height: 24, variant: sharp_btn) {
+                    Text(content: tr! { "zh-Hans" => "200", "zh-Hant" => "200", "en" => "200", "ja" => "200", "ko" => "200" }, font_size: 12, lines: 1)
+                } => app.set_text_tool_style(200.0, app.text_tool.line_height, app.text_tool.letter_spacing, app.text_tool.align, app.text_tool.orientation, app.text_tool.antialias, app.text_tool.stroke_enabled, app.text_tool.stroke_color_argb, app.text_tool.stroke_width)
             }
         }
     }

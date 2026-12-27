@@ -197,30 +197,32 @@ fn touch_selection_strip(app: misarin::Client) -> impl View {
                     }
                 }
             } else {
-                Row(gap: 4, padding_x: 6, padding_y: 4, align: center) {
-                    touch_deselect_btn(app: app)
-                    if app.canvas_controls.active_tool == CanvasTool::Selection
-                        || app.canvas_controls.active_tool == CanvasTool::Lasso
-                        || app.canvas_controls.active_tool == CanvasTool::MagicWand
-                    {
-                        touch_additive_toggle_btn(app: app)
-                    }
-                    if app.canvas_controls.active_tool == CanvasTool::Selection
-                        && (app.brush_options.selection_shape == SelectionShape::Rectangle
-                            || app.brush_options.selection_shape == SelectionShape::Ellipse)
-                    {
-                        touch_square_toggle_btn(app: app)
-                    }
-                    if app.canvas_controls.active_tool == CanvasTool::SelectionPen {
-                        touch_sel_pen_erase_toggle_btn(app: app)
-                    }
-                    touch_invert_selection_btn(app: app)
-                    touch_delete_selection_btn(app: app)
-                    touch_transform_btn(app: app)
-                    touch_copy_btn(app: app)
-                    touch_cut_btn(app: app)
-                    if app.touch_assist.has_clipboard {
-                        touch_paste_btn(app: app)
+                ScrollView(axis: horizontal, indicators: hidden, wheel: cross, drag_scroll: true, clip: true) {
+                    Row(gap: 4, padding_x: 6, padding_y: 4, align: center) {
+                        touch_deselect_btn(app: app)
+                        if app.canvas_controls.active_tool == CanvasTool::Selection
+                            || app.canvas_controls.active_tool == CanvasTool::Lasso
+                            || app.canvas_controls.active_tool == CanvasTool::MagicWand
+                        {
+                            touch_additive_toggle_btn(app: app)
+                        }
+                        if app.canvas_controls.active_tool == CanvasTool::Selection
+                            && (app.brush_options.selection_shape == SelectionShape::Rectangle
+                                || app.brush_options.selection_shape == SelectionShape::Ellipse)
+                        {
+                            touch_square_toggle_btn(app: app)
+                        }
+                        if app.canvas_controls.active_tool == CanvasTool::SelectionPen {
+                            touch_sel_pen_erase_toggle_btn(app: app)
+                        }
+                        touch_invert_selection_btn(app: app)
+                        touch_delete_selection_btn(app: app)
+                        touch_transform_btn(app: app)
+                        touch_copy_btn(app: app)
+                        touch_cut_btn(app: app)
+                        if app.touch_assist.has_clipboard {
+                            touch_paste_btn(app: app)
+                        }
                     }
                 }
             }
@@ -308,7 +310,19 @@ fn touch_curve_pen_strip(app: misarin::Client) -> impl View {
                         },
                         height: 28,
                         variant: touch_hud_active,
-                    ) => app.curve_pen_clear()
+                    ) {
+                        Text(
+                            content: tr! {
+                                "zh-Hans" => "结束曲线笔",
+                                "zh-Hant" => "結束曲線筆",
+                                "en" => "End Curve",
+                                "ja" => "曲線終了",
+                                "ko" => "곡선 종료"
+                            },
+                            font_size: 12,
+                            lines: 1,
+                        )
+                    } => app.curve_pen_clear()
                 }
             }
         }
@@ -332,7 +346,19 @@ fn touch_polygon_selection_strip(app: misarin::Client) -> impl View {
                     height: 28,
                     enabled: app.touch_assist.polygon_selection_point_count >= 3,
                     variant: touch_hud_active,
-                ) => app.polygon_selection_commit()
+                ) {
+                    Text(
+                        content: tr! {
+                            "zh-Hans" => "闭合选区",
+                            "zh-Hant" => "閉合選區",
+                            "en" => "Close",
+                            "ja" => "閉じる",
+                            "ko" => "닫기"
+                        },
+                        font_size: 12,
+                        lines: 1,
+                    )
+                } => app.polygon_selection_commit()
                 Button(
                     id: touch_hud_poly_undo,
                     label: tr! {
@@ -344,7 +370,19 @@ fn touch_polygon_selection_strip(app: misarin::Client) -> impl View {
                     },
                     height: 28,
                     variant: touch_hud_btn,
-                ) => app.polygon_selection_undo_point()
+                ) {
+                    Text(
+                        content: tr! {
+                            "zh-Hans" => "退一点",
+                            "zh-Hant" => "退一點",
+                            "en" => "Undo Pt",
+                            "ja" => "1点戻す",
+                            "ko" => "점 취소"
+                        },
+                        font_size: 12,
+                        lines: 1,
+                    )
+                } => app.polygon_selection_undo_point()
                 Button(
                     id: touch_hud_poly_cancel,
                     label: tr! {
@@ -356,7 +394,19 @@ fn touch_polygon_selection_strip(app: misarin::Client) -> impl View {
                     },
                     height: 28,
                     variant: touch_hud_btn,
-                ) => app.polygon_selection_cancel()
+                ) {
+                    Text(
+                        content: tr! {
+                            "zh-Hans" => "取消",
+                            "zh-Hant" => "取消",
+                            "en" => "Cancel",
+                            "ja" => "キャンセル",
+                            "ko" => "취소"
+                        },
+                        font_size: 12,
+                        lines: 1,
+                    )
+                } => app.polygon_selection_cancel()
             }
         }
     }
@@ -378,10 +428,12 @@ fn touch_vector_pen_strip(app: misarin::Client) -> impl View {
                     }
                 }
             } else {
-                Row(gap: 4, padding_x: 6, padding_y: 4, align: center) {
-                    touch_vpen_modifiers(app: app)
-                    if app.touch_assist.vector_pen_anchor_count > 0 {
-                        touch_vpen_actions(app: app)
+                ScrollView(axis: horizontal, indicators: hidden, wheel: cross, drag_scroll: true, clip: true) {
+                    Row(gap: 4, padding_x: 6, padding_y: 4, align: center) {
+                        touch_vpen_modifiers(app: app)
+                        if app.touch_assist.vector_pen_anchor_count > 0 {
+                            touch_vpen_actions(app: app)
+                        }
                     }
                 }
             }
@@ -399,14 +451,26 @@ fn touch_vpen_modifiers(app: misarin::Client) -> impl View {
                     label: tr! { "zh-Hans" => "45°", "zh-Hant" => "45°", "en" => "45°", "ja" => "45°", "ko" => "45°" },
                     height: 28,
                     variant: touch_hud_active,
-                ) => app.set_touch_modifier(TouchModifierKind::Shift, false)
+                ) {
+                    Text(
+                        content: tr! { "zh-Hans" => "45°", "zh-Hant" => "45°", "en" => "45°", "ja" => "45°", "ko" => "45°" },
+                        font_size: 12,
+                        lines: 1,
+                    )
+                } => app.set_touch_modifier(TouchModifierKind::Shift, false)
             } else {
                 Button(
                     id: touch_hud_vp_shift_off,
                     label: tr! { "zh-Hans" => "45°", "zh-Hant" => "45°", "en" => "45°", "ja" => "45°", "ko" => "45°" },
                     height: 28,
                     variant: touch_hud_btn,
-                ) => app.set_touch_modifier(TouchModifierKind::Shift, true)
+                ) {
+                    Text(
+                        content: tr! { "zh-Hans" => "45°", "zh-Hant" => "45°", "en" => "45°", "ja" => "45°", "ko" => "45°" },
+                        font_size: 12,
+                        lines: 1,
+                    )
+                } => app.set_touch_modifier(TouchModifierKind::Shift, true)
             }
 
             if app.touch_assist.alt_active {
@@ -415,14 +479,26 @@ fn touch_vpen_modifiers(app: misarin::Client) -> impl View {
                     label: tr! { "zh-Hans" => "断柄", "zh-Hant" => "斷柄", "en" => "Corner", "ja" => "切替", "ko" => "꺾기" },
                     height: 28,
                     variant: touch_hud_active,
-                ) => app.set_touch_modifier(TouchModifierKind::Alt, false)
+                ) {
+                    Text(
+                        content: tr! { "zh-Hans" => "断柄", "zh-Hant" => "斷柄", "en" => "Corner", "ja" => "切替", "ko" => "꺾기" },
+                        font_size: 12,
+                        lines: 1,
+                    )
+                } => app.set_touch_modifier(TouchModifierKind::Alt, false)
             } else {
                 Button(
                     id: touch_hud_vp_alt_off,
                     label: tr! { "zh-Hans" => "断柄", "zh-Hant" => "斷柄", "en" => "Corner", "ja" => "切替", "ko" => "꺾기" },
                     height: 28,
                     variant: touch_hud_btn,
-                ) => app.set_touch_modifier(TouchModifierKind::Alt, true)
+                ) {
+                    Text(
+                        content: tr! { "zh-Hans" => "断柄", "zh-Hant" => "斷柄", "en" => "Corner", "ja" => "切替", "ko" => "꺾기" },
+                        font_size: 12,
+                        lines: 1,
+                    )
+                } => app.set_touch_modifier(TouchModifierKind::Alt, true)
             }
 
             if app.touch_assist.ctrl_active {
@@ -431,14 +507,26 @@ fn touch_vpen_modifiers(app: misarin::Client) -> impl View {
                     label: tr! { "zh-Hans" => "调点", "zh-Hant" => "調點", "en" => "Edit Pt", "ja" => "調整", "ko" => "점 편집" },
                     height: 28,
                     variant: touch_hud_active,
-                ) => app.set_touch_modifier(TouchModifierKind::Ctrl, false)
+                ) {
+                    Text(
+                        content: tr! { "zh-Hans" => "调点", "zh-Hant" => "調點", "en" => "Edit Pt", "ja" => "調整", "ko" => "점 편집" },
+                        font_size: 12,
+                        lines: 1,
+                    )
+                } => app.set_touch_modifier(TouchModifierKind::Ctrl, false)
             } else {
                 Button(
                     id: touch_hud_vp_ctrl_off,
                     label: tr! { "zh-Hans" => "调点", "zh-Hant" => "調點", "en" => "Edit Pt", "ja" => "調整", "ko" => "점 편집" },
                     height: 28,
                     variant: touch_hud_btn,
-                ) => app.set_touch_modifier(TouchModifierKind::Ctrl, true)
+                ) {
+                    Text(
+                        content: tr! { "zh-Hans" => "调点", "zh-Hant" => "調點", "en" => "Edit Pt", "ja" => "調整", "ko" => "점 편집" },
+                        font_size: 12,
+                        lines: 1,
+                    )
+                } => app.set_touch_modifier(TouchModifierKind::Ctrl, true)
             }
         }
     }
@@ -453,21 +541,39 @@ fn touch_vpen_actions(app: misarin::Client) -> impl View {
                 label: tr! { "zh-Hans" => "完成", "zh-Hant" => "完成", "en" => "Done", "ja" => "完了", "ko" => "완료" },
                 height: 28,
                 variant: touch_hud_active,
-            ) => app.vector_pen_commit()
+            ) {
+                Text(
+                    content: tr! { "zh-Hans" => "完成", "zh-Hant" => "完成", "en" => "Done", "ja" => "完了", "ko" => "완료" },
+                    font_size: 12,
+                    lines: 1,
+                )
+            } => app.vector_pen_commit()
             if app.touch_assist.vector_pen_anchor_count >= 3 {
                 Button(
                     id: touch_hud_vp_sel,
                     label: tr! { "zh-Hans" => "转选区", "zh-Hant" => "轉選區", "en" => "Select", "ja" => "選択化", "ko" => "선택화" },
                     height: 28,
                     variant: touch_hud_btn,
-                ) => app.vector_pen_make_selection(false)
+                ) {
+                    Text(
+                        content: tr! { "zh-Hans" => "转选区", "zh-Hant" => "轉選區", "en" => "Select", "ja" => "選択化", "ko" => "선택화" },
+                        font_size: 12,
+                        lines: 1,
+                    )
+                } => app.vector_pen_make_selection(false)
                 if app.selection.has_selection {
                     Button(
                         id: touch_hud_vp_sel_add,
                         label: tr! { "zh-Hans" => "+选区", "zh-Hant" => "+選區", "en" => "+Select", "ja" => "+選択", "ko" => "+선택" },
                         height: 28,
                         variant: touch_hud_btn,
-                    ) => app.vector_pen_make_selection(true)
+                    ) {
+                        Text(
+                            content: tr! { "zh-Hans" => "+选区", "zh-Hant" => "+選區", "en" => "+Select", "ja" => "+選択", "ko" => "+선택" },
+                            font_size: 12,
+                            lines: 1,
+                        )
+                    } => app.vector_pen_make_selection(true)
                 }
             }
             Button(
@@ -475,13 +581,25 @@ fn touch_vpen_actions(app: misarin::Client) -> impl View {
                 label: tr! { "zh-Hans" => "删点", "zh-Hant" => "刪點", "en" => "Del Pt", "ja" => "点削除", "ko" => "점 삭제" },
                 height: 28,
                 variant: touch_hud_btn,
-            ) => app.vector_pen_delete_anchor()
+            ) {
+                Text(
+                    content: tr! { "zh-Hans" => "删点", "zh-Hant" => "刪點", "en" => "Del Pt", "ja" => "点削除", "ko" => "점 삭제" },
+                    font_size: 12,
+                    lines: 1,
+                )
+            } => app.vector_pen_delete_anchor()
             Button(
                 id: touch_hud_vp_clear,
                 label: tr! { "zh-Hans" => "清除", "zh-Hant" => "清除", "en" => "Clear", "ja" => "消去", "ko" => "지우기" },
                 height: 28,
                 variant: touch_hud_btn,
-            ) => app.vector_pen_clear()
+            ) {
+                Text(
+                    content: tr! { "zh-Hans" => "清除", "zh-Hant" => "清除", "en" => "Clear", "ja" => "消去", "ko" => "지우기" },
+                    font_size: 12,
+                    lines: 1,
+                )
+            } => app.vector_pen_clear()
         }
     }
 }
@@ -502,7 +620,19 @@ fn touch_perspective_pen_strip(app: misarin::Client) -> impl View {
                     },
                     height: 28,
                     variant: touch_hud_btn,
-                ) => app.perspective_pen_clear_anchor()
+                ) {
+                    Text(
+                        content: tr! {
+                            "zh-Hans" => "取消起点",
+                            "zh-Hant" => "取消起點",
+                            "en" => "Cancel Anchor",
+                            "ja" => "始点解除",
+                            "ko" => "시작점 취소"
+                        },
+                        font_size: 12,
+                        lines: 1,
+                    )
+                } => app.perspective_pen_clear_anchor()
             }
         }
     }
@@ -519,14 +649,26 @@ fn touch_shape_constraint_strip(app: misarin::Client) -> impl View {
                         label: tr! { "zh-Hans" => "等比 / 45°", "zh-Hant" => "等比 / 45°", "en" => "1:1 / 45°", "ja" => "正形 / 45°", "ko" => "정비율 / 45°" },
                         height: 28,
                         variant: touch_hud_active,
-                    ) => app.set_touch_modifier(TouchModifierKind::Shift, false)
+                    ) {
+                        Text(
+                            content: tr! { "zh-Hans" => "等比 / 45°", "zh-Hant" => "等比 / 45°", "en" => "1:1 / 45°", "ja" => "正形 / 45°", "ko" => "정비율 / 45°" },
+                            font_size: 12,
+                            lines: 1,
+                        )
+                    } => app.set_touch_modifier(TouchModifierKind::Shift, false)
                 } else {
                     Button(
                         id: touch_hud_shape_shift_off,
                         label: tr! { "zh-Hans" => "等比 / 45°", "zh-Hant" => "等比 / 45°", "en" => "1:1 / 45°", "ja" => "正形 / 45°", "ko" => "정비율 / 45°" },
                         height: 28,
                         variant: touch_hud_btn,
-                    ) => app.set_touch_modifier(TouchModifierKind::Shift, true)
+                    ) {
+                        Text(
+                            content: tr! { "zh-Hans" => "等比 / 45°", "zh-Hant" => "等比 / 45°", "en" => "1:1 / 45°", "ja" => "正形 / 45°", "ko" => "정비율 / 45°" },
+                            font_size: 12,
+                            lines: 1,
+                        )
+                    } => app.set_touch_modifier(TouchModifierKind::Shift, true)
                 }
             }
         }
@@ -560,14 +702,26 @@ fn touch_brush_line_strip(app: misarin::Client) -> impl View {
                             label: tr! { "zh-Hans" => "直线", "zh-Hant" => "直線", "en" => "Line", "ja" => "直線", "ko" => "직선" },
                             height: 28,
                             variant: touch_hud_active,
-                        ) => app.set_touch_modifier(TouchModifierKind::Shift, false)
+                        ) {
+                            Text(
+                                content: tr! { "zh-Hans" => "直线", "zh-Hant" => "直線", "en" => "Line", "ja" => "直線", "ko" => "직선" },
+                                font_size: 12,
+                                lines: 1,
+                            )
+                        } => app.set_touch_modifier(TouchModifierKind::Shift, false)
                     } else {
                         Button(
                             id: touch_hud_brush_line_off,
                             label: tr! { "zh-Hans" => "直线", "zh-Hant" => "直線", "en" => "Line", "ja" => "直線", "ko" => "직선" },
                             height: 28,
                             variant: touch_hud_btn,
-                        ) => app.set_touch_modifier(TouchModifierKind::Shift, true)
+                        ) {
+                            Text(
+                                content: tr! { "zh-Hans" => "直线", "zh-Hant" => "直線", "en" => "Line", "ja" => "直線", "ko" => "직선" },
+                                font_size: 12,
+                                lines: 1,
+                            )
+                        } => app.set_touch_modifier(TouchModifierKind::Shift, true)
                     }
                 }
             }
@@ -586,14 +740,26 @@ fn touch_transform_constraint_strip(app: misarin::Client) -> impl View {
                         label: tr! { "zh-Hans" => "等比 / 15°", "zh-Hant" => "等比 / 15°", "en" => "Lock / 15°", "ja" => "等比 / 15°", "ko" => "비율 / 15°" },
                         height: 28,
                         variant: touch_hud_active,
-                    ) => app.set_touch_modifier(TouchModifierKind::Shift, false)
+                    ) {
+                        Text(
+                            content: tr! { "zh-Hans" => "等比 / 15°", "zh-Hant" => "等比 / 15°", "en" => "Lock / 15°", "ja" => "等比 / 15°", "ko" => "비율 / 15°" },
+                            font_size: 12,
+                            lines: 1,
+                        )
+                    } => app.set_touch_modifier(TouchModifierKind::Shift, false)
                 } else {
                     Button(
                         id: touch_hud_ft_shift_off,
                         label: tr! { "zh-Hans" => "等比 / 15°", "zh-Hant" => "等比 / 15°", "en" => "Lock / 15°", "ja" => "等比 / 15°", "ko" => "비율 / 15°" },
                         height: 28,
                         variant: touch_hud_btn,
-                    ) => app.set_touch_modifier(TouchModifierKind::Shift, true)
+                    ) {
+                        Text(
+                            content: tr! { "zh-Hans" => "等比 / 15°", "zh-Hant" => "等比 / 15°", "en" => "Lock / 15°", "ja" => "等比 / 15°", "ko" => "비율 / 15°" },
+                            font_size: 12,
+                            lines: 1,
+                        )
+                    } => app.set_touch_modifier(TouchModifierKind::Shift, true)
                 }
             }
         }
@@ -611,14 +777,26 @@ fn touch_text_constraint_strip(app: misarin::Client) -> impl View {
                         label: tr! { "zh-Hans" => "15° 吸附", "zh-Hant" => "15° 吸附", "en" => "Snap 15°", "ja" => "15°吸着", "ko" => "15° 스냅" },
                         height: 28,
                         variant: touch_hud_active,
-                    ) => app.set_touch_modifier(TouchModifierKind::Shift, false)
+                    ) {
+                        Text(
+                            content: tr! { "zh-Hans" => "15° 吸附", "zh-Hant" => "15° 吸附", "en" => "Snap 15°", "ja" => "15°吸着", "ko" => "15° 스냅" },
+                            font_size: 12,
+                            lines: 1,
+                        )
+                    } => app.set_touch_modifier(TouchModifierKind::Shift, false)
                 } else {
                     Button(
                         id: touch_hud_txt_shift_off,
                         label: tr! { "zh-Hans" => "15° 吸附", "zh-Hant" => "15° 吸附", "en" => "Snap 15°", "ja" => "15°吸着", "ko" => "15° 스냅" },
                         height: 28,
                         variant: touch_hud_btn,
-                    ) => app.set_touch_modifier(TouchModifierKind::Shift, true)
+                    ) {
+                        Text(
+                            content: tr! { "zh-Hans" => "15° 吸附", "zh-Hant" => "15° 吸附", "en" => "Snap 15°", "ja" => "15°吸着", "ko" => "15° 스냅" },
+                            font_size: 12,
+                            lines: 1,
+                        )
+                    } => app.set_touch_modifier(TouchModifierKind::Shift, true)
                 }
             }
         }
@@ -636,14 +814,26 @@ fn touch_scene3d_camera_strip(app: misarin::Client) -> impl View {
                         label: tr! { "zh-Hans" => "平移", "zh-Hant" => "平移", "en" => "Pan", "ja" => "移動", "ko" => "이동" },
                         height: 28,
                         variant: touch_hud_active,
-                    ) => app.set_touch_modifier(TouchModifierKind::Shift, false)
+                    ) {
+                        Text(
+                            content: tr! { "zh-Hans" => "平移", "zh-Hant" => "平移", "en" => "Pan", "ja" => "移動", "ko" => "이동" },
+                            font_size: 12,
+                            lines: 1,
+                        )
+                    } => app.set_touch_modifier(TouchModifierKind::Shift, false)
                 } else {
                     Button(
                         id: touch_hud_3d_pan_off,
                         label: tr! { "zh-Hans" => "平移", "zh-Hant" => "平移", "en" => "Pan", "ja" => "移動", "ko" => "이동" },
                         height: 28,
                         variant: touch_hud_btn,
-                    ) => app.set_touch_modifier(TouchModifierKind::Shift, true)
+                    ) {
+                        Text(
+                            content: tr! { "zh-Hans" => "平移", "zh-Hant" => "平移", "en" => "Pan", "ja" => "移動", "ko" => "이동" },
+                            font_size: 12,
+                            lines: 1,
+                        )
+                    } => app.set_touch_modifier(TouchModifierKind::Shift, true)
                 }
 
                 if app.touch_assist.alt_active {
@@ -652,14 +842,26 @@ fn touch_scene3d_camera_strip(app: misarin::Client) -> impl View {
                         label: tr! { "zh-Hans" => "缩放", "zh-Hant" => "縮放", "en" => "Zoom", "ja" => "ズーム", "ko" => "확대" },
                         height: 28,
                         variant: touch_hud_active,
-                    ) => app.set_touch_modifier(TouchModifierKind::Alt, false)
+                    ) {
+                        Text(
+                            content: tr! { "zh-Hans" => "缩放", "zh-Hant" => "縮放", "en" => "Zoom", "ja" => "ズーム", "ko" => "확대" },
+                            font_size: 12,
+                            lines: 1,
+                        )
+                    } => app.set_touch_modifier(TouchModifierKind::Alt, false)
                 } else {
                     Button(
                         id: touch_hud_3d_zoom_off,
                         label: tr! { "zh-Hans" => "缩放", "zh-Hant" => "縮放", "en" => "Zoom", "ja" => "ズーム", "ko" => "확대" },
                         height: 28,
                         variant: touch_hud_btn,
-                    ) => app.set_touch_modifier(TouchModifierKind::Alt, true)
+                    ) {
+                        Text(
+                            content: tr! { "zh-Hans" => "缩放", "zh-Hant" => "縮放", "en" => "Zoom", "ja" => "ズーム", "ko" => "확대" },
+                            font_size: 12,
+                            lines: 1,
+                        )
+                    } => app.set_touch_modifier(TouchModifierKind::Alt, true)
                 }
             }
         }
@@ -678,7 +880,13 @@ fn touch_deselect_btn(app: misarin::Client) -> impl View {
             label: tr! { "zh-Hans" => "取消选区", "zh-Hant" => "取消選區", "en" => "Deselect", "ja" => "解除", "ko" => "선택 해제" },
             height: 28,
             variant: touch_hud_btn,
-        ) => app.deselect()
+        ) {
+            Text(
+                content: tr! { "zh-Hans" => "取消选区", "zh-Hant" => "取消選區", "en" => "Deselect", "ja" => "解除", "ko" => "선택 해제" },
+                font_size: 12,
+                lines: 1,
+            )
+        } => app.deselect()
     }
 }
 
@@ -691,14 +899,26 @@ fn touch_additive_toggle_btn(app: misarin::Client) -> impl View {
                 label: tr! { "zh-Hans" => "多选", "zh-Hant" => "多選", "en" => "Add", "ja" => "追加", "ko" => "추가" },
                 height: 28,
                 variant: touch_hud_active,
-            ) => app.set_selection_additive(false)
+            ) {
+                Text(
+                    content: tr! { "zh-Hans" => "多选", "zh-Hant" => "多選", "en" => "Add", "ja" => "追加", "ko" => "추가" },
+                    font_size: 12,
+                    lines: 1,
+                )
+            } => app.set_selection_additive(false)
         } else {
             Button(
                 id: touch_hud_sel_add_off,
                 label: tr! { "zh-Hans" => "多选", "zh-Hant" => "多選", "en" => "Add", "ja" => "追加", "ko" => "추가" },
                 height: 28,
                 variant: touch_hud_btn,
-            ) => app.set_selection_additive(true)
+            ) {
+                Text(
+                    content: tr! { "zh-Hans" => "多选", "zh-Hant" => "多選", "en" => "Add", "ja" => "追加", "ko" => "추가" },
+                    font_size: 12,
+                    lines: 1,
+                )
+            } => app.set_selection_additive(true)
         }
     }
 }
@@ -712,14 +932,26 @@ fn touch_square_toggle_btn(app: misarin::Client) -> impl View {
                 label: tr! { "zh-Hans" => "等比", "zh-Hant" => "等比", "en" => "1:1", "ja" => "正形", "ko" => "1:1" },
                 height: 28,
                 variant: touch_hud_active,
-            ) => app.set_touch_modifier(TouchModifierKind::Shift, false)
+            ) {
+                Text(
+                    content: tr! { "zh-Hans" => "等比", "zh-Hant" => "等比", "en" => "1:1", "ja" => "正形", "ko" => "1:1" },
+                    font_size: 12,
+                    lines: 1,
+                )
+            } => app.set_touch_modifier(TouchModifierKind::Shift, false)
         } else {
             Button(
                 id: touch_hud_sel_sq_off,
                 label: tr! { "zh-Hans" => "等比", "zh-Hant" => "等比", "en" => "1:1", "ja" => "正形", "ko" => "1:1" },
                 height: 28,
                 variant: touch_hud_btn,
-            ) => app.set_touch_modifier(TouchModifierKind::Shift, true)
+            ) {
+                Text(
+                    content: tr! { "zh-Hans" => "等比", "zh-Hant" => "等比", "en" => "1:1", "ja" => "正形", "ko" => "1:1" },
+                    font_size: 12,
+                    lines: 1,
+                )
+            } => app.set_touch_modifier(TouchModifierKind::Shift, true)
         }
     }
 }
@@ -733,14 +965,26 @@ fn touch_sel_pen_erase_toggle_btn(app: misarin::Client) -> impl View {
                 label: tr! { "zh-Hans" => "减选", "zh-Hant" => "減選", "en" => "Erase", "ja" => "削除", "ko" => "빼기" },
                 height: 28,
                 variant: touch_hud_active,
-            ) => app.set_selection_pen_mode(SelectionPenMode::Add)
+            ) {
+                Text(
+                    content: tr! { "zh-Hans" => "减选", "zh-Hant" => "減選", "en" => "Erase", "ja" => "削除", "ko" => "빼기" },
+                    font_size: 12,
+                    lines: 1,
+                )
+            } => app.set_selection_pen_mode(SelectionPenMode::Add)
         } else {
             Button(
                 id: touch_hud_sel_pen_erase_off,
                 label: tr! { "zh-Hans" => "减选", "zh-Hant" => "減選", "en" => "Erase", "ja" => "削除", "ko" => "빼기" },
                 height: 28,
                 variant: touch_hud_btn,
-            ) => app.set_selection_pen_mode(SelectionPenMode::Erase)
+            ) {
+                Text(
+                    content: tr! { "zh-Hans" => "减选", "zh-Hant" => "減選", "en" => "Erase", "ja" => "削除", "ko" => "빼기" },
+                    font_size: 12,
+                    lines: 1,
+                )
+            } => app.set_selection_pen_mode(SelectionPenMode::Erase)
         }
     }
 }
@@ -753,7 +997,13 @@ fn touch_invert_selection_btn(app: misarin::Client) -> impl View {
             label: tr! { "zh-Hans" => "反选", "zh-Hant" => "反選", "en" => "Invert", "ja" => "反転", "ko" => "반전" },
             height: 28,
             variant: touch_hud_btn,
-        ) => app.invert_selection()
+        ) {
+            Text(
+                content: tr! { "zh-Hans" => "反选", "zh-Hant" => "反選", "en" => "Invert", "ja" => "反転", "ko" => "반전" },
+                font_size: 12,
+                lines: 1,
+            )
+        } => app.invert_selection()
     }
 }
 
@@ -765,7 +1015,13 @@ fn touch_delete_selection_btn(app: misarin::Client) -> impl View {
             label: tr! { "zh-Hans" => "清除", "zh-Hant" => "清除", "en" => "Clear", "ja" => "消去", "ko" => "지우기" },
             height: 28,
             variant: touch_hud_btn,
-        ) => app.delete_selection_pixels()
+        ) {
+            Text(
+                content: tr! { "zh-Hans" => "清除", "zh-Hant" => "清除", "en" => "Clear", "ja" => "消去", "ko" => "지우기" },
+                font_size: 12,
+                lines: 1,
+            )
+        } => app.delete_selection_pixels()
     }
 }
 
@@ -777,7 +1033,13 @@ fn touch_transform_btn(app: misarin::Client) -> impl View {
             label: tr! { "zh-Hans" => "变换", "zh-Hant" => "變形", "en" => "Transform", "ja" => "変形", "ko" => "변형" },
             height: 28,
             variant: touch_hud_btn,
-        ) => app.begin_free_transform()
+        ) {
+            Text(
+                content: tr! { "zh-Hans" => "变换", "zh-Hant" => "變形", "en" => "Transform", "ja" => "変形", "ko" => "변형" },
+                font_size: 12,
+                lines: 1,
+            )
+        } => app.begin_free_transform()
     }
 }
 
@@ -789,7 +1051,13 @@ fn touch_copy_btn(app: misarin::Client) -> impl View {
             label: tr! { "zh-Hans" => "复制", "zh-Hant" => "複製", "en" => "Copy", "ja" => "コピー", "ko" => "복사" },
             height: 28,
             variant: touch_hud_btn,
-        ) => app.copy_selection()
+        ) {
+            Text(
+                content: tr! { "zh-Hans" => "复制", "zh-Hant" => "複製", "en" => "Copy", "ja" => "コピー", "ko" => "복사" },
+                font_size: 12,
+                lines: 1,
+            )
+        } => app.copy_selection()
     }
 }
 
@@ -801,7 +1069,13 @@ fn touch_cut_btn(app: misarin::Client) -> impl View {
             label: tr! { "zh-Hans" => "剪切", "zh-Hant" => "剪下", "en" => "Cut", "ja" => "切取", "ko" => "자르기" },
             height: 28,
             variant: touch_hud_btn,
-        ) => app.cut_selection()
+        ) {
+            Text(
+                content: tr! { "zh-Hans" => "剪切", "zh-Hant" => "剪下", "en" => "Cut", "ja" => "切取", "ko" => "자르기" },
+                font_size: 12,
+                lines: 1,
+            )
+        } => app.cut_selection()
     }
 }
 
@@ -813,6 +1087,12 @@ fn touch_paste_btn(app: misarin::Client) -> impl View {
             label: tr! { "zh-Hans" => "粘贴", "zh-Hant" => "貼上", "en" => "Paste", "ja" => "貼付", "ko" => "붙여넣기" },
             height: 28,
             variant: touch_hud_btn,
-        ) => app.paste_as_new_layer()
+        ) {
+            Text(
+                content: tr! { "zh-Hans" => "粘贴", "zh-Hant" => "貼上", "en" => "Paste", "ja" => "貼付", "ko" => "붙여넣기" },
+                font_size: 12,
+                lines: 1,
+            )
+        } => app.paste_as_new_layer()
     }
 }

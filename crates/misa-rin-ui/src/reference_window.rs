@@ -363,19 +363,24 @@ pub fn reference_window_body(
                 // Dedicated reference card switcher strip: shown ONLY when 2+ cards exist
                 if app.reference_card_count > 1 {
                     Stack(variant: dock_panel, height: 28) {
-                        ScrollView(axis: horizontal, indicators: hidden) {
+                        ScrollView(axis: horizontal, indicators: hidden, wheel: cross, drag_scroll: true, clip: true) {
                             Row(gap: 2, padding_x: 6, padding_y: 2, height: 28, align: center) {
                                 ForEach(items: app.reference_cards, key: id) |card| {
                                     if card.id == app.active_reference_id {
-                                        Stack(variant: doc_tab_active, height: 22) {
+                                        Stack(variant: doc_tab_active, height: 24) {
                                             Row(gap: 2, padding_x: 6, align: center) {
                                                 Button(
                                                     id: ref_tab_sel_active,
                                                     label: card.title,
-                                                    height: 22,
-                                                    prominence: plain,
+                                                    height: 24,
                                                     variant: bare_tab_active,
-                                                ) => app.select_reference_card(card.id)
+                                                ) {
+                                                    Text(
+                                                        content: card.title,
+                                                        font_size: 11,
+                                                        lines: 1,
+                                                    )
+                                                } => app.select_reference_card(card.id)
                                                 IconButton(
                                                     id: ref_tab_close_active,
                                                     icon: "xmark",
@@ -393,15 +398,20 @@ pub fn reference_window_body(
                                             }
                                         }
                                     } else {
-                                        Stack(variant: doc_tab_idle, height: 22) {
+                                        Stack(variant: doc_tab_idle, height: 24) {
                                             Row(gap: 2, padding_x: 6, align: center) {
                                                 Button(
                                                     id: ref_tab_sel_idle,
                                                     label: card.title,
-                                                    height: 22,
-                                                    prominence: plain,
+                                                    height: 24,
                                                     variant: bare_tab_idle,
-                                                ) => app.select_reference_card(card.id)
+                                                ) {
+                                                    Text(
+                                                        content: card.title,
+                                                        font_size: 11,
+                                                        lines: 1,
+                                                    )
+                                                } => app.select_reference_card(card.id)
                                                 IconButton(
                                                     id: ref_tab_close_idle,
                                                     icon: "xmark",

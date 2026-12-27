@@ -2,6 +2,7 @@
 //! conditional canvas overlays (free transform bar, real-time filter bar,
 //! manga text overlay bar, performance telemetry HUD, quick brush wheel).
 
+use crate::color_range_panel::{color_range_floating_panel, color_range_floating_panel_props};
 use crate::dialogs::{filter_params_controls, filter_params_controls_props};
 use crate::plugin_ui::{plugin_floating_cards_overlay, plugin_floating_cards_overlay_props};
 use crate::scene3d_ui::{scene3d_overlay_bar, scene3d_overlay_bar_props};
@@ -230,8 +231,14 @@ pub fn canvas_stage(app: misarin::Client, #[session] draft: StudioDraft) -> impl
                     filter_floating_panel(app: app)
                 }
 
+                // 3.2 Non-modal Color Range Selection Floating Panel (live canvas eyedropper + preview)
+                Watch(value: app.color_range_session.active) => draft.color_range_panel_collapsed.set(false)
+                if app.color_range_session.active {
+                    color_range_floating_panel(app: app)
+                }
+
                 // 3.5 Generic 3D Layer contextual launcher strip & collapsible inspector
-                if app.active_scene3d.active && !app.free_transform.active && !app.filter_session.active {
+                if app.active_scene3d.active && !app.free_transform.active && !app.filter_session.active && !app.color_range_session.active {
                     scene3d_overlay_bar(app: app)
                 }
 

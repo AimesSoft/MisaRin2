@@ -3244,6 +3244,49 @@ pub fn wand_options_inline(app: misarin::Client, #[session] draft: StudioDraft) 
                         } => app.set_wand_tolerance_pos(draft.scrub_wand_tol)
                     }
                 }
+
+                Tooltip(
+                    content: tr! {
+                        "zh-Hans" => "选取同色（含毛边）",
+                        "zh-Hant" => "選取同色（含毛邊）",
+                        "en" => "Select Same Color (with Fringe)",
+                        "ja" => "同色を一括選択（フリンジ含む）",
+                        "ko" => "같은 색상 모두 선택(가장자리 포함)",
+                    },
+                    detail: tr! {
+                        "zh-Hans" => "选中画布中所有与当前选区相同的颜色区域，并自动包含抗锯齿毛边。",
+                        "zh-Hant" => "選中畫布中所有與目前選區相同的顏色區域，並自動包含抗鋸齒毛邊。",
+                        "en" => "Select all canvas areas matching the current selection's color and automatically include anti-aliased fringes.",
+                        "ja" => "現在の選択範囲と同じ色をキャンバス全体から選択し、アンチエイリアスのフリンジも自動で含めます。",
+                        "ko" => "현재 선택 영역과 같은 색상을 캔버스 전체에서 선택하고 안티앨리어싱 가장자리를 자동으로 포함합니다.",
+                    },
+                ) {
+                    Button(
+                        id: wand_select_same_color,
+                        label: tr! {
+                            "zh-Hans" => "选取同色",
+                            "zh-Hant" => "選取同色",
+                            "en" => "Same Color",
+                            "ja" => "同色選択",
+                            "ko" => "동일 색상",
+                        },
+                        height: 26,
+                        variant: sharp_btn,
+                        enabled: app.selection.has_selection,
+                    ) {
+                        Label(
+                            title: tr! {
+                                "zh-Hans" => "选取同色",
+                                "zh-Hant" => "選取同色",
+                                "en" => "Same Color",
+                                "ja" => "同色選択",
+                                "ko" => "동일 색상",
+                            },
+                            icon: "assets/icons/sparkles.svg",
+                            font_size: 12,
+                        )
+                    } => app.select_similar_color_with_fringe()
+                }
             }
         }
     }

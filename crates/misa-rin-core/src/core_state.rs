@@ -66,7 +66,8 @@ use misa_rin_protocol::misarin::{
     AppLocale, AppThemeMode, BakeAtmosphere, BakeGroundMaterial, BakePreset, BakeQuality,
     BakeResolution, BedrockActionsModalState, BedrockBakeState, BedrockModelKind, BedrockState,
     BedrockViewMode, BitmapExportFormat, BrushPatternInfo, BrushPresetInfo, BrushShapeInfo,
-    BrushShapeKind, CanvasFilterMode, CanvasTool, ColorPickerMode, ColorState, Cube3dTextState,
+    BrushShapeKind, CanvasFilterMode, CanvasTool, ColorPickerMode, ColorRangeEyedropperMode,
+    ColorState, Cube3dTextState,
     CubeExportFormat, CubeMaterialFace, DarkThemeTone, DialogKind, ExitConfirmMode,
     ExportDialogState, ExportModeKind, FilterKind, FilterSessionState, FloatingCardActionState,
     FloatingCardState, HandRefState, NamedOption, NewCanvasCategory, NewCanvasPresetItem,
@@ -5043,6 +5044,9 @@ impl CoreState {
     }
 
     pub fn active_selection_fill_alpha(&self) -> f64 {
+        if self.active_doc().color_range.is_some() {
+            return 0.0;
+        }
         match self.active_tool {
             CanvasTool::Lasso if self.prefs.lasso_mask_enabled => 85.0 / 255.0,
             _ => Self::selection_fill_alpha(&self.active_tool),
@@ -8800,6 +8804,7 @@ impl CoreState {
 
     /// Start a live-filter session and asynchronously schedule its initial preview frame.
     pub fn begin_filter_async(&mut self, kind: FilterKind) -> Result<(), String> {
+        let _ = self.active_doc_mut().cancel_color_range_selection();
         let generation = self.invalidate_filter_jobs();
         let session = self.active_doc_mut().begin_filter_session(kind)?;
         if filter_is_identity(&session) {
@@ -9512,10 +9517,12 @@ impl CoreState {
                                 | CanvasTool::MagicWand
                                 | CanvasTool::Text
                         ))));
+        let color_range_active = self.active_doc().color_range.is_some();
         let alt_reserved_by_tool = matches!(
             self.active_tool,
             CanvasTool::VectorPen | CanvasTool::SelectionPen
-        ) || scene3d_camera_mode;
+        ) || scene3d_camera_mode
+            || color_range_active;
         let effective_tool = if self.active_doc().painting_selection()
             && matches!(kind, POINTER_MOVE | POINTER_UP | POINTER_CANCEL)
         {
@@ -9625,17 +9632,20 @@ impl CoreState {
             mapped_pressure
         };
 
-        let is_eyedropper = effective_tool == CanvasTool::Eyedropper;
-        let is_painting_tool_down = matches!(
-            effective_tool,
-            CanvasTool::Pen
-                | CanvasTool::Eraser
-                | CanvasTool::PerspectivePen
-                | CanvasTool::Spray
-                | CanvasTool::Smudge
-                | CanvasTool::Liquify
-                | CanvasTool::LayerAdjust
-        );
+        let is_eyedropper = effective_tool == CanvasTool::Eyedropper
+            || (color_range_active
+                && !matches!(effective_tool, CanvasTool::Hand | CanvasTool::Rotate));
+        let is_painting_tool_down = !color_range_active
+            && matches!(
+                effective_tool,
+                CanvasTool::Pen
+                    | CanvasTool::Eraser
+                    | CanvasTool::PerspectivePen
+                    | CanvasTool::Spray
+                    | CanvasTool::Smudge
+                    | CanvasTool::Liquify
+                    | CanvasTool::LayerAdjust
+            );
         let is_viewport_tool = matches!(effective_tool, CanvasTool::Hand | CanvasTool::Rotate);
         let is_overlay_tool = matches!(
             effective_tool,
@@ -9648,11 +9658,13 @@ impl CoreState {
                 | CanvasTool::VectorPen
                 | CanvasTool::Text
         ) || self.active_doc().free_transform.is_some()
-            || self.active_doc().perspective.active_handle().is_some();
+            || self.active_doc().perspective.active_handle().is_some()
+            || color_range_active;
 
-        let is_pure_paint_tool = matches!(
-            effective_tool,
-            CanvasTool::Pen
+        let is_pure_paint_tool = !color_range_active
+            && matches!(
+                effective_tool,
+                CanvasTool::Pen
                 | CanvasTool::Eraser
                 | CanvasTool::Spray
                 | CanvasTool::Smudge
@@ -11670,6 +11682,31 @@ impl CoreState {
     ) -> bool {
         self.flush_pending_property_transactions();
 
+        // When Color Range selection dialog is active, route canvas clicks/drags to its eyedropper.
+        if self.active_doc().color_range.is_some()
+            && !matches!(tool, CanvasTool::Hand | CanvasTool::Rotate)
+        {
+            let eff_mode = if (modifiers & MOD_SHIFT) != 0 || (hardware_modifiers & MOD_SHIFT) != 0
+            {
+                ColorRangeEyedropperMode::Add
+            } else if (modifiers & MOD_ALT) != 0 || (hardware_modifiers & MOD_ALT) != 0 {
+                ColorRangeEyedropperMode::Subtract
+            } else {
+                self.active_doc()
+                    .color_range
+                    .as_ref()
+                    .map(|cr| cr.eyedropper_mode.clone())
+                    .unwrap_or(ColorRangeEyedropperMode::Sample)
+            };
+            if let Some(cr) = self.active_doc_mut().color_range.as_mut() {
+                cr.active_drag_mode = Some(eff_mode.clone());
+                cr.last_drag_argb = None;
+            }
+            return self
+                .active_doc_mut()
+                .color_range_sample_at(pos, eff_mode, false);
+        }
+
         // When Free Transform is active, route to its handles and block painting tools from bleeding through.
         if self.active_doc().free_transform.is_some()
             && !matches!(tool, CanvasTool::Hand | CanvasTool::Rotate)
@@ -13144,7 +13181,29 @@ impl CoreState {
         params: BrushDrawParams,
         primary_color: u32,
     ) -> bool {
+        // Active Color Range live canvas eyedropper drag.
+        if let Some(drag_mode) = self
+            .active_doc()
+            .color_range
+            .as_ref()
+            .and_then(|cr| cr.active_drag_mode.clone())
+        {
+            if !matches!(tool, CanvasTool::Hand | CanvasTool::Rotate) {
+                return self
+                    .active_doc_mut()
+                    .color_range_sample_at(pos, drag_mode, true);
+            }
+        }
+
         // Active free transform handle drag.
+        // End Color Range eyedropper drag.
+        if let Some(cr) = self.active_doc_mut().color_range.as_mut() {
+            if cr.active_drag_mode.take().is_some() {
+                cr.last_drag_argb = None;
+                return true;
+            }
+        }
+
         if let Some(ft) = self.active_doc().free_transform.as_ref() {
             if ft.state.active_handle().is_some() {
                 let shift = (modifiers & MOD_SHIFT) != 0;
@@ -14424,6 +14483,14 @@ impl CoreState {
         history_limit: usize,
         cancelled: bool,
     ) -> bool {
+        // End Color Range eyedropper drag.
+        if let Some(cr) = self.active_doc_mut().color_range.as_mut() {
+            if cr.active_drag_mode.take().is_some() {
+                cr.last_drag_argb = None;
+                return true;
+            }
+        }
+
         if let Some(ft) = self.active_doc().free_transform.as_ref() {
             if ft.state.active_handle().is_some() {
                 if cancelled {
@@ -17412,6 +17479,10 @@ impl CoreState {
         let (cursor_center, cursor_diameter, resizing) = self.static_brush_cursor();
         let cursor_kind_str = if resizing {
             "brush"
+        } else if doc.color_range.is_some()
+            && !matches!(self.active_tool, CanvasTool::Hand | CanvasTool::Rotate)
+        {
+            "eyedropper"
         } else {
             Self::cursor_kind_id(&self.active_tool, doc.free_transform.is_some())
         };
@@ -20107,6 +20178,7 @@ impl CoreState {
             },
             free_transform: doc.free_transform_view(),
             filter_session,
+            color_range_session: doc.color_range_session_state(),
             view: ViewTransformState {
                 zoom: (doc.view_zoom * 100.0).round() / 100.0,
                 zoom_pos: zoom_to_log_pos(doc.view_zoom),

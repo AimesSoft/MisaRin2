@@ -4681,6 +4681,16 @@ pub fn execute_action_command(
             core.active_doc_mut().invert_selection(limit);
             CommandExecOutcome::Completed
         }
+        "misarin.select_similar_color_with_fringe" => {
+            let tol = params
+                .get("tolerance")
+                .and_then(|v| v.as_u64())
+                .map(|v| v.min(255) as u8)
+                .unwrap_or(core.prefs.magic_wand_tolerance);
+            core.active_doc_mut()
+                .apply_select_similar_color_with_fringe(tol, limit);
+            CommandExecOutcome::Completed
+        }
         "misarin.copy_selection" => {
             let doc = core.active_doc();
             let Some(pixels) = doc.copy_selected_pixels() else {

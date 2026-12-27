@@ -36,7 +36,8 @@ use misa_rin_protocol::misarin::{
     BakeGroundMaterial, BakePreset, BakeQuality, BakeResolution, BatchDestinationKind,
     BatchSourceKind, BedrockBakeState, BedrockModelKind, BedrockViewMode, BitmapExportFormat,
     BlendMode, BrushPresetInfo, BrushShapeKind, CanvasAnchor, CanvasFilterMode, CanvasTool,
-    ColorPickerMode, CubeExportFormat, CubeMaterialFace, CubeMaterialMode, CubeMaterialSlotState,
+    ColorPickerMode, ColorRangeEyedropperMode, ColorRangePreviewMode, ColorRangeSelectMode,
+    ColorRangeThumbView, CubeExportFormat, CubeMaterialFace, CubeMaterialMode, CubeMaterialSlotState,
     CubeOverlayKind, CubeTextObjectState, DarkThemeTone, DialogKind, ExitConfirmMode,
     ExportDialogState, ExportModeKind, FilterKind, FilterSessionState, FloatingCardState,
     HandRefBakeResolution, HandRefGarmentKind, HandRefHandSide, HandRefHandStyle, HandRefHandsMode,
@@ -5491,6 +5492,104 @@ impl misarin::Commands for MisaRinEngine {
         })
     }
 
+    fn select_similar_color_with_fringe(&mut self) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            let limit = core.prefs.history_limit as usize;
+            let tol = core.prefs.magic_wand_tolerance;
+            if !core
+                .active_doc_mut()
+                .apply_select_similar_color_with_fringe(tol, limit)
+            {
+                return Ok(());
+            }
+            core.status_notice = "已选中画布全部同色区域（含毛边）".to_string();
+            core.actions.record_command(
+                "misarin.select_similar_color_with_fringe",
+                json!({ "tolerance": tol }),
+                None,
+                "选取同色（含毛边）",
+                format!("全画布选取当前选区同色（容差 {tol}，含毛边）"),
+                vec![format!("容差: {tol}"), "自动包含毛边".to_string()],
+                false,
+            );
+            Ok(())
+        })
+    }
+
+    fn begin_color_range_selection(&mut self) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            if core.active_doc().filter_backup.is_some() {
+                core.cancel_active_filter();
+            }
+            if core.active_doc().free_transform.is_some() {
+                let _ = core.active_doc_mut().cancel_free_transform();
+            }
+            core.active_dialog = DialogKind::None;
+            let primary = core.prefs.primary_color;
+            core.active_doc_mut().begin_color_range_selection(primary);
+            Ok(())
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn update_color_range_selection(
+        &mut self,
+        select_mode: ColorRangeSelectMode,
+        eyedropper_mode: ColorRangeEyedropperMode,
+        fuzziness: i64,
+        localized_clusters: bool,
+        localized_range: i64,
+        range_min: i64,
+        range_max: i64,
+        invert: bool,
+        preview_mode: ColorRangePreviewMode,
+        thumb_view: ColorRangeThumbView,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let _ = core.active_doc_mut().update_color_range_selection(
+                select_mode,
+                eyedropper_mode,
+                fuzziness,
+                localized_clusters,
+                localized_range,
+                range_min,
+                range_max,
+                invert,
+                preview_mode,
+                thumb_view,
+            );
+            Ok(())
+        })
+    }
+
+    fn reset_color_range_selection(&mut self) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let primary = core.prefs.primary_color;
+            core.active_doc_mut().begin_color_range_selection(primary);
+            Ok(())
+        })
+    }
+
+    fn commit_color_range_selection(&mut self) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            let limit = core.prefs.history_limit as usize;
+            if core
+                .active_doc_mut()
+                .commit_color_range_selection(limit)
+            {
+                core.status_notice = "已应用色彩范围选区".to_string();
+            }
+            Ok(())
+        })
+    }
+
+    fn cancel_color_range_selection(&mut self) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let _ = core.active_doc_mut().cancel_color_range_selection();
+            Ok(())
+        })
+    }
+
     fn delete_selection_pixels(&mut self) -> Result<(), CommandError> {
         let sel_id = {
             let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -5766,6 +5865,7 @@ impl misarin::Commands for MisaRinEngine {
                 core.trigger_text_layer_guard(None);
                 return Ok(());
             }
+            let _ = core.active_doc_mut().cancel_color_range_selection();
             core.active_doc_mut()
                 .begin_free_transform()
                 .map_err(|e| CommandError::new("transform_failed", e))?;
@@ -13269,7 +13369,8 @@ impl misarin::Commands for MisaRinEngine {
                 .export_video(&doc_id, &path, &mut core.text_engine)
             {
                 Ok(out_path) => {
-                    core.status_notice = format!("已导出作画过程视频: {out_path}");
+                    let display = file_io::display_name(&out_path);
+                    core.status_notice = format!("已导出作画过程视频: {display}");
                     Ok(())
                 }
                 Err(err) => {
@@ -13277,6 +13378,46 @@ impl misarin::Commands for MisaRinEngine {
                     Err(CommandError::new("timelapse_export_failed", err))
                 }
             }
+        })
+    }
+
+    fn export_timelapse_to_photos(&mut self) -> Result<(), CommandError> {
+        #[cfg(target_family = "wasm")]
+        {
+            return Err(CommandError::new(
+                "platform_unavailable",
+                "当前平台不支持直接保存到系统相册",
+            ));
+        }
+        #[cfg(not(target_family = "wasm"))]
+        self.with_core(false, |core| {
+            let doc_id = core.active_doc().id.clone();
+            core.timelapse.preview_playing = false;
+            let staging_path = core
+                .timelapse
+                .export_video_to_staging_file(&doc_id, &mut core.text_engine)
+                .map_err(|err| {
+                    core.status_notice = err.clone();
+                    CommandError::new("timelapse_export_failed", err)
+                })?;
+            let save_res = bern::platform::save_video(&staging_path);
+            let _ = std::fs::remove_file(&staging_path);
+            if let Err(err) = save_res {
+                let user_err = if err.code == "refused" {
+                    CommandError::new(
+                        "refused",
+                        "未获得相册写入权限，请在系统设置中允许 MisaRin2 添加照片与视频",
+                    )
+                } else {
+                    err
+                };
+                core.timelapse.last_error = user_err.message.clone();
+                core.status_notice = user_err.message.clone();
+                return Err(user_err);
+            }
+            core.timelapse.export_status = "已保存作画过程视频到相册".to_string();
+            core.status_notice = "已保存作画过程视频到相册".to_string();
+            Ok(())
         })
     }
 

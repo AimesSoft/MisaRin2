@@ -755,6 +755,75 @@ fn timelapse_real_macos_videotoolbox_mp4_export() {
 
 #[cfg(target_os = "macos")]
 #[test]
+fn timelapse_export_overwrites_existing_placeholder_in_place_without_leaving_staging_tmp() {
+    use std::os::unix::fs::MetadataExt;
+
+    let _guard = BRIDGE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = temp_test_dir("placeholder-overwrite");
+    let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+    engine.bind_native_bridge();
+
+    engine
+        .set_primary_color_argb(0xFF45_7B9Du32 as i64)
+        .unwrap();
+    engine
+        .canvas_draw_shape(
+            ShapeVariant::Ellipse,
+            true,
+            40.0,
+            40.0,
+            200.0,
+            180.0,
+            1.0,
+            false,
+        )
+        .unwrap();
+    engine.wake();
+
+    // 模拟 iPadOS UIDocumentPickerViewController 在目标位置预先创建的 0 字节占位文件
+    let mp4_path = dir.join("exported_placeholder.mp4");
+    fs::write(&mp4_path, b"").expect("create 0-byte placeholder");
+    let original_ino = fs::metadata(&mp4_path).unwrap().ino();
+
+    engine
+        .export_timelapse_video(mp4_path.to_string_lossy().into_owned())
+        .expect("staged VideoToolbox export + in-place overwrite should succeed");
+
+    let meta_after = fs::metadata(&mp4_path).expect("exported mp4 must still exist");
+    assert_eq!(
+        meta_after.ino(),
+        original_ino,
+        "in-place overwrite must keep the existing placeholder inode (never unlink external FileProvider placeholder)"
+    );
+
+    let bytes = fs::read(&mp4_path).expect("read exported mp4");
+    assert!(
+        bytes.len() > 2048,
+        "expected valid mp4, got {} bytes",
+        bytes.len()
+    );
+    assert_eq!(&bytes[4..8], b"ftyp");
+    assert!(bytes.windows(4).any(|w| w == b"moov"));
+
+    let tl_dir = dir.join("timelapse");
+    if tl_dir.exists() {
+        let leftover: Vec<_> = fs::read_dir(&tl_dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with("export_tmp_"))
+            .collect();
+        assert!(
+            leftover.is_empty(),
+            "staging temp mp4 files must be cleaned up after export: {:?}",
+            leftover
+        );
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 #[ignore]
 fn generate_demo_timelapse_mp4() {
     let _guard = BRIDGE_LOCK.lock().unwrap_or_else(|e| e.into_inner());

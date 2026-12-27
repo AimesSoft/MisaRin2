@@ -10,6 +10,7 @@ pub mod actions_panel;
 pub mod anime_pose_ui;
 pub mod canvas_chrome;
 pub mod canvas_view;
+pub mod color_range_panel;
 pub mod dialogs;
 pub mod dialogs_3d;
 pub mod dialogs_project;
@@ -1595,6 +1596,12 @@ pub fn app(
                         shortcut: app.keymap.mb_inv_sel,
                         enabled: app.selection.has_selection && !app.text_tool.session_active,
                     ) => app.invert_selection()
+                    Divider
+                    CommandItem(
+                        id: mb_sel_color_range,
+                        label: tr! { "zh-Hans" => "色彩范围…", "zh-Hant" => "色彩範圍…", "en" => "Color Range…", "ja" => "色域指定…", "ko" => "색상 범위…" },
+                        enabled: !app.text_tool.session_active,
+                    ) => app.begin_color_range_selection()
                     if app.plugins.has_menu_select {
                         Divider
                         ForEach(items: app.plugins.enabled_menus, key: id) |item| {

@@ -2,7 +2,7 @@
 //! thumbnails, eyedropper, export and live references all stay untinted.
 use super::{LiveDocument, blend_normal_fast_argb, div_255_round, union_u32_bbox};
 use crate::core_state::CoreState;
-use misa_rin_protocol::misarin::CanvasTool;
+use misa_rin_protocol::misarin::{CanvasTool, ColorRangePreviewMode};
 use std::sync::Arc;
 
 type Rect = (u32, u32, u32, u32);
@@ -10,10 +10,18 @@ type DirtyFrame = (i32, u32, u32, u32, u32, u32, u32);
 
 impl CoreState {
     pub(crate) fn visible_selection_polygons(&self) -> Vec<Vec<[u32; 2]>> {
+        let doc = self.active_doc();
+        if let Some(cr) = doc.color_range.as_ref() {
+            return if cr.preview_mode == ColorRangePreviewMode::None {
+                cr.preview_polygons.clone()
+            } else {
+                Vec::new()
+            };
+        }
         if self.active_tool == CanvasTool::SelectionPen {
             Vec::new()
         } else {
-            self.active_doc().selection_ant_polygons()
+            doc.selection_ant_polygons()
         }
     }
 
@@ -64,7 +72,9 @@ impl CoreState {
         let tint = self.active_tool == CanvasTool::SelectionPen;
         self.with_canvas_preview(|doc| {
             let n = doc.write_composite_rgba_into(output, true);
-            if tint {
+            if doc.color_range.is_some() {
+                doc.render_color_range_preview::<false>(&mut output[..n], 0, 0, doc.width);
+            } else if tint {
                 doc.tint_selection::<false>(&mut output[..n], 0, 0, doc.width);
             }
             n
@@ -80,8 +90,12 @@ impl CoreState {
         let tint = self.active_tool == CanvasTool::SelectionPen;
         self.with_canvas_preview(|doc| {
             let frame = doc.write_dirty_bgra_premul_into(output.as_deref_mut(), force_full);
-            if tint && let Some(dst) = output {
-                doc.tint_dirty_frame::<true>(dst, frame);
+            if let Some(dst) = output {
+                if doc.color_range.is_some() {
+                    doc.render_color_range_dirty_frame::<true>(dst, frame);
+                } else if tint {
+                    doc.tint_dirty_frame::<true>(dst, frame);
+                }
             }
             frame
         })
@@ -100,7 +114,9 @@ impl CoreState {
                 output.resize((-frame.0) as usize, 0);
                 frame = doc.write_dirty_rgba_into(Some(output), force_full);
             }
-            if tint {
+            if doc.color_range.is_some() {
+                doc.render_color_range_dirty_frame::<false>(output, frame);
+            } else if tint {
                 doc.tint_dirty_frame::<false>(output, frame);
             }
             frame
@@ -121,6 +137,18 @@ impl LiveDocument {
         if status > 0 {
             let len = w as usize * h as usize * 4;
             self.tint_selection::<BGRA>(&mut output[..len], x, y, w);
+        }
+    }
+
+    fn render_color_range_dirty_frame<const BGRA: bool>(
+        &self,
+        output: &mut [u8],
+        frame: DirtyFrame,
+    ) {
+        let (status, _, _, x, y, w, h) = frame;
+        if status > 0 {
+            let len = w as usize * h as usize * 4;
+            self.render_color_range_preview::<BGRA>(&mut output[..len], x, y, w);
         }
     }
 

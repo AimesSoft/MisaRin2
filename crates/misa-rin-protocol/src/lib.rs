@@ -1856,6 +1856,68 @@ pub mod misarin {
         pub camera_presets: Vec<Scene3dCameraPresetSummary>,
     }
 
+    /// Photoshop-aligned Color Range selection source mode.
+    #[value]
+    pub enum ColorRangeSelectMode {
+        #[label(tr! { "zh-Hans" => "取样颜色", "zh-Hant" => "取樣顏色", "en" => "Sampled Colors", "ja" => "指定色域", "ko" => "샘플링된 색상" })]
+        SampledColors,
+        #[label(tr! { "zh-Hans" => "红色", "zh-Hant" => "紅色", "en" => "Reds", "ja" => "レッド系", "ko" => "빨강 계열" })]
+        Reds,
+        #[label(tr! { "zh-Hans" => "黄色", "zh-Hant" => "黃色", "en" => "Yellows", "ja" => "イエロー系", "ko" => "노랑 계열" })]
+        Yellows,
+        #[label(tr! { "zh-Hans" => "绿色", "zh-Hant" => "綠色", "en" => "Greens", "ja" => "グリーン系", "ko" => "녹색 계열" })]
+        Greens,
+        #[label(tr! { "zh-Hans" => "青色", "zh-Hant" => "青色", "en" => "Cyans", "ja" => "シアン系", "ko" => "시안 계열" })]
+        Cyans,
+        #[label(tr! { "zh-Hans" => "蓝色", "zh-Hant" => "藍色", "en" => "Blues", "ja" => "ブルー系", "ko" => "파랑 계열" })]
+        Blues,
+        #[label(tr! { "zh-Hans" => "洋红", "zh-Hant" => "洋紅", "en" => "Magentas", "ja" => "マゼンタ系", "ko" => "마젠타 계열" })]
+        Magentas,
+        #[label(tr! { "zh-Hans" => "高光", "zh-Hant" => "亮部", "en" => "Highlights", "ja" => "ハイライト", "ko" => "밝은 영역" })]
+        Highlights,
+        #[label(tr! { "zh-Hans" => "中间调", "zh-Hant" => "中間調", "en" => "Midtones", "ja" => "中間調", "ko" => "중간 영역" })]
+        Midtones,
+        #[label(tr! { "zh-Hans" => "阴影", "zh-Hant" => "陰影", "en" => "Shadows", "ja" => "シャドウ", "ko" => "어두운 영역" })]
+        Shadows,
+        #[label(tr! { "zh-Hans" => "肤色", "zh-Hant" => "膚色", "en" => "Skin Tones", "ja" => "スキントーン", "ko" => "피부 톤" })]
+        SkinTones,
+    }
+
+    /// Eyedropper interaction mode while Color Range session is active.
+    #[value]
+    pub enum ColorRangeEyedropperMode {
+        #[label(tr! { "zh-Hans" => "取样", "zh-Hant" => "取樣", "en" => "Sample", "ja" => "スポイト", "ko" => "샘플" })]
+        Sample,
+        #[label(tr! { "zh-Hans" => "添加到取样", "zh-Hant" => "加入取樣", "en" => "Add to Sample", "ja" => "色を追加", "ko" => "샘플에 추가" })]
+        Add,
+        #[label(tr! { "zh-Hans" => "从取样中减去", "zh-Hant" => "從取樣中減去", "en" => "Subtract from Sample", "ja" => "色を削除", "ko" => "샘플에서 빼기" })]
+        Subtract,
+    }
+
+    /// Live canvas overlay preview mode while Color Range session is active.
+    #[value]
+    pub enum ColorRangePreviewMode {
+        #[label(tr! { "zh-Hans" => "无", "zh-Hant" => "無", "en" => "None", "ja" => "なし", "ko" => "없음" })]
+        None,
+        #[label(tr! { "zh-Hans" => "灰度", "zh-Hant" => "灰階", "en" => "Grayscale", "ja" => "グレースケール", "ko" => "회색 음영" })]
+        Grayscale,
+        #[label(tr! { "zh-Hans" => "黑色杂边", "zh-Hant" => "黑色雜邊", "en" => "Black Matte", "ja" => "黒マット", "ko" => "검정 매트" })]
+        BlackMatte,
+        #[label(tr! { "zh-Hans" => "白色杂边", "zh-Hant" => "白色雜邊", "en" => "White Matte", "ja" => "白マット", "ko" => "흰색 매트" })]
+        WhiteMatte,
+        #[label(tr! { "zh-Hans" => "快速蒙版", "zh-Hant" => "快速遮色片", "en" => "Quick Mask", "ja" => "クイックマスク", "ko" => "빠른 마스크" })]
+        QuickMask,
+    }
+
+    /// Embedded preview thumbnail mode inside the Color Range dialog.
+    #[value]
+    pub enum ColorRangeThumbView {
+        #[label(tr! { "zh-Hans" => "选择范围", "zh-Hant" => "選擇範圍", "en" => "Selection", "ja" => "選択範囲", "ko" => "선택 영역" })]
+        Selection,
+        #[label(tr! { "zh-Hans" => "图像", "zh-Hant" => "影像", "en" => "Image", "ja" => "画像", "ko" => "이미지" })]
+        Image,
+    }
+
     /// Active selection mask summary.
     #[value]
     pub struct SelectionState {
@@ -1901,6 +1963,28 @@ pub mod misarin {
         pub color_range_current_colors: i64,
         pub color_range_target_colors: i64,
         pub is_preview_pending: bool,
+    }
+
+    /// Interactive Photoshop-aligned Color Range selection session state.
+    #[value]
+    pub struct ColorRangeSessionState {
+        pub active: bool,
+        pub select_mode: ColorRangeSelectMode,
+        pub eyedropper_mode: ColorRangeEyedropperMode,
+        pub fuzziness: i64,
+        pub localized_clusters: bool,
+        pub localized_range: i64,
+        pub range_min: i64,
+        pub range_max: i64,
+        pub invert: bool,
+        pub preview_mode: ColorRangePreviewMode,
+        pub thumb_view: ColorRangeThumbView,
+        pub preview_url: MediaSource,
+        pub sample_count: i64,
+        pub subtract_count: i64,
+        #[content]
+        pub active_sample_hex: String,
+        pub selected_percent: i64,
     }
 
     /// Canvas viewport transform & display proof toggles.
@@ -3593,6 +3677,8 @@ pub mod misarin {
         pub free_transform: FreeTransformViewState,
         /// Real-time filter preview session.
         pub filter_session: FilterSessionState,
+        /// Interactive Color Range selection session.
+        pub color_range_session: ColorRangeSessionState,
         /// Canvas view transform & display modes.
         pub view: ViewTransformState,
         /// 1/2/3-point perspective ruler state.
@@ -4322,6 +4408,33 @@ pub mod misarin {
         fn deselect(&mut self) -> Result<(), CommandError>;
         /// Invert the active selection mask.
         fn invert_selection(&mut self) -> Result<(), CommandError>;
+        /// Select all pixels across the canvas matching the current selection's color(s),
+        /// automatically including anti-aliased / feathered fringes.
+        fn select_similar_color_with_fringe(&mut self) -> Result<(), CommandError>;
+        /// Open the interactive Color Range selection dialog & live canvas eyedropper session.
+        fn begin_color_range_selection(&mut self) -> Result<(), CommandError>;
+        /// Update live Color Range selection parameters and refresh mask preview.
+        #[idempotent]
+        #[allow(clippy::too_many_arguments)]
+        fn update_color_range_selection(
+            &mut self,
+            select_mode: ColorRangeSelectMode,
+            eyedropper_mode: ColorRangeEyedropperMode,
+            fuzziness: i64,
+            localized_clusters: bool,
+            localized_range: i64,
+            range_min: i64,
+            range_max: i64,
+            invert: bool,
+            preview_mode: ColorRangePreviewMode,
+            thumb_view: ColorRangeThumbView,
+        ) -> Result<(), CommandError>;
+        /// Reset Color Range parameters and sampled color points to defaults.
+        fn reset_color_range_selection(&mut self) -> Result<(), CommandError>;
+        /// Commit the live Color Range preview mask as the document's selection.
+        fn commit_color_range_selection(&mut self) -> Result<(), CommandError>;
+        /// Cancel the active Color Range session and restore the previous selection.
+        fn cancel_color_range_selection(&mut self) -> Result<(), CommandError>;
         /// Delete pixels inside the active selection on the selected layer.
         fn delete_selection_pixels(&mut self) -> Result<(), CommandError>;
         /// Cut the selected pixels into the internal clipboard.
@@ -6388,6 +6501,8 @@ pub mod misarin {
         fn timelapse_preview_cycle_speed(&mut self) -> Result<(), CommandError>;
         /// Export the active document's timelapse as MP4 video with configured HUD overlays.
         fn export_timelapse_video(&mut self, path: String) -> Result<(), CommandError>;
+        /// Export the active document's timelapse as MP4 video directly to the system photo library.
+        fn export_timelapse_to_photos(&mut self) -> Result<(), CommandError>;
         /// Global preference: auto-enable timelapse recording on new canvases.
         #[idempotent]
         fn set_pref_timelapse_auto_record(&mut self, enabled: bool) -> Result<(), CommandError>;

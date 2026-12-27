@@ -51,7 +51,6 @@ use misa_rin_engine::{
     api::{
         bucket_fill::{flood_fill_patch, magic_wand_mask},
         cpu_filters::{antialias_argb, cpu_filters_apply_filter_rgba_bytes},
-        selection_path::selection_path_vertices_from_mask,
     },
     blend::blend_brush_pixel,
     brush_math::{StrokePaintMode, StrokeSpeedSmoother},
@@ -90,6 +89,7 @@ use crate::scene3d_layer::{
 };
 use crate::vector_pen::VectorPenState;
 
+pub(crate) mod color_range;
 mod selection_brush;
 mod selection_display;
 use selection_brush::{BrushSurface, SelectionBrush};
@@ -1585,6 +1585,7 @@ pub struct LiveDocument {
     pub perspective: PerspectiveGuide,
     pub curve_pen: CurvePenPath,
     pub filter_backup: Option<LiveFilterBackup>,
+    pub(crate) color_range: Option<color_range::ColorRangeRuntime>,
     pub free_transform: Option<LiveTransformBackup>,
     pub layer_adjust_preview: Option<LayerAdjustPreview>,
     pub active_text_preview: Option<ActiveTextPreview>,
@@ -1728,6 +1729,7 @@ impl LiveDocument {
             perspective: PerspectiveGuide::defaults(width as f64, height as f64),
             curve_pen: CurvePenPath::new(CurveInterpolationMode::CatmullRom),
             filter_backup: None,
+            color_range: None,
             free_transform: None,
             layer_adjust_preview: None,
             active_text_preview: None,
@@ -1894,6 +1896,7 @@ impl LiveDocument {
             perspective,
             curve_pen: CurvePenPath::new(CurveInterpolationMode::CatmullRom),
             filter_backup: None,
+            color_range: None,
             free_transform: None,
             layer_adjust_preview: None,
             active_text_preview: None,
@@ -4050,6 +4053,7 @@ impl LiveDocument {
         self.shape_preview = None;
         self.perspective_pen_preview = None;
         self.filter_backup = None;
+        self.color_range = None;
         self.free_transform = None;
         self.layer_adjust_preview = None;
         self.active_text_preview = None;
@@ -8135,22 +8139,7 @@ impl LiveDocument {
             return cache.polygons.clone();
         }
         let polygons = if let Some(mask) = self.selection_mask.as_deref() {
-            let verts = selection_path_vertices_from_mask(mask.to_vec(), self.width as i32);
-            let mut polygons = Vec::new();
-            let mut current = Vec::new();
-            for pair in verts.chunks_exact(2) {
-                if pair[0] == u32::MAX && pair[1] == u32::MAX {
-                    if !current.is_empty() {
-                        polygons.push(std::mem::take(&mut current));
-                    }
-                } else {
-                    current.push([pair[0], pair[1]]);
-                }
-            }
-            if !current.is_empty() {
-                polygons.push(current);
-            }
-            polygons
+            color_range::ant_polygons_from_soft_mask(mask, self.width)
         } else {
             Vec::new()
         };

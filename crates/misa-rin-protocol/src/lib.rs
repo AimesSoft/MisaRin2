@@ -1252,9 +1252,26 @@ pub mod misarin {
     #[value]
     pub struct PerfMetrics {
         pub enabled: bool,
+        /// Canvas paint/render loop rate. This is not the monitor refresh rate.
         pub fps: f64,
+        #[content]
+        pub render_fps_label: String,
         pub frame_interval_ms: f64,
+        /// Legacy single-core CPU percentage (100 = one full logical CPU).
         pub cpu_percent: f64,
+        /// Process CPU usage normalized by the online logical CPU count (0-100).
+        pub cpu_machine_percent: f64,
+        /// Actual presented/composited frames per second when platform feedback is
+        /// available; 0 means unavailable.
+        pub presented_fps: f64,
+        /// Current output refresh rate in Hz; 0 means unavailable.
+        pub display_refresh_hz: f64,
+        #[content]
+        pub cpu_machine_percent_label: String,
+        #[content]
+        pub presented_fps_label: String,
+        #[content]
+        pub display_refresh_label: String,
         pub stroke_latency_ms: f64,
         #[content]
         pub stroke_latency_label: String,

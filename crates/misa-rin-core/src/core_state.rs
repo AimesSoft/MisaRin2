@@ -19004,8 +19004,18 @@ impl CoreState {
         } else {
             "—".to_string()
         };
-        let cpu = if perf.cpu_percent > 0.0 {
-            format!("{:.1}%", perf.cpu_percent)
+        let presented = if perf.presented_fps > 0.0 {
+            format!("{:.1} FPS", perf.presented_fps)
+        } else {
+            "—".to_string()
+        };
+        let display = if perf.display_refresh_hz > 0.0 {
+            format!("{:.0} Hz", perf.display_refresh_hz)
+        } else {
+            "—".to_string()
+        };
+        let cpu = if perf.cpu_machine_percent > 0.0 {
+            format!("{:.1}% (whole machine)", perf.cpu_machine_percent)
         } else {
             "—".to_string()
         };
@@ -19015,7 +19025,7 @@ impl CoreState {
             perf.stroke_latency_label.as_str()
         };
         format!(
-            "MisaRin2 {} Rendering Diagnostics\nPlatform: {}\nBackend: {}\nCanvas: {} × {} px ({}%)\nFrames: {}\nCPU: {}\nStroke Latency: {}\nCanvas Revision: {}",
+            "MisaRin2 {} Rendering Diagnostics\nPlatform: {}\nBackend: {}\nCanvas: {} × {} px ({}%)\nRender: {}\nPresented: {}\nDisplay: {}\nCPU: {}\nStroke Latency: {}\nCanvas Revision: {}",
             env!("CARGO_PKG_VERSION"),
             diag.platform,
             backend,
@@ -19023,6 +19033,8 @@ impl CoreState {
             doc.height,
             zoom_pct,
             frames,
+            presented,
+            display,
             cpu,
             latency,
             perf.canvas_revision,
@@ -19036,13 +19048,43 @@ impl CoreState {
         } else {
             0.0
         };
+        let cpu_machine_percent = if self.should_sample_cpu() {
+            crate::native_bridge::live_cpu_machine_percent()
+        } else {
+            0.0
+        };
+        let presented_fps = crate::native_bridge::live_presented_fps();
+        let display_refresh_hz = crate::native_bridge::live_display_refresh_hz();
         PerfMetrics {
             enabled: self.prefs.show_fps_overlay,
             fps: f64::from(fps_x10) / 10.0,
+            render_fps_label: if fps_x10 > 0 {
+                format!("{:.0} FPS", f64::from(fps_x10) / 10.0)
+            } else {
+                "—".to_string()
+            },
             frame_interval_ms: f64::from(crate::native_bridge::frame_interval_tenths_ms(
                 interval_us,
             )) / 10.0,
             cpu_percent,
+            cpu_machine_percent,
+            presented_fps,
+            display_refresh_hz,
+            cpu_machine_percent_label: if cpu_machine_percent > 0.0 {
+                format!("{:.1}%", cpu_machine_percent)
+            } else {
+                "—".to_string()
+            },
+            presented_fps_label: if presented_fps > 0.0 {
+                format!("{:.0} FPS", presented_fps)
+            } else {
+                "—".to_string()
+            },
+            display_refresh_label: if display_refresh_hz > 0.0 {
+                format!("{:.0} Hz", display_refresh_hz)
+            } else {
+                "—".to_string()
+            },
             stroke_latency_ms: self.last_stroke_latency_ms.unwrap_or_default(),
             stroke_latency_label: match self.last_stroke_latency_ms {
                 None => "—".into(),

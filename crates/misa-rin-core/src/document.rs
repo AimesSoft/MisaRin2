@@ -8320,10 +8320,15 @@ impl LiveDocument {
     // Free Transform (10-Handle) & Canvas Geometry
     // -------------------------------------------------------------------------
 
-    /// Compute tight bounding box of non-transparent pixels (`alpha > 0`) in a layer.
-    pub fn non_transparent_bounds(&self, pixels: &[u32]) -> Option<Rect2D> {
-        let w = self.width as usize;
-        let h = self.height as usize;
+    /// Tight half-open `(x0, y0, x1, y1)` bounding box of non-transparent pixels
+    /// in an arbitrary `width x height` ARGB buffer, in its own pixel coordinates.
+    fn non_transparent_bounds_wh(
+        pixels: &[u32],
+        width: u32,
+        height: u32,
+    ) -> Option<(i32, i32, i32, i32)> {
+        let w = width as usize;
+        let h = height as usize;
         if w == 0 || h == 0 || pixels.len() < w * h {
             return None;
         }
@@ -8352,16 +8357,26 @@ impl LiveDocument {
                 }
             }
         }
-        if !any {
-            None
-        } else {
-            Some(Rect2D::from_ltwh(
-                min_x as f64,
-                min_y as f64,
-                (max_x - min_x + 1) as f64,
-                (max_y - min_y + 1) as f64,
-            ))
-        }
+        any.then(|| {
+            (
+                min_x as i32,
+                min_y as i32,
+                max_x as i32 + 1,
+                max_y as i32 + 1,
+            )
+        })
+    }
+
+    /// Compute tight bounding box of non-transparent pixels (`alpha > 0`) in a layer.
+    pub fn non_transparent_bounds(&self, pixels: &[u32]) -> Option<Rect2D> {
+        let (x0, y0, x1, y1) =
+            Self::non_transparent_bounds_wh(pixels, self.width, self.height)?;
+        Some(Rect2D::from_ltwh(
+            x0 as f64,
+            y0 as f64,
+            (x1 - x0) as f64,
+            (y1 - y0) as f64,
+        ))
     }
 
     pub fn begin_free_transform(&mut self) -> Result<FreeTransformViewState, String> {
@@ -8879,12 +8894,21 @@ impl LiveDocument {
             }
             let bounds = if !crop_outside {
                 if let Some(ov) = self.layers[idx].overflow.as_ref() {
-                    Some((
-                        ov.origin_x,
-                        ov.origin_y,
-                        ov.origin_x + ov.width as i32,
-                        ov.origin_y + ov.height as i32,
-                    ))
+                    // Use the tight non-transparent bounds inside the overflow
+                    // buffer (translated by its origin) instead of the whole
+                    // buffer rectangle. Committing a move promotes the canvas
+                    // into a full-canvas overflow buffer, so marking the whole
+                    // buffer dirty would re-composite the entire canvas on
+                    // every subsequent drag frame.
+                    Self::non_transparent_bounds_wh(&ov.pixels, ov.width, ov.height)
+                        .map(|(x0, y0, x1, y1)| {
+                            (
+                                x0 + ov.origin_x,
+                                y0 + ov.origin_y,
+                                x1 + ov.origin_x,
+                                y1 + ov.origin_y,
+                            )
+                        })
                 } else {
                     self.non_transparent_bounds(&self.layers[idx].pixels)
                         .map(|r| {

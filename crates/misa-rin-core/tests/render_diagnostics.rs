@@ -252,7 +252,7 @@ fn copy_render_diagnostics_formats_plain_text_summary_to_clipboard() {
         .expect("copy_render_diagnostics should invoke bern::platform::copy_text");
     assert!(initial.contains("Rendering Diagnostics"));
     assert!(initial.contains("Backend: —"));
-    assert!(initial.contains("Frames: —"));
+    assert!(initial.contains("Render: —"));
     assert!(initial.contains("CPU: —"));
     assert!(initial.contains("Stroke Latency: —"));
     assert!(initial.contains("Canvas Revision:"));
@@ -267,7 +267,7 @@ fn copy_render_diagnostics_formats_plain_text_summary_to_clipboard() {
     let populated = host.copied.lock().unwrap().clone().unwrap();
     assert!(populated.contains("Platform: macOS"));
     assert!(populated.contains("Backend: Metal (Apple M3)"));
-    assert!(populated.contains("Frames: 60.0 FPS (16.7 ms)"));
+    assert!(populated.contains("Render: 60.0 FPS (16.7 ms)"));
     assert!(populated.contains("Canvas: "));
 
     let _ = fs::remove_dir_all(&dir);

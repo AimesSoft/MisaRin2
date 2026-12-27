@@ -3804,13 +3804,12 @@ pub fn pref_row_render_diagnostics(app: misarin::Client) -> impl View {
                 if app.perf.fps > 0.0 {
                     Text(
                         content: tr! {
-                            "zh-Hans" => "{fps} FPS · {ms} ms",
-                            "zh-Hant" => "{fps} FPS · {ms} ms",
-                            "en" => "{fps} FPS · {ms} ms",
-                            "ja" => "{fps} FPS · {ms} ms",
-                            "ko" => "{fps} FPS · {ms} ms";
-                            fps: app.perf.fps,
-                            ms: app.perf.frame_interval_ms
+                            "zh-Hans" => "渲染 {fps} FPS · {ms} ms · 屏幕 {display}",
+                            "zh-Hant" => "渲染 {fps} FPS · {ms} ms · 螢幕 {display}",
+                            "en" => "Render {fps} FPS · {ms} ms · Display {display}",
+                            "ja" => "描画 {fps} FPS · {ms} ms · 画面 {display}",
+                            "ko" => "렌더 {fps} FPS · {ms} ms · 화면 {display}";
+                            fps: app.perf.fps, ms: app.perf.frame_interval_ms, display: app.perf.display_refresh_label
                         },
                         style: code,
                         emphasis: secondary,
@@ -3849,15 +3848,15 @@ pub fn pref_row_render_diagnostics(app: misarin::Client) -> impl View {
                         lines: 1,
                     )
                 }
-                if app.perf.cpu_percent > 0.0 {
+                if app.perf.cpu_machine_percent > 0.0 {
                     Text(
                         content: tr! {
-                            "zh-Hans" => "{cpu}%",
-                            "zh-Hant" => "{cpu}%",
-                            "en" => "{cpu}%",
-                            "ja" => "{cpu}%",
-                            "ko" => "{cpu}%";
-                            cpu: app.perf.cpu_percent
+                            "zh-Hans" => "整机 {cpu}",
+                            "zh-Hant" => "整機 {cpu}",
+                            "en" => "Whole-machine {cpu}",
+                            "ja" => "全体 {cpu}",
+                            "ko" => "전체 {cpu}";
+                            cpu: app.perf.cpu_machine_percent_label
                         },
                         style: code,
                         emphasis: secondary,

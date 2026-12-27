@@ -413,6 +413,96 @@ mod imp {
     }
 }
 
+/// Converts the process-wide CPU share stored in tenths of a percent into
+/// logical CPU cores (100% = one full logical CPU).
+pub(crate) fn cpu_cores_from_percent_x10(percent_x10: u32) -> f64 {
+    f64::from(percent_x10) / 1000.0
+}
+
+/// Returns the number of online logical CPUs in the machine.
+///
+/// Deliberately ignores affinity masks so the HUD's normalized machine
+/// percentage means the same thing on every thread configuration. Falls back
+/// to `available_parallelism` when the platform cannot report online CPUs.
+#[cfg(all(unix, not(target_family = "wasm")))]
+fn parse_cpu_list_cpus(list: &str) -> Option<u32> {
+    let mut total: u32 = 0;
+    for part in list.trim().split(',') {
+        let part = part.trim();
+        if part.is_empty() {
+            continue;
+        }
+        let mut bounds = part.split('-');
+        let start: u32 = bounds.next()?.trim().parse().ok()?;
+        let end: u32 = match bounds.next() {
+            Some(end) => end.trim().parse().ok()?,
+            None => start,
+        };
+        if bounds.next().is_some() || end < start {
+            return None;
+        }
+        total = total.checked_add(end.checked_sub(start)?.checked_add(1)?)?;
+    }
+    (total > 0).then_some(total)
+}
+
+#[cfg(all(unix, not(target_family = "wasm")))]
+fn cgroup_logical_cpu_count() -> Option<u32> {
+    for path in [
+        "/sys/fs/cgroup/cpuset.cpus.effective",
+        "/sys/fs/cgroup/cpuset/cpuset.effective_cpus",
+        "/sys/fs/cgroup/cpuset/cpuset.cpus",
+    ] {
+        let Ok(text) = std::fs::read_to_string(path) else {
+            continue;
+        };
+        if let Some(count) = parse_cpu_list_cpus(&text) {
+            return Some(count);
+        }
+    }
+    None
+}
+
+pub(crate) fn logical_cpu_count() -> u32 {
+    use std::sync::OnceLock;
+    static COUNT: OnceLock<u32> = OnceLock::new();
+    *COUNT.get_or_init(|| {
+        #[cfg(target_family = "wasm")]
+        {
+            1
+        }
+        #[cfg(all(unix, not(target_family = "wasm")))]
+        {
+            if let Some(cgroup_count) = cgroup_logical_cpu_count() {
+                return cgroup_count.max(1);
+            }
+            // SAFETY: sysconf has no pointer arguments or memory-safety preconditions.
+            let online = unsafe { libc::sysconf(libc::_SC_NPROCESSORS_ONLN) };
+            if online > 0 {
+                return u32::try_from(online).unwrap_or(u32::MAX).max(1);
+            }
+        }
+        std::thread::available_parallelism()
+            .map(|n| n.get().min(u32::MAX as usize) as u32)
+            .unwrap_or(1)
+            .max(1)
+    })
+}
+
+/// Normalizes process CPU cores against the machine's online logical CPUs.
+pub(crate) fn machine_percent_from_cores(cores: f64, logical_cpus: u32) -> f64 {
+    if !cores.is_finite() || cores <= 0.0 {
+        return 0.0;
+    }
+    let cpus = logical_cpus.max(1) as f64;
+    (cores / cpus * 100.0).clamp(0.0, 100.0)
+}
+
+/// Process-wide CPU normalized to online logical CPUs (0..=100).
+pub(crate) fn machine_percent_from_percent_x10(percent_x10: u32) -> f64 {
+    machine_percent_from_cores(cpu_cores_from_percent_x10(percent_x10), logical_cpu_count())
+}
+
 #[cfg(not(target_family = "wasm"))]
 pub(crate) use imp::{prime, reset, sample_x10};
 
@@ -425,4 +515,37 @@ pub(crate) fn prime() {}
 #[cfg(target_family = "wasm")]
 pub(crate) fn sample_x10() -> u32 {
     0
+}
+
+#[cfg(test)]
+mod portability_tests {
+    use super::*;
+
+    #[test]
+    fn cpu_cores_and_machine_percent_are_presentation_independent() {
+        assert!((cpu_cores_from_percent_x10(0) - 0.0).abs() < 1e-9);
+        assert!((cpu_cores_from_percent_x10(1_100) - 1.10).abs() < 1e-9);
+        assert!((machine_percent_from_cores(1.10, 20) - 5.5).abs() < 1e-9);
+        assert!((machine_percent_from_cores(1.10, 2) - 55.0).abs() < 1e-9);
+        assert!((machine_percent_from_cores(1.10, 1) - 100.0).abs() < 1e-9);
+        assert!(
+            (machine_percent_from_percent_x10(1_500)
+                - 1500.0 / 1000.0 / logical_cpu_count() as f64 * 100.0)
+                .abs()
+                < 1e-9
+        );
+        assert_eq!(machine_percent_from_cores(f64::NAN, 20), 0.0);
+        assert_eq!(machine_percent_from_cores(-1.0, 20), 0.0);
+        assert_eq!(logical_cpu_count(), logical_cpu_count());
+        assert!(logical_cpu_count() >= 1);
+    }
+
+    #[cfg(all(unix, not(target_family = "wasm")))]
+    #[test]
+    fn cgroup_cpu_list_parses_ranges_and_lists() {
+        assert_eq!(parse_cpu_list_cpus("0-3,8,10-11"), Some(7));
+        assert_eq!(parse_cpu_list_cpus(" 4 "), Some(1));
+        assert_eq!(parse_cpu_list_cpus("3-1"), None);
+        assert_eq!(parse_cpu_list_cpus(""), None);
+    }
 }

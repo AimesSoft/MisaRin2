@@ -72,13 +72,20 @@ mod frame_stats;
 #[cfg(any(target_os = "linux", test))]
 pub mod gtk_input;
 mod process_stats;
-pub use frame_stats::{frame_tick, reset_frame_clock};
+pub use frame_stats::frame_tick;
+
+pub fn reset_frame_clock() {
+    frame_stats::reset_frame_clock();
+    LIVE_PRESENTED_FPS_X10.store(0, Ordering::Release);
+}
 
 // Pack both measurements so the status bar never mixes consecutive windows.
 static LIVE_PERF: AtomicU64 = AtomicU64::new(0);
 // Explicit switch for HUD / diagnostics CPU sampling so hidden panels incur zero OS syscalls.
 static CPU_SAMPLING_ENABLED: AtomicBool = AtomicBool::new(false);
 static LIVE_CPU_X10: AtomicU32 = AtomicU32::new(0);
+static LIVE_PRESENTED_FPS_X10: AtomicU32 = AtomicU32::new(0);
+static LIVE_DISPLAY_REFRESH_MHZ: AtomicU32 = AtomicU32::new(0);
 // Platform + native presentation backend reported by the active canvas surface.
 static RENDER_BACKEND_INFO: OnceLock<RwLock<(String, String)>> = OnceLock::new();
 static RENDER_BACKEND_GENERATION: AtomicU64 = AtomicU64::new(0);
@@ -475,6 +482,32 @@ pub fn live_frame_time_us() -> u32 {
     live_sample().1
 }
 
+pub fn live_presented_fps() -> f64 {
+    f64::from(LIVE_PRESENTED_FPS_X10.load(Ordering::Acquire)) / 10.0
+}
+
+pub fn set_presented_fps(fps: Option<f64>) {
+    let x10 = fps
+        .filter(|value| value.is_finite() && *value > 0.0)
+        .map(|value| (value.min(9_999.9) * 10.0).round() as u32)
+        .unwrap_or(0);
+    LIVE_PRESENTED_FPS_X10.store(x10, Ordering::Release);
+}
+
+pub fn live_display_refresh_hz() -> f64 {
+    f64::from(LIVE_DISPLAY_REFRESH_MHZ.load(Ordering::Acquire)) / 1000.0
+}
+
+pub fn set_display_refresh_hz(hz: Option<f64>) {
+    let mhz = hz
+        .filter(|value| value.is_finite() && *value > 0.0)
+        .map(|value| (value.min(4_000_000.0) * 1000.0).round() as u32)
+        .unwrap_or(0);
+    if LIVE_DISPLAY_REFRESH_MHZ.swap(mhz, Ordering::AcqRel) != mhz {
+        wake_engine();
+    }
+}
+
 /// Enable or disable process CPU sampling on the 500 ms perf-window beat.
 ///
 /// Toggling resets `process_stats` and clears the published reading so reopening
@@ -504,6 +537,20 @@ pub fn live_cpu_percent() -> f64 {
         return 0.0;
     }
     f64::from(LIVE_CPU_X10.load(Ordering::Acquire)) / 10.0
+}
+
+pub fn live_cpu_cores() -> f64 {
+    if !is_cpu_sampling_enabled() {
+        return 0.0;
+    }
+    process_stats::cpu_cores_from_percent_x10(LIVE_CPU_X10.load(Ordering::Acquire))
+}
+
+pub fn live_cpu_machine_percent() -> f64 {
+    if !is_cpu_sampling_enabled() {
+        return 0.0;
+    }
+    process_stats::machine_percent_from_percent_x10(LIVE_CPU_X10.load(Ordering::Acquire))
 }
 
 /// Record the active platform label and native presentation backend reported by a canvas surface.

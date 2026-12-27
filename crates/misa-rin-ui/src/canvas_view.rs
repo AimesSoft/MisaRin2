@@ -258,30 +258,132 @@ pub fn canvas_stage(app: misarin::Client, #[session] draft: StudioDraft) -> impl
     }
 }
 
-/// Keep half-second samples local to the readout, outside the native canvas view.
+/// Fixed-geometry performance reading strip.
+///
+/// Each readout occupies a fixed-width cell and right-aligns its value inside
+/// a fixed-width monospace slot, so changing digits or dash placeholders never
+/// resize the panel border or shift neighboring labels.
 #[component]
 pub fn performance_hud(app: misarin::Client) -> impl View {
     ui! {
         if app.perf.fps > 0.0 {
             Row(gap: 0, align: top) {
                 Spacer
-                Stack(variant: hud_panel) {
-                    Row(gap: 8, padding_x: 10, padding_y: 4, align: center) {
-                        Text(
-                            content: tr! {
-                                "zh-Hans" => "FPS {fps} · CPU {cpu}% · 延迟 {lat} · Rev {rev}",
-                                "zh-Hant" => "FPS {fps} · CPU {cpu}% · 延遲 {lat} · Rev {rev}",
-                                "en" => "FPS {fps} · CPU {cpu}% · Latency {lat} · Rev {rev}",
-                                "ja" => "FPS {fps} · CPU {cpu}% · 遅延 {lat} · Rev {rev}",
-                                "ko" => "FPS {fps} · CPU {cpu}% · 지연 {lat} · Rev {rev}";
-                                fps: app.perf.fps,
-                                cpu: app.perf.cpu_percent,
-                                lat: app.perf.stroke_latency_label,
-                                rev: app.perf.canvas_revision
-                            },
-                            style: code,
-                            lines: 1,
-                        )
+                Stack(variant: hud_panel, width: 688, height: 28) {
+                    Row(gap: 6, padding_x: 8, padding_y: 0, height: 28, align: center) {
+                        Row(width: 104, gap: 4, align: center) {
+                            Text(
+                                content: tr! {
+                                    "zh-Hans" => "渲染",
+                                    "zh-Hant" => "渲染",
+                                    "en" => "Render",
+                                    "ja" => "描画",
+                                    "ko" => "렌더"
+                                },
+                                style: code,
+                                emphasis: secondary,
+                                lines: 1,
+                            )
+                            Stack(width: 60, align: trailing) {
+                                Text(content: app.perf.render_fps_label, style: code, lines: 1)
+                            }
+                        }
+                        Row(width: 110, gap: 4, align: center) {
+                            Text(
+                                content: tr! {
+                                    "zh-Hans" => "呈现",
+                                    "zh-Hant" => "呈現",
+                                    "en" => "Present",
+                                    "ja" => "表示",
+                                    "ko" => "표시"
+                                },
+                                style: code,
+                                emphasis: secondary,
+                                lines: 1,
+                            )
+                            Stack(width: 60, align: trailing) {
+                                Text(content: app.perf.presented_fps_label, style: code, lines: 1)
+                            }
+                        }
+                        Row(width: 102, gap: 4, align: center) {
+                            Text(
+                                content: tr! {
+                                    "zh-Hans" => "屏幕",
+                                    "zh-Hant" => "螢幕",
+                                    "en" => "Display",
+                                    "ja" => "画面",
+                                    "ko" => "화면"
+                                },
+                                style: code,
+                                emphasis: secondary,
+                                lines: 1,
+                            )
+                            Stack(width: 56, align: trailing) {
+                                Text(content: app.perf.display_refresh_label, style: code, lines: 1)
+                            }
+                        }
+                        Row(width: 104, gap: 4, align: center) {
+                            Text(
+                                content: tr! {
+                                    "zh-Hans" => "整机 CPU",
+                                    "zh-Hant" => "整機 CPU",
+                                    "en" => "CPU",
+                                    "ja" => "全体 CPU",
+                                    "ko" => "전체 CPU"
+                                },
+                                style: code,
+                                emphasis: secondary,
+                                lines: 1,
+                            )
+                            Stack(width: 44, align: trailing) {
+                                Text(content: app.perf.cpu_machine_percent_label, style: code, lines: 1)
+                            }
+                        }
+                        Row(width: 112, gap: 4, align: center) {
+                            Text(
+                                content: tr! {
+                                    "zh-Hans" => "延迟",
+                                    "zh-Hant" => "延遲",
+                                    "en" => "Latency",
+                                    "ja" => "遅延",
+                                    "ko" => "지연"
+                                },
+                                style: code,
+                                emphasis: secondary,
+                                lines: 1,
+                            )
+                            Stack(width: 60, align: trailing) {
+                                Text(content: app.perf.stroke_latency_label, style: code, lines: 1)
+                            }
+                        }
+                        Row(width: 76, gap: 4, align: center) {
+                            Text(
+                                content: tr! {
+                                    "zh-Hans" => "Rev",
+                                    "zh-Hant" => "Rev",
+                                    "en" => "Rev",
+                                    "ja" => "Rev",
+                                    "ko" => "Rev"
+                                },
+                                style: code,
+                                emphasis: secondary,
+                                lines: 1,
+                            )
+                            Stack(width: 48, align: trailing) {
+                                Text(
+                                    content: tr! {
+                                        "zh-Hans" => "{rev}",
+                                        "zh-Hant" => "{rev}",
+                                        "en" => "{rev}",
+                                        "ja" => "{rev}",
+                                        "ko" => "{rev}";
+                                        rev: app.perf.canvas_revision
+                                    },
+                                    style: code,
+                                    lines: 1,
+                                )
+                            }
+                        }
                         Tooltip(
                             content: tr! {
                                 "zh-Hans" => "关闭性能监控浮层",
@@ -291,11 +393,11 @@ pub fn performance_hud(app: misarin::Client) -> impl View {
                                 "ko" => "성능 오버레이 닫기"
                             },
                             detail: tr! {
-                                "zh-Hans" => "隐藏画布顶部的帧率、CPU 占用与笔触延迟实时统计条。",
-                                "zh-Hant" => "隱藏畫布頂部的幀率、CPU 佔用與筆觸延遲即時統計列。",
-                                "en" => "Hide the live FPS, CPU usage, and stroke latency overlay strip on the canvas.",
-                                "ja" => "キャンバス上部の FPS・CPU 使用率・ストローク遅延の計測バーを非表示にします。",
-                                "ko" => "캔버스 상단의 실시간 FPS, CPU 사용률 및 브러시 지연 표시줄을 숨깁니다."
+                                "zh-Hans" => "隐藏画布顶部固定布局的渲染帧率、呈现帧率、屏幕刷新率、整机 CPU 占用与笔触延迟统计条。",
+                                "zh-Hant" => "隱藏畫布頂部固定版面的渲染幀率、呈現幀率、螢幕更新率、整機 CPU 佔用與筆觸延遲統計列。",
+                                "en" => "Hide the fixed-geometry strip showing render FPS, presented FPS, display refresh rate, whole-machine CPU usage, and stroke latency.",
+                                "ja" => "キャンバス上部の固定レイアウトの描画 FPS・表示 FPS・画面リフレッシュレート・全体 CPU 使用率・ストローク遅延の計測バーを非表示にします。",
+                                "ko" => "캔버스 상단의 고정 레이아웃 렌더 FPS, 표시 FPS, 화면 주사율, 전체 CPU 사용률 및 브러시 지연 표시줄을 숨깁니다."
                             },
                         ) {
                             IconButton(

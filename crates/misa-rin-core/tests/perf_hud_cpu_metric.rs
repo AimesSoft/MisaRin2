@@ -92,6 +92,7 @@ fn steady_fps_wakes_engine_on_cpu_change_when_hud_enabled_and_stays_quiet_when_d
         "开启 HUD 后即使稳帧 60 FPS 且无笔触，CPU 变化也必须唤醒引擎刷新"
     );
     assert_eq!(engine.state().perf.fps, 60.0);
+    assert_eq!(engine.state().perf.render_fps_label, "60 FPS");
     assert_eq!(engine.state().perf.frame_interval_ms, 16.7);
     assert!(
         engine.state().perf.cpu_percent > 0.0,
@@ -99,6 +100,17 @@ fn steady_fps_wakes_engine_on_cpu_change_when_hud_enabled_and_stays_quiet_when_d
         engine.state().perf.cpu_percent
     );
     assert_eq!(engine.state().perf.cpu_percent, live_cpu_percent());
+    assert!(
+        engine.state().perf.cpu_machine_percent > 0.0
+            && engine.state().perf.cpu_machine_percent <= 100.0,
+        "整机 CPU 百分比应归一化到 (0, 100]，实得 {}",
+        engine.state().perf.cpu_machine_percent
+    );
+    assert!(
+        engine.state().perf.cpu_machine_percent_label.ends_with('%'),
+        "HUD CPU 标签应带百分号，实得 {:?}",
+        engine.state().perf.cpu_machine_percent_label
+    );
 
     // 3. Disable HUD: stops sampling, clears cpu_percent immediately, restores quiet steady FPS.
     engine.set_perf_overlay(false).unwrap();

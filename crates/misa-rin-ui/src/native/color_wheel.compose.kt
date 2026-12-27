@@ -1,6 +1,7 @@
 import android.graphics.Bitmap
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
@@ -184,63 +185,74 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
             .height(184.dp)
             .pointerInput(Unit) {
                 awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val pointerId = down.id
+                    val g = computeWheelGeometry(
+                        width = size.width.toFloat(),
+                        height = size.height.toFloat(),
+                        density = density.density,
+                        maxDiamPx = maxDiamPx,
+                        padPx = padPx,
+                        ringTargetPx = ringTargetPx,
+                        gapPx = gapPx,
+                    )
+                    val cx = g.cx
+                    val cy = g.cy
+                    val outerR = g.outerR
+                    val innerR = g.innerR
+                    val svLeft = g.svLeft
+                    val svTop = g.svTop
+                    val svSide = g.svSide
+
+                    val startPos = down.position
+                    val margin = 6f * g.d
+                    dragMode = if (startPos.x >= svLeft - margin && startPos.x <= svLeft + svSide + margin &&
+                        startPos.y >= svTop - margin && startPos.y <= svTop + svSide + margin
+                    ) {
+                        WheelDragMode.SV_SQUARE
+                    } else {
+                        val dist = hypot(startPos.x - cx, startPos.y - cy)
+                        if (dist >= innerR - margin && dist <= outerR + margin * 1.5f) {
+                            WheelDragMode.HUE_RING
+                        } else {
+                            WheelDragMode.NONE
+                        }
+                    }
+
+                    fun applyAt(pos: Offset) {
+                        when (dragMode) {
+                            WheelDragMode.HUE_RING -> {
+                                var deg = atan2((pos.y - cy).toDouble(), (pos.x - cx).toDouble()) * 180.0 / PI
+                                if (deg < 0.0) deg += 360.0
+                                hue = deg
+                                dispatchHsv(hue, sat, value)
+                            }
+                            WheelDragMode.SV_SQUARE -> {
+                                sat = ((pos.x - svLeft) / max(1f, svSide)).toDouble().coerceIn(0.0, 1.0)
+                                value = 1.0 - ((pos.y - svTop) / max(1f, svSide)).toDouble().coerceIn(0.0, 1.0)
+                                dispatchHsv(hue, sat, value)
+                            }
+                            WheelDragMode.NONE -> Unit
+                        }
+                    }
+
+                    // Consume press inside the color wheel bounds immediately so an ancestor
+                    // vertical ScrollView never steals touch color picking.
+                    down.consume()
+                    applyAt(startPos)
+
                     while (true) {
                         val event = awaitPointerEvent()
-                        val change = event.changes.firstOrNull() ?: break
-                        val g = computeWheelGeometry(
-                            width = size.width.toFloat(),
-                            height = size.height.toFloat(),
-                            density = density.density,
-                            maxDiamPx = maxDiamPx,
-                            padPx = padPx,
-                            ringTargetPx = ringTargetPx,
-                            gapPx = gapPx,
-                        )
-                        val cx = g.cx
-                        val cy = g.cy
-                        val outerR = g.outerR
-                        val innerR = g.innerR
-                        val svLeft = g.svLeft
-                        val svTop = g.svTop
-                        val svSide = g.svSide
-
-                        val pos = change.position
-                        if (change.pressed) {
-                            if (dragMode == WheelDragMode.NONE) {
-                                val margin = 6f * g.d
-                                if (pos.x >= svLeft - margin && pos.x <= svLeft + svSide + margin &&
-                                    pos.y >= svTop - margin && pos.y <= svTop + svSide + margin
-                                ) {
-                                    dragMode = WheelDragMode.SV_SQUARE
-                                } else {
-                                    val dist = hypot(pos.x - cx, pos.y - cy)
-                                    if (dist >= innerR - margin && dist <= outerR + margin * 1.5f) {
-                                        dragMode = WheelDragMode.HUE_RING
-                                    }
-                                }
-                            }
-
-                            when (dragMode) {
-                                WheelDragMode.HUE_RING -> {
-                                    var deg = atan2((pos.y - cy).toDouble(), (pos.x - cx).toDouble()) * 180.0 / PI
-                                    if (deg < 0.0) deg += 360.0
-                                    hue = deg
-                                    dispatchHsv(hue, sat, value)
-                                    change.consume()
-                                }
-                                WheelDragMode.SV_SQUARE -> {
-                                    sat = ((pos.x - svLeft) / max(1f, svSide)).toDouble().coerceIn(0.0, 1.0)
-                                    value = 1.0 - ((pos.y - svTop) / max(1f, svSide)).toDouble().coerceIn(0.0, 1.0)
-                                    dispatchHsv(hue, sat, value)
-                                    change.consume()
-                                }
-                                WheelDragMode.NONE -> Unit
-                            }
-                        } else {
+                        val change = event.changes.firstOrNull { it.id == pointerId } ?: break
+                        if (!change.pressed) {
+                            change.consume()
                             dragMode = WheelDragMode.NONE
                             break
                         }
+                        applyAt(change.position)
+                        change.consume()
                     }
+                    dragMode = WheelDragMode.NONE
                 }
             },
     ) {

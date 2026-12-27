@@ -306,6 +306,8 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
     state->cursorCanvas.Children().Append(state->svCursorOuter);
     state->cursorCanvas.Children().Append(state->svCursorInner);
 
+    state->wheelBox.ManipulationMode(xaml::Input::ManipulationModes::None);
+    state->root.ManipulationMode(xaml::Input::ManipulationModes::None);
     state->wheelBox.Children().Append(state->wheelImage);
     state->wheelBox.Children().Append(state->cursorCanvas);
     state->root.Children().Append(state->wheelBox);

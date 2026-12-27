@@ -317,6 +317,7 @@ pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widg
         let on_swap = actions.swap_colors.clone();
         drag.connect_drag_begin(move |g, sx, sy| {
             if g.current_button() == 3 {
+                g.set_state(gtk::EventSequenceState::Claimed);
                 on_swap();
                 return;
             }
@@ -324,6 +325,7 @@ pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widg
             st.drag_start_x = sx;
             st.drag_start_y = sy;
             if st.begin_drag(sx, sy, area_c.width() as f64, area_c.height() as f64) {
+                g.set_state(gtk::EventSequenceState::Claimed);
                 area_c.queue_draw();
             }
         });

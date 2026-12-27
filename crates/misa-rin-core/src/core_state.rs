@@ -90,11 +90,11 @@ use crate::{
     cube3d_host::{Cube3dHost, default_cube_object, get_face_slot},
     document::{
         ActiveStrokeSession, ActiveTextPreview, BrushDrawParams, BrushRenderAssets,
-        CurvePenInteractiveState, LAYER_THUMB_CHECKER_CELL, LAYER_THUMB_MAX_SIDE,
-        LayerOverflowBuffer, LiveDocument, LiveLayer, LiveReferenceCard, NAV_THUMB_CHECKER_CELL,
-        NAV_THUMB_MAX_SIDE, PerspectivePenPreview, PressureSource, SelectionPreviewOverlay,
-        ShapePreviewOverlay, blend_from_rin, blend_to_rin, compute_filter_full_preview,
-        default_spray_settings, expand_brush_dabs_with_symmetry,
+        CurvePenInteractiveState, EyedropperCancelSnapshot, LAYER_THUMB_CHECKER_CELL,
+        LAYER_THUMB_MAX_SIDE, LayerOverflowBuffer, LiveDocument, LiveLayer, LiveReferenceCard,
+        NAV_THUMB_CHECKER_CELL, NAV_THUMB_MAX_SIDE, PendingTouchAction, PerspectivePenPreview,
+        PressureSource, SelectionPreviewOverlay, ShapePreviewOverlay, blend_from_rin,
+        blend_to_rin, compute_filter_full_preview, default_spray_settings, expand_brush_dabs_with_symmetry,
         expand_spray_particles_with_symmetry, expand_stamp_points_with_symmetry,
         filter_is_identity, perspective_guide_eq, render_fallback_thumbnail_from_raw,
         sample_argb_raw_nearest, sample_rgba_raw_nearest, sanitize_perspective_guide,
@@ -3439,6 +3439,8 @@ impl CoreState {
         mem_images::ensure_registered();
 
         let assets_dir = discover_assets_dir();
+        #[cfg(target_os = "ios")]
+        let has_user_root_override = user_root_override.is_some();
         #[cfg(not(target_family = "wasm"))]
         let user_data_dir = user_root_override
             .or_else(bern::storage::data_dir)
@@ -3502,8 +3504,23 @@ impl CoreState {
             cached_runtime_palette_brightness,
         );
 
-        let project_store =
-            ProjectStore::new(user_data_dir.join("projects")).unwrap_or_else(|_| {
+        let project_root = {
+            #[cfg(target_os = "ios")]
+            {
+                if !has_user_root_override {
+                    std::env::var_os("HOME")
+                        .map(|h| PathBuf::from(h).join("Documents").join("Projects"))
+                        .unwrap_or_else(|| user_data_dir.join("projects"))
+                } else {
+                    user_data_dir.join("projects")
+                }
+            }
+            #[cfg(not(target_os = "ios"))]
+            {
+                user_data_dir.join("projects")
+            }
+        };
+        let project_store = ProjectStore::new(project_root).unwrap_or_else(|_| {
                 #[cfg(not(target_family = "wasm"))]
                 let fallback = std::env::temp_dir().join("misarin2-projects");
                 #[cfg(target_family = "wasm")]
@@ -3795,7 +3812,7 @@ impl CoreState {
             webp_lossless: false,
             webp_quality: 85,
             edge_softening_enabled: false,
-            edge_softening_level: 2,
+            edge_softening_level: 1,
             vector_max_colors: 8,
             vector_simplify_epsilon: 1.2,
         };
@@ -9676,22 +9693,29 @@ impl CoreState {
             _ => false,
         };
 
+        let mut has_pending_touch = false;
         if kind == POINTER_DOWN {
             if let Some(session) = self.active_doc_mut().active_stroke.as_mut() {
-                session.is_freehand_paint = stroke_recordable_tool;
+                has_pending_touch = session.pending_touch_action.is_some();
+                session.is_freehand_paint = stroke_recordable_tool && !has_pending_touch;
             }
         }
 
         // Start stroke capture ONLY after `pointer_down_impl` confirmed an active drawing stroke
         // (avoids false captures during Free Transform, perspective handle drags, 3D camera/gizmo
-        // drags, locked/text layer rejections, or out-of-selection clicks).
-        if kind == POINTER_DOWN && changed && self.active_doc().active_stroke.is_some() {
+        // drags, locked/text layer rejections, deferred touch taps, or out-of-selection clicks).
+        if kind == POINTER_DOWN
+            && changed
+            && !has_pending_touch
+            && self.active_doc().active_stroke.is_some()
+        {
             let doc_id = self.active_doc().id.clone();
             self.timelapse
                 .begin_stroke_tracking(&doc_id, x, y, timestamp_ms);
         }
         if kind == POINTER_DOWN
             && changed
+            && !has_pending_touch
             && stroke_recordable_tool
             && self.actions.is_tool_recording_active()
             && self.active_doc().active_stroke.is_some()
@@ -9857,12 +9881,13 @@ impl CoreState {
     }
 
     fn sample_eyedropper_at(&mut self, pos: Point2) -> bool {
-        let Some(argb) = self
-            .active_doc()
-            .sample_composite_argb(pos.x.round() as i32, pos.y.round() as i32)
-        else {
+        let x = pos.x.round() as i32;
+        let y = pos.y.round() as i32;
+        let doc = self.active_doc();
+        if x < 0 || y < 0 || x >= doc.width as i32 || y >= doc.height as i32 {
             return false;
-        };
+        }
+        let argb = doc.sample_eyedropper_argb(x, y, self.prefs.eyedropper_ignore_layer_effects);
         let alpha = (argb >> 24) & 0xff;
         if alpha == 0 {
             self.prefs.brush_tools_eraser_mode = true;
@@ -10021,6 +10046,10 @@ impl CoreState {
             history_pushed,
             tile_undo_active: false,
             seed: 1,
+            eyedropper_backup: None,
+            vector_pen_backup: None,
+            selection_pen_before_mask: None,
+            pending_touch_action: None,
         }
     }
 
@@ -10397,6 +10426,905 @@ impl CoreState {
         }
     }
 
+    fn build_pending_touch_session(
+        &mut self,
+        pos: Point2,
+        timestamp_ms: f64,
+        pressure_source: PressureSource,
+        primary_color: u32,
+        action: PendingTouchAction,
+    ) -> ActiveStrokeSession {
+        let mut session = self.build_new_stroke_session(
+            String::new(),
+            false,
+            pos,
+            1.0,
+            1.0,
+            timestamp_ms,
+            pressure_source,
+            primary_color,
+            None,
+            None,
+            None,
+            None,
+            false,
+        );
+        session.pending_touch_action = Some(action);
+        session
+    }
+
+    fn execute_bucket_fill_at(
+        &mut self,
+        pos: Point2,
+        primary_color: u32,
+        history_limit: usize,
+    ) -> bool {
+        let Some((locked, is_text)) = self
+            .active_doc()
+            .selected_layer()
+            .map(|l| (l.locked, l.text.is_some()))
+        else {
+            return false;
+        };
+        if locked {
+            return false;
+        }
+        if is_text {
+            self.trigger_text_layer_guard(Some(pos));
+            return true;
+        }
+        if self.guard_active_scene3d_missing() || self.guard_active_scene3d_sublayer_locked() {
+            return true;
+        }
+        if !self.active_doc().is_point_inside_selection(pos) {
+            return false;
+        }
+        let tol = self.prefs.bucket_tolerance as i32;
+        let gap = self.prefs.bucket_fill_gap as i32;
+        let aa = self.prefs.bucket_antialias_level as i32;
+        let all_layers = self.prefs.bucket_sample_all_layers;
+        let contiguous = self.prefs.bucket_contiguous;
+        let swallow = self.prefs.bucket_swallow_color_line;
+        let swallow_mode = swallow_mode_from_pref(self.prefs.bucket_swallow_color_line_mode);
+        let fx = pos.x.round() as i32;
+        let fy = pos.y.round() as i32;
+        let filled = self.active_doc_mut().apply_bucket_fill(
+            fx,
+            fy,
+            primary_color,
+            tol,
+            gap,
+            aa,
+            all_layers,
+            contiguous,
+            swallow,
+            swallow_mode,
+            history_limit,
+        );
+        if filled && self.actions.is_recording_active() {
+            self.actions.record_command(
+                "misarin.canvas_bucket_fill",
+                json!({
+                    "x": fx as i64,
+                    "y": fy as i64,
+                    "tolerance": tol as i64,
+                    "fill_gap": gap as i64,
+                    "antialias_level": aa as i64,
+                    "sample_all_layers": all_layers,
+                    "contiguous": contiguous,
+                    "swallow_color_line": swallow,
+                }),
+                Some(misa_rin_formats::actions::LayerTargetRef::Active),
+                "油漆桶填充",
+                format!("坐标 ({fx}, {fy}) · 容差 {tol}"),
+                vec![
+                    format!("位置: ({fx}, {fy})"),
+                    format!("容差: {tol}, 间隙闭合: {gap}, 抗锯齿: {aa}"),
+                    format!("连续: {}, 取样全部图层: {}", contiguous, all_layers),
+                ],
+                false,
+            );
+        }
+        filled
+    }
+
+    fn execute_magic_wand_at(
+        &mut self,
+        pos: Point2,
+        additive: bool,
+        history_limit: usize,
+    ) -> bool {
+        let tol = self.prefs.magic_wand_tolerance as i32;
+        let wx = pos.x.round() as i32;
+        let wy = pos.y.round() as i32;
+        let ok = self
+            .active_doc_mut()
+            .apply_magic_wand(wx, wy, tol, additive, history_limit);
+        if ok && self.actions.is_recording_active() {
+            self.actions.record_command(
+                "misarin.canvas_magic_wand",
+                json!({
+                    "x": wx as i64,
+                    "y": wy as i64,
+                    "tolerance": tol as i64,
+                    "additive": additive,
+                }),
+                None,
+                "魔棒选区",
+                format!("坐标 ({wx}, {wy}) · 容差 {tol}"),
+                vec![
+                    format!("位置: ({wx}, {wy})"),
+                    format!("容差: {tol}, 累加: {additive}"),
+                ],
+                false,
+            );
+        }
+        ok
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn execute_perspective_pen_tap(
+        &mut self,
+        pos: Point2,
+        pressure: f64,
+        raw_pressure: f64,
+        tilt_x: f64,
+        tilt_y: f64,
+        pressure_source: PressureSource,
+        params: BrushDrawParams,
+        primary_color: u32,
+        is_erase: bool,
+        history_limit: usize,
+    ) -> bool {
+        let perspective_active = self.active_doc().perspective.enabled
+            && self.active_doc().perspective.visible
+            && self.active_doc().perspective.mode != CreativePerspectiveMode::Off;
+        if !perspective_active {
+            self.status_notice =
+                "请先开启透视辅助线（一点/两点/三点透视）后再使用透视笔".to_string();
+            let doc = self.active_doc_mut();
+            doc.perspective_pen_preview = None;
+            doc.mark_overlay_changed();
+            return true;
+        }
+        let Some((layer_id, locked, is_text)) = self
+            .active_doc()
+            .selected_layer()
+            .map(|l| (l.id.clone(), l.locked, l.text.is_some()))
+        else {
+            return false;
+        };
+        if locked {
+            return false;
+        }
+        if is_text {
+            self.trigger_text_layer_guard(Some(pos));
+            return true;
+        }
+        if self.guard_active_scene3d_missing() || self.guard_active_scene3d_sublayer_locked() {
+            return true;
+        }
+        if !self.active_doc().is_point_inside_selection(pos) {
+            return false;
+        }
+        let existing_anchor = self
+            .active_doc()
+            .perspective_pen_preview
+            .as_ref()
+            .map(|p| p.anchor);
+        match existing_anchor {
+            None => {
+                // 1st click: place start anchor only (no pixel stroke yet).
+                let doc = self.active_doc_mut();
+                doc.perspective_pen_preview = Some(PerspectivePenPreview {
+                    anchor: pos,
+                    target: pos,
+                    snapped: pos,
+                    valid: true,
+                });
+                doc.mark_overlay_changed();
+                true
+            }
+            Some(anchor) => {
+                let snap = self.active_doc().perspective.preview_snap(anchor, pos);
+                let (snapped, valid) = match snap {
+                    Some(res) => (res.snapped, res.within_tolerance),
+                    None => (pos, false),
+                };
+                if !valid {
+                    self.status_notice =
+                        "线段未对齐透视方向，请调整角度后再点击落笔".to_string();
+                    let doc = self.active_doc_mut();
+                    doc.perspective_pen_preview = Some(PerspectivePenPreview {
+                        anchor,
+                        target: pos,
+                        snapped,
+                        valid: false,
+                    });
+                    doc.mark_overlay_changed();
+                    return true;
+                }
+                // 2nd click valid: commit full perspective-aligned line and clear anchor.
+                let base_r =
+                    ((self.prefs.pen_stroke_width * 0.5) * pressure.clamp(0.05, 1.0)).max(0.5)
+                        as f32;
+                let brush_tip = self.resolve_active_brush_tip();
+                let custom_mask = brush_tip.as_ref().map(|t| t.custom_mask.clone());
+                let masked_custom_mask = self.resolve_active_masked_brush_mask();
+                let pattern_raster = self.resolve_active_pattern_raster();
+                let assets = BrushRenderAssets {
+                    masked_custom_mask: masked_custom_mask
+                        .as_ref()
+                        .map(|(w, h, d)| (*w, *h, d.as_slice())),
+                    pattern_raster: pattern_raster
+                        .as_ref()
+                        .map(|(w, h, d)| (*w, *h, d.as_slice())),
+                    rgba_tip: brush_tip
+                        .as_ref()
+                        .and_then(|t| t.rgba_tip.as_ref())
+                        .map(|(w, h, d)| (*w, *h, d.as_slice())),
+                    extra_masks: brush_tip
+                        .as_ref()
+                        .filter(|t| !t.extra_masks.is_empty())
+                        .map(|t| t.extra_masks.as_slice()),
+                    frame_selection_mode: brush_tip
+                        .as_ref()
+                        .map(|t| t.frame_selection_mode)
+                        .unwrap_or(0),
+                };
+                let max_seg = (self.prefs.pen_stroke_width * 0.5).clamp(2.0, 6.0);
+                let pts = ShapeGenerator::densify_polyline(&[anchor, snapped], max_seg);
+                let is_3d_layer = self
+                    .active_doc()
+                    .layer_index(&layer_id)
+                    .is_some_and(|i| self.active_doc().layers[i].scene_3d.is_some());
+                if is_3d_layer {
+                    let mode = if is_erase {
+                        Scene3dProxyMode::Replace
+                    } else {
+                        Scene3dProxyMode::Overlay
+                    };
+                    self.active_doc_mut().begin_3d_stroke_proxy(&layer_id, mode);
+                }
+                self.active_doc_mut()
+                    .begin_tile_undo(&layer_id, history_limit);
+                if pts.len() < 2 {
+                    self.draw_brush_stamp_sym(
+                        &layer_id,
+                        anchor.x as f32,
+                        anchor.y as f32,
+                        base_r,
+                        primary_color,
+                        params,
+                        is_erase,
+                        custom_mask.as_ref(),
+                        1,
+                        assets,
+                    );
+                } else {
+                    let mut batch = Vec::new();
+                    let mut residual = 0.0f32;
+                    let cm_dims = custom_mask.as_ref().map(|(w, h, _)| (*w, *h));
+                    for (i, seg) in pts.windows(2).enumerate() {
+                        cpu_brush_sample_segment_points_with_residual(
+                            &mut batch,
+                            seg[0].x as f32,
+                            seg[0].y as f32,
+                            seg[1].x as f32,
+                            seg[1].y as f32,
+                            base_r,
+                            base_r,
+                            params.shape,
+                            i == 0,
+                            params.random_rotation,
+                            params.smooth_rotation,
+                            (i as u32).wrapping_add(1),
+                            params.rotation_jitter,
+                            params.spacing,
+                            params.scatter,
+                            params.snap_to_pixel,
+                            cm_dims,
+                            &mut residual,
+                        );
+                    }
+                    let end_step =
+                        (base_r.abs().max(0.5) * 2.0 * params.spacing.clamp(0.02, 2.5)).max(0.35);
+                    if params.is_hollow_active(is_erase) {
+                        if residual >= (end_step * 0.25).min(0.5) {
+                            batch.push(StampPoint {
+                                x: snapped.x as f32,
+                                y: snapped.y as f32,
+                                radius: base_r,
+                                alpha: 1.0,
+                                rot_sin: 0.0,
+                                rot_cos: 1.0,
+                            });
+                        }
+                        self.render_hollow_stroke_points_sym(
+                            &layer_id,
+                            &batch,
+                            primary_color,
+                            params,
+                            custom_mask.as_ref(),
+                            false,
+                            assets,
+                        );
+                    } else {
+                        self.draw_brush_points_sym(
+                            &layer_id,
+                            &batch,
+                            primary_color,
+                            params,
+                            is_erase,
+                            custom_mask.as_ref(),
+                            assets,
+                        );
+                        if residual >= (end_step * 0.25).min(0.5) {
+                            self.draw_brush_stamp_sym(
+                                &layer_id,
+                                snapped.x as f32,
+                                snapped.y as f32,
+                                base_r,
+                                primary_color,
+                                params,
+                                is_erase,
+                                custom_mask.as_ref(),
+                                (pts.len() as u32).wrapping_add(1),
+                                assets,
+                            );
+                        }
+                    }
+                }
+                self.finish_stroke_undo_or_3d_proxy(&layer_id, true, history_limit);
+                if self.actions.is_tool_recording_active() {
+                    let rec_p = if pressure_source.enabled() {
+                        raw_pressure.clamp(0.05, 1.0)
+                    } else {
+                        1.0
+                    };
+                    let hardness = self.effective_brush_preset().hardness;
+                    let opacity = Self::stroke_color_opacity(primary_color);
+                    let meta = self.build_stroke_record_meta(&CanvasTool::Pen, true);
+                    self.actions.record_brush_stroke_with_meta(
+                        &CanvasTool::Pen,
+                        vec![
+                            misa_rin_formats::actions::RecordedStrokePoint {
+                                x: anchor.x,
+                                y: anchor.y,
+                                pressure: rec_p,
+                                tilt_x,
+                                tilt_y,
+                                dt_ms: 0.0,
+                            },
+                            misa_rin_formats::actions::RecordedStrokePoint {
+                                x: snapped.x,
+                                y: snapped.y,
+                                pressure: rec_p,
+                                tilt_x,
+                                tilt_y,
+                                dt_ms: 16.0,
+                            },
+                        ],
+                        primary_color,
+                        self.prefs.pen_stroke_width,
+                        opacity,
+                        hardness,
+                        is_erase,
+                        meta,
+                    );
+                }
+                let doc = self.active_doc_mut();
+                doc.perspective_pen_preview = None;
+                doc.last_brush_anchor = Some(snapped);
+                doc.mark_overlay_changed();
+                self.schedule_thumbnail_refresh();
+                true
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn execute_curve_pen_first_tap(
+        &mut self,
+        pos: Point2,
+        pressure: f64,
+        raw_pressure: f64,
+        tilt_x: f64,
+        tilt_y: f64,
+        pressure_source: PressureSource,
+        timestamp_ms: f64,
+        params: BrushDrawParams,
+        primary_color: u32,
+        is_erase: bool,
+        history_limit: usize,
+    ) -> bool {
+        let Some((layer_id, locked, is_text)) = self
+            .active_doc()
+            .selected_layer()
+            .map(|l| (l.id.clone(), l.locked, l.text.is_some()))
+        else {
+            return false;
+        };
+        if locked {
+            return false;
+        }
+        if is_text {
+            self.trigger_text_layer_guard(Some(pos));
+            return true;
+        }
+        if self.guard_active_scene3d_missing() || self.guard_active_scene3d_sublayer_locked() {
+            return true;
+        }
+        self.active_doc_mut().perspective.reset_lock();
+        let snapped = self
+            .active_doc_mut()
+            .perspective
+            .snap_stroke_point(pos, None);
+        if !self.active_doc().is_point_inside_selection(snapped) {
+            return false;
+        }
+        let base_r = (self.prefs.pen_stroke_width * 0.5).max(0.5);
+        let sim_p =
+            self.appearance_tuning.feature_virtual_pressure && self.prefs.simulate_pen_pressure;
+        if !sim_p {
+            let custom_mask = self.resolve_active_custom_brush_mask();
+            let start_r = (base_r * pressure.clamp(0.05, 1.0)).max(0.5) as f32;
+            let is_3d_layer = self
+                .active_doc()
+                .layer_index(&layer_id)
+                .is_some_and(|i| self.active_doc().layers[i].scene_3d.is_some());
+            {
+                let doc = self.active_doc_mut();
+                if is_3d_layer {
+                    let mode = if is_erase {
+                        Scene3dProxyMode::Replace
+                    } else {
+                        Scene3dProxyMode::Overlay
+                    };
+                    doc.begin_3d_stroke_proxy(&layer_id, mode);
+                }
+                doc.begin_tile_undo(&layer_id, history_limit);
+                doc.draw_brush_stamp_params(
+                    &layer_id,
+                    snapped.x as f32,
+                    snapped.y as f32,
+                    start_r,
+                    primary_color,
+                    params,
+                    is_erase,
+                    custom_mask.as_ref(),
+                    1,
+                );
+            }
+            self.finish_stroke_undo_or_3d_proxy(&layer_id, true, history_limit);
+            if self.actions.is_tool_recording_active() {
+                let rec_p = if pressure_source.enabled() {
+                    raw_pressure.clamp(0.05, 1.0)
+                } else {
+                    1.0
+                };
+                let hardness = self.effective_brush_preset().hardness;
+                let opacity = Self::stroke_color_opacity(primary_color);
+                let meta = self.build_stroke_record_meta(&CanvasTool::Pen, true);
+                self.actions.record_brush_stroke_with_meta(
+                    &CanvasTool::Pen,
+                    vec![misa_rin_formats::actions::RecordedStrokePoint {
+                        x: snapped.x,
+                        y: snapped.y,
+                        pressure: rec_p,
+                        tilt_x,
+                        tilt_y,
+                        dt_ms: 0.0,
+                    }],
+                    primary_color,
+                    self.prefs.pen_stroke_width,
+                    opacity,
+                    hardness,
+                    is_erase,
+                    meta,
+                );
+            }
+        }
+        let doc = self.active_doc_mut();
+        doc.curve_pen_state = CurvePenInteractiveState {
+            anchor: Some(snapped),
+            pending_end: None,
+            drag_origin: None,
+            drag_delta: Point2::ZERO,
+            control_point: None,
+            preview_points: Vec::new(),
+            placing_segment: false,
+            last_commit_ms: Some(timestamp_ms),
+            last_commit_pos: Some(pos),
+        };
+        doc.curve_pen.clear();
+        doc.mark_overlay_changed();
+        if !sim_p {
+            self.schedule_thumbnail_refresh();
+        }
+        true
+    }
+
+    fn commit_polygon_selection_tap(
+        &mut self,
+        pos: Point2,
+        modifiers: u32,
+        timestamp_ms: f64,
+        history_limit: usize,
+    ) -> bool {
+        const CLOSE_THRESH: f64 = 8.0;
+        const DOUBLE_TAP_MS: f64 = 300.0;
+        let is_double_tap = self
+            .active_doc()
+            .polygon_last_tap_ms
+            .map(|t| (timestamp_ms - t).abs() <= DOUBLE_TAP_MS)
+            .unwrap_or(false)
+            && self
+                .active_doc()
+                .polygon_last_tap_pos
+                .map(|p| p.distance(pos) <= CLOSE_THRESH)
+                .unwrap_or(false);
+        if self.active_doc().polygon_selection_points.is_empty() {
+            let additive = (self.selection_additive || (modifiers & MOD_SHIFT) != 0)
+                && self.active_doc().selection_mask.is_some();
+            let doc = self.active_doc_mut();
+            doc.polygon_selection_additive = additive;
+            doc.polygon_selection_points.push(pos);
+            doc.polygon_last_tap_ms = Some(timestamp_ms);
+            doc.polygon_last_tap_pos = Some(pos);
+            doc.selection_preview = Some(SelectionPreviewOverlay {
+                shape: SelectionShape::Polygon,
+                additive,
+                start: pos,
+                end: pos,
+                closed: false,
+                points: vec![pos],
+                hover: Some(pos),
+            });
+            doc.mark_overlay_changed();
+            return true;
+        }
+        let first = self.active_doc().polygon_selection_points[0];
+        let close_to_first = first.distance(pos) <= CLOSE_THRESH;
+        let count = self.active_doc().polygon_selection_points.len();
+        if (is_double_tap || close_to_first) && count >= 3 {
+            let mut pts = self.active_doc().polygon_selection_points.clone();
+            if !close_to_first && pts.last().map(|p| p.distance(pos) > 1.0).unwrap_or(true) {
+                pts.push(pos);
+            }
+            let additive = self.active_doc().polygon_selection_additive;
+            let doc = self.active_doc_mut();
+            doc.push_undo(history_limit);
+            doc.set_selection_polygon(&pts, additive);
+            doc.polygon_selection_points.clear();
+            doc.polygon_selection_additive = false;
+            doc.polygon_last_tap_ms = None;
+            doc.polygon_last_tap_pos = None;
+            doc.selection_preview = None;
+            doc.mark_overlay_changed();
+            if self.actions.is_recording_active() {
+                let coords: Vec<[f64; 2]> = pts.iter().map(|p| [p.x, p.y]).collect();
+                let points_json =
+                    serde_json::to_string(&coords).unwrap_or_else(|_| "[]".to_string());
+                self.actions.record_command(
+                    "misarin.canvas_select_polygon",
+                    json!({
+                        "points_json": points_json,
+                        "additive": additive,
+                    }),
+                    None,
+                    "多边形选区",
+                    format!("{} 个顶点", pts.len()),
+                    vec![format!("顶点数: {}, 累加: {additive}", pts.len())],
+                    false,
+                );
+            }
+            return true;
+        }
+        let doc = self.active_doc_mut();
+        doc.polygon_selection_points.push(pos);
+        doc.polygon_last_tap_ms = Some(timestamp_ms);
+        doc.polygon_last_tap_pos = Some(pos);
+        let pts = doc.polygon_selection_points.clone();
+        let additive = doc.polygon_selection_additive;
+        doc.selection_preview = Some(SelectionPreviewOverlay {
+            shape: SelectionShape::Polygon,
+            additive,
+            start: pts[0],
+            end: pos,
+            closed: false,
+            points: pts,
+            hover: Some(pos),
+        });
+        doc.mark_overlay_changed();
+        true
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn execute_brush_shift_line(
+        &mut self,
+        tool: CanvasTool,
+        layer_id: String,
+        anchor: Point2,
+        pos: Point2,
+        pressure: f64,
+        raw_pressure: f64,
+        tilt_x: f64,
+        tilt_y: f64,
+        pressure_source: PressureSource,
+        params: BrushDrawParams,
+        primary_color: u32,
+        is_erase: bool,
+        is_3d_layer: bool,
+        history_limit: usize,
+    ) -> bool {
+        let base_diam = if tool == CanvasTool::Eraser {
+            self.prefs.eraser_stroke_width
+        } else {
+            self.prefs.pen_stroke_width
+        };
+        let r = ((base_diam * 0.5) * pressure.clamp(0.05, 1.0)).max(0.5) as f32;
+        let brush_tip = self.resolve_active_brush_tip();
+        let custom_mask = brush_tip.as_ref().map(|t| t.custom_mask.clone());
+        let masked_custom_mask = self.resolve_active_masked_brush_mask();
+        let pattern_raster = self.resolve_active_pattern_raster();
+        let assets = BrushRenderAssets {
+            masked_custom_mask: masked_custom_mask
+                .as_ref()
+                .map(|(w, h, d)| (*w, *h, d.as_slice())),
+            pattern_raster: pattern_raster
+                .as_ref()
+                .map(|(w, h, d)| (*w, *h, d.as_slice())),
+            rgba_tip: brush_tip
+                .as_ref()
+                .and_then(|t| t.rgba_tip.as_ref())
+                .map(|(w, h, d)| (*w, *h, d.as_slice())),
+            extra_masks: brush_tip
+                .as_ref()
+                .filter(|t| !t.extra_masks.is_empty())
+                .map(|t| t.extra_masks.as_slice()),
+            frame_selection_mode: brush_tip
+                .as_ref()
+                .map(|t| t.frame_selection_mode)
+                .unwrap_or(0),
+        };
+        let max_seg = (base_diam * 0.5).clamp(2.0, 6.0);
+        let pts = ShapeGenerator::densify_polyline(&[anchor, pos], max_seg);
+        if is_3d_layer {
+            let mode = Self::scene3d_proxy_mode_for_tool(&tool, is_erase, params.smudge_enabled);
+            self.active_doc_mut().begin_3d_stroke_proxy(&layer_id, mode);
+        }
+        self.active_doc_mut()
+            .begin_tile_undo(&layer_id, history_limit);
+        if pts.len() < 2 {
+            self.draw_brush_stamp_sym(
+                &layer_id,
+                pos.x as f32,
+                pos.y as f32,
+                r,
+                primary_color,
+                params,
+                is_erase,
+                custom_mask.as_ref(),
+                1,
+                assets,
+            );
+        } else {
+            let mut batch = Vec::new();
+            let mut residual = 0.0f32;
+            let cm_dims = custom_mask.as_ref().map(|(w, h, _)| (*w, *h));
+            for (i, seg) in pts.windows(2).enumerate() {
+                cpu_brush_sample_segment_points_with_residual(
+                    &mut batch,
+                    seg[0].x as f32,
+                    seg[0].y as f32,
+                    seg[1].x as f32,
+                    seg[1].y as f32,
+                    r,
+                    r,
+                    params.shape,
+                    i == 0,
+                    params.random_rotation,
+                    params.smooth_rotation,
+                    (i as u32).wrapping_add(1),
+                    params.rotation_jitter,
+                    params.spacing,
+                    params.scatter,
+                    params.snap_to_pixel,
+                    cm_dims,
+                    &mut residual,
+                );
+            }
+            let end_step = (r.abs().max(0.5) * 2.0 * params.spacing.clamp(0.02, 2.5)).max(0.35);
+            if params.is_hollow_active(is_erase) {
+                if residual >= (end_step * 0.25).min(0.5) {
+                    batch.push(StampPoint {
+                        x: pos.x as f32,
+                        y: pos.y as f32,
+                        radius: r,
+                        alpha: 1.0,
+                        rot_sin: 0.0,
+                        rot_cos: 1.0,
+                    });
+                }
+                self.render_hollow_stroke_points_sym(
+                    &layer_id,
+                    &batch,
+                    primary_color,
+                    params,
+                    custom_mask.as_ref(),
+                    false,
+                    assets,
+                );
+            } else {
+                self.draw_brush_points_sym(
+                    &layer_id,
+                    &batch,
+                    primary_color,
+                    params,
+                    is_erase,
+                    custom_mask.as_ref(),
+                    assets,
+                );
+                if residual >= (end_step * 0.25).min(0.5) {
+                    self.draw_brush_stamp_sym(
+                        &layer_id,
+                        pos.x as f32,
+                        pos.y as f32,
+                        r,
+                        primary_color,
+                        params,
+                        is_erase,
+                        custom_mask.as_ref(),
+                        (pts.len() as u32).wrapping_add(1),
+                        assets,
+                    );
+                }
+            }
+        }
+        self.finish_stroke_undo_or_3d_proxy(&layer_id, true, history_limit);
+        if self.actions.is_tool_recording_active() {
+            let rec_p = if pressure_source.enabled() {
+                raw_pressure.clamp(0.05, 1.0)
+            } else {
+                1.0
+            };
+            let hardness = self.effective_brush_preset().hardness;
+            let opacity = Self::stroke_color_opacity(primary_color);
+            let meta = self.build_stroke_record_meta(&tool, true);
+            self.actions.record_brush_stroke_with_meta(
+                &tool,
+                vec![
+                    misa_rin_formats::actions::RecordedStrokePoint {
+                        x: anchor.x,
+                        y: anchor.y,
+                        pressure: rec_p,
+                        tilt_x,
+                        tilt_y,
+                        dt_ms: 0.0,
+                    },
+                    misa_rin_formats::actions::RecordedStrokePoint {
+                        x: pos.x,
+                        y: pos.y,
+                        pressure: rec_p,
+                        tilt_x,
+                        tilt_y,
+                        dt_ms: 16.0,
+                    },
+                ],
+                primary_color,
+                base_diam,
+                opacity,
+                hardness,
+                is_erase,
+                meta,
+            );
+        }
+        self.active_doc_mut().last_brush_anchor = Some(pos);
+        self.schedule_thumbnail_refresh();
+        true
+    }
+
+    fn apply_text_interior_tap(
+        &mut self,
+        pos: Point2,
+        shift: bool,
+        enter_selecting: bool,
+    ) -> bool {
+        if !self.text_tool.session_active {
+            return false;
+        }
+        if self.text_editor.has_preedit() {
+            self.commit_preedit_into_text();
+            self.rebuild_active_text_preview();
+        }
+        let geom_opt = self.ensure_text_geometry();
+        let (dx, dy) = self.active_text_drag_offset();
+        if let Some(geom) = geom_opt {
+            let hit_geom = self.text_editor.geometry.as_ref().unwrap_or(&geom);
+            let raw_off = hit_geom.hit_test_canvas(pos.x as f32 - dx, pos.y as f32 - dy);
+            let offset = TextEditorState::clamp_char_boundary(&self.text_tool.text, raw_off);
+            if shift {
+                self.text_editor.cursor_byte = offset;
+            } else {
+                self.text_editor.anchor_byte = offset;
+                self.text_editor.cursor_byte = offset;
+            }
+            self.text_editor.preferred_axis = None;
+            self.text_editor.bump_caret_rev();
+        }
+        self.text_editor.pointer_mode = if enter_selecting {
+            TextPointerMode::Selecting
+        } else {
+            TextPointerMode::Idle
+        };
+        self.text_editor.hover_cursor = "ibeam";
+        self.active_doc_mut().mark_overlay_changed();
+        true
+    }
+
+    fn apply_text_layer_tap(
+        &mut self,
+        hit_id: &str,
+        is_locked: bool,
+        pos: Point2,
+        enter_selecting: bool,
+    ) -> bool {
+        if is_locked {
+            self.status_notice = "该文本图层已锁定，无法编辑".to_string();
+            return true;
+        }
+        if let Err(err) = self.begin_edit_text_layer(hit_id) {
+            self.status_notice = err;
+            return true;
+        }
+        if let Some(geom) = self.ensure_text_geometry() {
+            let raw_off = geom.hit_test_canvas(pos.x as f32, pos.y as f32);
+            let offset = TextEditorState::clamp_char_boundary(&self.text_tool.text, raw_off);
+            self.text_editor.anchor_byte = offset;
+            self.text_editor.cursor_byte = offset;
+            self.text_editor.preferred_axis = None;
+            self.text_editor.bump_caret_rev();
+        }
+        self.text_editor.pointer_mode = if enter_selecting {
+            TextPointerMode::Selecting
+        } else {
+            TextPointerMode::Idle
+        };
+        self.text_editor.hover_cursor = "ibeam";
+        self.active_doc_mut().mark_overlay_changed();
+        true
+    }
+
+    fn apply_text_blank_tap(&mut self, pos: Point2, enter_creating_box: bool) -> bool {
+        let _ = self.commit_text_session();
+        self.text_tool.session_active = true;
+        self.text_tool.session_seq = self.text_tool.session_seq.saturating_add(1);
+        self.text_tool.editing_layer_id = None;
+        self.text_tool.text.clear();
+        self.text_tool.origin_x = pos.x;
+        self.text_tool.origin_y = pos.y;
+        self.text_tool.rotation_deg = 0.0;
+        self.text_tool.box_width = None;
+        self.text_tool.box_height = None;
+        self.text_tool.is_box_mode = false;
+        self.hover_text_layer_id = None;
+        self.text_editor.reset_for_text("", false);
+        self.text_editor.pointer_mode = if enter_creating_box {
+            TextPointerMode::CreatingBox {
+                start: pos,
+                current: pos,
+                is_box: false,
+            }
+        } else {
+            TextPointerMode::Idle
+        };
+        self.rebuild_active_text_preview();
+        self.text_drag_start_origin = pos;
+        self.sync_text_editing_flag();
+        true
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn pointer_down_impl(
         &mut self,
@@ -10616,7 +11544,19 @@ impl CoreState {
                 true
             }),
             CanvasTool::Eyedropper => run_tool_handler(|| {
-                let session = self.build_new_stroke_session(
+                let backup = EyedropperCancelSnapshot {
+                    primary_color: self.prefs.primary_color,
+                    primary_hue_deg: self.primary_hue_deg,
+                    eraser_mode: self.prefs.brush_tools_eraser_mode,
+                    recent_colors_argb: self.recent_colors_argb.clone(),
+                    status_notice: self.status_notice.clone(),
+                    text_draft_snapshot: self
+                        .text_tool
+                        .session_active
+                        .then(|| self.capture_text_draft_snapshot()),
+                    text_undo_len: self.text_editor.undo_stack.len(),
+                };
+                let mut session = self.build_new_stroke_session(
                     String::new(),
                     false,
                     pos,
@@ -10631,359 +11571,77 @@ impl CoreState {
                     None,
                     false,
                 );
+                session.eyedropper_backup = Some(backup);
                 self.active_doc_mut().active_stroke = Some(session);
                 self.sample_eyedropper_at(pos)
             }),
             CanvasTool::Bucket => run_tool_handler(|| {
-                let Some((locked, is_text)) = self
-                    .active_doc()
-                    .selected_layer()
-                    .map(|l| (l.locked, l.text.is_some()))
-                else {
-                    return false;
-                };
-                if locked {
-                    return false;
-                }
-                if is_text {
-                    self.trigger_text_layer_guard(Some(pos));
-                    return true;
-                }
-                if self.guard_active_scene3d_missing()
-                    || self.guard_active_scene3d_sublayer_locked()
-                {
-                    return true;
-                }
-                if !self.active_doc().is_point_inside_selection(pos) {
-                    return false;
-                }
-                let tol = self.prefs.bucket_tolerance as i32;
-                let gap = self.prefs.bucket_fill_gap as i32;
-                let aa = self.prefs.bucket_antialias_level as i32;
-                let all_layers = self.prefs.bucket_sample_all_layers;
-                let contiguous = self.prefs.bucket_contiguous;
-                let swallow = self.prefs.bucket_swallow_color_line;
-                let swallow_mode =
-                    swallow_mode_from_pref(self.prefs.bucket_swallow_color_line_mode);
-                let fx = pos.x.round() as i32;
-                let fy = pos.y.round() as i32;
-                let filled = self.active_doc_mut().apply_bucket_fill(
-                    fx,
-                    fy,
-                    primary_color,
-                    tol,
-                    gap,
-                    aa,
-                    all_layers,
-                    contiguous,
-                    swallow,
-                    swallow_mode,
-                    history_limit,
-                );
-                if filled && self.actions.is_recording_active() {
-                    self.actions.record_command(
-                        "misarin.canvas_bucket_fill",
-                        json!({
-                            "x": fx as i64,
-                            "y": fy as i64,
-                            "tolerance": tol as i64,
-                            "fill_gap": gap as i64,
-                            "antialias_level": aa as i64,
-                            "sample_all_layers": all_layers,
-                            "contiguous": contiguous,
-                            "swallow_color_line": swallow,
-                        }),
-                        Some(misa_rin_formats::actions::LayerTargetRef::Active),
-                        "油漆桶填充",
-                        format!("坐标 ({fx}, {fy}) · 容差 {tol}"),
-                        vec![
-                            format!("位置: ({fx}, {fy})"),
-                            format!("容差: {tol}, 间隙闭合: {gap}, 抗锯齿: {aa}"),
-                            format!("连续: {}, 取样全部图层: {}", contiguous, all_layers),
-                        ],
-                        false,
+                if device_type == DEVICE_TOUCH {
+                    let session = self.build_pending_touch_session(
+                        pos,
+                        timestamp_ms,
+                        PressureSource::Constant,
+                        primary_color,
+                        PendingTouchAction::Bucket {
+                            down_pos: pos,
+                            max_move_dist: 0.0,
+                        },
                     );
+                    self.active_doc_mut().active_stroke = Some(session);
+                    return false;
                 }
-                filled
+                self.execute_bucket_fill_at(pos, primary_color, history_limit)
             }),
             CanvasTool::MagicWand => run_tool_handler(|| {
-                let tol = self.prefs.magic_wand_tolerance as i32;
                 let additive = self.selection_additive || (modifiers & MOD_SHIFT) != 0;
-                let wx = pos.x.round() as i32;
-                let wy = pos.y.round() as i32;
-                let ok =
-                    self.active_doc_mut()
-                        .apply_magic_wand(wx, wy, tol, additive, history_limit);
-                if ok && self.actions.is_recording_active() {
-                    self.actions.record_command(
-                        "misarin.canvas_magic_wand",
-                        json!({
-                            "x": wx as i64,
-                            "y": wy as i64,
-                            "tolerance": tol as i64,
-                            "additive": additive,
-                        }),
-                        None,
-                        "魔棒选区",
-                        format!("坐标 ({wx}, {wy}) · 容差 {tol}"),
-                        vec![
-                            format!("位置: ({wx}, {wy})"),
-                            format!("容差: {tol}, 累加: {additive}"),
-                        ],
-                        false,
+                if device_type == DEVICE_TOUCH {
+                    let session = self.build_pending_touch_session(
+                        pos,
+                        timestamp_ms,
+                        PressureSource::Constant,
+                        primary_color,
+                        PendingTouchAction::MagicWand {
+                            down_pos: pos,
+                            max_move_dist: 0.0,
+                            additive,
+                        },
                     );
+                    self.active_doc_mut().active_stroke = Some(session);
+                    return false;
                 }
-                ok
+                self.execute_magic_wand_at(pos, additive, history_limit)
             }),
             CanvasTool::PerspectivePen => run_tool_handler(|| {
-                let perspective_active = self.active_doc().perspective.enabled
-                    && self.active_doc().perspective.visible
-                    && self.active_doc().perspective.mode != CreativePerspectiveMode::Off;
-                if !perspective_active {
-                    self.status_notice =
-                        "请先开启透视辅助线（一点/两点/三点透视）后再使用透视笔".to_string();
-                    let doc = self.active_doc_mut();
-                    doc.perspective_pen_preview = None;
-                    doc.mark_overlay_changed();
-                    return true;
-                }
-                let Some((layer_id, locked, is_text)) = self
-                    .active_doc()
-                    .selected_layer()
-                    .map(|l| (l.id.clone(), l.locked, l.text.is_some()))
-                else {
-                    return false;
-                };
-                if locked {
+                if device_type == DEVICE_TOUCH {
+                    let prev_preview = self.active_doc().perspective_pen_preview.clone();
+                    let session = self.build_pending_touch_session(
+                        pos,
+                        timestamp_ms,
+                        pressure_source,
+                        primary_color,
+                        PendingTouchAction::PerspectivePenTap {
+                            pressure,
+                            raw_pressure,
+                            tilt_x,
+                            tilt_y,
+                            prev_preview,
+                        },
+                    );
+                    self.active_doc_mut().active_stroke = Some(session);
                     return false;
                 }
-                if is_text {
-                    self.trigger_text_layer_guard(Some(pos));
-                    return true;
-                }
-                if self.guard_active_scene3d_missing()
-                    || self.guard_active_scene3d_sublayer_locked()
-                {
-                    return true;
-                }
-                if !self.active_doc().is_point_inside_selection(pos) {
-                    return false;
-                }
-                let existing_anchor = self
-                    .active_doc()
-                    .perspective_pen_preview
-                    .as_ref()
-                    .map(|p| p.anchor);
-                match existing_anchor {
-                    None => {
-                        // 1st click: place start anchor only (no pixel stroke yet).
-                        let doc = self.active_doc_mut();
-                        doc.perspective_pen_preview = Some(PerspectivePenPreview {
-                            anchor: pos,
-                            target: pos,
-                            snapped: pos,
-                            valid: true,
-                        });
-                        doc.mark_overlay_changed();
-                        true
-                    }
-                    Some(anchor) => {
-                        let snap = self.active_doc().perspective.preview_snap(anchor, pos);
-                        let (snapped, valid) = match snap {
-                            Some(res) => (res.snapped, res.within_tolerance),
-                            None => (pos, false),
-                        };
-                        if !valid {
-                            self.status_notice =
-                                "线段未对齐透视方向，请调整角度后再点击落笔".to_string();
-                            let doc = self.active_doc_mut();
-                            doc.perspective_pen_preview = Some(PerspectivePenPreview {
-                                anchor,
-                                target: pos,
-                                snapped,
-                                valid: false,
-                            });
-                            doc.mark_overlay_changed();
-                            return true;
-                        }
-                        // 2nd click valid: commit full perspective-aligned line and clear anchor.
-                        let base_r = ((self.prefs.pen_stroke_width * 0.5)
-                            * pressure.clamp(0.05, 1.0))
-                        .max(0.5) as f32;
-                        let brush_tip = self.resolve_active_brush_tip();
-                        let custom_mask = brush_tip.as_ref().map(|t| t.custom_mask.clone());
-                        let masked_custom_mask = self.resolve_active_masked_brush_mask();
-                        let pattern_raster = self.resolve_active_pattern_raster();
-                        let assets = BrushRenderAssets {
-                            masked_custom_mask: masked_custom_mask
-                                .as_ref()
-                                .map(|(w, h, d)| (*w, *h, d.as_slice())),
-                            pattern_raster: pattern_raster
-                                .as_ref()
-                                .map(|(w, h, d)| (*w, *h, d.as_slice())),
-                            rgba_tip: brush_tip
-                                .as_ref()
-                                .and_then(|t| t.rgba_tip.as_ref())
-                                .map(|(w, h, d)| (*w, *h, d.as_slice())),
-                            extra_masks: brush_tip
-                                .as_ref()
-                                .filter(|t| !t.extra_masks.is_empty())
-                                .map(|t| t.extra_masks.as_slice()),
-                            frame_selection_mode: brush_tip
-                                .as_ref()
-                                .map(|t| t.frame_selection_mode)
-                                .unwrap_or(0),
-                        };
-                        let max_seg = (self.prefs.pen_stroke_width * 0.5).clamp(2.0, 6.0);
-                        let pts = ShapeGenerator::densify_polyline(&[anchor, snapped], max_seg);
-                        let is_3d_layer = self
-                            .active_doc()
-                            .layer_index(&layer_id)
-                            .is_some_and(|i| self.active_doc().layers[i].scene_3d.is_some());
-                        if is_3d_layer {
-                            let mode = if is_erase {
-                                Scene3dProxyMode::Replace
-                            } else {
-                                Scene3dProxyMode::Overlay
-                            };
-                            self.active_doc_mut().begin_3d_stroke_proxy(&layer_id, mode);
-                        }
-                        self.active_doc_mut()
-                            .begin_tile_undo(&layer_id, history_limit);
-                        if pts.len() < 2 {
-                            self.draw_brush_stamp_sym(
-                                &layer_id,
-                                anchor.x as f32,
-                                anchor.y as f32,
-                                base_r,
-                                primary_color,
-                                params,
-                                is_erase,
-                                custom_mask.as_ref(),
-                                1,
-                                assets,
-                            );
-                        } else {
-                            let mut batch = Vec::new();
-                            let mut residual = 0.0f32;
-                            let cm_dims = custom_mask.as_ref().map(|(w, h, _)| (*w, *h));
-                            for (i, seg) in pts.windows(2).enumerate() {
-                                cpu_brush_sample_segment_points_with_residual(
-                                    &mut batch,
-                                    seg[0].x as f32,
-                                    seg[0].y as f32,
-                                    seg[1].x as f32,
-                                    seg[1].y as f32,
-                                    base_r,
-                                    base_r,
-                                    params.shape,
-                                    i == 0,
-                                    params.random_rotation,
-                                    params.smooth_rotation,
-                                    (i as u32).wrapping_add(1),
-                                    params.rotation_jitter,
-                                    params.spacing,
-                                    params.scatter,
-                                    params.snap_to_pixel,
-                                    cm_dims,
-                                    &mut residual,
-                                );
-                            }
-                            let end_step =
-                                (base_r.abs().max(0.5) * 2.0 * params.spacing.clamp(0.02, 2.5))
-                                    .max(0.35);
-                            if params.is_hollow_active(is_erase) {
-                                if residual >= (end_step * 0.25).min(0.5) {
-                                    batch.push(StampPoint {
-                                        x: snapped.x as f32,
-                                        y: snapped.y as f32,
-                                        radius: base_r,
-                                        alpha: 1.0,
-                                        rot_sin: 0.0,
-                                        rot_cos: 1.0,
-                                    });
-                                }
-                                self.render_hollow_stroke_points_sym(
-                                    &layer_id,
-                                    &batch,
-                                    primary_color,
-                                    params,
-                                    custom_mask.as_ref(),
-                                    false,
-                                    assets,
-                                );
-                            } else {
-                                self.draw_brush_points_sym(
-                                    &layer_id,
-                                    &batch,
-                                    primary_color,
-                                    params,
-                                    is_erase,
-                                    custom_mask.as_ref(),
-                                    assets,
-                                );
-                                if residual >= (end_step * 0.25).min(0.5) {
-                                    self.draw_brush_stamp_sym(
-                                        &layer_id,
-                                        snapped.x as f32,
-                                        snapped.y as f32,
-                                        base_r,
-                                        primary_color,
-                                        params,
-                                        is_erase,
-                                        custom_mask.as_ref(),
-                                        (pts.len() as u32).wrapping_add(1),
-                                        assets,
-                                    );
-                                }
-                            }
-                        }
-                        self.finish_stroke_undo_or_3d_proxy(&layer_id, true, history_limit);
-                        if self.actions.is_tool_recording_active() {
-                            let rec_p = if pressure_source.enabled() {
-                                raw_pressure.clamp(0.05, 1.0)
-                            } else {
-                                1.0
-                            };
-                            let hardness = self.effective_brush_preset().hardness;
-                            let opacity = Self::stroke_color_opacity(primary_color);
-                            let meta = self.build_stroke_record_meta(&CanvasTool::Pen, true);
-                            self.actions.record_brush_stroke_with_meta(
-                                &CanvasTool::Pen,
-                                vec![
-                                    misa_rin_formats::actions::RecordedStrokePoint {
-                                        x: anchor.x,
-                                        y: anchor.y,
-                                        pressure: rec_p,
-                                        tilt_x,
-                                        tilt_y,
-                                        dt_ms: 0.0,
-                                    },
-                                    misa_rin_formats::actions::RecordedStrokePoint {
-                                        x: snapped.x,
-                                        y: snapped.y,
-                                        pressure: rec_p,
-                                        tilt_x,
-                                        tilt_y,
-                                        dt_ms: 16.0,
-                                    },
-                                ],
-                                primary_color,
-                                self.prefs.pen_stroke_width,
-                                opacity,
-                                hardness,
-                                is_erase,
-                                meta,
-                            );
-                        }
-                        let doc = self.active_doc_mut();
-                        doc.perspective_pen_preview = None;
-                        doc.last_brush_anchor = Some(snapped);
-                        doc.mark_overlay_changed();
-                        self.schedule_thumbnail_refresh();
-                        true
-                    }
-                }
+                self.execute_perspective_pen_tap(
+                    pos,
+                    pressure,
+                    raw_pressure,
+                    tilt_x,
+                    tilt_y,
+                    pressure_source,
+                    params,
+                    primary_color,
+                    is_erase,
+                    history_limit,
+                )
             }),
             CanvasTool::CurvePen => run_tool_handler(|| {
                 // Cmd/Ctrl + click disconnects active anchor cleanly.
@@ -11012,12 +11670,55 @@ impl CoreState {
                             .is_some_and(|p| p.distance(pos) <= dbl_dist)
                 };
                 if is_double_click {
+                    if device_type == DEVICE_TOUCH {
+                        let session = self.build_pending_touch_session(
+                            pos,
+                            timestamp_ms,
+                            PressureSource::Constant,
+                            primary_color,
+                            PendingTouchAction::CurvePenFinishChain,
+                        );
+                        self.active_doc_mut().active_stroke = Some(session);
+                        return false;
+                    }
                     let doc = self.active_doc_mut();
                     doc.curve_pen_state = CurvePenInteractiveState::default();
                     doc.curve_pen.clear();
                     doc.mark_overlay_changed();
                     self.status_notice = "已完成曲线落笔".to_string();
                     return true;
+                }
+                let current_anchor = self.active_doc().curve_pen_state.anchor;
+                if current_anchor.is_none() {
+                    if device_type == DEVICE_TOUCH {
+                        let session = self.build_pending_touch_session(
+                            pos,
+                            timestamp_ms,
+                            pressure_source,
+                            primary_color,
+                            PendingTouchAction::CurvePenFirstTap {
+                                pressure,
+                                raw_pressure,
+                                tilt_x,
+                                tilt_y,
+                            },
+                        );
+                        self.active_doc_mut().active_stroke = Some(session);
+                        return false;
+                    }
+                    return self.execute_curve_pen_first_tap(
+                        pos,
+                        pressure,
+                        raw_pressure,
+                        tilt_x,
+                        tilt_y,
+                        pressure_source,
+                        timestamp_ms,
+                        params,
+                        primary_color,
+                        is_erase,
+                        history_limit,
+                    );
                 }
                 let Some((layer_id, locked, is_text)) = self
                     .active_doc()
@@ -11030,6 +11731,17 @@ impl CoreState {
                     return false;
                 }
                 if is_text {
+                    if device_type == DEVICE_TOUCH {
+                        let session = self.build_pending_touch_session(
+                            pos,
+                            timestamp_ms,
+                            PressureSource::Constant,
+                            primary_color,
+                            PendingTouchAction::TextLayerGuard { down_pos: pos },
+                        );
+                        self.active_doc_mut().active_stroke = Some(session);
+                        return false;
+                    }
                     self.trigger_text_layer_guard(Some(pos));
                     return true;
                 }
@@ -11038,7 +11750,6 @@ impl CoreState {
                 {
                     return true;
                 }
-                let current_anchor = self.active_doc().curve_pen_state.anchor;
                 self.active_doc_mut().perspective.reset_lock();
                 let snapped = self
                     .active_doc_mut()
@@ -11048,89 +11759,6 @@ impl CoreState {
                     return false;
                 }
                 let base_r = (self.prefs.pen_stroke_width * 0.5).max(0.5);
-                let sim_p = self.appearance_tuning.feature_virtual_pressure
-                    && self.prefs.simulate_pen_pressure;
-                if current_anchor.is_none() {
-                    // When virtual pressure is active, the curve must taper from 0 at the start tip;
-                    // stamping an initial full-radius dot here would leave a large round blob at the start.
-                    if !sim_p {
-                        let custom_mask = self.resolve_active_custom_brush_mask();
-                        let start_r = (base_r * pressure.clamp(0.05, 1.0)).max(0.5) as f32;
-                        let is_3d_layer = self
-                            .active_doc()
-                            .layer_index(&layer_id)
-                            .is_some_and(|i| self.active_doc().layers[i].scene_3d.is_some());
-                        {
-                            let doc = self.active_doc_mut();
-                            if is_3d_layer {
-                                let mode = if is_erase {
-                                    Scene3dProxyMode::Replace
-                                } else {
-                                    Scene3dProxyMode::Overlay
-                                };
-                                doc.begin_3d_stroke_proxy(&layer_id, mode);
-                            }
-                            doc.begin_tile_undo(&layer_id, history_limit);
-                            doc.draw_brush_stamp_params(
-                                &layer_id,
-                                snapped.x as f32,
-                                snapped.y as f32,
-                                start_r,
-                                primary_color,
-                                params,
-                                is_erase,
-                                custom_mask.as_ref(),
-                                1,
-                            );
-                        }
-                        self.finish_stroke_undo_or_3d_proxy(&layer_id, true, history_limit);
-                        if self.actions.is_tool_recording_active() {
-                            let rec_p = if pressure_source.enabled() {
-                                raw_pressure.clamp(0.05, 1.0)
-                            } else {
-                                1.0
-                            };
-                            let hardness = self.effective_brush_preset().hardness;
-                            let opacity = Self::stroke_color_opacity(primary_color);
-                            let meta = self.build_stroke_record_meta(&CanvasTool::Pen, true);
-                            self.actions.record_brush_stroke_with_meta(
-                                &CanvasTool::Pen,
-                                vec![misa_rin_formats::actions::RecordedStrokePoint {
-                                    x: snapped.x,
-                                    y: snapped.y,
-                                    pressure: rec_p,
-                                    tilt_x,
-                                    tilt_y,
-                                    dt_ms: 0.0,
-                                }],
-                                primary_color,
-                                self.prefs.pen_stroke_width,
-                                opacity,
-                                hardness,
-                                is_erase,
-                                meta,
-                            );
-                        }
-                    }
-                    let doc = self.active_doc_mut();
-                    doc.curve_pen_state = CurvePenInteractiveState {
-                        anchor: Some(snapped),
-                        pending_end: None,
-                        drag_origin: None,
-                        drag_delta: Point2::ZERO,
-                        control_point: None,
-                        preview_points: Vec::new(),
-                        placing_segment: false,
-                        last_commit_ms: Some(timestamp_ms),
-                        last_commit_pos: Some(pos),
-                    };
-                    doc.curve_pen.clear();
-                    doc.mark_overlay_changed();
-                    if !sim_p {
-                        self.schedule_thumbnail_refresh();
-                    }
-                    return true;
-                }
                 // 2nd+ press: begin bending quadratic Bézier segment from anchor -> snapped.
                 let start = current_anchor.unwrap();
                 let ctrl =
@@ -11174,6 +11802,7 @@ impl CoreState {
             CanvasTool::VectorPen => run_tool_handler(|| {
                 let zoom = self.active_doc().view_zoom.max(0.05);
                 let auto_add_delete = self.vector_pen_auto_add_delete;
+                let backup = self.active_doc().vector_pen.clone();
                 let changed = self.active_doc_mut().vector_pen.pointer_down(
                     pos,
                     zoom,
@@ -11183,8 +11812,8 @@ impl CoreState {
                 if changed {
                     self.active_doc_mut().mark_overlay_changed();
                 }
-                if self.active_doc().vector_pen.drag.is_some() {
-                    let session = self.build_new_stroke_session(
+                if changed || self.active_doc().vector_pen.drag.is_some() {
+                    let mut session = self.build_new_stroke_session(
                         String::new(),
                         false,
                         pos,
@@ -11199,100 +11828,34 @@ impl CoreState {
                         None,
                         false,
                     );
+                    session.vector_pen_backup = Some(backup);
                     self.active_doc_mut().active_stroke = Some(session);
                 }
                 changed
             }),
             CanvasTool::Selection => run_tool_handler(|| {
                 if self.selection_shape == SelectionShape::Polygon {
-                    const CLOSE_THRESH: f64 = 8.0;
-                    const DOUBLE_TAP_MS: f64 = 300.0;
-                    let is_double_tap = self
-                        .active_doc()
-                        .polygon_last_tap_ms
-                        .map(|t| (timestamp_ms - t).abs() <= DOUBLE_TAP_MS)
-                        .unwrap_or(false)
-                        && self
-                            .active_doc()
-                            .polygon_last_tap_pos
-                            .map(|p| p.distance(pos) <= CLOSE_THRESH)
-                            .unwrap_or(false);
-                    if self.active_doc().polygon_selection_points.is_empty() {
-                        let additive = (self.selection_additive || (modifiers & MOD_SHIFT) != 0)
-                            && self.active_doc().selection_mask.is_some();
-                        let doc = self.active_doc_mut();
-                        doc.polygon_selection_additive = additive;
-                        doc.polygon_selection_points.push(pos);
-                        doc.polygon_last_tap_ms = Some(timestamp_ms);
-                        doc.polygon_last_tap_pos = Some(pos);
-                        doc.selection_preview = Some(SelectionPreviewOverlay {
-                            shape: SelectionShape::Polygon,
-                            additive,
-                            start: pos,
-                            end: pos,
-                            closed: false,
-                            points: vec![pos],
-                            hover: Some(pos),
-                        });
-                        doc.mark_overlay_changed();
-                        return true;
+                    if device_type == DEVICE_TOUCH {
+                        let prev_preview = self.active_doc().selection_preview.clone();
+                        let session = self.build_pending_touch_session(
+                            pos,
+                            timestamp_ms,
+                            PressureSource::Constant,
+                            primary_color,
+                            PendingTouchAction::PolygonTap {
+                                modifiers,
+                                prev_preview,
+                            },
+                        );
+                        self.active_doc_mut().active_stroke = Some(session);
+                        return false;
                     }
-                    let first = self.active_doc().polygon_selection_points[0];
-                    let close_to_first = first.distance(pos) <= CLOSE_THRESH;
-                    let count = self.active_doc().polygon_selection_points.len();
-                    if (is_double_tap || close_to_first) && count >= 3 {
-                        let mut pts = self.active_doc().polygon_selection_points.clone();
-                        if !close_to_first
-                            && pts.last().map(|p| p.distance(pos) > 1.0).unwrap_or(true)
-                        {
-                            pts.push(pos);
-                        }
-                        let additive = self.active_doc().polygon_selection_additive;
-                        let doc = self.active_doc_mut();
-                        doc.push_undo(history_limit);
-                        doc.set_selection_polygon(&pts, additive);
-                        doc.polygon_selection_points.clear();
-                        doc.polygon_selection_additive = false;
-                        doc.polygon_last_tap_ms = None;
-                        doc.polygon_last_tap_pos = None;
-                        doc.selection_preview = None;
-                        doc.mark_overlay_changed();
-                        if self.actions.is_recording_active() {
-                            let coords: Vec<[f64; 2]> = pts.iter().map(|p| [p.x, p.y]).collect();
-                            let points_json =
-                                serde_json::to_string(&coords).unwrap_or_else(|_| "[]".to_string());
-                            self.actions.record_command(
-                                "misarin.canvas_select_polygon",
-                                json!({
-                                    "points_json": points_json,
-                                    "additive": additive,
-                                }),
-                                None,
-                                "多边形选区",
-                                format!("{} 个顶点", pts.len()),
-                                vec![format!("顶点数: {}, 累加: {additive}", pts.len())],
-                                false,
-                            );
-                        }
-                        return true;
-                    }
-                    let doc = self.active_doc_mut();
-                    doc.polygon_selection_points.push(pos);
-                    doc.polygon_last_tap_ms = Some(timestamp_ms);
-                    doc.polygon_last_tap_pos = Some(pos);
-                    let pts = doc.polygon_selection_points.clone();
-                    let additive = doc.polygon_selection_additive;
-                    doc.selection_preview = Some(SelectionPreviewOverlay {
-                        shape: SelectionShape::Polygon,
-                        additive,
-                        start: pts[0],
-                        end: pos,
-                        closed: false,
-                        points: pts,
-                        hover: Some(pos),
-                    });
-                    doc.mark_overlay_changed();
-                    return true;
+                    return self.commit_polygon_selection_tap(
+                        pos,
+                        modifiers,
+                        timestamp_ms,
+                        history_limit,
+                    );
                 }
 
                 // Rectangle / Ellipse selection: update ONLY `selection_preview` during drag.
@@ -11349,10 +11912,8 @@ impl CoreState {
                     base_r
                 };
                 let should_paint = !erase || self.active_doc().selection_mask.is_some();
+                let before_mask = should_paint.then(|| self.active_doc().selection_mask.clone());
                 if should_paint {
-                    let before_mask = self.active_doc().selection_mask.clone();
-                    self.active_doc_mut()
-                        .push_selection_undo(before_mask, history_limit);
                     self.active_doc_mut()
                         .paint_selection_circle(pos.x, pos.y, pen_r, erase);
                 }
@@ -11373,12 +11934,13 @@ impl CoreState {
                     None,
                     None,
                     None,
-                    should_paint,
+                    false,
                 );
                 session.start_raw_pressure = raw_pressure.clamp(0.0, 1.0);
                 session.last_mapped_pressure = eff_p;
                 session.smoothed_stylus_pressure = use_pressure.then_some(eff_p);
                 session.selection_pen_erase = erase;
+                session.selection_pen_before_mask = before_mask;
                 self.active_doc_mut().active_stroke = Some(session);
                 should_paint
             }),
@@ -11550,27 +12112,22 @@ impl CoreState {
                                 return true;
                             }
                             TextBoxHit::Interior => {
-                                if self.text_editor.has_preedit() {
-                                    self.commit_preedit_into_text();
-                                    self.rebuild_active_text_preview();
+                                if device_type == DEVICE_TOUCH {
+                                    let session = self.build_pending_touch_session(
+                                        pos,
+                                        timestamp_ms,
+                                        PressureSource::Constant,
+                                        primary_color,
+                                        PendingTouchAction::TextInteriorTap {
+                                            down_pos: pos,
+                                            shift,
+                                            moved: false,
+                                        },
+                                    );
+                                    self.active_doc_mut().active_stroke = Some(session);
+                                    return false;
                                 }
-                                let hit_geom = self.text_editor.geometry.as_ref().unwrap_or(&geom);
-                                let raw_off =
-                                    hit_geom.hit_test_canvas(pos.x as f32 - dx, pos.y as f32 - dy);
-                                let offset = TextEditorState::clamp_char_boundary(
-                                    &self.text_tool.text,
-                                    raw_off,
-                                );
-                                if shift {
-                                    self.text_editor.cursor_byte = offset;
-                                } else {
-                                    self.text_editor.anchor_byte = offset;
-                                    self.text_editor.cursor_byte = offset;
-                                }
-                                self.text_editor.preferred_axis = None;
-                                self.text_editor.bump_caret_rev();
-                                self.text_editor.pointer_mode = TextPointerMode::Selecting;
-                                self.text_editor.hover_cursor = "ibeam";
+                                let ok = self.apply_text_interior_tap(pos, shift, true);
                                 let session = self.build_new_stroke_session(
                                     self.active_doc().selected_layer_id.clone(),
                                     false,
@@ -11587,8 +12144,7 @@ impl CoreState {
                                     false,
                                 );
                                 self.active_doc_mut().active_stroke = Some(session);
-                                self.active_doc_mut().mark_overlay_changed();
-                                return true;
+                                return ok;
                             }
                             TextBoxHit::Outside => {}
                         }
@@ -11597,68 +12153,61 @@ impl CoreState {
 
                 // Case 2: Hit-test existing visible text layers top-to-bottom (including locked check).
                 if let Some((hit_id, is_locked)) = self.active_doc().hit_test_text_layer_any(pos) {
-                    if is_locked {
-                        self.status_notice = "该文本图层已锁定，无法编辑".to_string();
-                        return true;
+                    if device_type == DEVICE_TOUCH {
+                        let session = self.build_pending_touch_session(
+                            pos,
+                            timestamp_ms,
+                            PressureSource::Constant,
+                            primary_color,
+                            PendingTouchAction::TextLayerTap {
+                                down_pos: pos,
+                                hit_id,
+                                is_locked,
+                                moved: false,
+                            },
+                        );
+                        self.active_doc_mut().active_stroke = Some(session);
+                        return false;
                     }
-                    if let Err(err) = self.begin_edit_text_layer(&hit_id) {
-                        self.status_notice = err;
-                        return true;
+                    let ok = self.apply_text_layer_tap(&hit_id, is_locked, pos, true);
+                    if !is_locked && self.text_tool.session_active {
+                        let session = self.build_new_stroke_session(
+                            self.active_doc().selected_layer_id.clone(),
+                            false,
+                            pos,
+                            1.0,
+                            1.0,
+                            timestamp_ms,
+                            PressureSource::Constant,
+                            self.prefs.primary_color,
+                            None,
+                            None,
+                            None,
+                            None,
+                            false,
+                        );
+                        self.active_doc_mut().active_stroke = Some(session);
                     }
-                    // Immediately place caret at the clicked glyph and enter Selecting mode.
-                    if let Some(geom) = self.ensure_text_geometry() {
-                        let raw_off = geom.hit_test_canvas(pos.x as f32, pos.y as f32);
-                        let offset =
-                            TextEditorState::clamp_char_boundary(&self.text_tool.text, raw_off);
-                        self.text_editor.anchor_byte = offset;
-                        self.text_editor.cursor_byte = offset;
-                        self.text_editor.preferred_axis = None;
-                        self.text_editor.bump_caret_rev();
-                    }
-                    self.text_editor.pointer_mode = TextPointerMode::Selecting;
-                    self.text_editor.hover_cursor = "ibeam";
-                    let session = self.build_new_stroke_session(
-                        self.active_doc().selected_layer_id.clone(),
-                        false,
-                        pos,
-                        1.0,
-                        1.0,
-                        timestamp_ms,
-                        PressureSource::Constant,
-                        self.prefs.primary_color,
-                        None,
-                        None,
-                        None,
-                        None,
-                        false,
-                    );
-                    self.active_doc_mut().active_stroke = Some(session);
-                    self.active_doc_mut().mark_overlay_changed();
-                    return true;
+                    return ok;
                 }
 
                 // Case 3: Clicked blank canvas -> commit previous session (silently cancels if empty),
                 // open a fresh empty text session, and enter CreatingBox (point text on click, area box on drag).
-                let _ = self.commit_text_session();
-                self.text_tool.session_active = true;
-                self.text_tool.session_seq = self.text_tool.session_seq.saturating_add(1);
-                self.text_tool.editing_layer_id = None;
-                self.text_tool.text.clear();
-                self.text_tool.origin_x = pos.x;
-                self.text_tool.origin_y = pos.y;
-                self.text_tool.rotation_deg = 0.0;
-                self.text_tool.box_width = None;
-                self.text_tool.box_height = None;
-                self.text_tool.is_box_mode = false;
-                self.hover_text_layer_id = None;
-                self.text_editor.reset_for_text("", false);
-                self.text_editor.pointer_mode = TextPointerMode::CreatingBox {
-                    start: pos,
-                    current: pos,
-                    is_box: false,
-                };
-                self.rebuild_active_text_preview();
-                self.text_drag_start_origin = pos;
+                if device_type == DEVICE_TOUCH {
+                    let session = self.build_pending_touch_session(
+                        pos,
+                        timestamp_ms,
+                        PressureSource::Constant,
+                        primary_color,
+                        PendingTouchAction::TextBlankTap {
+                            down_pos: pos,
+                            moved: false,
+                        },
+                    );
+                    self.active_doc_mut().active_stroke = Some(session);
+                    return false;
+                }
+                let ok = self.apply_text_blank_tap(pos, true);
                 let session = self.build_new_stroke_session(
                     self.active_doc().selected_layer_id.clone(),
                     false,
@@ -11675,8 +12224,7 @@ impl CoreState {
                     false,
                 );
                 self.active_doc_mut().active_stroke = Some(session);
-                self.sync_text_editing_flag();
-                true
+                ok
             }),
             CanvasTool::LayerAdjust => run_tool_handler(|| {
                 let movable_ids: Vec<String> = {
@@ -11736,6 +12284,17 @@ impl CoreState {
                     return false;
                 }
                 if is_text {
+                    if device_type == DEVICE_TOUCH {
+                        let session = self.build_pending_touch_session(
+                            pos,
+                            timestamp_ms,
+                            PressureSource::Constant,
+                            primary_color,
+                            PendingTouchAction::TextLayerGuard { down_pos: pos },
+                        );
+                        self.active_doc_mut().active_stroke = Some(session);
+                        return false;
+                    }
                     self.trigger_text_layer_guard(Some(pos));
                     return true;
                 }
@@ -11798,6 +12357,17 @@ impl CoreState {
                     return false;
                 }
                 if is_text {
+                    if device_type == DEVICE_TOUCH {
+                        let session = self.build_pending_touch_session(
+                            pos,
+                            timestamp_ms,
+                            PressureSource::Constant,
+                            primary_color,
+                            PendingTouchAction::TextLayerGuard { down_pos: pos },
+                        );
+                        self.active_doc_mut().active_stroke = Some(session);
+                        return false;
+                    }
                     self.trigger_text_layer_guard(Some(pos));
                     return true;
                 }
@@ -11819,178 +12389,42 @@ impl CoreState {
                     && (modifiers & MOD_SHIFT) != 0
                     && let Some(anchor) = self.active_doc().last_brush_anchor
                 {
+                    if device_type == DEVICE_TOUCH {
+                        let session = self.build_pending_touch_session(
+                            pos,
+                            timestamp_ms,
+                            pressure_source,
+                            primary_color,
+                            PendingTouchAction::BrushShiftLine {
+                                layer_id,
+                                anchor,
+                                pressure,
+                                raw_pressure,
+                                tilt_x,
+                                tilt_y,
+                                is_3d_layer,
+                            },
+                        );
+                        self.active_doc_mut().active_stroke = Some(session);
+                        return false;
+                    }
                     return run_tool_handler(|| {
-                        let base_diam = if tool == CanvasTool::Eraser {
-                            self.prefs.eraser_stroke_width
-                        } else {
-                            self.prefs.pen_stroke_width
-                        };
-                        let r = ((base_diam * 0.5) * pressure.clamp(0.05, 1.0)).max(0.5) as f32;
-                        let brush_tip = self.resolve_active_brush_tip();
-                        let custom_mask = brush_tip.as_ref().map(|t| t.custom_mask.clone());
-                        let masked_custom_mask = self.resolve_active_masked_brush_mask();
-                        let pattern_raster = self.resolve_active_pattern_raster();
-                        let assets = BrushRenderAssets {
-                            masked_custom_mask: masked_custom_mask
-                                .as_ref()
-                                .map(|(w, h, d)| (*w, *h, d.as_slice())),
-                            pattern_raster: pattern_raster
-                                .as_ref()
-                                .map(|(w, h, d)| (*w, *h, d.as_slice())),
-                            rgba_tip: brush_tip
-                                .as_ref()
-                                .and_then(|t| t.rgba_tip.as_ref())
-                                .map(|(w, h, d)| (*w, *h, d.as_slice())),
-                            extra_masks: brush_tip
-                                .as_ref()
-                                .filter(|t| !t.extra_masks.is_empty())
-                                .map(|t| t.extra_masks.as_slice()),
-                            frame_selection_mode: brush_tip
-                                .as_ref()
-                                .map(|t| t.frame_selection_mode)
-                                .unwrap_or(0),
-                        };
-                        let max_seg = (base_diam * 0.5).clamp(2.0, 6.0);
-                        let pts = ShapeGenerator::densify_polyline(&[anchor, pos], max_seg);
-                        if is_3d_layer {
-                            let mode = Self::scene3d_proxy_mode_for_tool(
-                                &tool,
-                                is_erase,
-                                params.smudge_enabled,
-                            );
-                            self.active_doc_mut().begin_3d_stroke_proxy(&layer_id, mode);
-                        }
-                        self.active_doc_mut()
-                            .begin_tile_undo(&layer_id, history_limit);
-                        if pts.len() < 2 {
-                            self.draw_brush_stamp_sym(
-                                &layer_id,
-                                pos.x as f32,
-                                pos.y as f32,
-                                r,
-                                primary_color,
-                                params,
-                                is_erase,
-                                custom_mask.as_ref(),
-                                1,
-                                assets,
-                            );
-                        } else {
-                            let mut batch = Vec::new();
-                            let mut residual = 0.0f32;
-                            let cm_dims = custom_mask.as_ref().map(|(w, h, _)| (*w, *h));
-                            for (i, seg) in pts.windows(2).enumerate() {
-                                cpu_brush_sample_segment_points_with_residual(
-                                    &mut batch,
-                                    seg[0].x as f32,
-                                    seg[0].y as f32,
-                                    seg[1].x as f32,
-                                    seg[1].y as f32,
-                                    r,
-                                    r,
-                                    params.shape,
-                                    i == 0,
-                                    params.random_rotation,
-                                    params.smooth_rotation,
-                                    (i as u32).wrapping_add(1),
-                                    params.rotation_jitter,
-                                    params.spacing,
-                                    params.scatter,
-                                    params.snap_to_pixel,
-                                    cm_dims,
-                                    &mut residual,
-                                );
-                            }
-                            let end_step =
-                                (r.abs().max(0.5) * 2.0 * params.spacing.clamp(0.02, 2.5))
-                                    .max(0.35);
-                            if params.is_hollow_active(is_erase) {
-                                if residual >= (end_step * 0.25).min(0.5) {
-                                    batch.push(StampPoint {
-                                        x: pos.x as f32,
-                                        y: pos.y as f32,
-                                        radius: r,
-                                        alpha: 1.0,
-                                        rot_sin: 0.0,
-                                        rot_cos: 1.0,
-                                    });
-                                }
-                                self.render_hollow_stroke_points_sym(
-                                    &layer_id,
-                                    &batch,
-                                    primary_color,
-                                    params,
-                                    custom_mask.as_ref(),
-                                    false,
-                                    assets,
-                                );
-                            } else {
-                                self.draw_brush_points_sym(
-                                    &layer_id,
-                                    &batch,
-                                    primary_color,
-                                    params,
-                                    is_erase,
-                                    custom_mask.as_ref(),
-                                    assets,
-                                );
-                                if residual >= (end_step * 0.25).min(0.5) {
-                                    self.draw_brush_stamp_sym(
-                                        &layer_id,
-                                        pos.x as f32,
-                                        pos.y as f32,
-                                        r,
-                                        primary_color,
-                                        params,
-                                        is_erase,
-                                        custom_mask.as_ref(),
-                                        (pts.len() as u32).wrapping_add(1),
-                                        assets,
-                                    );
-                                }
-                            }
-                        }
-                        self.finish_stroke_undo_or_3d_proxy(&layer_id, true, history_limit);
-                        if self.actions.is_tool_recording_active() {
-                            let rec_p = if pressure_source.enabled() {
-                                raw_pressure.clamp(0.05, 1.0)
-                            } else {
-                                1.0
-                            };
-                            let hardness = self.effective_brush_preset().hardness;
-                            let opacity = Self::stroke_color_opacity(primary_color);
-                            let meta = self.build_stroke_record_meta(&tool, true);
-                            self.actions.record_brush_stroke_with_meta(
-                                &tool,
-                                vec![
-                                    misa_rin_formats::actions::RecordedStrokePoint {
-                                        x: anchor.x,
-                                        y: anchor.y,
-                                        pressure: rec_p,
-                                        tilt_x,
-                                        tilt_y,
-                                        dt_ms: 0.0,
-                                    },
-                                    misa_rin_formats::actions::RecordedStrokePoint {
-                                        x: pos.x,
-                                        y: pos.y,
-                                        pressure: rec_p,
-                                        tilt_x,
-                                        tilt_y,
-                                        dt_ms: 16.0,
-                                    },
-                                ],
-                                primary_color,
-                                base_diam,
-                                opacity,
-                                hardness,
-                                is_erase,
-                                meta,
-                            );
-                        }
-                        self.active_doc_mut().last_brush_anchor = Some(pos);
-                        self.schedule_thumbnail_refresh();
-                        true
+                        self.execute_brush_shift_line(
+                            tool,
+                            layer_id,
+                            anchor,
+                            pos,
+                            pressure,
+                            raw_pressure,
+                            tilt_x,
+                            tilt_y,
+                            pressure_source,
+                            params,
+                            primary_color,
+                            is_erase,
+                            is_3d_layer,
+                            history_limit,
+                        )
                     });
                 }
 
@@ -12599,6 +13033,43 @@ impl CoreState {
         let Some(mut session) = self.active_doc_mut().active_stroke.take() else {
             return false;
         };
+
+        if let Some(pending) = session.pending_touch_action.as_mut() {
+            let drag_thresh = 14.0 / self.active_doc().view_zoom.max(0.05);
+            match pending {
+                PendingTouchAction::Bucket {
+                    down_pos,
+                    max_move_dist,
+                }
+                | PendingTouchAction::MagicWand {
+                    down_pos,
+                    max_move_dist,
+                    ..
+                } => {
+                    *max_move_dist = max_move_dist.max(pos.distance(*down_pos));
+                }
+                PendingTouchAction::TextInteriorTap {
+                    down_pos, moved, ..
+                }
+                | PendingTouchAction::TextLayerTap {
+                    down_pos, moved, ..
+                }
+                | PendingTouchAction::TextBlankTap { down_pos, moved } => {
+                    if pos.distance(*down_pos) > drag_thresh {
+                        *moved = true;
+                    }
+                }
+                PendingTouchAction::PolygonTap { .. }
+                | PendingTouchAction::PerspectivePenTap { .. }
+                | PendingTouchAction::CurvePenFirstTap { .. }
+                | PendingTouchAction::CurvePenFinishChain
+                | PendingTouchAction::TextLayerGuard { .. }
+                | PendingTouchAction::BrushShiftLine { .. } => {}
+            }
+            session.last_point = pos;
+            self.active_doc_mut().active_stroke = Some(session);
+            return false;
+        }
 
         let changed = match tool {
             CanvasTool::Hand => {
@@ -13611,9 +14082,43 @@ impl CoreState {
         history_limit: usize,
         cancelled: bool,
     ) -> bool {
-        if let Some(ft) = self.active_doc_mut().free_transform.as_mut() {
+        if let Some(ft) = self.active_doc().free_transform.as_ref() {
             if ft.state.active_handle().is_some() {
-                ft.state.end_drag();
+                if cancelled {
+                    let restore_params = {
+                        let ft_mut = self.active_doc_mut().free_transform.as_mut().unwrap();
+                        let prev_t = ft_mut.state.translation;
+                        let prev_r = ft_mut.state.rotation;
+                        let prev_sx = ft_mut.state.scale_x;
+                        let prev_sy = ft_mut.state.scale_y;
+                        if ft_mut.state.cancel_drag() {
+                            let moved = (ft_mut.state.translation.x - prev_t.x).abs() > 1e-9
+                                || (ft_mut.state.translation.y - prev_t.y).abs() > 1e-9
+                                || (ft_mut.state.rotation - prev_r).abs() > 1e-9
+                                || (ft_mut.state.scale_x - prev_sx).abs() > 1e-9
+                                || (ft_mut.state.scale_y - prev_sy).abs() > 1e-9;
+                            moved.then_some((
+                                ft_mut.state.translation.x,
+                                ft_mut.state.translation.y,
+                                ft_mut.state.scale_x,
+                                ft_mut.state.scale_y,
+                                ft_mut.state.rotation.to_degrees(),
+                            ))
+                        } else {
+                            None
+                        }
+                    };
+                    if let Some((tx, ty, sx, sy, rot)) = restore_params {
+                        let _ = self
+                            .active_doc_mut()
+                            .update_free_transform(tx, ty, sx, sy, rot);
+                    }
+                    self.active_doc_mut().mark_overlay_changed();
+                    return true;
+                }
+                if let Some(ft_mut) = self.active_doc_mut().free_transform.as_mut() {
+                    ft_mut.state.end_drag();
+                }
                 return true;
             }
         }
@@ -13707,30 +14212,172 @@ impl CoreState {
             }
             return false;
         }
-        if cancelled {
-            if tool == CanvasTool::PerspectivePen
-                && self.active_doc().perspective_pen_preview.is_some()
-            {
-                let doc = self.active_doc_mut();
-                doc.perspective_pen_preview = None;
-                doc.mark_overlay_changed();
-                return true;
-            }
-            if tool == CanvasTool::Selection
-                && self.selection_shape == SelectionShape::Polygon
-                && !self.active_doc().polygon_selection_points.is_empty()
-            {
-                let doc = self.active_doc_mut();
-                doc.polygon_selection_points.clear();
-                doc.selection_preview = None;
-                doc.mark_overlay_changed();
-                return true;
-            }
-        }
-
         let Some(mut session) = self.active_doc_mut().active_stroke.take() else {
             return false;
         };
+
+        if let Some(pending) = session.pending_touch_action.take() {
+            if cancelled {
+                self.stroke_smoother.reset();
+                match pending {
+                    PendingTouchAction::PerspectivePenTap { prev_preview, .. } => {
+                        let doc = self.active_doc_mut();
+                        doc.perspective_pen_preview = prev_preview;
+                        doc.mark_overlay_changed();
+                    }
+                    PendingTouchAction::PolygonTap { prev_preview, .. } => {
+                        let doc = self.active_doc_mut();
+                        doc.selection_preview = prev_preview;
+                        doc.mark_overlay_changed();
+                    }
+                    _ => {}
+                }
+                return false;
+            }
+            let zoom = self.active_doc().view_zoom.max(0.05);
+            return match pending {
+                PendingTouchAction::Bucket {
+                    down_pos,
+                    max_move_dist,
+                } => {
+                    let tap_thresh = 24.0 / zoom;
+                    if max_move_dist.max(pos.distance(down_pos)) > tap_thresh {
+                        return false;
+                    }
+                    self.execute_bucket_fill_at(pos, primary_color, history_limit)
+                }
+                PendingTouchAction::MagicWand {
+                    down_pos,
+                    max_move_dist,
+                    additive,
+                } => {
+                    let tap_thresh = 24.0 / zoom;
+                    if max_move_dist.max(pos.distance(down_pos)) > tap_thresh {
+                        return false;
+                    }
+                    self.execute_magic_wand_at(pos, additive, history_limit)
+                }
+                PendingTouchAction::PolygonTap {
+                    modifiers: down_mods,
+                    ..
+                } => self.commit_polygon_selection_tap(
+                    pos,
+                    down_mods | modifiers,
+                    timestamp_ms,
+                    history_limit,
+                ),
+                PendingTouchAction::PerspectivePenTap {
+                    pressure: down_p,
+                    raw_pressure: down_raw_p,
+                    tilt_x,
+                    tilt_y,
+                    ..
+                } => self.execute_perspective_pen_tap(
+                    pos,
+                    down_p,
+                    down_raw_p,
+                    tilt_x,
+                    tilt_y,
+                    session.pressure_source,
+                    params,
+                    primary_color,
+                    is_erase,
+                    history_limit,
+                ),
+                PendingTouchAction::CurvePenFirstTap {
+                    pressure: down_p,
+                    raw_pressure: down_raw_p,
+                    tilt_x,
+                    tilt_y,
+                } => self.execute_curve_pen_first_tap(
+                    pos,
+                    down_p,
+                    down_raw_p,
+                    tilt_x,
+                    tilt_y,
+                    session.pressure_source,
+                    timestamp_ms,
+                    params,
+                    primary_color,
+                    is_erase,
+                    history_limit,
+                ),
+                PendingTouchAction::CurvePenFinishChain => {
+                    let doc = self.active_doc_mut();
+                    doc.curve_pen_state = CurvePenInteractiveState::default();
+                    doc.curve_pen.clear();
+                    doc.mark_overlay_changed();
+                    self.status_notice = "已完成曲线落笔".to_string();
+                    true
+                }
+                PendingTouchAction::TextInteriorTap {
+                    down_pos,
+                    shift,
+                    moved,
+                } => {
+                    let drag_thresh = 14.0 / zoom;
+                    if moved || pos.distance(down_pos) > drag_thresh {
+                        return false;
+                    }
+                    self.apply_text_interior_tap(pos, shift, false)
+                }
+                PendingTouchAction::TextLayerTap {
+                    down_pos,
+                    hit_id,
+                    is_locked,
+                    moved,
+                } => {
+                    let drag_thresh = 14.0 / zoom;
+                    if moved || pos.distance(down_pos) > drag_thresh {
+                        return false;
+                    }
+                    self.apply_text_layer_tap(&hit_id, is_locked, pos, false)
+                }
+                PendingTouchAction::TextBlankTap { down_pos, moved } => {
+                    let drag_thresh = 14.0 / zoom;
+                    if moved || pos.distance(down_pos) > drag_thresh {
+                        return false;
+                    }
+                    self.apply_text_blank_tap(pos, false)
+                }
+                PendingTouchAction::TextLayerGuard { .. } => {
+                    if self
+                        .active_doc()
+                        .selected_layer()
+                        .is_some_and(|l| l.text.is_some())
+                    {
+                        self.trigger_text_layer_guard(Some(pos));
+                        true
+                    } else {
+                        false
+                    }
+                }
+                PendingTouchAction::BrushShiftLine {
+                    layer_id,
+                    anchor,
+                    pressure: down_p,
+                    raw_pressure: down_raw_p,
+                    tilt_x,
+                    tilt_y,
+                    is_3d_layer,
+                } => self.execute_brush_shift_line(
+                    tool,
+                    layer_id,
+                    anchor,
+                    pos,
+                    down_p,
+                    down_raw_p,
+                    tilt_x,
+                    tilt_y,
+                    session.pressure_source,
+                    params,
+                    primary_color,
+                    is_erase,
+                    is_3d_layer,
+                    history_limit,
+                ),
+            };
+        }
 
         if cancelled {
             // A short, very light stroke can have a visible wet tail before
@@ -13743,6 +14390,25 @@ impl CoreState {
                 crate::native_bridge::bump_pixel_revision();
             }
             self.stroke_smoother.reset();
+            if tool == CanvasTool::Eyedropper {
+                if let Some(backup) = session.eyedropper_backup.take() {
+                    self.prefs.primary_color = backup.primary_color;
+                    self.primary_hue_deg = backup.primary_hue_deg;
+                    self.prefs.brush_tools_eraser_mode = backup.eraser_mode;
+                    self.recent_colors_argb = backup.recent_colors_argb;
+                    self.status_notice = backup.status_notice;
+                    if let Some(text_snap) = backup.text_draft_snapshot {
+                        self.text_editor.undo_stack.truncate(backup.text_undo_len);
+                        if self.text_tool.session_active {
+                            self.apply_text_draft_snapshot(text_snap);
+                            self.rebuild_active_text_preview();
+                        }
+                    }
+                    self.save_preferences_best_effort();
+                    return true;
+                }
+                return false;
+            }
             if tool == CanvasTool::Shape {
                 let doc = self.active_doc_mut();
                 doc.shape_preview = None;
@@ -13751,10 +14417,32 @@ impl CoreState {
                 return true;
             }
             if tool == CanvasTool::Selection {
+                let is_polygon = self.selection_shape == SelectionShape::Polygon;
                 let doc = self.active_doc_mut();
-                doc.selection_preview = None;
+                if is_polygon && !doc.polygon_selection_points.is_empty() {
+                    let pts = doc.polygon_selection_points.clone();
+                    let additive = doc.polygon_selection_additive;
+                    doc.selection_preview = Some(SelectionPreviewOverlay {
+                        shape: SelectionShape::Polygon,
+                        additive,
+                        start: pts[0],
+                        end: *pts.last().unwrap(),
+                        closed: false,
+                        points: pts,
+                        hover: None,
+                    });
+                } else {
+                    doc.selection_preview = None;
+                }
                 doc.mark_overlay_changed();
                 return true;
+            }
+            if tool == CanvasTool::SelectionPen {
+                if let Some(before_mask) = session.selection_pen_before_mask.take() {
+                    self.active_doc_mut().set_selection_mask_arc(before_mask);
+                    return true;
+                }
+                return false;
             }
             if tool == CanvasTool::CurvePen {
                 let doc = self.active_doc_mut();
@@ -13764,15 +14452,16 @@ impl CoreState {
                 doc.curve_pen_state.control_point = None;
                 doc.curve_pen_state.preview_points.clear();
                 doc.curve_pen_state.placing_segment = false;
-                doc.curve_pen_state.last_commit_ms = None;
-                doc.curve_pen_state.last_commit_pos = None;
                 doc.perspective.reset_lock();
                 doc.mark_overlay_changed();
                 return true;
             }
             if tool == CanvasTool::VectorPen {
                 let doc = self.active_doc_mut();
-                if doc.vector_pen.cancel_drag() {
+                if let Some(backup) = session.vector_pen_backup.take() {
+                    doc.vector_pen = backup;
+                    doc.mark_overlay_changed();
+                } else if doc.vector_pen.cancel_drag() {
                     doc.mark_overlay_changed();
                 }
                 return true;
@@ -14469,6 +15158,10 @@ impl CoreState {
             CanvasTool::SelectionPen => {
                 if session.selection_pen_erase {
                     self.active_doc_mut().prune_empty_selection_mask();
+                }
+                if let Some(before_mask) = session.selection_pen_before_mask.take() {
+                    self.active_doc_mut()
+                        .push_selection_undo(before_mask, history_limit);
                 }
                 true
             }
@@ -18204,6 +18897,7 @@ impl CoreState {
             stylus_pressure_enabled: self.prefs.stylus_pressure_enabled,
             stylus_pressure_curve: self.prefs.stylus_pressure_curve,
             brush_cursor_follows_pressure: self.prefs.brush_cursor_follows_pressure,
+            eyedropper_ignore_layer_effects: self.prefs.eyedropper_ignore_layer_effects,
             touch_drawing_enabled: self.prefs.touch_drawing_enabled,
             block_ui_touch_while_drawing: self.prefs.block_ui_touch_while_drawing,
             simulate_pressure: self.appearance_tuning.feature_virtual_pressure
@@ -18511,7 +19205,7 @@ impl CoreState {
             .unwrap_or(FilterSessionState {
                 active: false,
                 kind: FilterKind::EdgeSoftening,
-                edge_softening_level: 2,
+                edge_softening_level: 1,
                 line_narrow_px: 1,
                 fill_expand_px: 1,
                 gaussian_blur_radius: 4.0,
@@ -19079,6 +19773,7 @@ impl CoreState {
                 palette_area: self.appearance_tuning.feature_palette_area,
                 favorite_brushes_area: self.appearance_tuning.feature_favorite_brushes_area,
                 plugins: self.appearance_tuning.feature_plugins,
+                photos_export: cfg!(any(target_os = "ios", target_os = "android")),
             },
             onboarding_completed: self.appearance_tuning.onboarding_completed,
             preferences: {
@@ -19139,13 +19834,30 @@ impl CoreState {
                     dark_tone: dark_tone_from_pref(self.appearance_tuning.dark_tone),
                     dark_brightness: (self.appearance_tuning.dark_brightness * 100.0).round()
                         / 100.0,
+                    dark_brightness_track_pos: (self.appearance_tuning.dark_brightness
+                        .clamp(0.0, 1.0)
+                        * 254.0),
+                    pressure_gamma_track_pos: (((self.prefs.stylus_pressure_curve - 0.25)
+                        / (3.20 - 0.25))
+                        .clamp(0.0, 1.0)
+                        * 254.0),
                     canvas_filter_mode: canvas_filter_mode_from_pref(
                         self.appearance_tuning.canvas_filter_mode,
                     ),
                     canvas_filter_mode_code: self.appearance_tuning.canvas_filter_mode.as_code(),
                     runtime_palette_json: self.effective_runtime_palette_json(),
                     history_limit: self.prefs.history_limit as i64,
+                    history_limit_track_pos: (((self.prefs.history_limit as f64 - 5.0)
+                        / (200.0 - 5.0))
+                        .clamp(0.0, 1.0)
+                        * 254.0),
                     autosave_cleanup_threshold_mb: self.prefs.auto_save_cleanup_threshold_mb as i64,
+                    autosave_threshold_track_pos: (((self.prefs.auto_save_cleanup_threshold_mb
+                        as f64
+                        - 100.0)
+                        / (5000.0 - 100.0))
+                        .clamp(0.0, 1.0)
+                        * 254.0),
                     autosave_total_bytes,
                     autosave_usage_label: if autosave_total_bytes >= 1024 * 1024 {
                         format!("{:.1} MB", autosave_total_bytes as f64 / (1024.0 * 1024.0))
@@ -19155,7 +19867,15 @@ impl CoreState {
                         format!("{autosave_total_bytes} B")
                     },
                     default_new_width: self.prefs.new_canvas_width as i64,
+                    default_new_width_track_pos: (((self.prefs.new_canvas_width as f64 - 1.0)
+                        / (16000.0 - 1.0))
+                        .clamp(0.0, 1.0)
+                        * 254.0),
                     default_new_height: self.prefs.new_canvas_height as i64,
+                    default_new_height_track_pos: (((self.prefs.new_canvas_height as f64 - 1.0)
+                        / (16000.0 - 1.0))
+                        .clamp(0.0, 1.0)
+                        * 254.0),
                     default_new_bg_argb: self.prefs.new_canvas_background_color as i64,
                     stylus_diagnostics_log: self.stylus_diagnostics_log.clone(),
                     stylus_diagnostics_rows: self
@@ -23552,5 +24272,533 @@ mod new_canvas_tests {
         assert!(land_w > land_h);
         let (port_w, port_h) = compute_new_canvas_thumb_size(2480, 3508);
         assert!(port_h > port_w);
+    }
+}
+
+#[cfg(test)]
+mod touch_cancel_and_commit_tests {
+    use super::*;
+    use crate::MisaRinEngine;
+    use misa_rin_protocol::misarin::Commands;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static TEST_DIR_SEQ: AtomicU64 = AtomicU64::new(1);
+
+    fn make_test_engine(name: &str, w: i64, h: i64, bg: i64) -> (MisaRinEngine, PathBuf) {
+        let seq = TEST_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "misarin-touch-cancel-{name}-{}-{seq}",
+            std::process::id()
+        ));
+        let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+        engine
+            .new_canvas_with_options(name.into(), w, h, bg)
+            .unwrap();
+        (engine, dir)
+    }
+
+    fn touch_evt(core: &mut CoreState, kind: u32, x: f64, y: f64, mods: u32, ts: f64) -> bool {
+        core.handle_pointer_event(kind, x, y, 1.0, 0.0, 0.0, DEVICE_TOUCH, mods, ts)
+    }
+
+    fn mouse_evt(core: &mut CoreState, kind: u32, x: f64, y: f64, mods: u32, ts: f64) -> bool {
+        core.handle_pointer_event(kind, x, y, 1.0, 0.0, 0.0, DEVICE_MOUSE, mods, ts)
+    }
+
+    fn active_pixels(core: &CoreState) -> Vec<u32> {
+        core.active_doc()
+            .selected_layer()
+            .unwrap()
+            .pixels
+            .as_ref()
+            .clone()
+    }
+
+    #[test]
+    fn bucket_touch_defers_to_up_and_cancels_cleanly_while_mouse_stays_instant() {
+        let (engine, dir) = make_test_engine("bucket", 32, 32, 0xFFFF_FFFFu32 as i64);
+        let shared = engine.shared_core();
+        {
+            let mut core = shared.lock().unwrap();
+            core.active_tool = CanvasTool::Bucket;
+            core.prefs.primary_color = 0xFFFF_0000;
+            let before_px = active_pixels(&core);
+            let before_undo = core.active_doc().undo_stack.len();
+            let before_redo = core.active_doc().redo_stack.len();
+
+            // Touch DOWN must NOT fill or push undo yet.
+            assert!(!touch_evt(&mut core, POINTER_DOWN, 16.0, 16.0, 0, 10.0));
+            assert_eq!(active_pixels(&core), before_px);
+            assert_eq!(core.active_doc().undo_stack.len(), before_undo);
+            assert_eq!(core.active_doc().redo_stack.len(), before_redo);
+
+            // Touch CANCEL discards pending fill with zero side effects.
+            assert!(!touch_evt(&mut core, POINTER_CANCEL, 16.0, 16.0, 0, 20.0));
+            assert_eq!(active_pixels(&core), before_px);
+            assert_eq!(core.active_doc().undo_stack.len(), before_undo);
+            assert_eq!(core.active_doc().redo_stack.len(), before_redo);
+
+            // Touch DOWN -> UP fills cleanly and pushes undo.
+            assert!(!touch_evt(&mut core, POINTER_DOWN, 16.0, 16.0, 0, 30.0));
+            assert!(touch_evt(&mut core, POINTER_UP, 16.0, 16.0, 0, 40.0));
+            assert_eq!(active_pixels(&core)[16 * 32 + 16], 0xFFFF_0000);
+            assert_eq!(core.active_doc().undo_stack.len(), before_undo + 1);
+
+            // Mouse DOWN stays immediate.
+            core.prefs.primary_color = 0xFF00_FF00;
+            assert!(mouse_evt(&mut core, POINTER_DOWN, 16.0, 16.0, 0, 50.0));
+            assert_eq!(active_pixels(&core)[16 * 32 + 16], 0xFF00_FF00);
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn magic_wand_touch_defers_to_up_and_cancels_cleanly_while_mouse_stays_instant() {
+        let (engine, dir) = make_test_engine("wand", 32, 32, 0xFFFF_FFFFu32 as i64);
+        let shared = engine.shared_core();
+        {
+            let mut core = shared.lock().unwrap();
+            core.active_tool = CanvasTool::MagicWand;
+            let before_undo = core.active_doc().undo_stack.len();
+
+            // Touch DOWN -> CANCEL leaves selection & undo untouched.
+            assert!(!touch_evt(&mut core, POINTER_DOWN, 10.0, 10.0, 0, 10.0));
+            assert!(core.active_doc().selection_mask.is_none());
+            assert_eq!(core.active_doc().undo_stack.len(), before_undo);
+            assert!(!touch_evt(&mut core, POINTER_CANCEL, 10.0, 10.0, 0, 20.0));
+            assert!(core.active_doc().selection_mask.is_none());
+            assert_eq!(core.active_doc().undo_stack.len(), before_undo);
+
+            // Touch DOWN -> UP creates selection cleanly.
+            assert!(!touch_evt(&mut core, POINTER_DOWN, 10.0, 10.0, 0, 30.0));
+            assert!(touch_evt(&mut core, POINTER_UP, 10.0, 10.0, 0, 40.0));
+            assert!(core.active_doc().selection_mask.is_some());
+            assert_eq!(core.active_doc().undo_stack.len(), before_undo + 1);
+
+            // Clear selection, then verify mouse DOWN stays immediate.
+            core.active_doc_mut().set_selection_mask_owned(None);
+            assert!(mouse_evt(&mut core, POINTER_DOWN, 10.0, 10.0, 0, 50.0));
+            assert!(core.active_doc().selection_mask.is_some());
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn eyedropper_cancel_restores_color_and_eraser_mode() {
+        let (engine, dir) = make_test_engine("eyedropper", 32, 32, 0);
+        let shared = engine.shared_core();
+        {
+            let mut core = shared.lock().unwrap();
+            {
+                let doc = core.active_doc_mut();
+                let layer = doc.selected_layer_mut().unwrap();
+                let px = layer.pixels_mut();
+                px[5 * 32 + 5] = 0xFF11_2233;
+                px[20 * 32 + 20] = 0x0000_0000;
+            }
+            core.active_tool = CanvasTool::Eyedropper;
+            core.prefs.primary_color = 0xFFAA_BBCC;
+            core.prefs.brush_tools_eraser_mode = false;
+            let orig_recent = core.recent_colors_argb.clone();
+
+            // Sample color on DOWN, move onto transparent pixel (flips eraser mode), then CANCEL.
+            assert!(touch_evt(&mut core, POINTER_DOWN, 5.0, 5.0, 0, 10.0));
+            assert_eq!(core.prefs.primary_color, 0xFF11_2233);
+            assert!(touch_evt(&mut core, POINTER_MOVE, 20.0, 20.0, 0, 20.0));
+            assert!(core.prefs.brush_tools_eraser_mode);
+
+            assert!(touch_evt(&mut core, POINTER_CANCEL, 20.0, 20.0, 0, 30.0));
+            assert_eq!(core.prefs.primary_color, 0xFFAA_BBCC);
+            assert!(!core.prefs.brush_tools_eraser_mode);
+            assert_eq!(core.recent_colors_argb, orig_recent);
+
+            // Non-cancelled DOWN -> UP keeps sampled color.
+            assert!(touch_evt(&mut core, POINTER_DOWN, 5.0, 5.0, 0, 40.0));
+            let _ = touch_evt(&mut core, POINTER_UP, 5.0, 5.0, 0, 50.0);
+            assert_eq!(core.prefs.primary_color, 0xFF11_2233);
+            assert!(!core.prefs.brush_tools_eraser_mode);
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn polygon_selection_touch_cancel_preserves_existing_vertices() {
+        let (engine, dir) = make_test_engine("polygon", 64, 64, 0xFFFF_FFFFu32 as i64);
+        let shared = engine.shared_core();
+        {
+            let mut core = shared.lock().unwrap();
+            core.active_tool = CanvasTool::Selection;
+            core.selection_shape = SelectionShape::Polygon;
+
+            // Cancel on empty polygon does nothing.
+            assert!(!touch_evt(&mut core, POINTER_DOWN, 10.0, 10.0, 0, 10.0));
+            assert!(core.active_doc().polygon_selection_points.is_empty());
+            assert!(!touch_evt(&mut core, POINTER_CANCEL, 10.0, 10.0, 0, 20.0));
+            assert!(core.active_doc().polygon_selection_points.is_empty());
+
+            // Place 2 vertices via DOWN -> UP.
+            assert!(!touch_evt(&mut core, POINTER_DOWN, 10.0, 10.0, 0, 30.0));
+            assert!(touch_evt(&mut core, POINTER_UP, 10.0, 10.0, 0, 40.0));
+            assert!(!touch_evt(&mut core, POINTER_DOWN, 40.0, 10.0, 0, 50.0));
+            assert!(touch_evt(&mut core, POINTER_UP, 40.0, 10.0, 0, 60.0));
+            assert_eq!(core.active_doc().polygon_selection_points.len(), 2);
+
+            // Accidental 3rd finger DOWN -> MOVE -> CANCEL must NOT wipe the 2 existing vertices!
+            assert!(!touch_evt(&mut core, POINTER_DOWN, 25.0, 40.0, 0, 70.0));
+            let _ = touch_evt(&mut core, POINTER_MOVE, 28.0, 42.0, 0, 75.0);
+            let _ = touch_evt(&mut core, POINTER_CANCEL, 28.0, 42.0, 0, 80.0);
+            assert_eq!(core.active_doc().polygon_selection_points.len(), 2);
+
+            // Place 3rd vertex and close on 1st vertex via DOWN -> UP.
+            assert!(!touch_evt(&mut core, POINTER_DOWN, 25.0, 45.0, 0, 100.0));
+            assert!(touch_evt(&mut core, POINTER_UP, 25.0, 45.0, 0, 110.0));
+            assert_eq!(core.active_doc().polygon_selection_points.len(), 3);
+            assert!(!touch_evt(&mut core, POINTER_DOWN, 10.0, 10.0, 0, 500.0));
+            assert!(touch_evt(&mut core, POINTER_UP, 10.0, 10.0, 0, 510.0));
+            assert!(core.active_doc().polygon_selection_points.is_empty());
+            assert!(core.active_doc().selection_mask.is_some());
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn perspective_pen_touch_cancel_preserves_placed_anchor() {
+        let (engine, dir) = make_test_engine("persp", 64, 64, 0);
+        let shared = engine.shared_core();
+        {
+            let mut core = shared.lock().unwrap();
+            core.active_tool = CanvasTool::PerspectivePen;
+            core.prefs.primary_color = 0xFFFF_0000;
+            {
+                let doc = core.active_doc_mut();
+                doc.perspective.enabled = true;
+                doc.perspective.visible = true;
+                doc.perspective.mode = CreativePerspectiveMode::OnePoint;
+                doc.perspective.vp1 = Point2::new(56.0, 32.0);
+            }
+            let before_px = active_pixels(&core);
+            let before_undo = core.active_doc().undo_stack.len();
+
+            // 1st touch DOWN -> CANCEL leaves preview None.
+            assert!(!touch_evt(&mut core, POINTER_DOWN, 12.0, 32.0, 0, 10.0));
+            assert!(core.active_doc().perspective_pen_preview.is_none());
+            assert!(!touch_evt(&mut core, POINTER_CANCEL, 12.0, 32.0, 0, 20.0));
+            assert!(core.active_doc().perspective_pen_preview.is_none());
+
+            // 1st touch DOWN -> UP places anchor.
+            assert!(!touch_evt(&mut core, POINTER_DOWN, 12.0, 32.0, 0, 30.0));
+            assert!(touch_evt(&mut core, POINTER_UP, 12.0, 32.0, 0, 40.0));
+            assert_eq!(
+                core.active_doc().perspective_pen_preview.as_ref().map(|p| p.anchor),
+                Some(Point2::new(12.0, 32.0))
+            );
+
+            // 2nd touch DOWN -> MOVE -> CANCEL must preserve placed anchor and not paint!
+            assert!(!touch_evt(&mut core, POINTER_DOWN, 24.0, 32.0, 0, 50.0));
+            let _ = touch_evt(&mut core, POINTER_MOVE, 26.0, 32.0, 0, 55.0);
+            let _ = touch_evt(&mut core, POINTER_CANCEL, 26.0, 32.0, 0, 60.0);
+            assert_eq!(
+                core.active_doc().perspective_pen_preview.as_ref().map(|p| p.anchor),
+                Some(Point2::new(12.0, 32.0))
+            );
+            assert_eq!(active_pixels(&core), before_px);
+            assert_eq!(core.active_doc().undo_stack.len(), before_undo);
+
+            // 2nd touch DOWN -> UP aligned with VP commits line and clears preview.
+            assert!(!touch_evt(&mut core, POINTER_DOWN, 26.0, 32.0, 0, 70.0));
+            assert!(touch_evt(&mut core, POINTER_UP, 26.0, 32.0, 0, 80.0));
+            assert!(core.active_doc().perspective_pen_preview.is_none());
+            assert_ne!(active_pixels(&core), before_px);
+            assert_eq!(core.active_doc().undo_stack.len(), before_undo + 1);
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn curve_pen_touch_defers_first_tap_and_cancel_preserves_anchor_and_commit_state() {
+        let (engine, dir) = make_test_engine("curvepen", 64, 64, 0);
+        let shared = engine.shared_core();
+        {
+            let mut core = shared.lock().unwrap();
+            core.active_tool = CanvasTool::CurvePen;
+            core.prefs.primary_color = 0xFFFF_0000;
+            core.prefs.simulate_pen_pressure = false;
+            let before_px = active_pixels(&core);
+            let before_undo = core.active_doc().undo_stack.len();
+
+            // 1st touch DOWN -> CANCEL must NOT stamp dot, push undo, or set anchor.
+            assert!(!touch_evt(&mut core, POINTER_DOWN, 12.0, 12.0, 0, 10.0));
+            assert!(core.active_doc().curve_pen_state.anchor.is_none());
+            assert_eq!(active_pixels(&core), before_px);
+            assert!(!touch_evt(&mut core, POINTER_CANCEL, 12.0, 12.0, 0, 20.0));
+            assert!(core.active_doc().curve_pen_state.anchor.is_none());
+            assert_eq!(active_pixels(&core), before_px);
+            assert_eq!(core.active_doc().undo_stack.len(), before_undo);
+
+            // 1st touch DOWN -> UP establishes anchor.
+            assert!(!touch_evt(&mut core, POINTER_DOWN, 12.0, 12.0, 0, 30.0));
+            assert!(touch_evt(&mut core, POINTER_UP, 12.0, 12.0, 0, 40.0));
+            let anchor1 = core.active_doc().curve_pen_state.anchor;
+            let commit_ms1 = core.active_doc().curve_pen_state.last_commit_ms;
+            let commit_pos1 = core.active_doc().curve_pen_state.last_commit_pos;
+            assert_eq!(anchor1, Some(Point2::new(12.0, 12.0)));
+            assert!(commit_ms1.is_some());
+            assert!(commit_pos1.is_some());
+            let after_first_px = active_pixels(&core);
+            let after_first_undo = core.active_doc().undo_stack.len();
+
+            // 2nd touch DOWN -> MOVE -> CANCEL cancels only preview and keeps anchor + commit metadata!
+            assert!(touch_evt(&mut core, POINTER_DOWN, 48.0, 12.0, 0, 500.0));
+            assert!(core.active_doc().curve_pen_state.placing_segment);
+            let _ = touch_evt(&mut core, POINTER_MOVE, 48.0, 28.0, 0, 510.0);
+            assert!(touch_evt(&mut core, POINTER_CANCEL, 48.0, 28.0, 0, 520.0));
+            assert!(!core.active_doc().curve_pen_state.placing_segment);
+            assert!(core.active_doc().curve_pen_state.preview_points.is_empty());
+            assert_eq!(core.active_doc().curve_pen_state.anchor, anchor1);
+            assert_eq!(core.active_doc().curve_pen_state.last_commit_ms, commit_ms1);
+            assert_eq!(core.active_doc().curve_pen_state.last_commit_pos, commit_pos1);
+            assert_eq!(active_pixels(&core), after_first_px);
+            assert_eq!(core.active_doc().undo_stack.len(), after_first_undo);
+
+            // 2nd touch DOWN -> UP commits segment and advances anchor.
+            assert!(touch_evt(&mut core, POINTER_DOWN, 48.0, 48.0, 0, 600.0));
+            assert!(touch_evt(&mut core, POINTER_UP, 48.0, 48.0, 0, 620.0));
+            assert_eq!(
+                core.active_doc().curve_pen_state.anchor,
+                Some(Point2::new(48.0, 48.0))
+            );
+            assert_ne!(active_pixels(&core), after_first_px);
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn vector_pen_cancel_restores_full_state_for_add_delete_close_and_clear() {
+        let (engine, dir) = make_test_engine("vecpen", 128, 128, 0);
+        let shared = engine.shared_core();
+        {
+            let mut core = shared.lock().unwrap();
+            core.active_tool = CanvasTool::VectorPen;
+            core.vector_pen_auto_add_delete = true;
+            core.active_doc_mut().view_zoom = 1.0;
+
+            // Place 2 anchors cleanly.
+            assert!(touch_evt(&mut core, POINTER_DOWN, 20.0, 20.0, 0, 10.0));
+            let _ = touch_evt(&mut core, POINTER_UP, 20.0, 20.0, 0, 20.0);
+            assert!(touch_evt(&mut core, POINTER_DOWN, 80.0, 20.0, 0, 30.0));
+            let _ = touch_evt(&mut core, POINTER_UP, 80.0, 20.0, 0, 40.0);
+            assert_eq!(core.active_doc().vector_pen.anchors.len(), 2);
+
+            // Add 3rd anchor then CANCEL -> back to 2 anchors.
+            assert!(touch_evt(&mut core, POINTER_DOWN, 80.0, 80.0, 0, 50.0));
+            assert_eq!(core.active_doc().vector_pen.anchors.len(), 3);
+            assert!(touch_evt(&mut core, POINTER_CANCEL, 80.0, 80.0, 0, 60.0));
+            assert_eq!(core.active_doc().vector_pen.anchors.len(), 2);
+
+            // Place 3rd anchor cleanly so we have 3 anchors (0, 1, 2).
+            assert!(touch_evt(&mut core, POINTER_DOWN, 80.0, 80.0, 0, 70.0));
+            let _ = touch_evt(&mut core, POINTER_UP, 80.0, 80.0, 0, 80.0);
+            assert_eq!(core.active_doc().vector_pen.anchors.len(), 3);
+
+            // Click anchor 1 (delete-anchor branch, drag == None) then CANCEL -> anchor 1 restored!
+            assert!(touch_evt(&mut core, POINTER_DOWN, 80.0, 20.0, 0, 90.0));
+            assert_eq!(core.active_doc().vector_pen.anchors.len(), 2);
+            assert!(touch_evt(&mut core, POINTER_CANCEL, 80.0, 20.0, 0, 100.0));
+            assert_eq!(core.active_doc().vector_pen.anchors.len(), 3);
+
+            // Click anchor 0 (close path) then CANCEL -> path remains open!
+            assert!(touch_evt(&mut core, POINTER_DOWN, 20.0, 20.0, 0, 110.0));
+            assert!(core.active_doc().vector_pen.closed);
+            assert!(touch_evt(&mut core, POINTER_CANCEL, 20.0, 20.0, 0, 120.0));
+            assert!(!core.active_doc().vector_pen.closed);
+            assert_eq!(core.active_doc().vector_pen.anchors.len(), 3);
+
+            // Close path cleanly, then click outside (which clears closed path) and CANCEL -> closed path restored!
+            core.vector_pen_mode = VectorPenMode::Path;
+            assert!(touch_evt(&mut core, POINTER_DOWN, 20.0, 20.0, 0, 130.0));
+            let _ = touch_evt(&mut core, POINTER_UP, 20.0, 20.0, 0, 140.0);
+            assert!(core.active_doc().vector_pen.closed);
+            assert!(touch_evt(&mut core, POINTER_DOWN, 110.0, 110.0, 0, 150.0));
+            assert!(!core.active_doc().vector_pen.closed);
+            assert_eq!(core.active_doc().vector_pen.anchors.len(), 1);
+            assert!(touch_evt(&mut core, POINTER_CANCEL, 110.0, 110.0, 0, 160.0));
+            assert!(core.active_doc().vector_pen.closed);
+            assert_eq!(core.active_doc().vector_pen.anchors.len(), 3);
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn text_tool_touch_defers_blank_layer_and_interior_taps_and_cancels_cleanly() {
+        let (engine, dir) = make_test_engine("text", 256, 256, 0xFFFF_FFFFu32 as i64);
+        let shared = engine.shared_core();
+        {
+            let mut core = shared.lock().unwrap();
+            core.active_tool = CanvasTool::Text;
+
+            // Blank canvas touch DOWN -> CANCEL must NOT start a text session.
+            assert!(!touch_evt(&mut core, POINTER_DOWN, 50.0, 50.0, 0, 10.0));
+            assert!(!core.text_tool.session_active);
+            assert!(!touch_evt(&mut core, POINTER_CANCEL, 50.0, 50.0, 0, 20.0));
+            assert!(!core.text_tool.session_active);
+
+            // Blank canvas touch drag (> 14px) -> UP must NOT start a text session.
+            assert!(!touch_evt(&mut core, POINTER_DOWN, 50.0, 50.0, 0, 30.0));
+            let _ = touch_evt(&mut core, POINTER_MOVE, 90.0, 50.0, 0, 35.0);
+            assert!(!touch_evt(&mut core, POINTER_UP, 90.0, 50.0, 0, 40.0));
+            assert!(!core.text_tool.session_active);
+
+            // Blank canvas touch tap DOWN -> UP starts a text session cleanly.
+            assert!(!touch_evt(&mut core, POINTER_DOWN, 50.0, 50.0, 0, 50.0));
+            assert!(touch_evt(&mut core, POINTER_UP, 50.0, 50.0, 0, 60.0));
+            assert!(core.text_tool.session_active);
+            let seq1 = core.text_tool.session_seq;
+
+            // Put text in active session; blank touch DOWN -> CANCEL must keep active session alive!
+            core.text_tool.text = "Hello".to_string();
+            core.text_editor.anchor_byte = 5;
+            core.text_editor.cursor_byte = 5;
+            core.rebuild_active_text_preview();
+            assert!(!touch_evt(&mut core, POINTER_DOWN, 220.0, 220.0, 0, 70.0));
+            assert!(core.text_tool.session_active);
+            assert_eq!(core.text_tool.session_seq, seq1);
+            assert!(!touch_evt(&mut core, POINTER_CANCEL, 220.0, 220.0, 0, 80.0));
+            assert!(core.text_tool.session_active);
+            assert_eq!(core.text_tool.session_seq, seq1);
+            assert_eq!(core.text_tool.text, "Hello");
+
+            // Interior touch DOWN -> CANCEL must NOT commit preedit or move caret.
+            core.text_editor.preedit_text = "abc".to_string();
+            assert!(!touch_evt(&mut core, POINTER_DOWN, 55.0, 58.0, 0, 90.0));
+            assert_eq!(core.text_editor.preedit_text, "abc");
+            assert_eq!(core.text_editor.cursor_byte, 5);
+            assert!(!touch_evt(&mut core, POINTER_CANCEL, 55.0, 58.0, 0, 100.0));
+            assert_eq!(core.text_editor.preedit_text, "abc");
+            assert_eq!(core.text_editor.cursor_byte, 5);
+
+            // Commit the text session to create a text layer, then verify Case 2 (layer tap) cancel vs commit.
+            let _ = core.commit_text_session();
+            assert!(!core.text_tool.session_active);
+            let hit_pos = Point2::new(56.0, 58.0);
+            if core.active_doc().hit_test_text_layer_any(hit_pos).is_some() {
+                assert!(!touch_evt(&mut core, POINTER_DOWN, hit_pos.x, hit_pos.y, 0, 110.0));
+                assert!(!core.text_tool.session_active);
+                assert!(!touch_evt(&mut core, POINTER_CANCEL, hit_pos.x, hit_pos.y, 0, 120.0));
+                assert!(!core.text_tool.session_active);
+
+                assert!(!touch_evt(&mut core, POINTER_DOWN, hit_pos.x, hit_pos.y, 0, 130.0));
+                assert!(touch_evt(&mut core, POINTER_UP, hit_pos.x, hit_pos.y, 0, 140.0));
+                assert!(core.text_tool.session_active);
+                assert_eq!(core.text_editor.pointer_mode, TextPointerMode::Idle);
+            }
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn free_transform_cancel_restores_initial_transform_and_pixels() {
+        let (engine, dir) = make_test_engine("freetransform", 64, 64, 0);
+        let shared = engine.shared_core();
+        {
+            let mut core = shared.lock().unwrap();
+            {
+                let doc = core.active_doc_mut();
+                let layer = doc.selected_layer_mut().unwrap();
+                let px = layer.pixels_mut();
+                for y in 20..40 {
+                    for x in 20..40 {
+                        px[y * 64 + x] = 0xFF00_88FF;
+                    }
+                }
+            }
+            core.active_doc_mut().begin_free_transform().unwrap();
+            let ft_before = core.active_doc().free_transform.as_ref().unwrap().state.clone();
+            let corners_before = ft_before.corners();
+            let px_before = active_pixels(&core);
+
+            // Drag inside FreeTransform box then CANCEL -> full restoration.
+            assert!(touch_evt(&mut core, POINTER_DOWN, 30.0, 30.0, 0, 10.0));
+            assert!(touch_evt(&mut core, POINTER_MOVE, 45.0, 42.0, 0, 20.0));
+            let moved_t = core.active_doc().free_transform.as_ref().unwrap().state.translation;
+            assert!((moved_t.x - ft_before.translation.x).abs() > 10.0);
+
+            assert!(touch_evt(&mut core, POINTER_CANCEL, 45.0, 42.0, 0, 30.0));
+            let ft_after = &core.active_doc().free_transform.as_ref().unwrap().state;
+            assert_eq!(ft_after.translation, ft_before.translation);
+            assert_eq!(ft_after.rotation, ft_before.rotation);
+            assert_eq!(ft_after.scale_x, ft_before.scale_x);
+            assert_eq!(ft_after.scale_y, ft_before.scale_y);
+            assert_eq!(ft_after.corners(), corners_before);
+            assert_eq!(active_pixels(&core), px_before);
+
+            // Non-cancelled drag keeps updated translation.
+            assert!(touch_evt(&mut core, POINTER_DOWN, 30.0, 30.0, 0, 40.0));
+            assert!(touch_evt(&mut core, POINTER_MOVE, 40.0, 35.0, 0, 50.0));
+            assert!(touch_evt(&mut core, POINTER_UP, 40.0, 35.0, 0, 60.0));
+            let ft_kept = &core.active_doc().free_transform.as_ref().unwrap().state;
+            assert!((ft_kept.translation.x - (ft_before.translation.x + 10.0)).abs() < 1e-6);
+            assert!((ft_kept.translation.y - (ft_before.translation.y + 5.0)).abs() < 1e-6);
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn pen_touch_defers_text_guard_and_shift_line_and_selection_pen_preserves_redo_stack() {
+        let (engine, dir) = make_test_engine("pen-edge", 64, 64, 0);
+        let shared = engine.shared_core();
+        {
+            let mut core = shared.lock().unwrap();
+            core.active_tool = CanvasTool::Pen;
+            core.prefs.primary_color = 0xFFFF_0000;
+            core.active_doc_mut().last_brush_anchor = Some(Point2::new(8.0, 8.0));
+            let before_px = active_pixels(&core);
+            let before_undo = core.active_doc().undo_stack.len();
+
+            // Shift+touch DOWN -> CANCEL draws nothing and keeps anchor.
+            assert!(!touch_evt(&mut core, POINTER_DOWN, 40.0, 40.0, MOD_SHIFT, 10.0));
+            assert_eq!(active_pixels(&core), before_px);
+            assert!(!touch_evt(&mut core, POINTER_CANCEL, 40.0, 40.0, MOD_SHIFT, 20.0));
+            assert_eq!(active_pixels(&core), before_px);
+            assert_eq!(
+                core.active_doc().last_brush_anchor,
+                Some(Point2::new(8.0, 8.0))
+            );
+            assert_eq!(core.active_doc().undo_stack.len(), before_undo);
+
+            // Shift+touch DOWN -> UP draws the straight line.
+            assert!(!touch_evt(&mut core, POINTER_DOWN, 40.0, 40.0, MOD_SHIFT, 30.0));
+            assert!(touch_evt(&mut core, POINTER_UP, 40.0, 40.0, MOD_SHIFT, 40.0));
+            assert_ne!(active_pixels(&core), before_px);
+            assert_eq!(
+                core.active_doc().last_brush_anchor,
+                Some(Point2::new(40.0, 40.0))
+            );
+
+            // Undo once so redo_stack has 1 entry, then verify SelectionPen cancel preserves redo_stack!
+            assert!(core.perform_undo());
+            assert_eq!(core.active_doc().redo_stack.len(), 1);
+            core.active_tool = CanvasTool::SelectionPen;
+            assert!(touch_evt(&mut core, POINTER_DOWN, 20.0, 20.0, 0, 50.0));
+            assert!(core.active_doc().selection_mask.is_some());
+            assert!(touch_evt(&mut core, POINTER_CANCEL, 20.0, 20.0, 0, 60.0));
+            assert!(core.active_doc().selection_mask.is_none());
+            assert_eq!(core.active_doc().redo_stack.len(), 1);
+
+            // Text layer guard deferred on touch DOWN -> CANCEL, fires on DOWN -> UP.
+            core.active_tool = CanvasTool::Text;
+            assert!(core.apply_text_blank_tap(Point2::new(16.0, 16.0), false));
+            core.text_tool.text = "Guard".to_string();
+            let _ = core.commit_text_session();
+            core.active_tool = CanvasTool::Pen;
+            assert!(core.text_layer_guard.is_none());
+            assert!(!touch_evt(&mut core, POINTER_DOWN, 20.0, 20.0, 0, 70.0));
+            assert!(core.text_layer_guard.is_none());
+            assert!(!touch_evt(&mut core, POINTER_CANCEL, 20.0, 20.0, 0, 80.0));
+            assert!(core.text_layer_guard.is_none());
+            assert!(!touch_evt(&mut core, POINTER_DOWN, 20.0, 20.0, 0, 90.0));
+            assert!(touch_evt(&mut core, POINTER_UP, 20.0, 20.0, 0, 100.0));
+            assert!(core.text_layer_guard.is_some());
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

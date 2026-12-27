@@ -249,8 +249,8 @@ pub fn nc_detail_column(app: misarin::Client) -> impl View {
 
                 Stack(variant: pref_rule_line, width: 629, height: 1) {}
 
-                // Compact 3-row form (629 × 219)
-                Column(gap: 20, padding_x: 28, padding_y: 28, width: 629, height: 219) {
+                // Compact 3-row form (629 × 219); Row 2 wraps cleanly when Steppers need more width (e.g. iPadOS)
+                Column(gap: 14, padding_x: 28, padding_y: 16, width: 629, height: 219) {
                     // Row 1: Title
                     Row(gap: 14, width: 573, height: 36, align: center) {
                         Stack(width: 56, align: leading) {
@@ -290,9 +290,9 @@ pub fn nc_detail_column(app: misarin::Client) -> impl View {
                         }
                     }
 
-                    // Row 2: Dimensions (Width ⇄ Height + Lock Aspect)
-                    Row(gap: 14, width: 573, height: 36, align: center) {
-                        Stack(width: 56, align: leading) {
+                    // Row 2: Dimensions (Width ⇄ Height + Lock Aspect; auto-wraps cleanly on iPadOS)
+                    Row(gap: 14, width: 573, align: top) {
+                        Stack(width: 56, height: 36, align: leading) {
                             Text(
                                 content: tr! {
                                     "zh-Hans" => "尺寸",
@@ -306,131 +306,137 @@ pub fn nc_detail_column(app: misarin::Client) -> impl View {
                                 lines: 1,
                             )
                         }
-                        Row(gap: 10, width: 503, height: 36, align: center) {
-                            Text(
-                                content: tr! {
-                                    "zh-Hans" => "宽",
-                                    "zh-Hant" => "寬",
-                                    "en" => "W",
-                                    "ja" => "幅",
-                                    "ko" => "너비"
-                                },
-                                style: body,
-                                emphasis: secondary,
-                                lines: 1,
-                            )
-                            NumberInput(
-                                id: nc_w,
-                                label: tr! {
-                                    "zh-Hans" => "宽度",
-                                    "zh-Hant" => "寬度",
-                                    "en" => "Width",
-                                    "ja" => "幅",
-                                    "ko" => "너비"
-                                },
-                                label_hidden: true,
-                                current: app.new_canvas.width,
-                                min: 1,
-                                max: 16000,
-                                step: 16,
-                                precision: 0,
-                            ) => app.set_new_canvas_width(app.new_canvas.width)
-                            Text(
-                                content: tr! {
-                                    "zh-Hans" => "px",
-                                    "zh-Hant" => "px",
-                                    "en" => "px",
-                                    "ja" => "px",
-                                    "ko" => "px"
-                                },
-                                style: code,
-                                emphasis: secondary,
-                                lines: 1,
-                            )
-                            Stack(width: 36, height: 36, align: center) {
-                                IconButton(
-                                    id: nc_swap,
-                                    icon: "assets/icons/swap.svg",
-                                    height: 34,
-                                    variant: nc_icon_btn,
-                                    label: tr! {
-                                        "zh-Hans" => "互换宽高",
-                                        "zh-Hant" => "互換寬高",
-                                        "en" => "Swap Dimensions",
-                                        "ja" => "幅と高さを入替",
-                                        "ko" => "가로/세로 바꾸기"
-                                    },
-                                ) => app.swap_new_canvas_dimensions()
-                            }
-                            Text(
-                                content: tr! {
-                                    "zh-Hans" => "高",
-                                    "zh-Hant" => "高",
-                                    "en" => "H",
-                                    "ja" => "高",
-                                    "ko" => "높이"
-                                },
-                                style: body,
-                                emphasis: secondary,
-                                lines: 1,
-                            )
-                            NumberInput(
-                                id: nc_h,
-                                label: tr! {
-                                    "zh-Hans" => "高度",
-                                    "zh-Hant" => "高度",
-                                    "en" => "Height",
-                                    "ja" => "高さ",
-                                    "ko" => "높이"
-                                },
-                                label_hidden: true,
-                                current: app.new_canvas.height,
-                                min: 1,
-                                max: 16000,
-                                step: 16,
-                                precision: 0,
-                            ) => app.set_new_canvas_height(app.new_canvas.height)
-                            Text(
-                                content: tr! {
-                                    "zh-Hans" => "px",
-                                    "zh-Hant" => "px",
-                                    "en" => "px",
-                                    "ja" => "px",
-                                    "ko" => "px"
-                                },
-                                style: code,
-                                emphasis: secondary,
-                                lines: 1,
-                            )
-                            Stack(width: 36, height: 36, align: center) {
-                                if app.new_canvas.lock_aspect {
-                                    IconButton(
-                                        id: nc_lock_on,
-                                        icon: "assets/icons/lock.svg",
-                                        height: 34,
-                                        variant: nc_icon_btn_active,
-                                        label: tr! {
-                                            "zh-Hans" => "锁定比例",
-                                            "zh-Hant" => "鎖定比例",
-                                            "en" => "Lock Aspect Ratio",
-                                            "ja" => "縦横比を固定",
-                                            "ko" => "비율 잠금"
+                        Stack(width: 503, align: leading) {
+                            Flow(gap: 10) {
+                                Row(gap: 8, height: 36, align: center) {
+                                    Text(
+                                        content: tr! {
+                                            "zh-Hans" => "宽",
+                                            "zh-Hant" => "寬",
+                                            "en" => "W",
+                                            "ja" => "幅",
+                                            "ko" => "너비"
                                         },
-                                    ) => app.toggle_new_canvas_lock_aspect()
-                                } else {
+                                        style: body,
+                                        emphasis: secondary,
+                                        lines: 1,
+                                    )
+                                    NumberInput(
+                                        id: nc_w,
+                                        label: tr! {
+                                            "zh-Hans" => "宽度",
+                                            "zh-Hant" => "寬度",
+                                            "en" => "Width",
+                                            "ja" => "幅",
+                                            "ko" => "너비"
+                                        },
+                                        label_hidden: true,
+                                        current: app.new_canvas.width,
+                                        min: 1,
+                                        max: 16000,
+                                        step: 16,
+                                        precision: 0,
+                                    ) => app.set_new_canvas_width(app.new_canvas.width)
+                                    Text(
+                                        content: tr! {
+                                            "zh-Hans" => "px",
+                                            "zh-Hant" => "px",
+                                            "en" => "px",
+                                            "ja" => "px",
+                                            "ko" => "px"
+                                        },
+                                        style: code,
+                                        emphasis: secondary,
+                                        lines: 1,
+                                    )
+                                }
+                                Stack(width: 36, height: 36, align: center) {
                                     IconButton(
-                                        id: nc_lock_off,
-                                        icon: "assets/icons/lock.svg",
+                                        id: nc_swap,
+                                        icon: "assets/icons/swap.svg",
                                         height: 34,
                                         variant: nc_icon_btn,
                                         label: tr! {
-                                            "zh-Hans" => "锁定比例",
-                                            "zh-Hant" => "鎖定比例",
-                                            "en" => "Lock Aspect Ratio",
-                                            "ja" => "縦横比を固定",
-                                            "ko" => "비율 잠금"
+                                            "zh-Hans" => "互换宽高",
+                                            "zh-Hant" => "互換寬高",
+                                            "en" => "Swap Dimensions",
+                                            "ja" => "幅と高さを入替",
+                                            "ko" => "가로/세로 바꾸기"
                                         },
-                                    ) => app.toggle_new_canvas_lock_aspect()
+                                    ) => app.swap_new_canvas_dimensions()
+                                }
+                                Row(gap: 8, height: 36, align: center) {
+                                    Text(
+                                        content: tr! {
+                                            "zh-Hans" => "高",
+                                            "zh-Hant" => "高",
+                                            "en" => "H",
+                                            "ja" => "高",
+                                            "ko" => "높이"
+                                        },
+                                        style: body,
+                                        emphasis: secondary,
+                                        lines: 1,
+                                    )
+                                    NumberInput(
+                                        id: nc_h,
+                                        label: tr! {
+                                            "zh-Hans" => "高度",
+                                            "zh-Hant" => "高度",
+                                            "en" => "Height",
+                                            "ja" => "高さ",
+                                            "ko" => "높이"
+                                        },
+                                        label_hidden: true,
+                                        current: app.new_canvas.height,
+                                        min: 1,
+                                        max: 16000,
+                                        step: 16,
+                                        precision: 0,
+                                    ) => app.set_new_canvas_height(app.new_canvas.height)
+                                    Text(
+                                        content: tr! {
+                                            "zh-Hans" => "px",
+                                            "zh-Hant" => "px",
+                                            "en" => "px",
+                                            "ja" => "px",
+                                            "ko" => "px"
+                                        },
+                                        style: code,
+                                        emphasis: secondary,
+                                        lines: 1,
+                                    )
+                                }
+                                Stack(width: 36, height: 36, align: center) {
+                                    if app.new_canvas.lock_aspect {
+                                        IconButton(
+                                            id: nc_lock_on,
+                                            icon: "assets/icons/lock.svg",
+                                            height: 34,
+                                            variant: nc_icon_btn_active,
+                                            label: tr! {
+                                                "zh-Hans" => "锁定比例",
+                                                "zh-Hant" => "鎖定比例",
+                                                "en" => "Lock Aspect Ratio",
+                                                "ja" => "縦横比を固定",
+                                                "ko" => "비율 잠금"
+                                            },
+                                        ) => app.toggle_new_canvas_lock_aspect()
+                                    } else {
+                                        IconButton(
+                                            id: nc_lock_off,
+                                            icon: "assets/icons/lock.svg",
+                                            height: 34,
+                                            variant: nc_icon_btn,
+                                            label: tr! {
+                                                "zh-Hans" => "锁定比例",
+                                                "zh-Hant" => "鎖定比例",
+                                                "en" => "Lock Aspect Ratio",
+                                                "ja" => "縦横比を固定",
+                                                "ko" => "비율 잠금"
+                                            },
+                                        ) => app.toggle_new_canvas_lock_aspect()
+                                    }
                                 }
                             }
                         }

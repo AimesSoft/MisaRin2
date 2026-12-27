@@ -5,6 +5,7 @@ import Foundation
 import AppKit
 #elseif os(iOS)
 import UIKit
+import UIKit.UIGestureRecognizerSubclass
 #endif
 
 // MARK: - In-process Rust C ABI Bridge (`misa-rin-core/src/native_bridge.rs`)
@@ -466,16 +467,99 @@ private struct MacColorWheelRepresentable: NSViewRepresentable {
 // MARK: - iOS / iPadOS UIKit Color Wheel View
 
 #if os(iOS)
+/// Immediate single-touch gesture recognizer that claims touch sequences inside
+/// the color wheel on touch-down so ancestor `UIScrollView` pan gestures never
+/// hijack color picking into vertical panel scrolling.
+private final class ColorWheelTouchGestureRecognizer: UIGestureRecognizer {
+    var onBegan: (@MainActor (CGPoint) -> Void)?
+    var onChanged: (@MainActor (CGPoint) -> Void)?
+    var onEnded: (@MainActor () -> Void)?
+
+    private var activeTouch: UITouch?
+
+    override func canPrevent(_ preventedGestureRecognizer: UIGestureRecognizer) -> Bool {
+        true
+    }
+
+    override func canBePrevented(by preventingGestureRecognizer: UIGestureRecognizer) -> Bool {
+        false
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesBegan(touches, with: event)
+        guard activeTouch == nil, let touch = touches.first, let view else { return }
+        activeTouch = touch
+        state = .began
+        let pt = touch.location(in: view)
+        onBegan?(pt)
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesMoved(touches, with: event)
+        guard let activeTouch, touches.contains(activeTouch), let view else { return }
+        state = .changed
+        let pt = activeTouch.location(in: view)
+        onChanged?(pt)
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesEnded(touches, with: event)
+        guard let activeTouch, touches.contains(activeTouch) else { return }
+        self.activeTouch = nil
+        state = .ended
+        onEnded?()
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesCancelled(touches, with: event)
+        guard let activeTouch, touches.contains(activeTouch) else { return }
+        self.activeTouch = nil
+        state = .cancelled
+        onEnded?()
+    }
+
+    override func reset() {
+        super.reset()
+        activeTouch = nil
+    }
+}
+
 @MainActor
-private final class IOSColorWheelView: UIView {
+private final class IOSColorWheelView: UIView, UIGestureRecognizerDelegate {
     let renderer = ColorWheelRenderer()
     var onSwapColors: (@MainActor () -> Void)?
+    private weak var lockedScrollView: UIScrollView?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         contentMode = .redraw
         backgroundColor = .clear
         isMultipleTouchEnabled = false
+
+        let wheelGesture = ColorWheelTouchGestureRecognizer()
+        wheelGesture.cancelsTouchesInView = true
+        wheelGesture.delaysTouchesBegan = false
+        wheelGesture.delegate = self
+        wheelGesture.onBegan = { [weak self] pt in
+            guard let self else { return }
+            self.lockAncestorScroll()
+            if self.renderer.beginInteraction(at: pt, viewSize: self.bounds.size) {
+                self.setNeedsDisplay()
+            }
+        }
+        wheelGesture.onChanged = { [weak self] pt in
+            guard let self else { return }
+            if self.renderer.updateInteraction(at: pt, viewSize: self.bounds.size) {
+                self.setNeedsDisplay()
+            }
+        }
+        wheelGesture.onEnded = { [weak self] in
+            guard let self else { return }
+            self.unlockAncestorScroll()
+            self.renderer.endInteraction()
+            self.setNeedsDisplay()
+        }
+        addGestureRecognizer(wheelGesture)
     }
 
     @available(*, unavailable)
@@ -483,36 +567,49 @@ private final class IOSColorWheelView: UIView {
         fatalError("init(coder:) has not been implemented")
     }
 
+    override func willMove(toWindow newWindow: UIWindow?) {
+        super.willMove(toWindow: newWindow)
+        if newWindow == nil {
+            unlockAncestorScroll()
+        }
+    }
+
+    private func lockAncestorScroll() {
+        guard lockedScrollView == nil else { return }
+        var current = superview
+        while let view = current {
+            if let sv = view as? UIScrollView, sv.isScrollEnabled {
+                lockedScrollView = sv
+                sv.isScrollEnabled = false
+                sv.panGestureRecognizer.isEnabled = false
+                sv.panGestureRecognizer.isEnabled = true
+                return
+            }
+            current = view.superview
+        }
+    }
+
+    private func unlockAncestorScroll() {
+        if let sv = lockedScrollView {
+            sv.isScrollEnabled = true
+            lockedScrollView = nil
+        }
+    }
+
+    func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer
+    ) -> Bool {
+        if let otherView = otherGestureRecognizer.view, otherView is UIScrollView {
+            return true
+        }
+        return false
+    }
+
     override func draw(_ rect: CGRect) {
         guard let ctx = UIGraphicsGetCurrentContext() else { return }
         let scale = window?.screen.scale ?? traitCollection.displayScale
         renderer.draw(in: ctx, viewSize: bounds.size, scale: max(1.0, scale))
-    }
-
-    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-        guard let t = touches.first else { return }
-        let pt = t.location(in: self)
-        if renderer.beginInteraction(at: pt, viewSize: bounds.size) {
-            setNeedsDisplay()
-        }
-    }
-
-    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
-        guard let t = touches.first else { return }
-        let pt = t.location(in: self)
-        if renderer.updateInteraction(at: pt, viewSize: bounds.size) {
-            setNeedsDisplay()
-        }
-    }
-
-    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
-        renderer.endInteraction()
-        setNeedsDisplay()
-    }
-
-    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
-        renderer.endInteraction()
-        setNeedsDisplay()
     }
 }
 

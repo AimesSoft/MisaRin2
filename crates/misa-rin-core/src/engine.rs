@@ -2780,6 +2780,16 @@ impl misarin::Commands for MisaRinEngine {
         })
     }
 
+    fn set_eyedropper_ignore_layer_effects(&mut self, enabled: bool) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            if core.prefs.eyedropper_ignore_layer_effects != enabled {
+                core.prefs.eyedropper_ignore_layer_effects = enabled;
+                core.save_preferences_best_effort();
+            }
+            Ok(())
+        })
+    }
+
     fn set_layer_adjust_crop_outside(&mut self, crop: bool) -> Result<(), CommandError> {
         self.with_core(false, |core| {
             core.prefs.layer_adjust_crop_outside = crop;
@@ -8801,6 +8811,67 @@ impl misarin::Commands for MisaRinEngine {
         })
     }
 
+    fn export_artwork_to_photos(&mut self) -> Result<(), CommandError> {
+        #[cfg(target_family = "wasm")]
+        {
+            return Err(CommandError::new(
+                "platform_unavailable",
+                "当前平台不支持直接保存到系统相册",
+            ));
+        }
+        #[cfg(not(target_family = "wasm"))]
+        self.with_core(false, |core| {
+            let project = core.active_doc_mut().to_project_document();
+            let eo = &core.export_options;
+            let opts = ExportOptions {
+                mode: ExportMode::Bitmap,
+                width: (eo.width > 0).then_some(eo.width as u32),
+                height: (eo.height > 0).then_some(eo.height as u32),
+                scale: eo.scale.clamp(0.1, 8.0),
+                bitmap_format: BitmapFormat::Png,
+                resample: match eo.resample {
+                    ResampleMode::Nearest => ResampleFilter::Nearest,
+                    ResampleMode::Bilinear => ResampleFilter::Bilinear,
+                },
+                webp_lossless: eo.webp_lossless,
+                webp_quality: eo.webp_quality.clamp(1, 100) as u8,
+                edge_softening_enabled: eo.edge_softening_enabled,
+                edge_softening_level: eo.edge_softening_level.clamp(0, 9) as u32,
+                vector_max_colors: eo.vector_max_colors.clamp(2, 16) as usize,
+                vector_simplify_epsilon: eo.vector_simplify_epsilon.clamp(0.5, 4.0),
+            };
+            let bytes = export_document(&project, &opts)
+                .map_err(|e| CommandError::new("export_failed", e.to_string()))?;
+            let stamp = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            let tmp_path = std::env::temp_dir().join(format!("misarin2-photos-{stamp}.png"));
+            std::fs::write(&tmp_path, &bytes)
+                .map_err(|e| CommandError::new("export_failed", e.to_string()))?;
+            let save_res = bern::platform::save_image(&tmp_path);
+            let _ = std::fs::remove_file(&tmp_path);
+            if let Err(err) = save_res {
+                if err.code == "refused" {
+                    return Err(CommandError::new(
+                        "refused",
+                        "未获得相册写入权限，请在系统设置中允许 MisaRin2 添加照片",
+                    ));
+                }
+                return Err(err);
+            }
+            core.active_dialog = DialogKind::None;
+            core.status_notice = "已保存到相册".to_string();
+            if core
+                .actions
+                .on_dialog_confirmed(WaitingDialogTarget::Dialog(DialogKind::Export))
+            {
+                actions::advance_actions(core);
+            }
+            Ok(())
+        })
+    }
+
     fn export_psd(&mut self, output_path: String) -> Result<(), CommandError> {
         self.with_core(false, |core| {
             let project = core.active_doc_mut().to_project_document();
@@ -9085,6 +9156,13 @@ impl misarin::Commands for MisaRinEngine {
         })
     }
 
+    fn set_history_limit_track_pos(&mut self, pos: f64) -> Result<(), CommandError> {
+        let t = (pos / 254.0).clamp(0.0, 1.0);
+        let raw = 5.0 + t * (200.0 - 5.0);
+        let snapped = ((raw / 5.0).round() as i64 * 5).clamp(5, 200);
+        self.set_history_limit(snapped)
+    }
+
     fn set_autosave_cleanup_threshold(&mut self, threshold_mb: i64) -> Result<(), CommandError> {
         self.with_core(false, |core| {
             core.prefs.auto_save_cleanup_threshold_mb = if threshold_mb <= 0 {
@@ -9097,6 +9175,13 @@ impl misarin::Commands for MisaRinEngine {
         })
     }
 
+    fn set_autosave_cleanup_threshold_track_pos(&mut self, pos: f64) -> Result<(), CommandError> {
+        let t = (pos / 254.0).clamp(0.0, 1.0);
+        let raw = 100.0 + t * (5000.0 - 100.0);
+        let snapped = ((raw / 50.0).round() as i64 * 50).clamp(100, 5000);
+        self.set_autosave_cleanup_threshold(snapped)
+    }
+
     fn set_default_new_canvas(
         &mut self,
         width: i64,
@@ -9107,6 +9192,36 @@ impl misarin::Commands for MisaRinEngine {
             core.prefs.new_canvas_width = width.clamp(1, 16000) as u16;
             core.prefs.new_canvas_height = height.clamp(1, 16000) as u16;
             core.prefs.new_canvas_background_color = bg_argb as u32;
+            core.save_preferences_best_effort();
+            Ok(())
+        })
+    }
+
+    fn set_default_new_width_track_pos(&mut self, pos: f64) -> Result<(), CommandError> {
+        let t = (pos / 254.0).clamp(0.0, 1.0);
+        let raw = 1.0 + t * (16000.0 - 1.0);
+        let snapped = if raw <= 32.0 {
+            1
+        } else {
+            ((raw / 64.0).round() as i64 * 64).clamp(1, 16000)
+        };
+        self.with_core(false, |core| {
+            core.prefs.new_canvas_width = snapped as u16;
+            core.save_preferences_best_effort();
+            Ok(())
+        })
+    }
+
+    fn set_default_new_height_track_pos(&mut self, pos: f64) -> Result<(), CommandError> {
+        let t = (pos / 254.0).clamp(0.0, 1.0);
+        let raw = 1.0 + t * (16000.0 - 1.0);
+        let snapped = if raw <= 32.0 {
+            1
+        } else {
+            ((raw / 64.0).round() as i64 * 64).clamp(1, 16000)
+        };
+        self.with_core(false, |core| {
+            core.prefs.new_canvas_height = snapped as u16;
             core.save_preferences_best_effort();
             Ok(())
         })

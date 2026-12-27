@@ -1063,6 +1063,13 @@ pub fn export_modal(app: misarin::Client, #[session] draft: StudioDraft) -> impl
                 Row(gap: 8, align: center) {
                     Spacer
                     Button(id: exp_cancel, label: tr! { "zh-Hans" => "取消", "zh-Hant" => "取消", "en" => "Cancel", "ja" => "キャンセル", "ko" => "취소" }, role: cancel, variant: sharp_btn) => app.close_dialog()
+                    if app.features.photos_export && app.export_options.mode == ExportModeKind::Bitmap {
+                        Button(
+                            id: exp_save_photos,
+                            label: tr! { "zh-Hans" => "保存到相册", "zh-Hant" => "儲存至相簿", "en" => "Save to Photos", "ja" => "写真に保存", "ko" => "사진에 저장" },
+                            variant: sharp_btn,
+                        ) => app.export_artwork_to_photos()
+                    }
                     Button(
                         id: exp_save,
                         label: tr! { "zh-Hans" => "导出文件…", "zh-Hant" => "匯出檔案…", "en" => "Export File…", "ja" => "ファイルを書き出し…", "ko" => "파일 내보내기…" },

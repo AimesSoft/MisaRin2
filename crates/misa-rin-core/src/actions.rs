@@ -5655,11 +5655,14 @@ impl CoreState {
         Ok(())
     }
 
-    /// Sample composite pixel color at `(x, y)` into primary color (or eraser mode if transparent).
+    /// Sample pixel color at `(x, y)` into primary color (or eraser mode if transparent),
+    /// honoring the `eyedropper_ignore_layer_effects` preference.
     pub fn sample_eyedropper_at_coords(&mut self, x: i32, y: i32) -> bool {
-        let Some(argb) = self.active_doc().sample_composite_argb(x, y) else {
+        let doc = self.active_doc();
+        if x < 0 || y < 0 || x >= doc.width as i32 || y >= doc.height as i32 {
             return false;
-        };
+        }
+        let argb = doc.sample_eyedropper_argb(x, y, self.prefs.eyedropper_ignore_layer_effects);
         let alpha = (argb >> 24) & 0xff;
         if alpha == 0 {
             self.prefs.brush_tools_eraser_mode = true;

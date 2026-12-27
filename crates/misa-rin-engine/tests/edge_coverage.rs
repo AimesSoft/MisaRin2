@@ -1,0 +1,482 @@
+//! Raster-level contract for edge softening. All masks here are generated
+//! independently of the offline pencil coverage samples.
+use misa_rin_engine::{
+    api::cpu_filters::cpu_filters_apply_antialias_rgba as soften,
+    cpu_filters::cpu_filters_apply_antialias,
+};
+
+const INK: u32 = 0xff00_0000;
+const PAPER: u32 = 0xffff_ffff;
+
+fn render(w: u32, h: u32, f: impl Fn(u32, u32) -> u32) -> Vec<u32> {
+    (0..w * h).map(|i| f(i % w, i / w)).collect()
+}
+
+fn line(w: u32, h: u32) -> Vec<u32> {
+    render(w, h, |x, y| if y.abs_diff(3 + x / 5) < 3 { INK } else { 0 })
+}
+
+#[test]
+fn identity_invalid_sizes_and_preview_are_non_destructive() {
+    let (w, h) = (67, 37);
+    let original = line(w, h);
+    for (a, b, level) in [(w, h, 0), (w + 1, h, 1), (w, 0, 1), (u32::MAX, u32::MAX, 1)] {
+        let res = soften(original.clone(), a, b, level, false);
+        assert!(!res.ok);
+        assert_eq!(res.pixels, original);
+    }
+    assert_eq!(
+        cpu_filters_apply_antialias(std::ptr::null_mut(), 1, 1, 1, 1, 0),
+        0
+    );
+    let preview = soften(original.clone(), w, h, 1, true);
+    assert!(preview.ok);
+    assert_eq!(preview.pixels, original);
+    let res = soften(original.clone(), w, h, 1, false);
+    assert!(res.ok);
+    assert_ne!(res.pixels, original);
+    assert_eq!(
+        soften(original.clone(), w, h, 9, false).pixels,
+        soften(original, w, h, 999, false).pixels
+    );
+}
+
+#[test]
+fn flat_fields_hidden_rgb_and_single_dots_are_untouched() {
+    for (w, h) in [(1, 1), (1, 7), (15, 1), (2, 2), (17, 11), (409, 369)] {
+        for mut p in [
+            vec![0xc02e_5766; (w * h) as usize],
+            render(w, h, |x, y| x * 37 + y * 999),
+        ] {
+            if w > 5 && h > 5 {
+                p[((h / 2) * w + w / 2) as usize] = INK;
+            }
+            let out = soften(p.clone(), w, h, 1, false);
+            assert!(!out.ok, "{w} x {h}");
+            assert_eq!(out.pixels, p);
+            assert!(!soften(p, w, h, 1, true).ok);
+        }
+    }
+}
+
+#[test]
+fn straight_stems_keep_their_weight_and_gaps_stay_open() {
+    let (w, h) = (257, 79);
+    let mut src = render(w, h, |_, y| {
+        if matches!(y,5|8|14..=15|17..=21|39..=63) {
+            INK
+        } else {
+            0
+        }
+    });
+    assert_eq!(soften(src.clone(), w, h, 1, false).pixels, src);
+    src.fill(0);
+    for (y, x0, x1) in [
+        (16, 12, 64),
+        (16, 66, 94),
+        (17, 97, 139),
+        (44, 36, 58),
+        (45, 60, 117),
+    ] {
+        src[y * w as usize + x0..=y * w as usize + x1].fill(INK);
+    }
+    let dst = soften(src, w, h, 1, false).pixels;
+    for (x, y) in [(64, 16), (66, 16), (97, 17), (58, 44), (60, 45)] {
+        assert!(dst[y * w as usize + x] >> 24 > 0, "lost a cap near {x},{y}");
+    }
+    for (x, y) in [(65, 16), (95, 16), (96, 17), (59, 44), (59, 45)] {
+        assert!(
+            dst[y * w as usize + x] >> 24 < 128,
+            "joined two strokes at {x},{y}"
+        );
+    }
+}
+
+#[test]
+fn shallow_hairlines_have_continuous_coverage_across_subpixel_steps() {
+    let (w, h) = (160, 42);
+    let mut src = vec![0; (w * h) as usize];
+    for k in 0..6 {
+        let start = (14 + k) * w + 7 + 23 * k;
+        src[start as usize..(start + 21) as usize].fill(INK);
+    }
+    let dst = soften(src, w, h, 1, false).pixels;
+    for x in 9..139 {
+        let coverage: u32 = (12..22).map(|y| dst[(y * w + x) as usize] >> 24).sum();
+        assert!(
+            (112..=210).contains(&coverage),
+            "column {x} has alpha sum {coverage}"
+        );
+    }
+}
+
+#[test]
+fn subpixel_coverage_preserves_hue_and_matches_opaque_export() {
+    let (w, h) = (181, 75);
+    let src = line(w, h);
+    let trans = soften(src.clone(), w, h, 1, false).pixels;
+    let flat = soften(
+        src.iter()
+            .map(|&p| if p == INK { INK } else { PAPER })
+            .collect(),
+        w,
+        h,
+        1,
+        false,
+    )
+    .pixels;
+    let color = 0xfff5_2166;
+    let colored = soften(
+        src.iter()
+            .map(|&p| if p == INK { color } else { 0x00ff_efcc })
+            .collect(),
+        w,
+        h,
+        1,
+        false,
+    )
+    .pixels;
+    let mut fractional = 0;
+    for i in 0..src.len() {
+        let a = trans[i] >> 24;
+        assert_eq!(flat[i], INK | (255 - a) * 0x10101);
+        assert_eq!(colored[i] >> 24, a);
+        if a > 0 {
+            assert_eq!(colored[i] & 0xffffff, color & 0xffffff);
+        }
+        if a > 0 && a < 255 {
+            fractional += 1;
+        }
+    }
+    assert!(fractional > 150);
+    assert_eq!(trans[14 * w as usize + 55], INK);
+    let semi = soften(
+        src.iter()
+            .map(|&p| if p == INK { 0x8017_843f } else { 0 })
+            .collect(),
+        w,
+        h,
+        1,
+        false,
+    )
+    .pixels;
+    for (p, q) in trans.iter().zip(semi) {
+        assert_eq!(q >> 24, ((p >> 24) * 128 + 127) / 255);
+        if q >> 24 > 0 {
+            assert_eq!(q & 0xffffff, 0x17843f);
+        }
+    }
+}
+
+#[test]
+fn equal_luminance_colors_get_a_clean_edge_and_gradients_are_preserved() {
+    let (w, h) = (136, 75);
+    let src = render(w, h, |x, y| {
+        if x + y / 2 < 85 {
+            0xffc4_0000
+        } else {
+            0xff00_6400
+        }
+    });
+    let res = soften(src, w, h, 1, false);
+    assert!(res.ok);
+    assert!(res.pixels.iter().all(|p| p >> 24 == 255 && p & 255 == 0));
+    assert!(
+        res.pixels
+            .iter()
+            .filter(|&&p| ((p >> 16) & 255) > 0 && ((p >> 8) & 255) > 0)
+            .count()
+            > 40
+    );
+    for pixels in [
+        render(w, h, |x, _| INK | x * 0x10101),
+        render(w, h, |x, _| x << 24),
+        render(w, h, |x, y| match (x + y / 2).saturating_sub(84) {
+            0 => 0,
+            1 => 0x8000_0000,
+            _ => INK,
+        }),
+    ] {
+        let out = soften(pixels.clone(), w, h, 1, false);
+        assert_eq!(out.pixels, pixels);
+    }
+}
+
+fn transform(src: &[u32], w: u32, h: u32, op: u32) -> Vec<u32> {
+    let (a, b) = if op & 4 == 0 { (w, h) } else { (h, w) };
+    render(a, b, |x, y| {
+        let (x, y) = if op & 4 == 0 { (x, y) } else { (y, x) };
+        let x = if op & 1 != 0 { w - 1 - x } else { x };
+        let y = if op & 2 != 0 { h - 1 - y } else { y };
+        src[(y * w + x) as usize]
+    })
+}
+
+#[test]
+fn quarter_turns_and_mirrors_commute_including_three_color_junctions() {
+    let (w, h) = (319, 225);
+    for src in [
+        render(w, h, |x, y| {
+            let r = x.abs_diff(120).pow(2) + y.abs_diff(75).pow(2);
+            if (2850..3410).contains(&r) || y.abs_diff(2 + x / 2) <= 1 || x.abs_diff(w - y / 4) < 2
+            {
+                INK
+            } else {
+                0
+            }
+        }),
+        render(w, h, |x, y| {
+            let r = x.abs_diff(92).pow(2) + y.abs_diff(86).pow(2);
+            if r > 6800 {
+                PAPER
+            } else if x + 2 * y > 257 {
+                0x880c_a035
+            } else {
+                0xffea_264f
+            }
+        }),
+    ] {
+        let expected = soften(src.clone(), w, h, 1, false).pixels;
+        for op in 1..8 {
+            let (a, b) = if op & 4 == 0 { (w, h) } else { (h, w) };
+            let result = soften(transform(&src, w, h, op), a, b, 1, false).pixels;
+            let turned = transform(&expected, w, h, op);
+            if let Some(i) = result.iter().zip(&turned).position(|(p, q)| p != q) {
+                panic!(
+                    "symmetry {op} at {i}: {:08x} != {:08x}",
+                    result[i], turned[i]
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn native_slice_owned_buffer_and_in_place_filter_agree() {
+    use misa_rin_engine::api::cpu_filters::antialias_argb;
+    let (w, h) = (109, 81);
+    let src = render(w, h, |x, y| match y.abs_diff(10 + x * 3 / 7) {
+        0..=2 => 0xff17_85b8,
+        3..=6 => 0xffaf_444a,
+        _ => 0,
+    });
+    for level in 0..=9 {
+        let expected = antialias_argb(&src, w, h, level);
+        let changed = src != expected;
+        assert_eq!(changed, level != 0);
+        for preview in [true, false] {
+            let result = soften(src.clone(), w, h, level, preview);
+            assert_eq!(result.ok, changed);
+            let mut buf = src.clone();
+            let reported = cpu_filters_apply_antialias(
+                buf.as_mut_ptr(),
+                buf.len() as u64,
+                w,
+                h,
+                level,
+                preview as u8,
+            );
+            assert_eq!(reported, changed as u8);
+            assert!(buf == result.pixels);
+            assert_eq!(&buf, if preview { &src } else { &expected });
+        }
+    }
+}
+
+#[test]
+fn separate_flat_inks_use_the_same_coverage_as_a_single_ink() {
+    let (w, h) = (320, 320);
+    let inks = [0xff1b_2c58, 0xff36_82a6, 0xffde_6545, 0xff95_246b];
+    let src = render(w, h, |x, y| {
+        let k = y / 32;
+        let v = (x + 13 * k) % 98;
+        if (12..305).contains(&x) && (y % 32).abs_diff(7 + v.min(98 - v) / 3) <= 1 + k % 3 {
+            inks[k as usize % 4]
+        } else {
+            0
+        }
+    });
+    let mono = src.iter().map(|&p| p & 0xff00_0000).collect::<Vec<_>>();
+    let expected = soften(mono, w, h, 1, false).pixels;
+    let output = soften(src, w, h, 1, false).pixels;
+    assert!(output.iter().any(|&p| (1..255).contains(&(p >> 24))));
+    for (index, (&p, &q)) in output.iter().zip(&expected).enumerate() {
+        assert_eq!(p >> 24, q >> 24, "pixel {index}");
+        if p >> 24 != 0 {
+            assert!(inks.contains(&(p | 0xff00_0000)));
+        }
+    }
+}
+
+#[test]
+fn subpixel_hairlines_have_no_preferred_direction() {
+    let (w, h) = (211, 97);
+    let mut src = render(w, h, |x, y| (x + y * 413) * 17);
+    for k in 0..7 {
+        let start = (23 + k) * w + 14 + k * 24;
+        src[start as usize..(start + 22) as usize].fill(0xffab_3456);
+    }
+    for (y, x0, x1) in [(47, 0, 28), (48, 29, 65), (49, 66, 80)] {
+        src[(y * w + x0) as usize..(y * w + x1) as usize].fill(0xffab_3456);
+    }
+    let expected = soften(src.clone(), w, h, 1, false).pixels;
+    for (orig, p) in src.iter().zip(&expected) {
+        if p >> 24 == 0 {
+            assert_eq!(orig, p);
+        }
+    }
+    for op in 1..8 {
+        let (a, b) = if op & 4 == 0 { (w, h) } else { (h, w) };
+        let result = soften(transform(&src, w, h, op), a, b, 1, false).pixels;
+        let dst = transform(&expected, w, h, op);
+        assert!(result == dst, "transform {op} altered a thin line");
+    }
+}
+
+#[test]
+fn wide_curves_preserve_the_core_and_are_independent_of_orientation() {
+    // This shallow arc crosses several of the parallel scratch bands.
+    let (w, h) = (387, 281);
+    let src = render(w, h, |x, y| {
+        let t = (x as f64 - 188.7) / 153.;
+        let center = 134.7 + 74.6 * (t * 2.91).sin();
+        if (17..362).contains(&x) && (y as f64 - center).abs() < 16.3 {
+            INK
+        } else {
+            0x0053_317a
+        }
+    });
+    let dst = soften(src.clone(), w, h, 1, false);
+    assert!(dst.ok);
+    let mut shoulder = 0;
+    for (i, &c) in dst.pixels.iter().enumerate() {
+        let original = src[i];
+        if c >> 24 == 0 && original >> 24 == 0 {
+            assert_eq!(c, original);
+        }
+        if original == INK && (1..255).contains(&(c >> 24)) {
+            shoulder += 1;
+        }
+    }
+    assert!(shoulder > 950, "found {shoulder} antialiased core pixels");
+    for x in 34..343 {
+        let t = (x as f64 - 188.7) / 153.;
+        let y = (134.7 + 74.6 * (t * 2.91).sin()).round() as u32;
+        assert_eq!(dst.pixels[(y * w + x) as usize], INK);
+    }
+    for op in 1..8 {
+        let (a, b) = if op & 4 == 0 { (w, h) } else { (h, w) };
+        let rotated = soften(transform(&src, w, h, op), a, b, 1, false).pixels;
+        let expected = transform(&dst.pixels, w, h, op);
+        if let Some(i) = rotated.iter().zip(&expected).position(|(p, q)| p != q) {
+            panic!(
+                "wide stroke symmetry {op} at {i}: {:08x} != {:08x}",
+                rotated[i], expected[i]
+            );
+        }
+    }
+    assert!(!soften(dst.pixels, w, h, 1, false).ok);
+}
+
+#[test]
+fn compact_fills_keep_area_and_already_smoothed_edges() {
+    let (w, h) = (291, 274);
+    for variant in 0..5 {
+        let pixels = render(w, h, |x, y| {
+            let (dx, dy) = (x as i32 - 145, y as i32 - 137);
+            let x = x.abs_diff(145);
+            let y = y.abs_diff(137);
+            if match variant {
+                0 => x * x + y * y <= 52 * 52,
+                1 => x * x + 3 * y * y <= 70 * 70,
+                2 => x <= 73 && y <= 31,
+                3 => x <= 19 && y <= 108,
+                _ => (3 * dx + 2 * dy).abs() < 62 && (3 * dy - 2 * dx).abs() < 401,
+            } {
+                0xff9a_2d1c
+            } else {
+                0
+            }
+        });
+        let out = soften(pixels.clone(), w, h, 1, false).pixels;
+        let mass = |p: &[u32]| p.iter().map(|&c| u64::from(c >> 24)).sum::<u64>();
+        assert!(
+            mass(&out).abs_diff(mass(&pixels)) * 200 < mass(&pixels),
+            "changed fill {variant}"
+        );
+        assert!(out.iter().all(|&p| p == 0 || p & 0xffffff == 0x9a2d1c));
+        assert!(!soften(out, w, h, 1, false).ok);
+    }
+}
+
+#[test]
+fn a_distant_partial_pixel_does_not_restart_a_long_edge() {
+    let (w, h) = (431, 47);
+    let src = render(w, h, |x, y| match y {
+        0..=16 => 0,
+        17 if (134..=296).contains(&x) => 0x8c00_0000,
+        17 if x < 134 => INK,
+        17 => 0,
+        _ => INK,
+    });
+    let output = soften(src.clone(), w, h, 1, false);
+    assert!(!output.ok);
+    assert_eq!(output.pixels, src);
+}
+
+#[test]
+fn existing_faint_tips_at_the_canvas_boundary_keep_their_coverage() {
+    let (w, h) = (32, 32);
+    for opaque in [true, false] {
+        let src = render(w, h, |x, y| {
+            let alpha = match (x, y) {
+                (6..=20, 0..=6) => (x - 6) * 17,
+                (31, 19) => 62,
+                (4..=5, 31) => 7,
+                _ => 0,
+            };
+            if opaque {
+                INK | (255 - alpha) * 0x10101
+            } else {
+                alpha << 24
+            }
+        });
+        let out = soften(src.clone(), w, h, 1, false).pixels;
+        for (x, y) in [(31, 19), (4, 31), (5, 31)] {
+            for j in y - 1..=(y + 1).min(h - 1) {
+                for i in x - 1..=(x + 1).min(w - 1) {
+                    let index = (j * w + i) as usize;
+                    assert_eq!(out[index], src[index], "at {i},{j}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn adjacent_curves_keep_a_one_pixel_paper_gap() {
+    let (w, h) = (354, 227);
+    let center = |x: u32| (113. + (x as f64 * 0.021).sin() * 33.).round() as u32;
+    for diameter in [1, 2, 4, 12, 24, 48] {
+        let src = render(w, h, |x, y| {
+            if (12..w - 12).contains(&x) && (1..=diameter).contains(&y.abs_diff(center(x))) {
+                INK
+            } else {
+                0
+            }
+        });
+        let dst = soften(src, w, h, 1, false).pixels;
+        for x in 40..w - 40 {
+            let i = (center(x) * w + x) as usize;
+            assert!(
+                dst[i] >> 24 < 128,
+                "closed the gap at x={x} for width {diameter}"
+            );
+            if diameter >= 6 {
+                let half = (diameter * w / 2) as usize;
+                assert_eq!(dst[i + half], INK);
+                assert_eq!(dst[i - half], INK);
+            }
+        }
+    }
+}

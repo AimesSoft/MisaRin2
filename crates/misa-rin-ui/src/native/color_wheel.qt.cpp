@@ -39,6 +39,8 @@ public:
     explicit ColorWheelItem(Actions actions, QQuickItem* parent = nullptr)
         : QQuickPaintedItem(parent), m_actions(std::move(actions)) {
         setAcceptedMouseButtons(Qt::LeftButton | Qt::RightButton);
+        setKeepMouseGrab(true);
+        setKeepTouchGrab(true);
         setAcceptHoverEvents(true);
         setAntialiasing(true);
         setOpaquePainting(false);

@@ -50,7 +50,7 @@ use misa_rin_creative::{
 use misa_rin_engine::{
     api::{
         bucket_fill::{flood_fill_patch, magic_wand_mask},
-        cpu_filters::{cpu_filters_apply_antialias_rgba, cpu_filters_apply_filter_rgba_bytes},
+        cpu_filters::{antialias_argb, cpu_filters_apply_filter_rgba_bytes},
         selection_path::selection_path_vertices_from_mask,
     },
     blend::blend_brush_pixel,
@@ -1311,6 +1311,80 @@ impl PressureSource {
     }
 }
 
+/// Snapshot saved on `Eyedropper` pointer-down so `POINTER_CANCEL` can cleanly
+/// restore color, eraser mode, recent colors, and active text draft state.
+#[derive(Clone, Debug)]
+pub struct EyedropperCancelSnapshot {
+    pub primary_color: u32,
+    pub primary_hue_deg: f64,
+    pub eraser_mode: bool,
+    pub recent_colors_argb: Vec<u32>,
+    pub status_notice: String,
+    pub text_draft_snapshot: Option<crate::text_editor::TextDraftSnapshot>,
+    pub text_undo_len: usize,
+}
+
+/// Deferred single-finger (`DEVICE_TOUCH`) action captured at `POINTER_DOWN` and
+/// committed only on non-cancelled `POINTER_UP`, ensuring `POINTER_CANCEL`
+/// (e.g. a second finger landing for pinch/pan/rotate) has zero side effects.
+#[derive(Clone, Debug)]
+pub enum PendingTouchAction {
+    Bucket {
+        down_pos: Point2,
+        max_move_dist: f64,
+    },
+    MagicWand {
+        down_pos: Point2,
+        max_move_dist: f64,
+        additive: bool,
+    },
+    PolygonTap {
+        modifiers: u32,
+        prev_preview: Option<SelectionPreviewOverlay>,
+    },
+    PerspectivePenTap {
+        pressure: f64,
+        raw_pressure: f64,
+        tilt_x: f64,
+        tilt_y: f64,
+        prev_preview: Option<PerspectivePenPreview>,
+    },
+    CurvePenFirstTap {
+        pressure: f64,
+        raw_pressure: f64,
+        tilt_x: f64,
+        tilt_y: f64,
+    },
+    CurvePenFinishChain,
+    TextInteriorTap {
+        down_pos: Point2,
+        shift: bool,
+        moved: bool,
+    },
+    TextLayerTap {
+        down_pos: Point2,
+        hit_id: String,
+        is_locked: bool,
+        moved: bool,
+    },
+    TextBlankTap {
+        down_pos: Point2,
+        moved: bool,
+    },
+    TextLayerGuard {
+        down_pos: Point2,
+    },
+    BrushShiftLine {
+        layer_id: String,
+        anchor: Point2,
+        pressure: f64,
+        raw_pressure: f64,
+        tilt_x: f64,
+        tilt_y: f64,
+        is_3d_layer: bool,
+    },
+}
+
 /// Active interactive pointer stroke session (used by `native_bridge`).
 pub struct ActiveStrokeSession {
     pub layer_id: String,
@@ -1375,6 +1449,10 @@ pub struct ActiveStrokeSession {
     pub history_pushed: bool,
     pub tile_undo_active: bool,
     pub seed: u32,
+    pub eyedropper_backup: Option<EyedropperCancelSnapshot>,
+    pub vector_pen_backup: Option<VectorPenState>,
+    pub selection_pen_before_mask: Option<Option<Arc<Vec<u8>>>>,
+    pub pending_touch_action: Option<PendingTouchAction>,
 }
 
 impl ActiveStrokeSession {
@@ -5307,6 +5385,87 @@ impl LiveDocument {
         Some(composite_pixel_argb(&prepared, x, y, idx))
     }
 
+    /// Sample the raw, unblended pixel color (`0xFFRRGGBB`, or `0` if transparent / out of bounds)
+    /// directly from the active visible layer—ignoring blend mode, layer opacity, clipping mask,
+    /// and underlying layers. If the active layer is hidden or transparent at `(x, y)`, falls back
+    /// from top to bottom through the remaining visible layers.
+    ///
+    /// Note: `LiveLayer.pixels`, 3D proxy `preview_argb`, and `ActiveTextPreview.bitmap` all store
+    /// straight (unpremultiplied) RGB channels, so masking `raw & 0x00FF_FFFF` recovers the exact
+    /// original layer color without unpremultiplication drift.
+    pub fn sample_raw_layer_argb(&self, x: i32, y: i32) -> u32 {
+        if x < 0 || y < 0 || x >= self.width as i32 || y >= self.height as i32 {
+            return 0;
+        }
+        let idx = (y as usize) * (self.width as usize) + (x as usize);
+        if let Some(tp) = self
+            .active_text_preview
+            .as_ref()
+            .filter(|tp| tp.editing_layer_id.is_none())
+        {
+            let raw = LayerPixelSource::TextBitmap {
+                bitmap: &tp.bitmap,
+                left: tp.bitmap.left + tp.drag_dx,
+                top: tp.bitmap.top + tp.drag_dy,
+            }
+            .sample(x, y, idx);
+            if ((raw >> 24) & 0xff) > 0 {
+                return 0xFF00_0000 | (raw & 0x00FF_FFFF);
+            }
+        }
+        let selected_idx = self.selected_layer_index();
+        if let Some(active_idx) = selected_idx {
+            if let Some(layer) = self.layers.get(active_idx) {
+                if layer.visible {
+                    let prepared = Self::build_prepared_layer(
+                        &self.active_text_preview,
+                        &self.layer_adjust_preview,
+                        self.width,
+                        self.height,
+                        layer,
+                        self.shared_brush.as_ref(),
+                    );
+                    let raw = prepared.source.sample(x, y, idx);
+                    if ((raw >> 24) & 0xff) > 0 {
+                        return 0xFF00_0000 | (raw & 0x00FF_FFFF);
+                    }
+                }
+            }
+        }
+        for (i, layer) in self.layers.iter().enumerate().rev() {
+            if Some(i) == selected_idx || !layer.visible {
+                continue;
+            }
+            let prepared = Self::build_prepared_layer(
+                &self.active_text_preview,
+                &self.layer_adjust_preview,
+                self.width,
+                self.height,
+                layer,
+                self.shared_brush.as_ref(),
+            );
+            let raw = prepared.source.sample(x, y, idx);
+            if ((raw >> 24) & 0xff) > 0 {
+                return 0xFF00_0000 | (raw & 0x00FF_FFFF);
+            }
+        }
+        0
+    }
+
+    /// Sample eyedropper ARGB at `(x, y)`.
+    /// - `ignore_layer_effects == false`: composites all visible layers (`sample_composite_argb`).
+    /// - `ignore_layer_effects == true`: reads raw unblended layer color (`sample_raw_layer_argb`).
+    pub fn sample_eyedropper_argb(&self, x: i32, y: i32, ignore_layer_effects: bool) -> u32 {
+        if x < 0 || y < 0 || x >= self.width as i32 || y >= self.height as i32 {
+            return 0;
+        }
+        if ignore_layer_effects {
+            self.sample_raw_layer_argb(x, y)
+        } else {
+            self.sample_composite_argb(x, y).unwrap_or(0)
+        }
+    }
+
     // -------------------------------------------------------------------------
     // Pixel Painting Helpers (calling misa-rin-engine CPU brush / spray / bucket)
     // -------------------------------------------------------------------------
@@ -7897,7 +8056,7 @@ impl LiveDocument {
         let mut session = FilterSessionState {
             active: true,
             kind,
-            edge_softening_level: 2,
+            edge_softening_level: 1,
             line_narrow_px: 1,
             fill_expand_px: 1,
             gaussian_blur_radius: 4.0,
@@ -10046,6 +10205,11 @@ pub fn filter_fast_preview_dimensions(
     if !is_heavy_spatial_filter(&session.kind) || filter_is_identity(session) {
         return None;
     }
+    // Pencil coverage is measured from the original grid steps. A bilinear
+    // thumbnail destroys those steps and would flash a blurred first frame.
+    if session.kind == FilterKind::EdgeSoftening && session.edge_softening_level == 1 {
+        return None;
+    }
     if width < 64 || height < 64 {
         return None;
     }
@@ -10551,9 +10715,7 @@ pub fn apply_filter_pixels_with_meta(
         }
         FilterKind::EdgeSoftening => {
             let level = session.edge_softening_level.clamp(0, 9) as u32;
-            let filtered =
-                cpu_filters_apply_antialias_rgba(src_argb.to_vec(), width, height, level, false)
-                    .pixels;
+            let filtered = antialias_argb(src_argb, width, height, level);
             (
                 merge_filtered_with_selection(src_argb, filtered, width, selection_mask),
                 None,
@@ -11304,8 +11466,54 @@ fn raw_thumbnail_dimensions_nearest(src_w: u32, src_h: u32, max_side: u32) -> (u
     }
 }
 
-/// Strict nearest-neighbor raw RGBA8 sampler from ARGB32 layer pixels:
-/// - Only downscales when `src_w.max(src_h) > max_side`; NEVER upscales small canvases.
+struct BoxSpan {
+    start: usize,
+    end: usize,
+    w_first: u64,
+    w_last: u64,
+}
+
+/// Precompute exact rational 1D box-filter spans mapping `[0..dst_len)` onto `[0..src_len)`.
+/// Each span covers source indices `start..=end` with integer weights scaled by `dst_len`:
+/// - `start` has weight `w_first`
+/// - interior indices `(start + 1)..end` each have weight `dst_len`
+/// - `end` (when `end > start`) has weight `w_last`
+/// The sum of weights for every destination index is identically `src_len`.
+fn build_box_spans(src_len: usize, dst_len: usize) -> Vec<BoxSpan> {
+    let sw = src_len as u64;
+    let dw = dst_len as u64;
+    let mut spans = Vec::with_capacity(dst_len);
+    for d in 0..dst_len {
+        let p0 = (d as u64) * sw;
+        let p1 = ((d + 1) as u64) * sw;
+        let start = (p0 / dw) as usize;
+        let end = ((p1 - 1) / dw) as usize;
+        if start == end {
+            spans.push(BoxSpan {
+                start,
+                end,
+                w_first: p1 - p0,
+                w_last: 0,
+            });
+        } else {
+            let w_first = ((start as u64) + 1) * dw - p0;
+            let w_last = p1 - (end as u64) * dw;
+            spans.push(BoxSpan {
+                start,
+                end,
+                w_first,
+                w_last,
+            });
+        }
+    }
+    spans
+}
+
+/// Raw RGBA8 thumbnail sampler from straight ARGB32 layer pixels:
+/// - Small canvases (`src_w.max(src_h) <= max_side`, `dw == sw && dh == sh`): exact 1:1 copy
+///   (preserves razor-sharp pixel art with zero interpolation).
+/// - Large canvases (`dw < sw || dh < sh`): exact premultiplied-alpha Box/Area averaging filter
+///   so 1px fine lines remain continuous without broken gaps or alpha fringing.
 /// - Preserves full straight Alpha channel without baking any checkerboard or border.
 pub(crate) fn sample_argb_raw_nearest(
     pixels: &[u32],
@@ -11332,33 +11540,115 @@ pub(crate) fn sample_argb_raw_nearest(
         }
         return (dst_w, dst_h, out);
     }
-    let sw64 = sw as u64;
-    let sh64 = sh as u64;
+
+    let x_spans = build_box_spans(sw, dw);
+    let y_spans = build_box_spans(sh, dh);
     let dw64 = dw as u64;
     let dh64 = dh as u64;
-    let mut x_map: Vec<usize> = Vec::with_capacity(dw);
-    for x in 0..dw {
-        let sx = ((((x as u64) * 2 + 1) * sw64) / (dw64 * 2)) as usize;
-        x_map.push(sx.min(sw - 1));
-    }
-    for y in 0..dh {
-        let sy = ((((y as u64) * 2 + 1) * sh64) / (dh64 * 2)) as usize;
-        let src_row = sy.min(sh - 1) * sw;
-        let dst_row = y * dw * 4;
-        for (x, &sx) in x_map.iter().enumerate() {
-            let p = pixels[src_row + sx];
-            let off = dst_row + x * 4;
-            out[off] = ((p >> 16) & 0xff) as u8;
-            out[off + 1] = ((p >> 8) & 0xff) as u8;
-            out[off + 2] = (p & 0xff) as u8;
-            out[off + 3] = ((p >> 24) & 0xff) as u8;
+    let total_w = (sw as u64) * (sh as u64);
+    let half_total_w = total_w / 2;
+
+    let mut acc_r = vec![0u64; dw];
+    let mut acc_g = vec![0u64; dw];
+    let mut acc_b = vec![0u64; dw];
+    let mut acc_a = vec![0u64; dw];
+
+    for (dy, ys) in y_spans.iter().enumerate() {
+        acc_r.fill(0);
+        acc_g.fill(0);
+        acc_b.fill(0);
+        acc_a.fill(0);
+
+        for sy in ys.start..=ys.end {
+            let wy = if sy == ys.start {
+                ys.w_first
+            } else if sy == ys.end {
+                ys.w_last
+            } else {
+                dh64
+            };
+            let src_row = &pixels[sy * sw..(sy + 1) * sw];
+            for (dx, xs) in x_spans.iter().enumerate() {
+                let mut hr = 0u64;
+                let mut hg = 0u64;
+                let mut hb = 0u64;
+                let mut ha = 0u64;
+
+                let p0 = src_row[xs.start];
+                let a0 = ((p0 >> 24) & 0xff) as u64;
+                if a0 != 0 {
+                    let wa = a0 * xs.w_first;
+                    hr += (((p0 >> 16) & 0xff) as u64) * wa;
+                    hg += (((p0 >> 8) & 0xff) as u64) * wa;
+                    hb += ((p0 & 0xff) as u64) * wa;
+                    ha += wa;
+                }
+
+                if xs.end > xs.start {
+                    if xs.end > xs.start + 1 {
+                        let mut mr = 0u64;
+                        let mut mg = 0u64;
+                        let mut mb = 0u64;
+                        let mut ma = 0u64;
+                        for &p in &src_row[(xs.start + 1)..xs.end] {
+                            let a = ((p >> 24) & 0xff) as u64;
+                            if a != 0 {
+                                mr += (((p >> 16) & 0xff) as u64) * a;
+                                mg += (((p >> 8) & 0xff) as u64) * a;
+                                mb += ((p & 0xff) as u64) * a;
+                                ma += a;
+                            }
+                        }
+                        hr += mr * dw64;
+                        hg += mg * dw64;
+                        hb += mb * dw64;
+                        ha += ma * dw64;
+                    }
+                    let p1 = src_row[xs.end];
+                    let a1 = ((p1 >> 24) & 0xff) as u64;
+                    if a1 != 0 {
+                        let wa = a1 * xs.w_last;
+                        hr += (((p1 >> 16) & 0xff) as u64) * wa;
+                        hg += (((p1 >> 8) & 0xff) as u64) * wa;
+                        hb += ((p1 & 0xff) as u64) * wa;
+                        ha += wa;
+                    }
+                }
+
+                acc_r[dx] += hr * wy;
+                acc_g[dx] += hg * wy;
+                acc_b[dx] += hb * wy;
+                acc_a[dx] += ha * wy;
+            }
+        }
+
+        let dst_row = dy * dw * 4;
+        for dx in 0..dw {
+            let sum_a = acc_a[dx];
+            let out_a = ((sum_a + half_total_w) / total_w).min(255) as u8;
+            let off = dst_row + dx * 4;
+            if out_a == 0 || sum_a == 0 {
+                out[off] = 0;
+                out[off + 1] = 0;
+                out[off + 2] = 0;
+                out[off + 3] = 0;
+            } else {
+                let half_a = sum_a / 2;
+                out[off] = ((acc_r[dx] + half_a) / sum_a).min(255) as u8;
+                out[off + 1] = ((acc_g[dx] + half_a) / sum_a).min(255) as u8;
+                out[off + 2] = ((acc_b[dx] + half_a) / sum_a).min(255) as u8;
+                out[off + 3] = out_a;
+            }
         }
     }
     (dst_w, dst_h, out)
 }
 
-/// Strict nearest-neighbor raw RGBA8 sampler from composited RGBA8 pixels:
-/// - Only downscales when `src_w.max(src_h) > max_side`; NEVER upscales small canvases.
+/// Raw RGBA8 thumbnail sampler from composited straight RGBA8 pixels:
+/// - Small canvases (`src_w.max(src_h) <= max_side`, `dw == sw && dh == sh`): exact 1:1 copy
+///   (preserves razor-sharp pixel art with zero interpolation).
+/// - Large canvases (`dw < sw || dh < sh`): exact premultiplied-alpha Box/Area averaging filter
+///   so 1px fine lines remain continuous without broken gaps or alpha fringing.
 /// - Preserves full straight Alpha channel without baking any checkerboard or border.
 pub(crate) fn sample_rgba_raw_nearest(
     src_rgba: &[u8],
@@ -11377,24 +11667,107 @@ pub(crate) fn sample_rgba_raw_nearest(
     if dw == sw && dh == sh {
         return (dst_w, dst_h, src_rgba[..sw * sh * 4].to_vec());
     }
+
     let mut out = vec![0u8; dw * dh * 4];
-    let sw64 = sw as u64;
-    let sh64 = sh as u64;
+    let x_spans = build_box_spans(sw, dw);
+    let y_spans = build_box_spans(sh, dh);
     let dw64 = dw as u64;
     let dh64 = dh as u64;
-    let mut x_map: Vec<usize> = Vec::with_capacity(dw);
-    for x in 0..dw {
-        let sx = ((((x as u64) * 2 + 1) * sw64) / (dw64 * 2)) as usize;
-        x_map.push(sx.min(sw - 1) * 4);
-    }
-    for y in 0..dh {
-        let sy = ((((y as u64) * 2 + 1) * sh64) / (dh64 * 2)) as usize;
-        let src_row = sy.min(sh - 1) * sw * 4;
-        let dst_row = y * dw * 4;
-        for (x, &sx_off) in x_map.iter().enumerate() {
-            let s = src_row + sx_off;
-            let d = dst_row + x * 4;
-            out[d..d + 4].copy_from_slice(&src_rgba[s..s + 4]);
+    let total_w = (sw as u64) * (sh as u64);
+    let half_total_w = total_w / 2;
+
+    let mut acc_r = vec![0u64; dw];
+    let mut acc_g = vec![0u64; dw];
+    let mut acc_b = vec![0u64; dw];
+    let mut acc_a = vec![0u64; dw];
+
+    for (dy, ys) in y_spans.iter().enumerate() {
+        acc_r.fill(0);
+        acc_g.fill(0);
+        acc_b.fill(0);
+        acc_a.fill(0);
+
+        for sy in ys.start..=ys.end {
+            let wy = if sy == ys.start {
+                ys.w_first
+            } else if sy == ys.end {
+                ys.w_last
+            } else {
+                dh64
+            };
+            let src_row = &src_rgba[sy * sw * 4..(sy + 1) * sw * 4];
+            for (dx, xs) in x_spans.iter().enumerate() {
+                let mut hr = 0u64;
+                let mut hg = 0u64;
+                let mut hb = 0u64;
+                let mut ha = 0u64;
+
+                let o0 = xs.start * 4;
+                let a0 = src_row[o0 + 3] as u64;
+                if a0 != 0 {
+                    let wa = a0 * xs.w_first;
+                    hr += (src_row[o0] as u64) * wa;
+                    hg += (src_row[o0 + 1] as u64) * wa;
+                    hb += (src_row[o0 + 2] as u64) * wa;
+                    ha += wa;
+                }
+
+                if xs.end > xs.start {
+                    if xs.end > xs.start + 1 {
+                        let mut mr = 0u64;
+                        let mut mg = 0u64;
+                        let mut mb = 0u64;
+                        let mut ma = 0u64;
+                        let mid = &src_row[(xs.start + 1) * 4..xs.end * 4];
+                        for px in mid.chunks_exact(4) {
+                            let a = px[3] as u64;
+                            if a != 0 {
+                                mr += (px[0] as u64) * a;
+                                mg += (px[1] as u64) * a;
+                                mb += (px[2] as u64) * a;
+                                ma += a;
+                            }
+                        }
+                        hr += mr * dw64;
+                        hg += mg * dw64;
+                        hb += mb * dw64;
+                        ha += ma * dw64;
+                    }
+                    let o1 = xs.end * 4;
+                    let a1 = src_row[o1 + 3] as u64;
+                    if a1 != 0 {
+                        let wa = a1 * xs.w_last;
+                        hr += (src_row[o1] as u64) * wa;
+                        hg += (src_row[o1 + 1] as u64) * wa;
+                        hb += (src_row[o1 + 2] as u64) * wa;
+                        ha += wa;
+                    }
+                }
+
+                acc_r[dx] += hr * wy;
+                acc_g[dx] += hg * wy;
+                acc_b[dx] += hb * wy;
+                acc_a[dx] += ha * wy;
+            }
+        }
+
+        let dst_row = dy * dw * 4;
+        for dx in 0..dw {
+            let sum_a = acc_a[dx];
+            let out_a = ((sum_a + half_total_w) / total_w).min(255) as u8;
+            let off = dst_row + dx * 4;
+            if out_a == 0 || sum_a == 0 {
+                out[off] = 0;
+                out[off + 1] = 0;
+                out[off + 2] = 0;
+                out[off + 3] = 0;
+            } else {
+                let half_a = sum_a / 2;
+                out[off] = ((acc_r[dx] + half_a) / sum_a).min(255) as u8;
+                out[off + 1] = ((acc_g[dx] + half_a) / sum_a).min(255) as u8;
+                out[off + 2] = ((acc_b[dx] + half_a) / sum_a).min(255) as u8;
+                out[off + 3] = out_a;
+            }
         }
     }
     (dst_w, dst_h, out)
@@ -12422,6 +12795,156 @@ mod tests {
     }
 
     #[test]
+    fn downscale_thumbnails_preserve_1px_fine_lines_and_keep_small_pixel_art_exact() {
+        // 1. 2048×2048 white opaque canvas with 1px black horizontal line (y = 1001, which
+        //    strictly misses nearest-neighbor row hits `4*k + 2`) and 1px black diagonal (x == y).
+        let w = 2048u32;
+        let h = 2048u32;
+        let mut white_rgba = vec![255u8; (w as usize) * (h as usize) * 4];
+        let horiz_y = 1001usize;
+        for x in 0..w as usize {
+            let off_h = (horiz_y * w as usize + x) * 4;
+            white_rgba[off_h] = 0;
+            white_rgba[off_h + 1] = 0;
+            white_rgba[off_h + 2] = 0;
+            white_rgba[off_h + 3] = 255;
+
+            let off_d = (x * w as usize + x) * 4;
+            white_rgba[off_d] = 0;
+            white_rgba[off_d + 1] = 0;
+            white_rgba[off_d + 2] = 0;
+            white_rgba[off_d + 3] = 255;
+        }
+
+        let (nw, nh, nav_white) =
+            sample_rgba_raw_nearest(&white_rgba, w, h, NAV_THUMB_MAX_SIDE);
+        assert_eq!((nw, nh), (512, 512));
+        let mapped_y = horiz_y / 4;
+        for x in 0..nw as usize {
+            let off_h = (mapped_y * nw as usize + x) * 4;
+            assert_eq!(nav_white[off_h + 3], 255);
+            assert!(
+                nav_white[off_h] < 220 && nav_white[off_h + 1] < 220 && nav_white[off_h + 2] < 220,
+                "horizontal 1px line broke at x={x}: {:?}",
+                &nav_white[off_h..off_h + 4]
+            );
+
+            let off_d = (x * nw as usize + x) * 4;
+            assert_eq!(nav_white[off_d + 3], 255);
+            assert!(
+                nav_white[off_d] < 220 && nav_white[off_d + 1] < 220 && nav_white[off_d + 2] < 220,
+                "diagonal 1px line broke at ({x},{x}): {:?}",
+                &nav_white[off_d..off_d + 4]
+            );
+        }
+
+        // 2. 2048×2048 transparent canvas with 1px pure red horizontal & diagonal lines:
+        //    must stay continuous in both navigator (512) and layer (128) thumbnails with
+        //    pure straight red (255, 0, 0) and zero black/white halo fringing.
+        let mut trans_rgba = vec![0u8; (w as usize) * (h as usize) * 4];
+        let mut trans_argb = vec![0u32; (w as usize) * (h as usize)];
+        for x in 0..w as usize {
+            let off_h = (horiz_y * w as usize + x) * 4;
+            trans_rgba[off_h..off_h + 4].copy_from_slice(&[255, 0, 0, 255]);
+            trans_argb[horiz_y * w as usize + x] = 0xFFFF0000;
+
+            let off_d = (x * w as usize + x) * 4;
+            trans_rgba[off_d..off_d + 4].copy_from_slice(&[255, 0, 0, 255]);
+            trans_argb[x * w as usize + x] = 0xFFFF0000;
+        }
+
+        let (tnw, tnh, nav_trans) =
+            sample_rgba_raw_nearest(&trans_rgba, w, h, NAV_THUMB_MAX_SIDE);
+        assert_eq!((tnw, tnh), (512, 512));
+        for x in 0..tnw as usize {
+            let off_h = (mapped_y * tnw as usize + x) * 4;
+            assert!(
+                nav_trans[off_h + 3] > 0,
+                "transparent horizontal 1px line vanished at x={x}"
+            );
+            assert_eq!(
+                &nav_trans[off_h..off_h + 3],
+                &[255, 0, 0],
+                "premultiplied box filter must not fringe straight RGB at x={x}"
+            );
+
+            let off_d = (x * tnw as usize + x) * 4;
+            assert!(
+                nav_trans[off_d + 3] > 0,
+                "transparent diagonal 1px line vanished at ({x},{x})"
+            );
+            assert_eq!(&nav_trans[off_d..off_d + 3], &[255, 0, 0]);
+        }
+
+        let (tlw, tlh, layer_trans) =
+            sample_argb_raw_nearest(&trans_argb, w, h, LAYER_THUMB_MAX_SIDE);
+        assert_eq!((tlw, tlh), (128, 128));
+        let mapped_layer_y = horiz_y / 16;
+        for x in 0..tlw as usize {
+            let off_h = (mapped_layer_y * tlw as usize + x) * 4;
+            assert!(
+                layer_trans[off_h + 3] > 0,
+                "layer thumbnail horizontal 1px line vanished at x={x}"
+            );
+            assert_eq!(&layer_trans[off_h..off_h + 3], &[255, 0, 0]);
+
+            let off_d = (x * tlw as usize + x) * 4;
+            assert!(
+                layer_trans[off_d + 3] > 0,
+                "layer thumbnail diagonal 1px line vanished at ({x},{x})"
+            );
+            assert_eq!(&layer_trans[off_d..off_d + 3], &[255, 0, 0]);
+        }
+
+        // 3. Non-integer downscale (1000×1000 -> 512×512) preserves 1px line continuously.
+        let nw_src = 1000u32;
+        let mut non_int_rgba = vec![255u8; (nw_src as usize) * (nw_src as usize) * 4];
+        for x in 0..nw_src as usize {
+            let off_d = (x * nw_src as usize + x) * 4;
+            non_int_rgba[off_d] = 0;
+            non_int_rgba[off_d + 1] = 0;
+            non_int_rgba[off_d + 2] = 0;
+            non_int_rgba[off_d + 3] = 255;
+        }
+        let (niw, nih, ni_out) =
+            sample_rgba_raw_nearest(&non_int_rgba, nw_src, nw_src, NAV_THUMB_MAX_SIDE);
+        assert_eq!((niw, nih), (512, 512));
+        for d in 0..niw as usize {
+            let off = (d * niw as usize + d) * 4;
+            assert!(
+                ni_out[off] < 240,
+                "non-integer downscale diagonal broke at ({d},{d}): {:?}",
+                &ni_out[off..off + 4]
+            );
+        }
+
+        // 4. 16×16 small pixel-art canvas stays exact 1:1 with zero blurring.
+        let mut small_rgba = vec![0u8; 16 * 16 * 4];
+        let mut small_argb = vec![0u32; 16 * 16];
+        for y in 0..16usize {
+            for x in 0..16usize {
+                let idx = y * 16 + x;
+                let (r, g, b, a) = if (x + y) & 1 == 0 {
+                    (20u8, 40u8, 220u8, 255u8)
+                } else {
+                    (240u8, 210u8, 30u8, 128u8)
+                };
+                small_rgba[idx * 4..idx * 4 + 4].copy_from_slice(&[r, g, b, a]);
+                small_argb[idx] =
+                    ((a as u32) << 24) | ((r as u32) << 16) | ((g as u32) << 8) | (b as u32);
+            }
+        }
+        let (srw, srh, s_rgba_out) =
+            sample_rgba_raw_nearest(&small_rgba, 16, 16, NAV_THUMB_MAX_SIDE);
+        assert_eq!((srw, srh), (16, 16));
+        assert_eq!(s_rgba_out, small_rgba);
+        let (slw, slh, s_argb_out) =
+            sample_argb_raw_nearest(&small_argb, 16, 16, LAYER_THUMB_MAX_SIDE);
+        assert_eq!((slw, slh), (16, 16));
+        assert_eq!(s_argb_out, small_rgba);
+    }
+
+    #[test]
     fn clip_canvas_rect_and_f32_bounds_handle_edge_cases() {
         // Empty canvas dimensions always clip to None.
         assert_eq!(clip_canvas_rect(0, 100, 0, 0, 10, 10), None);
@@ -12504,5 +13027,72 @@ mod tests {
         assert!(Arc::ptr_eq(&doc.layers[1].pixels, &snapshot));
         #[cfg(not(target_family = "wasm"))]
         assert!(copy.ready.get().is_none());
+    }
+
+    #[test]
+    fn eyedropper_ignore_layer_effects_samples_raw_layer_and_fallbacks() {
+        // Start with transparent background so we can also test fully transparent sampling.
+        let mut doc = LiveDocument::new("eyedropper_raw", 8, 8, 0x0000_0000);
+        // Layer 0 (bottom): warm base color at (1, 1) and (2, 2); transparent elsewhere.
+        let base_color = 0xFF80_B0E0u32;
+        {
+            let px = doc.layers[0].pixels_mut();
+            px[1 * 8 + 1] = base_color;
+            px[2 * 8 + 2] = 0x8033_6699; // semi-transparent straight pixel
+        }
+        doc.layers[0].blend_mode = BlendMode::Multiply;
+        doc.layers[0].opacity = 0.4;
+
+        // Layer 1 (top, active): Multiply + 50% opacity + vivid coral raw pixel at (1, 1),
+        // transparent at (2, 2) and (5, 5), and clipped pixel at (3, 3) where base is transparent.
+        let active_raw_rgb = 0x00E0_6040u32;
+        let active_pixel = 0xC000_0000 | active_raw_rgb; // straight ARGB with partial pixel alpha
+        doc.layers[1].blend_mode = BlendMode::Multiply;
+        doc.layers[1].opacity = 0.5;
+        {
+            let px = doc.layers[1].pixels_mut();
+            px[1 * 8 + 1] = active_pixel;
+            px[3 * 8 + 3] = 0xFF12_3456;
+        }
+        let active_id = doc.layers[1].id.clone();
+        doc.selected_layer_id = active_id;
+
+        // 1) At (1, 1): composite is darkened by Multiply + 50% opacity over base_color,
+        //    whereas ignore_layer_effects=true returns the exact raw unblended active layer RGB.
+        let composite = doc.sample_eyedropper_argb(1, 1, false);
+        let raw = doc.sample_eyedropper_argb(1, 1, true);
+        assert_eq!(raw, 0xFF00_0000 | active_raw_rgb);
+        assert_ne!(composite & 0x00FF_FFFF, active_raw_rgb);
+        let comp_r = (composite >> 16) & 0xff;
+        let raw_r = (raw >> 16) & 0xff;
+        assert!(
+            comp_r < raw_r,
+            "Multiply composite red ({comp_r}) should be darker than raw red ({raw_r})"
+        );
+
+        // 2) Clipping mask on active layer over transparent base at (3, 3):
+        //    composite yields 0 (clipped out), ignore_layer_effects=true still returns raw RGB.
+        doc.layers[1].clipping_mask = true;
+        assert_eq!(doc.sample_eyedropper_argb(3, 3, false), 0);
+        assert_eq!(doc.sample_eyedropper_argb(3, 3, true), 0xFF12_3456);
+        doc.layers[1].clipping_mask = false;
+
+        // 3) At (2, 2): active layer is transparent -> falls back to lower visible layer raw RGB
+        //    (ignoring its Multiply blend mode & 0.4 opacity & straight pixel alpha).
+        assert_eq!(doc.sample_eyedropper_argb(2, 2, true), 0xFF33_6699);
+
+        // 4) When active layer is hidden, (1, 1) falls back to lower visible layer raw RGB.
+        doc.layers[1].visible = false;
+        assert_eq!(doc.sample_eyedropper_argb(1, 1, true), base_color);
+        doc.layers[1].visible = true;
+
+        // 5) At (5, 5): all visible layers are transparent -> returns 0.
+        assert_eq!(doc.sample_eyedropper_argb(5, 5, true), 0);
+        assert_eq!(doc.sample_eyedropper_argb(5, 5, false), 0);
+
+        // 6) Out-of-bounds returns 0 safely.
+        assert_eq!(doc.sample_raw_layer_argb(-1, 0), 0);
+        assert_eq!(doc.sample_raw_layer_argb(8, 0), 0);
+        assert_eq!(doc.sample_eyedropper_argb(0, 99, true), 0);
     }
 }

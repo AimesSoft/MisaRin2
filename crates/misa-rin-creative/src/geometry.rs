@@ -1734,6 +1734,19 @@ impl FreeTransformState {
         self.drag_session = None;
     }
 
+    /// 取消当前拖拽并无损还原拖拽前的平移、旋转与缩放状态。
+    pub fn cancel_drag(&mut self) -> bool {
+        let Some(session) = self.drag_session.take() else {
+            return false;
+        };
+        self.translation = session.initial_translation;
+        self.rotation = session.initial_rotation;
+        self.scale_x = session.initial_scale_x;
+        self.scale_y = session.initial_scale_y;
+        self.revision += 1;
+        true
+    }
+
     pub fn export_params(&self) -> FreeTransformParams {
         FreeTransformParams {
             bounds: self.bounds,

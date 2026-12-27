@@ -1,7 +1,8 @@
-// Co-located GTK 4 native Zero-Bilinear Pixel Thumbnail View (`id: pixel_image`).
-// Reads decoded RGBA8 pixels once per unique `props.src` via C ABI
-// (`misarin_pixel_image_meta` / `misarin_pixel_image_copy_rgba`), rasterizes an exact
-// physical-pixel Cairo `ImageSurface` (`Format::ARgb32`), and draws 1:1 with
+// Co-located GTK 4 native Pixel Thumbnail View (`id: pixel_image`).
+// Reads decoded RGBA8 pixels once per unique `props.src` via `mem_images::read_raw_rgba`,
+// rasterizes an exact physical-pixel Cairo `ImageSurface` (`Format::ARgb32`) using exact
+// premultiplied-alpha Box/Area averaging when downscaling (`src_w > dst_w || src_h > dst_h`)
+// and strict nearest-neighbor when upscaling or 1:1, then draws 1:1 with
 // `cairo::Filter::Nearest` + `cairo::Antialias::None`.
 
 use super::{Actions, Props, Theme};
@@ -12,6 +13,43 @@ use std::rc::Rc;
 
 const MAX_PHYSICAL_DIM: i32 = 1024;
 const MAX_SOURCE_DIM: u32 = 16384;
+
+struct BoxSpan {
+    start: usize,
+    end: usize,
+    w_first: u64,
+    w_last: u64,
+}
+
+fn build_box_spans(src_len: usize, dst_len: usize) -> Vec<BoxSpan> {
+    let sw = src_len as u64;
+    let dw = dst_len as u64;
+    let mut spans = Vec::with_capacity(dst_len);
+    for d in 0..dst_len {
+        let p0 = (d as u64) * sw;
+        let p1 = ((d + 1) as u64) * sw;
+        let start = (p0 / dw) as usize;
+        let end = ((p1 - 1) / dw) as usize;
+        if start == end {
+            spans.push(BoxSpan {
+                start,
+                end,
+                w_first: p1 - p0,
+                w_last: 0,
+            });
+        } else {
+            let w_first = ((start as u64) + 1) * dw - p0;
+            let w_last = p1 - (end as u64) * dw;
+            spans.push(BoxSpan {
+                start,
+                end,
+                w_first,
+                w_last,
+            });
+        }
+    }
+    spans
+}
 
 struct PixelImageState {
     last_src: String,
@@ -122,16 +160,7 @@ impl PixelImageState {
         let checker = self.checker;
         let draw_border = checker && dst_w >= 4 && dst_h >= 4;
 
-        let denom_w = (dst_w as u64) * 2;
-        let u_src_w = src_w as u64;
-        let mut sx_table = Vec::with_capacity(dst_w);
-        for lx in 0..dst_w {
-            let sx = (((lx as u64) * 2 + 1) * u_src_w / denom_w).min(u_src_w - 1) as usize;
-            sx_table.push(sx);
-        }
-
-        let denom_h = (dst_h as u64) * 2;
-        let u_src_h = src_h as u64;
+        let use_box_downscale = src_w > dst_w || src_h > dst_h;
 
         // Native-endian premultiplied ARGB32 pixel constants for Cairo `Format::ARgb32`
         const BORDER_PX: u32 = (255u32 << 24) | (62u32 << 16) | (62u32 << 8) | 72u32;
@@ -144,27 +173,107 @@ impl PixelImageState {
             };
             data.fill(0);
 
-            for ly in 0..dst_h {
-                let sy = (((ly as u64) * 2 + 1) * u_src_h / denom_h).min(u_src_h - 1) as usize;
-                let src_row_off = sy * src_w * 4;
-                let dst_row_off = (dst_y + ly) * stride + dst_x * 4;
-                let row_is_border = draw_border && (ly == 0 || ly == dst_h - 1);
-                let cy = ly / cell;
+            if use_box_downscale {
+                let x_spans = build_box_spans(src_w, dst_w);
+                let y_spans = build_box_spans(src_h, dst_h);
+                let dw64 = dst_w as u64;
+                let dh64 = dst_h as u64;
+                let total_w = (src_w as u64) * (src_h as u64);
+                let half_total_w = total_w / 2;
 
-                for (lx, &sx) in sx_table.iter().enumerate() {
-                    let argb: u32 =
-                        if row_is_border || (draw_border && (lx == 0 || lx == dst_w - 1)) {
+                let mut acc_r = vec![0u64; dst_w];
+                let mut acc_g = vec![0u64; dst_w];
+                let mut acc_b = vec![0u64; dst_w];
+                let mut acc_a = vec![0u64; dst_w];
+
+                for (ly, ys) in y_spans.iter().enumerate() {
+                    let dst_row_off = (dst_y + ly) * stride + dst_x * 4;
+                    let row_is_border = draw_border && (ly == 0 || ly == dst_h - 1);
+                    if row_is_border {
+                        for lx in 0..dst_w {
+                            let d_off = dst_row_off + lx * 4;
+                            data[d_off..d_off + 4].copy_from_slice(&BORDER_PX.to_ne_bytes());
+                        }
+                        continue;
+                    }
+
+                    acc_r.fill(0);
+                    acc_g.fill(0);
+                    acc_b.fill(0);
+                    acc_a.fill(0);
+
+                    for sy in ys.start..=ys.end {
+                        let wy = if sy == ys.start {
+                            ys.w_first
+                        } else if sy == ys.end {
+                            ys.w_last
+                        } else {
+                            dh64
+                        };
+                        let src_row = &self.src_rgba[sy * src_w * 4..(sy + 1) * src_w * 4];
+                        for (lx, xs) in x_spans.iter().enumerate() {
+                            let mut hr = 0u64;
+                            let mut hg = 0u64;
+                            let mut hb = 0u64;
+                            let mut ha = 0u64;
+
+                            let o0 = xs.start * 4;
+                            let a0 = src_row[o0 + 3] as u64;
+                            if a0 != 0 {
+                                let wa = a0 * xs.w_first;
+                                hr += (src_row[o0] as u64) * wa;
+                                hg += (src_row[o0 + 1] as u64) * wa;
+                                hb += (src_row[o0 + 2] as u64) * wa;
+                                ha += wa;
+                            }
+
+                            if xs.end > xs.start {
+                                if xs.end > xs.start + 1 {
+                                    let mut mr = 0u64;
+                                    let mut mg = 0u64;
+                                    let mut mb = 0u64;
+                                    let mut ma = 0u64;
+                                    let mid = &src_row[(xs.start + 1) * 4..xs.end * 4];
+                                    for px in mid.chunks_exact(4) {
+                                        let am = px[3] as u64;
+                                        if am != 0 {
+                                            mr += (px[0] as u64) * am;
+                                            mg += (px[1] as u64) * am;
+                                            mb += (px[2] as u64) * am;
+                                            ma += am;
+                                        }
+                                    }
+                                    hr += mr * dw64;
+                                    hg += mg * dw64;
+                                    hb += mb * dw64;
+                                    ha += ma * dw64;
+                                }
+                                let o1 = xs.end * 4;
+                                let a1 = src_row[o1 + 3] as u64;
+                                if a1 != 0 {
+                                    let wa = a1 * xs.w_last;
+                                    hr += (src_row[o1] as u64) * wa;
+                                    hg += (src_row[o1 + 1] as u64) * wa;
+                                    hb += (src_row[o1 + 2] as u64) * wa;
+                                    ha += wa;
+                                }
+                            }
+
+                            acc_r[lx] += hr * wy;
+                            acc_g[lx] += hg * wy;
+                            acc_b[lx] += hb * wy;
+                            acc_a[lx] += ha * wy;
+                        }
+                    }
+
+                    let cy = ly / cell;
+                    for lx in 0..dst_w {
+                        let argb: u32 = if draw_border && (lx == 0 || lx == dst_w - 1) {
                             BORDER_PX
                         } else {
-                            let s_off = src_row_off + sx * 4;
-                            let r = self.src_rgba[s_off] as u32;
-                            let g = self.src_rgba[s_off + 1] as u32;
-                            let b = self.src_rgba[s_off + 2] as u32;
-                            let a = self.src_rgba[s_off + 3] as u32;
-
-                            if a == 255 {
-                                (255u32 << 24) | (r << 16) | (g << 8) | b
-                            } else if a == 0 {
+                            let sum_a = acc_a[lx];
+                            let a = ((sum_a + half_total_w) / total_w).min(255) as u32;
+                            if a == 0 || sum_a == 0 {
                                 if checker {
                                     if (((lx / cell) + cy) & 1) == 0 {
                                         LIGHT_PX
@@ -174,28 +283,103 @@ impl PixelImageState {
                                 } else {
                                     0u32
                                 }
-                            } else if checker {
-                                let even = (((lx / cell) + cy) & 1) == 0;
-                                let (bg_r, bg_g, bg_b) = if even {
-                                    (252u32, 252u32, 252u32)
-                                } else {
-                                    (200u32, 200u32, 206u32)
-                                };
-                                let inv_a = 255u32 - a;
-                                let out_r = (r * a + bg_r * inv_a + 127) / 255;
-                                let out_g = (g * a + bg_g * inv_a + 127) / 255;
-                                let out_b = (b * a + bg_b * inv_a + 127) / 255;
-                                (255u32 << 24) | (out_r << 16) | (out_g << 8) | out_b
                             } else {
-                                let out_r = (r * a + 127) / 255;
-                                let out_g = (g * a + 127) / 255;
-                                let out_b = (b * a + 127) / 255;
-                                (a << 24) | (out_r << 16) | (out_g << 8) | out_b
+                                let half_a = sum_a / 2;
+                                let r = ((acc_r[lx] + half_a) / sum_a).min(255) as u32;
+                                let g = ((acc_g[lx] + half_a) / sum_a).min(255) as u32;
+                                let b = ((acc_b[lx] + half_a) / sum_a).min(255) as u32;
+                                if a == 255 {
+                                    (255u32 << 24) | (r << 16) | (g << 8) | b
+                                } else if checker {
+                                    let even = (((lx / cell) + cy) & 1) == 0;
+                                    let (bg_r, bg_g, bg_b) = if even {
+                                        (252u32, 252u32, 252u32)
+                                    } else {
+                                        (200u32, 200u32, 206u32)
+                                    };
+                                    let inv_a = 255u32 - a;
+                                    let out_r = (r * a + bg_r * inv_a + 127) / 255;
+                                    let out_g = (g * a + bg_g * inv_a + 127) / 255;
+                                    let out_b = (b * a + bg_b * inv_a + 127) / 255;
+                                    (255u32 << 24) | (out_r << 16) | (out_g << 8) | out_b
+                                } else {
+                                    let out_r = (r * a + 127) / 255;
+                                    let out_g = (g * a + 127) / 255;
+                                    let out_b = (b * a + 127) / 255;
+                                    (a << 24) | (out_r << 16) | (out_g << 8) | out_b
+                                }
                             }
                         };
 
-                    let d_off = dst_row_off + lx * 4;
-                    data[d_off..d_off + 4].copy_from_slice(&argb.to_ne_bytes());
+                        let d_off = dst_row_off + lx * 4;
+                        data[d_off..d_off + 4].copy_from_slice(&argb.to_ne_bytes());
+                    }
+                }
+            } else {
+                let denom_w = (dst_w as u64) * 2;
+                let u_src_w = src_w as u64;
+                let mut sx_table = Vec::with_capacity(dst_w);
+                for lx in 0..dst_w {
+                    let sx = (((lx as u64) * 2 + 1) * u_src_w / denom_w).min(u_src_w - 1) as usize;
+                    sx_table.push(sx);
+                }
+
+                let denom_h = (dst_h as u64) * 2;
+                let u_src_h = src_h as u64;
+
+                for ly in 0..dst_h {
+                    let sy = (((ly as u64) * 2 + 1) * u_src_h / denom_h).min(u_src_h - 1) as usize;
+                    let src_row_off = sy * src_w * 4;
+                    let dst_row_off = (dst_y + ly) * stride + dst_x * 4;
+                    let row_is_border = draw_border && (ly == 0 || ly == dst_h - 1);
+                    let cy = ly / cell;
+
+                    for (lx, &sx) in sx_table.iter().enumerate() {
+                        let argb: u32 =
+                            if row_is_border || (draw_border && (lx == 0 || lx == dst_w - 1)) {
+                                BORDER_PX
+                            } else {
+                                let s_off = src_row_off + sx * 4;
+                                let r = self.src_rgba[s_off] as u32;
+                                let g = self.src_rgba[s_off + 1] as u32;
+                                let b = self.src_rgba[s_off + 2] as u32;
+                                let a = self.src_rgba[s_off + 3] as u32;
+
+                                if a == 255 {
+                                    (255u32 << 24) | (r << 16) | (g << 8) | b
+                                } else if a == 0 {
+                                    if checker {
+                                        if (((lx / cell) + cy) & 1) == 0 {
+                                            LIGHT_PX
+                                        } else {
+                                            DARK_PX
+                                        }
+                                    } else {
+                                        0u32
+                                    }
+                                } else if checker {
+                                    let even = (((lx / cell) + cy) & 1) == 0;
+                                    let (bg_r, bg_g, bg_b) = if even {
+                                        (252u32, 252u32, 252u32)
+                                    } else {
+                                        (200u32, 200u32, 206u32)
+                                    };
+                                    let inv_a = 255u32 - a;
+                                    let out_r = (r * a + bg_r * inv_a + 127) / 255;
+                                    let out_g = (g * a + bg_g * inv_a + 127) / 255;
+                                    let out_b = (b * a + bg_b * inv_a + 127) / 255;
+                                    (255u32 << 24) | (out_r << 16) | (out_g << 8) | out_b
+                                } else {
+                                    let out_r = (r * a + 127) / 255;
+                                    let out_g = (g * a + 127) / 255;
+                                    let out_b = (b * a + 127) / 255;
+                                    (a << 24) | (out_r << 16) | (out_g << 8) | out_b
+                                }
+                            };
+
+                        let d_off = dst_row_off + lx * 4;
+                        data[d_off..d_off + 4].copy_from_slice(&argb.to_ne_bytes());
+                    }
                 }
             }
         }

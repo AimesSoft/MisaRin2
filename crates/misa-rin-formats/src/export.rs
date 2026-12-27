@@ -85,7 +85,7 @@ impl Default for ExportOptions {
             webp_lossless: false,
             webp_quality: 85,
             edge_softening_enabled: false,
-            edge_softening_level: 2,
+            edge_softening_level: 1,
             vector_max_colors: 8,
             vector_simplify_epsilon: 1.2,
         }

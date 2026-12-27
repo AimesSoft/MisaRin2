@@ -668,17 +668,17 @@ pub struct StudioDraft {
     #[initial(1.0)]
     pub pref_gamma_draft: f64,
     pub pref_gamma_active: bool,
-    #[initial(1920)]
-    pub pref_width_draft: i64,
+    #[initial(30.47)]
+    pub pref_width_draft: f64,
     pub pref_width_active: bool,
-    #[initial(1080)]
-    pub pref_height_draft: i64,
+    #[initial(17.13)]
+    pub pref_height_draft: f64,
     pub pref_height_active: bool,
-    #[initial(30)]
-    pub pref_history_draft: i64,
+    #[initial(32.56)]
+    pub pref_history_draft: f64,
     pub pref_history_active: bool,
-    #[initial(500)]
-    pub pref_autosave_draft: i64,
+    #[initial(20.73)]
+    pub pref_autosave_draft: f64,
     pub pref_autosave_active: bool,
     pub pref_custom_tip_name: String,
 

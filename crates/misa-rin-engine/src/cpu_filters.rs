@@ -1,10 +1,10 @@
+mod edge_coverage;
+
 const ANTIALIAS_CENTER_WEIGHT: i32 = 4;
 const ANTIALIAS_DX: [i32; 8] = [-1, 0, 1, -1, 1, -1, 0, 1];
 const ANTIALIAS_DY: [i32; 8] = [-1, -1, -1, 0, 0, 1, 1, 1];
 const ANTIALIAS_WEIGHTS: [i32; 8] = [1, 2, 1, 2, 2, 1, 2, 1];
 
-static ANTIALIAS_PROFILE_0: [f32; 1] = [0.25];
-static ANTIALIAS_PROFILE_1: [f32; 2] = [0.35, 0.35];
 static ANTIALIAS_PROFILE_2: [f32; 3] = [0.45, 0.5, 0.5];
 static ANTIALIAS_PROFILE_3: [f32; 4] = [0.6, 0.65, 0.7, 0.75];
 static ANTIALIAS_PROFILE_4: [f32; 5] = [0.6, 0.65, 0.7, 0.75, 0.8];
@@ -14,9 +14,8 @@ static ANTIALIAS_PROFILE_7: [f32; 6] = [0.7, 0.75, 0.8, 0.85, 0.9, 0.9];
 static ANTIALIAS_PROFILE_8: [f32; 6] = [0.75, 0.8, 0.85, 0.9, 0.9, 0.9];
 static ANTIALIAS_PROFILE_9: [f32; 6] = [0.8, 0.85, 0.9, 0.9, 0.9, 0.9];
 
-static ANTIALIAS_PROFILES: [&[f32]; 10] = [
-    &ANTIALIAS_PROFILE_0,
-    &ANTIALIAS_PROFILE_1,
+// Keep the existing stronger softening profiles for levels 2–9.
+static ANTIALIAS_PROFILES: [&[f32]; 8] = [
     &ANTIALIAS_PROFILE_2,
     &ANTIALIAS_PROFILE_3,
     &ANTIALIAS_PROFILE_4,
@@ -309,34 +308,52 @@ pub extern "C" fn cpu_filters_apply_antialias(
     level: u32,
     preview_only: u8,
 ) -> u8 {
-    if pixels.is_null() || pixels_len == 0 || width == 0 || height == 0 {
+    if level == 0 || pixels.is_null() || pixels_len == 0 || width == 0 || height == 0 {
         return 0;
     }
     let expected_len = width as u64 * height as u64;
-    if expected_len != pixels_len {
+    if expected_len != pixels_len || pixels_len > (isize::MAX as u64) / 4 {
         return 0;
     }
     let len = pixels_len as usize;
     let pixels_slice = unsafe { std::slice::from_raw_parts_mut(pixels, len) };
-    if len == 0 {
-        return 0;
+    match antialias(pixels_slice, width, height, level, preview_only != 0) {
+        Antialias::Unchanged => 0,
+        Antialias::WouldChange => 1,
+        Antialias::Rendered(image) => {
+            pixels_slice.copy_from_slice(&image);
+            1
+        }
     }
+}
 
-    let level = level.min(9) as usize;
-    let profile = match ANTIALIAS_PROFILES.get(level) {
-        Some(p) => *p,
-        None => return 0,
-    };
-    if profile.is_empty() {
-        return 0;
+pub(crate) enum Antialias {
+    Unchanged,
+    WouldChange,
+    Rendered(Vec<u32>),
+}
+
+// Rust callers can take ownership of the output buffer directly. Only the
+// legacy in-place C entry point has to copy the result back into its input.
+pub(crate) fn antialias(
+    pixels: &[u32],
+    width: u32,
+    height: u32,
+    level: u32,
+    preview_only: bool,
+) -> Antialias {
+    let len = pixels.len();
+    if level == 0 || len == 0 || u64::from(width) * u64::from(height) != len as u64 {
+        return Antialias::Unchanged;
     }
-
-    let preview_only = preview_only != 0;
     let width = width as usize;
     let height = height as usize;
+    if level == 1 {
+        return edge_coverage::apply(pixels, width, height, preview_only);
+    }
+    let profile = ANTIALIAS_PROFILES[level.min(9) as usize - 2];
 
-    let mut buffer_a = Vec::with_capacity(len);
-    buffer_a.extend_from_slice(pixels_slice);
+    let mut buffer_a = pixels.to_vec();
     let mut buffer_b = vec![0u32; len];
     let mut src_is_a = true;
     let mut any_change = false;
@@ -355,7 +372,7 @@ pub extern "C" fn cpu_filters_apply_antialias(
             continue;
         }
         if preview_only {
-            return 1;
+            return Antialias::WouldChange;
         }
         any_change = true;
         src_is_a = !src_is_a;
@@ -370,21 +387,16 @@ pub extern "C" fn cpu_filters_apply_antialias(
     let color_changed = edge_smooth_pass(src, dest, &mut blur_buffer, width, height);
     if color_changed {
         if preview_only {
-            return 1;
+            return Antialias::WouldChange;
         }
         any_change = true;
         src_is_a = !src_is_a;
     }
 
     if !any_change {
-        return 0;
+        return Antialias::Unchanged;
     }
-    if preview_only {
-        return 1;
-    }
-    let final_buf = if src_is_a { &buffer_a } else { &buffer_b };
-    pixels_slice.copy_from_slice(final_buf);
-    1
+    Antialias::Rendered(if src_is_a { buffer_a } else { buffer_b })
 }
 
 const FILTER_TYPE_HUE_SATURATION: u32 = 0;

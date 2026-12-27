@@ -143,6 +143,13 @@ pub fn compact_main_menu_body(
                 files: ".rin .psd .sai2 picture .svg .gpl .ase .aseprite",
             ) => draft.open_pick_trigger.add(1)
             MenuItem(
+                id: tm_open_photo,
+                label: tr! { "zh-Hans" => "从相册打开…", "zh-Hant" => "從相簿開啟…", "en" => "Open from Photos…", "ja" => "写真から開く…", "ko" => "사진에서 열기…" },
+                icon: "assets/icons/camera.svg",
+                pick: draft.open_file,
+                files: "photo",
+            ) => draft.open_pick_trigger.add(1)
+            MenuItem(
                 id: tm_recent,
                 label: tr! { "zh-Hans" => "最近项目…", "zh-Hant" => "最近專案…", "en" => "Recent Projects…", "ja" => "最近使った項目…", "ko" => "최근 프로젝트…" },
                 icon: "assets/icons/clock_history.svg",
@@ -372,6 +379,13 @@ pub fn in_app_menu_bar(
                                 icon: "assets/icons/folder.svg",
                                 pick: draft.open_file,
                                 files: ".rin .psd .sai2 picture .svg .gpl .ase .aseprite",
+                            ) => draft.open_pick_trigger.add(1)
+                            MenuItem(
+                                id: iamb_open_photo,
+                                label: tr! { "zh-Hans" => "从相册打开…", "zh-Hant" => "從相簿開啟…", "en" => "Open from Photos…", "ja" => "写真から開く…", "ko" => "사진에서 열기…" },
+                                icon: "assets/icons/camera.svg",
+                                pick: draft.open_file,
+                                files: "photo",
                             ) => draft.open_pick_trigger.add(1)
                             MenuItem(
                                 id: iamb_recent,
@@ -716,7 +730,29 @@ pub fn in_app_menu_bar(
                         iamb_tools_menu(app: app, windows: windows)
                     }
 
-                    // 8. View
+                    // 8. Plugins (matches desktop MenuBar top-level Plugins menu)
+                    Row(padding_x: 6, height: 24, align: center) {
+                        Menu(
+                            id: iamb_plugins,
+                            label: tr! {
+                                "zh-Hans" => "插件",
+                                "zh-Hant" => "外掛",
+                                "en" => "Plugins",
+                                "ja" => "プラグイン",
+                                "ko" => "플러그인"
+                            },
+                            style: icon,
+                            height: 24,
+                        ) {
+                            MenuItem(
+                                id: iamb_plugins_mgr,
+                                label: tr! { "zh-Hans" => "插件管理…", "zh-Hant" => "外掛管理…", "en" => "Plugin Manager…", "ja" => "プラグイン管理…", "ko" => "플러그인 관리…" },
+                                enabled: app.features.plugins,
+                            ) => app.open_dialog(DialogKind::PluginManager)
+                        }
+                    }
+
+                    // 9. View
                     Row(padding_x: 6, height: 24, align: center) {
                         Menu(
                             id: iamb_view,

@@ -25,6 +25,35 @@ internal object MisaRinPixelImageBridge {
 private const val MAX_PHYSICAL_DIM = 1024
 private const val MAX_SOURCE_DIM = 16384
 
+private class BoxSpans(dstLen: Int) {
+    val start = IntArray(dstLen)
+    val end = IntArray(dstLen)
+    val wFirst = LongArray(dstLen)
+    val wLast = LongArray(dstLen)
+}
+
+private fun buildBoxSpans(srcLen: Int, dstLen: Int): BoxSpans {
+    val spans = BoxSpans(dstLen)
+    val sw = srcLen.toLong()
+    val dw = dstLen.toLong()
+    for (d in 0 until dstLen) {
+        val p0 = d.toLong() * sw
+        val p1 = (d + 1).toLong() * sw
+        val s = (p0 / dw).toInt()
+        val e = ((p1 - 1L) / dw).toInt()
+        spans.start[d] = s
+        spans.end[d] = e
+        if (s == e) {
+            spans.wFirst[d] = p1 - p0
+            spans.wLast[d] = 0L
+        } else {
+            spans.wFirst[d] = (s.toLong() + 1L) * dw - p0
+            spans.wLast[d] = p1 - e.toLong() * dw
+        }
+    }
+    return spans
+}
+
 private class PixelImageCache {
     var lastSrc: String = ""
     var srcW: Int = 0
@@ -101,64 +130,205 @@ private class PixelImageCache {
         val cell = max(2, (baseCell.toDouble() * scale.toDouble()).roundToInt())
         val drawBorder = checker && dstW >= 4 && dstH >= 4
 
-        val sxTable = IntArray(dstW)
-        val denomW = dstW.toLong() * 2L
-        val lSrcW = srcW.toLong()
-        for (lx in 0 until dstW) {
-            val sx = min(lSrcW - 1L, ((lx.toLong() * 2L + 1L) * lSrcW) / denomW)
-            sxTable[lx] = sx.toInt()
-        }
-
         val pixels = IntArray(physW * physH)
-        val denomH = dstH.toLong() * 2L
-        val lSrcH = srcH.toLong()
-
         val borderArgb = (0xFF shl 24) or (62 shl 16) or (62 shl 8) or 72
         val lightCheckerArgb = (0xFF shl 24) or (252 shl 16) or (252 shl 8) or 252
         val darkCheckerArgb = (0xFF shl 24) or (200 shl 16) or (200 shl 8) or 206
 
-        for (ly in 0 until dstH) {
-            val sy = min(lSrcH - 1L, ((ly.toLong() * 2L + 1L) * lSrcH) / denomH).toInt()
-            val srcRowOff = sy * srcW * 4
-            val dstRowOff = (dstY + ly) * physW + dstX
-            val rowIsBorder = drawBorder && (ly == 0 || ly == dstH - 1)
-            val cy = ly / cell
+        val useBoxDownscale = srcW > dstW || srcH > dstH
+        if (useBoxDownscale) {
+            val xSpans = buildBoxSpans(srcW, dstW)
+            val ySpans = buildBoxSpans(srcH, dstH)
+            val dw64 = dstW.toLong()
+            val dh64 = dstH.toLong()
+            val totalW = srcW.toLong() * srcH.toLong()
+            val halfTotalW = totalW / 2L
 
-            for (lx in 0 until dstW) {
-                if (rowIsBorder || (drawBorder && (lx == 0 || lx == dstW - 1))) {
-                    pixels[dstRowOff + lx] = borderArgb
+            val accR = LongArray(dstW)
+            val accG = LongArray(dstW)
+            val accB = LongArray(dstW)
+            val accA = LongArray(dstW)
+
+            for (ly in 0 until dstH) {
+                val dstRowOff = (dstY + ly) * physW + dstX
+                val rowIsBorder = drawBorder && (ly == 0 || ly == dstH - 1)
+                if (rowIsBorder) {
+                    for (lx in 0 until dstW) {
+                        pixels[dstRowOff + lx] = borderArgb
+                    }
                     continue
                 }
 
-                val sOff = srcRowOff + sxTable[lx] * 4
-                val r = rgba[sOff].toInt() and 0xFF
-                val g = rgba[sOff + 1].toInt() and 0xFF
-                val b = rgba[sOff + 2].toInt() and 0xFF
-                val a = rgba[sOff + 3].toInt() and 0xFF
+                accR.fill(0L)
+                accG.fill(0L)
+                accB.fill(0L)
+                accA.fill(0L)
 
-                pixels[dstRowOff + lx] = when {
-                    a == 255 -> (0xFF shl 24) or (r shl 16) or (g shl 8) or b
-                    a == 0 -> {
-                        if (checker) {
+                val ysStart = ySpans.start[ly]
+                val ysEnd = ySpans.end[ly]
+                val ysWFirst = ySpans.wFirst[ly]
+                val ysWLast = ySpans.wLast[ly]
+
+                for (sy in ysStart..ysEnd) {
+                    val wy = when (sy) {
+                        ysStart -> ysWFirst
+                        ysEnd -> ysWLast
+                        else -> dh64
+                    }
+                    val srcRowOff = sy * srcW * 4
+                    for (lx in 0 until dstW) {
+                        val xsStart = xSpans.start[lx]
+                        val xsEnd = xSpans.end[lx]
+                        var hr = 0L
+                        var hg = 0L
+                        var hb = 0L
+                        var ha = 0L
+
+                        val o0 = srcRowOff + xsStart * 4
+                        val a0 = (rgba[o0 + 3].toInt() and 0xFF).toLong()
+                        if (a0 != 0L) {
+                            val wa = a0 * xSpans.wFirst[lx]
+                            hr += (rgba[o0].toInt() and 0xFF).toLong() * wa
+                            hg += (rgba[o0 + 1].toInt() and 0xFF).toLong() * wa
+                            hb += (rgba[o0 + 2].toInt() and 0xFF).toLong() * wa
+                            ha += wa
+                        }
+
+                        if (xsEnd > xsStart) {
+                            if (xsEnd > xsStart + 1) {
+                                var mr = 0L
+                                var mg = 0L
+                                var mb = 0L
+                                var ma = 0L
+                                for (sx in (xsStart + 1) until xsEnd) {
+                                    val om = srcRowOff + sx * 4
+                                    val am = (rgba[om + 3].toInt() and 0xFF).toLong()
+                                    if (am != 0L) {
+                                        mr += (rgba[om].toInt() and 0xFF).toLong() * am
+                                        mg += (rgba[om + 1].toInt() and 0xFF).toLong() * am
+                                        mb += (rgba[om + 2].toInt() and 0xFF).toLong() * am
+                                        ma += am
+                                    }
+                                }
+                                hr += mr * dw64
+                                hg += mg * dw64
+                                hb += mb * dw64
+                                ha += ma * dw64
+                            }
+                            val o1 = srcRowOff + xsEnd * 4
+                            val a1 = (rgba[o1 + 3].toInt() and 0xFF).toLong()
+                            if (a1 != 0L) {
+                                val wa = a1 * xSpans.wLast[lx]
+                                hr += (rgba[o1].toInt() and 0xFF).toLong() * wa
+                                hg += (rgba[o1 + 1].toInt() and 0xFF).toLong() * wa
+                                hb += (rgba[o1 + 2].toInt() and 0xFF).toLong() * wa
+                                ha += wa
+                            }
+                        }
+
+                        accR[lx] += hr * wy
+                        accG[lx] += hg * wy
+                        accB[lx] += hb * wy
+                        accA[lx] += ha * wy
+                    }
+                }
+
+                val cy = ly / cell
+                for (lx in 0 until dstW) {
+                    if (drawBorder && (lx == 0 || lx == dstW - 1)) {
+                        pixels[dstRowOff + lx] = borderArgb
+                        continue
+                    }
+
+                    val sumA = accA[lx]
+                    val a = min(255L, (sumA + halfTotalW) / totalW).toInt()
+                    if (a == 0 || sumA == 0L) {
+                        pixels[dstRowOff + lx] = if (checker) {
                             if ((((lx / cell) + cy) and 1) == 0) lightCheckerArgb else darkCheckerArgb
                         } else {
                             0
                         }
+                    } else {
+                        val halfA = sumA / 2L
+                        val r = min(255L, (accR[lx] + halfA) / sumA).toInt()
+                        val g = min(255L, (accG[lx] + halfA) / sumA).toInt()
+                        val b = min(255L, (accB[lx] + halfA) / sumA).toInt()
+                        pixels[dstRowOff + lx] = when {
+                            a == 255 -> (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+                            checker -> {
+                                val even = (((lx / cell) + cy) and 1) == 0
+                                val bgR = if (even) 252 else 200
+                                val bgG = if (even) 252 else 200
+                                val bgB = if (even) 252 else 206
+                                val invA = 255 - a
+                                val outR = (r * a + bgR * invA + 127) / 255
+                                val outG = (g * a + bgG * invA + 127) / 255
+                                val outB = (b * a + bgB * invA + 127) / 255
+                                (0xFF shl 24) or (outR shl 16) or (outG shl 8) or outB
+                            }
+                            else -> {
+                                // Bitmap.setPixels expects non-premultiplied ARGB and premultiplies internally.
+                                (a shl 24) or (r shl 16) or (g shl 8) or b
+                            }
+                        }
                     }
-                    checker -> {
-                        val even = (((lx / cell) + cy) and 1) == 0
-                        val bgR = if (even) 252 else 200
-                        val bgG = if (even) 252 else 200
-                        val bgB = if (even) 252 else 206
-                        val invA = 255 - a
-                        val outR = (r * a + bgR * invA + 127) / 255
-                        val outG = (g * a + bgG * invA + 127) / 255
-                        val outB = (b * a + bgB * invA + 127) / 255
-                        (0xFF shl 24) or (outR shl 16) or (outG shl 8) or outB
+                }
+            }
+        } else {
+            val sxTable = IntArray(dstW)
+            val denomW = dstW.toLong() * 2L
+            val lSrcW = srcW.toLong()
+            for (lx in 0 until dstW) {
+                val sx = min(lSrcW - 1L, ((lx.toLong() * 2L + 1L) * lSrcW) / denomW)
+                sxTable[lx] = sx.toInt()
+            }
+
+            val denomH = dstH.toLong() * 2L
+            val lSrcH = srcH.toLong()
+
+            for (ly in 0 until dstH) {
+                val sy = min(lSrcH - 1L, ((ly.toLong() * 2L + 1L) * lSrcH) / denomH).toInt()
+                val srcRowOff = sy * srcW * 4
+                val dstRowOff = (dstY + ly) * physW + dstX
+                val rowIsBorder = drawBorder && (ly == 0 || ly == dstH - 1)
+                val cy = ly / cell
+
+                for (lx in 0 until dstW) {
+                    if (rowIsBorder || (drawBorder && (lx == 0 || lx == dstW - 1))) {
+                        pixels[dstRowOff + lx] = borderArgb
+                        continue
                     }
-                    else -> {
-                        // Bitmap.setPixels expects non-premultiplied ARGB and premultiplies internally.
-                        (a shl 24) or (r shl 16) or (g shl 8) or b
+
+                    val sOff = srcRowOff + sxTable[lx] * 4
+                    val r = rgba[sOff].toInt() and 0xFF
+                    val g = rgba[sOff + 1].toInt() and 0xFF
+                    val b = rgba[sOff + 2].toInt() and 0xFF
+                    val a = rgba[sOff + 3].toInt() and 0xFF
+
+                    pixels[dstRowOff + lx] = when {
+                        a == 255 -> (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+                        a == 0 -> {
+                            if (checker) {
+                                if ((((lx / cell) + cy) and 1) == 0) lightCheckerArgb else darkCheckerArgb
+                            } else {
+                                0
+                            }
+                        }
+                        checker -> {
+                            val even = (((lx / cell) + cy) and 1) == 0
+                            val bgR = if (even) 252 else 200
+                            val bgG = if (even) 252 else 200
+                            val bgB = if (even) 252 else 206
+                            val invA = 255 - a
+                            val outR = (r * a + bgR * invA + 127) / 255
+                            val outG = (g * a + bgG * invA + 127) / 255
+                            val outB = (b * a + bgB * invA + 127) / 255
+                            (0xFF shl 24) or (outR shl 16) or (outG shl 8) or outB
+                        }
+                        else -> {
+                            // Bitmap.setPixels expects non-premultiplied ARGB and premultiplies internally.
+                            (a shl 24) or (r shl 16) or (g shl 8) or b
+                        }
                     }
                 }
             }

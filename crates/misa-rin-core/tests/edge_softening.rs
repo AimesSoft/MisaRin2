@@ -1,0 +1,288 @@
+//! Compare the actual built-in brush presets at identical positions and
+//! pressures. Only the test has the original pencil image as a reference.
+use misa_rin_core::{
+    MisaRinEngine,
+    core_state::{DEVICE_STYLUS, POINTER_DOWN, POINTER_MOVE, POINTER_UP},
+    document::{apply_filter_pixels, compute_filter_full_preview, filter_fast_preview_dimensions},
+};
+use misa_rin_formats::export::{
+    ExportOptions, apply_edge_softening_argb, apply_edge_softening_rgba, decode_bitmap_image,
+    export_document,
+};
+use misa_rin_protocol::misarin::{CanvasTool, Commands, Engine, FilterKind};
+use std::{
+    fs,
+    time::{Duration, Instant},
+};
+
+fn with_canvas(tag: &str, w: u32, h: u32, run: impl FnOnce(&mut MisaRinEngine)) {
+    let path =
+        std::env::temp_dir().join(format!("misarin-edge-{tag}-{w}-{h}-{}", std::process::id()));
+    fs::create_dir_all(&path).unwrap();
+    {
+        let mut engine = MisaRinEngine::with_user_data_dir(Some(path.clone()));
+        engine
+            .new_canvas_with_options("边缘柔化".into(), i64::from(w), i64::from(h), 0)
+            .unwrap();
+        run(&mut engine);
+    }
+    let _ = fs::remove_dir_all(path);
+}
+
+fn pixels(engine: &MisaRinEngine) -> Vec<u32> {
+    engine
+        .shared_core()
+        .lock()
+        .unwrap()
+        .active_doc()
+        .selected_layer()
+        .unwrap()
+        .pixels
+        .to_vec()
+}
+
+fn draw(
+    brush: &str,
+    w: u32,
+    h: u32,
+    sizes: &[f64],
+    trajectory: impl Fn(usize, f64) -> (f64, f64, f64),
+) -> Vec<u32> {
+    let mut out = Vec::new();
+    with_canvas(brush, w, h, |engine| {
+        engine.select_tool(CanvasTool::Pen).unwrap();
+        engine.select_brush(brush.into()).unwrap();
+        engine.set_primary_color_argb(0xff00_0000).unwrap();
+        engine.set_streamline_strength(0.).unwrap();
+        let shared = engine.shared_core();
+        {
+            let mut core = shared.lock().unwrap();
+            core.prefs.stroke_stabilizer_strength = 0.;
+            core.prefs.simulate_pen_pressure = false;
+            core.active_doc_mut().view_zoom = 1.;
+        }
+        let mut time = 100.;
+        for (j, &size) in sizes.iter().enumerate() {
+            engine.set_pen_size(size).unwrap();
+            let mut core = shared.lock().unwrap();
+            for k in 0..=89 {
+                let t = f64::from(k.min(88)) / 88.;
+                let (x, y, pressure) = trajectory(j, t);
+                let event = match k {
+                    0 => POINTER_DOWN,
+                    89 => POINTER_UP,
+                    _ => POINTER_MOVE,
+                };
+                let pressure = if k == 89 { 0. } else { pressure };
+                let _ = core.handle_pointer_event(
+                    event,
+                    x,
+                    y,
+                    pressure,
+                    0.,
+                    0.,
+                    DEVICE_STYLUS,
+                    0,
+                    time,
+                );
+                time += 4.;
+            }
+            time += 150.;
+        }
+        out = pixels(engine);
+    });
+    out
+}
+
+// Only boundary pixels contribute. A large empty margin must not inflate
+// the apparent quality. Separately compare total integrated stroke opacity.
+fn error(src: &[u32], out: &[u32], reference: &[u32], w: usize) -> (f64, f64) {
+    let mut n = 0;
+    let mut sum = 0u64;
+    let mut mass = 0u64;
+    let mut expected = 0u64;
+    for (i, &p) in src.iter().enumerate() {
+        let (a, b) = (out[i] >> 24, reference[i] >> 24);
+        let x = i % w;
+        let y = i / w;
+        if (1..255).contains(&b)
+            || (y.saturating_sub(1)..=(y + 1).min(src.len() / w - 1)).any(|j| {
+                src[j * w + x.saturating_sub(1)..=j * w + (x + 1).min(w - 1)]
+                    .iter()
+                    .any(|&q| q != p)
+            })
+        {
+            sum += u64::from(a.abs_diff(b));
+            n += 1;
+        }
+        mass += u64::from(a);
+        expected += u64::from(b);
+    }
+    assert!(n > 5000 && expected > 0);
+    (sum as f64 / n as f64, mass as f64 / expected as f64 - 1.)
+}
+
+#[test]
+fn cel_and_extracted_ink_approach_the_original_pencil() {
+    let (w, h) = (392, 348);
+    let sizes = [2., 3., 4., 5., 6., 2.5, 3.5, 7.].repeat(3);
+    let path = |j: usize, t: f64| {
+        let col = (j % 2) as f64;
+        let row = (j / 2) as f64;
+        let x = 9.7 + col * 196. + 174. * t;
+        let y = 16.3 + row * 28. + (t * 5.5 + row * 0.8).sin() * 10. + (t - 0.5) * col * 16.;
+        let pressure = 0.15 + 0.84 * (t * std::f64::consts::PI).sin().sqrt();
+        (x, y, pressure)
+    };
+    let pencil = draw("pencil", w, h, &sizes, path);
+    let cel = draw("cel", w, h, &sizes, path);
+    compare_to_pencil(w, h, pencil, cel);
+}
+
+#[test]
+fn broad_tapers_and_round_caps_use_a_diameter_dependent_transition() {
+    let (w, h) = (637, 624);
+    let sizes = [11., 14., 17., 20., 24., 28., 32., 36., 42., 50.];
+    let path = |j: usize, t: f64| {
+        let x = 35.3 + 565.2 * t;
+        let y = 31.2 + 62.4 * j as f64 + (t * 6.9 - 0.8).sin() * 5.9;
+        let pressure = if j % 2 == 0 {
+            1.
+        } else {
+            0.13 + 0.87 * (t * std::f64::consts::PI).sin().sqrt()
+        };
+        (x, y, pressure)
+    };
+    let pencil = draw("pencil", w, h, &sizes, path);
+    let cel = draw("cel", w, h, &sizes, path);
+    compare_to_pencil(w, h, pencil, cel);
+}
+
+fn compare_to_pencil(w: u32, h: u32, pencil: Vec<u32>, cel: Vec<u32>) {
+    assert!(cel.iter().all(|&c| matches!(c >> 24, 0 | 255)));
+    assert!(pencil.iter().any(|&c| (1..255).contains(&(c >> 24))));
+    let mut doc = misa_rin_core::document::LiveDocument::new("提取线稿", w, h, 0);
+    let extract = doc
+        .begin_filter_session(FilterKind::ScanPaperDrawing)
+        .unwrap();
+    let white: Vec<_> = pencil
+        .iter()
+        .map(|&c| 0xff00_0000 | (255 - (c >> 24)) * 0x10101)
+        .collect();
+    let scanned = apply_filter_pixels(&white, w, h, &extract);
+    let transparent = apply_filter_pixels(&pencil, w, h, &extract);
+    assert_ne!(scanned, transparent);
+    doc.cancel_filter();
+    let session = doc.begin_filter_session(FilterKind::EdgeSoftening).unwrap();
+    assert_eq!(session.edge_softening_level, 1);
+    assert_eq!(apply_filter_pixels(&pencil, w, h, &session), pencil);
+    for (name, src) in [("cel", cel), ("scan", scanned), ("alpha", transparent)] {
+        let out = apply_filter_pixels(&src, w, h, &session);
+        let twice = apply_filter_pixels(&out, w, h, &session);
+        let repeat = twice.iter().zip(&out).filter(|(p, q)| p != q).count();
+        assert_eq!(repeat, 0, "{name} changed on second pass");
+        let (before, _) = error(&src, &src, &pencil, w as usize);
+        let (after, mass) = error(&src, &out, &pencil, w as usize);
+        eprintln!("{name} MAE {before:.3} -> {after:.3}, mass {mass:+.4}");
+        assert!(
+            after < before * 0.62 && mass.abs() < 0.15,
+            "{name} MAE {after:.2} mass {mass:+.4}"
+        );
+    }
+}
+
+#[test]
+fn preview_selection_commit_and_export_use_identical_native_pixels() {
+    let (w, h) = (973, 467);
+    with_canvas("filter", w, h, |engine| {
+        let (original, project) = {
+            let core = engine.shared_core();
+            let mut guard = core.lock().unwrap();
+            let doc = guard.active_doc_mut();
+            let index = doc.selected_layer_index().unwrap();
+            for (i, p) in doc.layers[index].pixels_mut().iter_mut().enumerate() {
+                let x = i as u32 % w;
+                let y = i as u32 / w;
+                if y.abs_diff(8 + x * 3 / 7) <= 2 {
+                    *p = 0xff1b_4791;
+                }
+            }
+            doc.mark_changed(true);
+            (doc.layers[index].pixels.to_vec(), doc.to_project_document())
+        };
+        engine.wake();
+        engine.begin_filter(FilterKind::EdgeSoftening).unwrap();
+        let mut session = engine.state().filter_session.clone();
+        assert_eq!(session.edge_softening_level, 1);
+        assert!(filter_fast_preview_dimensions(w, h, &session).is_none());
+        session.edge_softening_level = 2;
+        assert!(filter_fast_preview_dimensions(w, h, &session).is_some());
+        session.edge_softening_level = 1;
+        let expected = apply_filter_pixels(&original, w, h, &session);
+        assert_ne!(expected, original);
+        let start = Instant::now();
+        while engine.state().filter_session.is_preview_pending {
+            engine.wake();
+            assert!(start.elapsed() < Duration::from_secs(10));
+            std::thread::yield_now();
+        }
+        assert_eq!(pixels(engine), expected);
+        engine.cancel_filter().unwrap();
+        assert_eq!(pixels(engine), original);
+        engine.begin_filter(FilterKind::EdgeSoftening).unwrap();
+        engine.set_filter_params(0., 0., 0., 0).unwrap();
+        assert_eq!(pixels(engine), original);
+        engine.set_filter_params(0., 0., 0., 1).unwrap();
+        engine.commit_filter().unwrap();
+        assert_eq!(pixels(engine), expected);
+        engine.undo().unwrap();
+        assert_eq!(pixels(engine), original);
+        engine.redo().unwrap();
+        assert_eq!(pixels(engine), expected);
+
+        let mask: Vec<_> = (0..w * h)
+            .map(|i| if (i % w) < w / 2 { 255 } else { 0 })
+            .collect();
+        let (selected, _) =
+            compute_filter_full_preview(&original, w, h, &session, None, Some(&mask));
+        for i in 0..mask.len() {
+            assert_eq!(
+                selected[i],
+                if mask[i] == 0 {
+                    original[i]
+                } else {
+                    expected[i]
+                }
+            );
+        }
+        let defaults = ExportOptions::default();
+        assert!(!defaults.edge_softening_enabled);
+        assert_eq!(defaults.edge_softening_level, 1);
+        assert_eq!(
+            apply_edge_softening_argb(original.clone(), w, h, 1),
+            expected
+        );
+        let rgba = |p: &[u32]| {
+            p.iter()
+                .flat_map(|p| p.rotate_left(8).to_be_bytes())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            apply_edge_softening_rgba(&rgba(&original), w, h, 1),
+            rgba(&expected)
+        );
+        for (enabled, target) in [(false, &original), (true, &expected)] {
+            let options = ExportOptions {
+                edge_softening_enabled: enabled,
+                ..Default::default()
+            };
+            let png = export_document(&project, &options).unwrap();
+            let decoded = decode_bitmap_image(&png).unwrap();
+            assert_eq!((decoded.width, decoded.height), (w, h));
+            assert!(
+                decoded.rgba == rgba(target),
+                "PNG mismatch, enabled={enabled}"
+            );
+        }
+    });
+}

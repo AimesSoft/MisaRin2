@@ -1088,7 +1088,7 @@ pub fn micro_status_bar(app: misarin::Client, #[session] draft: StudioDraft) -> 
     ui! {
         Stack(variant: status_strip, height: 26) {
             Row(gap: 10, padding_x: 10, padding_y: 0, height: 26, align: center) {
-                ScrollView(axis: horizontal, indicators: hidden, wheel: cross) {
+                ScrollView(axis: horizontal, indicators: hidden, wheel: cross, drag_scroll: true, clip: true) {
                     Row(gap: 10, height: 26, align: center) {
                         Text(
                             content: tr! {

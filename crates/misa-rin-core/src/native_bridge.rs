@@ -2127,6 +2127,36 @@ pub extern "C" fn misarin_bridge_live_brush_cursor_diameter() -> f32 {
     live_brush_cursor_diameter()
 }
 
+/// Read the active foreground (primary) color as ARGB (`0xAARRGGBB`) without mutating state.
+/// Returns `0xFF00_0000` (opaque black) when no engine is registered.
+#[unsafe(no_mangle)]
+pub extern "C" fn misarin_bridge_primary_color_argb() -> u32 {
+    let Some(core_arc) = active_core() else {
+        return 0xFF00_0000;
+    };
+    let guard = core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
+    guard.prefs.primary_color
+}
+
+/// Read-only preview of the eyedropper color at canvas coordinates `(x, y)` honoring the current
+/// `eyedropper_ignore_layer_effects` setting. Returns `0` when out of bounds or transparent;
+/// never mutates primary color, eraser mode, or undo history.
+#[unsafe(no_mangle)]
+pub extern "C" fn misarin_bridge_peek_eyedropper_color(x: f64, y: f64) -> u32 {
+    if !x.is_finite() || !y.is_finite() {
+        return 0;
+    }
+    let Some(core_arc) = active_core() else {
+        return 0;
+    };
+    let guard = core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
+    let ix = x.round() as i32;
+    let iy = y.round() as i32;
+    guard
+        .active_doc()
+        .sample_eyedropper_argb(ix, iy, guard.prefs.eyedropper_ignore_layer_effects)
+}
+
 /// Mark the active document's presenter dirty state as requiring a full-canvas upload
 /// (e.g., after Direct3D device loss or when a new canvas surface mounts).
 /// Returns `1` on success, `0` when no engine is registered.

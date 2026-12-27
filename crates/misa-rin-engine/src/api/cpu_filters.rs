@@ -1,4 +1,4 @@
-use crate::cpu_filters::{cpu_filters_apply_antialias, cpu_filters_apply_filter_rgba};
+use crate::cpu_filters::{antialias, cpu_filters_apply_filter_rgba, Antialias};
 
 pub struct CpuFiltersResult {
     pub ok: bool,
@@ -17,18 +17,21 @@ pub fn cpu_filters_apply_antialias_rgba(
     level: u32,
     preview_only: bool,
 ) -> CpuFiltersResult {
-    let mut pixels = pixels;
-    let ok = cpu_filters_apply_antialias(
-        pixels.as_mut_ptr(),
-        pixels.len() as u64,
-        width,
-        height,
-        level,
-        if preview_only { 1 } else { 0 },
-    );
+    let result = antialias(&pixels, width, height, level, preview_only);
     CpuFiltersResult {
-        ok: ok != 0,
-        pixels,
+        ok: !matches!(result, Antialias::Unchanged),
+        pixels: match result {
+            Antialias::Rendered(image) => image,
+            _ => pixels,
+        },
+    }
+}
+
+/// Apply edge softening to an immutable layer without staging a mutable copy.
+pub fn antialias_argb(pixels: &[u32], width: u32, height: u32, level: u32) -> Vec<u32> {
+    match antialias(pixels, width, height, level, false) {
+        Antialias::Rendered(image) => image,
+        _ => pixels.to_vec(),
     }
 }
 

@@ -803,6 +803,35 @@ pub fn tool_options_bar_inner(
                             CanvasTool::Eyedropper => {
                                 Row(gap: 8, align: center) {
                                     Text(content: app.color.primary_hex, style: code, lines: 1)
+                                    Tooltip(
+                                        content: tr! {
+                                            "zh-Hans" => "无视图层效果",
+                                            "zh-Hant" => "無視圖層效果",
+                                            "en" => "Ignore Layer Effects",
+                                            "ja" => "レイヤー効果を無視",
+                                            "ko" => "레이어 효과 무시",
+                                        },
+                                        detail: tr! {
+                                            "zh-Hans" => "开启后直接吸取图层原始颜色，忽略正片叠底等混合模式、不透明度与剪贴蒙版叠加效果。",
+                                            "zh-Hant" => "開啟後直接吸取圖層原始顏色，忽略色彩增值等混合模式、不透明度與剪裁遮色片疊加效果。",
+                                            "en" => "Sample raw layer pixels directly, ignoring blend modes (such as Multiply), layer opacity, and clipping masks.",
+                                            "ja" => "オンにすると乗算などの合成モード・不透明度・クリッピングマスクを無視してレイヤー本来の色を採取します。",
+                                            "ko" => "켜면 곱하기 등의 혼합 모드, 불투명도, 클리핑 마스크를 무시하고 레이어의 원본 색상을 추출합니다.",
+                                        },
+                                    ) {
+                                        Switch(
+                                            id: eye_ignore_fx,
+                                            label: tr! {
+                                                "zh-Hans" => "无视图层效果",
+                                                "zh-Hant" => "無視圖層效果",
+                                                "en" => "Ignore Layer Effects",
+                                                "ja" => "レイヤー効果を無視",
+                                                "ko" => "레이어 효과 무시",
+                                            },
+                                            checked: app.tools.eyedropper_ignore_layer_effects,
+                                            style: checkbox,
+                                        ) => app.set_eyedropper_ignore_layer_effects(app.tools.eyedropper_ignore_layer_effects)
+                                    }
                                 }
                             }
                             CanvasTool::Hand => {

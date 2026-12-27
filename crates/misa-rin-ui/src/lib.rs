@@ -1260,6 +1260,14 @@ pub fn app(
                         pick: draft.open_file,
                         files: ".rin .psd .sai2 picture .svg .gpl .ase .aseprite",
                     ) => draft.open_pick_trigger.add(1)
+                    if app.features.photos_export {
+                        CommandItem(
+                            id: mb_open_photo,
+                            label: tr! { "zh-Hans" => "从相册打开…", "zh-Hant" => "從相簿開啟…", "en" => "Open from Photos…", "ja" => "写真から開く…", "ko" => "사진에서 열기…" },
+                            pick: draft.open_file,
+                            files: "photo",
+                        ) => draft.open_pick_trigger.add(1)
+                    }
                     CommandItem(
                         id: mb_recent,
                         label: tr! { "zh-Hans" => "最近项目…", "zh-Hant" => "最近專案…", "en" => "Recent Projects…", "ja" => "最近使った項目…", "ko" => "최근 프로젝트…" },

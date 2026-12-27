@@ -1346,6 +1346,7 @@ pub mod misarin {
         pub stylus_pressure_enabled: bool,
         pub stylus_pressure_curve: f64,
         pub brush_cursor_follows_pressure: bool,
+        pub eyedropper_ignore_layer_effects: bool,
         pub touch_drawing_enabled: bool,
         pub block_ui_touch_while_drawing: bool,
         pub simulate_pressure: bool,
@@ -2761,6 +2762,7 @@ pub mod misarin {
         pub palette_area: bool,
         pub favorite_brushes_area: bool,
         pub plugins: bool,
+        pub photos_export: bool,
     }
 
     #[value]
@@ -2830,17 +2832,23 @@ pub mod misarin {
         pub use_system_dynamic_color: bool,
         pub dark_tone: DarkThemeTone,
         pub dark_brightness: f64,
+        pub dark_brightness_track_pos: f64,
+        pub pressure_gamma_track_pos: f64,
         pub canvas_filter_mode: CanvasFilterMode,
         pub canvas_filter_mode_code: i64,
         #[content]
         pub runtime_palette_json: String,
         pub history_limit: i64,
+        pub history_limit_track_pos: f64,
         pub autosave_cleanup_threshold_mb: i64,
+        pub autosave_threshold_track_pos: f64,
         pub autosave_total_bytes: i64,
         #[content]
         pub autosave_usage_label: String,
         pub default_new_width: i64,
+        pub default_new_width_track_pos: f64,
         pub default_new_height: i64,
+        pub default_new_height_track_pos: f64,
         pub default_new_bg_argb: i64,
         pub stylus_diagnostics_log: Vec<String>,
         pub stylus_diagnostics_rows: Vec<StylusDiagRow>,
@@ -3900,6 +3908,11 @@ pub mod misarin {
         /// brush diameter during a stroke (off keeps the fixed maximum diameter).
         #[idempotent]
         fn set_brush_cursor_follows_pressure(&mut self, enabled: bool) -> Result<(), CommandError>;
+        /// Toggle whether the eyedropper samples raw layer pixels ignoring blend modes,
+        /// layer opacity, and clipping masks.
+        #[idempotent]
+        fn set_eyedropper_ignore_layer_effects(&mut self, enabled: bool)
+        -> Result<(), CommandError>;
         /// Set whether layer move crops pixels pushed outside canvas bounds.
         #[idempotent]
         fn set_layer_adjust_crop_outside(&mut self, crop: bool) -> Result<(), CommandError>;
@@ -4786,6 +4799,8 @@ pub mod misarin {
         ) -> Result<(), CommandError>;
         /// Export artwork as PNG, WebP (lossy/lossless + 0–9 softening), or vectorized SVG.
         fn export_artwork(&mut self, output_path: String) -> Result<(), CommandError>;
+        /// Export artwork directly into the device photo library (iOS / Android).
+        fn export_artwork_to_photos(&mut self) -> Result<(), CommandError>;
         /// Export active document as multi-layer `.psd` (8BPS).
         fn export_psd(&mut self, output_path: String) -> Result<(), CommandError>;
         /// Export active document as `.sai2`.
@@ -4827,7 +4842,12 @@ pub mod misarin {
         #[idempotent]
         fn set_history_limit(&mut self, limit: i64) -> Result<(), CommandError>;
         #[idempotent]
+        fn set_history_limit_track_pos(&mut self, pos: f64) -> Result<(), CommandError>;
+        #[idempotent]
         fn set_autosave_cleanup_threshold(&mut self, threshold_mb: i64)
+        -> Result<(), CommandError>;
+        #[idempotent]
+        fn set_autosave_cleanup_threshold_track_pos(&mut self, pos: f64)
         -> Result<(), CommandError>;
         #[idempotent]
         fn set_default_new_canvas(
@@ -4836,6 +4856,10 @@ pub mod misarin {
             height: i64,
             bg_argb: i64,
         ) -> Result<(), CommandError>;
+        #[idempotent]
+        fn set_default_new_width_track_pos(&mut self, pos: f64) -> Result<(), CommandError>;
+        #[idempotent]
+        fn set_default_new_height_track_pos(&mut self, pos: f64) -> Result<(), CommandError>;
         fn clear_stylus_diagnostics(&mut self) -> Result<(), CommandError>;
         /// Append a non-empty stylus diagnostic event entry (capped at 64 entries with length truncation).
         fn append_stylus_diagnostic(&mut self, entry: String) -> Result<(), CommandError>;

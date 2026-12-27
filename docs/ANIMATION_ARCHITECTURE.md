@@ -16,7 +16,7 @@
 | 扫描纸稿清理 | TraceMan | **提取线稿**（去背并保留黑/红/蓝/绿四色线）+ **二值化** + 动作批处理 |
 | 二值赛璐璐作画 | Stylos | 无抗锯齿 `cel` 笔刷 + 红/蓝/绿赛璐璐色线预设 + 64×64 分块零拷贝 Undo/Redo |
 | 赛璐璐上色与查漏 | PaintMan | 油漆桶 **闭合间隙（0–64px）+ 吞并色线（all/red/green/blue）** + **去除漏色** + **线条收窄 / 填色扩展** |
-| 后期抗锯齿 | CoreRETAS / OLM Smoother | **边缘柔化（0–9 级双阶段边缘感知）** + **导出前二次边缘柔化** |
+| 后期抗锯齿 | CoreRETAS / OLM Smoother | [边缘柔化](EDGE_SOFTENING.md)默认 1 档按铅笔笔尖重建硬边覆盖率。导出前可选用同一算法。 |
 | 多端生产环境 | 仅老旧 32 位 Win/macOS | 桌面全平台（macOS / Windows / Linux）+ **iPadOS 多窗口与原生菜单栏** + **Web WASM 端 Apple Pencil 压感** |
 
 ### 1.2 解决的核心行业痛点

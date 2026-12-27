@@ -665,7 +665,7 @@ impl Default for AppPreferences {
             selection_pen_pressure_enabled: true,
             brush_cursor_follows_pressure: true,
             eyedropper_ignore_layer_effects: false,
-            bucket_antialias_level: 0,
+            bucket_antialias_level: 2,
             show_fps_overlay: false,
             pixel_grid_visible: false,
             auto_save_cleanup_threshold_mb: DEFAULT_AUTOSAVE_CLEANUP_THRESHOLD_MB,

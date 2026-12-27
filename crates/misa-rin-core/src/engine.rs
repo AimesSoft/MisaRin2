@@ -367,7 +367,8 @@ impl ViewportFingerprint {
             | (u8::from(doc.black_white_preview) << 2)
             | (u8::from(core.has_active_overlay()) << 3)
             | (u8::from(core.is_spraying()) << 4)
-            | (u8::from(core.prefs.show_fps_overlay) << 5);
+            | (u8::from(core.prefs.show_fps_overlay) << 5)
+            | (u8::from(doc.tile_preview) << 6);
         Self {
             doc_width: doc.width,
             doc_height: doc.height,

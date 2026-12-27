@@ -965,11 +965,14 @@ struct GpuCanvasCache {
     rev: u64,
     checked: bool,
     opaque: bool,
-    levels: Vec<Option<Arc<gpui::RenderImage>>>,
+    /// Upper bound learned when the GPU atlas rejects an oversized texture;
+    /// dimensions `>= rejected_max_dim` fall back directly to tiled CPU output.
+    rejected_max_dim: Option<u32>,
+    levels: [Option<Arc<gpui::RenderImage>>; MAX_MIP_LEVEL + 1],
 }
 
-fn choose_gpu_mip_level(tier: u8, effective_scale: f64) -> usize {
-    if tier == 0 {
+fn choose_gpu_mip_level(tier: u8, effective_scale: f64, width: u32, height: u32) -> usize {
+    if tier == 0 || width < 2 || height < 2 {
         return 0;
     }
     if tier == 2 && effective_scale > 0.0 && effective_scale < 1.0 {
@@ -1092,9 +1095,55 @@ impl ViewportCompositor {
         }
     }
 
+    fn drop_gpu_levels(&mut self, window: &mut gpui::Window) {
+        for slot in &mut self.gpu.levels {
+            if let Some(image) = slot.take() {
+                let _ = window.drop_image(image);
+            }
+        }
+    }
+
+    /// Record a GPU atlas allocation failure for `dim` and release cached GPU
+    /// textures so subsequent frames fall back cleanly to tiled CPU output.
+    pub(super) fn mark_gpu_upload_failed(&mut self, dim: u32, window: &mut gpui::Window) {
+        self.drop_gpu_levels(window);
+        self.gpu.opaque = false;
+        self.gpu.rejected_max_dim = Some(match self.gpu.rejected_max_dim {
+            Some(prev) => prev.min(dim),
+            None => dim,
+        });
+    }
+
+    fn viewport_base_key(
+        source: &SourceCanvasCache,
+        p: &CompositeParams,
+    ) -> Option<ViewportBaseKey> {
+        if p.paint_w < 1.0 || p.paint_h < 1.0 {
+            return None;
+        }
+        let (out_w, out_h) = composite_output_dimensions(p.paint_w, p.paint_h, p.scale_factor);
+        let z = p.zoom.max(0.05);
+        Some(ViewportBaseKey {
+            out_w,
+            out_h,
+            paint_w_bits: p.paint_w.to_bits(),
+            paint_h_bits: p.paint_h.to_bits(),
+            canvas_w: p.canvas_w.max(1),
+            canvas_h: p.canvas_h.max(1),
+            has_pixels: source.has_pixels,
+            zoom_bits: z.to_bits(),
+            rot_bits: p.rotation_deg.to_bits(),
+            show_pixel_grid: p.show_pixel_grid,
+            filter_mode: p.filter_mode,
+            is_dark: p.is_dark,
+            backdrop_rgb: p.backdrop_rgb,
+            paper_border_rgb: p.paper_border_rgb,
+        })
+    }
+
     /// Build a full-quality canvas frame. Opaque, unrotated, non-grid views use
-    /// cached source-space mip textures drawn by the GPU (zoom/pan only changes
-    /// sprite bounds). Other views fall back to the tiled CPU compositor.
+    /// lazily cached source-space mip textures drawn by the GPU (zoom/pan only
+    /// changes sprite bounds). Other views fall back to the tiled CPU compositor.
     pub(super) fn render_frame(
         &mut self,
         source: &mut SourceCanvasCache,
@@ -1103,8 +1152,25 @@ impl ViewportCompositor {
         window: &mut gpui::Window,
     ) -> CanvasFrame {
         let dirty = source.take_dirty();
+        let max_dim = p
+            .canvas_w
+            .max(p.canvas_h)
+            .max(source.width.max(source.height));
+        let under_rejected_limit = self
+            .gpu
+            .rejected_max_dim
+            .is_none_or(|limit| max_dim < limit);
+        // When warm CPU tiles already exist for the exact same view (e.g.
+        // pointer-up right after a brush stroke or live filter preview at fixed
+        // zoom), incrementally update only the dirty tiles instead of scanning
+        // and uploading the full canvas only to drop the warm CPU tile cache.
+        let keep_warm_cpu_tiles = dirty.is_some()
+            && !self.tiles.is_empty()
+            && Self::viewport_base_key(source, p) == self.base_key;
         let large_enough = p.paint_w >= 1.0 && p.paint_h >= 1.0;
         let gpu_eligible = allow_gpu
+            && !keep_warm_cpu_tiles
+            && under_rejected_limit
             && large_enough
             && p.rotation_deg.abs() < 1e-6
             && !(p.show_pixel_grid && p.zoom.max(0.05) >= 4.0)
@@ -1150,11 +1216,7 @@ impl ViewportCompositor {
         let rev = source.last_pixel_rev;
         let dims_changed = self.gpu.width != source.width || self.gpu.height != source.height;
         if !self.gpu.checked || self.gpu.rev != rev || dims_changed {
-            for old in self.gpu.levels.drain(..) {
-                if let Some(image) = old {
-                    let _ = window.drop_image(image);
-                }
-            }
+            self.drop_gpu_levels(window);
             self.gpu.width = source.width;
             self.gpu.height = source.height;
             self.gpu.rev = rev;
@@ -1164,32 +1226,32 @@ impl ViewportCompositor {
             if !opaque {
                 return None;
             }
-            for level in 0..=MAX_MIP_LEVEL {
-                let built = if level == 0 {
-                    Some((source.width, source.height, source.bgra_premul.clone()))
-                } else {
-                    source
-                        .ensure_mip_level(level)
-                        .map(|(w, h, bytes)| (w, h, bytes.to_vec()))
-                };
-                let Some((w, h, bytes)) = built else {
-                    self.gpu.opaque = false;
-                    self.gpu.levels.clear();
-                    return None;
-                };
-                let Some(image) = bern_gpui::bgra_render_image(w, h, bytes) else {
-                    self.gpu.opaque = false;
-                    self.gpu.levels.clear();
-                    return None;
-                };
-                self.gpu.levels.push(Some(image));
-            }
         }
         if !self.gpu.opaque {
             return None;
         }
-        let level = choose_gpu_mip_level(tier, effective_scale);
-        let image = self.gpu.levels.get(level)?.clone()?;
+        let level = choose_gpu_mip_level(tier, effective_scale, source.width, source.height);
+        if self.gpu.levels[level].is_none() {
+            let built = if level == 0 {
+                Some((source.width, source.height, source.bgra_premul.clone()))
+            } else {
+                source
+                    .ensure_mip_level(level)
+                    .map(|(w, h, bytes)| (w, h, bytes.to_vec()))
+            };
+            let Some((w, h, bytes)) = built else {
+                self.drop_gpu_levels(window);
+                self.gpu.opaque = false;
+                return None;
+            };
+            let Some(image) = bern_gpui::bgra_render_image(w, h, bytes) else {
+                self.drop_gpu_levels(window);
+                self.gpu.opaque = false;
+                return None;
+            };
+            self.gpu.levels[level] = Some(image);
+        }
+        let image = self.gpu.levels[level].clone()?;
         let nearest = tier == 0;
         let z = p.zoom.max(0.05);
         let w = p.canvas_w as f64 * z;

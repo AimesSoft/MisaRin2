@@ -202,7 +202,7 @@ fn paint_gpu_rect(
     window.paint_quad(gpui::fill(bounds, color));
 }
 
-fn paint_gpu_frame(frame: GpuFrame, paint_bounds: Bounds<Pixels>, window: &mut Window) {
+fn paint_gpu_frame(frame: GpuFrame, paint_bounds: Bounds<Pixels>, window: &mut Window) -> bool {
     let GpuFrame {
         image,
         nearest,
@@ -245,7 +245,7 @@ fn paint_gpu_frame(frame: GpuFrame, paint_bounds: Bounds<Pixels>, window: &mut W
         point(origin.x + px(x), origin.y + px(y)),
         size(px(w), px(h)),
     );
-    let _ = if nearest {
+    let painted = if nearest {
         window.paint_image_nearest(
             image_bounds,
             image_bounds,
@@ -264,6 +264,9 @@ fn paint_gpu_frame(frame: GpuFrame, paint_bounds: Bounds<Pixels>, window: &mut W
             false,
         )
     };
+    if painted.is_err() {
+        return false;
+    }
 
     let border_color = packed_rgb_color(paper_border_rgb);
     paint_gpu_rect(window, origin, x - 0.5, y - 0.5, 1.0, h + 1.0, border_color);
@@ -286,6 +289,7 @@ fn paint_gpu_frame(frame: GpuFrame, paint_bounds: Bounds<Pixels>, window: &mut W
         1.0,
         border_color,
     );
+    true
 }
 
 const CARET_BLINK_INTERVAL: Duration = Duration::from_millis(530);
@@ -1812,6 +1816,7 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
             let window_active = window.is_window_active();
             let (
                 canvas_frame,
+                frame_params,
                 resolved_cursor,
                 schedule_ants,
                 schedule_caret,
@@ -1867,6 +1872,7 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                 let request_raf = st.frame_chain_requested(spraying);
                 (
                     frame,
+                    params,
                     cursor,
                     ants_active,
                     needs_caret_blink,
@@ -1924,7 +1930,38 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                         }
                     }
                     CanvasFrame::Gpu(frame) => {
-                        paint_gpu_frame(frame, paint_bounds, window);
+                        if !paint_gpu_frame(frame, paint_bounds, window) {
+                            let fallback_tiles = {
+                                let mut st = state_paint.borrow_mut();
+                                let failed_dim = frame_params
+                                    .canvas_w
+                                    .max(frame_params.canvas_h)
+                                    .max(st.source.width.max(st.source.height));
+                                let CanvasState {
+                                    ref mut source,
+                                    ref mut compositor,
+                                    ..
+                                } = *st;
+                                compositor.mark_gpu_upload_failed(failed_dim, window);
+                                compositor.ensure_tiles(source, &frame_params, window)
+                            };
+                            for tile in fallback_tiles {
+                                let tile_origin = point(
+                                    paint_bounds.origin.x + px(tile.x),
+                                    paint_bounds.origin.y + px(tile.y),
+                                );
+                                let tile_bounds =
+                                    Bounds::new(tile_origin, size(px(tile.w), px(tile.h)));
+                                let _ = window.paint_image(
+                                    tile_bounds,
+                                    tile_bounds,
+                                    Corners::default(),
+                                    tile.image,
+                                    0,
+                                    false,
+                                );
+                            }
+                        }
                     }
                 },
             );
@@ -2076,7 +2113,6 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                     let pointer = PointerDetails::from_window(window);
                     let (lx, ly) = local_pos(bounds, event.position);
                     let mut st = state.borrow_mut();
-                    st.note_pointer_entered_window();
                     st.note_pointer_input();
                     st.modifiers = modifiers_to_core_bits(event.modifiers);
 
@@ -2164,7 +2200,12 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                         if st.text_multiclick_active {
                             return;
                         }
-                        st.hover_view_pos = Some((lx, ly));
+                        if (0.0..vw).contains(&lx) && (0.0..vh).contains(&ly) {
+                            st.note_pointer_entered_window();
+                            st.hover_view_pos = Some((lx, ly));
+                        } else {
+                            st.hover_view_pos = None;
+                        }
                         if st.view_panning {
                             let dx = lx - st.last_drag_x;
                             let dy = ly - st.last_drag_y;
@@ -2244,6 +2285,7 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
 
                     // Hover path (occlusion-aware via root hitbox)
                     if hitbox.is_hovered(window) {
+                        st.note_pointer_entered_window();
                         st.hover_view_pos = hover_pos_in_paint_area(lx, ly, vw, vh);
                         let (cx_pos, cy_pos) = st.view_to_canvas(lx, ly, vw, vh);
                         st.hover_canvas_pos = st.hover_view_pos.map(|_| (cx_pos, cy_pos));
@@ -2467,6 +2509,7 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                     ) {
                         {
                             let mut st = state.borrow_mut();
+                            st.note_pointer_entered_window();
                             st.hover_view_pos = hover_pos_in_paint_area(lx, ly, vw, vh);
                             st.sync_viewport_if_dirty(true);
                         }

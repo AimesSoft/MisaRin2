@@ -654,7 +654,7 @@ pub fn tool_options_bar_inner(
                 Divider
 
                 // Center zone: tool-specific precision controls (all 18 tools)
-                ScrollView(axis: horizontal, indicators: mouse, wheel: cross, drag_scroll: true) {
+                ScrollView(axis: horizontal, indicators: mouse, wheel: cross, drag_scroll: true, clip: true) {
                     Row(gap: 8, height: 34, align: center) {
                         match app.canvas_controls.active_tool {
                             CanvasTool::Pen => {

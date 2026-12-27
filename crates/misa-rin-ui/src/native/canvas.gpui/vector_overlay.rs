@@ -5,6 +5,7 @@ use bern_gpui::gpui::{
     PathBuilder, PathStyle, Pixels, Point, Rgba, StrokeOptions, Window, fill, point, px, size,
 };
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 #[inline]
 fn rgba(r: f32, g: f32, b: f32, a: f32) -> Hsla {
@@ -1762,6 +1763,28 @@ pub(super) struct RulerCacheKey {
     mirror_preview: bool,
 }
 
+impl RulerCacheKey {
+    fn same_static(&self, other: &Self) -> bool {
+        self.top_w == other.top_w
+            && self.top_h == other.top_h
+            && self.left_w == other.left_w
+            && self.left_h == other.left_h
+            && self.scale_bits == other.scale_bits
+            && self.vw_bits == other.vw_bits
+            && self.vh_bits == other.vh_bits
+            && self.canvas_w == other.canvas_w
+            && self.canvas_h == other.canvas_h
+            && self.chrome == other.chrome
+            && self.is_dark == other.is_dark
+            && self.mirror_preview == other.mirror_preview
+    }
+}
+
+/// During continuous zoom/pan the ruler strips are rebuilt at most this often;
+/// intermediate frames keep the previous strip and request another frame so
+/// the final ruler catches up promptly after the gesture ends.
+const RULER_REBUILD_MIN_INTERVAL: Duration = Duration::from_millis(50);
+
 fn build_ruler_images(
     st: &CanvasState,
     vw: f64,
@@ -1956,18 +1979,31 @@ pub(super) fn paint_rulers(
         is_dark: st.is_dark,
         mirror_preview: st.mirror_preview,
     };
-    if st.ruler_cache_key != Some(key)
-        || st.ruler_top_image.is_none()
-        || st.ruler_left_image.is_none()
-    {
-        let (top_image, left_image) = build_ruler_images(st, vw, vh, scale);
-        if let Some(old) = st.ruler_top_image.replace(top_image) {
-            let _ = window.drop_image(old);
+    let images_missing = st.ruler_top_image.is_none() || st.ruler_left_image.is_none();
+    if st.ruler_cache_key != Some(key) || images_missing {
+        let static_changed = match st.ruler_cache_key {
+            Some(prev) => !prev.same_static(&key),
+            None => true,
+        };
+        let now = Instant::now();
+        let throttled = !images_missing
+            && !static_changed
+            && st
+                .ruler_last_build
+                .is_some_and(|last| now.duration_since(last) < RULER_REBUILD_MIN_INTERVAL);
+        if throttled {
+            st.request_tracked_animation_frame(window);
+        } else {
+            let (top_image, left_image) = build_ruler_images(st, vw, vh, scale);
+            if let Some(old) = st.ruler_top_image.replace(top_image) {
+                let _ = window.drop_image(old);
+            }
+            if let Some(old) = st.ruler_left_image.replace(left_image) {
+                let _ = window.drop_image(old);
+            }
+            st.ruler_cache_key = Some(key);
+            st.ruler_last_build = Some(now);
         }
-        if let Some(old) = st.ruler_left_image.replace(left_image) {
-            let _ = window.drop_image(old);
-        }
-        st.ruler_cache_key = Some(key);
     }
 
     let top_bounds = Bounds::new(origin, size(px(vw as f32), px(RULER_SIZE as f32)));

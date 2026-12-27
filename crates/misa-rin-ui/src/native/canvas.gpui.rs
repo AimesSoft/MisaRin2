@@ -36,7 +36,7 @@ mod overlay_model;
 #[path = "canvas.gpui/vector_overlay.rs"]
 mod vector_overlay;
 
-use compositor::{CompositeParams, SourceCanvasCache, ViewportCompositor};
+use compositor::{CanvasFrame, CompositeParams, GpuFrame, SourceCanvasCache, ViewportCompositor};
 use overlay_model::OverlayData;
 
 pub(self) const RULER_SIZE: f64 = 18.0;
@@ -164,14 +164,133 @@ fn mix_rgb(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
     ]
 }
 
+fn packed_rgb_color(rgb: u32) -> gpui::Hsla {
+    let channel = |shift: u32| ((rgb >> shift) & 0xFF) as f32 / 255.0;
+    gpui::Rgba {
+        r: channel(16),
+        g: channel(8),
+        b: channel(0),
+        a: 1.0,
+    }
+    .into()
+}
+
+fn scale_rgb_shifts(rgb: u32, keep1: u32, keep2: u32) -> u32 {
+    let scale = |shift: u32| {
+        let c = (rgb >> shift) & 0xFF;
+        ((c * keep1) >> 8) * keep2 >> 8
+    };
+    (scale(16) << 16) | (scale(8) << 8) | scale(0)
+}
+
+fn paint_gpu_rect(
+    window: &mut Window,
+    origin: gpui::Point<Pixels>,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    color: gpui::Hsla,
+) {
+    if w <= 0.0 || h <= 0.0 {
+        return;
+    }
+    let bounds = Bounds::new(
+        point(origin.x + px(x), origin.y + px(y)),
+        size(px(w), px(h)),
+    );
+    window.paint_quad(gpui::fill(bounds, color));
+}
+
+fn paint_gpu_frame(frame: GpuFrame, paint_bounds: Bounds<Pixels>, window: &mut Window) {
+    let GpuFrame {
+        image,
+        nearest,
+        x,
+        y,
+        w,
+        h,
+        backdrop_rgb,
+        paper_border_rgb,
+        is_dark,
+    } = frame;
+    let origin = paint_bounds.origin;
+    window.paint_quad(gpui::fill(paint_bounds, packed_rgb_color(backdrop_rgb)));
+
+    // Two-step paper shadow, matching the CPU compositor's constants.
+    let keep1 = if is_dark { 199 } else { 240 };
+    let keep2 = if is_dark { 168 } else { 230 };
+    let shadow1 = scale_rgb_shifts(backdrop_rgb, keep1, 256);
+    let shadow2 = scale_rgb_shifts(backdrop_rgb, keep1, keep2);
+    paint_gpu_rect(
+        window,
+        origin,
+        x - 4.0,
+        y - 4.0 + 2.5,
+        w + 8.0,
+        h + 8.0,
+        packed_rgb_color(shadow1),
+    );
+    paint_gpu_rect(
+        window,
+        origin,
+        x - 1.5,
+        y - 1.5 + 1.25,
+        w + 3.0,
+        h + 3.0,
+        packed_rgb_color(shadow2),
+    );
+
+    let image_bounds = Bounds::new(
+        point(origin.x + px(x), origin.y + px(y)),
+        size(px(w), px(h)),
+    );
+    let _ = if nearest {
+        window.paint_image_nearest(
+            image_bounds,
+            image_bounds,
+            Corners::default(),
+            image,
+            0,
+            false,
+        )
+    } else {
+        window.paint_image(
+            image_bounds,
+            image_bounds,
+            Corners::default(),
+            image,
+            0,
+            false,
+        )
+    };
+
+    let border_color = packed_rgb_color(paper_border_rgb);
+    paint_gpu_rect(window, origin, x - 0.5, y - 0.5, 1.0, h + 1.0, border_color);
+    paint_gpu_rect(
+        window,
+        origin,
+        x + w - 0.5,
+        y - 0.5,
+        1.0,
+        h + 1.0,
+        border_color,
+    );
+    paint_gpu_rect(window, origin, x - 0.5, y - 0.5, w + 1.0, 1.0, border_color);
+    paint_gpu_rect(
+        window,
+        origin,
+        x - 0.5,
+        y + h - 0.5,
+        w + 1.0,
+        1.0,
+        border_color,
+    );
+}
+
 const CARET_BLINK_INTERVAL: Duration = Duration::from_millis(530);
 const MARCHING_ANTS_INTERVAL: Duration = Duration::from_millis(33);
 const SCROLL_SETTLE_DELAY: Duration = Duration::from_millis(120);
-
-/// Delay before asking for one full-quality canvas redraw after the last zoom
-/// change. Must exceed `compositor::ZOOM_PREVIEW_SETTLE_DELAY` so the settle
-/// paint never lands inside the low-resolution preview window.
-const VIEW_SETTLE_TIMER_DELAY: Duration = Duration::from_millis(160);
 
 fn wrap_angle_rad(mut rad: f64) -> f64 {
     while rad > std::f64::consts::PI {
@@ -512,8 +631,6 @@ pub(self) struct CanvasState {
     last_drag_y: f64,
     text_multiclick_active: bool,
     scroll_settle_gen: u64,
-    view_settle_gen: u64,
-    last_zoom_settle: Option<f64>,
 
     // Text editing caret blink (530 ms)
     pub(self) caret_visible: bool,
@@ -526,6 +643,7 @@ pub(self) struct CanvasState {
     ruler_top_image: Option<std::sync::Arc<gpui::RenderImage>>,
     ruler_left_image: Option<std::sync::Arc<gpui::RenderImage>>,
     ruler_cache_key: Option<vector_overlay::RulerCacheKey>,
+    ruler_last_build: Option<Instant>,
 }
 
 impl CanvasState {
@@ -587,8 +705,6 @@ impl CanvasState {
             last_drag_y: 0.0,
             text_multiclick_active: false,
             scroll_settle_gen: 0,
-            view_settle_gen: 0,
-            last_zoom_settle: None,
             caret_visible: true,
             caret_blink_at: now,
             caret_timer_gen: 0,
@@ -599,6 +715,7 @@ impl CanvasState {
             ruler_top_image: None,
             ruler_left_image: None,
             ruler_cache_key: None,
+            ruler_last_build: None,
         }
     }
 
@@ -1400,24 +1517,6 @@ fn schedule_scroll_settle(state: &Rc<RefCell<CanvasState>>, cx: &mut gpui::App) 
     .detach();
 }
 
-fn schedule_view_settle(state: &Rc<RefCell<CanvasState>>, cx: &mut gpui::App) {
-    let token = {
-        let mut st = state.borrow_mut();
-        st.view_settle_gen = st.view_settle_gen.wrapping_add(1);
-        st.view_settle_gen
-    };
-    let state_c = Rc::clone(state);
-    cx.spawn(async move |cx| {
-        cx.background_executor()
-            .timer(VIEW_SETTLE_TIMER_DELAY)
-            .await;
-        if state_c.borrow().view_settle_gen == token {
-            cx.update(|_| bern_gpui::redraw());
-        }
-    })
-    .detach();
-}
-
 fn finish_text_mutation(state: &Rc<RefCell<CanvasState>>, changed: bool, window: &mut Window) {
     let mut st = state.borrow_mut();
     if changed {
@@ -1658,13 +1757,12 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
             // 1. Frame tick, viewport sync, spray tick, dirty BGRA8 pull & tiled composite RenderImage
             let window_active = window.is_window_active();
             let (
-                render_tiles,
+                canvas_frame,
                 resolved_cursor,
                 schedule_ants,
                 schedule_caret,
                 request_raf,
                 focus_for_text,
-                settle_view,
             ) = {
                 let mut st = state_paint.borrow_mut();
                 if !window_active {
@@ -1684,17 +1782,10 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                 }
 
                 st.sync_from_bridge(false);
-                let zoom_changed = st
-                    .last_zoom_settle
-                    .is_some_and(|prev| (st.zoom - prev).abs() > 1e-9);
-                if st.last_zoom_settle.is_none() || zoom_changed {
-                    st.last_zoom_settle = Some(st.zoom);
-                }
                 let ants_active = st.advance_marching_ants();
                 let (needs_text_focus, needs_caret_blink) = st.sync_text_editing_state();
 
-                let show_grid =
-                    st.show_pixel_grid || st.overlay.as_ref().is_some_and(|o| o.pixel_grid_visible);
+                let show_grid = st.show_pixel_grid;
                 let params = CompositeParams {
                     paint_w,
                     paint_h,
@@ -1711,22 +1802,22 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                     backdrop_rgb: st.chrome.backdrop_rgb(),
                     paper_border_rgb: st.chrome.paper_border_rgb(),
                 };
+                let allow_gpu = !st.mirror_preview && !st.monochrome_preview && !st.active_drawing;
                 let CanvasState {
                     ref mut source,
                     ref mut compositor,
                     ..
                 } = *st;
-                let tiles = compositor.ensure_tiles(source, &params, window);
+                let frame = compositor.render_frame(source, &params, allow_gpu, window);
                 let cursor = st.resolve_cursor(vw, vh);
                 let continuous_input = st.continuous_input_active();
                 (
-                    tiles,
+                    frame,
                     cursor,
                     ants_active,
                     needs_caret_blink,
                     spraying || continuous_input,
                     needs_text_focus,
-                    zoom_changed,
                 )
             };
 
@@ -1745,9 +1836,6 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
             if schedule_caret {
                 schedule_caret_blink_timer(&state_paint, cx);
             }
-            if settle_view {
-                schedule_view_settle(&state_paint, cx);
-            }
 
             // 2. Cursor styling over the paintable canvas area (rulers keep normal arrow cursor)
             match resolved_cursor {
@@ -1762,21 +1850,27 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                 Some(gpui::ContentMask {
                     bounds: paint_bounds,
                 }),
-                |window| {
-                    for tile in render_tiles {
-                        let tile_origin = point(
-                            paint_bounds.origin.x + px(tile.x),
-                            paint_bounds.origin.y + px(tile.y),
-                        );
-                        let tile_bounds = Bounds::new(tile_origin, size(px(tile.w), px(tile.h)));
-                        let _ = window.paint_image(
-                            tile_bounds,
-                            tile_bounds,
-                            Corners::default(),
-                            tile.image,
-                            0,
-                            false,
-                        );
+                |window| match canvas_frame {
+                    CanvasFrame::Cpu(tiles) => {
+                        for tile in tiles {
+                            let tile_origin = point(
+                                paint_bounds.origin.x + px(tile.x),
+                                paint_bounds.origin.y + px(tile.y),
+                            );
+                            let tile_bounds =
+                                Bounds::new(tile_origin, size(px(tile.w), px(tile.h)));
+                            let _ = window.paint_image(
+                                tile_bounds,
+                                tile_bounds,
+                                Corners::default(),
+                                tile.image,
+                                0,
+                                false,
+                            );
+                        }
+                    }
+                    CanvasFrame::Gpu(frame) => {
+                        paint_gpu_frame(frame, paint_bounds, window);
                     }
                 },
             );

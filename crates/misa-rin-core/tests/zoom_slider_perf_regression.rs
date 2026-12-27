@@ -101,9 +101,10 @@ fn test_set_view_zoom_pos_and_lightweight_revisions() {
     let bridge_rev_before = misarin_bridge_revision();
     let pixel_rev_before = misarin_bridge_pixel_revision();
     let ov_rev_before = misarin_bridge_overlay_revision();
+    let vp_rev_before = misarin_bridge_viewport_revision();
     let canvas_rev_before = engine.state().perf.canvas_revision;
 
-    // 1. set_view_zoom_pos moves zoom logarithmically, scales pan around center, bumps ONLY overlay_revision.
+    // 1. set_view_zoom_pos moves zoom logarithmically, scales pan around center, bumps ONLY viewport_revision.
     let target_pos = zoom_to_log_pos(4.0);
     engine.set_view_zoom_pos(target_pos).unwrap();
 
@@ -115,8 +116,13 @@ fn test_set_view_zoom_pos_and_lightweight_revisions() {
     assert_eq!(engine.state().view.zoom_pct, 400);
     assert!((engine.state().view.zoom_pos - target_pos).abs() < 1e-4);
     assert!(
-        misarin_bridge_overlay_revision() > ov_rev_before,
-        "set_view_zoom_pos 必须推进 overlay_revision"
+        misarin_bridge_viewport_revision() > vp_rev_before,
+        "set_view_zoom_pos 必须推进 viewport_revision"
+    );
+    assert_eq!(
+        misarin_bridge_overlay_revision(),
+        ov_rev_before,
+        "set_view_zoom_pos 不得推进 overlay_revision"
     );
     assert_eq!(
         misarin_bridge_revision(),
@@ -142,9 +148,11 @@ fn test_set_view_zoom_pos_and_lightweight_revisions() {
     }
 
     // 2. set_view_zoom also avoids bumping bridge_revision / canvas_revision.
+    let vp_rev_mid = misarin_bridge_viewport_revision();
     let ov_rev_mid = misarin_bridge_overlay_revision();
     engine.set_view_zoom(2.0).unwrap();
-    assert!(misarin_bridge_overlay_revision() > ov_rev_mid);
+    assert!(misarin_bridge_viewport_revision() > vp_rev_mid);
+    assert_eq!(misarin_bridge_overlay_revision(), ov_rev_mid);
     assert_eq!(misarin_bridge_revision(), bridge_rev_before);
     assert_eq!(engine.state().perf.canvas_revision, canvas_rev_before);
     assert!((engine.state().view.zoom_pos - zoom_to_log_pos(2.0)).abs() < 1e-4);

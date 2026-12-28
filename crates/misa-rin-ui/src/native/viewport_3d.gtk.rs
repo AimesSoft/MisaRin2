@@ -58,11 +58,15 @@ struct Viewport3dState {
     frame_h: u32,
     surface: Option<cairo::ImageSurface>,
     dragging: bool,
+    panning: bool,
+    rolling: bool,
     pointer_captured: bool,
     drag_start_x: f64,
     drag_start_y: f64,
     last_drag_ox: f64,
     last_drag_oy: f64,
+    last_roll_angle: f64,
+    last_gesture_rot_angle: f64,
     last_ptr_u: f64,
     last_ptr_v: f64,
     last_reported_w: u32,
@@ -81,15 +85,32 @@ impl Viewport3dState {
             frame_h: 0,
             surface: None,
             dragging: false,
+            panning: false,
+            rolling: false,
             pointer_captured: false,
             drag_start_x: 0.0,
             drag_start_y: 0.0,
             last_drag_ox: 0.0,
             last_drag_oy: 0.0,
+            last_roll_angle: 0.0,
+            last_gesture_rot_angle: 0.0,
             last_ptr_u: 0.5,
             last_ptr_v: 0.5,
             last_reported_w: 0,
             last_reported_h: 0,
+        }
+    }
+
+    fn compute_draw_size(&self, vw: f64, vh: f64) -> (f64, f64) {
+        let vw = vw.max(1.0);
+        let vh = vh.max(1.0);
+        if self.frame_w > 0 && self.frame_h > 0 {
+            let fw = self.frame_w as f64;
+            let fh = self.frame_h as f64;
+            let scale = (vw / fw).min(vh / fh);
+            ((fw * scale).max(1.0), (fh * scale).max(1.0))
+        } else {
+            (vw, vh)
         }
     }
 
@@ -339,14 +360,15 @@ pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widg
         });
     }
 
-    // Left-button pointer picking (cloth/gizmo) with orbit drag fallback
+    // Multi-button drag: right/middle/Shift+left pan, left pointer picking with orbit fallback
     let drag = gtk::GestureDrag::new();
-    drag.set_button(1);
+    drag.set_button(0);
     {
         let state = state.clone();
         let area_c = area.clone();
         drag.connect_drag_begin(move |gesture, start_x, start_y| {
             area_c.grab_focus();
+            let btn = gesture.current_button();
             let mods = gdk_modifiers_mask(gesture.current_event_state());
             let vw = area_c.width().max(1) as f64;
             let vh = area_c.height().max(1) as f64;
@@ -356,11 +378,41 @@ pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widg
             st.last_drag_ox = 0.0;
             st.last_drag_oy = 0.0;
 
+            let is_roll_trigger = !st.six_view && btn == 1 && (mods & 4) != 0;
+            if is_roll_trigger {
+                st.pointer_captured = false;
+                st.dragging = false;
+                st.panning = false;
+                st.rolling = true;
+                st.last_roll_angle = (start_y - vh * 0.5).atan2(start_x - vw * 0.5);
+                update_cursor(&area_c, st.six_view, true);
+                return;
+            }
+            let is_pan_trigger =
+                !st.six_view && (btn == 2 || btn == 3 || (btn == 1 && (mods & 1) != 0));
+            if is_pan_trigger {
+                st.pointer_captured = false;
+                st.dragging = false;
+                st.rolling = false;
+                st.panning = true;
+                update_cursor(&area_c, st.six_view, true);
+                return;
+            }
+            if btn != 1 {
+                st.pointer_captured = false;
+                st.dragging = false;
+                st.panning = false;
+                st.rolling = false;
+                return;
+            }
+
             if !st.six_view && !st.viewport_id.is_empty() {
                 let (u, v) = st.compute_normalized_uv(start_x, start_y, vw, vh);
                 if native_bridge::dispatch_viewport3d_pointer(&st.viewport_id, 0, u, v, 0, mods) {
                     st.pointer_captured = true;
                     st.dragging = false;
+                    st.panning = false;
+                    st.rolling = false;
                     st.last_ptr_u = u;
                     st.last_ptr_v = v;
                     if st.refresh_frame_if_needed(false) {
@@ -372,6 +424,8 @@ pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widg
             }
 
             st.pointer_captured = false;
+            st.panning = false;
+            st.rolling = false;
             st.dragging = true;
             update_cursor(&area_c, st.six_view, true);
         });
@@ -381,6 +435,49 @@ pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widg
         let area_c = area.clone();
         drag.connect_drag_update(move |gesture, ox, oy| {
             let mut st = state.borrow_mut();
+            if st.rolling {
+                let vw = area_c.width().max(1) as f64;
+                let vh = area_c.height().max(1) as f64;
+                let cur_x = st.drag_start_x + ox;
+                let cur_y = st.drag_start_y + oy;
+                let angle = (cur_y - vh * 0.5).atan2(cur_x - vw * 0.5);
+                let mut d = angle - st.last_roll_angle;
+                while d > std::f64::consts::PI {
+                    d -= std::f64::consts::TAU;
+                }
+                while d < -std::f64::consts::PI {
+                    d += std::f64::consts::TAU;
+                }
+                st.last_roll_angle = angle;
+                if !st.six_view && !st.viewport_id.is_empty() && d.abs() > 1e-5 {
+                    let _ =
+                        native_bridge::dispatch_viewport3d_roll(&st.viewport_id, d.to_degrees());
+                    if st.refresh_frame_if_needed(false) {
+                        area_c.queue_draw();
+                    }
+                }
+                return;
+            }
+            if st.panning {
+                let dx = ox - st.last_drag_ox;
+                let dy = oy - st.last_drag_oy;
+                st.last_drag_ox = ox;
+                st.last_drag_oy = oy;
+                if !st.six_view
+                    && !st.viewport_id.is_empty()
+                    && (dx.abs() > 1e-6 || dy.abs() > 1e-6)
+                {
+                    let vw = area_c.width().max(1) as f64;
+                    let vh = area_c.height().max(1) as f64;
+                    let (dw, dh) = st.compute_draw_size(vw, vh);
+                    let _ =
+                        native_bridge::dispatch_viewport3d_pan(&st.viewport_id, dx / dw, dy / dh);
+                    if st.refresh_frame_if_needed(false) {
+                        area_c.queue_draw();
+                    }
+                }
+                return;
+            }
             if st.pointer_captured {
                 let vw = area_c.width().max(1) as f64;
                 let vh = area_c.height().max(1) as f64;
@@ -395,6 +492,9 @@ pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widg
                 {
                     area_c.queue_draw();
                 }
+                return;
+            }
+            if !st.dragging {
                 return;
             }
             let dx = ox - st.last_drag_ox;
@@ -435,6 +535,8 @@ pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widg
                 }
             }
             st.dragging = false;
+            st.panning = false;
+            st.rolling = false;
             update_cursor(&area_c, st.six_view, false);
         });
     }
@@ -455,10 +557,48 @@ pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widg
                 }
             }
             st.dragging = false;
+            st.panning = false;
+            st.rolling = false;
             update_cursor(&area_c, st.six_view, false);
         });
     }
     area.add_controller(drag);
+
+    // Two-finger touchscreen/touchpad rotate gesture -> camera roll
+    let rotate = gtk::GestureRotate::new();
+    {
+        let state = state.clone();
+        rotate.connect_begin(move |_, _| {
+            let mut st = state.borrow_mut();
+            st.last_gesture_rot_angle = 0.0;
+            st.dragging = false;
+        });
+    }
+    {
+        let state = state.clone();
+        let area_c = area.clone();
+        rotate.connect_angle_changed(move |_, _angle, angle_delta| {
+            if !angle_delta.is_finite() {
+                return;
+            }
+            let mut st = state.borrow_mut();
+            let mut d = angle_delta - st.last_gesture_rot_angle;
+            while d > std::f64::consts::PI {
+                d -= std::f64::consts::TAU;
+            }
+            while d < -std::f64::consts::PI {
+                d += std::f64::consts::TAU;
+            }
+            st.last_gesture_rot_angle = angle_delta;
+            if !st.six_view && !st.viewport_id.is_empty() && d.abs() > 1e-5 {
+                let _ = native_bridge::dispatch_viewport3d_roll(&st.viewport_id, d.to_degrees());
+                if st.refresh_frame_if_needed(false) {
+                    area_c.queue_draw();
+                }
+            }
+        });
+    }
+    area.add_controller(rotate);
 
     // Scroll wheel zoom
     let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
@@ -526,7 +666,7 @@ pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widg
             st.six_view = next_six;
 
             badge_grid_c.set_visible(next_six);
-            update_cursor(&area_c, next_six, st.dragging);
+            update_cursor(&area_c, next_six, st.dragging || st.panning || st.rolling);
 
             if vp_changed && area_c.width() > 0 && area_c.height() > 0 {
                 st.report_resize_if_needed(

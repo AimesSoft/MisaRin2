@@ -4376,10 +4376,19 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
     frameW: 0,
     frameH: 0,
     dragging: false,
+    panning: false,
+    rolling: false,
     pointerCaptured: false,
     activePointerId: null,
     lastClientX: 0,
     lastClientY: 0,
+    lastRollAngle: 0,
+    activeTouches: new Map(),
+    multiTouchActive: false,
+    prevTouchCx: 0,
+    prevTouchCy: 0,
+    prevTouchDist: 0,
+    prevTouchAngle: 0,
     lastPtrU: 0.5,
     lastPtrV: 0.5,
     reportedW: 0,
@@ -4422,11 +4431,33 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
   function updateCursor() {
     if (state.sixView) {
       canvas.style.cursor = "default";
-    } else if (state.dragging || state.pointerCaptured) {
+    } else if (state.dragging || state.panning || state.rolling || state.pointerCaptured) {
       canvas.style.cursor = "grabbing";
     } else {
       canvas.style.cursor = "grab";
     }
+  }
+
+  function wrapAngleRad(delta) {
+    let d = delta;
+    while (d > Math.PI) d -= Math.PI * 2;
+    while (d < -Math.PI) d += Math.PI * 2;
+    return d;
+  }
+
+  function seedMultiTouch() {
+    if (state.activeTouches.size < 2) {
+      state.multiTouchActive = false;
+      return;
+    }
+    const pts = Array.from(state.activeTouches.values());
+    const a = pts[0];
+    const b = pts[1];
+    state.prevTouchCx = (a.x + b.x) * 0.5;
+    state.prevTouchCy = (a.y + b.y) * 0.5;
+    state.prevTouchDist = Math.hypot(b.x - a.x, b.y - a.y);
+    state.prevTouchAngle = Math.atan2(b.y - a.y, b.x - a.x);
+    state.multiTouchActive = true;
   }
 
   function pointerModifiersMask(e) {
@@ -4436,6 +4467,22 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
       (e.altKey ? 4 : 0) |
       (e.metaKey ? 8 : 0)
     );
+  }
+
+  function computeDrawSize() {
+    const rect = canvas.getBoundingClientRect();
+    const vw = state.viewW > 1 ? state.viewW : Math.max(rect.width, 1);
+    const vh = state.viewH > 1 ? state.viewH : Math.max(rect.height, 1);
+    const targetW = isWebGpuActive() ? webgpu.state.width : state.frameW;
+    const targetH = isWebGpuActive() ? webgpu.state.height : state.frameH;
+    if (targetW > 0 && targetH > 0) {
+      const scale = Math.min(vw / targetW, vh / targetH);
+      return {
+        dw: Math.max(1, targetW * scale),
+        dh: Math.max(1, targetH * scale),
+      };
+    }
+    return { dw: vw, dh: vh };
   }
 
   function computeNormalizedUV(clientX, clientY) {
@@ -4739,6 +4786,72 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
   });
 
   const onPointerDown = (e) => {
+    if (e.pointerType === "touch") {
+      state.activeTouches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      try {
+        canvas.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore
+      }
+      if (state.activeTouches.size >= 2) {
+        const bridge = globalThis.__misarinBridge;
+        if (
+          state.pointerCaptured &&
+          state.viewportId &&
+          bridge &&
+          typeof bridge.viewport3dPointer === "function"
+        ) {
+          bridge.viewport3dPointer(state.viewportId, 3, state.lastPtrU, state.lastPtrV, 0, 0);
+        }
+        state.pointerCaptured = false;
+        state.dragging = false;
+        state.panning = false;
+        state.rolling = false;
+        seedMultiTouch();
+        updateCursor();
+        return;
+      }
+    }
+    const isRollTrigger = !state.sixView && e.button === 0 && e.altKey;
+    if (isRollTrigger) {
+      e.preventDefault();
+      const rect = canvas.getBoundingClientRect();
+      state.pointerCaptured = false;
+      state.dragging = false;
+      state.panning = false;
+      state.rolling = true;
+      state.activePointerId = e.pointerId;
+      state.lastRollAngle = Math.atan2(
+        e.clientY - (rect.top + rect.height * 0.5),
+        e.clientX - (rect.left + rect.width * 0.5),
+      );
+      try {
+        canvas.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore
+      }
+      updateCursor();
+      return;
+    }
+    const isPanTrigger =
+      !state.sixView && (e.button === 1 || e.button === 2 || (e.button === 0 && e.shiftKey));
+    if (isPanTrigger) {
+      e.preventDefault();
+      state.pointerCaptured = false;
+      state.dragging = false;
+      state.rolling = false;
+      state.panning = true;
+      state.activePointerId = e.pointerId;
+      state.lastClientX = e.clientX;
+      state.lastClientY = e.clientY;
+      try {
+        canvas.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore
+      }
+      updateCursor();
+      return;
+    }
     if (e.button !== 0) return;
     const bridge = globalThis.__misarinBridge;
     if (
@@ -4752,6 +4865,8 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
       if (Number(bridge.viewport3dPointer(state.viewportId, 0, u, v, 0, mods)) !== 0) {
         state.pointerCaptured = true;
         state.dragging = false;
+        state.panning = false;
+        state.rolling = false;
         state.activePointerId = e.pointerId;
         state.lastClientX = e.clientX;
         state.lastClientY = e.clientY;
@@ -4770,6 +4885,8 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
       }
     }
     state.pointerCaptured = false;
+    state.panning = false;
+    state.rolling = false;
     state.dragging = true;
     state.activePointerId = e.pointerId;
     state.lastClientX = e.clientX;
@@ -4783,6 +4900,88 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
   };
 
   const onPointerMove = (e) => {
+    if (e.pointerType === "touch" && state.activeTouches.has(e.pointerId)) {
+      state.activeTouches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (state.multiTouchActive && state.activeTouches.size >= 2) {
+        const pts = Array.from(state.activeTouches.values());
+        const a = pts[0];
+        const b = pts[1];
+        const cx = (a.x + b.x) * 0.5;
+        const cy = (a.y + b.y) * 0.5;
+        const dist = Math.hypot(b.x - a.x, b.y - a.y);
+        const angle = Math.atan2(b.y - a.y, b.x - a.x);
+        const dx = cx - state.prevTouchCx;
+        const dy = cy - state.prevTouchCy;
+        const dAngleRad = wrapAngleRad(angle - state.prevTouchAngle);
+        const factor =
+          state.prevTouchDist > 4 && dist > 4 ? dist / state.prevTouchDist : 1.0;
+        state.prevTouchCx = cx;
+        state.prevTouchCy = cy;
+        state.prevTouchDist = dist;
+        state.prevTouchAngle = angle;
+
+        const bridge = globalThis.__misarinBridge;
+        if (state.viewportId && bridge) {
+          if (Math.abs(factor - 1.0) > 1e-4 && typeof bridge.viewport3dZoom === "function") {
+            bridge.viewport3dZoom(state.viewportId, factor);
+          }
+          if (
+            !state.sixView &&
+            (Math.abs(dx) > 1e-4 || Math.abs(dy) > 1e-4) &&
+            typeof bridge.viewport3dPan === "function"
+          ) {
+            const { dw, dh } = computeDrawSize();
+            bridge.viewport3dPan(state.viewportId, dx / dw, dy / dh);
+          }
+          if (
+            !state.sixView &&
+            Math.abs(dAngleRad) > 1e-4 &&
+            typeof bridge.viewport3dRoll === "function"
+          ) {
+            bridge.viewport3dRoll(state.viewportId, (dAngleRad * 180) / Math.PI);
+          }
+          if (refreshFrameIfNeeded(false)) {
+            draw();
+          }
+        }
+        return;
+      }
+    }
+    if (state.rolling && e.pointerId === state.activePointerId) {
+      const rect = canvas.getBoundingClientRect();
+      const angle = Math.atan2(
+        e.clientY - (rect.top + rect.height * 0.5),
+        e.clientX - (rect.left + rect.width * 0.5),
+      );
+      const dAngleRad = wrapAngleRad(angle - state.lastRollAngle);
+      state.lastRollAngle = angle;
+      if (state.sixView || !state.viewportId || Math.abs(dAngleRad) <= 1e-5) return;
+      const bridge = globalThis.__misarinBridge;
+      if (bridge && typeof bridge.viewport3dRoll === "function") {
+        bridge.viewport3dRoll(state.viewportId, (dAngleRad * 180) / Math.PI);
+        if (refreshFrameIfNeeded(false)) {
+          draw();
+        }
+      }
+      return;
+    }
+    if (state.panning && e.pointerId === state.activePointerId) {
+      const dx = e.clientX - state.lastClientX;
+      const dy = e.clientY - state.lastClientY;
+      state.lastClientX = e.clientX;
+      state.lastClientY = e.clientY;
+      if (state.sixView || !state.viewportId) return;
+      if (Math.abs(dx) <= 1e-4 && Math.abs(dy) <= 1e-4) return;
+      const bridge = globalThis.__misarinBridge;
+      if (bridge && typeof bridge.viewport3dPan === "function") {
+        const { dw, dh } = computeDrawSize();
+        bridge.viewport3dPan(state.viewportId, dx / dw, dy / dh);
+        if (refreshFrameIfNeeded(false)) {
+          draw();
+        }
+      }
+      return;
+    }
     if (state.pointerCaptured && e.pointerId === state.activePointerId) {
       state.lastClientX = e.clientX;
       state.lastClientY = e.clientY;
@@ -4829,6 +5028,25 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
   };
 
   const onPointerUp = (e) => {
+    if (e.pointerType === "touch") {
+      state.activeTouches.delete(e.pointerId);
+      if (state.multiTouchActive) {
+        if (state.activeTouches.size < 2) {
+          state.multiTouchActive = false;
+        } else {
+          seedMultiTouch();
+        }
+        try {
+          if (canvas.hasPointerCapture(e.pointerId)) {
+            canvas.releasePointerCapture(e.pointerId);
+          }
+        } catch {
+          // Ignore
+        }
+        updateCursor();
+        return;
+      }
+    }
     if (e.pointerId !== state.activePointerId) return;
     if (state.pointerCaptured) {
       const phase = e.type === "pointercancel" ? 3 : 2;
@@ -4857,8 +5075,14 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
       // Ignore
     }
     state.dragging = false;
+    state.panning = false;
+    state.rolling = false;
     state.activePointerId = null;
     updateCursor();
+  };
+
+  const onContextMenu = (e) => {
+    e.preventDefault();
   };
 
   const onWheel = (e) => {
@@ -4966,6 +5190,7 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
   canvas.addEventListener("pointermove", onPointerMove);
   canvas.addEventListener("pointerup", onPointerUp);
   canvas.addEventListener("pointercancel", onPointerUp);
+  canvas.addEventListener("contextmenu", onContextMenu);
   canvas.addEventListener("wheel", onWheel, { passive: false });
   canvas.addEventListener("dblclick", onDblClick);
 
@@ -5046,6 +5271,7 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
     canvas.removeEventListener("pointermove", onPointerMove);
     canvas.removeEventListener("pointerup", onPointerUp);
     canvas.removeEventListener("pointercancel", onPointerUp);
+    canvas.removeEventListener("contextmenu", onContextMenu);
     canvas.removeEventListener("wheel", onWheel);
     canvas.removeEventListener("dblclick", onDblClick);
     webgpu?.dispose();

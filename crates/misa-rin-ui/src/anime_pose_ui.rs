@@ -72,6 +72,23 @@ pub fn anime_pose_studio_modal(app: misarin::Client, #[session] draft: StudioDra
                                 Text(content: tr! { "zh-Hans" => "骨骼控制", "zh-Hant" => "骨骼控制", "en" => "Rig Gizmo", "ja" => "ボーン操作", "ko" => "본 조작" }, font_size: 12, lines: 1)
                             } => app.host3d_anime_pose_set_gizmo_options(true, app.anime_pose.pin_feet, app.anime_pose.symmetry_mode)
                         }
+                        if app.anime_pose.camera_pan_mode {
+                            Button(
+                                id: ap_pan_on,
+                                label: tr! { "zh-Hans" => "平移视角", "zh-Hant" => "平移視角", "en" => "Pan View", "ja" => "視点移動", "ko" => "시점 이동" },
+                                variant: sharp_toggle_on,
+                            ) {
+                                Text(content: tr! { "zh-Hans" => "平移视角", "zh-Hant" => "平移視角", "en" => "Pan View", "ja" => "視点移動", "ko" => "시점 이동" }, font_size: 12, lines: 1)
+                            } => app.host3d_anime_pose_set_camera_pan_mode(false)
+                        } else {
+                            Button(
+                                id: ap_pan_off,
+                                label: tr! { "zh-Hans" => "平移视角", "zh-Hant" => "平移視角", "en" => "Pan View", "ja" => "視点移動", "ko" => "시점 이동" },
+                                variant: sharp_toggle_off,
+                            ) {
+                                Text(content: tr! { "zh-Hans" => "平移视角", "zh-Hant" => "平移視角", "en" => "Pan View", "ja" => "視点移動", "ko" => "시점 이동" }, font_size: 12, lines: 1)
+                            } => app.host3d_anime_pose_set_camera_pan_mode(true)
+                        }
                         Button(
                             id: ap_undo_pose,
                             label: tr! { "zh-Hans" => "撤销", "zh-Hant" => "復原", "en" => "Undo", "ja" => "元に戻す", "ko" => "실행 취소" },
@@ -1242,6 +1259,27 @@ fn anime_pose_pose_camera_panel(app: misarin::Client, #[session] draft: StudioDr
                 app.anime_pose.fov_deg,
             )
 
+            // 镜头旋转 (Roll)
+            Row(align: center) {
+                Text(content: tr! { "zh-Hans" => "镜头旋转", "zh-Hant" => "鏡頭旋轉", "en" => "Camera Roll", "ja" => "カメラ回転", "ko" => "카메라 회전" }, style: caption)
+                Spacer
+                Text(
+                    content: tr! { "zh-Hans" => "{v}°", "zh-Hant" => "{v}°", "en" => "{v}°", "ja" => "{v}°", "ko" => "{v}°"; v: app.anime_pose.roll_deg },
+                    style: code,
+                    emphasis: secondary,
+                )
+            }
+            Slider(
+                id: ap_roll_sl,
+                label: tr! { "zh-Hans" => "镜头旋转", "zh-Hant" => "鏡頭旋轉", "en" => "Camera Roll", "ja" => "カメラ回転", "ko" => "카메라 회전" },
+                label_hidden: true,
+                current: app.anime_pose.roll_deg,
+                continuous: true,
+                min: -180.0,
+                max: 180.0,
+                step: 1.0,
+            ) => app.host3d_anime_pose_set_camera_roll(app.anime_pose.roll_deg)
+
             Divider
 
             // 三渲二矫正与显示开关
@@ -1259,6 +1297,36 @@ fn anime_pose_pose_camera_panel(app: misarin::Client, #[session] draft: StudioDr
                 app.anime_pose.show_body_guides,
                 app.anime_pose.show_texture,
             )
+
+            if app.anime_pose.anime_correct_enabled {
+                Row(align: center) {
+                    Text(content: tr! { "zh-Hans" => "矫正强度", "zh-Hant" => "矯正強度", "en" => "Correction Strength", "ja" => "補正の強さ", "ko" => "보정 강도" }, style: caption)
+                    Spacer
+                    Text(
+                        content: tr! { "zh-Hans" => "{v}", "zh-Hant" => "{v}", "en" => "{v}", "ja" => "{v}", "ko" => "{v}"; v: app.anime_pose.anime_correct_strength },
+                        style: code,
+                        emphasis: secondary,
+                    )
+                }
+                Slider(
+                    id: ap_correct_strength,
+                    label: tr! { "zh-Hans" => "矫正强度", "zh-Hant" => "矯正強度", "en" => "Correction Strength", "ja" => "補正の強さ", "ko" => "보정 강도" },
+                    label_hidden: true,
+                    current: app.anime_pose.anime_correct_strength,
+                    continuous: true,
+                    min: 0.0,
+                    max: 1.5,
+                    step: 0.05,
+                ) => app.host3d_anime_pose_set_display_flags(
+                    app.anime_pose.anime_correct_enabled,
+                    app.anime_pose.anime_correct_strength,
+                    app.anime_pose.show_outline,
+                    app.anime_pose.outline_width,
+                    app.anime_pose.show_face_guides,
+                    app.anime_pose.show_body_guides,
+                    app.anime_pose.show_texture,
+                )
+            }
 
             if app.anime_pose.render_mode != AnimePoseRenderMode::Notan
                 && app.anime_pose.render_mode != AnimePoseRenderMode::LineArt

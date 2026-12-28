@@ -35,6 +35,21 @@ private func misarin_bridge_viewport3d_orbit(
     _ dpitchDeg: Double
 ) -> Int32
 
+@_silgen_name("misarin_bridge_viewport3d_pan")
+private func misarin_bridge_viewport3d_pan(
+    _ idPtr: UnsafePointer<UInt8>?,
+    _ idLen: Int,
+    _ dxNorm: Double,
+    _ dyNorm: Double
+) -> Int32
+
+@_silgen_name("misarin_bridge_viewport3d_roll")
+private func misarin_bridge_viewport3d_roll(
+    _ idPtr: UnsafePointer<UInt8>?,
+    _ idLen: Int,
+    _ drollDeg: Double
+) -> Int32
+
 @_silgen_name("misarin_bridge_viewport3d_zoom")
 private func misarin_bridge_viewport3d_zoom(
     _ idPtr: UnsafePointer<UInt8>?,
@@ -394,6 +409,38 @@ private final class Viewport3dRenderer {
     }
 
     @discardableResult
+    func pan(dx: Double, dy: Double, viewSize: CGSize) -> Bool {
+        guard !viewportId.isEmpty, !sixView, dx.isFinite, dy.isFinite else { return false }
+        let rect = computeDrawRect(in: viewSize) ?? CGRect(origin: .zero, size: viewSize)
+        let dw = max(Double(rect.width), 1.0)
+        let dh = max(Double(rect.height), 1.0)
+        let dxNorm = dx / dw
+        let dyNorm = dy / dh
+        guard abs(dxNorm) > 1e-7 || abs(dyNorm) > 1e-7 else { return false }
+        let handled = withViewportId { ptr, len in
+            misarin_bridge_viewport3d_pan(ptr, len, dxNorm, dyNorm)
+        } ?? 0
+        if handled != 0 {
+            return pollBridgeRevisionIfNeeded()
+        }
+        return false
+    }
+
+    @discardableResult
+    func roll(drollDeg: Double) -> Bool {
+        guard !viewportId.isEmpty, !sixView, drollDeg.isFinite, abs(drollDeg) > 1e-5 else {
+            return false
+        }
+        let handled = withViewportId { ptr, len in
+            misarin_bridge_viewport3d_roll(ptr, len, drollDeg)
+        } ?? 0
+        if handled != 0 {
+            return pollBridgeRevisionIfNeeded()
+        }
+        return false
+    }
+
+    @discardableResult
     func zoom(factor: Double) -> Bool {
         guard !viewportId.isEmpty, factor.isFinite, factor > 0.0 else { return false }
         let handled = withViewportId { ptr, len in
@@ -614,9 +661,13 @@ private final class MacViewport3dNSView: NSView {
     private var lastPresentedHasImage: Bool = false
 
     private var isDragging: Bool = false
+    private var isPanning: Bool = false
+    private var isRolling: Bool = false
     private var isPointerCaptured: Bool = false
     private var lastPointerUV: (Double, Double) = (0.5, 0.5)
     private var lastDragPoint: CGPoint = .zero
+    private var lastPanPoint: CGPoint = .zero
+    private var lastRollAngleRad: Double = 0.0
     private var liveRefreshTimer: Timer?
     private var lastActivityTime: CFTimeInterval = 0
     private var idleTickCounter: Int = 0
@@ -851,6 +902,8 @@ private final class MacViewport3dNSView: NSView {
                 isPointerCaptured = false
             }
             isDragging = false
+            isPanning = false
+            isRolling = false
             stopLiveRefreshTimer()
         }
     }
@@ -879,7 +932,7 @@ private final class MacViewport3dNSView: NSView {
                     return
                 }
                 let now = CACurrentMediaTime()
-                let isActive = self.isDragging || self.isPointerCaptured || (now - self.lastActivityTime) < Self.activeHoldDuration
+                let isActive = self.isDragging || self.isPanning || self.isRolling || self.isPointerCaptured || (now - self.lastActivityTime) < Self.activeHoldDuration
                 if !isActive {
                     self.idleTickCounter += 1
                     if self.idleTickCounter < Self.idleTickStride {
@@ -915,10 +968,33 @@ private final class MacViewport3dNSView: NSView {
         return mask
     }
 
+    private static func wrapAngleRad(_ delta: Double) -> Double {
+        var d = delta
+        while d > .pi { d -= 2.0 * .pi }
+        while d < -.pi { d += 2.0 * .pi }
+        return d
+    }
+
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
         markActive()
         let pt = convert(event.locationInWindow, from: nil)
+        if !renderer.sixView && event.modifierFlags.contains(.option) {
+            isPointerCaptured = false
+            isDragging = false
+            isPanning = false
+            isRolling = true
+            lastRollAngleRad = atan2(Double(pt.y - bounds.midY), Double(pt.x - bounds.midX))
+            return
+        }
+        if !renderer.sixView && event.modifierFlags.contains(.shift) {
+            isPointerCaptured = false
+            isDragging = false
+            isRolling = false
+            isPanning = true
+            lastPanPoint = pt
+            return
+        }
         if !renderer.sixView {
             let uv = renderer.normalizedUV(point: pt, viewSize: bounds.size)
             let mods = Self.modifierMask(from: event.modifierFlags)
@@ -926,6 +1002,8 @@ private final class MacViewport3dNSView: NSView {
             if res.consumed {
                 isPointerCaptured = true
                 isDragging = false
+                isPanning = false
+                isRolling = false
                 lastPointerUV = uv
                 if res.frameChanged {
                     presentLatestFrame()
@@ -934,6 +1012,8 @@ private final class MacViewport3dNSView: NSView {
             }
         }
         isPointerCaptured = false
+        isPanning = false
+        isRolling = false
         if event.clickCount == 2 {
             isDragging = false
             _ = renderer.reset()
@@ -946,6 +1026,28 @@ private final class MacViewport3dNSView: NSView {
     }
 
     override func mouseDragged(with event: NSEvent) {
+        if isRolling {
+            markActive()
+            let pt = convert(event.locationInWindow, from: nil)
+            let angle = atan2(Double(pt.y - bounds.midY), Double(pt.x - bounds.midX))
+            let dDeg = Self.wrapAngleRad(angle - lastRollAngleRad) * 180.0 / .pi
+            lastRollAngleRad = angle
+            if renderer.roll(drollDeg: dDeg) {
+                presentLatestFrame()
+            }
+            return
+        }
+        if isPanning {
+            markActive()
+            let pt = convert(event.locationInWindow, from: nil)
+            let dx = Double(pt.x - lastPanPoint.x)
+            let dy = Double(pt.y - lastPanPoint.y)
+            lastPanPoint = pt
+            if renderer.pan(dx: dx, dy: dy, viewSize: bounds.size) {
+                presentLatestFrame()
+            }
+            return
+        }
         if isPointerCaptured {
             markActive()
             let pt = convert(event.locationInWindow, from: nil)
@@ -970,6 +1072,16 @@ private final class MacViewport3dNSView: NSView {
     }
 
     override func mouseUp(with event: NSEvent) {
+        if isRolling {
+            isRolling = false
+            markActive()
+            return
+        }
+        if isPanning {
+            isPanning = false
+            markActive()
+            return
+        }
         if isPointerCaptured {
             let pt = convert(event.locationInWindow, from: nil)
             let uv = renderer.normalizedUV(point: pt, viewSize: bounds.size)
@@ -987,7 +1099,82 @@ private final class MacViewport3dNSView: NSView {
         markActive()
     }
 
+    override func rightMouseDown(with event: NSEvent) {
+        window?.makeFirstResponder(self)
+        guard !renderer.sixView else { return }
+        markActive()
+        isPointerCaptured = false
+        isDragging = false
+        isPanning = true
+        lastPanPoint = convert(event.locationInWindow, from: nil)
+    }
+
+    override func rightMouseDragged(with event: NSEvent) {
+        guard isPanning else { return }
+        markActive()
+        let pt = convert(event.locationInWindow, from: nil)
+        let dx = Double(pt.x - lastPanPoint.x)
+        let dy = Double(pt.y - lastPanPoint.y)
+        lastPanPoint = pt
+        if renderer.pan(dx: dx, dy: dy, viewSize: bounds.size) {
+            presentLatestFrame()
+        }
+    }
+
+    override func rightMouseUp(with event: NSEvent) {
+        isPanning = false
+        markActive()
+    }
+
+    override func otherMouseDown(with event: NSEvent) {
+        guard event.buttonNumber == 2, !renderer.sixView else {
+            super.otherMouseDown(with: event)
+            return
+        }
+        window?.makeFirstResponder(self)
+        markActive()
+        isPointerCaptured = false
+        isDragging = false
+        isPanning = true
+        lastPanPoint = convert(event.locationInWindow, from: nil)
+    }
+
+    override func otherMouseDragged(with event: NSEvent) {
+        guard isPanning, event.buttonNumber == 2 else {
+            super.otherMouseDragged(with: event)
+            return
+        }
+        markActive()
+        let pt = convert(event.locationInWindow, from: nil)
+        let dx = Double(pt.x - lastPanPoint.x)
+        let dy = Double(pt.y - lastPanPoint.y)
+        lastPanPoint = pt
+        if renderer.pan(dx: dx, dy: dy, viewSize: bounds.size) {
+            presentLatestFrame()
+        }
+    }
+
+    override func otherMouseUp(with event: NSEvent) {
+        if event.buttonNumber == 2 {
+            isPanning = false
+            markActive()
+            return
+        }
+        super.otherMouseUp(with: event)
+    }
+
     override func scrollWheel(with event: NSEvent) {
+        if !renderer.sixView && event.modifierFlags.contains(.shift) {
+            let dx = Double(event.scrollingDeltaX)
+            let dy = Double(event.scrollingDeltaY)
+            guard abs(dx) > 1e-6 || abs(dy) > 1e-6 else { return }
+            markActive()
+            let scale = event.hasPreciseScrollingDeltas ? 1.0 : 20.0
+            if renderer.pan(dx: dx * scale, dy: dy * scale, viewSize: bounds.size) {
+                presentLatestFrame()
+            }
+            return
+        }
         let dy = Double(event.scrollingDeltaY)
         guard abs(dy) > 1e-6 else { return }
         markActive()
@@ -1006,6 +1193,15 @@ private final class MacViewport3dNSView: NSView {
         markActive()
         let factor = max(0.2, 1.0 + Double(event.magnification))
         if renderer.zoom(factor: factor) {
+            presentLatestFrame()
+        }
+    }
+
+    override func rotate(with event: NSEvent) {
+        let dDeg = -Double(event.rotation)
+        guard abs(dDeg) > 1e-5 else { return }
+        markActive()
+        if renderer.roll(drollDeg: dDeg) {
             presentLatestFrame()
         }
     }
@@ -1044,7 +1240,7 @@ private struct MacViewport3dRepresentable: NSViewRepresentable {
 
 #if os(iOS)
 @MainActor
-private final class IOSViewport3dUIView: UIView {
+private final class IOSViewport3dUIView: UIView, UIGestureRecognizerDelegate {
     let renderer = Viewport3dRenderer()
     var onResetCamera: (@MainActor () -> Void)?
 
@@ -1053,6 +1249,8 @@ private final class IOSViewport3dUIView: UIView {
     private var lastPointerUV: (Double, Double) = (0.5, 0.5)
     private var lastTouchPoint: CGPoint = .zero
     private var lastPinchScale: CGFloat = 1.0
+    private var lastTwoFingerPan: CGPoint = .zero
+    private var lastRotationRad: CGFloat = 0.0
     private var liveRefreshTimer: Timer?
 
     override init(frame: CGRect) {
@@ -1064,11 +1262,34 @@ private final class IOSViewport3dUIView: UIView {
         isMultipleTouchEnabled = true
 
         let pinch = UIPinchGestureRecognizer(target: self, action: #selector(handlePinch(_:)))
+        pinch.delegate = self
         addGestureRecognizer(pinch)
+
+        let twoFingerPan = UIPanGestureRecognizer(target: self, action: #selector(handleTwoFingerPan(_:)))
+        twoFingerPan.minimumNumberOfTouches = 2
+        twoFingerPan.maximumNumberOfTouches = 2
+        twoFingerPan.delegate = self
+        addGestureRecognizer(twoFingerPan)
+
+        let rotation = UIRotationGestureRecognizer(target: self, action: #selector(handleRotation(_:)))
+        rotation.delegate = self
+        addGestureRecognizer(rotation)
 
         let doubleTap = UITapGestureRecognizer(target: self, action: #selector(handleDoubleTap(_:)))
         doubleTap.numberOfTapsRequired = 2
         addGestureRecognizer(doubleTap)
+    }
+
+    nonisolated func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+    ) -> Bool {
+        let isTwoFingerTransform: (UIGestureRecognizer) -> Bool = { g in
+            g is UIPinchGestureRecognizer
+                || g is UIPanGestureRecognizer
+                || g is UIRotationGestureRecognizer
+        }
+        return isTwoFingerTransform(gestureRecognizer) && isTwoFingerTransform(otherGestureRecognizer)
     }
 
     @available(*, unavailable)
@@ -1153,6 +1374,60 @@ private final class IOSViewport3dUIView: UIView {
             let factor = Double(g.scale / max(0.01, lastPinchScale))
             lastPinchScale = g.scale
             if renderer.zoom(factor: factor) {
+                setNeedsDisplay()
+            }
+        }
+    }
+
+    @objc private func handleTwoFingerPan(_ g: UIPanGestureRecognizer) {
+        let trans = g.translation(in: self)
+        if g.state == .began {
+            lastTwoFingerPan = trans
+            if isPointerCaptured {
+                let res = renderer.pointer(
+                    phase: 3,
+                    u: lastPointerUV.0,
+                    v: lastPointerUV.1,
+                    button: 0,
+                    modifiers: 0
+                )
+                isPointerCaptured = false
+                if res.frameChanged {
+                    setNeedsDisplay()
+                }
+            }
+            isDragging = false
+        } else if g.state == .changed {
+            let dx = Double(trans.x - lastTwoFingerPan.x)
+            let dy = Double(trans.y - lastTwoFingerPan.y)
+            lastTwoFingerPan = trans
+            if renderer.pan(dx: dx, dy: dy, viewSize: bounds.size) {
+                setNeedsDisplay()
+            }
+        }
+    }
+
+    @objc private func handleRotation(_ g: UIRotationGestureRecognizer) {
+        if g.state == .began {
+            lastRotationRad = g.rotation
+            if isPointerCaptured {
+                let res = renderer.pointer(
+                    phase: 3,
+                    u: lastPointerUV.0,
+                    v: lastPointerUV.1,
+                    button: 0,
+                    modifiers: 0
+                )
+                isPointerCaptured = false
+                if res.frameChanged {
+                    setNeedsDisplay()
+                }
+            }
+            isDragging = false
+        } else if g.state == .changed {
+            let dDeg = Double(g.rotation - lastRotationRad) * 180.0 / .pi
+            lastRotationRad = g.rotation
+            if renderer.roll(drollDeg: dDeg) {
                 setNeedsDisplay()
             }
         }

@@ -67,6 +67,24 @@ pub struct PluginScene3dModelOption {
     pub meta_rel_path: String,
 }
 
+pub(crate) const ANIME_HEAD_PLUGIN_ID: &str = "anime-head-3d";
+pub(crate) const ANIME_HEAD_MODEL: &str = "anime_female_head.glb";
+const CLASSIC_HEAD_ACTION: &str = "insert_classic_head_layer";
+
+// 只限制官方人头插件的新建与切换入口。旧工程仍可按保存的路径读取原模型。
+pub(crate) fn supports_scene3d_model(plugin_id: &str, path: &str) -> bool {
+    plugin_id != ANIME_HEAD_PLUGIN_ID || normalize_plugin_asset_rel(path) == ANIME_HEAD_MODEL
+}
+
+fn visible_head_menu(action: &str, legacy: bool) -> bool {
+    let layer_action = if legacy {
+        CLASSIC_HEAD_ACTION
+    } else {
+        "insert_head_layer"
+    };
+    matches!(action, "insert_head_reference" | "insert_female_head") || action == layer_action
+}
+
 /// Normalize a plugin-relative asset path for comparison (forward slashes, no leading `./` or `assets/`).
 pub fn normalize_plugin_asset_rel(raw: &str) -> String {
     let mut s = raw.trim().replace('\\', "/");
@@ -297,6 +315,11 @@ impl PluginManifest {
     }
 
     fn normalize(&mut self) {
+        if self.id == ANIME_HEAD_PLUGIN_ID {
+            // 2.0 的少女模型在独立的经典人头菜单下，默认图层菜单指向旧模型。
+            let legacy = self.menus.iter().any(|m| m.id == CLASSIC_HEAD_ACTION);
+            self.menus.retain(|m| visible_head_menu(&m.id, legacy));
+        }
         if self.title.trim().is_empty() {
             if !self.name.trim().is_empty() {
                 self.title = self.name.trim().to_string();
@@ -490,6 +513,8 @@ pub fn build_plugin_cli_policy(plugin_id: &str, permissions: &[String]) -> bern:
                     "misarin.host3d_bedrock_bake_step_time",
                     "misarin.host3d_bedrock_bake_insert_to_canvas",
                     "misarin.host3d_viewport_orbit",
+                    "misarin.host3d_viewport_pan",
+                    "misarin.host3d_viewport_roll",
                     "misarin.host3d_viewport_zoom",
                     "misarin.host3d_viewport_reset",
                     "misarin.select_bedrock_model",
@@ -511,6 +536,8 @@ pub fn build_plugin_cli_policy(plugin_id: &str, permissions: &[String]) -> bern:
                 policy = policy.allow_many([
                     "misarin.host3d_open_cube3d_modal",
                     "misarin.host3d_viewport_orbit",
+                    "misarin.host3d_viewport_pan",
+                    "misarin.host3d_viewport_roll",
                     "misarin.host3d_viewport_zoom",
                     "misarin.host3d_viewport_reset",
                     "misarin.cube3d_add_object",
@@ -565,6 +592,8 @@ pub fn build_plugin_cli_policy(plugin_id: &str, permissions: &[String]) -> bern:
                     "misarin.host3d_anime_pose_bake_insert_to_canvas",
                     "misarin.host3d_anime_pose_export_png",
                     "misarin.host3d_viewport_orbit",
+                    "misarin.host3d_viewport_pan",
+                    "misarin.host3d_viewport_roll",
                     "misarin.host3d_viewport_zoom",
                     "misarin.host3d_viewport_reset",
                 ]);
@@ -624,6 +653,8 @@ pub fn build_plugin_cli_policy(plugin_id: &str, permissions: &[String]) -> bern:
                     "misarin.host3d_handref_add_as_reference",
                     "misarin.host3d_handref_export_png",
                     "misarin.host3d_viewport_orbit",
+                    "misarin.host3d_viewport_pan",
+                    "misarin.host3d_viewport_roll",
                     "misarin.host3d_viewport_zoom",
                     "misarin.host3d_viewport_reset",
                 ]);
@@ -2106,7 +2137,7 @@ impl PluginManager {
         &mut self,
         plugin_id: &str,
         hook_name: &str,
-        args: Vec<Value>,
+        mut args: Vec<Value>,
     ) -> Result<(), String> {
         let idx = self
             .plugins
@@ -2115,6 +2146,17 @@ impl PluginManager {
             .ok_or_else(|| format!("未找到插件: {plugin_id}"))?;
         if !self.plugins[idx].enabled {
             return Err(format!("插件未启用: {}", self.plugins[idx].manifest.title));
+        }
+        if plugin_id == ANIME_HEAD_PLUGIN_ID && hook_name == "onMenuAction" {
+            let menus = &self.plugins[idx].manifest.menus;
+            let action = args.first().and_then(Value::as_str).unwrap_or_default();
+            let legacy = menus.iter().any(|m| m.id == CLASSIC_HEAD_ACTION);
+            if legacy && matches!(action, "insert_head_layer" | "insert_head_reference") {
+                // 旧脚本的参考菜单也走默认分支，需显式选择少女模型。
+                args[0] = Value::String(CLASSIC_HEAD_ACTION.into());
+            } else if !visible_head_menu(action, legacy) {
+                return Err("此人头模型入口已停用".into());
+            }
         }
 
         let eval = {
@@ -2702,8 +2744,10 @@ impl PluginManager {
                 })
                 .collect()
         } else if let Some(l) = listing {
+            let legacy = l.menus.iter().any(|m| m.id == CLASSIC_HEAD_ACTION);
             l.menus
                 .iter()
+                .filter(|m| l.id != ANIME_HEAD_PLUGIN_ID || visible_head_menu(&m.id, legacy))
                 .map(|m| PluginMenuEntryState {
                     id: format!("{}:{}", l.id, m.id),
                     plugin_id: l.id.clone(),
@@ -3322,7 +3366,9 @@ fn discover_plugin_scene3d_models(
     if !manifest.models.is_empty() {
         let mut out = Vec::new();
         for m in &manifest.models {
-            if !has_asset(&m.asset_rel_path) {
+            if !supports_scene3d_model(&manifest.id, &m.asset_rel_path)
+                || !has_asset(&m.asset_rel_path)
+            {
                 continue;
             }
             let asset_norm = normalize_plugin_asset_rel(&m.asset_rel_path);
@@ -3398,6 +3444,7 @@ fn discover_plugin_scene3d_models(
         }
     }
 
+    glbs.retain(|path| supports_scene3d_model(&manifest.id, path));
     // Put classic anime head first when present so default ordering stays intuitive.
     glbs.sort_by(|a, b| {
         let a_pri = if a.to_ascii_lowercase().contains("anime_female_head") {

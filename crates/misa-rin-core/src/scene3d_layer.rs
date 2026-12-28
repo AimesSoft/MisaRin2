@@ -26,7 +26,10 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::document::{SavedTile, UNDO_TILE_SIZE};
-use crate::plugin_manager::{PluginScene3dModelOption, normalize_plugin_asset_rel};
+use crate::plugin_manager::{
+    ANIME_HEAD_MODEL, ANIME_HEAD_PLUGIN_ID, PluginScene3dModelOption, normalize_plugin_asset_rel,
+    supports_scene3d_model,
+};
 
 /// 默认 3D 自绘子层 UV 贴图分辨率（2048×2048）。
 pub const DEFAULT_SCENE3D_PAINT_RESOLUTION: u32 = 2048;
@@ -1010,12 +1013,12 @@ impl Scene3dLayerState {
         if let Some(first_preset) = asset.camera_presets.first() {
             params.camera = Scene3dCamera::from_preset(first_preset);
         }
-        // 非人头/无视角形变的普通静态 GLB 默认使用 Shaded 更自然；人头/动漫模型默认纯白白模（关闭底模贴图）+ Cel
+        // 少女人头新建时显示原绘五官。重开工程时直接使用已保存的渲染参数。
         if !asset.has_view_morphs && !asset.head_info.has_head {
             params.shading_mode = Scene3dShadingMode::Shaded;
             params.view_morph_enabled = false;
         } else {
-            params.show_base_texture = false;
+            params.show_base_texture = plugin_id.as_deref() == Some(ANIME_HEAD_PLUGIN_ID);
         }
         let composited_paint = Arc::new(vec![0u32; (res as usize) * (res as usize)]);
 
@@ -2491,7 +2494,8 @@ impl crate::core_state::CoreState {
             &["草稿", "绘制"]
         };
 
-        let state = Scene3dLayerState::new_with_asset(
+        let use_original_face = display_file == ANIME_HEAD_MODEL && asset.has_view_morphs;
+        let mut state = Scene3dLayerState::new_with_asset(
             asset,
             format!("local:{sha}"),
             None,
@@ -2503,6 +2507,9 @@ impl crate::core_state::CoreState {
             res,
             default_sublayers,
         );
+        if use_original_face {
+            state.params.show_base_texture = true;
+        }
         let history_limit = self.prefs.history_limit as usize;
         let layer_id =
             self.active_doc_mut()
@@ -2526,6 +2533,9 @@ impl crate::core_state::CoreState {
         let asset_rel = asset_rel_path.trim();
         if pid.is_empty() || asset_rel.is_empty() {
             return Err("插件 ID 与模型路径不能为空".to_string());
+        }
+        if !supports_scene3d_model(pid, asset_rel) {
+            return Err("人头插件仅支持二次元少女模型".into());
         }
         let glb_bytes = self
             .plugins
@@ -2642,6 +2652,9 @@ impl crate::core_state::CoreState {
             (pid, s3d.asset_rel_path.clone(), s3d.meta_snapshot())
         };
 
+        if !supports_scene3d_model(&plugin_id, target_asset_rel) {
+            return Err("人头插件仅支持二次元少女模型".into());
+        }
         let target_norm = normalize_plugin_asset_rel(target_asset_rel);
         if current_rel
             .as_deref()

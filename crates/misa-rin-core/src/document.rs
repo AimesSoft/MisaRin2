@@ -92,6 +92,7 @@ use crate::vector_pen::VectorPenState;
 
 pub(crate) mod color_range;
 mod enclose_fill;
+mod marker_smudge;
 mod selection_brush;
 mod selection_display;
 use selection_brush::{BrushSurface, SelectionBrush};
@@ -1521,6 +1522,7 @@ pub struct ActiveStrokeSession {
     pub masked_custom_mask: Option<(u32, u32, Vec<u8>)>,
     pub pattern_raster: Option<(u32, u32, Vec<u8>)>,
     pub smudge_state: SmudgeStrokeState,
+    pub(crate) marker: Option<Box<marker_smudge::MarkerStroke>>,
     pub stroke_color_argb: u32,
     pub base_radius: f64,
     pub anchor_point: Point2,
@@ -7400,112 +7402,6 @@ impl LiveDocument {
         }
         self.mark_layer_changed_rect(layer_id, rx0, ry0, rx1, ry1, true);
         ok
-    }
-
-    /// Real CPU Smudge dab between `prev` and `curr`.
-    pub fn apply_smudge_dab(
-        &mut self,
-        layer_id: &str,
-        prev: Point2,
-        curr: Point2,
-        radius: f64,
-        strength: f64,
-        softness: f64,
-    ) -> bool {
-        let Some(idx) = self.layer_index(layer_id) else {
-            return false;
-        };
-        if self.layers[idx].locked {
-            return false;
-        }
-        let alpha_lock = self.layers[idx].alpha_lock;
-        let w = self.width as i32;
-        let h = self.height as i32;
-        let r = radius.clamp(2.0, 250.0);
-        let strength = strength.clamp(0.002, 1.0);
-        let softness = softness.clamp(0.0, 1.0);
-        let dx = curr.x - prev.x;
-        let dy = curr.y - prev.y;
-        if dx.abs() < 1e-4 && dy.abs() < 1e-4 {
-            return false;
-        }
-
-        let raw_min_x = ((curr.x - r).floor() as i32).max(0);
-        let raw_max_x = ((curr.x + r).ceil() as i32).min(w - 1);
-        let raw_min_y = ((curr.y - r).floor() as i32).max(0);
-        let raw_max_y = ((curr.y + r).ceil() as i32).min(h - 1);
-        if raw_min_x > raw_max_x || raw_min_y > raw_max_y {
-            return false;
-        }
-        let Some((ux0, uy0, ux1, uy1)) =
-            self.clip_rect_to_active_selection(raw_min_x, raw_min_y, raw_max_x + 1, raw_max_y + 1)
-        else {
-            return false;
-        };
-        let (min_x, min_y, max_x, max_y) = (ux0, uy0, ux1 - 1, uy1 - 1);
-        self.record_tile_undo_rect(layer_id, ux0, uy0, ux1, uy1);
-        let selection = self.selection_mask.as_deref();
-
-        // Copy only the localized source patch needed for sampling instead of cloning the full layer.
-        let s_min_x = ((min_x as f64 - dx).floor() as i32).clamp(0, w - 1);
-        let s_max_x = ((max_x as f64 - dx).ceil() as i32).clamp(0, w - 1);
-        let s_min_y = ((min_y as f64 - dy).floor() as i32).clamp(0, h - 1);
-        let s_max_y = ((max_y as f64 - dy).ceil() as i32).clamp(0, h - 1);
-        let patch_w = (s_max_x - s_min_x + 1).max(1) as usize;
-        let patch_h = (s_max_y - s_min_y + 1).max(1) as usize;
-        let mut src_patch = vec![0u32; patch_w * patch_h];
-        {
-            let src = &self.layers[idx].pixels;
-            for py in 0..patch_h {
-                let sy = (s_min_y as usize + py) * (w as usize) + (s_min_x as usize);
-                let dy_off = py * patch_w;
-                src_patch[dy_off..dy_off + patch_w].copy_from_slice(&src[sy..sy + patch_w]);
-            }
-        }
-
-        let dst = self.layers[idx].pixels_mut();
-        for y in min_y..=max_y {
-            for x in min_x..=max_x {
-                let p_idx = (y as usize) * (w as usize) + (x as usize);
-                let coverage = selection.map_or(255, |mask| mask.get(p_idx).copied().unwrap_or(0));
-                if coverage == 0 {
-                    continue;
-                }
-                let dist = ((x as f64 - curr.x).hypot(y as f64 - curr.y)) / r;
-                if dist >= 1.0 {
-                    continue;
-                }
-                let falloff = if softness <= 0.01 {
-                    1.0
-                } else {
-                    (1.0 - dist).powf(1.0 + softness * 2.0)
-                };
-                let t = (strength * falloff).clamp(0.0, 1.0);
-                let sx = (x as f64 - dx).round() as i32;
-                let sy = (y as f64 - dy).round() as i32;
-                if sx < s_min_x || sy < s_min_y || sx > s_max_x || sy > s_max_y {
-                    continue;
-                }
-                let s_px =
-                    src_patch[((sy - s_min_y) as usize) * patch_w + ((sx - s_min_x) as usize)];
-                let d_px = dst[p_idx];
-                let dst_a = d_px & 0xFF00_0000;
-                if alpha_lock && (dst_a == 0 || (s_px >> 24) == 0) {
-                    continue;
-                }
-                let out = lerp_argb(d_px, s_px, t);
-                let out = if alpha_lock {
-                    dst_a | (out & 0x00FF_FFFF)
-                } else {
-                    out
-                };
-                dst[p_idx] = mix_selected_argb(d_px, out, coverage);
-            }
-        }
-        self.layers[idx].overflow = None;
-        self.layers[idx].thumb_dirty = true;
-        self.mark_layer_changed_rect(layer_id, ux0, uy0, ux1, uy1, true);
-        true
     }
 
     /// Real CPU Liquify push + color mix dab between `prev` and `curr`.

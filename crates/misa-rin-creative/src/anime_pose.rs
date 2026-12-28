@@ -2,11 +2,14 @@
 //!
 //! 设计目标：
 //! - 零新增外部依赖：基于 `glam` + `serde_json` + `image` (PNG) + `rayon`（原生多核），全六端（含 WASM）一致运行；
-//! - 1:1 承接 `design-demos/anime-pose-lab/algorithms.js` 的 6×7 双线性 C² 视角形变、旧版 10 点 RBF、
+//! - 共享 6×7 手雕视角曲面与旧版 10 点 RBF、
 //!   远侧眼微调、横顔の口、头部法线球面化、程序化 Face SDF 与 Inverted-Hull 平滑法线描边；
 //! - 面向画师工作流：固定模特姿势库、多机位预设、多套打光预设（含「太阳自然光」按时间自动演算高度角与冷暖色温）
 //!   及透明底高分辨率画布烘焙。
 
+mod limb_perspective;
+
+use crate::anime_view::{FaceWarp, normal_matrix};
 use std::collections::HashMap;
 use std::f32::consts::PI;
 
@@ -1044,23 +1047,6 @@ impl AnimeBodyShapeParams {
         }
     }
 }
-
-/// 6×7 视角网格坐标（与 `algorithms.js` 及 `anime_female_6head.glb` 完全一致）
-const GRID_PITCHES: [f32; 6] = [38.0, 22.0, 0.0, -18.0, -36.0, -52.0];
-const GRID_YAWS: [f32; 7] = [90.0, 60.0, 30.0, 0.0, -30.0, -60.0, -90.0];
-
-const CLASSIC_RBF_ANCHORS: &[(&str, f32, f32)] = &[
-    ("vd_yaw_45_l", -45.0, 0.0),
-    ("vd_yaw_45_r", 45.0, 0.0),
-    ("vd_yaw_90_l", -90.0, 0.0),
-    ("vd_yaw_90_r", 90.0, 0.0),
-    ("vd_pitch_up_45", 0.0, 45.0),
-    ("vd_pitch_down_45", 0.0, -45.0),
-    ("vd_diag_up_l", -45.0, 38.0),
-    ("vd_diag_up_r", 45.0, 38.0),
-    ("vd_diag_down_l", -45.0, -38.0),
-    ("vd_diag_down_r", 45.0, -38.0),
-];
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct AnimeModelMeta {
@@ -2477,15 +2463,16 @@ impl AnimePoseAsset {
 
     /// 计算与渲染器严格一致的 `(cam_pos, view, proj)` 相机矩阵组
     pub fn camera_matrices(params: &AnimePoseRenderParams, aspect: f32) -> (Vec3, Mat4, Mat4) {
-        let target = Vec3::new(0.0, params.target_y, 0.0);
+        let target = params.camera_target();
         let dist = (params.base_distance / params.zoom.clamp(0.35, 4.5)).clamp(0.28, 6.5);
-        let yaw_r = params.yaw_deg.to_radians();
-        let pitch_r = params.pitch_deg.clamp(-78.0, 78.0).to_radians();
-        let cp = pitch_r.cos();
-        let cam_dir = Vec3::new(cp * yaw_r.sin(), -pitch_r.sin(), cp * yaw_r.cos()).normalize();
+        let (cam_dir, _, cam_up) = AnimePoseRenderParams::camera_basis_rolled(
+            params.yaw_deg,
+            params.pitch_deg,
+            params.roll_deg,
+        );
         let cam_pos = target + cam_dir * dist;
 
-        let view = Mat4::look_at_rh(cam_pos, target, Vec3::Y);
+        let view = Mat4::look_at_rh(cam_pos, target, cam_up);
         let safe_aspect = if aspect.is_finite() && aspect > 1e-4 {
             aspect
         } else {
@@ -2880,9 +2867,15 @@ pub struct AnimePoseRenderParams {
     pub body_shape: AnimeBodyShapeParams,
     pub yaw_deg: f32,
     pub pitch_deg: f32,
+    #[serde(default)]
+    pub roll_deg: f32,
     pub zoom: f32,
     pub base_distance: f32,
+    #[serde(default)]
+    pub target_x: f32,
     pub target_y: f32,
+    #[serde(default)]
+    pub target_z: f32,
     pub fov_deg: f32,
     pub render_mode: AnimeRenderMode,
     pub lighting_preset: AnimeLightingPreset,
@@ -2925,6 +2918,93 @@ pub struct AnimePoseRenderParams {
 }
 
 impl AnimePoseRenderParams {
+    /// 视口相机注视目标点（世界空间，支持上下左右平移后的 3D 目标点）
+    #[inline]
+    pub fn camera_target(&self) -> Vec3 {
+        let x = if self.target_x.is_finite() {
+            self.target_x
+        } else {
+            0.0
+        };
+        let y = if self.target_y.is_finite() {
+            self.target_y
+        } else {
+            0.86
+        };
+        let z = if self.target_z.is_finite() {
+            self.target_z
+        } else {
+            0.0
+        };
+        Vec3::new(x, y, z)
+    }
+
+    /// 计算与 `camera_matrices` 严格一致的相机正交基 `(cam_dir, cam_right, cam_up)`：
+    /// - `cam_dir`：由目标点指向相机的单位向量（视图空间 `+Z`）
+    /// - `cam_right`：屏幕向右方向的单位向量（视图空间 `+X`）
+    /// - `cam_up`：屏幕向上方向的单位向量（视图空间 `+Y`）
+    #[inline]
+    pub fn camera_basis(yaw_deg: f32, pitch_deg: f32) -> (Vec3, Vec3, Vec3) {
+        let yaw_r = yaw_deg.to_radians();
+        let pitch_r = pitch_deg.clamp(-78.0, 78.0).to_radians();
+        let cp = pitch_r.cos();
+        let cam_dir = Vec3::new(cp * yaw_r.sin(), -pitch_r.sin(), cp * yaw_r.cos()).normalize();
+        let cam_right = Vec3::Y.cross(cam_dir).normalize_or_zero();
+        let cam_up = cam_dir.cross(cam_right).normalize_or_zero();
+        (cam_dir, cam_right, cam_up)
+    }
+
+    /// 计算含画面滚转角 `roll_deg` 的相机正交基 `(cam_dir, cam_right, cam_up)`：
+    /// - `roll_deg > 0` 表示画面在屏幕上顺时针旋转（与 2D 画布旋转及双指顺时针旋转手势一致）
+    #[inline]
+    pub fn camera_basis_rolled(yaw_deg: f32, pitch_deg: f32, roll_deg: f32) -> (Vec3, Vec3, Vec3) {
+        let (cam_dir, right0, up0) = Self::camera_basis(yaw_deg, pitch_deg);
+        let r = if roll_deg.is_finite() {
+            roll_deg.to_radians()
+        } else {
+            0.0
+        };
+        if r.abs() <= 1e-6 {
+            return (cam_dir, right0, up0);
+        }
+        let (sr, cr) = r.sin_cos();
+        let cam_right = (right0 * cr + up0 * sr).normalize_or_zero();
+        let cam_up = (up0 * cr - right0 * sr).normalize_or_zero();
+        (cam_dir, cam_right, cam_up)
+    }
+
+    /// 将归一化屏幕拖拽增量 `(dx_norm, dy_norm)`（`+x` 向右、`+y` 向下，相对于视口绘制宽高 `0..1`）
+    /// 换算为注视目标点在世界空间的 1:1 跟手平移量。
+    #[allow(clippy::too_many_arguments)]
+    pub fn pan_target_delta(
+        yaw_deg: f32,
+        pitch_deg: f32,
+        roll_deg: f32,
+        zoom: f32,
+        base_distance: f32,
+        fov_deg: f32,
+        aspect: f32,
+        dx_norm: f32,
+        dy_norm: f32,
+    ) -> Vec3 {
+        if !dx_norm.is_finite() || !dy_norm.is_finite() {
+            return Vec3::ZERO;
+        }
+        let dist = (base_distance / zoom.clamp(0.35, 4.5)).clamp(0.28, 6.5);
+        let fov_rad = fov_deg.clamp(16.0, 85.0).to_radians();
+        let safe_aspect = if aspect.is_finite() && aspect > 1e-4 {
+            aspect
+        } else {
+            1.0
+        };
+        let visible_h = 2.0 * dist * (fov_rad * 0.5).tan();
+        let visible_w = visible_h * safe_aspect;
+        let (_, cam_right, cam_up) = Self::camera_basis_rolled(yaw_deg, pitch_deg, roll_deg);
+        // 拖拽向右 (+dx) -> 画面中的人偶向右移动 -> 相机及注视点沿 -cam_right 平移
+        // 拖拽向下 (+dy) -> 画面中的人偶向下移动 -> 相机及注视点沿 +cam_up 平移
+        -cam_right * (dx_norm * visible_w) + cam_up * (dy_norm * visible_h)
+    }
+
     /// 提取共享二分/线稿风格化参数包
     pub fn stylized_params(&self) -> crate::stylized_shading::StylizedShadingParams {
         crate::stylized_shading::StylizedShadingParams {
@@ -2948,9 +3028,12 @@ impl Default for AnimePoseRenderParams {
             body_shape: AnimeBodyShapeParams::default(),
             yaw_deg: yaw,
             pitch_deg: pitch,
+            roll_deg: 0.0,
             zoom: 1.0,
             base_distance: dist,
+            target_x: 0.0,
             target_y: ty,
+            target_z: 0.0,
             fov_deg: fov,
             render_mode: AnimeRenderMode::Cel,
             lighting_preset: AnimeLightingPreset::Sun,
@@ -3453,7 +3536,7 @@ fn render_anime_pose_rgba_internal(
     let aspect = (w as f32) / (h as f32).max(1.0);
     let fov_rad = params.fov_deg.clamp(16.0, 85.0).to_radians();
     let (cam_pos, view, proj) = AnimePoseAsset::camera_matrices(params, aspect);
-    let target = Vec3::new(0.0, params.target_y, 0.0);
+    let target = params.camera_target();
     let cam_dir = (cam_pos - target).normalize_or_zero();
 
     // 2. 应用自定义骨骼姿态（若启用）或内置固定姿势，并叠加左右手五指姿态计算蒙皮矩阵
@@ -3511,16 +3594,6 @@ fn render_anime_pose_rgba_internal(
         .unwrap_or(Vec3::new(0.0, 0.86, 0.0));
 
     let cam_in_head = head_world_inv.transform_point3(cam_pos) - head_local_off;
-    let (head_yaw_deg, head_pitch_deg) = if cam_in_head.length_squared() > 1e-8 {
-        let d = cam_in_head.normalize();
-        let yaw = d.x.atan2(d.z).to_degrees();
-        let horiz = d.x.hypot(d.z);
-        let pitch = (-d.y).atan2(horiz).to_degrees();
-        (yaw, pitch)
-    } else {
-        (0.0, 0.0)
-    };
-
     // 4. 评估视角驱动 Morph Weights（6×7 网格或旧版 10 点 RBF + 远眼/横顔の口）
     let eff_strength = if params.anime_correct_enabled {
         params.anime_correct_strength.clamp(0.0, 1.5)
@@ -3528,31 +3601,14 @@ fn render_anime_pose_rgba_internal(
         0.0
     };
     let mut morph_weights: HashMap<String, f32> = HashMap::new();
-    if eff_strength > 1e-4 {
-        if asset.use_grid_6x7 {
-            evaluate_grid_6x7_weights(
-                head_yaw_deg,
-                head_pitch_deg,
-                eff_strength,
-                &mut morph_weights,
-            );
-        } else {
-            evaluate_classic_rbf_weights(
-                head_yaw_deg,
-                head_pitch_deg,
-                32.0,
-                eff_strength,
-                &mut morph_weights,
-            );
-            evaluate_anime_feature_weights(
-                head_yaw_deg,
-                eff_strength,
-                0.25,
-                0.85,
-                &mut morph_weights,
-            );
-        }
-    }
+    let face_warp = FaceWarp::build(
+        cam_in_head, asset.meta.face_guide_norm_ys, eff_strength,
+        asset.use_grid_6x7,
+        &mut morph_weights,
+    );
+    let limbs = limb_perspective::LimbPerspective::new(
+        asset, &world_mats, cam_pos, cam_dir, params.fov_deg, eff_strength,
+    );
 
     // 4.5 评估体型与重力水球形变 Morph Weights（胸围 + 4 向重力 + 抬臂牵引 + 聚拢/外扩 + 通用体型扩展）
     //     使用相对静姿的纯世界旋转增量 `chest_world * chest_rest^-1`，保证静姿与 glTF 绑定坐标轴 (+X左/+Y上/+Z前) 严格对齐
@@ -3582,12 +3638,8 @@ fn render_anime_pose_rgba_internal(
             AnimeRenderMode::Notan | AnimeRenderMode::LineArt
         );
 
-    // 7. 对每个 Primitive 变换顶点（Morph + 蒙皮 + 头部Z压扁 + 漫画透视）
+    // 7. 在同一世界空间完成蒙皮和视角造型，供着色、阴影、描边和各渲染模式共用。
     let head_radius = asset.meta.head_radius.max(0.05);
-    let head_center_view = view.transform_point3(head_world_center);
-    let pivot_view = view.transform_point3(body_pivot_world);
-    let head_z_flatten = 0.06f32;
-    let manga_persp = if params.fov_deg > 46.0 { 0.32 } else { 0.14 };
     let outline_px = params.outline_width.clamp(0.0, 5.0) * (h as f32 / 720.0).max(0.75);
     let outline_col = Vec3::new(0.15, 0.13, 0.17);
 
@@ -3601,16 +3653,17 @@ fn render_anime_pose_rgba_internal(
 
     let mut draw_prims: Vec<PrimDrawData> = Vec::with_capacity(asset.primitives.len());
     for prim in &asset.primitives {
-        let active_morphs: Vec<(&MorphTargetData, f32)> = morph_weights
+        let mut active_morphs: Vec<(&str, &MorphTargetData, f32)> = morph_weights
             .iter()
             .filter_map(|(name, &wt)| {
                 if wt.abs() > 1e-4 {
-                    prim.morphs.get(name).map(|m| (m, wt))
+                    prim.morphs.get(name).map(|m| (name.as_str(), m, wt))
                 } else {
                     None
                 }
             })
             .collect();
+        active_morphs.sort_unstable_by_key(|m| m.0);
 
         let vcount = prim.positions.len();
         let mut verts = Vec::with_capacity(vcount);
@@ -3625,7 +3678,7 @@ fn render_anime_pose_rgba_internal(
             let mut p = prim.positions[i];
             let mut n = prim.normals[i];
             let mut n_morph_delta = Vec3::ZERO;
-            for &(md, wt) in &active_morphs {
+            for &(_, md, wt) in &active_morphs {
                 p += md.positions[i] * wt;
                 let dn = md.normals[i] * wt;
                 n += dn;
@@ -3656,30 +3709,31 @@ fn render_anime_pose_rgba_internal(
                 (p, n, Some(Quat::IDENTITY), Mat3::IDENTITY)
             };
 
-            // 头部归一化局部坐标与遮罩
+            let mut world_pos = if prim.is_head {
+                world_pos
+            } else {
+                limbs.deform(world_pos, j, bw)
+            };
+            let mut world_normal = world_normal;
+            let mut face_normal = Mat3::IDENTITY;
             let head_local = head_world_inv.transform_point3(world_pos) - head_local_off;
-            let head_norm_pos = head_local / head_radius;
+            let mut head_norm_pos = head_local / head_radius;
             let head_mask = if prim.is_head {
+                if face_warp.active {
+                    let h = face_warp.point(head_norm_pos);
+                    if h != head_norm_pos {
+                        let nm = normal_matrix(head_norm_pos, h, |p| face_warp.point(p));
+                        face_normal = Mat3::from_mat4(head_world_inv).transpose() * nm * head_world_rot.transpose();
+                        world_normal = (face_normal * world_normal).normalize_or_zero();
+                        world_pos += head_world_rot * ((h - head_norm_pos) * head_radius);
+                        head_norm_pos = h;
+                    }
+                }
                 1.0
             } else {
                 1.0 - smoothstep(1.05, 1.55, head_norm_pos.length())
             };
-
-            let mut view_pos = view.transform_point3(world_pos);
-            if eff_strength > 1e-3 && head_mask > 1e-3 {
-                let flatten =
-                    1.0 - (head_z_flatten * eff_strength.min(1.0) * head_mask).clamp(0.0, 0.55);
-                view_pos.z = head_center_view.z + (view_pos.z - head_center_view.z) * flatten;
-            }
-            if eff_strength > 1e-3 && manga_persp > 1e-3 {
-                let rel_near = ((view_pos.z - pivot_view.z) / pivot_view.z.abs().max(0.5)).max(0.0);
-                let limb_mask = 1.0 - head_mask * 0.88;
-                let boost = 1.0
-                    + manga_persp * eff_strength.min(1.0) * limb_mask * rel_near.powf(1.25) * 1.25;
-                view_pos.x = pivot_view.x + (view_pos.x - pivot_view.x) * boost;
-                view_pos.y = pivot_view.y + (view_pos.y - pivot_view.y) * boost;
-            }
-
+            let view_pos = view.transform_point3(world_pos);
             let clip = proj * Vec4::new(view_pos.x, view_pos.y, view_pos.z, 1.0);
             let inv_w = if clip.w.abs() > 1e-6 {
                 1.0 / clip.w
@@ -3704,7 +3758,7 @@ fn render_anime_pose_rgba_internal(
 
             if draw_inverted_hull {
                 // 身体区域受体型/重力 Morph 变形时，将法线增量同步融入平滑描边法线，防止大胸/悬垂时轮廓线偏移
-                let base_sn = if !prim.is_head && n_morph_delta.length_squared() > 1e-8 {
+                let base_sn = if n_morph_delta.length_squared() > 1e-8 {
                     (prim.smooth_normals[i] + n_morph_delta).normalize_or_zero()
                 } else {
                     prim.smooth_normals[i]
@@ -3714,7 +3768,7 @@ fn render_anime_pose_rgba_internal(
                 } else {
                     (outline_mat3 * base_sn).normalize_or_zero()
                 };
-                outline_normals.push(sn_world);
+                outline_normals.push(face_normal * sn_world);
             }
         }
 
@@ -4028,7 +4082,10 @@ fn render_anime_pose_rgba_internal(
                     let v0 = ovs[tri[0] as usize];
                     let v1 = ovs[tri[1] as usize];
                     let v2 = ovs[tri[2] as usize];
-                    if v0.mask + v1.mask + v2.mask < 0.05 {
+                    // 与实体共用近裁剪条件。仰视特写时镜头背后的躯干不能反投影成整屏描边。
+                    if v0.mask + v1.mask + v2.mask < 0.05
+                        || tri.iter().any(|&i| pdata.verts[i as usize].view_pos.z >= -0.02)
+                    {
                         continue;
                     }
                     let sx0 = (v0.ndc_xy.x * 0.5 + 0.5) * wf;
@@ -4385,141 +4442,6 @@ pub(crate) fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
     }
     let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
-}
-
-#[inline]
-fn smootherstep01(t: f32) -> f32 {
-    let c = t.clamp(0.0, 1.0);
-    c * c * c * (c * (c * 6.0 - 15.0) + 10.0)
-}
-
-fn locate_desc_interval(axis: &[f32], value: f32) -> (usize, usize, f32) {
-    let last = axis.len() - 1;
-    if value >= axis[0] {
-        return (0, 0, 0.0);
-    }
-    if value <= axis[last] {
-        return (last, last, 0.0);
-    }
-    for i in 0..last {
-        let hi = axis[i];
-        let lo = axis[i + 1];
-        if value <= hi && value >= lo {
-            let span = hi - lo;
-            let t = if span > 1e-6 {
-                (hi - value) / span
-            } else {
-                0.0
-            };
-            return (i, i + 1, t);
-        }
-    }
-    (last, last, 0.0)
-}
-
-pub(crate) fn evaluate_grid_6x7_weights(
-    yaw_deg: f32,
-    pitch_deg: f32,
-    strength: f32,
-    out: &mut HashMap<String, f32>,
-) {
-    let back_fade = 1.0 - smoothstep(105.0, 145.0, yaw_deg.abs());
-    if back_fade <= 1e-5 {
-        return;
-    }
-    let eval_yaw = yaw_deg.clamp(-90.0, 90.0);
-    let eval_pitch = pitch_deg.clamp(GRID_PITCHES[5], GRID_PITCHES[0]);
-    let (r0, r1, t_row) = locate_desc_interval(&GRID_PITCHES, eval_pitch);
-    let (c0, c1, t_col) = locate_desc_interval(&GRID_YAWS, eval_yaw);
-
-    let u_row = smootherstep01(t_row);
-    let u_col = smootherstep01(t_col);
-    let wr0 = 1.0 - u_row;
-    let wr1 = u_row;
-    let wc0 = 1.0 - u_col;
-    let wc1 = u_col;
-    let scale = strength * back_fade;
-
-    let corners = [
-        (r0, c0, wr0 * wc0),
-        (r0, c1, wr0 * wc1),
-        (r1, c0, wr1 * wc0),
-        (r1, c1, wr1 * wc1),
-    ];
-    for (ri, ci, w) in corners {
-        if w <= 1e-6 || (ri == 2 && ci == 3) {
-            continue;
-        }
-        let key = format!("vd_g_r{}_c{}", ri + 1, ci + 1);
-        *out.entry(key).or_insert(0.0) += w * scale;
-    }
-}
-
-pub(crate) fn evaluate_classic_rbf_weights(
-    yaw_deg: f32,
-    pitch_deg: f32,
-    sigma_deg: f32,
-    strength: f32,
-    out: &mut HashMap<String, f32>,
-) {
-    let back_fade = 1.0 - smoothstep(105.0, 145.0, yaw_deg.abs());
-    if back_fade <= 1e-5 {
-        return;
-    }
-    let eval_yaw = yaw_deg.clamp(-90.0, 90.0);
-    let support_r = (sigma_deg * 1.65).max(46.0);
-    let wendland = |dist: f32| -> f32 {
-        let u = dist / support_r;
-        let core = if u < 1.0 {
-            (1.0 - u).powi(4) * (4.0 * u + 1.0)
-        } else {
-            0.0
-        };
-        core + 1e-4 * (-(dist * dist) / (2.0 * 48.0 * 48.0)).exp()
-    };
-
-    let d0 = (eval_yaw * eval_yaw + (pitch_deg * 1.15).powi(2)).sqrt();
-    let mut sum = wendland(d0);
-    let mut raws = Vec::with_capacity(CLASSIC_RBF_ANCHORS.len());
-    for &(name, ay, ap) in CLASSIC_RBF_ANCHORS {
-        let dy = eval_yaw - ay;
-        let dp = (pitch_deg - ap) * 1.15;
-        let w = wendland((dy * dy + dp * dp).sqrt());
-        raws.push((name, w));
-        sum += w;
-    }
-    let scale = (strength * back_fade) / sum.max(1e-6);
-    for (name, w) in raws {
-        if w * scale > 1e-4 {
-            out.insert(name.to_string(), w * scale);
-        }
-    }
-}
-
-pub(crate) fn evaluate_anime_feature_weights(
-    yaw_deg: f32,
-    strength: f32,
-    eye_counter_persp: f32,
-    mouth_shift: f32,
-    out: &mut HashMap<String, f32>,
-) {
-    let abs_yaw = yaw_deg.abs();
-    let back_fade = 1.0 - smoothstep(105.0, 145.0, abs_yaw);
-    if back_fade <= 1e-5 {
-        return;
-    }
-    let eff = strength * back_fade;
-    let eye_bell =
-        (smoothstep(14.0, 44.0, abs_yaw) * (1.0 - smoothstep(66.0, 90.0, abs_yaw))).clamp(0.0, 1.0);
-    let mouth_bell = (smoothstep(24.0, 62.0, abs_yaw) * (1.0 - smoothstep(82.0, 108.0, abs_yaw)))
-        .clamp(0.0, 1.0);
-    if yaw_deg > 0.0 {
-        out.insert("vd_eye_far_r".into(), eye_bell * eye_counter_persp * eff);
-        out.insert("vd_mouth_shift_r".into(), mouth_bell * mouth_shift * eff);
-    } else if yaw_deg < 0.0 {
-        out.insert("vd_eye_far_l".into(), eye_bell * eye_counter_persp * eff);
-        out.insert("vd_mouth_shift_l".into(), mouth_bell * mouth_shift * eff);
-    }
 }
 
 /// 1:1 复刻 `algorithms.js:createProceduralFaceSdfTexture`（256×256 单通道阈值图）
@@ -6397,5 +6319,113 @@ mod tests {
         );
         assert_eq!(line_clean.len(), (w * h * 4) as usize);
         assert_ne!(line_clean, line_studio);
+    }
+
+    #[test]
+    fn camera_pan_tracks_screen_delta_1_to_1_across_angles() {
+        let cases = [
+            (0.0_f32, 0.0_f32, 1.0_f32, 1.25_f32),
+            (90.0, 0.0, 1.6, 0.8),
+            (36.0, -28.0, 2.2, 1.0),
+            (-135.0, 22.0, 0.85, 1.5),
+        ];
+        let (w, h) = (560.0_f32, 480.0_f32);
+        let dx_norm = 0.18_f32;
+        let dy_norm = -0.14_f32;
+
+        for (yaw, pitch, zoom, aspect_mul) in cases {
+            let vw = w * aspect_mul;
+            let aspect = vw / h;
+            let mut params = AnimePoseRenderParams::default();
+            params.yaw_deg = yaw;
+            params.pitch_deg = pitch;
+            params.zoom = zoom;
+
+            let anchor = params.camera_target();
+            let (_, view0, proj0) = AnimePoseAsset::camera_matrices(&params, aspect);
+            let (p0, _) = AnimePoseAsset::project_world_point(anchor, &view0, &proj0, vw, h)
+                .expect("anchor should project before pan");
+
+            let delta = AnimePoseRenderParams::pan_target_delta(
+                params.yaw_deg,
+                params.pitch_deg,
+                params.roll_deg,
+                params.zoom,
+                params.base_distance,
+                params.fov_deg,
+                aspect,
+                dx_norm,
+                dy_norm,
+            );
+            params.target_x += delta.x;
+            params.target_y += delta.y;
+            params.target_z += delta.z;
+
+            let (_, view1, proj1) = AnimePoseAsset::camera_matrices(&params, aspect);
+            let (p1, _) = AnimePoseAsset::project_world_point(anchor, &view1, &proj1, vw, h)
+                .expect("anchor should project after pan");
+
+            let expected_dx = dx_norm * vw;
+            let expected_dy = dy_norm * h;
+            assert!(
+                ((p1.x - p0.x) - expected_dx).abs() < 0.25,
+                "yaw={yaw} pitch={pitch}: dx got {}, expected {expected_dx}",
+                p1.x - p0.x
+            );
+            assert!(
+                ((p1.y - p0.y) - expected_dy).abs() < 0.25,
+                "yaw={yaw} pitch={pitch}: dy got {}, expected {expected_dy}",
+                p1.y - p0.y
+            );
+        }
+    }
+
+    #[test]
+    fn camera_roll_rotates_image_clockwise_and_keeps_pan_1_to_1() {
+        let (w, h) = (480.0_f32, 480.0_f32);
+        let aspect = w / h;
+        let mut params = AnimePoseRenderParams::default();
+        params.yaw_deg = 0.0;
+        params.pitch_deg = 0.0;
+        params.roll_deg = 90.0;
+
+        // 1. 正向 roll_deg = +90° 应将目标点正上方的点旋转到屏幕右侧（顺时针 90°）
+        let anchor = params.camera_target();
+        let above = anchor + Vec3::new(0.0, 0.4, 0.0);
+        let (_, view, proj) = AnimePoseAsset::camera_matrices(&params, aspect);
+        let (p_anchor, _) = AnimePoseAsset::project_world_point(anchor, &view, &proj, w, h)
+            .expect("anchor should project");
+        let (p_above, _) = AnimePoseAsset::project_world_point(above, &view, &proj, w, h)
+            .expect("above should project");
+        assert!(
+            p_above.x > p_anchor.x + 20.0 && (p_above.y - p_anchor.y).abs() < 0.5,
+            "roll=+90° 时头顶应旋至右侧，实际 anchor={p_anchor:?}, above={p_above:?}"
+        );
+
+        // 2. 在已旋转视角（含非零 yaw/pitch/roll）下执行平移，仍应保持 1:1 跟手
+        params.yaw_deg = 32.0;
+        params.pitch_deg = -18.0;
+        params.roll_deg = -47.5;
+        let (dx_norm, dy_norm) = (0.16_f32, 0.11_f32);
+        let (_, view0, proj0) = AnimePoseAsset::camera_matrices(&params, aspect);
+        let (p0, _) = AnimePoseAsset::project_world_point(anchor, &view0, &proj0, w, h).unwrap();
+        let delta = AnimePoseRenderParams::pan_target_delta(
+            params.yaw_deg,
+            params.pitch_deg,
+            params.roll_deg,
+            params.zoom,
+            params.base_distance,
+            params.fov_deg,
+            aspect,
+            dx_norm,
+            dy_norm,
+        );
+        params.target_x += delta.x;
+        params.target_y += delta.y;
+        params.target_z += delta.z;
+        let (_, view1, proj1) = AnimePoseAsset::camera_matrices(&params, aspect);
+        let (p1, _) = AnimePoseAsset::project_world_point(anchor, &view1, &proj1, w, h).unwrap();
+        assert!(((p1.x - p0.x) - dx_norm * w).abs() < 0.25);
+        assert!(((p1.y - p0.y) - dy_norm * h).abs() < 0.25);
     }
 }

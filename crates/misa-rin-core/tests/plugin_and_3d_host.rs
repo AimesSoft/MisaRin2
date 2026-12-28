@@ -7,9 +7,10 @@ use std::time::{Duration, Instant};
 use misa_rin_core::{
     MisaRinEngine, mem_images, misarin_bridge_card_drag, misarin_bridge_card_focus,
     misarin_bridge_viewport3d_copy_bgra_premul, misarin_bridge_viewport3d_copy_rgba,
-    misarin_bridge_viewport3d_orbit, misarin_bridge_viewport3d_reset,
+    misarin_bridge_viewport3d_orbit, misarin_bridge_viewport3d_pan,
+    misarin_bridge_viewport3d_pointer, misarin_bridge_viewport3d_reset,
     misarin_bridge_viewport3d_resize, misarin_bridge_viewport3d_revision,
-    misarin_bridge_viewport3d_zoom, native_bridge,
+    misarin_bridge_viewport3d_roll, misarin_bridge_viewport3d_zoom, native_bridge,
 };
 use misa_rin_protocol::misarin::{
     AnimePoseBakeResolution, AnimePoseCameraPreset, AnimePoseLightingPreset, AnimePoseRenderMode,
@@ -1165,6 +1166,28 @@ fn anime_pose_3d_plugin_preview_lighting_poses_and_bake_to_canvas() {
         "切换姿势/机位/太阳日落光及轨道旋转后，3D 预览帧像素应发生变化"
     );
 
+    let rev_before_pan = frame_after.revision;
+    assert_eq!(
+        misarin_bridge_viewport3d_pan(vp_studio.as_ptr(), vp_studio.len(), 0.12, -0.08),
+        1
+    );
+    let frame_after_pan = wait_studio_frame_after(&mut engine, rev_before_pan);
+    assert_ne!(
+        *frame_after.rgba, *frame_after_pan.rgba,
+        "平移摄像机后，3D 预览帧像素应发生变化"
+    );
+
+    let rev_before_roll = frame_after_pan.revision;
+    assert_eq!(
+        misarin_bridge_viewport3d_roll(vp_studio.as_ptr(), vp_studio.len(), 25.0),
+        1
+    );
+    let frame_after_roll = wait_studio_frame_after(&mut engine, rev_before_roll);
+    assert_ne!(
+        *frame_after_pan.rgba, *frame_after_roll.rgba,
+        "旋转摄像机后，3D 预览帧像素应发生变化"
+    );
+
     // 4. Open floating reference card & cycle pose / reset camera
     engine.host3d_open_anime_pose_card().unwrap();
     assert!(
@@ -1237,6 +1260,63 @@ fn anime_pose_3d_plugin_preview_lighting_poses_and_bake_to_canvas() {
         opaque_px > total_px / 25,
         "烘焙结果应包含完整可见的二次元人偶像素（opaque={opaque_px}/{total_px}）"
     );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn anime_pose_studio_camera_pan_bridge_and_pan_mode_work() {
+    let _guard = PLUGIN_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = temp_dir("anime-pose-pan");
+    let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+    let vp = b"anime_pose:studio";
+
+    assert!(!engine.state().anime_pose.camera_pan_mode);
+    assert_eq!(
+        misarin_bridge_viewport3d_pan(vp.as_ptr(), vp.len(), 0.15, -0.10),
+        1,
+        "anime_pose:studio 应支持桥接平移"
+    );
+    assert_eq!(
+        misarin_bridge_viewport3d_pan(vp.as_ptr(), vp.len(), 0.0, 0.0),
+        0,
+        "零增量平移应返回 0"
+    );
+
+    engine.host3d_anime_pose_set_camera_pan_mode(true).unwrap();
+    assert!(engine.state().anime_pose.camera_pan_mode);
+    assert_eq!(
+        misarin_bridge_viewport3d_pointer(vp.as_ptr(), vp.len(), 0, 0.40, 0.50, 0, 0),
+        1,
+        "平移模式下左键按下应直接进入平移拖拽"
+    );
+    assert_eq!(
+        misarin_bridge_viewport3d_pointer(vp.as_ptr(), vp.len(), 1, 0.52, 0.38, 0, 0),
+        1
+    );
+    assert_eq!(
+        misarin_bridge_viewport3d_pointer(vp.as_ptr(), vp.len(), 2, 0.52, 0.38, 0, 0),
+        1
+    );
+
+    engine.host3d_anime_pose_set_camera_pan_mode(false).unwrap();
+    assert!(!engine.state().anime_pose.camera_pan_mode);
+
+    assert_eq!(engine.state().anime_pose.roll_deg, 0.0);
+    assert_eq!(
+        misarin_bridge_viewport3d_roll(vp.as_ptr(), vp.len(), 32.5),
+        1,
+        "anime_pose:studio 应支持桥接滚转旋转"
+    );
+    engine.wake();
+    assert!((engine.state().anime_pose.roll_deg - 32.5).abs() < 0.2);
+
+    engine.host3d_anime_pose_set_camera_roll(-45.0).unwrap();
+    assert!((engine.state().anime_pose.roll_deg + 45.0).abs() < 0.2);
+
+    assert_eq!(misarin_bridge_viewport3d_reset(vp.as_ptr(), vp.len()), 1);
+    engine.wake();
+    assert_eq!(engine.state().anime_pose.roll_deg, 0.0);
 
     let _ = fs::remove_dir_all(&dir);
 }

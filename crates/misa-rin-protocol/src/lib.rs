@@ -2435,6 +2435,7 @@ pub mod misarin {
         pub camera_preset: AnimePoseCameraPreset,
         pub yaw_deg: f64,
         pub pitch_deg: f64,
+        pub roll_deg: f64,
         pub zoom: f64,
         pub fov_deg: f64,
         pub render_mode: AnimePoseRenderMode,
@@ -2470,6 +2471,7 @@ pub mod misarin {
         pub bake_status: String,
         // --- IK/FK Gizmo, Undo/Redo & Macro Controls ---
         pub show_gizmo: bool,
+        pub camera_pan_mode: bool,
         pub pin_feet: bool,
         pub symmetry_mode: bool,
         pub can_undo_pose: bool,
@@ -5768,6 +5770,21 @@ pub mod misarin {
             dyaw_deg: f64,
             dpitch_deg: f64,
         ) -> Result<(), CommandError>;
+        /// Pan any active 3D viewport camera in screen plane by normalized viewport fractions (`+x` right, `+y` down).
+        #[idempotent]
+        fn host3d_viewport_pan(
+            &mut self,
+            viewport_id: String,
+            dx_norm: f64,
+            dy_norm: f64,
+        ) -> Result<(), CommandError>;
+        /// Roll (rotate in-plane) any active 3D viewport camera clockwise by `droll_deg` degrees.
+        #[idempotent]
+        fn host3d_viewport_roll(
+            &mut self,
+            viewport_id: String,
+            droll_deg: f64,
+        ) -> Result<(), CommandError>;
         /// Zoom any active 3D viewport by multiplicative `factor`.
         #[idempotent]
         fn host3d_viewport_zoom(
@@ -5930,6 +5947,15 @@ pub mod misarin {
             pin_feet: bool,
             symmetry_mode: bool,
         ) -> Result<(), CommandError>;
+        /// Toggle left-drag camera pan mode in the Anime Pose studio viewport.
+        #[idempotent]
+        fn host3d_anime_pose_set_camera_pan_mode(
+            &mut self,
+            enabled: bool,
+        ) -> Result<(), CommandError>;
+        /// Set in-plane camera roll angle in degrees (`-180..=180`, clockwise positive) in the Anime Pose studio.
+        #[idempotent]
+        fn host3d_anime_pose_set_camera_roll(&mut self, roll_deg: f64) -> Result<(), CommandError>;
         /// Select one of the 19 control bones (`0..19`, or `-1` to clear selection).
         fn host3d_anime_pose_select_bone(&mut self, bone_index: i64) -> Result<(), CommandError>;
         /// Set single anatomical Euler axis (`0=X, 1=Y, 2=Z`) in degrees on the currently selected bone.

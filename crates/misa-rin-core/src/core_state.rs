@@ -3486,7 +3486,10 @@ pub struct CoreState {
     pub bedrock_scenes: HashMap<String, BedrockCardScene>,
     pub anime_pose_scenes: HashMap<String, AnimePoseCardScene>,
     pub anime_pose_studio_base_distance: f64,
+    pub anime_pose_studio_target_x: f64,
     pub anime_pose_studio_target_y: f64,
+    pub anime_pose_studio_target_z: f64,
+    pub anime_pose_studio_pan_drag_uv: Option<(f64, f64)>,
     pub anime_pose_studio_viewport_w: u32,
     pub anime_pose_studio_viewport_h: u32,
     pub handref_scenes: HashMap<String, HandRefCardScene>,
@@ -4215,7 +4218,10 @@ impl CoreState {
             bedrock_scenes: HashMap::new(),
             anime_pose_scenes: HashMap::new(),
             anime_pose_studio_base_distance: 2.52,
+            anime_pose_studio_target_x: 0.0,
             anime_pose_studio_target_y: 0.86,
+            anime_pose_studio_target_z: 0.0,
+            anime_pose_studio_pan_drag_uv: None,
             anime_pose_studio_viewport_w: 560,
             anime_pose_studio_viewport_h: 520,
             handref_scenes: HashMap::new(),
@@ -8741,6 +8747,93 @@ impl CoreState {
         false
     }
 
+    pub fn host3d_viewport_pan(&mut self, viewport_id: &str, dx_norm: f64, dy_norm: f64) -> bool {
+        if !dx_norm.is_finite()
+            || !dy_norm.is_finite()
+            || (dx_norm.abs() <= 1e-7 && dy_norm.abs() <= 1e-7)
+        {
+            return false;
+        }
+        let vp = viewport_id.trim();
+        if vp == ANIME_POSE_STUDIO_VIEWPORT_ID {
+            let w = self.anime_pose_studio_viewport_w.clamp(128, 1200) as f32;
+            let h = self.anime_pose_studio_viewport_h.clamp(128, 1200) as f32;
+            let delta = misa_rin_creative::AnimePoseRenderParams::pan_target_delta(
+                self.anime_pose_state.yaw_deg as f32,
+                self.anime_pose_state.pitch_deg as f32,
+                self.anime_pose_state.roll_deg as f32,
+                self.anime_pose_state.zoom as f32,
+                self.anime_pose_studio_base_distance as f32,
+                self.anime_pose_state.fov_deg as f32,
+                w / h.max(1.0),
+                dx_norm as f32,
+                dy_norm as f32,
+            );
+            self.anime_pose_studio_target_x =
+                (self.anime_pose_studio_target_x + delta.x as f64).clamp(-1.8, 1.8);
+            self.anime_pose_studio_target_y =
+                (self.anime_pose_studio_target_y + delta.y as f64).clamp(-0.4, 2.4);
+            self.anime_pose_studio_target_z =
+                (self.anime_pose_studio_target_z + delta.z as f64).clamp(-1.8, 1.8);
+            self.render_anime_pose_studio_now();
+            return true;
+        }
+        if let Some(card_id) = vp.strip_prefix("anime_pose:card:") {
+            let Some(scene) = self.anime_pose_scenes.get_mut(card_id) else {
+                return false;
+            };
+            let w = scene.viewport_width.clamp(128, 960) as f32;
+            let h = scene.viewport_height.clamp(128, 960) as f32;
+            let delta = misa_rin_creative::AnimePoseRenderParams::pan_target_delta(
+                scene.yaw_deg as f32,
+                scene.pitch_deg as f32,
+                scene.roll_deg as f32,
+                scene.zoom as f32,
+                scene.base_distance as f32,
+                scene.fov_deg as f32,
+                w / h.max(1.0),
+                dx_norm as f32,
+                dy_norm as f32,
+            );
+            scene.target_x = (scene.target_x + delta.x as f64).clamp(-1.8, 1.8);
+            scene.target_y = (scene.target_y + delta.y as f64).clamp(-0.4, 2.4);
+            scene.target_z = (scene.target_z + delta.z as f64).clamp(-1.8, 1.8);
+            let cid = card_id.to_string();
+            self.render_anime_pose_card_now(&cid);
+            return true;
+        }
+        false
+    }
+
+    pub fn host3d_viewport_roll(&mut self, viewport_id: &str, droll_deg: f64) -> bool {
+        if !droll_deg.is_finite() || droll_deg.abs() <= 1e-6 {
+            return false;
+        }
+        let wrap_roll = |deg: f64| -> f64 {
+            let mut w = (deg + 180.0).rem_euclid(360.0) - 180.0;
+            if w <= -180.0 {
+                w = 180.0;
+            }
+            round_deg_1dp(w)
+        };
+        let vp = viewport_id.trim();
+        if vp == ANIME_POSE_STUDIO_VIEWPORT_ID {
+            self.anime_pose_state.roll_deg = wrap_roll(self.anime_pose_state.roll_deg + droll_deg);
+            self.render_anime_pose_studio_now();
+            return true;
+        }
+        if let Some(card_id) = vp.strip_prefix("anime_pose:card:") {
+            let Some(scene) = self.anime_pose_scenes.get_mut(card_id) else {
+                return false;
+            };
+            scene.roll_deg = wrap_roll(scene.roll_deg + droll_deg);
+            let cid = card_id.to_string();
+            self.render_anime_pose_card_now(&cid);
+            return true;
+        }
+        false
+    }
+
     pub fn host3d_viewport_zoom(&mut self, viewport_id: &str, factor: f64) -> bool {
         if !factor.is_finite() || factor <= 0.0 {
             return false;
@@ -9772,6 +9865,12 @@ impl CoreState {
                             (contacts, raw_p) =
                                 pen.sample(position, timestamp_ms, kind == POINTER_UP);
                             virtual_move = kind == POINTER_MOVE;
+                            // A wet nib picks up the result of each previous dab. Resolve
+                            // its load as we move: re-playing the whole lift window every
+                            // frame would resample up to 156 screen pixels of wet paint.
+                            if virtual_move && stroke.marker.is_some() {
+                                contacts.extend(pen.take_contacts());
+                            }
                         }
                         PressureSource::Stylus(last) => {
                             raw_p = if kind == POINTER_UP { 0.0 } else { *last };
@@ -10302,6 +10401,7 @@ impl CoreState {
             masked_custom_mask: None,
             pattern_raster: None,
             smudge_state: SmudgeStrokeState::default(),
+            marker: None,
             stroke_color_argb: primary_color,
             base_radius,
             anchor_point: start_pt,
@@ -10995,27 +11095,96 @@ impl CoreState {
             .draw_spray_particles(layer_id, final_pts, color_argb, softness, erase)
     }
 
-    #[allow(clippy::too_many_arguments)]
+    fn smudge_spacing(radius: f64) -> f64 {
+        (radius * 0.14).max(1.5)
+    }
+
+    fn move_smudge(
+        &mut self,
+        session: &mut ActiveStrokeSession,
+        pos: Point2,
+        pressure: f64,
+        timestamp_ms: f64,
+    ) -> bool {
+        let dt_ms = (timestamp_ms - session.last_timestamp_ms).max(1.0);
+        let (prev_p, curr_p) = Self::smooth_pressure_for_tool(session, pos, pressure, dt_ms);
+        session.last_timestamp_ms = timestamp_ms;
+        let base_r = (self.prefs.smudge_stroke_width * 0.5).max(2.0);
+        let strength = self.prefs.smudge_strength;
+        let (radius, _) = Self::smudge_params_for_pressure(base_r, strength, curr_p);
+        session.last_radius = radius as f32;
+        let prev = session.last_point;
+        let dist = pos.distance(prev);
+        if dist <= 0.001 || !dist.is_finite() || strength <= 0.0 {
+            return false;
+        }
+
+        // Deposit at uniform distances regardless of the device's event rate.
+        // Only the fractional interval at the cursor is revisable.
+        let spacing = Self::smudge_spacing(radius);
+        let mut cursor = (spacing - session.stroke_residual).max(0.0);
+        let mut changed = false;
+        while cursor <= dist {
+            let t = cursor / dist;
+            let pressure = prev_p + (curr_p - prev_p) * t;
+            let (r, flow) = Self::smudge_params_for_pressure(base_r, strength, pressure);
+            let point = prev.lerp(pos, t);
+            changed |= self.apply_smudge_dab_sym(session, point, r, flow);
+            session.prev_control_point = point;
+            cursor += spacing;
+        }
+        session.stroke_residual = (dist + spacing - cursor).clamp(0.0, spacing);
+        session.last_point = pos;
+        if !changed {
+            // An old tip may need clearing even if no full dab changed pixels.
+            crate::native_bridge::bump_present_revision();
+        }
+        changed
+    }
+
+    // Both the live surface and lift use exactly this partial deposit. Pulling
+    // more frames must never increase the amount of paint picked up or laid down.
+    fn draw_smudge_tip(&mut self, session: &mut ActiveStrokeSession) {
+        if session.stroke_residual <= 0.001 {
+            return;
+        }
+        let (radius, strength) = Self::smudge_params_for_pressure(
+            (self.prefs.smudge_stroke_width * 0.5).max(2.0),
+            self.prefs.smudge_strength,
+            session.last_mapped_pressure,
+        );
+        let fraction = (session.stroke_residual / Self::smudge_spacing(radius)).min(1.0);
+        self.apply_smudge_dab_sym(session, session.last_point, radius, strength * fraction);
+    }
+
     fn apply_smudge_dab_sym(
         &mut self,
-        layer_id: &str,
-        prev: Point2,
+        session: &mut ActiveStrokeSession,
         curr: Point2,
         radius: f64,
         strength: f64,
-        softness: f64,
     ) -> bool {
+        let Some(marker) = session.marker.as_mut() else {
+            return false;
+        };
+        let softness = self.prefs.smudge_softness;
+        // Last deposited dab, not the previous pointer event. A tablet can
+        // report many subpixel moves between two deposits.
+        let prev = session.prev_control_point;
+        let mut paint = |doc: &mut LiveDocument, copy, from, to| {
+            marker.apply(
+                doc, &session.layer_id, copy, from, to, radius, strength, softness,
+            )
+        };
         if !self.symmetry.enabled || self.symmetry.mode == SymmetryMode::Off {
-            return self
-                .active_doc_mut()
-                .apply_smudge_dab(layer_id, prev, curr, radius, strength, softness);
+            return paint(self.active_doc_mut(), 0, prev, curr);
         }
         let prevs = symmetry_transform_points(prev, &self.symmetry);
         let currs = symmetry_transform_points(curr, &self.symmetry);
         let mut ok = false;
         let doc = self.active_doc_mut();
-        for (p, c) in prevs.into_iter().zip(currs.into_iter()) {
-            ok |= doc.apply_smudge_dab(layer_id, p, c, radius, strength, softness);
+        for (copy, (p, c)) in prevs.into_iter().zip(currs).enumerate() {
+            ok |= paint(doc, copy, p, c);
         }
         ok
     }
@@ -13822,6 +13991,7 @@ impl CoreState {
                             session.pressure_source.enabled().then_some(eff_p);
                         session.last_radius = match tool {
                             CanvasTool::Smudge => {
+                                session.marker = Some(Box::default());
                                 let base_r = (self.prefs.smudge_stroke_width * 0.5).max(2.0);
                                 Self::smudge_params_for_pressure(
                                     base_r,
@@ -14859,60 +15029,7 @@ impl CoreState {
                     }
                 }
             }
-            CanvasTool::Smudge => {
-                let dt_ms = (timestamp_ms - session.last_timestamp_ms).max(1.0);
-                let (prev_p, curr_p) =
-                    Self::smooth_pressure_for_tool(&mut session, pos, pressure, dt_ms);
-                session.last_timestamp_ms = timestamp_ms;
-                let base_r = (self.prefs.smudge_stroke_width * 0.5).max(2.0);
-                let base_strength = self.prefs.smudge_strength;
-                let (curr_r, curr_strength) =
-                    Self::smudge_params_for_pressure(base_r, base_strength, curr_p);
-                session.last_radius = curr_r as f32;
-                let softness = self.prefs.smudge_softness;
-                let prev = session.last_point;
-                let delta = pos.sub(prev);
-                let dist = delta.length();
-                let spacing = (curr_r * 0.14).max(1.5);
-                let mut ok = false;
-                if dist > 0.001 && curr_strength > 0.0001 {
-                    let avail = session.stroke_residual + dist;
-                    if avail < spacing {
-                        session.stroke_residual = avail;
-                        session.last_point = pos;
-                    } else {
-                        let steps = ((avail / spacing).floor() as usize).max(1);
-                        let unit = delta.scale(1.0 / dist);
-                        let mut cursor = spacing - session.stroke_residual;
-                        let mut seg_start = prev;
-                        for _ in 0..steps {
-                            if cursor > dist + 0.001 {
-                                break;
-                            }
-                            let c = cursor.min(dist);
-                            let t = (c / dist).clamp(0.0, 1.0);
-                            let p_i = prev_p + (curr_p - prev_p) * t;
-                            let (r_i, strength_i) =
-                                Self::smudge_params_for_pressure(base_r, base_strength, p_i);
-                            let seg_end = prev.add(unit.scale(c));
-                            ok |= self.apply_smudge_dab_sym(
-                                &session.layer_id,
-                                seg_start,
-                                seg_end,
-                                r_i,
-                                strength_i,
-                                softness,
-                            );
-                            seg_start = seg_end;
-                            cursor += spacing;
-                        }
-                        session.stroke_residual =
-                            (avail - (steps as f64) * spacing).clamp(0.0, spacing);
-                        session.last_point = pos;
-                    }
-                }
-                ok
-            }
+            CanvasTool::Smudge => self.move_smudge(&mut session, pos, pressure, timestamp_ms),
             CanvasTool::Liquify => {
                 let dt_ms = (timestamp_ms - session.last_timestamp_ms).max(1.0);
                 let (prev_p, curr_p) =
@@ -15632,6 +15749,7 @@ impl CoreState {
             // A short, very light stroke can have a visible wet tail before
             // its first undo tile exists. Invalidate that frame on cancel too.
             if session.pending_start_stamp
+                || (session.marker.is_some() && session.stroke_residual > 0.0)
                 || self.stroke_smoother.smooth_have_tangent
                 || session.streamline.is_some()
                 || matches!(session.pressure_source, PressureSource::Virtual(_))
@@ -16832,6 +16950,14 @@ impl CoreState {
             }
             CanvasTool::Hand | CanvasTool::Rotate => false,
             _ => {
+                if session.marker.is_some() {
+                    // Some hosts deliver the last displacement only on lift.
+                    // A duplicate lift at zero pressure must keep the visible tip.
+                    if pos.distance(session.last_point) > 0.001 {
+                        self.move_smudge(&mut session, pos, pressure, timestamp_ms);
+                    }
+                    self.draw_smudge_tip(&mut session);
+                }
                 self.finish_stroke_undo_or_3d_proxy(
                     &session.layer_id,
                     session.tile_undo_active,
@@ -21613,9 +21739,12 @@ impl CoreState {
         scene.camera_preset = self.anime_pose_state.camera_preset.clone();
         scene.yaw_deg = self.anime_pose_state.yaw_deg;
         scene.pitch_deg = self.anime_pose_state.pitch_deg;
+        scene.roll_deg = self.anime_pose_state.roll_deg;
         scene.zoom = self.anime_pose_state.zoom;
         scene.base_distance = self.anime_pose_studio_base_distance;
+        scene.target_x = self.anime_pose_studio_target_x;
         scene.target_y = self.anime_pose_studio_target_y;
+        scene.target_z = self.anime_pose_studio_target_z;
         scene.fov_deg = self.anime_pose_state.fov_deg;
         self.anime_pose_scenes.insert(card_id.clone(), scene);
 
@@ -21709,10 +21838,14 @@ impl CoreState {
                 self.anime_pose_state.camera_preset = scene.camera_preset;
                 self.anime_pose_state.yaw_deg = scene.yaw_deg;
                 self.anime_pose_state.pitch_deg = scene.pitch_deg;
+                self.anime_pose_state.roll_deg = scene.roll_deg;
                 self.anime_pose_state.zoom = scene.zoom;
                 self.anime_pose_state.fov_deg = scene.fov_deg;
                 self.anime_pose_studio_base_distance = scene.base_distance;
+                self.anime_pose_studio_target_x = scene.target_x;
                 self.anime_pose_studio_target_y = scene.target_y;
+                self.anime_pose_studio_target_z = scene.target_z;
+                self.anime_pose_studio_pan_drag_uv = None;
                 self.anime_pose_host
                     .sync_pose_and_selection_to_state(&mut self.anime_pose_state, &locale);
             }
@@ -21937,9 +22070,12 @@ impl CoreState {
         if let Some(scene) = self.anime_pose_scenes.get_mut(card_id) {
             scene.yaw_deg = yaw as f64;
             scene.pitch_deg = pitch as f64;
+            scene.roll_deg = 0.0;
             scene.zoom = 1.0;
             scene.base_distance = dist as f64;
+            scene.target_x = 0.0;
             scene.target_y = ty as f64;
+            scene.target_z = 0.0;
             scene.fov_deg = fov as f64;
         }
         if let Some(card) = self.floating_cards.iter_mut().find(|c| c.id == card_id) {
@@ -21953,19 +22089,26 @@ impl CoreState {
         self.anime_pose_state.camera_preset = preset.clone();
         self.anime_pose_state.yaw_deg = yaw as f64;
         self.anime_pose_state.pitch_deg = pitch as f64;
+        self.anime_pose_state.roll_deg = 0.0;
         self.anime_pose_state.zoom = 1.0;
         self.anime_pose_state.fov_deg = fov as f64;
         self.anime_pose_studio_base_distance = dist as f64;
+        self.anime_pose_studio_target_x = 0.0;
         self.anime_pose_studio_target_y = ty as f64;
+        self.anime_pose_studio_target_z = 0.0;
+        self.anime_pose_studio_pan_drag_uv = None;
 
         let active_cid = self.anime_pose_state.active_card_id.clone();
         if let Some(scene) = self.anime_pose_scenes.get_mut(&active_cid) {
             scene.camera_preset = preset;
             scene.yaw_deg = yaw as f64;
             scene.pitch_deg = pitch as f64;
+            scene.roll_deg = 0.0;
             scene.zoom = 1.0;
             scene.base_distance = dist as f64;
+            scene.target_x = 0.0;
             scene.target_y = ty as f64;
+            scene.target_z = 0.0;
             scene.fov_deg = fov as f64;
             if let Some(card) = self.floating_cards.iter_mut().find(|c| c.id == active_cid) {
                 card.zoom = 1.0;
@@ -22022,18 +22165,23 @@ impl CoreState {
         };
         let w = self.anime_pose_studio_viewport_w.clamp(128, 1200);
         let h = self.anime_pose_studio_viewport_h.clamp(128, 1200);
+        let target = [
+            self.anime_pose_studio_target_x,
+            self.anime_pose_studio_target_y,
+            self.anime_pose_studio_target_z,
+        ];
         let params = render_params_from_state_with_pose(
             &self.anime_pose_state,
             Some(&self.anime_pose_host.current_pose),
             self.anime_pose_studio_base_distance,
-            self.anime_pose_studio_target_y,
+            target,
             false,
             false,
         );
         let (ref_overlay, gizmo_overlay) = self.anime_pose_host.build_studio_overlays(
             &self.anime_pose_state,
             self.anime_pose_studio_base_distance,
-            self.anime_pose_studio_target_y,
+            target,
             w,
             h,
         );
@@ -22160,7 +22308,11 @@ impl CoreState {
             &self.anime_pose_state,
             Some(&self.anime_pose_host.current_pose),
             self.anime_pose_studio_base_distance,
-            self.anime_pose_studio_target_y,
+            [
+                self.anime_pose_studio_target_x,
+                self.anime_pose_studio_target_y,
+                self.anime_pose_studio_target_z,
+            ],
             self.anime_pose_state.bake_transparent_bg,
             true,
         );
@@ -22204,7 +22356,11 @@ impl CoreState {
             &self.anime_pose_state,
             Some(&self.anime_pose_host.current_pose),
             self.anime_pose_studio_base_distance,
-            self.anime_pose_studio_target_y,
+            [
+                self.anime_pose_studio_target_x,
+                self.anime_pose_studio_target_y,
+                self.anime_pose_studio_target_z,
+            ],
             self.anime_pose_state.bake_transparent_bg,
             true,
         );
@@ -22233,6 +22389,31 @@ impl CoreState {
         if phase == 0 && button != 0 {
             return false;
         }
+        if self.anime_pose_state.camera_pan_mode {
+            return match phase {
+                0 => {
+                    self.anime_pose_studio_pan_drag_uv = Some((u, v));
+                    true
+                }
+                1 => {
+                    if let Some((last_u, last_v)) = self.anime_pose_studio_pan_drag_uv {
+                        let du = u - last_u;
+                        let dv = v - last_v;
+                        self.anime_pose_studio_pan_drag_uv = Some((u, v));
+                        let _ = self.host3d_viewport_pan(ANIME_POSE_STUDIO_VIEWPORT_ID, du, dv);
+                        true
+                    } else {
+                        false
+                    }
+                }
+                2 | 3 => self.anime_pose_studio_pan_drag_uv.take().is_some(),
+                _ => false,
+            };
+        }
+        if self.anime_pose_studio_pan_drag_uv.is_some() && (phase == 2 || phase == 3) {
+            self.anime_pose_studio_pan_drag_uv = None;
+            return true;
+        }
         self.ensure_anime_pose_model();
         let w = self.anime_pose_studio_viewport_w.clamp(128, 1200);
         let h = self.anime_pose_studio_viewport_h.clamp(128, 1200);
@@ -22240,7 +22421,11 @@ impl CoreState {
         let (consumed, committed) = self.anime_pose_host.handle_studio_pointer(
             &mut self.anime_pose_state,
             self.anime_pose_studio_base_distance,
-            self.anime_pose_studio_target_y,
+            [
+                self.anime_pose_studio_target_x,
+                self.anime_pose_studio_target_y,
+                self.anime_pose_studio_target_z,
+            ],
             w,
             h,
             phase,
@@ -22259,16 +22444,42 @@ impl CoreState {
         consumed
     }
 
+    pub fn anime_pose_set_camera_pan_mode(&mut self, enabled: bool) {
+        self.anime_pose_state.camera_pan_mode = enabled;
+        self.anime_pose_studio_pan_drag_uv = None;
+        if enabled {
+            self.anime_pose_host.interactive.clear_drag();
+        }
+    }
+
+    pub fn anime_pose_set_camera_roll(&mut self, roll_deg: f64) {
+        if !roll_deg.is_finite() {
+            return;
+        }
+        let clamped = round_deg_1dp(roll_deg.clamp(-180.0, 180.0));
+        self.anime_pose_state.roll_deg = clamped;
+        let active_cid = self.anime_pose_state.active_card_id.clone();
+        if let Some(scene) = self.anime_pose_scenes.get_mut(&active_cid) {
+            scene.roll_deg = clamped;
+        }
+        self.render_anime_pose_studio_and_cards();
+    }
+
     pub fn anime_pose_set_gizmo_options(
         &mut self,
         show_gizmo: bool,
         pin_feet: bool,
         symmetry_mode: bool,
     ) {
+        let was_gizmo = self.anime_pose_host.interactive.show_gizmo;
         let was_pinned = self.anime_pose_host.interactive.pin_feet;
         self.anime_pose_host.interactive.show_gizmo = show_gizmo;
         self.anime_pose_host.interactive.pin_feet = pin_feet;
         self.anime_pose_host.interactive.symmetry_mode = symmetry_mode;
+        if show_gizmo && !was_gizmo {
+            self.anime_pose_state.camera_pan_mode = false;
+            self.anime_pose_studio_pan_drag_uv = None;
+        }
         if !show_gizmo {
             self.anime_pose_host.interactive.clear_drag();
         }
@@ -22408,7 +22619,11 @@ impl CoreState {
             &self.anime_pose_state,
             Some(&self.anime_pose_host.current_pose),
             self.anime_pose_studio_base_distance,
-            self.anime_pose_studio_target_y,
+            [
+                self.anime_pose_studio_target_x,
+                self.anime_pose_studio_target_y,
+                self.anime_pose_studio_target_z,
+            ],
             false,
             false,
         );
@@ -22863,6 +23078,9 @@ impl CoreState {
                             self.anime_pose_state.pitch_deg = round_deg_1dp(
                                 (fit.suggested_camera_pitch_deg as f64).clamp(-76.0, 76.0),
                             );
+                            self.anime_pose_state.roll_deg = 0.0;
+                            self.anime_pose_studio_target_x = 0.0;
+                            self.anime_pose_studio_target_z = 0.0;
                         }
                         self.anime_pose_host
                             .sync_pose_and_selection_to_state(&mut self.anime_pose_state, &locale);

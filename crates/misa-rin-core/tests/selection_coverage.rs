@@ -158,16 +158,26 @@ fn smudge_and_liquify_mix_only_the_selected_fraction() {
     let mut doc = LiveDocument::new("涂抹与液化", 3, 1, 0);
     let idx = doc.selected_layer_index().unwrap();
     let id = doc.selected_layer_id.clone();
-    doc.set_selection_mask_owned(Some(vec![0, 128, 0]));
     let from = Point2::new(0., 0.);
     let to = Point2::new(1., 0.);
+    // A wet nib mixes red and blue even at full strength. Measure the full
+    // deposit first, then check the exact 128/255 coverage of that color.
+    doc.layers[idx].set_pixels_owned(vec![RED, BLUE, BLUE]);
+    assert!(doc.apply_smudge_dab(&id, from, to, 2., 1., 0.));
+    let full = doc.layers[idx].pixels[1];
+    assert_ne!(full, BLUE);
+    let half = |channel: u32, before: u32| (channel * 128 + before * 127 + 127) / 255;
+    let partial = 0xff00_0000 | (half((full >> 16) & 255, 0) << 16) | half(full & 255, 255);
+    doc.set_selection_mask_owned(Some(vec![0, 128, 0]));
     for liquify in [false, true] {
         doc.layers[idx].set_pixels_owned(vec![RED, BLUE, BLUE]);
-        if liquify {
+        let expected = if liquify {
             assert!(doc.apply_liquify_dab(&id, from, to, 2., 1., 0., 0.));
+            0xff80_007f
         } else {
             assert!(doc.apply_smudge_dab(&id, from, to, 2., 1., 0.));
-        }
-        assert_eq!(doc.layers[idx].pixels.as_slice(), [RED, 0xff80_007f, BLUE]);
+            partial
+        };
+        assert_eq!(doc.layers[idx].pixels.as_slice(), [RED, expected, BLUE]);
     }
 }

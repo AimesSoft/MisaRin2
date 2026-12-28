@@ -69,9 +69,12 @@ pub struct AnimePoseCardScene {
     pub camera_preset: AnimePoseCameraPreset,
     pub yaw_deg: f64,
     pub pitch_deg: f64,
+    pub roll_deg: f64,
     pub zoom: f64,
     pub base_distance: f64,
+    pub target_x: f64,
     pub target_y: f64,
+    pub target_z: f64,
     pub fov_deg: f64,
     pub viewport_width: u32,
     pub viewport_height: u32,
@@ -87,9 +90,12 @@ impl Default for AnimePoseCardScene {
             camera_preset: AnimePoseCameraPreset::FrontFull,
             yaw_deg: yaw as f64,
             pitch_deg: pitch as f64,
+            roll_deg: 0.0,
             zoom: 1.0,
             base_distance: dist as f64,
+            target_x: 0.0,
             target_y: ty as f64,
+            target_z: 0.0,
             fov_deg: fov as f64,
             viewport_width: 340,
             viewport_height: 360,
@@ -537,7 +543,7 @@ impl AnimePoseHost {
         &mut self,
         st: &mut AnimePoseState,
         base_distance: f64,
-        target_y: f64,
+        target: [f64; 3],
         width: u32,
         height: u32,
         phase: u32,
@@ -552,7 +558,7 @@ impl AnimePoseHost {
             st,
             Some(&self.current_pose),
             base_distance,
-            target_y,
+            target,
             false,
             false,
         );
@@ -629,7 +635,7 @@ impl AnimePoseHost {
         &self,
         st: &AnimePoseState,
         base_distance: f64,
-        target_y: f64,
+        target: [f64; 3],
         width: u32,
         height: u32,
     ) -> (
@@ -655,7 +661,7 @@ impl AnimePoseHost {
                     st,
                     Some(&self.current_pose),
                     base_distance,
-                    target_y,
+                    target,
                     false,
                     false,
                 );
@@ -1135,6 +1141,7 @@ pub fn default_anime_pose_state_localized(locale_tag: &str) -> AnimePoseState {
         camera_preset: AnimePoseCameraPreset::FrontFull,
         yaw_deg: yaw as f64,
         pitch_deg: pitch as f64,
+        roll_deg: 0.0,
         zoom: 1.0,
         fov_deg: fov as f64,
         render_mode: AnimePoseRenderMode::Cel,
@@ -1167,6 +1174,7 @@ pub fn default_anime_pose_state_localized(locale_tag: &str) -> AnimePoseState {
         bake_busy: false,
         bake_status: String::new(),
         show_gizmo: true,
+        camera_pan_mode: false,
         pin_feet: true,
         symmetry_mode: false,
         can_undo_pose: false,
@@ -1245,7 +1253,7 @@ pub fn to_creative_camera_preset(p: &AnimePoseCameraPreset) -> AnimeCameraPreset
 pub fn render_params_from_state(
     st: &AnimePoseState,
     base_distance: f64,
-    target_y: f64,
+    target: [f64; 3],
     transparent_bg: bool,
     supersample_2x: bool,
 ) -> AnimePoseRenderParams {
@@ -1253,7 +1261,7 @@ pub fn render_params_from_state(
         st,
         None,
         base_distance,
-        target_y,
+        target,
         transparent_bg,
         supersample_2x,
     )
@@ -1263,7 +1271,7 @@ pub fn render_params_from_state_with_pose(
     st: &AnimePoseState,
     custom_pose: Option<&AnimeCustomPose>,
     base_distance: f64,
-    target_y: f64,
+    target: [f64; 3],
     transparent_bg: bool,
     supersample_2x: bool,
 ) -> AnimePoseRenderParams {
@@ -1276,9 +1284,12 @@ pub fn render_params_from_state_with_pose(
         body_shape,
         yaw_deg: st.yaw_deg as f32,
         pitch_deg: st.pitch_deg as f32,
+        roll_deg: st.roll_deg as f32,
         zoom: st.zoom as f32,
         base_distance: base_distance as f32,
-        target_y: target_y as f32,
+        target_x: target[0] as f32,
+        target_y: target[1] as f32,
+        target_z: target[2] as f32,
         fov_deg: st.fov_deg as f32,
         render_mode: to_creative_render_mode(&st.render_mode),
         lighting_preset: to_creative_lighting_preset(&st.lighting_preset),
@@ -1327,7 +1338,7 @@ pub fn render_params_for_card(
         st,
         card.custom_pose.as_ref(),
         card.base_distance,
-        card.target_y,
+        [card.target_x, card.target_y, card.target_z],
         false,
         false,
     );
@@ -1338,6 +1349,7 @@ pub fn render_params_for_card(
     }
     p.yaw_deg = card.yaw_deg as f32;
     p.pitch_deg = card.pitch_deg as f32;
+    p.roll_deg = card.roll_deg as f32;
     p.zoom = card.zoom as f32;
     p.fov_deg = card.fov_deg as f32;
     p

@@ -91,7 +91,7 @@
 - **图层、可绘制 3D 图层与增量历史**：
   - **`64×64` 分块增量零拷贝 Undo/Redo** 与 `rayon` 多核并行图层合成；
   - **27 种图层混合模式**、**剪贴蒙版**、**锁定透明像素（Alpha Lock）**、图层锁定、整行拖拽排序、双击重命名与实时缩略图；
-  - **可绘制 3D 图层（`.rin` v10 `SC3D`）**：支持直接将 3D 参考模型作为原生图层管理，在模型表面使用全套笔刷直接绘制与 UV 油漆桶填色，配套九风格面部混合与五官形态键、双光源阴影、同步四视图以及一键 **LT 线稿与网点提取管线**；
+  - **可绘制 3D 图层（`.rin` v10 `SC3D`）**：支持直接将 3D 参考模型作为原生图层管理，在模型表面使用全套笔刷直接绘制与 UV 油漆桶填色，配套视角形变与五官调节、双光源阴影、同步四视图以及一键 **LT 线稿与网点提取管线**；
   - **对称绘画**（垂直 / 水平 / 四象限 / 3–16 折辐射万花筒）、**1/2/3 点可拖拽透视尺**、10 手柄**自由变换（`Cmd/Ctrl+T`）**、水平镜像预览 (`F`)、像素网格 (`Q`) 与黑白校色 (`K`)。
 - **14 项滤镜与色彩工具（非模态 60Hz 实时预览）**：
   - 11 项实时预览图层滤镜（Photoshop 风格右上角非模态浮层）：边缘柔化、线条收窄、填色扩展、去除漏色、高斯模糊、色相/饱和度、亮度/对比度、色彩范围减色、黑白、二值化、扫描纸绘提取线稿；
@@ -129,7 +129,7 @@
 
 | 插件 ID | 名称 | 类型 | 状态说明 | 核心功能 |
 | :--- | :--- | :--- | :--- | :--- |
-| `anime-head-3d` | **3D 人头绘制参考** | 3D 插件 | 全新推出 | 净室原创九风格混合 3D 人头（18 组形态键、零重叠左右独立 UV）与经典 6×7 视角形变人头，支持 Face Mixer 混血、七大部位五官调节、双光源阴影、同步四视图、全笔刷直绘与一键 LT 线稿网点提取 |
+| `anime-head-3d` | **3D 人头绘制参考** | 3D 插件 | 全新推出 | 二次元少女 3D 人头（6×7 视角形变、左右独立 UV），支持 Face Mixer 混血、七大部位五官调节、双光源阴影、同步四视图、全笔刷直绘与一键 LT 线稿网点提取 |
 | `anime-pose-3d` | **二次元人偶与打光参考** | 3D 插件 | 官方旗舰 | 6 头身二次元 3D 参考人偶，支持 DQS 骨骼、30 根手指关节、胸围/双向腰围体型形态键、7 机位视角、Cel/Sketch/Sculpt 三渲染模式、6 套打光预设与一键烘焙到图层 |
 | `cube-3d-text` | **3D 艺术字生成器** | 3D 插件 | 已迁入插件 | 多对象 3D 像素/矢量艺术字排版、18 套材质预设与自定义贴图、系统字体转换、插入画布及 PNG/GLB/glTF/OBJ/STL 导出 |
 | `minecraft-bedrock-3d` | **Minecraft 3D 参考模型** | 3D 插件 | 已迁入插件 | 画布实时皮肤映射（Steve/Alex/方块/自定义模型）、悬浮 3D 卡片、2×3 六视图、42 组姿势动画与四端原生 GPU 路径追踪光照（含体积云天空）烘焙 |
@@ -162,7 +162,7 @@
 | `misa-rin-protocol` | `crates/misa-rin-protocol` | Bern 强类型状态与命令协议定义（21 工具、27 混合模式、滤镜、偏好、3D 图层与 5 语契约） |
 | `misa-rin-engine` | `crates/misa-rin-engine` | 纯 Rust CPU 光栅绘图引擎、Clean-room 笔刷数学与双笔尖/混色内核、滤镜、油漆桶与选区轮廓 |
 | `misa-rin-formats` | `crates/misa-rin-formats` | `.rin` (v4–v10) / `.psd` / `.sai2` / `.mrb` / `.abr` / `.kpp` / `.bundle` / `.myb` / 调色盘 / `.atn` / PNG / WebP / SVG 编解码与偏好存储 |
-| `misa-rin-creative` | `crates/misa-rin-creative` | 虚拟压感与笔触动力学、曲线/透视/自由变换几何、漫画横竖排文本、可绘制 3D 图层、九风格 3D 人头与 LT 线稿/网点管线、3D 艺术字、Bedrock 与二次元人偶渲染及多端原生 GPU 路径追踪桥接 |
+| `misa-rin-creative` | `crates/misa-rin-creative` | 虚拟压感与笔触动力学、曲线/透视/自由变换几何、漫画横竖排文本、可绘制 3D 图层、二次元 3D 人头与 LT 线稿/网点管线、3D 艺术字、Bedrock 与二次元人偶渲染及多端原生 GPU 路径追踪桥接 |
 | `misa-rin-core` | `crates/misa-rin-core` | 应用核心状态机、`64×64` 分块增量 Undo、实时流线、钢笔路径、动作批处理、插件沙箱与签名加速商店客户端、46 项快捷键/偏好全文搜索、5 语本地化与跨平台原生画布桥接 |
 | `misa-rin-ui` | `crates/misa-rin-ui` | 基于 Bern 的自适应多端声明式 UI 与 **10 类原生视图组件**（完整覆盖 SwiftUI / WinUI 3 / GTK 4 / Qt 6 / GPUI MD3E / Jetpack Compose / Web） |
 | `misarin-plugin-mirror` | `server/plugin-mirror` | 独立 Axum/Tokio 插件商店双节点加速与 Ed25519 签名镜像服务端（部署说明见 [`server/plugin-mirror/deploy/README.md`](server/plugin-mirror/deploy/README.md)） |
@@ -315,7 +315,7 @@ MisaRin2 also embraces a **lean core + sandboxed plugin ecosystem** architecture
 - **Layers, Paintable 3D Layers & Incremental History**:
   - **`64×64` tile-incremental zero-copy Undo/Redo** with multi-core `rayon` parallel layer compositing;
   - **27 layer blend modes**, **Clipping Masks**, **Alpha Lock**, layer locking, full-row drag reorder, double-click rename, and live thumbnails;
-  - **Paintable 3D Layers (`.rin` v10 `SC3D`)**: Manage 3D reference models as native layers, paint directly on 3D surfaces with the full brush engine or UV bucket fill, and leverage 9-style facial morphing, dual-light shadows, synced quad views, and one-click **LT line-art & screentone extraction**;
+  - **Paintable 3D Layers (`.rin` v10 `SC3D`)**: Manage 3D reference models as native layers, paint directly on 3D surfaces with the full brush engine or UV bucket fill, and leverage view-dependent facial morphing, dual-light shadows, synced quad views, and one-click **LT line-art & screentone extraction**;
   - **Symmetry Painting** (vertical, horizontal, quadrant, and 3–16 fold radial kaleidoscope), **1/2/3-point draggable perspective rulers**, 10-handle **Free Transform (`Cmd/Ctrl+T`)**, horizontal mirror preview (`F`), pixel grid (`Q`), and grayscale check (`K`).
 - **14 Real-Time & Export Filters (Modeless 60Hz Preview)**:
   - 11 real-time layer filters in a Photoshop-style modeless floating panel: Edge Soften, Line Narrow, Fill Expand, Remove Color Leak, Gaussian Blur, Hue/Saturation, Brightness/Contrast, Color-Range Quantize, Black & White, Binarize, and Extract Line Art (from scanned paper);
@@ -353,7 +353,7 @@ To keep the core distribution fast and modular, MisaRin2 ships with a built-in *
 
 | Plugin ID | Name | Type | Status | Highlights |
 | :--- | :--- | :--- | :--- | :--- |
-| `anime-head-3d` | **3D Head Drawing Reference** | 3D Plugin | New | Clean-room 9-style blendable 3D anime head (18 morphs, non-overlapping L/R UVs) & classic 6×7 perspective head with Face Mixer, 7-region facial sculpting, dual-light shadows, synced quad views, direct full-brush painting, and one-click LT line-art & screentone extraction |
+| `anime-head-3d` | **3D Head Drawing Reference** | 3D Plugin | New | 3D anime girl head (6×7 view-dependent morphs, separate left and right UVs) with Face Mixer, 7-region facial sculpting, dual-light shadows, synced quad views, direct full-brush painting, and one-click LT line-art & screentone extraction |
 | `anime-pose-3d` | **Anime 3D Pose & Lighting** | 3D Plugin | Flagship | 6-head anime 3D reference figure with DQS skinning, 30 finger joints, chest/bidirectional waist body morphs, 7 camera angles, Cel/Sketch/Sculpt modes, 6 lighting presets, and one-click bake to layer |
 | `cube-3d-text` | **3D Typography Studio** | 3D Plugin | Moved to Plugin | Multi-object 3D pixel/vector text layout, 18 material presets & custom textures, system font conversion, canvas insertion, and PNG/GLB/glTF/OBJ/STL export |
 | `minecraft-bedrock-3d` | **Minecraft 3D Reference Model** | 3D Plugin | Moved to Plugin | Live canvas-to-skin mapping (Steve/Alex/blocks/custom models), floating 3D cards, 2×3 orthographic views, 42 pose animations, and native GPU path-traced sky lighting bake |
@@ -386,7 +386,7 @@ To keep the core distribution fast and modular, MisaRin2 ships with a built-in *
 | `misa-rin-protocol` | `crates/misa-rin-protocol` | Strongly-typed Bern state & command protocol definitions (21 tools, 27 blend modes, filters, preferences, 3D layers & 5-language contracts) |
 | `misa-rin-engine` | `crates/misa-rin-engine` | Pure-Rust CPU raster painting engine, clean-room brush math & dual-tip/smudge kernels, filters, flood fill & selection paths |
 | `misa-rin-formats` | `crates/misa-rin-formats` | Codecs & persistence for `.rin` (v4–v10), `.psd`, `.sai2`, `.mrb`, `.abr`, `.kpp`, `.bundle`, `.myb`, palettes, `.atn`, PNG, WebP, SVG & preferences |
-| `misa-rin-creative` | `crates/misa-rin-creative` | Virtual pressure & stroke dynamics, curve/perspective/transform geometry, manga typography, paintable 3D layers, 9-style 3D head & LT pipeline, 3D text, Bedrock & Anime Pose renderers, and native GPU path-tracing bridges |
+| `misa-rin-creative` | `crates/misa-rin-creative` | Virtual pressure & stroke dynamics, curve/perspective/transform geometry, manga typography, paintable 3D layers, 3D anime head & LT pipeline, 3D text, Bedrock & Anime Pose renderers, and native GPU path-tracing bridges |
 | `misa-rin-core` | `crates/misa-rin-core` | Application state machine, `64×64` tiled undo, live streamline, vector pen, actions & batching, plugin sandbox & signed accelerated store client, 46 shortcuts/preferences search, 5-language i18n & native canvas bridges |
 | `misa-rin-ui` | `crates/misa-rin-ui` | Bern adaptive declarative UI and **10 native view components** across SwiftUI, WinUI 3, GTK 4, Qt 6, GPUI (MD3E), Jetpack Compose, and Web |
 | `misarin-plugin-mirror` | `server/plugin-mirror` | Standalone Axum/Tokio dual-node plugin mirror & Ed25519 signing server (deployment guide in [`server/plugin-mirror/deploy/README.md`](server/plugin-mirror/deploy/README.md)) |

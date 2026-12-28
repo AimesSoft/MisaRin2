@@ -12108,6 +12108,29 @@ impl misarin::Commands for MisaRinEngine {
         })
     }
 
+    fn host3d_viewport_pan(
+        &mut self,
+        viewport_id: String,
+        dx_norm: f64,
+        dy_norm: f64,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.host3d_viewport_pan(&viewport_id, dx_norm, dy_norm);
+            Ok(())
+        })
+    }
+
+    fn host3d_viewport_roll(
+        &mut self,
+        viewport_id: String,
+        droll_deg: f64,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.host3d_viewport_roll(&viewport_id, droll_deg);
+            Ok(())
+        })
+    }
+
     fn host3d_viewport_zoom(
         &mut self,
         viewport_id: String,
@@ -12479,6 +12502,20 @@ impl misarin::Commands for MisaRinEngine {
     ) -> Result<(), CommandError> {
         self.with_core(false, |core| {
             core.anime_pose_set_gizmo_options(show_gizmo, pin_feet, symmetry_mode);
+            Ok(())
+        })
+    }
+
+    fn host3d_anime_pose_set_camera_pan_mode(&mut self, enabled: bool) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.anime_pose_set_camera_pan_mode(enabled);
+            Ok(())
+        })
+    }
+
+    fn host3d_anime_pose_set_camera_roll(&mut self, roll_deg: f64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.anime_pose_set_camera_roll(roll_deg);
             Ok(())
         })
     }
@@ -14956,6 +14993,21 @@ fn dispatch_plugin_cli_on_core(
             );
             Ok(json!({ "ok": ok }))
         }
+        "misarin.host3d_viewport_pan" => {
+            let ok = core.host3d_viewport_pan(
+                &str_param("viewport_id"),
+                f64_param("dx_norm", 0.0),
+                f64_param("dy_norm", 0.0),
+            );
+            Ok(json!({ "ok": ok }))
+        }
+        "misarin.host3d_viewport_roll" => {
+            let ok = core.host3d_viewport_roll(
+                &str_param("viewport_id"),
+                f64_param("droll_deg", 0.0),
+            );
+            Ok(json!({ "ok": ok }))
+        }
         "misarin.host3d_viewport_zoom" => {
             let ok = core.host3d_viewport_zoom(
                 &str_param("viewport_id"),
@@ -15183,6 +15235,19 @@ fn dispatch_plugin_cli_on_core(
                 bool_p("symmetry_mode", cur.symmetry_mode),
             );
             Ok(json!({ "ok": true }))
+        }
+        "misarin.host3d_anime_pose_set_camera_pan_mode" => {
+            let enabled = params
+                .get("enabled")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(!core.anime_pose_state.camera_pan_mode);
+            core.anime_pose_set_camera_pan_mode(enabled);
+            Ok(json!({ "ok": true, "camera_pan_mode": core.anime_pose_state.camera_pan_mode }))
+        }
+        "misarin.host3d_anime_pose_set_camera_roll" => {
+            let roll_deg = f64_param("roll_deg", 0.0);
+            core.anime_pose_set_camera_roll(roll_deg);
+            Ok(json!({ "ok": true, "roll_deg": core.anime_pose_state.roll_deg }))
         }
         "misarin.host3d_anime_pose_select_bone" => {
             let idx = params

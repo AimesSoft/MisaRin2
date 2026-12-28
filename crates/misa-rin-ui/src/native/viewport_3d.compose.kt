@@ -2,6 +2,8 @@ import android.graphics.Bitmap
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateRotation
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -52,6 +54,8 @@ internal object MisaRinViewport3dBridge {
     external fun nativeViewport3dMeta(viewportIdUtf8: ByteArray): LongArray
     external fun nativeViewport3dRgba(viewportIdUtf8: ByteArray): ByteArray
     external fun nativeViewport3dOrbit(viewportIdUtf8: ByteArray, dyawDeg: Double, dpitchDeg: Double): Int
+    external fun nativeViewport3dPan(viewportIdUtf8: ByteArray, dxNorm: Double, dyNorm: Double): Int
+    external fun nativeViewport3dRoll(viewportIdUtf8: ByteArray, drollDeg: Double): Int
     external fun nativeViewport3dZoom(viewportIdUtf8: ByteArray, factor: Double): Int
     external fun nativeViewport3dReset(viewportIdUtf8: ByteArray): Int
     external fun nativeViewport3dResize(viewportIdUtf8: ByteArray, width: Int, height: Int): Int
@@ -92,6 +96,23 @@ private fun decodeRgbaBitmap(rgba: ByteArray, w: Int, h: Int): ImageBitmap? {
     val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
     bmp.setPixels(pixels, 0, w, 0, 0, w, h)
     return bmp.asImageBitmap()
+}
+
+private fun computeDrawSize(
+    viewSize: IntSize,
+    frameW: Int,
+    frameH: Int,
+): Pair<Double, Double> {
+    val vw = viewSize.width.coerceAtLeast(1).toDouble()
+    val vh = viewSize.height.coerceAtLeast(1).toDouble()
+    return if (frameW > 0 && frameH > 0) {
+        val fw = frameW.toDouble()
+        val fh = frameH.toDouble()
+        val scale = min(vw / fw, vh / fh)
+        Pair((fw * scale).coerceAtLeast(1.0), (fh * scale).coerceAtLeast(1.0))
+    } else {
+        Pair(vw, vh)
+    }
 }
 
 private fun computeNormalizedUV(
@@ -330,6 +351,33 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
                                     MisaRinViewport3dBridge.nativeViewport3dZoom(
                                         vpId.toByteArray(Charsets.UTF_8),
                                         zoomDelta,
+                                    )
+                                }
+                            }
+                            val panDelta = event.calculatePan()
+                            if (!latestSixView &&
+                                vpId.isNotEmpty() &&
+                                (abs(panDelta.x) > 1e-3f || abs(panDelta.y) > 1e-3f)
+                            ) {
+                                val (dw, dh) = computeDrawSize(surfaceSize, frameW, frameH)
+                                runCatching {
+                                    MisaRinViewport3dBridge.nativeViewport3dPan(
+                                        vpId.toByteArray(Charsets.UTF_8),
+                                        panDelta.x.toDouble() / dw,
+                                        panDelta.y.toDouble() / dh,
+                                    )
+                                }
+                            }
+                            val rotDelta = event.calculateRotation().toDouble()
+                            if (!latestSixView &&
+                                vpId.isNotEmpty() &&
+                                rotDelta.isFinite() &&
+                                abs(rotDelta) > 1e-4
+                            ) {
+                                runCatching {
+                                    MisaRinViewport3dBridge.nativeViewport3dRoll(
+                                        vpId.toByteArray(Charsets.UTF_8),
+                                        rotDelta,
                                     )
                                 }
                             }

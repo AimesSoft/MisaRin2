@@ -35,6 +35,17 @@ int32_t misarin_bridge_viewport3d_orbit(
     double dyaw_deg,
     double dpitch_deg
 );
+int32_t misarin_bridge_viewport3d_pan(
+    uint8_t const* id_ptr,
+    size_t id_len,
+    double dx_norm,
+    double dy_norm
+);
+int32_t misarin_bridge_viewport3d_roll(
+    uint8_t const* id_ptr,
+    size_t id_len,
+    double droll_deg
+);
 int32_t misarin_bridge_viewport3d_zoom(
     uint8_t const* id_ptr,
     size_t id_len,
@@ -91,13 +102,70 @@ struct Viewport3dState : std::enable_shared_from_this<Viewport3dState> {
     uint32_t lastNotifiedW = 0;
     uint32_t lastNotifiedH = 0;
 
+    struct TouchPoint {
+        uint32_t id = 0;
+        double x = 0.0;
+        double y = 0.0;
+    };
+
     bool isDragging = false;
+    bool isPanning = false;
+    bool isRolling = false;
     bool pointerCaptured = false;
     uint32_t activePointerId = 0;
     double lastPtrX = 0.0;
     double lastPtrY = 0.0;
     double lastPtrU = 0.5;
     double lastPtrV = 0.5;
+    double lastRollAngleRad = 0.0;
+
+    std::vector<TouchPoint> activeTouches;
+    bool multiTouchActive = false;
+    double prevTouchCx = 0.0;
+    double prevTouchCy = 0.0;
+    double prevTouchDist = 0.0;
+    double prevTouchAngle = 0.0;
+
+    static double WrapAngleRad(double delta) {
+        constexpr double kPi = 3.14159265358979323846;
+        while (delta > kPi) delta -= 2.0 * kPi;
+        while (delta < -kPi) delta += 2.0 * kPi;
+        return delta;
+    }
+
+    void UpsertTouch(uint32_t id, double x, double y) {
+        for (auto& tp : activeTouches) {
+            if (tp.id == id) {
+                tp.x = x;
+                tp.y = y;
+                return;
+            }
+        }
+        activeTouches.push_back(TouchPoint{id, x, y});
+    }
+
+    void RemoveTouch(uint32_t id) {
+        for (auto it = activeTouches.begin(); it != activeTouches.end(); ++it) {
+            if (it->id == id) {
+                activeTouches.erase(it);
+                return;
+            }
+        }
+    }
+
+    void SeedMultiTouchState() {
+        if (activeTouches.size() < 2) {
+            multiTouchActive = false;
+            return;
+        }
+        auto const& a = activeTouches[0];
+        auto const& b = activeTouches[1];
+        prevTouchCx = (a.x + b.x) * 0.5;
+        prevTouchCy = (a.y + b.y) * 0.5;
+        prevTouchDist = std::hypot(b.x - a.x, b.y - a.y);
+        prevTouchAngle = std::atan2(b.y - a.y, b.x - a.x);
+        multiTouchActive = true;
+    }
 
     static uint32_t CurrentModifiers() {
         uint32_t mask = 0u;
@@ -106,6 +174,21 @@ struct Viewport3dState : std::enable_shared_from_this<Viewport3dState> {
         if ((GetKeyState(VK_MENU) & 0x8000) != 0) mask |= 4u;
         if ((GetKeyState(VK_LWIN) & 0x8000) != 0 || (GetKeyState(VK_RWIN) & 0x8000) != 0) mask |= 8u;
         return mask;
+    }
+
+    void ComputeDrawSize(double& outW, double& outH) const {
+        double vw = viewW > 1.0 ? viewW : (std::max)(1.0, root.ActualWidth());
+        double vh = viewH > 1.0 ? viewH : (std::max)(1.0, root.ActualHeight());
+        if (srcW > 0 && srcH > 0) {
+            double fw = static_cast<double>(srcW);
+            double fh = static_cast<double>(srcH);
+            double scale = (std::min)(vw / fw, vh / fh);
+            outW = (std::max)(1.0, fw * scale);
+            outH = (std::max)(1.0, fh * scale);
+        } else {
+            outW = vw;
+            outH = vh;
+        }
     }
 
     void ComputeNormalizedUV(double x, double y, double& outU, double& outV) const {
@@ -520,16 +603,68 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
 
     state->root.PointerPressed([state](auto const&, xaml::Input::PointerRoutedEventArgs const& e) {
         auto pt = e.GetCurrentPoint(state->root);
-        if (!pt.Properties().IsLeftButtonPressed()) {
-            return;
-        }
         auto pos = pt.Position();
         double x = static_cast<double>(pos.X);
         double y = static_cast<double>(pos.Y);
+        uint32_t pid = e.Pointer().PointerId();
+
+        if (e.Pointer().PointerDeviceType() == winrt::Windows::Devices::Input::PointerDeviceType::Touch) {
+            state->UpsertTouch(pid, x, y);
+            state->root.CapturePointer(e.Pointer());
+            if (state->activeTouches.size() >= 2) {
+                if (state->pointerCaptured && !state->viewportId.empty()) {
+                    misarin_bridge_viewport3d_pointer(
+                        state->IdPtr(), state->IdLen(), 3u, state->lastPtrU, state->lastPtrV, 0u, 0u
+                    );
+                }
+                state->pointerCaptured = false;
+                state->isDragging = false;
+                state->isPanning = false;
+                state->isRolling = false;
+                state->SeedMultiTouchState();
+                e.Handled(true);
+                return;
+            }
+        }
+
+        auto ptProps = pt.Properties();
+        bool isLeft = ptProps.IsLeftButtonPressed();
+        bool isRight = ptProps.IsRightButtonPressed();
+        bool isMiddle = ptProps.IsMiddleButtonPressed();
+        uint32_t mods = Viewport3dState::CurrentModifiers();
+        bool isRollTrigger = !state->sixView && isLeft && (mods & 4u) != 0;
+        bool isPanTrigger = !state->sixView && (isRight || isMiddle || (isLeft && (mods & 1u) != 0));
+        if (!isRollTrigger && !isPanTrigger && !isLeft) {
+            return;
+        }
+        if (isRollTrigger) {
+            state->pointerCaptured = false;
+            state->isDragging = false;
+            state->isPanning = false;
+            state->isRolling = true;
+            state->activePointerId = pid;
+            double cx = (state->viewW > 1.0 ? state->viewW : (std::max)(1.0, state->root.ActualWidth())) * 0.5;
+            double cy = (state->viewH > 1.0 ? state->viewH : (std::max)(1.0, state->root.ActualHeight())) * 0.5;
+            state->lastRollAngleRad = std::atan2(y - cy, x - cx);
+            state->root.CapturePointer(e.Pointer());
+            e.Handled(true);
+            return;
+        }
+        if (isPanTrigger) {
+            state->pointerCaptured = false;
+            state->isDragging = false;
+            state->isRolling = false;
+            state->isPanning = true;
+            state->activePointerId = pid;
+            state->lastPtrX = x;
+            state->lastPtrY = y;
+            state->root.CapturePointer(e.Pointer());
+            e.Handled(true);
+            return;
+        }
         double u = 0.5;
         double v = 0.5;
         state->ComputeNormalizedUV(x, y, u, v);
-        uint32_t mods = Viewport3dState::CurrentModifiers();
 
         if (!state->sixView && !state->viewportId.empty()) {
             if (misarin_bridge_viewport3d_pointer(
@@ -541,9 +676,11 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
                     0u,
                     mods
                 ) != 0) {
-                state->activePointerId = e.Pointer().PointerId();
+                state->activePointerId = pid;
                 state->pointerCaptured = true;
                 state->isDragging = false;
+                state->isPanning = false;
+                state->isRolling = false;
                 state->lastPtrX = x;
                 state->lastPtrY = y;
                 state->lastPtrU = u;
@@ -556,7 +693,9 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
         }
 
         state->pointerCaptured = false;
-        state->activePointerId = e.Pointer().PointerId();
+        state->isPanning = false;
+        state->isRolling = false;
+        state->activePointerId = pid;
         state->isDragging = true;
         state->lastPtrX = x;
         state->lastPtrY = y;
@@ -565,6 +704,86 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
     });
 
     state->root.PointerMoved([state](auto const&, xaml::Input::PointerRoutedEventArgs const& e) {
+        uint32_t pid = e.Pointer().PointerId();
+        if (e.Pointer().PointerDeviceType() == winrt::Windows::Devices::Input::PointerDeviceType::Touch
+            && state->multiTouchActive) {
+            auto pos = e.GetCurrentPoint(state->root).Position();
+            state->UpsertTouch(pid, static_cast<double>(pos.X), static_cast<double>(pos.Y));
+            if (state->activeTouches.size() >= 2 && !state->viewportId.empty()) {
+                auto const& a = state->activeTouches[0];
+                auto const& b = state->activeTouches[1];
+                double cx = (a.x + b.x) * 0.5;
+                double cy = (a.y + b.y) * 0.5;
+                double dist = std::hypot(b.x - a.x, b.y - a.y);
+                double angle = std::atan2(b.y - a.y, b.x - a.x);
+                double dx = cx - state->prevTouchCx;
+                double dy = cy - state->prevTouchCy;
+                double dAngleRad = Viewport3dState::WrapAngleRad(angle - state->prevTouchAngle);
+                double factor = (state->prevTouchDist > 4.0 && dist > 4.0) ? (dist / state->prevTouchDist) : 1.0;
+                state->prevTouchCx = cx;
+                state->prevTouchCy = cy;
+                state->prevTouchDist = dist;
+                state->prevTouchAngle = angle;
+
+                bool changed = false;
+                if (std::fabs(factor - 1.0) > 1e-4) {
+                    changed |= (misarin_bridge_viewport3d_zoom(state->IdPtr(), state->IdLen(), factor) != 0);
+                }
+                if (!state->sixView && (std::fabs(dx) > 1e-4 || std::fabs(dy) > 1e-4)) {
+                    double dw = 1.0;
+                    double dh = 1.0;
+                    state->ComputeDrawSize(dw, dh);
+                    changed |= (misarin_bridge_viewport3d_pan(state->IdPtr(), state->IdLen(), dx / dw, dy / dh) != 0);
+                }
+                if (!state->sixView && std::fabs(dAngleRad) > 1e-4) {
+                    constexpr double kRadToDeg = 57.29577951308232;
+                    changed |= (misarin_bridge_viewport3d_roll(state->IdPtr(), state->IdLen(), dAngleRad * kRadToDeg) != 0);
+                }
+                if (changed) {
+                    state->PollAndBlit(false);
+                }
+            }
+            e.Handled(true);
+            return;
+        }
+        if (state->isRolling && pid == state->activePointerId) {
+            auto pos = e.GetCurrentPoint(state->root).Position();
+            double cx = (state->viewW > 1.0 ? state->viewW : (std::max)(1.0, state->root.ActualWidth())) * 0.5;
+            double cy = (state->viewH > 1.0 ? state->viewH : (std::max)(1.0, state->root.ActualHeight())) * 0.5;
+            double angle = std::atan2(static_cast<double>(pos.Y) - cy, static_cast<double>(pos.X) - cx);
+            double dAngleRad = Viewport3dState::WrapAngleRad(angle - state->lastRollAngleRad);
+            state->lastRollAngleRad = angle;
+            if (!state->sixView && !state->viewportId.empty() && std::fabs(dAngleRad) > 1e-5) {
+                constexpr double kRadToDeg = 57.29577951308232;
+                if (misarin_bridge_viewport3d_roll(state->IdPtr(), state->IdLen(), dAngleRad * kRadToDeg) != 0) {
+                    state->PollAndBlit(false);
+                }
+            }
+            e.Handled(true);
+            return;
+        }
+        if (state->isPanning && pid == state->activePointerId) {
+            auto pos = e.GetCurrentPoint(state->root).Position();
+            double dx = static_cast<double>(pos.X) - state->lastPtrX;
+            double dy = static_cast<double>(pos.Y) - state->lastPtrY;
+            state->lastPtrX = static_cast<double>(pos.X);
+            state->lastPtrY = static_cast<double>(pos.Y);
+            if (!state->sixView && !state->viewportId.empty() && (std::fabs(dx) > 1e-6 || std::fabs(dy) > 1e-6)) {
+                double dw = 1.0;
+                double dh = 1.0;
+                state->ComputeDrawSize(dw, dh);
+                if (misarin_bridge_viewport3d_pan(
+                        state->IdPtr(),
+                        state->IdLen(),
+                        dx / dw,
+                        dy / dh
+                    ) != 0) {
+                    state->PollAndBlit(false);
+                }
+            }
+            e.Handled(true);
+            return;
+        }
         if (state->pointerCaptured && e.Pointer().PointerId() == state->activePointerId) {
             auto pos = e.GetCurrentPoint(state->root).Position();
             double x = static_cast<double>(pos.X);
@@ -615,6 +834,32 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
     });
 
     state->root.PointerReleased([state](auto const&, xaml::Input::PointerRoutedEventArgs const& e) {
+        uint32_t pid = e.Pointer().PointerId();
+        if (e.Pointer().PointerDeviceType() == winrt::Windows::Devices::Input::PointerDeviceType::Touch) {
+            state->RemoveTouch(pid);
+            if (state->multiTouchActive) {
+                if (state->activeTouches.size() < 2) {
+                    state->multiTouchActive = false;
+                } else {
+                    state->SeedMultiTouchState();
+                }
+                state->root.ReleasePointerCapture(e.Pointer());
+                e.Handled(true);
+                return;
+            }
+        }
+        if (state->isRolling && pid == state->activePointerId) {
+            state->isRolling = false;
+            state->root.ReleasePointerCapture(e.Pointer());
+            e.Handled(true);
+            return;
+        }
+        if (state->isPanning && pid == state->activePointerId) {
+            state->isPanning = false;
+            state->root.ReleasePointerCapture(e.Pointer());
+            e.Handled(true);
+            return;
+        }
         if (state->pointerCaptured && e.Pointer().PointerId() == state->activePointerId) {
             auto pos = e.GetCurrentPoint(state->root).Position();
             double u = 0.5;
@@ -667,6 +912,10 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
             }
         }
         state->isDragging = false;
+        state->isPanning = false;
+        state->isRolling = false;
+        state->activeTouches.clear();
+        state->multiTouchActive = false;
     });
 
     state->root.PointerCaptureLost([state](auto const&, xaml::Input::PointerRoutedEventArgs const&) {
@@ -687,6 +936,10 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
             }
         }
         state->isDragging = false;
+        state->isPanning = false;
+        state->isRolling = false;
+        state->activeTouches.clear();
+        state->multiTouchActive = false;
     });
 
     state->root.PointerWheelChanged([state](auto const&, xaml::Input::PointerRoutedEventArgs const& e) {

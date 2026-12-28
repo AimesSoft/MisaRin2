@@ -39,8 +39,12 @@ struct Viewport3dState {
     cached_tile_px: usize,
 
     dragging: bool,
+    panning: bool,
+    rolling: bool,
+    pan_button: Option<MouseButton>,
     last_drag_x: f64,
     last_drag_y: f64,
+    last_roll_angle: f64,
     pointer_captured: bool,
     last_ptr_u: f64,
     last_ptr_v: f64,
@@ -87,8 +91,12 @@ impl Viewport3dState {
             cached_is_dark: true,
             cached_tile_px: 8,
             dragging: false,
+            panning: false,
+            rolling: false,
+            pan_button: None,
             last_drag_x: 0.0,
             last_drag_y: 0.0,
+            last_roll_angle: 0.0,
             pointer_captured: false,
             last_ptr_u: 0.5,
             last_ptr_v: 0.5,
@@ -97,6 +105,19 @@ impl Viewport3dState {
             last_reported_w: 0,
             last_reported_h: 0,
             last_poll: Instant::now() - POLL_INTERVAL,
+        }
+    }
+
+    fn compute_draw_size(&self, vw: f64, vh: f64) -> (f64, f64) {
+        let vw = vw.max(1.0);
+        let vh = vh.max(1.0);
+        if self.frame_w > 0 && self.frame_h > 0 {
+            let fw = self.frame_w as f64;
+            let fh = self.frame_h as f64;
+            let scale = (vw / fw).min(vh / fh);
+            ((fw * scale).max(1.0), (fh * scale).max(1.0))
+        } else {
+            (vw, vh)
         }
     }
 
@@ -349,13 +370,15 @@ pub fn render(props: Props, actions: Actions, theme: Theme) -> impl IntoElement 
                     let st = state_paint.borrow();
                     let cursor = if st.six_view {
                         CursorStyle::Arrow
-                    } else if st.dragging || st.pointer_captured {
+                    } else if st.dragging || st.panning || st.rolling || st.pointer_captured {
                         CursorStyle::ClosedHand
                     } else {
                         CursorStyle::OpenHand
                     };
                     window.set_cursor_style(cursor, &hitbox);
-                    if (st.dragging || st.pointer_captured) && !st.six_view {
+                    if (st.dragging || st.panning || st.rolling || st.pointer_captured)
+                        && !st.six_view
+                    {
                         window.set_window_cursor_style(CursorStyle::ClosedHand);
                     }
                 }
@@ -401,15 +424,53 @@ pub fn render(props: Props, actions: Actions, theme: Theme) -> impl IntoElement 
                     let hb = hitbox.clone();
                     let on_reset_cb = Rc::clone(&on_reset);
                     window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
-                        if phase != DispatchPhase::Bubble
-                            || event.button != MouseButton::Left
-                            || !hb.is_hovered(window)
+                        if phase != DispatchPhase::Bubble || !hb.is_hovered(window) {
+                            return;
+                        }
+                        let is_roll_trigger =
+                            event.button == MouseButton::Left && event.modifiers.alt;
+                        let is_pan_trigger =
+                            matches!(event.button, MouseButton::Right | MouseButton::Middle)
+                                || (event.button == MouseButton::Left && event.modifiers.shift);
+                        if !is_roll_trigger && !is_pan_trigger && event.button != MouseButton::Left
                         {
                             return;
                         }
                         let x = (f32::from(event.position.x) - ox) as f64;
                         let y = (f32::from(event.position.y) - oy) as f64;
                         let mods = gpui_modifiers_mask(&event.modifiers);
+
+                        if is_roll_trigger {
+                            let mut st = state_down.borrow_mut();
+                            if !st.six_view && !st.viewport_id.is_empty() {
+                                st.pointer_captured = false;
+                                st.dragging = false;
+                                st.panning = false;
+                                st.rolling = true;
+                                st.last_roll_angle = (y - vh * 0.5).atan2(x - vw * 0.5);
+                                st.last_click_time = None;
+                                drop(st);
+                                cx.stop_propagation();
+                                window.refresh();
+                            }
+                            return;
+                        }
+                        if is_pan_trigger {
+                            let mut st = state_down.borrow_mut();
+                            if !st.six_view && !st.viewport_id.is_empty() {
+                                st.pointer_captured = false;
+                                st.dragging = false;
+                                st.panning = true;
+                                st.pan_button = Some(event.button);
+                                st.last_drag_x = x;
+                                st.last_drag_y = y;
+                                st.last_click_time = None;
+                                drop(st);
+                                cx.stop_propagation();
+                                window.refresh();
+                            }
+                            return;
+                        }
 
                         let (vp_id, six_view, uv) = {
                             let st = state_down.borrow();
@@ -516,6 +577,50 @@ pub fn render(props: Props, actions: Actions, theme: Theme) -> impl IntoElement 
                         }
 
                         let mut st = state_move.borrow_mut();
+                        if st.rolling {
+                            let angle = (y - vh * 0.5).atan2(x - vw * 0.5);
+                            let mut d = angle - st.last_roll_angle;
+                            while d > std::f64::consts::PI {
+                                d -= std::f64::consts::TAU;
+                            }
+                            while d < -std::f64::consts::PI {
+                                d += std::f64::consts::TAU;
+                            }
+                            st.last_roll_angle = angle;
+                            if !st.six_view && !st.viewport_id.is_empty() && d.abs() > 1e-5 {
+                                let _ = native_bridge::dispatch_viewport3d_roll(
+                                    &st.viewport_id,
+                                    d.to_degrees(),
+                                );
+                                let _ = st.refresh_frame_if_needed(false, tile_px, window);
+                                drop(st);
+                                cx.stop_propagation();
+                                window.refresh();
+                            }
+                            return;
+                        }
+                        if st.panning {
+                            let dx = x - st.last_drag_x;
+                            let dy = y - st.last_drag_y;
+                            st.last_drag_x = x;
+                            st.last_drag_y = y;
+                            if !st.six_view
+                                && !st.viewport_id.is_empty()
+                                && (dx.abs() > 1e-6 || dy.abs() > 1e-6)
+                            {
+                                let (dw, dh) = st.compute_draw_size(vw, vh);
+                                let _ = native_bridge::dispatch_viewport3d_pan(
+                                    &st.viewport_id,
+                                    dx / dw,
+                                    dy / dh,
+                                );
+                                let _ = st.refresh_frame_if_needed(false, tile_px, window);
+                                drop(st);
+                                cx.stop_propagation();
+                                window.refresh();
+                            }
+                            return;
+                        }
                         if !st.dragging {
                             return;
                         }
@@ -540,11 +645,32 @@ pub fn render(props: Props, actions: Actions, theme: Theme) -> impl IntoElement 
                     });
                 }
 
-                // Global left mouse up: end captured pointer drag or orbit drag
+                // Global mouse up: end pan drag, captured pointer drag, or orbit drag
                 {
                     let state_up = Rc::clone(&state_paint);
                     window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
-                        if phase != DispatchPhase::Bubble || event.button != MouseButton::Left {
+                        if phase != DispatchPhase::Bubble {
+                            return;
+                        }
+                        {
+                            let mut st = state_up.borrow_mut();
+                            if st.rolling && event.button == MouseButton::Left {
+                                st.rolling = false;
+                                drop(st);
+                                cx.stop_propagation();
+                                window.refresh();
+                                return;
+                            }
+                            if st.panning && st.pan_button == Some(event.button) {
+                                st.panning = false;
+                                st.pan_button = None;
+                                drop(st);
+                                cx.stop_propagation();
+                                window.refresh();
+                                return;
+                            }
+                        }
+                        if event.button != MouseButton::Left {
                             return;
                         }
                         let x = (f32::from(event.position.x) - ox) as f64;

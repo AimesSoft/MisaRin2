@@ -368,6 +368,28 @@ impl CoreState {
         let Some(stroke) = self.active_doc().active_stroke.as_ref() else {
             return present(self.active_doc_mut());
         };
+        // 「擦除交叉线条」模式：拖拽期间仅在临时预览缓冲上绘制半透明路径提示，不修改真实图层像素。
+        if stroke.intersect_eraser_active {
+            if stroke.intersect_eraser_points.is_empty() {
+                return present(self.active_doc_mut());
+            }
+            let session = self.active_doc_mut().active_stroke.take().unwrap();
+            if !self
+                .active_doc_mut()
+                .begin_brush_preview(&session.layer_id, false)
+            {
+                self.active_doc_mut().active_stroke = Some(session);
+                return present(self.active_doc_mut());
+            }
+            self.active_doc_mut().paint_intersect_eraser_preview(
+                &session.layer_id,
+                &session.intersect_eraser_points,
+            );
+            let frame = present(self.active_doc_mut());
+            self.active_doc_mut().end_brush_preview();
+            self.active_doc_mut().active_stroke = Some(session);
+            return frame;
+        }
         let contacts = match &stroke.pressure_source {
             super::PressureSource::Virtual(pen) => pen.preview(),
             _ => Vec::new(),

@@ -9502,11 +9502,8 @@ impl CoreState {
         // Pressure source selection ends here. Keep the original pointer identity
         // for shortcuts, erasers and touch policy. Only the raw signal is replaced.
         let tool_supports_pressure = match effective_tool {
-            CanvasTool::Pen
-            | CanvasTool::Eraser
-            | CanvasTool::Spray
-            | CanvasTool::Smudge
-            | CanvasTool::Liquify => true,
+            CanvasTool::Pen | CanvasTool::Spray | CanvasTool::Smudge | CanvasTool::Liquify => true,
+            CanvasTool::Eraser => !self.prefs.eraser_erase_to_intersection,
             CanvasTool::SelectionPen => self.prefs.selection_pen_pressure_enabled,
             _ => false,
         };
@@ -10122,6 +10119,8 @@ impl CoreState {
             eyedropper_backup: None,
             vector_pen_backup: None,
             pending_touch_action: None,
+            intersect_eraser_active: false,
+            intersect_eraser_points: Vec::new(),
         }
     }
 
@@ -12701,6 +12700,9 @@ impl CoreState {
 
                 // Shift + click straight line from previous Pen/Eraser endpoint.
                 if matches!(tool, CanvasTool::Pen | CanvasTool::Eraser)
+                    && !(tool == CanvasTool::Eraser
+                        && self.prefs.eraser_erase_to_intersection
+                        && !is_3d_layer)
                     && (modifiers & MOD_SHIFT) != 0
                     && let Some(anchor) = self.active_doc().last_brush_anchor
                 {
@@ -12872,6 +12874,23 @@ impl CoreState {
                         .next_speed(pos.x * init_zoom, pos.y * init_zoom, 0.0);
 
                 match tool {
+                    CanvasTool::Eraser
+                        if self.prefs.eraser_erase_to_intersection && !is_3d_layer =>
+                    {
+                        // 「擦除交叉线条」模式：按下与拖拽期间只记录轨迹并显示临时路径预览，
+                        // 松手后再一次性擦除碰到的线条并止步于交叉点。
+                        session.intersect_eraser_active = true;
+                        session.streamline = None;
+                        session.pending_start_stamp = false;
+                        session.intersect_eraser_points.push(
+                            misa_rin_engine::api::intersect_eraser::IntersectErasePoint {
+                                x: pos.x as f32,
+                                y: pos.y as f32,
+                                radius: (base_radius as f32).max(1.0),
+                            },
+                        );
+                        crate::native_bridge::bump_pixel_revision();
+                    }
                     CanvasTool::Pen | CanvasTool::Eraser | CanvasTool::SelectionPen => {
                         let is_plain_mouse = device_type == DEVICE_MOUSE && !uses_pressure;
                         self.stroke_smoother.begin(
@@ -13459,6 +13478,33 @@ impl CoreState {
                 true
             }
             CanvasTool::Pen | CanvasTool::Eraser | CanvasTool::SelectionPen => {
+                if session.intersect_eraser_active {
+                    let target = self
+                        .active_doc_mut()
+                        .perspective
+                        .snap_stroke_point(pos, Some(session.anchor_point));
+                    let should_push = session
+                        .intersect_eraser_points
+                        .last()
+                        .is_none_or(|last| {
+                            let dx = target.x as f32 - last.x;
+                            let dy = target.y as f32 - last.y;
+                            dx * dx + dy * dy >= 0.25
+                        });
+                    if should_push {
+                        session.intersect_eraser_points.push(
+                            misa_rin_engine::api::intersect_eraser::IntersectErasePoint {
+                                x: target.x as f32,
+                                y: target.y as f32,
+                                radius: (session.base_radius as f32).max(1.0),
+                            },
+                        );
+                        session.last_point = target;
+                        crate::native_bridge::bump_pixel_revision();
+                    }
+                    self.active_doc_mut().active_stroke = Some(session);
+                    return should_push;
+                }
                 // Dynamic stylus promotion: if pointerdown fell back to `DEVICE_MOUSE` (e.g.
                 // Wayland/AppKit missed initial proximity) and pointermove now delivers real
                 // stylus pressure, upgrade the active stroke cleanly instead of staying locked
@@ -14856,6 +14902,53 @@ impl CoreState {
 
         match tool {
             CanvasTool::Pen | CanvasTool::Eraser | CanvasTool::SelectionPen => {
+                if session.intersect_eraser_active {
+                    let end_pt = self
+                        .active_doc_mut()
+                        .perspective
+                        .snap_stroke_point(pos, Some(session.anchor_point));
+                    let should_push = session
+                        .intersect_eraser_points
+                        .last()
+                        .is_none_or(|last| {
+                            let dx = end_pt.x as f32 - last.x;
+                            let dy = end_pt.y as f32 - last.y;
+                            dx * dx + dy * dy >= 0.0625
+                        });
+                    if should_push {
+                        session.intersect_eraser_points.push(
+                            misa_rin_engine::api::intersect_eraser::IntersectErasePoint {
+                                x: end_pt.x as f32,
+                                y: end_pt.y as f32,
+                                radius: (session.base_radius as f32).max(1.0),
+                            },
+                        );
+                    }
+                    let erase_res = self.active_doc_mut().apply_intersect_eraser_stroke(
+                        &session.layer_id,
+                        &session.intersect_eraser_points,
+                    );
+                    self.stroke_smoother.reset();
+                    if erase_res.modified_pixels > 0 {
+                        self.finish_stroke_undo_or_3d_proxy(
+                            &session.layer_id,
+                            session.tile_undo_active,
+                            history_limit,
+                        );
+                        self.schedule_thumbnail_refresh();
+                    } else {
+                        self.cancel_stroke_undo_or_3d_proxy(
+                            &session.layer_id,
+                            session.tile_undo_active,
+                            session.history_pushed,
+                        );
+                    }
+                    let doc = self.active_doc_mut();
+                    doc.perspective.reset_lock();
+                    doc.last_brush_anchor = Some(end_pt);
+                    crate::native_bridge::bump_pixel_revision();
+                    return true;
+                }
                 // On pointer-up, always target the true release point rather than
                 // truncating 45% short through the low-pass EMA filter.
                 let end_pt = self
@@ -19337,6 +19430,7 @@ impl CoreState {
             eraser_size_label: format_stroke_size_label(eraser_size),
             eraser_size_pos: size_to_log_pos(eraser_size, eraser_min, eraser_max),
             eraser_slider_range: slider_range_from_pref(self.prefs.eraser_stroke_slider_range),
+            eraser_erase_to_intersection: self.prefs.eraser_erase_to_intersection,
             global_eraser_mode: self.prefs.brush_tools_eraser_mode,
             stabilizer_strength,
             stabilizer_pct: ratio_to_pct(stabilizer_strength),
@@ -23340,6 +23434,8 @@ pub fn build_runtime_palette_json(brightness: f64) -> String {
         "on_accent":            { "light": "#F8F8FA", "dark": dark_on_accent },
         "selection.background": { "light": "#D6D6DF", "dark": dark_sel_bg },
         "selection.foreground": { "light": "#101014", "dark": dark_sel_fg },
+        "selection.container":  { "light": "#D6D6DF", "dark": dark_sel_bg },
+        "selection.on_container": { "light": "#101014", "dark": dark_sel_fg },
     })
     .to_string()
 }
@@ -23449,6 +23545,8 @@ mod view_color_bridge_tests {
         assert_eq!(pal_a["accent"]["dark"], "#E8E8E8");
         assert_eq!(pal_a["on_accent"]["dark"], "#181818");
         assert_eq!(pal_a["selection.background"]["dark"], "#424242");
+        assert_eq!(pal_a["selection.container"]["dark"], "#424242");
+        assert_eq!(pal_a["selection.on_container"]["dark"], pal_a["selection.foreground"]["dark"]);
         assert_eq!(pal_a["selection.foreground"]["dark"], "#F0F0F0");
 
         // Scheme B (0.50 default) exact hex verification
@@ -23471,6 +23569,8 @@ mod view_color_bridge_tests {
         assert_eq!(pal_b["accent"]["dark"], "#EAEAEA");
         assert_eq!(pal_b["on_accent"]["dark"], "#1E1E1E");
         assert_eq!(pal_b["selection.background"]["dark"], "#4E4E4E");
+        assert_eq!(pal_b["selection.container"]["dark"], "#4E4E4E");
+        assert_eq!(pal_b["selection.on_container"]["dark"], pal_b["selection.foreground"]["dark"]);
         assert_eq!(pal_b["selection.foreground"]["dark"], "#F4F4F4");
         assert_eq!(pal_b["surface.canvas"]["light"], "#ECECEF");
         assert_eq!(pal_b["surface.panel"]["light"], "#E5E5E9");
@@ -23496,6 +23596,8 @@ mod view_color_bridge_tests {
         assert_eq!(pal_c["accent"]["dark"], "#EFEFEF");
         assert_eq!(pal_c["on_accent"]["dark"], "#222222");
         assert_eq!(pal_c["selection.background"]["dark"], "#5D5D5D");
+        assert_eq!(pal_c["selection.container"]["dark"], "#5D5D5D");
+        assert_eq!(pal_c["selection.on_container"]["dark"], pal_c["selection.foreground"]["dark"]);
         assert_eq!(pal_c["selection.foreground"]["dark"], "#F8F8F8");
 
         fn hex_luminance(hex: &str) -> f64 {

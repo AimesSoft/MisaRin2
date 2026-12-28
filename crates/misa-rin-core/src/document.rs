@@ -1503,6 +1503,8 @@ pub struct ActiveStrokeSession {
     pub eyedropper_backup: Option<EyedropperCancelSnapshot>,
     pub vector_pen_backup: Option<VectorPenState>,
     pub pending_touch_action: Option<PendingTouchAction>,
+    pub intersect_eraser_active: bool,
+    pub intersect_eraser_points: Vec<misa_rin_engine::api::intersect_eraser::IntersectErasePoint>,
 }
 
 impl ActiveStrokeSession {
@@ -2752,6 +2754,174 @@ impl LiveDocument {
         if layer.id != self.selected_layer_id {
             self.invalidate_tier_cache();
         }
+    }
+
+    /// 在 `begin_brush_preview` 临时预览缓冲上绘制「擦除交叉线条」实时轨迹提示（半透明珊瑚红），
+    /// 合成后由 `end_brush_preview` 无损还原。
+    pub(crate) fn paint_intersect_eraser_preview(
+        &mut self,
+        layer_id: &str,
+        stroke: &[misa_rin_engine::api::intersect_eraser::IntersectErasePoint],
+    ) {
+        if stroke.is_empty() || self.brush_preview.is_none() {
+            return;
+        }
+        let Some(surface) = self.brush_surface(layer_id) else {
+            return;
+        };
+        let w = self.width as i32;
+        let h = self.height as i32;
+        if w <= 0 || h <= 0 {
+            return;
+        }
+        let mut min_x = f32::INFINITY;
+        let mut min_y = f32::INFINITY;
+        let mut max_x = f32::NEG_INFINITY;
+        let mut max_y = f32::NEG_INFINITY;
+        for pt in stroke {
+            let r = pt.radius.max(1.0) + 1.5;
+            min_x = min_x.min(pt.x - r);
+            min_y = min_y.min(pt.y - r);
+            max_x = max_x.max(pt.x + r);
+            max_y = max_y.max(pt.y + r);
+        }
+        let x0 = (min_x.floor() as i32).clamp(0, w);
+        let y0 = (min_y.floor() as i32).clamp(0, h);
+        let x1 = (max_x.ceil() as i32).clamp(0, w);
+        let y1 = (max_y.ceil() as i32).clamp(0, h);
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+
+        // 先记录待写区域瓦片，确保 `end_brush_preview` 100% 精确还原
+        self.record_tile_undo_rect(layer_id, x0, y0, x1, y1);
+        let canvas_w = self.width as usize;
+        let canvas_h = self.height as usize;
+        {
+            let mut target = surface.target(
+                &mut self.shared_brush,
+                &mut self.layers,
+                &mut self.selection_brush,
+                true,
+            );
+            if !target.fits(canvas_w.saturating_mul(canvas_h), self.height) {
+                return;
+            }
+            // 半透明珊瑚红提示色 (R=244, G=63, B=94, base alpha = 0.42)
+            const SRC_R: f32 = 244.0;
+            const SRC_G: f32 = 63.0;
+            const SRC_B: f32 = 94.0;
+            const MAX_A: f32 = 0.42;
+
+            for y in (y0 as usize)..(y1 as usize) {
+                let py = y as f32 + 0.5;
+                let row = target.row(y, canvas_w);
+                for x in (x0 as usize)..(x1 as usize) {
+                    let px = x as f32 + 0.5;
+                    let mut min_sd = f32::INFINITY;
+                    if stroke.len() == 1 {
+                        let p = stroke[0];
+                        min_sd = (px - p.x).hypot(py - p.y) - p.radius.max(1.0);
+                    } else {
+                        for win in stroke.windows(2) {
+                            let a = win[0];
+                            let b = win[1];
+                            let abx = b.x - a.x;
+                            let aby = b.y - a.y;
+                            let len2 = abx * abx + aby * aby;
+                            let t = if len2 > 1e-6 {
+                                (((px - a.x) * abx + (py - a.y) * aby) / len2).clamp(0.0, 1.0)
+                            } else {
+                                0.0
+                            };
+                            let cx = a.x + abx * t;
+                            let cy = a.y + aby * t;
+                            let r = (a.radius + (b.radius - a.radius) * t).max(1.0);
+                            let sd = (px - cx).hypot(py - cy) - r;
+                            if sd < min_sd {
+                                min_sd = sd;
+                            }
+                        }
+                    }
+                    if min_sd >= 1.0 {
+                        continue;
+                    }
+                    let edge_cov = ((1.0 - min_sd) * 0.5).clamp(0.0, 1.0);
+                    let sa = MAX_A * edge_cov;
+                    if sa <= 1e-4 {
+                        continue;
+                    }
+                    let dst = row[x];
+                    let da = ((dst >> 24) as f32) / 255.0;
+                    let dr = ((dst >> 16) & 0xFF) as f32;
+                    let dg = ((dst >> 8) & 0xFF) as f32;
+                    let db = (dst & 0xFF) as f32;
+                    let out_a = sa + da * (1.0 - sa);
+                    if out_a <= 1e-5 {
+                        continue;
+                    }
+                    let inv_out = 1.0 / out_a;
+                    let or = ((SRC_R * sa + dr * da * (1.0 - sa)) * inv_out)
+                        .round()
+                        .clamp(0.0, 255.0) as u32;
+                    let og = ((SRC_G * sa + dg * da * (1.0 - sa)) * inv_out)
+                        .round()
+                        .clamp(0.0, 255.0) as u32;
+                    let ob = ((SRC_B * sa + db * da * (1.0 - sa)) * inv_out)
+                        .round()
+                        .clamp(0.0, 255.0) as u32;
+                    let oa = (out_a * 255.0).round().clamp(0.0, 255.0) as u32;
+                    row[x] = (oa << 24) | (or << 16) | (og << 8) | ob;
+                }
+            }
+        }
+        self.mark_layer_changed_rect(layer_id, x0, y0, x1, y1, false);
+    }
+
+    /// 松手后执行「擦除交叉线条」：只读规划待改像素 -> 精准备份 64×64 瓦片 -> 原子写回图层。
+    pub(crate) fn apply_intersect_eraser_stroke(
+        &mut self,
+        layer_id: &str,
+        stroke: &[misa_rin_engine::api::intersect_eraser::IntersectErasePoint],
+    ) -> misa_rin_engine::api::intersect_eraser::IntersectEraseResult {
+        if self.brush_preview.is_some() {
+            self.end_brush_preview();
+        }
+        self.finish_shared_brush();
+        let Some(idx) = self.layer_index(layer_id) else {
+            return misa_rin_engine::api::intersect_eraser::IntersectEraseResult::default();
+        };
+        let alpha_lock = self.layers[idx].alpha_lock;
+        if alpha_lock || stroke.is_empty() {
+            return misa_rin_engine::api::intersect_eraser::IntersectEraseResult::default();
+        }
+        let sel_mask = self.selection_mask.as_deref().map(Vec::as_slice);
+        let plan = misa_rin_engine::api::intersect_eraser::plan_intersecting_lines_erase(
+            self.layers[idx].pixels.as_slice(),
+            self.width,
+            self.height,
+            stroke,
+            sel_mask,
+            alpha_lock,
+        );
+        let Some((x0, y0, x1, y1)) = plan.result.dirty_rect else {
+            return plan.result;
+        };
+        if plan.changes.is_empty() {
+            return plan.result;
+        }
+        // 在写入前对紧凑脏矩形惰性快照 64×64 Undo 瓦片
+        self.record_tile_undo_rect(layer_id, x0 as i32, y0 as i32, x1 as i32, y1 as i32);
+        {
+            let dst = self.layers[idx].pixels_mut_raw();
+            for (pidx, new_px) in plan.changes {
+                if pidx < dst.len() {
+                    dst[pidx] = new_px;
+                }
+            }
+        }
+        self.mark_layer_changed_rect(layer_id, x0 as i32, y0 as i32, x1 as i32, y1 as i32, true);
+        plan.result
     }
 
     /// Restore the active stroke's backed-up tiles in-place WITHOUT closing `tile_undo_recorder`.
@@ -6003,14 +6173,7 @@ impl LiveDocument {
                 None => (px0, py0, px1, py1),
             });
             if let Some((sx0, sy0, sx1, sy1)) = Self::clip_rect_to_selection_info(
-                w as usize,
-                h as usize,
-                sel_info,
-                px0,
-                py0,
-                px1,
-                py1,
-                write_rect,
+                w as usize, h as usize, sel_info, px0, py0, px1, py1, write_rect,
             ) {
                 write_rect = Some(match write_rect {
                     Some((ux0, uy0, ux1, uy1)) => {
@@ -7640,7 +7803,8 @@ impl LiveDocument {
                 &mut residual,
             );
         }
-        let drew = self.draw_brush_points_with_hollow(&layer_id, &batch, color_argb, params, erase, None);
+        let drew =
+            self.draw_brush_points_with_hollow(&layer_id, &batch, color_argb, params, erase, None);
         if is_3d_layer {
             if drew {
                 return self.commit_3d_stroke_proxy(&layer_id, None, history_limit);
@@ -7727,7 +7891,8 @@ impl LiveDocument {
                 &mut residual,
             );
         }
-        let drew = self.draw_brush_points_with_hollow(&layer_id, &batch, color_argb, params, erase, None);
+        let drew =
+            self.draw_brush_points_with_hollow(&layer_id, &batch, color_argb, params, erase, None);
         self.curve_pen.clear();
         if is_3d_layer {
             if drew {
@@ -7826,7 +7991,8 @@ impl LiveDocument {
                 &mut residual,
             );
         }
-        let drew = self.draw_brush_points_with_hollow(&layer_id, &batch, color_argb, params, erase, None);
+        let drew =
+            self.draw_brush_points_with_hollow(&layer_id, &batch, color_argb, params, erase, None);
         if is_3d_layer {
             if drew {
                 return self.commit_3d_stroke_proxy(&layer_id, None, history_limit);

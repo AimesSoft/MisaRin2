@@ -22,7 +22,7 @@ use misa_rin_formats::palette::{
 };
 use misa_rin_formats::preferences::{
     AppPreferences, BucketSwallowColorLineMode, COLOR_LINE_PRESETS, LocaleOverride,
-    PREFERENCES_V45_BYTE_LEN, PREFERENCES_V50_BYTE_LEN, PREFERENCES_VERSION, PenStrokeSliderRange,
+    PREFERENCES_V45_BYTE_LEN, PREFERENCES_V51_BYTE_LEN, PREFERENCES_VERSION, PenStrokeSliderRange,
     SprayMode, StrokePressureProfile, ThemeMode, WorkspaceLayoutPreference,
 };
 use misa_rin_formats::project_store::{ProjectStore, RecentProjectsIndex};
@@ -1271,11 +1271,13 @@ fn preferences_v45_binary_roundtrip_and_file_persistence() {
     prefs.sai2_tool_panel_split = 0.45;
     prefs.sai2_layer_panel_width_split = 0.62;
 
+    prefs.eraser_erase_to_intersection = true;
     let bytes = prefs.encode();
-    assert_eq!(bytes.len(), PREFERENCES_V50_BYTE_LEN);
+    assert_eq!(bytes.len(), PREFERENCES_V51_BYTE_LEN);
     assert_eq!(bytes[0], PREFERENCES_VERSION);
 
     let decoded = AppPreferences::decode(&bytes);
+    assert_eq!(decoded.eraser_erase_to_intersection, true);
     assert_eq!(decoded.selection_pen_pressure_enabled, false);
     assert_eq!(decoded.brush_cursor_follows_pressure, false);
     assert_eq!(decoded.eyedropper_ignore_layer_effects, true);

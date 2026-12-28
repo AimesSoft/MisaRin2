@@ -37,17 +37,17 @@ use misa_rin_protocol::misarin::{
     BatchSourceKind, BedrockBakeState, BedrockModelKind, BedrockViewMode, BitmapExportFormat,
     BlendMode, BrushPresetInfo, BrushShapeKind, CanvasAnchor, CanvasFilterMode, CanvasTool,
     ColorPickerMode, ColorRangeEyedropperMode, ColorRangePreviewMode, ColorRangeSelectMode,
-    ColorRangeThumbView, CubeExportFormat, CubeMaterialFace, CubeMaterialMode, CubeMaterialSlotState,
-    CubeOverlayKind, CubeTextObjectState, DarkThemeTone, DialogKind, ExitConfirmMode,
-    ExportDialogState, ExportModeKind, FilterKind, FilterSessionState, FloatingCardState,
-    HandRefBakeResolution, HandRefGarmentKind, HandRefHandSide, HandRefHandStyle, HandRefHandsMode,
-    HandRefShadingMode, HandRefShirtFit, HandRefShirtSleeve, HandRefSubject, HandRefUpperFigure,
-    HandRefViewportTool, NamedOption, NewCanvasCategory, PaletteExportFormat, PencilAction,
-    PerspectiveMode, PluginModalState, PreferenceItemId, PreferencesTab, ResampleMode,
-    RuntimeLogEntry, RuntimeLogLevel, RuntimeLogSnapshot, SelectionPenMode, SelectionShape,
-    ShapeVariant, ShortcutPreset, SprayMode, State, StrokeSliderRange, SwallowColorLineMode,
-    SymmetryMode, TextAlign, TextOrientation, TextToolState, TouchActionBarMode, TouchModifierKind,
-    VectorPenMode, WorkspaceLayout,
+    ColorRangeThumbView, CubeExportFormat, CubeMaterialFace, CubeMaterialMode,
+    CubeMaterialSlotState, CubeOverlayKind, CubeTextObjectState, DarkThemeTone, DialogKind,
+    ExitConfirmMode, ExportDialogState, ExportModeKind, FilterKind, FilterSessionState,
+    FloatingCardState, HandRefBakeResolution, HandRefGarmentKind, HandRefHandSide,
+    HandRefHandStyle, HandRefHandsMode, HandRefShadingMode, HandRefShirtFit, HandRefShirtSleeve,
+    HandRefSubject, HandRefUpperFigure, HandRefViewportTool, NamedOption, NewCanvasCategory,
+    PaletteExportFormat, PencilAction, PerspectiveMode, PluginModalState, PreferenceItemId,
+    PreferencesTab, ResampleMode, RuntimeLogEntry, RuntimeLogLevel, RuntimeLogSnapshot,
+    SelectionPenMode, SelectionShape, ShapeVariant, ShortcutPreset, SprayMode, State,
+    StrokeSliderRange, SwallowColorLineMode, SymmetryMode, TextAlign, TextOrientation,
+    TextToolState, TouchActionBarMode, TouchModifierKind, VectorPenMode, WorkspaceLayout,
 };
 use serde_json::{Value, json};
 
@@ -2401,6 +2401,16 @@ impl misarin::Commands for MisaRinEngine {
                     .clamp(core.prefs.eraser_stroke_width),
             );
             core.save_preferences_best_effort();
+            Ok(())
+        })
+    }
+
+    fn set_eraser_erase_to_intersection(&mut self, enabled: bool) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            if core.prefs.eraser_erase_to_intersection != enabled {
+                core.prefs.eraser_erase_to_intersection = enabled;
+                core.save_preferences_best_effort();
+            }
             Ok(())
         })
     }
@@ -5573,10 +5583,7 @@ impl misarin::Commands for MisaRinEngine {
     fn commit_color_range_selection(&mut self) -> Result<(), CommandError> {
         self.with_core(true, |core| {
             let limit = core.prefs.history_limit as usize;
-            if core
-                .active_doc_mut()
-                .commit_color_range_selection(limit)
-            {
+            if core.active_doc_mut().commit_color_range_selection(limit) {
                 core.status_notice = "已应用色彩范围选区".to_string();
             }
             Ok(())
@@ -17033,7 +17040,10 @@ mod platform_service_tests {
         let dir = test_temp_dir("touch-action-bar-mode");
         let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
 
-        assert_eq!(engine.state().touch_assist.bar_mode, TouchActionBarMode::Auto);
+        assert_eq!(
+            engine.state().touch_assist.bar_mode,
+            TouchActionBarMode::Auto
+        );
 
         engine
             .set_touch_action_bar_mode(TouchActionBarMode::Always)
@@ -17048,7 +17058,10 @@ mod platform_service_tests {
         engine
             .set_touch_action_bar_mode(TouchActionBarMode::Off)
             .unwrap();
-        assert_eq!(engine.state().touch_assist.bar_mode, TouchActionBarMode::Off);
+        assert_eq!(
+            engine.state().touch_assist.bar_mode,
+            TouchActionBarMode::Off
+        );
         engine.cancel_preferences().unwrap();
         assert_eq!(
             engine.state().touch_assist.bar_mode,
@@ -17124,16 +17137,49 @@ mod platform_service_tests {
         {
             let mut core = engine.inner.lock().unwrap();
             core.handle_pointer_event_detailed_pencil(
-                POINTER_DOWN, 10.0, 10.0, 1.0, 0.0, 0.0, 0.0, 0.0, -1.0, -1.0,
-                DEVICE_STYLUS, 0, 10.0,
+                POINTER_DOWN,
+                10.0,
+                10.0,
+                1.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                -1.0,
+                -1.0,
+                DEVICE_STYLUS,
+                0,
+                10.0,
             );
             core.handle_pointer_event_detailed_pencil(
-                POINTER_MOVE, 40.0, 40.0, 1.0, 0.0, 0.0, 0.0, 0.0, -1.0, -1.0,
-                DEVICE_STYLUS, 0, 20.0,
+                POINTER_MOVE,
+                40.0,
+                40.0,
+                1.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                -1.0,
+                -1.0,
+                DEVICE_STYLUS,
+                0,
+                20.0,
             );
             core.handle_pointer_event_detailed_pencil(
-                POINTER_UP, 40.0, 40.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.0, -1.0,
-                DEVICE_STYLUS, 0, 30.0,
+                POINTER_UP,
+                40.0,
+                40.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                -1.0,
+                -1.0,
+                DEVICE_STYLUS,
+                0,
+                30.0,
             );
         }
         engine.state = engine.inner.lock().unwrap().build_protocol_state();
@@ -17147,23 +17193,62 @@ mod platform_service_tests {
         {
             let mut core = engine.inner.lock().unwrap();
             core.handle_pointer_event_detailed_pencil(
-                POINTER_DOWN, 100.0, 100.0, 1.0, 0.0, 0.0, 0.0, 0.0, -1.0, -1.0,
-                DEVICE_STYLUS, 0, 110.0,
+                POINTER_DOWN,
+                100.0,
+                100.0,
+                1.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                -1.0,
+                -1.0,
+                DEVICE_STYLUS,
+                0,
+                110.0,
             );
             core.handle_pointer_event_detailed_pencil(
-                POINTER_MOVE, 160.0, 120.0, 1.0, 0.0, 0.0, 0.0, 0.0, -1.0, -1.0,
-                DEVICE_STYLUS, 0, 120.0,
+                POINTER_MOVE,
+                160.0,
+                120.0,
+                1.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                -1.0,
+                -1.0,
+                DEVICE_STYLUS,
+                0,
+                120.0,
             );
             core.handle_pointer_event_detailed_pencil(
-                POINTER_UP, 160.0, 120.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.0, -1.0,
-                DEVICE_STYLUS, 0, 130.0,
+                POINTER_UP,
+                160.0,
+                120.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                -1.0,
+                -1.0,
+                DEVICE_STYLUS,
+                0,
+                130.0,
             );
         }
         engine.state = engine.inner.lock().unwrap().build_protocol_state();
         let sel = engine.state().selection.clone();
         assert!(sel.has_selection);
-        assert_eq!(sel.bounds_w, sel.bounds_h, "touch Shift must constrain selection to square");
-        assert!(sel.bounds_x >= 99, "touch Shift alone must not force additive selection");
+        assert_eq!(
+            sel.bounds_w, sel.bounds_h,
+            "touch Shift must constrain selection to square"
+        );
+        assert!(
+            sel.bounds_x >= 99,
+            "touch Shift alone must not force additive selection"
+        );
 
         // Now turn on additive (`set_selection_additive`) and draw at (10,10)->(30,30); bounds should expand to cover both.
         engine.set_selection_additive(true).unwrap();
@@ -17173,16 +17258,49 @@ mod platform_service_tests {
         {
             let mut core = engine.inner.lock().unwrap();
             core.handle_pointer_event_detailed_pencil(
-                POINTER_DOWN, 10.0, 10.0, 1.0, 0.0, 0.0, 0.0, 0.0, -1.0, -1.0,
-                DEVICE_STYLUS, 0, 210.0,
+                POINTER_DOWN,
+                10.0,
+                10.0,
+                1.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                -1.0,
+                -1.0,
+                DEVICE_STYLUS,
+                0,
+                210.0,
             );
             core.handle_pointer_event_detailed_pencil(
-                POINTER_MOVE, 30.0, 30.0, 1.0, 0.0, 0.0, 0.0, 0.0, -1.0, -1.0,
-                DEVICE_STYLUS, 0, 220.0,
+                POINTER_MOVE,
+                30.0,
+                30.0,
+                1.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                -1.0,
+                -1.0,
+                DEVICE_STYLUS,
+                0,
+                220.0,
             );
             core.handle_pointer_event_detailed_pencil(
-                POINTER_UP, 30.0, 30.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.0, -1.0,
-                DEVICE_STYLUS, 0, 230.0,
+                POINTER_UP,
+                30.0,
+                30.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                -1.0,
+                -1.0,
+                DEVICE_STYLUS,
+                0,
+                230.0,
             );
         }
         engine.state = engine.inner.lock().unwrap().build_protocol_state();
@@ -17210,8 +17328,19 @@ mod platform_service_tests {
                 .enumerate()
             {
                 core.handle_pointer_event_detailed_pencil(
-                    POINTER_DOWN, px, py, 1.0, 0.0, 0.0, 0.0, 0.0, -1.0, -1.0,
-                    DEVICE_STYLUS, 0, 300.0 + (i as f64) * 500.0,
+                    POINTER_DOWN,
+                    px,
+                    py,
+                    1.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    -1.0,
+                    -1.0,
+                    DEVICE_STYLUS,
+                    0,
+                    300.0 + (i as f64) * 500.0,
                 );
             }
         }
@@ -17230,12 +17359,34 @@ mod platform_service_tests {
         {
             let mut core = engine.inner.lock().unwrap();
             core.handle_pointer_event_detailed_pencil(
-                POINTER_DOWN, 10.0, 10.0, 1.0, 0.0, 0.0, 0.0, 0.0, -1.0, -1.0,
-                DEVICE_STYLUS, 0, 3000.0,
+                POINTER_DOWN,
+                10.0,
+                10.0,
+                1.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                -1.0,
+                -1.0,
+                DEVICE_STYLUS,
+                0,
+                3000.0,
             );
             core.handle_pointer_event_detailed_pencil(
-                POINTER_DOWN, 50.0, 10.0, 1.0, 0.0, 0.0, 0.0, 0.0, -1.0, -1.0,
-                DEVICE_STYLUS, 0, 3500.0,
+                POINTER_DOWN,
+                50.0,
+                10.0,
+                1.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                -1.0,
+                -1.0,
+                DEVICE_STYLUS,
+                0,
+                3500.0,
             );
         }
         engine.state = engine.inner.lock().unwrap().build_protocol_state();
@@ -17245,15 +17396,31 @@ mod platform_service_tests {
         assert!(!engine.state().selection.has_selection);
 
         // 4. PerspectivePen 1st anchor wake & clear command.
-        engine.set_perspective_mode(PerspectiveMode::OnePoint).unwrap();
+        engine
+            .set_perspective_mode(PerspectiveMode::OnePoint)
+            .unwrap();
         engine.select_tool(CanvasTool::PerspectivePen).unwrap();
         {
             let mut core = engine.inner.lock().unwrap();
             let (_changed, should_wake, _overlay) = core.handle_pointer_event_detailed_pencil(
-                POINTER_DOWN, 40.0, 40.0, 1.0, 0.0, 0.0, 0.0, 0.0, -1.0, -1.0,
-                DEVICE_STYLUS, 0, 4000.0,
+                POINTER_DOWN,
+                40.0,
+                40.0,
+                1.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                -1.0,
+                -1.0,
+                DEVICE_STYLUS,
+                0,
+                4000.0,
             );
-            assert!(should_wake, "placing 1st PerspectivePen anchor must wake UI");
+            assert!(
+                should_wake,
+                "placing 1st PerspectivePen anchor must wake UI"
+            );
         }
         engine.state = engine.inner.lock().unwrap().build_protocol_state();
         assert!(engine.state().touch_assist.perspective_pen_has_anchor);
@@ -17292,8 +17459,19 @@ mod platform_service_tests {
         {
             let mut core = engine.inner.lock().unwrap();
             core.handle_pointer_event_detailed_pencil(
-                POINTER_HOVER, 30.0, 30.0, 0.0, 0.0, 0.0, 0.0, 0.5, 60.0, 0.0,
-                DEVICE_STYLUS, 0, 100.0,
+                POINTER_HOVER,
+                30.0,
+                30.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.5,
+                60.0,
+                0.0,
+                DEVICE_STYLUS,
+                0,
+                100.0,
             );
         }
         engine.touch_eyedropper_trigger().unwrap();
@@ -17307,8 +17485,19 @@ mod platform_service_tests {
         {
             let mut core = engine.inner.lock().unwrap();
             core.handle_pointer_event_detailed_pencil(
-                POINTER_CANCEL, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 90.0, 0.0,
-                DEVICE_STYLUS, 0, 120.0,
+                POINTER_CANCEL,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                90.0,
+                0.0,
+                DEVICE_STYLUS,
+                0,
+                120.0,
             );
         }
         engine.touch_eyedropper_trigger().unwrap();
@@ -17325,12 +17514,34 @@ mod platform_service_tests {
         {
             let mut core = engine.inner.lock().unwrap();
             core.handle_pointer_event_detailed_pencil(
-                POINTER_DOWN, 90.0, 90.0, 1.0, 0.0, 0.0, 0.0, 0.0, -1.0, -1.0,
-                DEVICE_TOUCH, 0, 200.0,
+                POINTER_DOWN,
+                90.0,
+                90.0,
+                1.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                -1.0,
+                -1.0,
+                DEVICE_TOUCH,
+                0,
+                200.0,
             );
             core.handle_pointer_event_detailed_pencil(
-                POINTER_CANCEL, 90.0, 90.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.0, -1.0,
-                DEVICE_TOUCH, 0, 210.0,
+                POINTER_CANCEL,
+                90.0,
+                90.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                -1.0,
+                -1.0,
+                DEVICE_TOUCH,
+                0,
+                210.0,
             );
         }
         engine.touch_eyedropper_trigger().unwrap();
@@ -17343,12 +17554,34 @@ mod platform_service_tests {
         {
             let mut core = engine.inner.lock().unwrap();
             core.handle_pointer_event_detailed_pencil(
-                POINTER_DOWN, 60.0, 60.0, 1.0, 0.0, 0.0, 0.0, 0.0, -1.0, -1.0,
-                DEVICE_TOUCH, 0, 300.0,
+                POINTER_DOWN,
+                60.0,
+                60.0,
+                1.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                -1.0,
+                -1.0,
+                DEVICE_TOUCH,
+                0,
+                300.0,
             );
             core.handle_pointer_event_detailed_pencil(
-                POINTER_CANCEL, 60.0, 60.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.0, -1.0,
-                DEVICE_TOUCH, 0, 310.0,
+                POINTER_CANCEL,
+                60.0,
+                60.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                -1.0,
+                -1.0,
+                DEVICE_TOUCH,
+                0,
+                310.0,
             );
         }
         engine.state = engine.inner.lock().unwrap().build_protocol_state();
@@ -17362,12 +17595,34 @@ mod platform_service_tests {
         {
             let mut core = engine.inner.lock().unwrap();
             core.handle_pointer_event_detailed_pencil(
-                POINTER_DOWN, 60.0, 60.0, 1.0, 0.0, 0.0, 0.0, 0.0, -1.0, -1.0,
-                DEVICE_TOUCH, 0, 400.0,
+                POINTER_DOWN,
+                60.0,
+                60.0,
+                1.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                -1.0,
+                -1.0,
+                DEVICE_TOUCH,
+                0,
+                400.0,
             );
             let (_changed, should_wake, _overlay) = core.handle_pointer_event_detailed_pencil(
-                POINTER_UP, 60.0, 60.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.0, -1.0,
-                DEVICE_TOUCH, 0, 420.0,
+                POINTER_UP,
+                60.0,
+                60.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                -1.0,
+                -1.0,
+                DEVICE_TOUCH,
+                0,
+                420.0,
             );
             assert!(should_wake, "eyedropper POINTER_UP must wake UI");
         }
@@ -17379,17 +17634,41 @@ mod platform_service_tests {
         );
 
         // 6. Works with CurvePen & PerspectivePen while preserving pending anchor.
-        engine.set_perspective_mode(PerspectiveMode::OnePoint).unwrap();
+        engine
+            .set_perspective_mode(PerspectiveMode::OnePoint)
+            .unwrap();
         engine.select_tool(CanvasTool::PerspectivePen).unwrap();
         {
             let mut core = engine.inner.lock().unwrap();
             core.handle_pointer_event_detailed_pencil(
-                POINTER_DOWN, 40.0, 40.0, 1.0, 0.0, 0.0, 0.0, 0.0, -1.0, -1.0,
-                DEVICE_STYLUS, 0, 500.0,
+                POINTER_DOWN,
+                40.0,
+                40.0,
+                1.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                -1.0,
+                -1.0,
+                DEVICE_STYLUS,
+                0,
+                500.0,
             );
             core.handle_pointer_event_detailed_pencil(
-                POINTER_HOVER, 90.0, 90.0, 0.0, 0.0, 0.0, 0.0, 0.4, 70.0, 0.0,
-                DEVICE_STYLUS, 0, 520.0,
+                POINTER_HOVER,
+                90.0,
+                90.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.4,
+                70.0,
+                0.0,
+                DEVICE_STYLUS,
+                0,
+                520.0,
             );
         }
         engine.touch_eyedropper_trigger().unwrap();
@@ -17398,6 +17677,167 @@ mod platform_service_tests {
             engine.state().touch_assist.perspective_pen_has_anchor,
             "direct hover eyedropper must preserve PerspectivePen anchor"
         );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn eraser_erase_to_intersection_e2e_preview_release_and_undo() {
+        let dir = std::env::temp_dir().join(format!(
+            "misa_rin_intersect_eraser_e2e_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = fs::create_dir_all(&dir);
+        let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+        engine.new_canvas(160, 160).unwrap();
+
+        // 1. 默认关闭，切换后同步到协议状态并持久化
+        assert!(!engine.state().tools.eraser_erase_to_intersection);
+        engine.set_eraser_erase_to_intersection(true).unwrap();
+        assert!(engine.state().tools.eraser_erase_to_intersection);
+
+        // 2. 用真实画笔在透明图层上画两条抗锯齿交叉线：水平线 y=80，竖线 x=80
+        engine.select_tool(CanvasTool::Pen).unwrap();
+        engine.set_pen_size(6.0).unwrap();
+        engine.set_pen_antialias_level(2).unwrap();
+        engine.set_primary_color_argb(0xFF10_1018).unwrap();
+        {
+            let mut core = engine.inner.lock().unwrap();
+            // 水平线 (20, 80) -> (140, 80)
+            core.handle_pointer_event_detailed_pencil(
+                POINTER_DOWN, 20.0, 80.0, 1.0, 0.0, 0.0, 0.0, 0.0, -1.0, -1.0, DEVICE_MOUSE, 0, 10.0,
+            );
+            for step in 1..=12 {
+                core.handle_pointer_event_detailed_pencil(
+                    POINTER_MOVE,
+                    20.0 + step as f64 * 10.0,
+                    80.0,
+                    1.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    -1.0,
+                    -1.0,
+                    DEVICE_MOUSE,
+                    0,
+                    10.0 + step as f64 * 10.0,
+                );
+            }
+            core.handle_pointer_event_detailed_pencil(
+                POINTER_UP, 140.0, 80.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.0, -1.0, DEVICE_MOUSE, 0, 150.0,
+            );
+
+            // 竖线 (80, 20) -> (80, 140)
+            core.handle_pointer_event_detailed_pencil(
+                POINTER_DOWN, 80.0, 20.0, 1.0, 0.0, 0.0, 0.0, 0.0, -1.0, -1.0, DEVICE_MOUSE, 0, 200.0,
+            );
+            for step in 1..=12 {
+                core.handle_pointer_event_detailed_pencil(
+                    POINTER_MOVE,
+                    80.0,
+                    20.0 + step as f64 * 10.0,
+                    1.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    -1.0,
+                    -1.0,
+                    DEVICE_MOUSE,
+                    0,
+                    200.0 + step as f64 * 10.0,
+                );
+            }
+            core.handle_pointer_event_detailed_pencil(
+                POINTER_UP, 80.0, 140.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.0, -1.0, DEVICE_MOUSE, 0, 350.0,
+            );
+        }
+
+        let alpha_at = |core: &CoreState, x: u32, y: u32| -> u8 {
+            let doc = core.active_doc();
+            let layer = doc.selected_layer().unwrap();
+            (layer.pixels[(y * doc.width + x) as usize] >> 24) as u8
+        };
+
+        // 3. 切到橡皮擦（已开启「擦除交叉线条」），按住划过上方竖线出头 (70, 45) -> (90, 45)
+        engine.select_tool(CanvasTool::Eraser).unwrap();
+        engine.set_eraser_size(12.0).unwrap();
+        {
+            let mut core = engine.inner.lock().unwrap();
+            assert_eq!(alpha_at(&core, 80, 45), 255, "擦除前上方竖线必须存在");
+            let before_pixels = core.active_doc().selected_layer().unwrap().pixels.clone();
+
+            core.handle_pointer_event_detailed_pencil(
+                POINTER_DOWN, 70.0, 45.0, 1.0, 0.0, 0.0, 0.0, 0.0, -1.0, -1.0, DEVICE_MOUSE, 0, 400.0,
+            );
+            core.handle_pointer_event_detailed_pencil(
+                POINTER_MOVE, 90.0, 45.0, 1.0, 0.0, 0.0, 0.0, 0.0, -1.0, -1.0, DEVICE_MOUSE, 0, 420.0,
+            );
+
+            // 拖拽中（松手前）：真实图层像素必须保持纹丝不动！
+            assert_eq!(
+                core.active_doc().selected_layer().unwrap().pixels.as_slice(),
+                before_pixels.as_slice(),
+                "松手前不得提前破坏真实图层像素"
+            );
+
+            // 拉取一次预览帧：确认预览回调生效且结束后图层像素依然无损还原
+            let preview_had_tint = core.with_canvas_preview(|doc| {
+                let w = doc.width;
+                let comp = doc.composite_argb();
+                let px = comp[(45 * w + 72) as usize];
+                let r = (px >> 16) & 0xFF;
+                let g = (px >> 8) & 0xFF;
+                let a = (px >> 24) & 0xFF;
+                // 白色画纸上叠加半透明珊瑚红，R 显著高于 G
+                a > 0 && r > g + 30
+            });
+            assert!(preview_had_tint, "拖拽期间画布预览应展示半透明红色轨迹提示");
+            assert_eq!(
+                core.active_doc().selected_layer().unwrap().pixels.as_slice(),
+                before_pixels.as_slice(),
+                "预览结束后必须 100% 还原真实图层像素"
+            );
+
+            // 松手：正式执行交叉线条擦除
+            core.handle_pointer_event_detailed_pencil(
+                POINTER_UP, 90.0, 45.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.0, -1.0, DEVICE_MOUSE, 0, 450.0,
+            );
+
+            // 上方整段出头（含 AA 边缘）应被彻底清除
+            for y in 20..=72 {
+                for x in 72..=88 {
+                    assert_eq!(
+                        alpha_at(&core, x, y),
+                        0,
+                        "松手后上方出头 ({x},{y}) 不得残留像素或 AA 灰边"
+                    );
+                }
+            }
+            // 横线与下方竖线必须完整保留
+            assert_eq!(alpha_at(&core, 40, 80), 255);
+            assert_eq!(alpha_at(&core, 80, 80), 255);
+            assert_eq!(alpha_at(&core, 120, 80), 255);
+            assert_eq!(alpha_at(&core, 80, 115), 255);
+        }
+
+        // 4. 单步 Undo 必须完整还原上方竖线，Redo 必须重新擦除
+        engine.undo().unwrap();
+        {
+            let core = engine.inner.lock().unwrap();
+            assert_eq!(alpha_at(&core, 80, 45), 255, "Undo 后上方竖线应完整还原");
+        }
+        engine.redo().unwrap();
+        {
+            let core = engine.inner.lock().unwrap();
+            assert_eq!(alpha_at(&core, 80, 45), 0, "Redo 后上方竖线应重新被擦除");
+            assert_eq!(alpha_at(&core, 80, 80), 255, "Redo 后交叉点横线保持完整");
+        }
 
         let _ = fs::remove_dir_all(&dir);
     }

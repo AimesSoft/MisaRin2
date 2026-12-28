@@ -21,8 +21,9 @@ use crate::panels::{
 use crate::state::{Sai2StudioTab, Sai2TabletTab, StudioDraft};
 use crate::tool_bar::{
     brush_size_background, brush_size_background_props, brush_size_readout,
-    brush_size_readout_props, bucket_aa_popover, bucket_aa_popover_props, eraser_options_inline,
-    eraser_options_inline_props, fg_bg_transparent_swatch_cluster,
+    brush_size_readout_props, bucket_aa_popover, bucket_aa_popover_props, eraser_intersect_switch,
+    eraser_intersect_switch_props, eraser_size_control, eraser_size_control_props,
+    fg_bg_transparent_swatch_cluster,
     fg_bg_transparent_swatch_cluster_props, lasso_mask_switch, lasso_mask_switch_props,
     pen_size_popover, pen_size_popover_props, rotate_options_inline, rotate_options_inline_props,
     scrub_tick_track, scrub_tick_track_int, scrub_tick_track_int_props, scrub_tick_track_props,
@@ -629,7 +630,10 @@ pub fn docked_tool_options_panel(app: misarin::Client) -> impl View {
                     sai2_pen_options_panel(app: app)
                 }
                 CanvasTool::Eraser => {
-                    eraser_options_inline(app: app)
+                    Column(gap: 6) {
+                        eraser_size_control(app: app)
+                        eraser_intersect_switch(app: app)
+                    }
                 }
                 CanvasTool::Spray => {
                     sai2_spray_options_panel(app: app)

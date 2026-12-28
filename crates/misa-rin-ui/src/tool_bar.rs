@@ -2545,84 +2545,130 @@ pub fn pen_size_popover(app: misarin::Client, #[session] draft: StudioDraft) -> 
     }
 }
 
-/// Eraser inline precision scale track + size/range popover.
+/// Eraser precision size scale track + size/range popover (reused by top bar and docked panel).
 #[component]
-pub fn eraser_options_inline(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
+pub fn eraser_size_control(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
     ui! {
-        Stack {
-            Row(gap: 8, align: center) {
-                Stack(width: 126, height: 28) {
-                    brush_size_background(app: app, tool: CanvasTool::Eraser)
-                    Row(gap: 0, width: 126, height: 28, align: center) {
-                        Tooltip(
-                            content: tr! {
-                                "zh-Hans" => "橡皮尺寸",
-                                "zh-Hant" => "橡皮尺寸",
-                                "en" => "Eraser Size",
-                                "ja" => "消しゴムサイズ",
-                                "ko" => "지우개 크기",
-                            },
-                            detail: tr! {
-                                "zh-Hans" => "设置橡皮擦的像素直径，左右拖拽或滚动滚轮精细调节。",
-                                "zh-Hant" => "設定橡皮擦的像素直徑，左右拖曳或滾動滾輪精細調節。",
-                                "en" => "Set the pixel diameter of the eraser. Drag horizontally or scroll to adjust.",
-                                "ja" => "消しゴムのピクセル径を設定します。左右ドラッグまたはホイールで調整できます。",
-                                "ko" => "지우개의 픽셀 지름을 설정합니다. 좌우 드래그 또는 휠로 미세 조절하세요.",
-                            },
-                        ) {
-                            Swipe(
-                                id: scrub_eraser_sz,
-                                label: tr! { "zh-Hans" => "尺寸", "zh-Hant" => "尺寸", "en" => "Size", "ja" => "サイズ", "ko" => "크기" },
-                                value: draft.scrub_eraser_size,
-                                min: 0,
-                                max: 100,
-                                axis: horizontal,
-                                track: true,
-                                continuous: true,
-                                active: draft.scrub_eraser_size_active,
-                            ) {
-                                OnCommit => app.set_eraser_size_pos(draft.scrub_eraser_size)
-                                Stack(width: 106, height: 28) {
-                                    WheelUp => app.step_eraser_size(1.0)
-                                    WheelDown => app.step_eraser_size(-1.0)
-                                    brush_size_readout(app: app)
-                                }
-                            } => app.preview_brush_size_pos(CanvasTool::Eraser, draft.scrub_eraser_size)
+        Stack(width: 126, height: 28) {
+            brush_size_background(app: app, tool: CanvasTool::Eraser)
+            Row(gap: 0, width: 126, height: 28, align: center) {
+                Tooltip(
+                    content: tr! {
+                        "zh-Hans" => "橡皮尺寸",
+                        "zh-Hant" => "橡皮尺寸",
+                        "en" => "Eraser Size",
+                        "ja" => "消しゴムサイズ",
+                        "ko" => "지우개 크기",
+                    },
+                    detail: tr! {
+                        "zh-Hans" => "设置橡皮擦的像素直径，左右拖拽或滚动滚轮精细调节。",
+                        "zh-Hant" => "設定橡皮擦的像素直徑，左右拖曳或滾動滾輪精細調節。",
+                        "en" => "Set the pixel diameter of the eraser. Drag horizontally or scroll to adjust.",
+                        "ja" => "消しゴムのピクセル径を設定します。左右ドラッグまたはホイールで調整できます。",
+                        "ko" => "지우개의 픽셀 지름을 설정합니다. 좌우 드래그 또는 휠로 미세 조절하세요.",
+                    },
+                ) {
+                    Swipe(
+                        id: scrub_eraser_sz,
+                        label: tr! { "zh-Hans" => "尺寸", "zh-Hant" => "尺寸", "en" => "Size", "ja" => "サイズ", "ko" => "크기" },
+                        value: draft.scrub_eraser_size,
+                        min: 0,
+                        max: 100,
+                        axis: horizontal,
+                        track: true,
+                        continuous: true,
+                        active: draft.scrub_eraser_size_active,
+                    ) {
+                        OnCommit => app.set_eraser_size_pos(draft.scrub_eraser_size)
+                        Stack(width: 106, height: 28) {
+                            WheelUp => app.step_eraser_size(1.0)
+                            WheelDown => app.step_eraser_size(-1.0)
+                            brush_size_readout(app: app)
                         }
-                        Divider
-                        Stack(width: 19, height: 26, align: center) {
-                            Tooltip(
-                                content: tr! {
-                                    "zh-Hans" => "尺寸预设与量程",
-                                    "zh-Hant" => "尺寸預設與量程",
-                                    "en" => "Size Presets & Range",
-                                    "ja" => "サイズプリセットと範囲",
-                                    "ko" => "크기 프리셋 및 범위",
-                                },
-                                detail: tr! {
-                                    "zh-Hans" => "展开精确数值输入、常用橡皮尺寸预设与 4 档滑块量程切换。",
-                                    "zh-Hant" => "展開精確數值輸入、常用橡皮尺寸預設與 4 檔滑桿量程切換。",
-                                    "en" => "Open exact numeric entry, quick eraser size presets, and 4 slider range tiers.",
-                                    "ja" => "数値入力・定番消しゴムサイズ・4 段階のスライダー範囲を切り替えます。",
-                                    "ko" => "정확한 수치 입력, 자주 쓰는 지우개 크기 프리셋, 4단계 범위를 엽니다.",
-                                },
-                            ) {
-                                PopoverButton(
-                                    id: eraser_size_pop_btn,
-                                    icon: "chevron.down",
-                                    font_size: 9,
-                                    label: tr! { "zh-Hans" => "尺寸预设与量程", "zh-Hant" => "尺寸預設與量程", "en" => "Size Presets & Range", "ja" => "サイズプリセット", "ko" => "크기 프리셋" },
-                                    height: 19,
-                                    prominence: plain,
-                                    placement: below,
-                                    presented: draft.eraser_size_pop_open,
-                                ) {
-                                    eraser_size_popover(app: app)
-                                }
-                            }
+                    } => app.preview_brush_size_pos(CanvasTool::Eraser, draft.scrub_eraser_size)
+                }
+                Divider
+                Stack(width: 19, height: 26, align: center) {
+                    Tooltip(
+                        content: tr! {
+                            "zh-Hans" => "尺寸预设与量程",
+                            "zh-Hant" => "尺寸預設與量程",
+                            "en" => "Size Presets & Range",
+                            "ja" => "サイズプリセットと範囲",
+                            "ko" => "크기 프리셋 및 범위",
+                        },
+                        detail: tr! {
+                            "zh-Hans" => "展开精确数值输入、常用橡皮尺寸预设与 4 档滑块量程切换。",
+                            "zh-Hant" => "展開精確數值輸入、常用橡皮尺寸預設與 4 檔滑桿量程切換。",
+                            "en" => "Open exact numeric entry, quick eraser size presets, and 4 slider range tiers.",
+                            "ja" => "数値入力・定番消しゴムサイズ・4 段階のスライダー範囲を切り替えます。",
+                            "ko" => "정확한 수치 입력, 자주 쓰는 지우개 크기 프리셋, 4단계 범위를 엽니다.",
+                        },
+                    ) {
+                        PopoverButton(
+                            id: eraser_size_pop_btn,
+                            icon: "chevron.down",
+                            font_size: 9,
+                            label: tr! { "zh-Hans" => "尺寸预设与量程", "zh-Hant" => "尺寸預設與量程", "en" => "Size Presets & Range", "ja" => "サイズプリセット", "ko" => "크기 프리셋" },
+                            height: 19,
+                            prominence: plain,
+                            placement: below,
+                            presented: draft.eraser_size_pop_open,
+                        ) {
+                            eraser_size_popover(app: app)
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+/// CSP-style erase-to-intersection toggle for the eraser tool.
+#[component]
+pub fn eraser_intersect_switch(app: misarin::Client) -> impl View {
+    ui! {
+        Tooltip(
+            content: tr! {
+                "zh-Hans" => "擦除交叉线条",
+                "zh-Hant" => "擦除交叉線條",
+                "en" => "Erase to Intersection",
+                "ja" => "交点まで消去",
+                "ko" => "교차점까지 지우기",
+            },
+            detail: tr! {
+                "zh-Hans" => "松手后自动擦除橡皮擦碰到的整段线条，并精准止步于与其他线条的交叉点（自动处理抗锯齿）。",
+                "zh-Hant" => "鬆手後自動擦除橡皮擦碰到的整段線條，並精準止步於與其他線條的交叉點（自動處理抗鋸齒）。",
+                "en" => "On release, erases touched line segments cleanly up to their intersections with other lines, automatically preserving antialiasing.",
+                "ja" => "離したときに触れた線を他線との交点まで自動で消去し、アンチエイリアスも滑らかに保ちます。",
+                "ko" => "손을 떼면 닿은 선을 다른 선과의 교차점까지 자동으로 지우며 안티앨리어싱을 자연스럽게 유지합니다.",
+            },
+        ) {
+            Switch(
+                id: eraser_intersect_sw,
+                label: tr! {
+                    "zh-Hans" => "擦除交叉线条",
+                    "zh-Hant" => "擦除交叉線條",
+                    "en" => "Erase to Intersection",
+                    "ja" => "交点まで消去",
+                    "ko" => "교차점까지 지우기",
+                },
+                checked: app.tools.eraser_erase_to_intersection,
+                style: checkbox,
+            ) => app.set_eraser_erase_to_intersection(app.tools.eraser_erase_to_intersection)
+        }
+    }
+}
+
+/// Eraser inline precision scale track + size/range popover + erase-to-intersection switch.
+#[component]
+pub fn eraser_options_inline(app: misarin::Client) -> impl View {
+    ui! {
+        Stack {
+            Row(gap: 8, align: center) {
+                eraser_size_control(app: app)
+                Divider
+                eraser_intersect_switch(app: app)
             }
         }
     }

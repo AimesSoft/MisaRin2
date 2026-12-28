@@ -146,6 +146,21 @@ private func misarin_bridge_overlay_json(
     _ bufLen: Int
 ) -> Int32
 
+@_silgen_name("misarin_bridge_overlay_metadata_json")
+private func misarin_bridge_overlay_metadata_json(
+    _ outBuf: UnsafeMutablePointer<UInt8>?,
+    _ bufLen: Int
+) -> Int32
+
+@_silgen_name("misarin_bridge_selection_geometry")
+private func misarin_bridge_selection_geometry(
+    _ knownGeneration: UInt64,
+    _ outGeneration: UnsafeMutablePointer<UInt64>,
+    _ outQuads: UnsafeMutablePointer<Float>?,
+    _ capacity: Int,
+    _ outFillCount: UnsafeMutablePointer<Int>
+) -> Int32
+
 @_silgen_name("misarin_bridge_revision")
 private func misarin_bridge_revision() -> UInt64
 
@@ -880,7 +895,20 @@ private struct MetalCanvasUniforms {
     var halfViewW: Float
     var halfViewH: Float
     var blurPts: Float
-    var pad: Float
+    var gridZoom: Float
+}
+
+private struct MetalSelectionUniforms {
+    var halfCanvas: SIMD2<Float>
+    var center: SIMD2<Float>
+    var ndcScale: SIMD2<Float>
+    var rotation: SIMD2<Float>
+    var zoom: Float
+    var mirrorX: Float
+    var pixel: Float
+    var phase: Float
+    var fillAlpha: Float
+    var fillCount: UInt32
 }
 
 private struct MetalRulerGlyph {
@@ -929,7 +957,7 @@ private final class MetalCanvasBackend {
         float shadowAlpha;
         float2 halfViewSize;
         float blurPts;
-        float pad;
+        float gridZoom;
     };
 
     struct VertexOut {
@@ -942,6 +970,73 @@ private final class MetalCanvasBackend {
         float2 uv;
         float4 color;
     };
+
+    struct SelectionUniforms {
+        float2 halfCanvas;
+        float2 center;
+        float2 ndcScale;
+        float2 rotation;
+        float zoom;
+        float mirrorX;
+        float pixel;
+        float phase;
+        float fillAlpha;
+        uint fillCount;
+    };
+
+    struct SelectionOut {
+        float4 position [[position]];
+        float2 edge; // distance along the contour and across the stroke, in points
+        float fillAlpha [[flat]];
+    };
+
+    // One strip per mask span or axis-aligned edge. Expand strokes in view
+    // points before rotation so their width and dash period survive zooming.
+    vertex SelectionOut misarin_selection_vs(
+        const device float4* quads [[buffer(0)]],
+        constant SelectionUniforms& u [[buffer(1)]],
+        uint vid [[vertex_id]],
+        uint iid [[instance_id]]
+    ) {
+        float4 q = quads[iid];
+        float2 corner = float2(vid & 1u, vid >> 1u);
+        SelectionOut out;
+        float2 p;
+        if (iid < u.fillCount) {
+            p = (mix(q.xy, q.zw, corner) - u.halfCanvas) * u.zoom;
+            out.edge = float2(0.0);
+            out.fillAlpha = u.fillAlpha;
+        } else {
+            // The sign of w encodes the axis, z is the signed edge length.
+            bool vertical = q.w < 0.0;
+            float arc = vertical ? -q.w - 1.0 : q.w;
+            float radius = 0.625 + 0.5 * u.pixel;
+            float across = (corner.y * 2.0 - 1.0) * radius;
+            float along = corner.x * abs(q.z) * u.zoom + (corner.x * 2.0 - 1.0) * radius;
+            float advance = along * sign(q.z);
+            p = (q.xy - u.halfCanvas) * u.zoom;
+            p += vertical ? float2(across, advance) : float2(advance, across);
+            out.edge = float2(fmod(arc * u.zoom, 12.0) + along + u.phase, across);
+            out.fillAlpha = -1.0;
+        }
+        p.x *= u.mirrorX;
+        float2 view = u.center + u.rotation * p.x + float2(-u.rotation.y, u.rotation.x) * p.y;
+        out.position = float4(view * u.ndcScale + float2(-1.0, 1.0), 0.0, 1.0);
+        return out;
+    }
+
+    fragment float4 misarin_selection_fs(
+        SelectionOut in [[stage_in]],
+        constant SelectionUniforms& u [[buffer(1)]]
+    ) {
+        if (in.fillAlpha >= 0.0) {
+            return float4(float3(138.0, 43.0, 226.0) / 255.0, in.fillAlpha);
+        }
+        float coverage = saturate(0.5 + (0.625 - abs(in.edge.y)) / u.pixel);
+        float d = abs(fract((in.edge.x + 3.0) / 12.0) * 12.0 - 6.0);
+        float ink = saturate(0.5 + (3.0 - d) / u.pixel);
+        return float4(mix(float3(1.0), float3(0.05, 0.05, 0.08), ink), coverage * 0.95);
+    }
 
     vertex VertexOut misarin_canvas_vs(
         const device CanvasVertex* vertices [[buffer(0)]],
@@ -968,6 +1063,17 @@ private final class MetalCanvasBackend {
         float4 src = canvasTex.sample(canvasSampler, in.uv);
         // Texture pixels are Premultiplied BGRA8.
         float3 rgb = src.rgb + checker * (1.0 - src.a);
+        // The grid and the ants share pixel boundaries. Keep the grid below
+        // the selection even at high zoom, without a second presentation.
+        if (u.gridZoom > 0.0) {
+            float2 nearest = round(px);
+            float2 dist = abs(px - nearest) * u.gridZoom;
+            float pixel = max(0.001, length(dfdx(px)) * u.gridZoom);
+            float2 lines = saturate(0.5 + (0.5 - dist) / pixel);
+            if (nearest.x <= 0.0 || nearest.x >= u.canvasSize.x) lines.x = 0.0;
+            if (nearest.y <= 0.0 || nearest.y >= u.canvasSize.y) lines.y = 0.0;
+            rgb = mix(rgb, float3(0.5, 0.5, 0.55), 0.32 * max(lines.x, lines.y));
+        }
         return float4(rgb, 1.0);
     }
 
@@ -1015,6 +1121,13 @@ private final class MetalCanvasBackend {
     private let shadowPipeline: MTLRenderPipelineState
     private let solidPipeline: MTLRenderPipelineState
     private let glyphPipeline: MTLRenderPipelineState
+    private let selectionPipeline: MTLRenderPipelineState
+    private var selectionBuffer: MTLBuffer?
+    private var selectionGeneration: UInt64 = 0
+    private var selectionCount = 0
+    private var selectionFillCount = 0
+    private var selectionNeedsClear = false
+    var selectionNeedsFrame: Bool { selectionBuffer != nil || selectionNeedsClear }
     private let nearestSampler: MTLSamplerState
     private let linearSampler: MTLSamplerState
     private let trilinearSampler: MTLSamplerState
@@ -1049,6 +1162,8 @@ private final class MetalCanvasBackend {
               let canvasFs = library.makeFunction(name: "misarin_canvas_fs"),
               let shadowFs = library.makeFunction(name: "misarin_shadow_fs"),
               let uiVs = library.makeFunction(name: "misarin_ui_vs"),
+              let selectionVs = library.makeFunction(name: "misarin_selection_vs"),
+              let selectionFs = library.makeFunction(name: "misarin_selection_fs"),
               let solidFs = library.makeFunction(name: "misarin_solid_fs"),
               let glyphFs = library.makeFunction(name: "misarin_glyph_fs") else {
             return nil
@@ -1078,6 +1193,10 @@ private final class MetalCanvasBackend {
         solidDesc.colorAttachments[0].destinationRGBBlendFactor = .oneMinusSourceAlpha
         solidDesc.colorAttachments[0].sourceAlphaBlendFactor = .one
         solidDesc.colorAttachments[0].destinationAlphaBlendFactor = .oneMinusSourceAlpha
+
+        let selectionDesc = solidDesc.copy() as! MTLRenderPipelineDescriptor
+        selectionDesc.vertexFunction = selectionVs
+        selectionDesc.fragmentFunction = selectionFs
 
         let glyphDesc = MTLRenderPipelineDescriptor()
         glyphDesc.vertexFunction = uiVs
@@ -1114,6 +1233,7 @@ private final class MetalCanvasBackend {
         guard let canvasPipeline = try? device.makeRenderPipelineState(descriptor: canvasDesc),
               let shadowPipeline = try? device.makeRenderPipelineState(descriptor: shadowDesc),
               let solidPipeline = try? device.makeRenderPipelineState(descriptor: solidDesc),
+              let selectionPipeline = try? device.makeRenderPipelineState(descriptor: selectionDesc),
               let glyphPipeline = try? device.makeRenderPipelineState(descriptor: glyphDesc),
               let nearestSampler = device.makeSamplerState(descriptor: nearestDesc),
               let linearSampler = device.makeSamplerState(descriptor: linearDesc),
@@ -1126,6 +1246,7 @@ private final class MetalCanvasBackend {
         self.canvasPipeline = canvasPipeline
         self.shadowPipeline = shadowPipeline
         self.solidPipeline = solidPipeline
+        self.selectionPipeline = selectionPipeline
         self.glyphPipeline = glyphPipeline
         self.nearestSampler = nearestSampler
         self.linearSampler = linearSampler
@@ -1135,6 +1256,39 @@ private final class MetalCanvasBackend {
     }
 
     var hasTexture: Bool { texture != nil }
+
+    // Called on overlay changes only. Write directly into a new shared buffer
+    // so in-flight frames keep their immutable copy of the previous selection.
+    func syncSelection() -> Bool {
+        var generation: UInt64 = 0
+        var fillCount = 0
+        let status = misarin_bridge_selection_geometry(
+            selectionGeneration, &generation, nil, 0, &fillCount
+        )
+        if generation == selectionGeneration { return true }
+        selectionNeedsClear = selectionNeedsFrame
+        selectionBuffer = nil
+        selectionGeneration = 0
+        selectionCount = 0
+        selectionFillCount = 0
+        if generation == 0 { return true }
+
+        let capacity = -Int(status)
+        let length = capacity * MemoryLayout<SIMD4<Float>>.stride
+        guard capacity > 0, length <= device.maxBufferLength,
+              let buffer = device.makeBuffer(length: length, options: .storageModeShared) else {
+            return false
+        }
+        let count = misarin_bridge_selection_geometry(
+            0, &generation, buffer.contents().assumingMemoryBound(to: Float.self), capacity, &fillCount
+        )
+        guard count > 0 else { return generation == 0 }
+        selectionGeneration = generation
+        selectionBuffer = buffer
+        selectionCount = Int(count)
+        selectionFillCount = fillCount
+        return true
+    }
 
     func hasValidTexture(width: Int, height: Int) -> Bool {
         texture != nil && textureWidth == width && textureHeight == height
@@ -1901,7 +2055,7 @@ private final class MetalCanvasBackend {
                 halfViewW: Float(halfViewW),
                 halfViewH: Float(halfViewH),
                 blurPts: Float(blurPts),
-                pad: 0.0
+                gridZoom: renderer.pixelGridVisible && z >= 4.0 ? Float(z) : 0.0
             )
 
             // 1a. Ambient drop shadow quad behind paper edge
@@ -1962,6 +2116,31 @@ private final class MetalCanvasBackend {
                     type: .triangle,
                     vertexStart: borderSlice.start,
                     vertexCount: borderSlice.count
+                )
+            }
+
+            // 1d. Selection tint and marching ants share this frame's exact
+            // paper transform, clipping and presentation (including snapshots).
+            if let buffer = selectionBuffer {
+                var selection = MetalSelectionUniforms(
+                    halfCanvas: SIMD2(Float(cw * 0.5), Float(ch * 0.5)),
+                    center: SIMD2(Float(centerX), Float(centerY)),
+                    ndcScale: SIMD2(Float(2.0 / vw), Float(-2.0 / vh)),
+                    rotation: SIMD2(Float(cosR), Float(sinR)),
+                    zoom: Float(z),
+                    mirrorX: renderer.mirrorPreview ? -1 : 1,
+                    pixel: 1 / Float(safeScale),
+                    phase: Float(renderer.marchingPhase),
+                    fillAlpha: Float(renderer.overlay?.selection_fill_alpha ?? 0),
+                    fillCount: UInt32(selectionFillCount)
+                )
+                let bytes = MemoryLayout<MetalSelectionUniforms>.stride
+                encoder.setRenderPipelineState(selectionPipeline)
+                encoder.setVertexBuffer(buffer, offset: 0, index: 0)
+                encoder.setVertexBytes(&selection, length: bytes, index: 1)
+                encoder.setFragmentBytes(&selection, length: bytes, index: 1)
+                encoder.drawPrimitives(
+                    type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: selectionCount
                 )
             }
         }
@@ -2098,6 +2277,7 @@ private final class MetalCanvasBackend {
         }
         cmdBuf.present(drawable)
         cmdBuf.commit()
+        selectionNeedsClear = false
         return true
     }
 
@@ -2853,12 +3033,13 @@ private final class CanvasSurfaceRenderer {
         var viewportChanged: Bool = false
         var canvasPaletteChanged: Bool = false
         var rulerPaletteChanged: Bool = false
-        var marchingAntsTicked: Bool = false
+        var metalAntsTicked: Bool = false
+        var overlayAntsTicked: Bool = false
 
         var needsMetal: Bool {
-            pixelsChanged || viewportChanged || canvasPaletteChanged || rulerPaletteChanged
+            pixelsChanged || viewportChanged || canvasPaletteChanged || rulerPaletteChanged || metalAntsTicked
         }
-        var needsOverlay: Bool { overlayChanged || viewportChanged || canvasPaletteChanged || marchingAntsTicked }
+        var needsOverlay: Bool { overlayChanged || viewportChanged || canvasPaletteChanged || overlayAntsTicked }
         var needsRulerCheck: Bool { viewportChanged || rulerPaletteChanged || overlayChanged }
         var anyChanged: Bool { needsMetal || needsOverlay || needsRulerCheck }
     }
@@ -2924,20 +3105,17 @@ private final class CanvasSurfaceRenderer {
     var cursorKind: String { overlay?.cursor_kind ?? overlay?.cursor.kind ?? "brush" }
     var textHoverCursor: String { overlay?.text_preview?.hover_cursor ?? "ibeam" }
     var hasSurface: Bool { metalBackend?.hasTexture ?? (cachedImage != nil) }
-    var hasMarchingAnts: Bool {
+    private var hasOverlayAnts: Bool {
         !(overlay?.selection_polygons.isEmpty ?? true)
             || (overlay?.selection_preview?.shape == "lasso")
     }
+    var hasMarchingAnts: Bool { metalBackend?.selectionNeedsFrame == true || hasOverlayAnts }
 
-    /// Returns `true` only when `CanvasOverlayLayer` actually has pixel grid or dynamic vector
-    /// overlays to draw. When `false`, the 1px canvas outline is rendered by GPU `CAShapeLayer`
-    /// (`CanvasBorderLayerController`) so zooming/panning a normal canvas triggers ZERO 25.6 MB
-    /// overlay backing-store redraws.
+    var pixelGridVisible: Bool { showPixelGrid || (overlay?.view.pixel_grid_visible ?? false) }
+
+    /// The Metal pass handles the border, grid and committed selection. Keep
+    /// the full-size overlay backing store idle unless a vector tool needs it.
     var hasActiveVectorOverlay: Bool {
-        let effectiveGrid = showPixelGrid || (overlay?.view.pixel_grid_visible ?? false)
-        if effectiveGrid && zoom >= 4.0 {
-            return true
-        }
         guard let ov = overlay else { return false }
         if ov.perspective.visible { return true }
         if let sym = ov.symmetry, sym.visible, !(sym.lines?.isEmpty ?? true) { return true }
@@ -3314,7 +3492,8 @@ private final class CanvasSurfaceRenderer {
         let rev = misarin_bridge_revision()
         if hasMarchingAnts {
             marchingPhase = (marchingPhase + 0.45).truncatingRemainder(dividingBy: 12.0)
-            result.marchingAntsTicked = true
+            result.metalAntsTicked = metalBackend?.selectionNeedsFrame == true
+            result.overlayAntsTicked = hasOverlayAnts
         }
 
         let vpSync = syncViewportFast(force: force)
@@ -3507,13 +3686,18 @@ private final class CanvasSurfaceRenderer {
         if !force && overlay != nil && ovRev == lastOverlayRevision {
             return OverlayRefreshResult()
         }
+        // Only the software path needs the nested polygon arrays. The Metal
+        // bridge streams the same contours and mask spans as packed float4s.
+        let readOverlay = metalBackend?.syncSelection() == true
+            ? misarin_bridge_overlay_metadata_json
+            : misarin_bridge_overlay_json
         var needed: Int32 = 0
         if jsonBuffer.isEmpty {
-            needed = misarin_bridge_overlay_json(nil, 0)
+            needed = readOverlay(nil, 0)
         } else {
             let cap = jsonBuffer.count
             needed = jsonBuffer.withUnsafeMutableBytes { raw in
-                misarin_bridge_overlay_json(
+                readOverlay(
                     raw.baseAddress?.assumingMemoryBound(to: UInt8.self),
                     cap
                 )
@@ -3524,7 +3708,7 @@ private final class CanvasSurfaceRenderer {
             if required > 0 {
                 jsonBuffer = [UInt8](repeating: 0, count: required)
                 needed = jsonBuffer.withUnsafeMutableBytes { raw in
-                    misarin_bridge_overlay_json(
+                    readOverlay(
                         raw.baseAddress?.assumingMemoryBound(to: UInt8.self),
                         required
                     )
@@ -3633,9 +3817,7 @@ private final class CanvasSurfaceRenderer {
         return CGPoint(x: vx, y: vy)
     }
 
-    /// Render ONLY pixel grid, optional software canvas frame border, and dynamic vector overlays onto `CanvasOverlayLayer`.
-    /// Static pixel rulers live in narrow `topRulerLayer` / `leftRulerLayer`; 1px border lives in GPU `CAShapeLayer`
-    /// (`CanvasBorderLayerController`); brush/crosshair cursor lives in GPU `CAShapeLayer`.
+    /// Draw dynamic vector overlays and the software renderer's grid and border.
     func drawVectorOverlays(in ctx: CGContext, viewSize: CGSize, includeCanvasBorder: Bool = true) {
         let r = Self.rulerThickness
         let paintW = max(1.0, viewSize.width - r)
@@ -3650,8 +3832,7 @@ private final class CanvasSurfaceRenderer {
         ctx.clip(to: paintRect)
 
         // Canvas-space pixel grid (viewport-culled) & optional software 1px frame border
-        let effectiveGrid = showPixelGrid || (overlay?.view.pixel_grid_visible ?? false)
-        let drawGrid = effectiveGrid && z >= 4.0
+        let drawGrid = !hasMetalBackend && pixelGridVisible && z >= 4.0
         if drawGrid || includeCanvasBorder {
             ctx.saveGState()
             ctx.translateBy(

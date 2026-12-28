@@ -1,7 +1,7 @@
 //! Live interactive Color Range selection session on `LiveDocument` and Magic Wand
 //! "Select Similar Color (with automatic fringe inclusion)" integration.
 
-use super::{LiveDocument, div_255_round};
+use super::{LiveDocument, SelectionContours, div_255_round};
 use crate::mem_images;
 use bern::media::MediaSource;
 use misa_rin_creative::Point2;
@@ -39,7 +39,7 @@ pub(crate) struct ColorRangeRuntime {
     pub samples: Vec<ColorRangeSample>,
     pub exclusions: Vec<ColorRangeSample>,
     pub preview_mask: Arc<Vec<u8>>,
-    pub preview_polygons: Vec<Vec<[u32; 2]>>,
+    pub preview_contours: Arc<SelectionContours>,
     pub preview_url: MediaSource,
     pub selected_percent: i64,
     pub active_drag_mode: Option<ColorRangeEyedropperMode>,
@@ -85,9 +85,9 @@ fn argb_max_diff(a: u32, b: u32) -> u8 {
 
 /// Extract marching-ant contour polygons using PS-standard 50% threshold (`>= 128`)
 /// when soft coverage reaches >= 50%, falling back to `> 0` for faint selections.
-pub(crate) fn ant_polygons_from_soft_mask(mask: &[u8], width: u32) -> Vec<Vec<[u32; 2]>> {
+pub(crate) fn ant_polygons_from_soft_mask(mask: &[u8], width: u32) -> Arc<SelectionContours> {
     if width == 0 || mask.is_empty() {
-        return Vec::new();
+        return Arc::default();
     }
     let has_half = mask.iter().any(|&v| v >= 128);
     let thresholded: Vec<u8> = if has_half {
@@ -112,7 +112,7 @@ pub(crate) fn ant_polygons_from_soft_mask(mask: &[u8], width: u32) -> Vec<Vec<[u
     if !current.is_empty() {
         polygons.push(current);
     }
-    polygons
+    SelectionContours::new(polygons, if has_half { 128 } else { 1 })
 }
 
 impl ColorRangeRuntime {
@@ -132,10 +132,10 @@ impl ColorRangeRuntime {
         let selected_sum: u64 = mask.iter().map(|&v| v as u64).sum();
         let denom = (mask.len() as u64).saturating_mul(255).max(1);
         self.selected_percent = ((selected_sum * 100 + denom / 2) / denom).min(100) as i64;
-        self.preview_polygons = if self.preview_mode == ColorRangePreviewMode::None {
+        self.preview_contours = if self.preview_mode == ColorRangePreviewMode::None {
             ant_polygons_from_soft_mask(&mask, self.width)
         } else {
-            Vec::new()
+            Arc::default()
         };
         self.preview_mask = Arc::new(mask);
         self.refresh_thumbnail();
@@ -236,7 +236,7 @@ impl LiveDocument {
             samples: vec![initial_sample],
             exclusions: Vec::new(),
             preview_mask: Arc::new(Vec::new()),
-            preview_polygons: Vec::new(),
+            preview_contours: Arc::default(),
             preview_url: mem_images::blank_placeholder(),
             selected_percent: 0,
             active_drag_mode: None,
@@ -325,10 +325,10 @@ impl LiveDocument {
             rt.recompute_mask();
         } else {
             if preview_changed {
-                rt.preview_polygons = if rt.preview_mode == ColorRangePreviewMode::None {
+                rt.preview_contours = if rt.preview_mode == ColorRangePreviewMode::None {
                     ant_polygons_from_soft_mask(&rt.preview_mask, rt.width)
                 } else {
-                    Vec::new()
+                    Arc::default()
                 };
             }
             if thumb_changed {

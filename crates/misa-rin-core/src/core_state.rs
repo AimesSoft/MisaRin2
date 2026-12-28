@@ -17397,8 +17397,12 @@ impl CoreState {
     /// previews, 1/2/3-point perspective lines & VP handles, free-transform 10-handle quad,
     /// brush cursor diameter, pixel grid step, and view matrix.
     pub fn build_overlay_json(&self) -> String {
+        let contours = self.visible_selection_contours();
+        self.build_overlay_json_with_polygons(contours.as_ref().map_or(&[], |c| &c.polygons))
+    }
+
+    pub(crate) fn build_overlay_json_with_polygons(&self, ants: &[Vec<[u32; 2]>]) -> String {
         let doc = self.active_doc();
-        let ants = self.visible_selection_polygons();
 
         let perspective_lines: Vec<serde_json::Value> =
             if doc.perspective.visible && doc.perspective.mode != CreativePerspectiveMode::Off {

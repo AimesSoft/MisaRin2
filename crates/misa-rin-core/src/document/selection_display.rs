@@ -1,6 +1,8 @@
 //! Selection Pen previews coverage in the canvas surface. The document composite,
 //! thumbnails, eyedropper, export and live references all stay untinted.
-use super::{LiveDocument, blend_normal_fast_argb, div_255_round, union_u32_bbox};
+use super::{
+    LiveDocument, SelectionContours, blend_normal_fast_argb, div_255_round, union_u32_bbox,
+};
 use crate::core_state::CoreState;
 use misa_rin_protocol::misarin::{CanvasTool, ColorRangePreviewMode};
 use std::sync::Arc;
@@ -10,19 +12,23 @@ type DirtyFrame = (i32, u32, u32, u32, u32, u32, u32);
 
 impl CoreState {
     pub(crate) fn visible_selection_polygons(&self) -> Vec<Vec<[u32; 2]>> {
+        self.visible_selection_contours()
+            .map_or_else(Vec::new, |c| c.polygons.clone())
+    }
+
+    pub(crate) fn visible_selection_contours(&self) -> Option<Arc<SelectionContours>> {
         let doc = self.active_doc();
-        if let Some(cr) = doc.color_range.as_ref() {
-            return if cr.preview_mode == ColorRangePreviewMode::None {
-                cr.preview_polygons.clone()
-            } else {
-                Vec::new()
-            };
-        }
-        if self.active_tool == CanvasTool::SelectionPen {
-            Vec::new()
+        let contours = if let Some(cr) = doc.color_range.as_ref() {
+            if cr.preview_mode != ColorRangePreviewMode::None {
+                return None;
+            }
+            Arc::clone(&cr.preview_contours)
+        } else if self.active_tool == CanvasTool::SelectionPen {
+            return None;
         } else {
-            doc.selection_ant_polygons()
-        }
+            doc.selection_contours()
+        };
+        (!contours.polygons.is_empty()).then_some(contours)
     }
 
     /// Commands and gestures can replace the whole mask (including undo) or

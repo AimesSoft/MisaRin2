@@ -11,6 +11,8 @@
 //! - `misarin_bridge_fit_view(view_w, view_h) -> i32`
 //! - `misarin_bridge_set_hsv(h, s, v) -> i32`
 //! - `misarin_bridge_overlay_json(out_buf, buf_len) -> i32`
+//! - `misarin_bridge_overlay_metadata_json(out_buf, buf_len) -> i32`
+//! - `misarin_bridge_selection_geometry(known_generation, generation, quads, capacity, fill_count) -> i32`
 //! - `misarin_bridge_revision() -> u64`
 //! - `misarin_bridge_viewport_revision() -> u64`
 //! - `misarin_bridge_read_viewport(out_vp) -> i32`
@@ -72,7 +74,9 @@ mod frame_stats;
 #[cfg(any(target_os = "linux", test))]
 pub mod gtk_input;
 mod process_stats;
+mod selection_geometry;
 pub use frame_stats::frame_tick;
+pub use selection_geometry::misarin_bridge_selection_geometry;
 
 pub fn reset_frame_clock() {
     frame_stats::reset_frame_clock();
@@ -1483,12 +1487,20 @@ pub fn overlay_snapshot() -> Option<OverlaySnapshot> {
 
 /// Serialize lightweight 120Hz overlay instructions as a JSON string.
 pub fn overlay_json_string() -> String {
+    overlay_json_with_selection(true)
+}
+
+fn overlay_json_with_selection(include_polygons: bool) -> String {
     let Some(core_arc) = active_core() else {
         return String::new();
     };
     let mut guard = core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
     guard.presented_cursor_diameter = Some(guard.brush_cursor().1);
-    guard.build_overlay_json()
+    if include_polygons {
+        guard.build_overlay_json()
+    } else {
+        guard.build_overlay_json_with_polygons(&[])
+    }
 }
 
 // --- Safe Rust Direct Canvas Text Editing API (GTK 4 / Android JNI / Tests) ---
@@ -2092,7 +2104,17 @@ pub extern "C" fn misarin_bridge_set_hsv(h: f64, s: f64, v: f64) -> i32 {
 /// or `0` if no active engine is registered.
 #[unsafe(no_mangle)]
 pub extern "C" fn misarin_bridge_overlay_json(out_buf: *mut u8, buf_len: usize) -> i32 {
-    let json = overlay_json_string();
+    write_overlay_json(overlay_json_string(), out_buf, buf_len)
+}
+
+/// Same wire format with empty `selection_polygons` for clients that cache the
+/// selection separately via `misarin_bridge_selection_geometry`.
+#[unsafe(no_mangle)]
+pub extern "C" fn misarin_bridge_overlay_metadata_json(out_buf: *mut u8, buf_len: usize) -> i32 {
+    write_overlay_json(overlay_json_with_selection(false), out_buf, buf_len)
+}
+
+fn write_overlay_json(json: String, out_buf: *mut u8, buf_len: usize) -> i32 {
     if json.is_empty() {
         return 0;
     }

@@ -1219,13 +1219,38 @@ struct ThreeTierCompositeCache {
     above_needs_exact_walk: bool,
 }
 
+/// Shared by the normal selection and color-range preview. A new contour set
+/// gets a process-wide identity even when the mask was edited in place or restored.
+#[derive(Default)]
+pub(crate) struct SelectionContours {
+    pub generation: u64,
+    pub polygons: Vec<Vec<[u32; 2]>>,
+    pub edge_count: usize,
+    pub threshold: u8,
+    pub fill_rects: std::sync::OnceLock<Vec<[u32; 4]>>,
+}
+
+impl SelectionContours {
+    fn new(polygons: Vec<Vec<[u32; 2]>>, threshold: u8) -> Arc<Self> {
+        // The low bit identifies the version with selection fill enabled.
+        static NEXT: AtomicU64 = AtomicU64::new(2);
+        Arc::new(Self {
+            generation: NEXT.fetch_add(2, Ordering::Relaxed),
+            edge_count: polygons.iter().map(Vec::len).sum(),
+            polygons,
+            threshold,
+            fill_rects: std::sync::OnceLock::new(),
+        })
+    }
+}
+
 /// Lazily computed, persisted cache for selection bounding box & marching-ants polygons.
 struct SelectionCache {
     state_dirty: bool,
     polygons_dirty: bool,
     mask_key: (usize, usize, usize),
     state: SelectionState,
-    polygons: Vec<Vec<[u32; 2]>>,
+    contours: Arc<SelectionContours>,
 }
 
 impl Default for SelectionCache {
@@ -1241,7 +1266,7 @@ impl Default for SelectionCache {
                 bounds_w: 0,
                 bounds_h: 0,
             },
-            polygons: Vec::new(),
+            contours: Arc::default(),
         }
     }
 }
@@ -8594,22 +8619,25 @@ impl LiveDocument {
     }
 
     pub fn selection_ant_polygons(&self) -> Vec<Vec<[u32; 2]>> {
+        self.selection_contours().polygons.clone()
+    }
+
+    fn selection_contours(&self) -> Arc<SelectionContours> {
         let mut cache = self
             .selection_cache
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
         cache.sync_mask_key(self.selection_mask.as_ref());
-        if !cache.polygons_dirty {
-            return cache.polygons.clone();
+        if cache.polygons_dirty {
+            cache.contours = self
+                .selection_mask
+                .as_deref()
+                .map_or_else(Arc::default, |mask| {
+                    color_range::ant_polygons_from_soft_mask(mask, self.width)
+                });
+            cache.polygons_dirty = false;
         }
-        let polygons = if let Some(mask) = self.selection_mask.as_deref() {
-            color_range::ant_polygons_from_soft_mask(mask, self.width)
-        } else {
-            Vec::new()
-        };
-        cache.polygons = polygons.clone();
-        cache.polygons_dirty = false;
-        polygons
+        Arc::clone(&cache.contours)
     }
 
     pub fn is_point_inside_selection(&self, pos: Point2) -> bool {

@@ -2405,16 +2405,6 @@ impl misarin::Commands for MisaRinEngine {
         })
     }
 
-    fn set_eraser_erase_to_intersection(&mut self, enabled: bool) -> Result<(), CommandError> {
-        self.with_core(false, |core| {
-            if core.prefs.eraser_erase_to_intersection != enabled {
-                core.prefs.eraser_erase_to_intersection = enabled;
-                core.save_preferences_best_effort();
-            }
-            Ok(())
-        })
-    }
-
     fn set_global_eraser_mode(&mut self, enabled: bool) -> Result<(), CommandError> {
         self.with_core(false, |core| {
             core.prefs.brush_tools_eraser_mode = enabled;
@@ -17695,10 +17685,13 @@ mod platform_service_tests {
         let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
         engine.new_canvas(160, 160).unwrap();
 
-        // 1. 默认关闭，切换后同步到协议状态并持久化
-        assert!(!engine.state().tools.eraser_erase_to_intersection);
-        engine.set_eraser_erase_to_intersection(true).unwrap();
-        assert!(engine.state().tools.eraser_erase_to_intersection);
+        // 1. 切换交叉线橡皮工具时同步到协议状态
+        engine.select_tool(CanvasTool::IntersectEraser).unwrap();
+        assert_eq!(engine.state().tools.active_tool, CanvasTool::IntersectEraser);
+        assert_eq!(
+            engine.state().canvas_controls.active_tool,
+            CanvasTool::IntersectEraser
+        );
 
         // 2. 用真实画笔在透明图层上画两条抗锯齿交叉线：水平线 y=80，竖线 x=80
         engine.select_tool(CanvasTool::Pen).unwrap();
@@ -17764,8 +17757,8 @@ mod platform_service_tests {
             (layer.pixels[(y * doc.width + x) as usize] >> 24) as u8
         };
 
-        // 3. 切到橡皮擦（已开启「擦除交叉线条」），按住划过上方竖线出头 (70, 45) -> (90, 45)
-        engine.select_tool(CanvasTool::Eraser).unwrap();
+        // 3. 切到独立的「交叉线橡皮」工具，按住划过上方竖线出头 (70, 45) -> (90, 45)
+        engine.select_tool(CanvasTool::IntersectEraser).unwrap();
         engine.set_eraser_size(12.0).unwrap();
         {
             let mut core = engine.inner.lock().unwrap();

@@ -792,7 +792,7 @@ private fun didSingleTapCommitUndo(
     if (!touchDrawingEnabled) return false
     return when (tool) {
         "selection_pen", "magic_wand" -> endOverlayRev != startOverlayRev
-        "pen", "eraser", "spray", "smudge", "liquify", "bucket", "shape", "layer_adjust" ->
+        "pen", "eraser", "intersect_eraser", "spray", "smudge", "liquify", "bucket", "shape", "layer_adjust" ->
             endPixelRev != startPixelRev
         else -> false
     }

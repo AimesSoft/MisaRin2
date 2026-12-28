@@ -290,6 +290,7 @@ pub fn canvas_tool_name(tool: &CanvasTool) -> &'static str {
         CanvasTool::VectorPen => "VectorPen",
         CanvasTool::Shape => "Shape",
         CanvasTool::Eraser => "Eraser",
+        CanvasTool::IntersectEraser => "IntersectEraser",
         CanvasTool::Bucket => "Bucket",
         CanvasTool::MagicWand => "MagicWand",
         CanvasTool::Eyedropper => "Eyedropper",
@@ -319,6 +320,7 @@ pub fn parse_canvas_tool(raw: &str) -> Option<CanvasTool> {
         "vectorpen" | "pentool" | "bezierpen" => Some(CanvasTool::VectorPen),
         "shape" => Some(CanvasTool::Shape),
         "eraser" => Some(CanvasTool::Eraser),
+        "intersecteraser" | "vectoreraser" | "lineeraser" => Some(CanvasTool::IntersectEraser),
         "bucket" | "fill" => Some(CanvasTool::Bucket),
         "magicwand" | "wand" => Some(CanvasTool::MagicWand),
         "eyedropper" | "picker" => Some(CanvasTool::Eyedropper),
@@ -625,7 +627,10 @@ pub fn parse_polygon_points_json(points_json: &str) -> Result<Vec<Point2>, Strin
 fn uses_timed_samples(tool: &CanvasTool) -> bool {
     matches!(
         tool,
-        CanvasTool::Pen | CanvasTool::Eraser | CanvasTool::SelectionPen
+        CanvasTool::Pen
+            | CanvasTool::Eraser
+            | CanvasTool::IntersectEraser
+            | CanvasTool::SelectionPen
     )
 }
 
@@ -5742,7 +5747,7 @@ impl CoreState {
         self.prefs.primary_color = (alpha_u32 << 24) | (base_color & 0x00FF_FFFF);
 
         match tool {
-            CanvasTool::Eraser => {
+            CanvasTool::Eraser | CanvasTool::IntersectEraser => {
                 self.prefs.eraser_stroke_width = round_stroke_width(brush_size);
             }
             CanvasTool::Spray => {

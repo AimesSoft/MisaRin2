@@ -751,7 +751,7 @@ impl CanvasState {
             }
             if !matches!(
                 ov.active_tool.as_str(),
-                "pen" | "eraser" | "spray" | "smudge" | "liquify" | "selection_pen"
+                "pen" | "eraser" | "intersect_eraser" | "spray" | "smudge" | "liquify" | "selection_pen"
             ) {
                 return false;
             }

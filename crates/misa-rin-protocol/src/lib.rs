@@ -46,6 +46,8 @@ pub mod misarin {
         Shape,
         #[label(tr! { "zh-Hans" => "橡皮擦", "zh-Hant" => "橡皮擦", "en" => "Eraser", "ja" => "消しゴム", "ko" => "지우개" })]
         Eraser,
+        #[label(tr! { "zh-Hans" => "交叉线橡皮", "zh-Hant" => "交叉線橡皮", "en" => "Intersect Eraser", "ja" => "交差線消しゴム", "ko" => "교차선 지우개" })]
+        IntersectEraser,
         #[label(tr! { "zh-Hans" => "油漆桶", "zh-Hant" => "油漆桶", "en" => "Bucket", "ja" => "塗りつぶし", "ko" => "채우기" })]
         Bucket,
         #[label(tr! { "zh-Hans" => "魔棒", "zh-Hant" => "魔棒", "en" => "Magic Wand", "ja" => "自動選択", "ko" => "자동 선택" })]
@@ -1381,7 +1383,6 @@ pub mod misarin {
         pub eraser_size_label: String,
         pub eraser_size_pos: f64,
         pub eraser_slider_range: StrokeSliderRange,
-        pub eraser_erase_to_intersection: bool,
         pub global_eraser_mode: bool,
         pub stabilizer_strength: f64,
         pub stabilizer_pct: i64,
@@ -2771,6 +2772,8 @@ pub mod misarin {
         #[content]
         pub tool_eraser: String,
         #[content]
+        pub tool_intersect_eraser: String,
+        #[content]
         pub tool_bucket: String,
         #[content]
         pub tool_magic_wand: String,
@@ -3903,9 +3906,6 @@ pub mod misarin {
         #[idempotent]
         fn set_eraser_slider_range(&mut self, range: StrokeSliderRange)
         -> Result<(), CommandError>;
-        /// Toggle CSP-style erase-to-intersection mode for the eraser tool.
-        #[idempotent]
-        fn set_eraser_erase_to_intersection(&mut self, enabled: bool) -> Result<(), CommandError>;
         /// Toggle global brush-as-eraser mode.
         #[idempotent]
         fn set_global_eraser_mode(&mut self, enabled: bool) -> Result<(), CommandError>;

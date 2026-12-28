@@ -27,7 +27,7 @@ impl CoreState {
             | CanvasTool::CurvePen
             | CanvasTool::VectorPen
             | CanvasTool::Shape => Some((PEN, 1., 5000.)),
-            CanvasTool::Eraser => Some((ERASER, 1., 5000.)),
+            CanvasTool::Eraser | CanvasTool::IntersectEraser => Some((ERASER, 1., 5000.)),
             CanvasTool::Spray => Some((SPRAY, 1., 5000.)),
             CanvasTool::Smudge | CanvasTool::Liquify => Some((ROUND_TOOL, 8., 500.)),
             CanvasTool::SelectionPen => Some((ROUND_TOOL, 1., 500.)),
@@ -37,7 +37,7 @@ impl CoreState {
 
     pub(crate) fn tool_diameter(&self, tool: &CanvasTool) -> f64 {
         match tool {
-            CanvasTool::Eraser => self.prefs.eraser_stroke_width,
+            CanvasTool::Eraser | CanvasTool::IntersectEraser => self.prefs.eraser_stroke_width,
             CanvasTool::Spray => self.prefs.spray_stroke_width,
             CanvasTool::Smudge => self.prefs.smudge_stroke_width,
             CanvasTool::Liquify => self.prefs.liquify_stroke_width,
@@ -50,7 +50,9 @@ impl CoreState {
     pub(crate) fn set_brush_size_pos(&mut self, tool: &CanvasTool, pos: f64) -> bool {
         let (min, max) = match tool {
             CanvasTool::Pen => self.prefs.pen_stroke_slider_range.bounds(),
-            CanvasTool::Eraser => self.prefs.eraser_stroke_slider_range.bounds(),
+            CanvasTool::Eraser | CanvasTool::IntersectEraser => {
+                self.prefs.eraser_stroke_slider_range.bounds()
+            }
             CanvasTool::Spray => self.prefs.spray_stroke_slider_range.bounds(),
             CanvasTool::Smudge | CanvasTool::Liquify => (8.0, 500.0),
             CanvasTool::SelectionPen => (1.0, 500.0),
@@ -64,7 +66,7 @@ impl CoreState {
             return false;
         };
         let field = match tool {
-            CanvasTool::Eraser => &mut self.prefs.eraser_stroke_width,
+            CanvasTool::Eraser | CanvasTool::IntersectEraser => &mut self.prefs.eraser_stroke_width,
             CanvasTool::Spray => &mut self.prefs.spray_stroke_width,
             CanvasTool::Smudge => &mut self.prefs.smudge_stroke_width,
             CanvasTool::Liquify => &mut self.prefs.liquify_stroke_width,

@@ -628,9 +628,6 @@ pub struct AppPreferences {
     /// 套索工具是否显示半透明紫色选区遮罩（默认开启，关闭时仅显示蚂蚁线）。
     #[serde(default = "default_lasso_mask_enabled")]
     pub lasso_mask_enabled: bool,
-    /// 橡皮擦是否开启「擦除交叉线条」模式（松手后擦除碰到的整段线条并止步于交叉点，自动处理抗锯齿）。
-    #[serde(default)]
-    pub eraser_erase_to_intersection: bool,
     pub bucket_antialias_level: u8,
     pub show_fps_overlay: bool,
     pub pixel_grid_visible: bool,
@@ -697,7 +694,6 @@ impl Default for AppPreferences {
             brush_cursor_follows_pressure: true,
             eyedropper_ignore_layer_effects: false,
             lasso_mask_enabled: true,
-            eraser_erase_to_intersection: false,
             bucket_antialias_level: 2,
             show_fps_overlay: false,
             pixel_grid_visible: false,
@@ -902,7 +898,7 @@ impl AppPreferences {
             u8::from(p.brush_cursor_follows_pressure), // 77
             u8::from(p.eyedropper_ignore_layer_effects), // 78
             u8::from(p.lasso_mask_enabled),       // 79
-            u8::from(p.eraser_erase_to_intersection), // 80
+            0,                                    // 80 (reserved; formerly eraser_erase_to_intersection)
         ];
         debug_assert_eq!(out.len(), PREFERENCES_V51_BYTE_LEN);
         out
@@ -1095,9 +1091,7 @@ impl AppPreferences {
                         if version >= 50 && bytes.len() >= 80 {
                             prefs.lasso_mask_enabled = bytes[79] != 0;
                         }
-                        if version >= 51 && bytes.len() >= 81 {
-                            prefs.eraser_erase_to_intersection = bytes[80] != 0;
-                        }
+                        // Byte 80 (v51) is reserved after IntersectEraser became a standalone tool.
                     } else if version >= 25 && bytes.len() >= 37 {
                         prefs.spray_mode = SprayMode::from_u8(bytes[36]);
                         if version >= 26 && bytes.len() >= 38 {
@@ -1401,26 +1395,24 @@ mod appearance_tuning_tests {
         assert_eq!(loaded.dark_tone, DarkThemeTone::SoftNeutral);
         assert!((loaded.dark_brightness - 0.84).abs() < 1e-9);
 
-        // v51 binary layout remains strictly 81 bytes.
+        // v51 binary layout remains strictly 81 bytes (byte 80 reserved).
         let mut prefs = AppPreferences::default();
         assert!(prefs.selection_pen_pressure_enabled);
         assert!(prefs.brush_cursor_follows_pressure);
         assert!(!prefs.eyedropper_ignore_layer_effects);
         assert!(prefs.lasso_mask_enabled);
-        assert!(!prefs.eraser_erase_to_intersection);
         let encoded_default = prefs.encode();
         assert_eq!(encoded_default.len(), PREFERENCES_V51_BYTE_LEN);
+        assert_eq!(encoded_default[80], 0);
         prefs.selection_pen_pressure_enabled = false;
         prefs.brush_cursor_follows_pressure = false;
         prefs.eyedropper_ignore_layer_effects = true;
         prefs.lasso_mask_enabled = false;
-        prefs.eraser_erase_to_intersection = true;
         let decoded_off = AppPreferences::decode(&prefs.encode());
         assert!(!decoded_off.selection_pen_pressure_enabled);
         assert!(!decoded_off.brush_cursor_follows_pressure);
         assert!(decoded_off.eyedropper_ignore_layer_effects);
         assert!(!decoded_off.lasso_mask_enabled);
-        assert!(decoded_off.eraser_erase_to_intersection);
         let mut legacy_v46 = encoded_default[..PREFERENCES_V46_BYTE_LEN].to_vec();
         legacy_v46[0] = 46;
         assert!(AppPreferences::decode(&legacy_v46).selection_pen_pressure_enabled);
@@ -1435,7 +1427,7 @@ mod appearance_tuning_tests {
         assert!(AppPreferences::decode(&legacy_v49).lasso_mask_enabled);
         let mut legacy_v50 = encoded_default[..PREFERENCES_V50_BYTE_LEN].to_vec();
         legacy_v50[0] = 50;
-        assert!(!AppPreferences::decode(&legacy_v50).eraser_erase_to_intersection);
+        assert!(AppPreferences::decode(&legacy_v50).lasso_mask_enabled);
 
         // Corrupted JSON falls back cleanly to Scheme B defaults.
         let json_path = AppearanceTuning::companion_path_for(&prefs_path);

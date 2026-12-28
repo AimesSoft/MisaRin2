@@ -3465,6 +3465,7 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
     if (
       tool === "pen" ||
       tool === "eraser" ||
+      tool === "intersect_eraser" ||
       tool === "spray" ||
       tool === "smudge" ||
       tool === "liquify" ||
@@ -3791,7 +3792,7 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
     } else {
       syncCursorStyle(bridge);
       state.needsSync = true;
-      if (changed && !altHeld && state.hasPixels && (isEraser || tool === "pen" || tool === "eraser")) {
+      if (changed && !altHeld && state.hasPixels && (isEraser || tool === "pen" || tool === "eraser" || tool === "intersect_eraser")) {
         pullViewport(bridge);
         if (state.needsGlDraw) {
           if (useWebGL2) renderGlFrame();

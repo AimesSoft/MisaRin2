@@ -130,8 +130,7 @@ pub fn touch_canvas_action_bar(app: misarin::Client, #[session] draft: StudioDra
 
                             // 8. Pen / Eraser Shift straight-line connect toggle
                             if (app.canvas_controls.active_tool == CanvasTool::Pen
-                                || (app.canvas_controls.active_tool == CanvasTool::Eraser
-                                    && !app.tools.eraser_erase_to_intersection))
+                                || app.canvas_controls.active_tool == CanvasTool::Eraser)
                                 && !app.free_transform.active
                                 && !app.filter_session.active
                                 && !app.active_scene3d.active

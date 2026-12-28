@@ -744,6 +744,9 @@ pub fn tool_options_bar_inner(
                             CanvasTool::Eraser => {
                                 eraser_options_inline(app: app)
                             }
+                            CanvasTool::IntersectEraser => {
+                                eraser_options_inline(app: app)
+                            }
                             CanvasTool::Spray => {
                                 spray_options_inline(app: app)
                             }
@@ -2175,7 +2178,7 @@ pub fn brush_size_background(
                 if !draft.pen_size_pop_open {
                     Watch(value: app.brush_size_display.size) => draft.pen_size_input.set(app.brush_size_display.size)
                 }
-            } else if tool == CanvasTool::Eraser {
+            } else if tool == CanvasTool::Eraser || tool == CanvasTool::IntersectEraser {
                 if draft.scrub_eraser_size_active {
                     Stack(variant: scrub_box_active, width: 126, height: 28) {}
                 } else {
@@ -2624,52 +2627,12 @@ pub fn eraser_size_control(app: misarin::Client, #[session] draft: StudioDraft) 
     }
 }
 
-/// CSP-style erase-to-intersection toggle for the eraser tool.
-#[component]
-pub fn eraser_intersect_switch(app: misarin::Client) -> impl View {
-    ui! {
-        Tooltip(
-            content: tr! {
-                "zh-Hans" => "擦除交叉线条",
-                "zh-Hant" => "擦除交叉線條",
-                "en" => "Erase to Intersection",
-                "ja" => "交点まで消去",
-                "ko" => "교차점까지 지우기",
-            },
-            detail: tr! {
-                "zh-Hans" => "松手后自动擦除橡皮擦碰到的整段线条，并精准止步于与其他线条的交叉点（自动处理抗锯齿）。",
-                "zh-Hant" => "鬆手後自動擦除橡皮擦碰到的整段線條，並精準止步於與其他線條的交叉點（自動處理抗鋸齒）。",
-                "en" => "On release, erases touched line segments cleanly up to their intersections with other lines, automatically preserving antialiasing.",
-                "ja" => "離したときに触れた線を他線との交点まで自動で消去し、アンチエイリアスも滑らかに保ちます。",
-                "ko" => "손을 떼면 닿은 선을 다른 선과의 교차점까지 자동으로 지우며 안티앨리어싱을 자연스럽게 유지합니다.",
-            },
-        ) {
-            Switch(
-                id: eraser_intersect_sw,
-                label: tr! {
-                    "zh-Hans" => "擦除交叉线条",
-                    "zh-Hant" => "擦除交叉線條",
-                    "en" => "Erase to Intersection",
-                    "ja" => "交点まで消去",
-                    "ko" => "교차점까지 지우기",
-                },
-                checked: app.tools.eraser_erase_to_intersection,
-                style: checkbox,
-            ) => app.set_eraser_erase_to_intersection(app.tools.eraser_erase_to_intersection)
-        }
-    }
-}
-
-/// Eraser inline precision scale track + size/range popover + erase-to-intersection switch.
+/// Eraser / Intersect Eraser inline precision scale track + size/range popover.
 #[component]
 pub fn eraser_options_inline(app: misarin::Client) -> impl View {
     ui! {
         Stack {
-            Row(gap: 8, align: center) {
-                eraser_size_control(app: app)
-                Divider
-                eraser_intersect_switch(app: app)
-            }
+            eraser_size_control(app: app)
         }
     }
 }
@@ -5255,6 +5218,7 @@ pub fn left_tool_rail(app: misarin::Client) -> impl View {
                         tool_rail_cell(app: app, tool: CanvasTool::Smudge)
                         tool_rail_cell(app: app, tool: CanvasTool::Liquify)
                         tool_rail_cell(app: app, tool: CanvasTool::Eraser)
+                        tool_rail_cell(app: app, tool: CanvasTool::IntersectEraser)
                         Divider
                         tool_rail_cell(app: app, tool: CanvasTool::Bucket)
                         tool_rail_cell(app: app, tool: CanvasTool::Eyedropper)
@@ -5484,6 +5448,7 @@ pub fn tablet_tool_rail(app: misarin::Client) -> impl View {
                         tool_rail_cell(app: app, tool: CanvasTool::CurvePen)
                         tool_rail_cell(app: app, tool: CanvasTool::VectorPen)
                         tool_rail_cell(app: app, tool: CanvasTool::Eraser)
+                        tool_rail_cell(app: app, tool: CanvasTool::IntersectEraser)
                         tool_rail_cell(app: app, tool: CanvasTool::Bucket)
                         tool_rail_cell(app: app, tool: CanvasTool::Eyedropper)
                         tool_rail_cell(app: app, tool: CanvasTool::Shape)
@@ -5569,11 +5534,11 @@ pub fn compact_tool_rail(app: misarin::Client, #[session] draft: StudioDraft) ->
                 Divider
                 Tooltip(
                     content: tr! {
-                        "zh-Hans" => "展开全部 19 种工具",
-                        "zh-Hant" => "展開全部 19 種工具",
-                        "en" => "Show All 19 Tools",
-                        "ja" => "全 19 ツールを表示",
-                        "ko" => "전체 19개 도구 보기",
+                        "zh-Hans" => "展开全部 20 种工具",
+                        "zh-Hant" => "展開全部 20 種工具",
+                        "en" => "Show All 20 Tools",
+                        "ja" => "全 20 ツールを表示",
+                        "ko" => "전체 20개 도구 보기",
                     },
                     detail: tr! {
                         "zh-Hans" => "打开完整工具箱弹层，快速切换到任意绘画、选区与视图工具。",
@@ -5586,7 +5551,7 @@ pub fn compact_tool_rail(app: misarin::Client, #[session] draft: StudioDraft) ->
                     PopoverButton(
                         id: compact_more_tools,
                         icon: "ellipsis",
-                        label: tr! { "zh-Hans" => "全部 19 工具", "zh-Hant" => "全部 19 工具", "en" => "All 19 Tools", "ja" => "全 19 ツール", "ko" => "전체 19개 도구" },
+                        label: tr! { "zh-Hans" => "全部 20 工具", "zh-Hant" => "全部 20 工具", "en" => "All 20 Tools", "ja" => "全 20 ツール", "ko" => "전체 20개 도구" },
                         prominence: plain,
                         presented: draft.compact_all_tools_open,
                     ) {
@@ -5786,6 +5751,25 @@ pub fn compact_tool_rail(app: misarin::Client, #[session] draft: StudioDraft) ->
                                     },
                                 ) {
                                     Button(id: ct_e, label: tr! { "zh-Hans" => "橡皮擦", "zh-Hant" => "橡皮擦", "en" => "Eraser", "ja" => "消しゴム", "ko" => "지우개" }, variant: sharp_btn) => app.select_tool(CanvasTool::Eraser)
+                                }
+                                Tooltip(
+                                    content: tr! {
+                                        "zh-Hans" => "交叉线橡皮",
+                                        "zh-Hant" => "交叉線橡皮",
+                                        "en" => "Intersect Eraser",
+                                        "ja" => "交差線消しゴム",
+                                        "ko" => "교차선 지우개",
+                                    },
+                                    keys: app.keymap.tool_intersect_eraser,
+                                    detail: tr! {
+                                        "zh-Hans" => "松手后自动擦除碰到的整段线条，并精准止步于与其他线条的交叉点（自动处理抗锯齿）。",
+                                        "zh-Hant" => "鬆手後自動擦除碰到的整段線條，並精準止步於與其他線條的交叉點（自動處理抗鋸齒）。",
+                                        "en" => "On release, erases touched line segments cleanly up to their intersections with other lines, preserving antialiasing.",
+                                        "ja" => "離したときに触れた線を他線との交点まで自動で消去し、アンチエイリアスも滑らかに保ちます。",
+                                        "ko" => "손을 떼면 닿은 선을 다른 선과의 교차점까지 자동으로 지우며 안티앨리어싱을 자연스럽게 유지합니다.",
+                                    },
+                                ) {
+                                    Button(id: ct_ie, label: tr! { "zh-Hans" => "交叉线橡皮", "zh-Hant" => "交叉線橡皮", "en" => "Intersect Eraser", "ja" => "交差線消しゴム", "ko" => "교차선 지우개" }, variant: sharp_btn) => app.select_tool(CanvasTool::IntersectEraser)
                                 }
                                 Tooltip(
                                     content: tr! {
@@ -6235,6 +6219,27 @@ pub fn tool_icon_button_active(app: misarin::Client, tool: CanvasTool) -> impl V
                     IconButton(id: ta_e, icon: "assets/icons/tool_eraser.svg", font_size: 19, height: 32, variant: sharp_tool_active, label: tr! { "zh-Hans" => "橡皮擦", "zh-Hant" => "橡皮擦", "en" => "Eraser", "ja" => "消しゴム", "ko" => "지우개" }) => app.select_tool(CanvasTool::Eraser)
                 }
             }
+            CanvasTool::IntersectEraser => {
+                Tooltip(
+                    content: tr! {
+                        "zh-Hans" => "交叉线橡皮",
+                        "zh-Hant" => "交叉線橡皮",
+                        "en" => "Intersect Eraser",
+                        "ja" => "交差線消しゴム",
+                        "ko" => "교차선 지우개",
+                    },
+                    keys: app.keymap.tool_intersect_eraser,
+                    detail: tr! {
+                        "zh-Hans" => "松手后自动擦除碰到的整段线条，并精准止步于与其他线条的交叉点（自动处理抗锯齿）。",
+                        "zh-Hant" => "鬆手後自動擦除碰到的整段線條，並精準止步於與其他線條的交叉點（自動處理抗鋸齒）。",
+                        "en" => "On release, erases touched line segments cleanly up to their intersections with other lines, preserving antialiasing.",
+                        "ja" => "離したときに触れた線を他線との交点まで自動で消去し、アンチエイリアスも滑らかに保ちます。",
+                        "ko" => "손을 떼면 닿은 선을 다른 선과의 교차점까지 자동으로 지우며 안티앨리어싱을 자연스럽게 유지합니다.",
+                    },
+                ) {
+                    IconButton(id: ta_ie, icon: "assets/icons/tool_intersect_eraser.svg", font_size: 19, height: 32, variant: sharp_tool_active, label: tr! { "zh-Hans" => "交叉线橡皮", "zh-Hant" => "交叉線橡皮", "en" => "Intersect Eraser", "ja" => "交差線消しゴム", "ko" => "교차선 지우개" }) => app.select_tool(CanvasTool::IntersectEraser)
+                }
+            }
             CanvasTool::Bucket => {
                 Tooltip(
                     content: tr! {
@@ -6663,6 +6668,27 @@ pub fn tool_icon_button_idle(app: misarin::Client, tool: CanvasTool) -> impl Vie
                     },
                 ) {
                     IconButton(id: ti_e, icon: "assets/icons/tool_eraser.svg", font_size: 19, height: 32, prominence: plain, variant: sharp_tool, label: tr! { "zh-Hans" => "橡皮擦", "zh-Hant" => "橡皮擦", "en" => "Eraser", "ja" => "消しゴム", "ko" => "지우개" }) => app.select_tool(CanvasTool::Eraser)
+                }
+            }
+            CanvasTool::IntersectEraser => {
+                Tooltip(
+                    content: tr! {
+                        "zh-Hans" => "交叉线橡皮",
+                        "zh-Hant" => "交叉線橡皮",
+                        "en" => "Intersect Eraser",
+                        "ja" => "交差線消しゴム",
+                        "ko" => "교차선 지우개",
+                    },
+                    keys: app.keymap.tool_intersect_eraser,
+                    detail: tr! {
+                        "zh-Hans" => "松手后自动擦除碰到的整段线条，并精准止步于与其他线条的交叉点（自动处理抗锯齿）。",
+                        "zh-Hant" => "鬆手後自動擦除碰到的整段線條，並精準止步於與其他線條的交叉點（自動處理抗鋸齒）。",
+                        "en" => "On release, erases touched line segments cleanly up to their intersections with other lines, preserving antialiasing.",
+                        "ja" => "離したときに触れた線を他線との交点まで自動で消去し、アンチエイリアスも滑らかに保ちます。",
+                        "ko" => "손을 떼면 닿은 선을 다른 선과의 교차점까지 자동으로 지우며 안티앨리어싱을 자연스럽게 유지합니다.",
+                    },
+                ) {
+                    IconButton(id: ti_ie, icon: "assets/icons/tool_intersect_eraser.svg", font_size: 19, height: 32, prominence: plain, variant: sharp_tool, label: tr! { "zh-Hans" => "交叉线橡皮", "zh-Hant" => "交叉線橡皮", "en" => "Intersect Eraser", "ja" => "交差線消しゴム", "ko" => "교차선 지우개" }) => app.select_tool(CanvasTool::IntersectEraser)
                 }
             }
             CanvasTool::Bucket => {

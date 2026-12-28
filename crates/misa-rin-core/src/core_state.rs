@@ -4295,6 +4295,13 @@ impl CoreState {
                 None,
                 "tool:eraser",
             ),
+            CanvasTool::IntersectEraser => crate::timelapse::make_tool_action_event(
+                "交叉线橡皮",
+                None,
+                Some(self.prefs.eraser_stroke_width),
+                None,
+                "tool:intersect_eraser",
+            ),
             CanvasTool::Spray => crate::timelapse::make_tool_action_event(
                 "喷枪",
                 None,
@@ -4997,6 +5004,7 @@ impl CoreState {
             CanvasTool::VectorPen => "vector_pen",
             CanvasTool::Shape => "shape",
             CanvasTool::Eraser => "eraser",
+            CanvasTool::IntersectEraser => "intersect_eraser",
             CanvasTool::Bucket => "bucket",
             CanvasTool::MagicWand => "magic_wand",
             CanvasTool::Eyedropper => "eyedropper",
@@ -5040,6 +5048,7 @@ impl CoreState {
         match tool {
             CanvasTool::Pen
             | CanvasTool::Eraser
+            | CanvasTool::IntersectEraser
             | CanvasTool::Spray
             | CanvasTool::Smudge
             | CanvasTool::Liquify
@@ -9495,15 +9504,20 @@ impl CoreState {
         let history_limit = self.prefs.history_limit as usize;
         let brush_params = self.stroke_draw_params(effective_tool == CanvasTool::SelectionPen);
         let primary_color = self.prefs.primary_color;
-        let is_erase_tool = effective_tool == CanvasTool::Eraser
-            || (effective_tool != CanvasTool::SelectionPen && self.prefs.brush_tools_eraser_mode)
-            || (effective_tool == CanvasTool::Pen && brush_params.is_eraser);
+        let is_erase_tool =
+            matches!(effective_tool, CanvasTool::Eraser | CanvasTool::IntersectEraser)
+                || (effective_tool != CanvasTool::SelectionPen
+                    && self.prefs.brush_tools_eraser_mode)
+                || (effective_tool == CanvasTool::Pen && brush_params.is_eraser);
 
         // Pressure source selection ends here. Keep the original pointer identity
         // for shortcuts, erasers and touch policy. Only the raw signal is replaced.
         let tool_supports_pressure = match effective_tool {
-            CanvasTool::Pen | CanvasTool::Spray | CanvasTool::Smudge | CanvasTool::Liquify => true,
-            CanvasTool::Eraser => !self.prefs.eraser_erase_to_intersection,
+            CanvasTool::Pen
+            | CanvasTool::Eraser
+            | CanvasTool::Spray
+            | CanvasTool::Smudge
+            | CanvasTool::Liquify => true,
             CanvasTool::SelectionPen => self.prefs.selection_pen_pressure_enabled,
             _ => false,
         };
@@ -9590,6 +9604,7 @@ impl CoreState {
                 effective_tool,
                 CanvasTool::Pen
                     | CanvasTool::Eraser
+                    | CanvasTool::IntersectEraser
                     | CanvasTool::PerspectivePen
                     | CanvasTool::Spray
                     | CanvasTool::Smudge
@@ -9616,6 +9631,7 @@ impl CoreState {
                 effective_tool,
                 CanvasTool::Pen
                 | CanvasTool::Eraser
+                | CanvasTool::IntersectEraser
                 | CanvasTool::Spray
                 | CanvasTool::Smudge
                 | CanvasTool::Liquify
@@ -9672,6 +9688,7 @@ impl CoreState {
             effective_tool,
             CanvasTool::Pen
                 | CanvasTool::Eraser
+                | CanvasTool::IntersectEraser
                 | CanvasTool::Spray
                 | CanvasTool::Smudge
                 | CanvasTool::Liquify
@@ -9783,7 +9800,7 @@ impl CoreState {
             && self.active_doc().active_stroke.is_some()
         {
             let stroke_size = match effective_tool {
-                CanvasTool::Eraser => self.prefs.eraser_stroke_width,
+                CanvasTool::Eraser | CanvasTool::IntersectEraser => self.prefs.eraser_stroke_width,
                 CanvasTool::Spray => self.prefs.spray_stroke_width,
                 CanvasTool::Smudge => self.prefs.smudge_stroke_width,
                 CanvasTool::Liquify => self.prefs.liquify_stroke_width,
@@ -10451,7 +10468,10 @@ impl CoreState {
         if is_erase
             || matches!(
                 tool,
-                CanvasTool::Eraser | CanvasTool::Smudge | CanvasTool::Liquify
+                CanvasTool::Eraser
+                    | CanvasTool::IntersectEraser
+                    | CanvasTool::Smudge
+                    | CanvasTool::Liquify
             )
             || (*tool == CanvasTool::Pen && smudge_enabled)
         {
@@ -12641,6 +12661,7 @@ impl CoreState {
             }),
             CanvasTool::Pen
             | CanvasTool::Eraser
+            | CanvasTool::IntersectEraser
             | CanvasTool::SelectionPen
             | CanvasTool::Spray
             | CanvasTool::Smudge
@@ -12700,9 +12721,6 @@ impl CoreState {
 
                 // Shift + click straight line from previous Pen/Eraser endpoint.
                 if matches!(tool, CanvasTool::Pen | CanvasTool::Eraser)
-                    && !(tool == CanvasTool::Eraser
-                        && self.prefs.eraser_erase_to_intersection
-                        && !is_3d_layer)
                     && (modifiers & MOD_SHIFT) != 0
                     && let Some(anchor) = self.active_doc().last_brush_anchor
                 {
@@ -12798,7 +12816,10 @@ impl CoreState {
 
                 let uses_brush = matches!(
                     tool,
-                    CanvasTool::Pen | CanvasTool::Eraser | CanvasTool::SelectionPen
+                    CanvasTool::Pen
+                        | CanvasTool::Eraser
+                        | CanvasTool::IntersectEraser
+                        | CanvasTool::SelectionPen
                 );
                 let cached_brush_tip = if uses_brush {
                     self.resolve_active_brush_tip()
@@ -12874,10 +12895,8 @@ impl CoreState {
                         .next_speed(pos.x * init_zoom, pos.y * init_zoom, 0.0);
 
                 match tool {
-                    CanvasTool::Eraser
-                        if self.prefs.eraser_erase_to_intersection && !is_3d_layer =>
-                    {
-                        // 「擦除交叉线条」模式：按下与拖拽期间只记录轨迹并显示临时路径预览，
+                    CanvasTool::IntersectEraser if !is_3d_layer => {
+                        // 「交叉线橡皮」工具：按下与拖拽期间只记录轨迹并显示临时路径预览，
                         // 松手后再一次性擦除碰到的线条并止步于交叉点。
                         session.intersect_eraser_active = true;
                         session.streamline = None;
@@ -12891,7 +12910,10 @@ impl CoreState {
                         );
                         crate::native_bridge::bump_pixel_revision();
                     }
-                    CanvasTool::Pen | CanvasTool::Eraser | CanvasTool::SelectionPen => {
+                    CanvasTool::Pen
+                    | CanvasTool::Eraser
+                    | CanvasTool::IntersectEraser
+                    | CanvasTool::SelectionPen => {
                         let is_plain_mouse = device_type == DEVICE_MOUSE && !uses_pressure;
                         self.stroke_smoother.begin(
                             pos,
@@ -13477,7 +13499,10 @@ impl CoreState {
                 }
                 true
             }
-            CanvasTool::Pen | CanvasTool::Eraser | CanvasTool::SelectionPen => {
+            CanvasTool::Pen
+            | CanvasTool::Eraser
+            | CanvasTool::IntersectEraser
+            | CanvasTool::SelectionPen => {
                 if session.intersect_eraser_active {
                     let target = self
                         .active_doc_mut()
@@ -14901,7 +14926,10 @@ impl CoreState {
         }
 
         match tool {
-            CanvasTool::Pen | CanvasTool::Eraser | CanvasTool::SelectionPen => {
+            CanvasTool::Pen
+            | CanvasTool::Eraser
+            | CanvasTool::IntersectEraser
+            | CanvasTool::SelectionPen => {
                 if session.intersect_eraser_active {
                     let end_pt = self
                         .active_doc_mut()
@@ -19383,7 +19411,9 @@ impl CoreState {
         tools: &ToolSettings,
     ) -> misa_rin_protocol::misarin::BrushSizeDisplay {
         let (size, pos) = match tools.active_tool {
-            CanvasTool::Eraser => (tools.eraser_size, tools.eraser_size_pos),
+            CanvasTool::Eraser | CanvasTool::IntersectEraser => {
+                (tools.eraser_size, tools.eraser_size_pos)
+            }
             CanvasTool::Spray => (tools.spray_size, tools.spray_size_pos),
             CanvasTool::Smudge => (tools.smudge_size, tools.smudge_size_pos),
             CanvasTool::Liquify => (tools.liquify_size, tools.liquify_size_pos),
@@ -19430,7 +19460,6 @@ impl CoreState {
             eraser_size_label: format_stroke_size_label(eraser_size),
             eraser_size_pos: size_to_log_pos(eraser_size, eraser_min, eraser_max),
             eraser_slider_range: slider_range_from_pref(self.prefs.eraser_stroke_slider_range),
-            eraser_erase_to_intersection: self.prefs.eraser_erase_to_intersection,
             global_eraser_mode: self.prefs.brush_tools_eraser_mode,
             stabilizer_strength,
             stabilizer_pct: ratio_to_pct(stabilizer_strength),

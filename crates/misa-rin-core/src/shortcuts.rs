@@ -33,6 +33,7 @@ bindings! {
     tool_vector_pen, "p", ["钢笔", "鋼筆", "Pen Tool", "ペン", "펜 도구"];
     tool_shape, "u", ["形状", "形狀", "Shape", "図形", "도형"];
     tool_eraser, "e", ["橡皮擦", "橡皮擦", "Eraser", "消しゴム", "지우개"];
+    tool_intersect_eraser, "shift+e", ["交叉线橡皮", "交叉線橡皮", "Intersect Eraser", "交差線消しゴム", "교차선 지우개"];
     tool_bucket, "g", ["油漆桶", "油漆桶", "Bucket", "塗りつぶし", "채우기"];
     tool_magic_wand, "w", ["魔棒", "魔棒", "Magic Wand", "自動選択", "자동 선택"];
     tool_eyedropper, "i", ["吸管", "吸管", "Eyedropper", "スポイト", "스포이드"];
@@ -505,7 +506,7 @@ mod tests {
 
     #[test]
     fn all_four_shortcut_presets_are_valid_conflict_free_and_respect_reserved_keys() {
-        assert_eq!(COMMANDS.len(), 54, "expected 54 shortcut commands");
+        assert_eq!(COMMANDS.len(), 55, "expected 55 shortcut commands");
 
         for preset in ALL_PRESETS {
             let profile = ShortcutProfile {

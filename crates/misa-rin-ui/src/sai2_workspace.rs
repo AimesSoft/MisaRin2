@@ -21,9 +21,8 @@ use crate::panels::{
 use crate::state::{Sai2StudioTab, Sai2TabletTab, StudioDraft};
 use crate::tool_bar::{
     brush_size_background, brush_size_background_props, brush_size_readout,
-    brush_size_readout_props, bucket_aa_popover, bucket_aa_popover_props, eraser_intersect_switch,
-    eraser_intersect_switch_props, eraser_size_control, eraser_size_control_props,
-    fg_bg_transparent_swatch_cluster,
+    brush_size_readout_props, bucket_aa_popover, bucket_aa_popover_props, eraser_size_control,
+    eraser_size_control_props, fg_bg_transparent_swatch_cluster,
     fg_bg_transparent_swatch_cluster_props, lasso_mask_switch, lasso_mask_switch_props,
     pen_size_popover, pen_size_popover_props, rotate_options_inline, rotate_options_inline_props,
     scrub_tick_track, scrub_tick_track_int, scrub_tick_track_int_props, scrub_tick_track_props,
@@ -600,6 +599,7 @@ pub fn sai2_tool_grid(app: misarin::Client) -> impl View {
                 tool_rail_cell(app: app, tool: CanvasTool::Smudge)
                 tool_rail_cell(app: app, tool: CanvasTool::Liquify)
                 tool_rail_cell(app: app, tool: CanvasTool::Eraser)
+                tool_rail_cell(app: app, tool: CanvasTool::IntersectEraser)
                 tool_rail_cell(app: app, tool: CanvasTool::Bucket)
                 tool_rail_cell(app: app, tool: CanvasTool::Eyedropper)
                 tool_rail_cell(app: app, tool: CanvasTool::CurvePen)
@@ -630,10 +630,10 @@ pub fn docked_tool_options_panel(app: misarin::Client) -> impl View {
                     sai2_pen_options_panel(app: app)
                 }
                 CanvasTool::Eraser => {
-                    Column(gap: 6) {
-                        eraser_size_control(app: app)
-                        eraser_intersect_switch(app: app)
-                    }
+                    eraser_size_control(app: app)
+                }
+                CanvasTool::IntersectEraser => {
+                    eraser_size_control(app: app)
                 }
                 CanvasTool::Spray => {
                     sai2_spray_options_panel(app: app)

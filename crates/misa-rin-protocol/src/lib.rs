@@ -116,6 +116,15 @@ pub mod misarin {
         Line,
     }
 
+    /// Which regions a freehand fill stroke selects.
+    #[value]
+    pub enum EncloseMode {
+        #[label(tr! { "zh-Hans" => "围住涂抹", "zh-Hant" => "圍住塗抹", "en" => "Enclose & Fill", "ja" => "囲って塗る", "ko" => "둘러 칠하기" })]
+        Enclose,
+        #[label(tr! { "zh-Hans" => "穿线涂抹", "zh-Hant" => "穿線塗抹", "en" => "Cross & Fill", "ja" => "なぞって塗る", "ko" => "가로질러 칠하기" })]
+        Cross,
+    }
+
     /// Eligible substrate for enclosed regions, sampled before any paint is written.
     #[value]
     pub enum EncloseTarget {
@@ -1451,6 +1460,8 @@ pub mod misarin {
         pub liquify_blend_pct: i64,
         pub shape_variant: ShapeVariant,
         pub shape_filled: bool,
+        pub enclose_mode: EncloseMode,
+        pub enclose_ignore_exterior: bool,
         pub enclose_target: EncloseTarget,
         pub enclose_tolerance: i64,
         pub enclose_tolerance_pos: f64,
@@ -4067,7 +4078,11 @@ pub mod misarin {
             variant: ShapeVariant,
             filled: bool,
         ) -> Result<(), CommandError>;
-        /// Independent enclose-and-fill tool settings.
+        /// Independent settings shared by both freehand fill modes.
+        #[idempotent]
+        fn set_enclose_mode(&mut self, mode: EncloseMode) -> Result<(), CommandError>;
+        #[idempotent]
+        fn set_enclose_ignore_exterior(&mut self, enabled: bool) -> Result<(), CommandError>;
         #[idempotent]
         fn set_enclose_target(&mut self, target: EncloseTarget) -> Result<(), CommandError>;
         #[idempotent]
@@ -5279,7 +5294,7 @@ pub mod misarin {
             ellipse: bool,
             additive: bool,
         ) -> Result<(), CommandError>;
-        /// Fill regions enclosed by a freehand loop in canvas coordinates.
+        /// Fill regions enclosed or crossed by a path in canvas coordinates.
         fn canvas_enclose_fill(&mut self, points_json: String) -> Result<(), CommandError>;
         /// Create a polygon lasso selection from a JSON array of `[x, y]` points.
         fn canvas_select_polygon(

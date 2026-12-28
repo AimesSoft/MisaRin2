@@ -23,8 +23,9 @@ use misa_rin_formats::{
         extract_palette_from_rgba, import_palette, is_builtin_palette_id,
     },
     preferences::{
-        AppPreferences, AppearanceTuning, EncloseFillPreferences, EncloseTarget as TargetPref,
-        round_ratio, round_stroke_width, round_stroke_width_clamped, round_stylus_curve,
+        AppPreferences, AppearanceTuning, EncloseFillPreferences, EncloseMode as ModePref,
+        EncloseTarget as TargetPref, round_ratio, round_stroke_width, round_stroke_width_clamped,
+        round_stylus_curve,
     },
     psd_export::{export_psd_bytes, import_psd_bytes},
     rin::{self, generate_project_id, now_micros},
@@ -39,7 +40,7 @@ use misa_rin_protocol::misarin::{
     ColorPickerMode, ColorRangeEyedropperMode, ColorRangePreviewMode, ColorRangeSelectMode,
     ColorRangeThumbView, CubeExportFormat, CubeMaterialFace, CubeMaterialMode,
     CubeMaterialSlotState, CubeOverlayKind, CubeTextObjectState, DarkThemeTone, DialogKind,
-    EncloseTarget, ExitConfirmMode, ExportDialogState, ExportModeKind, FilterKind,
+    EncloseMode, EncloseTarget, ExitConfirmMode, ExportDialogState, ExportModeKind, FilterKind,
     FilterSessionState, FloatingCardState, HandRefBakeResolution, HandRefGarmentKind,
     HandRefHandSide, HandRefHandStyle, HandRefHandsMode, HandRefShadingMode, HandRefShirtFit,
     HandRefShirtSleeve, HandRefSubject, HandRefUpperFigure, HandRefViewportTool, NamedOption,
@@ -2217,6 +2218,9 @@ impl misarin::Commands for MisaRinEngine {
                 core.hover_text_layer_id = None;
             }
             if core.active_tool != tool {
+                if core.active_tool == CanvasTool::EncloseFill {
+                    core.active_doc_mut().cross_fill_cache = Default::default();
+                }
                 core.previous_tool = core.active_tool.clone();
                 core.clear_touch_modifiers();
             }
@@ -2694,6 +2698,19 @@ impl misarin::Commands for MisaRinEngine {
             core.save_preferences_best_effort();
             Ok(())
         })
+    }
+
+    fn set_enclose_mode(&mut self, mode: EncloseMode) -> Result<(), CommandError> {
+        self.update_enclose_settings(|s| {
+            s.mode = match mode {
+                EncloseMode::Enclose => ModePref::Enclose,
+                EncloseMode::Cross => ModePref::Cross,
+            }
+        })
+    }
+
+    fn set_enclose_ignore_exterior(&mut self, enabled: bool) -> Result<(), CommandError> {
+        self.update_enclose_settings(|s| s.ignore_exterior = enabled)
     }
 
     fn set_enclose_target(&mut self, target: EncloseTarget) -> Result<(), CommandError> {
@@ -10543,11 +10560,15 @@ impl misarin::Commands for MisaRinEngine {
     fn canvas_enclose_fill(&mut self, points_json: String) -> Result<(), CommandError> {
         let points = actions::parse_polygon_points_json(&points_json)
             .map_err(CommandError::invalid_params)?;
-        if points.len() < 3 {
-            return Err(CommandError::invalid_params("围住涂抹至少需要 3 个顶点"));
-        }
         self.with_core(true, |core| {
-            core.execute_enclose_fill(&points, core.prefs.primary_color);
+            let settings = core.prefs.enclose;
+            if settings.mode == ModePref::Enclose && points.len() < 3 {
+                return Err(CommandError::invalid_params("围住涂抹至少需要 3 个顶点"));
+            }
+            if points.is_empty() {
+                return Err(CommandError::invalid_params("穿线涂抹至少需要 1 个采样点"));
+            }
+            core.execute_enclose_fill(&points, core.prefs.primary_color, settings, None);
             Ok(())
         })
     }

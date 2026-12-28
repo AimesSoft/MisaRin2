@@ -1,4 +1,6 @@
-use misa_rin_engine::api::bucket_fill::{enclose_fill_patch, EncloseOptions, EncloseTarget};
+use misa_rin_engine::api::bucket_fill::{
+    enclose_fill_patch, CrossReference, EncloseOptions, EncloseTarget,
+};
 
 const W: usize = 48;
 const H: usize = 32;
@@ -330,5 +332,104 @@ fn antialias_smooths_diagonals_without_expanding_past_the_contour() {
         if old != FILL {
             assert_eq!(old, new);
         }
+    }
+}
+
+#[test]
+fn cross_hits_one_pixel_strands_once_and_leaves_the_ink_untouched() {
+    use misa_rin_engine::api::bucket_fill::CrossFillCache;
+    let mut art = vec![WHITE; W * H];
+    outline(&mut art, 4, 6, 37, 18, INK);
+    for row in 7..23 {
+        for x in (6..40).step_by(2) {
+            art[row * W + x] = INK;
+        }
+    }
+    let opts = EncloseOptions {
+        gap: 20,
+        ..options()
+    };
+    let paper = art.iter().map(|&px| u8::from(opts.accepts(px))).collect();
+    let mut stroke = CrossFillCache::default()
+        .start(W, paper, opts, true, CrossReference::Current)
+        .unwrap();
+    assert_eq!(stroke.extend([4., 8.], [4., 21.]), None);
+    assert_eq!(
+        stroke.extend([-500., 12.], [500., 12.]),
+        Some((5, 7, 40, 23))
+    );
+    assert_eq!(stroke.extend([45., 16.], [1., 16.]), None);
+    let patch = stroke.into_patch(&art, FILL);
+    assert_eq!((patch.width, patch.height), (35, 16));
+    for (i, &p) in patch.pixels.iter().enumerate() {
+        assert_eq!(p, if (i % 35) % 2 == 0 { FILL } else { INK });
+    }
+}
+
+#[test]
+fn cross_reuses_only_matching_boundaries_and_keeps_visits_local_to_each_stroke() {
+    use misa_rin_engine::api::bucket_fill::CrossFillCache;
+    let mut cache = CrossFillCache::default();
+    let mut art = vec![WHITE; W * H];
+    outline(&mut art, 8, 5, 31, 23, INK);
+    let mut chosen = |art: &[u32], gap, ignore| {
+        let opts = EncloseOptions { gap, ..options() };
+        let paper = art.iter().map(|&px| u8::from(opts.accepts(px))).collect();
+        let mut fill = cache
+            .start(W, paper, opts, ignore, CrossReference::Above)
+            .unwrap();
+        fill.extend([10., 10.], [10., 10.]);
+        (fill.mask()[10 * W + 10], fill.mask()[0])
+    };
+    assert_eq!(chosen(&art, 0, true), (255, 0));
+    assert_eq!(chosen(&art, 0, true), (255, 0));
+    art[5 * W + 25] = WHITE;
+    assert_eq!(chosen(&art, 0, true), (0, 0));
+    assert_eq!(chosen(&art, 0, false), (255, 255));
+    assert_eq!(chosen(&art, 1, true), (255, 0));
+    assert_eq!(chosen(&art, 1, true), (255, 0));
+}
+
+#[test]
+fn cross_does_not_cover_lower_ink_on_expansion() {
+    use misa_rin_engine::api::bucket_fill::CrossFillCache;
+    let mut art = vec![WHITE; W * H];
+    outline(&mut art, 6, 7, 31, 19, INK);
+    let opts = EncloseOptions {
+        expand: 1,
+        ..options()
+    };
+    let paper = art.iter().map(|&px| u8::from(opts.accepts(px))).collect();
+    let mut fill = CrossFillCache::default()
+        .start(W, paper, opts, true, CrossReference::Below)
+        .unwrap();
+    fill.extend([21., 12.], [21., 12.]);
+    let patch = fill.into_patch(&vec![0; W * H], FILL);
+    assert_eq!(
+        (patch.left, patch.top, patch.width, patch.height),
+        (7, 8, 29, 17)
+    );
+}
+
+#[test]
+fn cross_preview_and_commit_shrink_the_same_thin_region() {
+    use misa_rin_engine::api::bucket_fill::CrossFillCache;
+    let mut art = vec![WHITE; W * H];
+    outline(&mut art, 10, 5, 5, 21, INK);
+    let mut cache = CrossFillCache::default();
+    for (shrink, width) in [(-1, 1), (-2, 0)] {
+        let opts = EncloseOptions {
+            expand: shrink,
+            ..options()
+        };
+        let paper = art.iter().map(|&px| u8::from(opts.accepts(px))).collect();
+        let mut fill = cache
+            .start(W, paper, opts, true, CrossReference::Current)
+            .unwrap();
+        fill.extend([12., 15.], [12., 15.]);
+        let shown = &fill.mask()[15 * W..16 * W];
+        assert_eq!(shown.iter().filter(|&&m| m != 0).count(), width);
+        let patch = fill.into_patch(&art, FILL);
+        assert_eq!(patch.width as usize, width);
     }
 }

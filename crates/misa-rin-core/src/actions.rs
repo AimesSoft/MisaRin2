@@ -4881,7 +4881,11 @@ pub fn execute_action_command(
                     Ok(s) => s,
                     Err(e) => return CommandExecOutcome::Failed(e.to_string()),
                 },
-                None => core.prefs.enclose,
+                // Legacy enclose commands predate open strokes.
+                None => misa_rin_formats::preferences::EncloseFillPreferences {
+                    mode: misa_rin_formats::preferences::EncloseMode::Enclose,
+                    ..core.prefs.enclose
+                },
             };
             let color = params
                 .get("color_argb")

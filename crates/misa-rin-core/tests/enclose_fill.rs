@@ -2,15 +2,17 @@ use misa_rin_core::{
     MisaRinEngine,
     actions::{CommandExecOutcome, execute_action_command},
     core_state::{
-        CoreState, DEVICE_MOUSE, DEVICE_STYLUS, DEVICE_TOUCH, POINTER_CANCEL, POINTER_DOWN,
-        POINTER_MOVE, POINTER_UP,
+        CoreState, DEVICE_MOUSE, DEVICE_STYLUS, DEVICE_TOUCH, MOD_SHIFT, POINTER_CANCEL,
+        POINTER_DOWN, POINTER_MOVE, POINTER_UP,
     },
 };
 use misa_rin_formats::{
     actions::ActionStepKind,
     preferences::{AppPreferences, EncloseTarget as TargetPref},
 };
-use misa_rin_protocol::misarin::{ActionLabelColor, CanvasTool, Commands, EncloseTarget};
+use misa_rin_protocol::misarin::{
+    ActionLabelColor, CanvasTool, Commands, EncloseMode, EncloseTarget,
+};
 use std::{fs, sync::Arc};
 
 const W: usize = 80;
@@ -326,6 +328,15 @@ fn a_paint_layer_above_the_ink_does_not_hide_it() {
         let rev = shared.lock().unwrap().active_doc().history_revision;
         engine.canvas_enclose_fill(POINTS.into()).unwrap();
         assert_eq!(shared.lock().unwrap().active_doc().history_revision, rev);
+
+        // The empty layer above the paint must not hide the lower reference.
+        engine.set_enclose_mode(EncloseMode::Cross).unwrap();
+        engine.set_primary_color_argb(0xff80_bce6).unwrap();
+        engine.canvas_enclose_fill("[[22,25]]".into()).unwrap();
+        let recolored = pixels(engine);
+        assert_eq!(recolored[25 * W + 22], 0xff80_bce6);
+        assert_eq!(recolored[25 * W + 10], 0);
+        assert_eq!(recolored[25 * W + 59], FILL);
     });
 }
 
@@ -383,5 +394,208 @@ fn grouped_ink_obeys_visibility_and_group_locks_protect_the_flat() {
         assert_ne!(result[25 * W + 10] >> 24, 0);
         assert_eq!(result[25 * W + 21], FILL);
         assert_eq!(result[25 * W + 39], 0);
+    });
+}
+
+#[test]
+fn cross_uses_upper_ink_when_painting_on_a_new_layer_over_the_flat() {
+    with_line_art("cross-over-flat", |engine| {
+        engine.canvas_enclose_fill(POINTS.into()).unwrap();
+        let flat = pixels(engine);
+        assert_eq!(flat[25 * W + 22], FILL);
+        engine.add_layer().unwrap();
+        engine.set_enclose_mode(EncloseMode::Cross).unwrap();
+        engine.set_primary_color_argb(0xff80_bce6).unwrap();
+        engine.canvas_enclose_fill("[[22,25]]".into()).unwrap();
+
+        let shared = engine.shared_core();
+        let core = shared.lock().unwrap();
+        let doc = core.active_doc();
+        let idx = doc.selected_layer_index().unwrap();
+        assert_eq!(doc.layers[idx - 1].pixels, flat);
+        assert_eq!(doc.layers[idx].pixels[25 * W + 22], 0xff80_bce6);
+        assert_eq!(doc.layers[idx].pixels[25 * W + 55], 0);
+        assert_eq!(doc.layers[idx + 1].pixels[25 * W + 10], 0xff00_0000);
+    });
+}
+
+#[test]
+fn transparent_colour_cannot_repaint_an_alpha_locked_flat() {
+    with_line_art("transparent-lock", |engine| {
+        engine.set_primary_color_argb(u32::MAX.into()).unwrap();
+        engine.canvas_enclose_fill(POINTS.into()).unwrap();
+        let before = pixels(engine);
+        assert_eq!(before[25 * W + 22], u32::MAX);
+        let shared = engine.shared_core();
+        let id = shared
+            .lock()
+            .unwrap()
+            .active_doc()
+            .selected_layer_id
+            .clone();
+        engine.set_layer_alpha_lock(id, true).unwrap();
+        let rev = shared.lock().unwrap().active_doc().history_revision;
+        engine.set_primary_color_hsv(240., 1., 1., 0).unwrap();
+        for (mode, points) in [
+            (EncloseMode::Enclose, POINTS),
+            (EncloseMode::Cross, "[[22,25]]"),
+        ] {
+            engine.set_enclose_mode(mode).unwrap();
+            engine.canvas_enclose_fill(points.into()).unwrap();
+            assert_eq!(pixels(engine), before);
+            assert_eq!(shared.lock().unwrap().active_doc().history_revision, rev);
+        }
+    });
+}
+
+#[test]
+fn cross_recolors_existing_flats_between_sparse_samples_in_one_undo() {
+    with_line_art("cross-flats", |engine| {
+        const HAIR: u32 = 0xff80_bce6;
+        engine.canvas_enclose_fill(POINTS.into()).unwrap();
+        let before = pixels(engine);
+        assert_eq!(before[25 * W + 22], FILL);
+        assert_eq!(before[25 * W + 55], FILL);
+        engine.set_primary_color_argb(HAIR.into()).unwrap();
+        engine.set_enclose_mode(EncloseMode::Cross).unwrap();
+        let shared = engine.shared_core();
+        let (steps, ink) = {
+            let core = shared.lock().unwrap();
+            let doc = core.active_doc();
+            (
+                doc.undo_stack.len(),
+                doc.layers.last().unwrap().pixels.clone(),
+            )
+        };
+
+        // Both samples are on the background. Only the segment between them hits the boxes.
+        engine
+            .canvas_enclose_fill("[[3,25],[77,25]]".into())
+            .unwrap();
+        let after = pixels(engine);
+        for x in [22, 55] {
+            for y in [18, 25, 36] {
+                assert_eq!(after[y * W + x], HAIR);
+            }
+        }
+        for x in [3, 40, 77] {
+            assert_eq!(after[25 * W + x], 0);
+        }
+        {
+            let core = shared.lock().unwrap();
+            let doc = core.active_doc();
+            assert_eq!(doc.undo_stack.len(), steps + 1);
+            assert_eq!(doc.layers.last().unwrap().pixels, ink);
+        }
+        engine.undo().unwrap();
+        assert_eq!(pixels(engine), before);
+        engine.redo().unwrap();
+        assert_eq!(pixels(engine), after);
+    });
+}
+
+#[test]
+fn cross_keeps_the_path_open_and_supports_single_point_fills() {
+    with_line_art("cross-open", |engine| {
+        assert!(engine.canvas_enclose_fill("[[22,25]]".into()).is_err());
+        engine.set_enclose_mode(EncloseMode::Cross).unwrap();
+        engine.set_enclose_gap_pos(0.).unwrap();
+        assert!(engine.canvas_enclose_fill("[]".into()).is_err());
+        // A closing segment from the last point to the first would cross the left box.
+        engine
+            .canvas_enclose_fill("[[4,25],[4,5],[40,5],[40,25]]".into())
+            .unwrap();
+        assert!(pixels(engine).iter().all(|&p| p == 0));
+        engine.canvas_enclose_fill("[[22,25]]".into()).unwrap();
+        let left = pixels(engine);
+        assert_eq!(left[18 * W + 22], FILL);
+        assert_eq!(left[25 * W + 55], 0);
+
+        engine.set_enclose_ignore_exterior(false).unwrap();
+        engine.canvas_enclose_fill("[[4,25]]".into()).unwrap();
+        let outside = pixels(engine);
+        assert_eq!(outside[50 * W + 75], FILL);
+        assert_eq!(outside[25 * W + 55], 0);
+    });
+}
+
+#[test]
+fn cross_cancel_restores_the_layer_and_preserves_a_feathered_selection() {
+    with_line_art("cross-cancel", |engine| {
+        engine.set_enclose_mode(EncloseMode::Cross).unwrap();
+        let shared = engine.shared_core();
+        let mut core = shared.lock().unwrap();
+        let at = 25 * W + 22;
+        let mut mask = vec![0; W * H];
+        mask[at] = 128;
+        core.active_doc_mut()
+            .set_selection_mask_owned(Some(mask.clone()));
+        let rev = core.active_doc().history_revision;
+        for (kind, x, t) in [
+            (POINTER_DOWN, 22., 1000.),
+            (POINTER_MOVE, 55., 1030.),
+            (POINTER_CANCEL, 55., 1060.),
+        ] {
+            core.handle_pointer_event(kind, x, 25., 1., 0., 0., DEVICE_STYLUS, 0, t);
+        }
+        let doc = core.active_doc();
+        assert_eq!(doc.history_revision, rev);
+        assert!(doc.active_stroke.is_none() && doc.selection_preview.is_none());
+        assert!(doc.selected_layer().unwrap().pixels.iter().all(|&p| p == 0));
+        for kind in [POINTER_DOWN, POINTER_UP] {
+            core.handle_pointer_event(kind, 22., 25., 1., 0., 0., DEVICE_MOUSE, 0, 1200.);
+        }
+        let doc = core.active_doc();
+        assert_eq!(doc.selection_mask.as_deref(), Some(&mask));
+        let out = &doc.selected_layer().unwrap().pixels;
+        assert_eq!(out[at], 0x80d6_8156);
+        assert_eq!(out.iter().filter(|&&p| p != 0).count(), 1);
+    });
+}
+
+#[test]
+fn shift_latches_cross_on_press_and_records_it_without_changing_the_default() {
+    with_line_art("cross-shift", |engine| {
+        engine.set_enclose_mode(EncloseMode::Enclose).unwrap();
+        let shared = engine.shared_core();
+        let action = {
+            let mut core = shared.lock().unwrap();
+            let prefs = core.prefs.enclose;
+            let id = core
+                .actions
+                .create_action("", "穿线涂抹", "", ActionLabelColor::None, true)
+                .unwrap();
+            for (kind, x, mods, t) in [
+                (POINTER_DOWN, 3., MOD_SHIFT, 1000.),
+                (POINTER_UP, 40., 0, 1020.),
+            ] {
+                core.handle_pointer_event(kind, x, 25., 1., 0., 0., DEVICE_MOUSE, mods, t);
+            }
+            assert_eq!(core.prefs.enclose, prefs);
+            core.actions.stop_recording();
+            let steps = &core.actions.find_action(&id).unwrap().steps;
+            assert_eq!(steps.len(), 1);
+            steps[0].kind.clone()
+        };
+        let expected = pixels(engine);
+        assert_eq!(expected[25 * W + 22], FILL);
+        assert_eq!(expected[25 * W + 55], 0);
+        engine.undo().unwrap();
+        engine.set_enclose_ignore_exterior(false).unwrap();
+        engine.set_primary_color_argb(0xff00_0000).unwrap();
+        let ActionStepKind::Command {
+            target,
+            params,
+            layer_target,
+        } = action
+        else {
+            panic!("expected fill command")
+        };
+        let mut core = shared.lock().unwrap();
+        assert!(matches!(
+            execute_action_command(&mut core, &target, &params, layer_target.as_ref()),
+            CommandExecOutcome::Completed
+        ));
+        assert_eq!(core.active_doc().selected_layer().unwrap().pixels, expected);
     });
 }

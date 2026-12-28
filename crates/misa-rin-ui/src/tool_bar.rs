@@ -709,7 +709,7 @@ pub fn tool_options_bar_inner(
                             }
                         }
                     }
-                } else {
+                } else if app.canvas_controls.active_tool != CanvasTool::EncloseFill {
                     Text(
                         content: tr! {
                             "zh-Hans" => "{tool}",
@@ -725,7 +725,10 @@ pub fn tool_options_bar_inner(
                     )
                 }
 
-                Divider
+                // Freehand fill starts with a mode picker that already names the tool.
+                if app.canvas_controls.active_tool != CanvasTool::EncloseFill {
+                    Divider
+                }
 
                 // Center zone: tool-specific precision controls
                 ScrollView(axis: horizontal, indicators: mouse, wheel: cross, drag_scroll: true, clip: true) {
@@ -3940,11 +3943,11 @@ pub fn bucket_options_inline(app: misarin::Client, #[session] draft: StudioDraft
                             "ko" => "틈새 닫기",
                         },
                         detail: tr! {
-                            "zh-Hans" => "填色时自动封闭线稿细小缺口防止漏色，左右拖拽刻度条调节像素。",
-                            "zh-Hant" => "填色時自動封閉線稿細小缺口防止漏色，左右拖曳刻度條調節像素。",
-                            "en" => "Automatically bridge small linework gaps to stop color leaks. Drag horizontally to adjust.",
-                            "ja" => "線画の小さな隙間を自動で塞いで色漏れを防ぎます。左右ドラッグで調整できます。",
-                            "ko" => "선화의 작은 틈을 자동으로 막아 색 번짐을 방지합니다. 좌우 드래그로 조절하세요.",
+                            "zh-Hans" => "填色时沿线头方向补齐缺口，不改动线稿。数值为最大连接距离（0–64 像素），设为 0 关闭。",
+                            "zh-Hant" => "填色時沿線頭方向補齊缺口，不改動線稿。數值為最大連接距離（0–64 像素），設為 0 關閉。",
+                            "en" => "Follow the direction of line ends to bridge gaps during filling without changing the line art. Set the maximum distance (0–64 px), or use 0 to turn this off.",
+                            "ja" => "塗りつぶすときだけ線の端の向きに沿って隙間を閉じます。元の線画は変わりません。接続する最大距離（0～64 px）を指定し、0 で無効にします。",
+                            "ko" => "채울 때 선 끝의 방향을 따라 틈을 메우며 원본 선화는 바꾸지 않습니다. 최대 연결 거리(0~64 px)를 지정하세요. 0으로 설정하면 꺼집니다.",
                         },
                     ) {
                         Swipe(
@@ -5917,7 +5920,7 @@ pub fn compact_tool_rail(app: misarin::Client, #[session] draft: StudioDraft) ->
                                 Tooltip(
                                     content: tr! { "zh-Hans" => "围住涂抹", "zh-Hant" => "圍住塗抹", "en" => "Enclose and Fill", "ja" => "囲って塗る", "ko" => "에워싸고 칠하기" },
                                     keys: app.keymap.tool_enclose_fill,
-                                    detail: tr! { "zh-Hans" => "用一笔圈住线稿，抬笔后用前景色填满圈内的封闭区域。", "zh-Hant" => "用一筆圈住線稿，抬筆後用前景色填滿圈內的封閉區域。", "en" => "Draw around the line art and release to fill the enclosed areas with the foreground color.", "ja" => "線画を囲んでペンを離すと、内側の閉じた領域を描画色で塗りつぶします。", "ko" => "선화를 둘러싸고 펜을 떼면 안쪽의 닫힌 영역이 전경색으로 채워집니다." },
+                                    detail: tr! { "zh-Hans" => "围住涂抹铺底色，穿线涂抹填充划过的区域。落笔时按住 Shift 可临时切换模式。", "zh-Hant" => "圍住塗抹鋪底色，穿線塗抹填滿劃過的區域。落筆時按住 Shift 可暫時切換模式。", "en" => "Enclose areas to lay down a base color or cross them to recolor them. Hold Shift when starting a stroke to switch modes temporarily.", "ja" => "囲って下塗りするか、なぞって複数の領域を塗ります。Shift を押しながら描き始めると一時的にモードが切り替わります。", "ko" => "선화를 둘러 밑색을 칠하거나 가로지른 영역을 채웁니다. Shift를 누른 채 그리기 시작하면 모드가 일시적으로 전환됩니다." },
                                 ) {
                                     Button(id: ct_ef, label: tr! { "zh-Hans" => "围住涂抹", "zh-Hant" => "圍住塗抹", "en" => "Enclose and Fill", "ja" => "囲って塗る", "ko" => "에워싸고 칠하기" }, variant: sharp_btn) => app.select_tool(CanvasTool::EncloseFill)
                                 }
@@ -6396,7 +6399,7 @@ pub fn tool_icon_button_active(app: misarin::Client, tool: CanvasTool) -> impl V
                 Tooltip(
                     content: tr! { "zh-Hans" => "围住涂抹", "zh-Hant" => "圍住塗抹", "en" => "Enclose and Fill", "ja" => "囲って塗る", "ko" => "에워싸고 칠하기" },
                     keys: app.keymap.tool_enclose_fill,
-                    detail: tr! { "zh-Hans" => "用一笔圈住线稿，抬笔后用前景色填满圈内的封闭区域。", "zh-Hant" => "用一筆圈住線稿，抬筆後用前景色填滿圈內的封閉區域。", "en" => "Draw around the line art and release to fill the enclosed areas with the foreground color.", "ja" => "線画を囲んでペンを離すと、内側の閉じた領域を描画色で塗りつぶします。", "ko" => "선화를 둘러싸고 펜을 떼면 안쪽의 닫힌 영역이 전경색으로 채워집니다." },
+                    detail: tr! { "zh-Hans" => "围住涂抹铺底色，穿线涂抹填充划过的区域。落笔时按住 Shift 可临时切换模式。", "zh-Hant" => "圍住塗抹鋪底色，穿線塗抹填滿劃過的區域。落筆時按住 Shift 可暫時切換模式。", "en" => "Enclose areas to lay down a base color or cross them to recolor them. Hold Shift when starting a stroke to switch modes temporarily.", "ja" => "囲って下塗りするか、なぞって複数の領域を塗ります。Shift を押しながら描き始めると一時的にモードが切り替わります。", "ko" => "선화를 둘러 밑색을 칠하거나 가로지른 영역을 채웁니다. Shift를 누른 채 그리기 시작하면 모드가 일시적으로 전환됩니다." },
                 ) {
                     IconButton(id: ta_ef, icon: "assets/icons/tool_enclose_fill.svg", font_size: 19, height: 32, variant: sharp_tool_active, label: tr! { "zh-Hans" => "围住涂抹", "zh-Hant" => "圍住塗抹", "en" => "Enclose and Fill", "ja" => "囲って塗る", "ko" => "에워싸고 칠하기" }) => app.select_tool(CanvasTool::EncloseFill)
                 }
@@ -6856,7 +6859,7 @@ pub fn tool_icon_button_idle(app: misarin::Client, tool: CanvasTool) -> impl Vie
                 Tooltip(
                     content: tr! { "zh-Hans" => "围住涂抹", "zh-Hant" => "圍住塗抹", "en" => "Enclose and Fill", "ja" => "囲って塗る", "ko" => "에워싸고 칠하기" },
                     keys: app.keymap.tool_enclose_fill,
-                    detail: tr! { "zh-Hans" => "用一笔圈住线稿，抬笔后用前景色填满圈内的封闭区域。", "zh-Hant" => "用一筆圈住線稿，抬筆後用前景色填滿圈內的封閉區域。", "en" => "Draw around the line art and release to fill the enclosed areas with the foreground color.", "ja" => "線画を囲んでペンを離すと、内側の閉じた領域を描画色で塗りつぶします。", "ko" => "선화를 둘러싸고 펜을 떼면 안쪽의 닫힌 영역이 전경색으로 채워집니다." },
+                    detail: tr! { "zh-Hans" => "围住涂抹铺底色，穿线涂抹填充划过的区域。落笔时按住 Shift 可临时切换模式。", "zh-Hant" => "圍住塗抹鋪底色，穿線塗抹填滿劃過的區域。落筆時按住 Shift 可暫時切換模式。", "en" => "Enclose areas to lay down a base color or cross them to recolor them. Hold Shift when starting a stroke to switch modes temporarily.", "ja" => "囲って下塗りするか、なぞって複数の領域を塗ります。Shift を押しながら描き始めると一時的にモードが切り替わります。", "ko" => "선화를 둘러 밑색을 칠하거나 가로지른 영역을 채웁니다. Shift를 누른 채 그리기 시작하면 모드가 일시적으로 전환됩니다." },
                 ) {
                     IconButton(id: ti_ef, icon: "assets/icons/tool_enclose_fill.svg", font_size: 19, height: 32, prominence: plain, variant: sharp_tool, label: tr! { "zh-Hans" => "围住涂抹", "zh-Hant" => "圍住塗抹", "en" => "Enclose and Fill", "ja" => "囲って塗る", "ko" => "에워싸고 칠하기" }) => app.select_tool(CanvasTool::EncloseFill)
                 }

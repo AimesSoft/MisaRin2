@@ -1,4 +1,6 @@
 mod antialias;
+mod cross;
+pub use cross::{CrossFill, CrossFillCache, CrossReference};
 mod edge;
 mod enclose;
 pub use enclose::{enclose_fill_patch, EncloseOptions, EncloseTarget};

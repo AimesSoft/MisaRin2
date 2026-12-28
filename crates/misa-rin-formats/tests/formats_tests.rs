@@ -21,9 +21,10 @@ use misa_rin_formats::palette::{
     parse_palette_library_json, serialize_palette_library_json,
 };
 use misa_rin_formats::preferences::{
-    AppPreferences, BucketSwallowColorLineMode, COLOR_LINE_PRESETS, LocaleOverride,
-    PREFERENCES_V45_BYTE_LEN, PREFERENCES_V52_BYTE_LEN, PREFERENCES_VERSION, PenStrokeSliderRange,
-    SprayMode, StrokePressureProfile, ThemeMode, WorkspaceLayoutPreference,
+    AppPreferences, BucketSwallowColorLineMode, COLOR_LINE_PRESETS, EncloseFillPreferences,
+    EncloseMode, LocaleOverride, PREFERENCES_V45_BYTE_LEN, PREFERENCES_V52_BYTE_LEN,
+    PREFERENCES_V53_BYTE_LEN, PREFERENCES_VERSION, PenStrokeSliderRange, SprayMode,
+    StrokePressureProfile, ThemeMode, WorkspaceLayoutPreference,
 };
 use misa_rin_formats::project_store::{ProjectStore, RecentProjectsIndex};
 use misa_rin_formats::psd_export::{export_psd_bytes, import_psd_bytes};
@@ -1204,8 +1205,36 @@ fn color_range_count_and_reduction() {
 }
 
 // =========================================================================
-// 9. app_preferences.rinconfig v45 偏好设置持久化
+// 9. app_preferences.rinconfig 偏好设置持久化
 // =========================================================================
+
+#[test]
+fn enclose_settings_legacy_preferences_and_action_json() {
+    let legacy: EncloseFillPreferences =
+        serde_json::from_str(r#"{"target":"Transparent","gap":7,"expand":-3}"#).unwrap();
+    assert_eq!(legacy.mode, EncloseMode::Enclose);
+    assert!(legacy.ignore_exterior);
+    let cross = EncloseFillPreferences {
+        mode: EncloseMode::Cross,
+        ignore_exterior: false,
+        ..legacy
+    };
+    let json = serde_json::to_string(&cross).unwrap();
+    assert_eq!(
+        serde_json::from_str::<EncloseFillPreferences>(&json).unwrap(),
+        cross
+    );
+
+    let mut bytes = AppPreferences {
+        enclose: cross,
+        ..AppPreferences::default()
+    }
+    .encode();
+    bytes.truncate(PREFERENCES_V52_BYTE_LEN);
+    assert_eq!(AppPreferences::decode(&bytes).enclose, legacy);
+    bytes[0] = 52;
+    assert_eq!(AppPreferences::decode(&bytes).enclose, legacy);
+}
 
 #[test]
 fn preferences_v45_binary_roundtrip_and_file_persistence() {
@@ -1252,6 +1281,8 @@ fn preferences_v45_binary_roundtrip_and_file_persistence() {
     prefs.primary_color = 0xFF33_6699;
     prefs.shape_tool_fill_enabled = true;
     prefs.bucket_tolerance = 32;
+    prefs.enclose.mode = EncloseMode::Cross;
+    prefs.enclose.ignore_exterior = false;
     prefs.enclose.gap = 17;
     prefs.enclose.target = misa_rin_formats::preferences::EncloseTarget::Transparent;
     prefs.enclose.tolerance = 89;
@@ -1279,7 +1310,7 @@ fn preferences_v45_binary_roundtrip_and_file_persistence() {
     prefs.sai2_layer_panel_width_split = 0.62;
 
     let bytes = prefs.encode();
-    assert_eq!(bytes.len(), PREFERENCES_V52_BYTE_LEN);
+    assert_eq!(bytes.len(), PREFERENCES_V53_BYTE_LEN);
     assert_eq!(bytes[0], PREFERENCES_VERSION);
 
     let decoded = AppPreferences::decode(&bytes);

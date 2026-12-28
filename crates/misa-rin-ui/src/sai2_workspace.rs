@@ -1781,6 +1781,13 @@ pub fn sai2_bucket_options_panel(app: misarin::Client, #[session] draft: StudioD
                         }
                         Tooltip(
                             content: tr! { "zh-Hans" => "闭合间隙", "zh-Hant" => "閉合間隙", "en" => "Close Gap", "ja" => "隙間閉じ", "ko" => "틈새 닫기" },
+                            detail: tr! {
+                                "zh-Hans" => "填色时沿线头方向补齐缺口，不改动线稿。数值为最大连接距离（0–64 像素），设为 0 关闭。",
+                                "zh-Hant" => "填色時沿線頭方向補齊缺口，不改動線稿。數值為最大連接距離（0–64 像素），設為 0 關閉。",
+                                "en" => "Follow the direction of line ends to bridge gaps during filling without changing the line art. Set the maximum distance (0–64 px), or use 0 to turn this off.",
+                                "ja" => "塗りつぶすときだけ線の端の向きに沿って隙間を閉じます。元の線画は変わりません。接続する最大距離（0～64 px）を指定し、0 で無効にします。",
+                                "ko" => "채울 때 선 끝의 방향을 따라 틈을 메우며 원본 선화는 바꾸지 않습니다. 최대 연결 거리(0~64 px)를 지정하세요. 0으로 설정하면 꺼집니다.",
+                            },
                         ) {
                             Swipe(
                                 id: sai2_scrub_bkt_gap,

@@ -1,4 +1,4 @@
-//! Selection Pen previews coverage in the canvas surface. The document composite,
+//! Selection Pen and Cross Fill preview coverage in the canvas surface. The document composite,
 //! thumbnails, eyedropper, export and live references all stay untinted.
 use super::{
     LiveDocument, SelectionContours, blend_normal_fast_argb, div_255_round, union_u32_bbox,
@@ -9,6 +9,13 @@ use std::sync::Arc;
 
 type Rect = (u32, u32, u32, u32);
 type DirtyFrame = (i32, u32, u32, u32, u32, u32, u32);
+
+struct CanvasTint<'a> {
+    mask: &'a [u8],
+    argb: u32,
+    clip: Option<&'a [u8]>,
+    locked_pixels: Option<&'a [u32]>,
+}
 
 impl CoreState {
     pub(crate) fn visible_selection_polygons(&self) -> Vec<Vec<[u32; 2]>> {
@@ -48,7 +55,11 @@ impl CoreState {
         result
     }
 
-    fn selection_display_region(&self) -> Option<(*const Vec<u8>, Rect)> {
+    fn selection_display_region(&self) -> Option<(*const u8, Rect)> {
+        if self.active_tool == CanvasTool::EncloseFill {
+            let (tint, rect) = self.active_doc().cross_tint()?;
+            return Some((tint.mask.as_ptr(), rect));
+        }
         if self.active_tool != CanvasTool::SelectionPen {
             return None;
         }
@@ -69,20 +80,16 @@ impl CoreState {
                 (s.bounds_y + s.bounds_h) as u32,
             )
         };
-        Some((Arc::as_ptr(mask), rect))
+        Some((mask.as_ptr(), rect))
     }
 
     /// The preview closure can temporarily revise pending pen dabs. Read the
     /// mask inside it, after the document pixels and their proof have been copied.
     pub(crate) fn write_canvas_rgba(&mut self, output: &mut [u8]) -> usize {
-        let tint = self.active_tool == CanvasTool::SelectionPen;
+        let tool = self.active_tool.clone();
         self.with_canvas_preview(|doc| {
             let n = doc.write_composite_rgba_into(output, true);
-            if doc.color_range.is_some() {
-                doc.render_color_range_preview::<false>(&mut output[..n], 0, 0, doc.width);
-            } else if tint {
-                doc.tint_selection::<false>(&mut output[..n], 0, 0, doc.width);
-            }
+            doc.tint_selection::<false>(&mut output[..n], 0, 0, doc.width, &tool);
             n
         })
     }
@@ -93,15 +100,11 @@ impl CoreState {
         mut output: Option<&mut [u8]>,
         force_full: bool,
     ) -> DirtyFrame {
-        let tint = self.active_tool == CanvasTool::SelectionPen;
+        let tool = self.active_tool.clone();
         self.with_canvas_preview(|doc| {
             let frame = doc.write_dirty_bgra_premul_into(output.as_deref_mut(), force_full);
             if let Some(dst) = output {
-                if doc.color_range.is_some() {
-                    doc.render_color_range_dirty_frame::<true>(dst, frame);
-                } else if tint {
-                    doc.tint_dirty_frame::<true>(dst, frame);
-                }
+                doc.tint_dirty_frame::<true>(dst, frame, &tool);
             }
             frame
         })
@@ -113,18 +116,14 @@ impl CoreState {
         output: &mut Vec<u8>,
         force_full: bool,
     ) -> DirtyFrame {
-        let tint = self.active_tool == CanvasTool::SelectionPen;
+        let tool = self.active_tool.clone();
         self.with_canvas_preview(|doc| {
             let mut frame = doc.write_dirty_rgba_into(Some(output), force_full);
             if frame.0 < 0 {
                 output.resize((-frame.0) as usize, 0);
                 frame = doc.write_dirty_rgba_into(Some(output), force_full);
             }
-            if doc.color_range.is_some() {
-                doc.render_color_range_dirty_frame::<false>(output, frame);
-            } else if tint {
-                doc.tint_dirty_frame::<false>(output, frame);
-            }
+            doc.tint_dirty_frame::<false>(output, frame, &tool);
             frame
         })
     }
@@ -138,55 +137,126 @@ impl LiveDocument {
         }
     }
 
-    fn tint_dirty_frame<const BGRA: bool>(&self, output: &mut [u8], frame: DirtyFrame) {
-        let (status, _, _, x, y, w, h) = frame;
-        if status > 0 {
-            let len = w as usize * h as usize * 4;
-            self.tint_selection::<BGRA>(&mut output[..len], x, y, w);
+    fn cross_tint(&self) -> Option<(CanvasTint<'_>, Rect)> {
+        let session = self.active_stroke.as_ref()?;
+        let fill = session.cross_fill.as_deref()?;
+        let bounds = fill.bounds()?;
+        let idx = self.selected_layer_index()?;
+        let layer = &self.layers[idx];
+        if layer.id != session.layer_id || !self.is_effective_visible(idx) || layer.opacity <= 0.0 {
+            return None;
         }
+        let color = session.stroke_color_argb;
+        let alpha = div_255_round((color >> 24) * 153); // 60% of the selected opacity.
+        Some((
+            CanvasTint {
+                mask: fill.mask(),
+                argb: (alpha << 24) | (color & 0x00ff_ffff),
+                clip: self.selection_mask.as_ref().map(|m| m.as_slice()),
+                locked_pixels: layer.alpha_lock.then_some(layer.pixels.as_slice()),
+            },
+            bounds,
+        ))
     }
 
-    fn render_color_range_dirty_frame<const BGRA: bool>(
+    fn tint_dirty_frame<const BGRA: bool>(
         &self,
         output: &mut [u8],
         frame: DirtyFrame,
+        tool: &CanvasTool,
     ) {
         let (status, _, _, x, y, w, h) = frame;
         if status > 0 {
             let len = w as usize * h as usize * 4;
-            self.render_color_range_preview::<BGRA>(&mut output[..len], x, y, w);
+            self.tint_selection::<BGRA>(&mut output[..len], x, y, w, tool);
         }
     }
 
-    fn tint_selection<const BGRA: bool>(&self, output: &mut [u8], x: u32, y: u32, w: u32) {
-        let Some(mask) = self.selection_mask.as_deref() else {
-            return;
+    fn tint_selection<const BGRA: bool>(
+        &self,
+        output: &mut [u8],
+        x: u32,
+        y: u32,
+        w: u32,
+        tool: &CanvasTool,
+    ) {
+        if self.color_range.is_some() {
+            return self.render_color_range_preview::<BGRA>(output, x, y, w);
+        }
+        let tint = match tool {
+            CanvasTool::SelectionPen => {
+                let Some(mask) = self.selection_mask.as_deref() else {
+                    return;
+                };
+                let alpha = (CoreState::selection_fill_alpha(tool) * 255.0).round() as u32;
+                CanvasTint {
+                    mask,
+                    argb: (alpha << 24) | 0x008A_2BE2,
+                    clip: None,
+                    locked_pixels: None,
+                }
+            }
+            CanvasTool::EncloseFill => {
+                let Some((tint, _)) = self.cross_tint() else {
+                    return;
+                };
+                tint
+            }
+            _ => return,
         };
-        if w == 0 || mask.len() != self.width as usize * self.height as usize {
+        let len = self.width as usize * self.height as usize;
+        if w == 0
+            || tint.mask.len() != len
+            || tint.clip.is_some_and(|m| m.len() != len)
+            || tint.locked_pixels.is_some_and(|p| p.len() != len)
+        {
             return;
         }
-        let alpha =
-            (CoreState::selection_fill_alpha(&CanvasTool::SelectionPen) * 255.0).round() as u32;
+        let [alpha, r, g, b] = tint.argb.to_be_bytes().map(u32::from);
+        let rgb = if BGRA { [b, g, r] } else { [r, g, b] };
         let stride = self.width as usize;
         let mirror = self.mirror_preview;
         let start = if mirror { self.width - x - w } else { x } as usize;
         let row_width = w as usize;
         for (row, dst) in output.chunks_exact_mut(row_width * 4).enumerate() {
             let first = (y as usize + row) * stride + start;
-            let coverage = &mask[first..first + row_width];
+            let coverage = &tint.mask[first..first + row_width];
             for (col, px) in dst.chunks_exact_mut(4).enumerate() {
                 let src = if mirror { row_width - 1 - col } else { col };
-                let a = div_255_round(coverage[src] as u32 * alpha);
+                let mut a = div_255_round(coverage[src] as u32 * alpha);
                 if a == 0 {
                     continue;
                 }
-                if BGRA {
-                    for (c, color) in px.iter_mut().zip([226, 43, 138, 255]) {
+                if let Some(clip) = tint.clip {
+                    a = div_255_round(a * clip[first + src] as u32);
+                    if a == 0 {
+                        continue;
+                    }
+                }
+                if let Some(locked) = tint.locked_pixels {
+                    // Keep the composited alpha intact. A translucent locked layer
+                    // contributes only its share of the visible colour.
+                    let da = px[3] as u32;
+                    let la = (locked[first + src] >> 24).min(da);
+                    if la == 0 {
+                        continue;
+                    }
+                    a = (a * la + da / 2) / da;
+                    for (c, color) in px.iter_mut().zip(rgb) {
+                        let color = if BGRA {
+                            div_255_round(color * da)
+                        } else {
+                            color
+                        };
+                        *c = div_255_round(color * a + *c as u32 * (255 - a)) as u8;
+                    }
+                } else if BGRA {
+                    for (c, color) in px.iter_mut().zip([b, g, r, 255]) {
                         *c = div_255_round(color * a + *c as u32 * (255 - a)) as u8;
                     }
                 } else {
                     let dst = u32::from_be_bytes([px[3], px[0], px[1], px[2]]);
-                    let out = blend_normal_fast_argb(dst, (a << 24) | 0x008A_2BE2);
+                    let out = blend_normal_fast_argb(dst, (a << 24) | (tint.argb & 0x00ff_ffff));
                     px.copy_from_slice(&out.rotate_left(8).to_be_bytes());
                 }
             }
@@ -200,6 +270,65 @@ mod tests {
     use crate::MisaRinEngine;
     use crate::native_bridge::premultiply_android_canvas;
     use misa_rin_protocol::misarin::Commands;
+
+    #[test]
+    fn cross_preview_honours_clip_mirror_and_alpha_lock_without_painting() {
+        use crate::core_state::{DEVICE_MOUSE, POINTER_DOWN};
+        use misa_rin_formats::preferences::EncloseMode;
+
+        let dir = std::env::temp_dir().join(format!("misarin-cross-tint-{}", std::process::id()));
+        let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+        engine
+            .new_canvas_with_options("cross".into(), 16, 16, 0)
+            .unwrap();
+        engine.select_tool(CanvasTool::EncloseFill).unwrap();
+        let shared = engine.shared_core();
+        let mut full = [0; 16 * 16 * 4];
+        let offset = (16 + 12) * 4;
+        {
+            let mut core = shared.lock().unwrap();
+            core.prefs.primary_color = 0xff14_32c8;
+            core.prefs.enclose.mode = EncloseMode::Cross;
+            core.prefs.enclose.ignore_exterior = false;
+            core.prefs.enclose.gap = 0;
+            let mut mask = vec![0; 16 * 16];
+            mask[17..19].copy_from_slice(&[255, 128]);
+            core.active_doc_mut().set_selection_mask_owned(Some(mask));
+            core.handle_pointer_event(POINTER_DOWN, 1., 1., 1., 0., 0., DEVICE_MOUSE, 0, 1000.);
+            core.active_doc_mut().mirror_preview = true;
+            assert_eq!(core.write_canvas_dirty_bgra(Some(&mut full), true).0, 2);
+            assert_eq!(
+                &full[offset..offset + 12],
+                &[0, 0, 0, 0, 60, 15, 6, 77, 120, 30, 12, 153]
+            );
+            core.active_doc_mut()
+                .mark_selection_present_dirty((1, 1, 4, 2));
+            let mut rgba = Vec::new();
+            assert_eq!(
+                core.write_canvas_dirty_rgba(&mut rgba, false),
+                (1, 16, 16, 12, 1, 3, 1)
+            );
+            assert_eq!(rgba, [0, 0, 0, 0, 20, 50, 200, 77, 20, 50, 200, 153]);
+            assert_eq!(core.active_doc().selected_layer().unwrap().pixels[17], 0);
+            core.active_doc_mut()
+                .selected_layer_mut()
+                .unwrap()
+                .alpha_lock = true;
+            core.write_canvas_rgba(&mut full);
+            assert_eq!(full, [0; 16 * 16 * 4]);
+            core.active_doc_mut()
+                .selected_layer_mut()
+                .unwrap()
+                .alpha_lock = false;
+            core.write_canvas_rgba(&mut full);
+            assert_eq!(&full[offset..offset + 12], &rgba);
+        }
+        engine.select_tool(CanvasTool::Pen).unwrap();
+        let mut core = shared.lock().unwrap();
+        assert!(core.write_canvas_dirty_bgra(Some(&mut full), false).0 > 0);
+        assert_eq!(full, [0; 16 * 16 * 4]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn selection_display_matches_coverage_in_mirrored_patches_and_full_frames() {

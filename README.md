@@ -84,7 +84,8 @@
 - **全套 21 种内置绘画与辅助工具**：
   - 选区（`M`）、套索（`L`）、魔棒 (`W`)、独立**选区笔 (`S`)**、图层移动 (`V`)；
   - 画笔 (`B`)、**透视笔 (`Y`)**、喷枪 (`A`，柔和/飞溅粒子)、涂抹 (`J`)、**液化 (`Ctrl/Cmd+Shift+X`)**、橡皮擦 (`E` 及全局透明画笔切换)、交叉线橡皮 (`Shift+E`)、油漆桶 (`G`，含闭合间隙/跨层采样/吞并色线/3D 图层 UV 填色)、吸管 (`I`)；
-  - **围住涂抹（`Shift+G`）** 位于油漆桶旁。在线稿下方选中空白层，用一笔圈住人物，抬笔填充圈内的封闭区域。默认参照所有可见图层，沿画布边缘闭合。局部漏色可以再圈一次。已有选区限制落色范围，每一笔可单独撤销。
+  - **围住涂抹与穿线涂抹（`Shift+G`）** 共用油漆桶旁的工具。在线稿下方选中空白层，先圈住人物铺底，换色后用穿线模式划过发束等区域。可以直接在底色层分色，也可以在线稿与底色之间新建图层。拖动预览，抬笔一次填充，单击只填一块。默认跳过外部背景，已有选区限制落色范围。按住 `Shift` 落笔可临时切换模式，每笔可单独撤销。
+  - **间隙** 控制油漆桶连续填充、围住涂抹和穿线涂抹的最大补线距离。两端相向时顺着线头的走势补出曲线，单个线头也可延伸到另一条线。补线只在填色时生效，原线稿保持不变。设为 0 关闭，最大 64 像素。
   - **曲线笔 (`C`)**、**PS 风格贝塞尔钢笔 (`P`)**（尖角/平滑锚点、手柄调节、Path/Shape 模式与路径转选区/描边/填充）、形状 (`U`)；
   - 漫画横竖排可编辑**文字图层 (`T`)**（带光标旁原地定格防误触提示）、抓手 (`H`) 与视图旋转 (`R`)。
 - **图层、可绘制 3D 图层与增量历史**：
@@ -307,7 +308,8 @@ MisaRin2 also embraces a **lean core + sandboxed plugin ecosystem** architecture
 - **21 Built-In Painting & Utility Tools**:
   - Selection (`M`), Lasso (`L`), Magic Wand (`W`), dedicated **Selection Pen (`S`)**, Layer Move (`V`);
   - Brush (`B`), **Perspective Pen (`Y`)**, Spray / Airbrush (`A`, soft & splatter), Smudge (`J`), **Liquify (`Ctrl/Cmd+Shift+X`)**, Eraser (`E`, plus global transparent-brush toggle), Intersect Eraser (`Shift+E`), Bucket Fill (`G`, gap closing, cross-layer sampling, color-line engulfing, and 3D layer UV fill), Eyedropper (`I`);
-  - **Enclose and Fill (`Shift+G`)** sits next to Bucket Fill. Select a blank layer below the line art, draw around the subject, and release to fill the enclosed areas. It uses all visible layers and treats the canvas edges as boundaries by default. Circle missed details again. An existing selection limits the paint, and each stroke can be undone separately.
+  - **Enclose & Fill and Cross & Fill (`Shift+G`)** share the tool next to Bucket Fill. On a blank layer below the line art, enclose the subject to lay down a base color. Choose another color and drag across regions to preview them on the base layer or a new layer between the base and the line art. Release to fill them in one undoable step, or tap a single region. Cross & Fill skips the exterior by default and respects selections. Hold `Shift` at the start of a stroke to switch modes for that stroke.
+  - **Gap** sets the maximum distance for contiguous Bucket Fill, Enclose & Fill and Cross & Fill to bridge a break. The fill follows the directions of facing line ends to fit a curve, or extends a single end to meet another stroke. These temporary boundaries leave the original artwork intact. Set Gap to 0 to disable it or choose up to 64 pixels.
   - **Curve Pen (`C`)**, **Photoshop-style Bézier Vector Pen (`P`)** (corner/smooth anchors, handle editing, Path/Shape modes, path-to-selection/stroke/fill), Shape (`U`);
   - Editable horizontal/vertical manga **Text Layers (`T`)** with inline cursor lock hints, Hand (`H`), and Rotate View (`R`).
 - **Layers, Paintable 3D Layers & Incremental History**:

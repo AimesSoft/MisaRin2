@@ -810,6 +810,16 @@ fn touch_bucket_strip(app: misarin::Client) -> impl View {
     ui! {
         Stack(variant: hud_panel) {
             Row(gap: 4, padding_x: 6, padding_y: 4, align: center) {
+                // On phones the tool parameters live in a separate bottom sheet.
+                if window.compact && app.canvas_controls.active_tool == CanvasTool::EncloseFill {
+                    Picker(
+                        id: touch_hud_enclose_mode,
+                        label: tr! { "zh-Hans" => "涂抹模式", "zh-Hant" => "塗抹模式", "en" => "Fill Mode", "ja" => "塗り方", "ko" => "채우기 모드" },
+                        selected: app.tools.enclose_mode,
+                        style: menu,
+                        label_hidden: true,
+                    ) => app.set_enclose_mode(app.tools.enclose_mode)
+                }
                 touch_eyedropper_btn(app: app)
             }
         }

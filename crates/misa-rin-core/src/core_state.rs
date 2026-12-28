@@ -53,8 +53,9 @@ use misa_rin_formats::{
     preferences::{
         AppPreferences, AppearanceTuning, BucketSwallowColorLineMode,
         CanvasFilterMode as PrefCanvasFilterMode, DarkThemeTone as PrefDarkThemeTone,
-        EncloseTarget as TargetPref, ExitConfirmMode as PrefExitConfirmMode, LocaleOverride,
-        PenStrokeSliderRange, SprayMode as PrefSprayMode, ThemeMode as PrefThemeMode,
+        EncloseFillPreferences, EncloseMode as ModePref, EncloseTarget as TargetPref,
+        ExitConfirmMode as PrefExitConfirmMode, LocaleOverride, PenStrokeSliderRange,
+        SprayMode as PrefSprayMode, ThemeMode as PrefThemeMode,
         TouchActionBarMode as PrefTouchActionBarMode, WorkspaceLayoutPreference, round_ratio,
         round_stroke_width, round_stroke_width_clamped,
     },
@@ -68,7 +69,7 @@ use misa_rin_protocol::misarin::{
     BedrockViewMode, BitmapExportFormat, BrushPatternInfo, BrushPresetInfo, BrushShapeInfo,
     BrushShapeKind, CanvasFilterMode, CanvasTool, ColorPickerMode, ColorRangeEyedropperMode,
     ColorState, Cube3dTextState, CubeExportFormat, CubeMaterialFace, DarkThemeTone, DialogKind,
-    EncloseTarget, ExitConfirmMode, ExportDialogState, ExportModeKind, FilterKind,
+    EncloseMode, EncloseTarget, ExitConfirmMode, ExportDialogState, ExportModeKind, FilterKind,
     FilterSessionState, FloatingCardActionState, FloatingCardState, HandRefState, NamedOption,
     NewCanvasCategory, NewCanvasPresetItem, NewCanvasState, OptionalFeaturesState, PaletteCardInfo,
     PaletteSwatchInfo, PencilAction, PerfMetrics, PluginModalFieldKind, PluginModalFieldState,
@@ -4353,6 +4354,7 @@ impl CoreState {
         &self,
         tool: &CanvasTool,
         color_argb: u32,
+        fill_mode: ModePref,
     ) -> misa_rin_formats::timelapse::TimelapseActionEvent {
         let locale = self.effective_locale_tag();
         let preset = self.active_brush_preset();
@@ -4415,11 +4417,19 @@ impl CoreState {
                 "tool:perspective_pen",
             ),
             CanvasTool::EncloseFill => crate::timelapse::make_tool_action_event(
-                "围住涂抹",
+                if fill_mode == ModePref::Cross {
+                    "穿线涂抹"
+                } else {
+                    "围住涂抹"
+                },
                 None,
                 None,
                 Some(color_argb),
-                "tool:enclose_fill",
+                if fill_mode == ModePref::Cross {
+                    "tool:cross_fill"
+                } else {
+                    "tool:enclose_fill"
+                },
             ),
             CanvasTool::Bucket => crate::timelapse::make_tool_action_event(
                 "油漆桶填充",
@@ -9872,8 +9882,12 @@ impl CoreState {
             self.actions.cancel_stroke_capture();
         }
 
-        let had_active_stroke_before_up =
-            kind == POINTER_UP && self.active_doc().active_stroke.is_some();
+        let active_stroke = self.active_doc().active_stroke.as_ref();
+        let had_active_stroke_before_up = kind == POINTER_UP && active_stroke.is_some();
+        let fill_mode = active_stroke
+            .and_then(|s| s.enclose_settings)
+            .unwrap_or(self.prefs.enclose)
+            .mode;
 
         let changed = match kind {
             POINTER_DOWN => self.pointer_down_impl(
@@ -10028,7 +10042,11 @@ impl CoreState {
                 && self.active_doc().active_stroke.is_some();
             if is_mid_stroke_paint {
                 let dirty_hint = self.active_doc().recording_dirty_rect;
-                let evt = self.build_active_tool_timelapse_event(&effective_tool, primary_color);
+                let evt = self.build_active_tool_timelapse_event(
+                    &effective_tool,
+                    primary_color,
+                    fill_mode,
+                );
                 self.ensure_active_doc_timelapse();
                 let doc = &mut self.documents[self.active_doc_index];
                 self.timelapse.maybe_capture_mid_stroke(
@@ -10044,7 +10062,11 @@ impl CoreState {
             {
                 // The display may have already consumed the final move.
                 let dirty_hint = self.active_doc().recording_dirty_rect;
-                let evt = self.build_active_tool_timelapse_event(&effective_tool, primary_color);
+                let evt = self.build_active_tool_timelapse_event(
+                    &effective_tool,
+                    primary_color,
+                    fill_mode,
+                );
                 self.capture_active_timelapse_commit(0, dirty_hint, Some(evt), true);
             }
         }
@@ -10281,6 +10303,8 @@ impl CoreState {
             drag_origin: start_pt,
             rotate_anchor_angle: None,
             selection_additive_drag: false,
+            enclose_settings: None,
+            cross_fill: None,
             selection_pen_erase: false,
             polygon_points: vec![start_pt],
             layer_drag_backup,
@@ -11142,13 +11166,21 @@ impl CoreState {
         session
     }
 
-    pub(crate) fn execute_enclose_fill(&mut self, points: &[Point2], color: u32) -> bool {
-        let settings = self.prefs.enclose;
+    pub(crate) fn execute_enclose_fill(
+        &mut self,
+        points: &[Point2],
+        color: u32,
+        settings: EncloseFillPreferences,
+        preview: Option<Box<misa_rin_engine::api::bucket_fill::CrossFill>>,
+    ) -> bool {
         let limit = usize::from(self.prefs.history_limit);
-        if !self
-            .active_doc_mut()
-            .apply_enclose_fill(points, color, settings, limit)
-        {
+        let doc = self.active_doc_mut();
+        let changed = if preview.is_some() {
+            doc.commit_enclose_fill(points, color, settings, limit, preview)
+        } else {
+            doc.apply_enclose_fill(points, color, settings, limit)
+        };
+        if !changed {
             return false;
         }
         self.schedule_thumbnail_refresh();
@@ -11162,7 +11194,11 @@ impl CoreState {
                     "color_argb": color,
                 }),
                 Some(misa_rin_formats::actions::LayerTargetRef::Active),
-                "围住涂抹",
+                if settings.mode == ModePref::Cross {
+                    "穿线涂抹"
+                } else {
+                    "围住涂抹"
+                },
                 format!("{} 个采样点", points.len()),
                 vec![format!(
                     "间隙 {} px，容差 {}，扩缩 {} px",
@@ -12951,6 +12987,25 @@ impl CoreState {
                     false,
                 );
                 session.selection_additive_drag = additive;
+                if painting {
+                    let mut settings = self.prefs.enclose;
+                    if modifiers & MOD_SHIFT != 0 {
+                        settings.mode = match settings.mode {
+                            ModePref::Enclose => ModePref::Cross,
+                            ModePref::Cross => ModePref::Enclose,
+                        };
+                    }
+                    session.enclose_settings = Some(settings);
+                    if settings.mode == ModePref::Cross {
+                        let doc = self.active_doc_mut();
+                        session.cross_fill = doc.prepare_cross_fill(settings);
+                        if let Some(cross) = &mut session.cross_fill
+                            && let Some(rect) = cross.extend([pos.x, pos.y], [pos.x, pos.y])
+                        {
+                            doc.mark_selection_present_dirty(rect);
+                        }
+                    }
+                }
                 self.active_doc_mut().active_stroke = Some(session);
                 true
             }),
@@ -14911,7 +14966,12 @@ impl CoreState {
             CanvasTool::Lasso | CanvasTool::EncloseFill => {
                 let zoom = self.active_doc().view_zoom.max(0.05);
                 let min_step = (1.5 / zoom).clamp(0.5, 2.5);
-                let min_step_sq = min_step * min_step;
+                // Keep the sampled centre line, including reversals in narrow cells.
+                let min_step_sq = if session.cross_fill.is_some() {
+                    f64::EPSILON
+                } else {
+                    min_step * min_step
+                };
                 let fill = tool == CanvasTool::Lasso && self.prefs.lasso_mask_enabled;
                 let doc = self.active_doc_mut();
                 let mut changed = false;
@@ -14946,6 +15006,12 @@ impl CoreState {
                     changed = true;
                 }
                 if changed {
+                    if let Some(cross) = &mut session.cross_fill
+                        && let Some(rect) = cross
+                            .extend([session.last_point.x, session.last_point.y], [pos.x, pos.y])
+                    {
+                        doc.mark_selection_present_dirty(rect);
+                    }
                     doc.mark_overlay_changed();
                     session.last_point = pos;
                 }
@@ -15357,6 +15423,9 @@ impl CoreState {
             return false;
         };
 
+        if let Some(rect) = session.cross_fill.as_ref().and_then(|c| c.bounds()) {
+            self.active_doc_mut().mark_selection_present_dirty(rect);
+        }
         if let Some(pending) = session.pending_touch_action.take() {
             if cancelled {
                 self.stroke_smoother.reset();
@@ -16439,10 +16508,27 @@ impl CoreState {
                 {
                     return true;
                 }
-                if preview.points.last().is_none_or(|p| p.distance(pos) > 0.5) {
+                let Some(settings) = session.enclose_settings else {
+                    return true;
+                };
+                if settings.mode == ModePref::Cross {
+                    let Some(cross) = &mut session.cross_fill else {
+                        return true;
+                    };
+                    let last = session.last_point;
+                    if last.x != pos.x || last.y != pos.y {
+                        cross.extend([last.x, last.y], [pos.x, pos.y]);
+                        preview.points.push(pos);
+                    }
+                } else if preview.points.last().is_none_or(|p| p.distance(pos) > 0.5) {
                     preview.points.push(pos);
                 }
-                self.execute_enclose_fill(&preview.points, session.stroke_color_argb);
+                self.execute_enclose_fill(
+                    &preview.points,
+                    session.stroke_color_argb,
+                    settings,
+                    session.cross_fill,
+                );
                 true
             }
             CanvasTool::Lasso => {
@@ -20225,6 +20311,11 @@ impl CoreState {
             liquify_blend_pct: ratio_to_pct(liquify_mix),
             shape_variant: self.shape_variant.clone(),
             shape_filled: self.prefs.shape_tool_fill_enabled,
+            enclose_mode: match self.prefs.enclose.mode {
+                ModePref::Enclose => EncloseMode::Enclose,
+                ModePref::Cross => EncloseMode::Cross,
+            },
+            enclose_ignore_exterior: self.prefs.enclose.ignore_exterior,
             enclose_target: match self.prefs.enclose.target {
                 TargetPref::WhiteOrTransparent => EncloseTarget::WhiteOrTransparent,
                 TargetPref::Transparent => EncloseTarget::Transparent,

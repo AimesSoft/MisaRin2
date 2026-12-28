@@ -1096,58 +1096,85 @@ fn edt_1d(f: &[f32], d: &mut [f32], v: &mut [usize], z: &mut [f32]) {
 
 /// Zhang-Suen 二值骨架细化（仅在 `1..rw-1, 1..rh-1` 内部执行）。
 fn zhang_suen_thin(solid: &[u8], rw: usize, rh: usize) -> Vec<u8> {
-    let mut img = solid.to_vec();
-    let mut to_remove = Vec::with_capacity(256);
+    thin_ink(solid.to_vec(), rw, rh, usize::MAX, false)
+}
 
-    loop {
+/// Only revisit spans whose 3x3 neighbourhood has changed since the same
+/// subpass. A thick solid in a bucket reference should not force dozens of
+/// full-canvas sweeps. The eraser still thins to convergence.
+pub(super) fn thin_ink(
+    mut img: Vec<u8>,
+    rw: usize,
+    rh: usize,
+    passes: usize,
+    keep_caps: bool,
+) -> Vec<u8> {
+    const SPAN: usize = 32;
+    let cols = rw.div_ceil(SPAN);
+    let mut dirty = vec![0b11u8; cols * rh];
+    let mut to_remove = Vec::with_capacity(256);
+    for _ in 0..passes {
         let mut changed = false;
         for step in 0..2 {
             to_remove.clear();
-            for y in 1..(rh - 1) {
+            let bit = 1 << step;
+            for y in 1..rh - 1 {
                 let row = y * rw;
-                for x in 1..(rw - 1) {
-                    let i = row + x;
-                    if img[i] == 0 {
+                for (col, flags) in dirty[y * cols..(y + 1) * cols].iter_mut().enumerate() {
+                    if *flags & bit == 0 {
                         continue;
                     }
-                    let p2 = img[i - rw];
-                    let p3 = img[i - rw + 1];
-                    let p4 = img[i + 1];
-                    let p5 = img[i + rw + 1];
-                    let p6 = img[i + rw];
-                    let p7 = img[i + rw - 1];
-                    let p8 = img[i - 1];
-                    let p9 = img[i - rw - 1];
-
-                    let b = p2 + p3 + p4 + p5 + p6 + p7 + p8 + p9;
-                    if !(2..=6).contains(&b) {
-                        continue;
-                    }
-                    let a = u8::from(p2 == 0 && p3 == 1)
-                        + u8::from(p3 == 0 && p4 == 1)
-                        + u8::from(p4 == 0 && p5 == 1)
-                        + u8::from(p5 == 0 && p6 == 1)
-                        + u8::from(p6 == 0 && p7 == 1)
-                        + u8::from(p7 == 0 && p8 == 1)
-                        + u8::from(p8 == 0 && p9 == 1)
-                        + u8::from(p9 == 0 && p2 == 1);
-                    if a != 1 {
-                        continue;
-                    }
-                    if step == 0 {
-                        if p2 * p4 * p6 != 0 || p4 * p6 * p8 != 0 {
+                    *flags &= !bit;
+                    let x0 = col * SPAN;
+                    for x in x0.max(1)..(x0 + SPAN).min(rw - 1) {
+                        let i = row + x;
+                        if img[i] == 0 {
                             continue;
                         }
-                    } else if p2 * p4 * p8 != 0 || p2 * p6 * p8 != 0 {
-                        continue;
+                        let p2 = img[i - rw];
+                        let p3 = img[i - rw + 1];
+                        let p4 = img[i + 1];
+                        let p5 = img[i + rw + 1];
+                        let p6 = img[i + rw];
+                        let p7 = img[i + rw - 1];
+                        let p8 = img[i - 1];
+                        let p9 = img[i - rw - 1];
+
+                        let b = p2 + p3 + p4 + p5 + p6 + p7 + p8 + p9;
+                        // A one-pixel hook at the end of an L has two adjacent
+                        // neighbours. Its direction matters when continuing ink.
+                        if !(2..=6).contains(&b) || (keep_caps && b == 2) {
+                            continue;
+                        }
+                        let a = u8::from(p2 == 0 && p3 == 1)
+                            + u8::from(p3 == 0 && p4 == 1)
+                            + u8::from(p4 == 0 && p5 == 1)
+                            + u8::from(p5 == 0 && p6 == 1)
+                            + u8::from(p6 == 0 && p7 == 1)
+                            + u8::from(p7 == 0 && p8 == 1)
+                            + u8::from(p8 == 0 && p9 == 1)
+                            + u8::from(p9 == 0 && p2 == 1);
+                        if a != 1 {
+                            continue;
+                        }
+                        if step == 0 {
+                            if p2 * p4 * p6 != 0 || p4 * p6 * p8 != 0 {
+                                continue;
+                            }
+                        } else if p2 * p4 * p8 != 0 || p2 * p6 * p8 != 0 {
+                            continue;
+                        }
+                        to_remove.push(i);
                     }
-                    to_remove.push(i);
                 }
             }
-            if !to_remove.is_empty() {
-                changed = true;
-                for &i in &to_remove {
-                    img[i] = 0;
+            changed |= !to_remove.is_empty();
+            for &i in &to_remove {
+                img[i] = 0;
+                let (x, y) = (i % rw, i / rw);
+                for row in y - 1..=y + 1 {
+                    dirty[row * cols + (x - 1) / SPAN] = 0b11;
+                    dirty[row * cols + (x + 1) / SPAN] = 0b11;
                 }
             }
         }
@@ -1195,7 +1222,7 @@ fn prune_redundant_l_corners(skel: &mut [u8], rw: usize, rh: usize) {
 const NEIGH8_DX: [isize; 8] = [0, 1, 1, 1, 0, -1, -1, -1];
 const NEIGH8_DY: [isize; 8] = [-1, -1, 0, 1, 1, 1, 0, -1];
 
-fn skeleton_neighbors(skel: &[u8], i: usize, rw: usize) -> [Option<usize>; 8] {
+pub(super) fn skeleton_neighbors(skel: &[u8], i: usize, rw: usize) -> [Option<usize>; 8] {
     let mut out = [None; 8];
     let x = (i % rw) as isize;
     let y = (i / rw) as isize;

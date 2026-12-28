@@ -1,4 +1,4 @@
-//! `app_preferences.rinconfig` v52 二进制偏好设置持久化（向后兼容 v1–v51）。
+//! `app_preferences.rinconfig` v53 二进制偏好设置持久化（向后兼容 v1–v52）。
 //!
 //! 对照原 Dart `lib/app/preferences/{app_preferences.dart, app_preferences_defaults.dart,
 //! app_preferences_models.dart, app_preferences_codec.dart, app_preferences_loader.dart,
@@ -21,7 +21,7 @@ pub const PREFERENCES_FILE_NAME: &str = "app_preferences.rinconfig";
 /// 外观调优伴生 JSON 文件名（独立于 v45 75 字节二进制布局）。
 pub const APPEARANCE_TUNING_FILE_NAME: &str = "appearance_tuning.json";
 /// 当前偏好设置二进制格式版本。
-pub const PREFERENCES_VERSION: u8 = 52;
+pub const PREFERENCES_VERSION: u8 = 53;
 /// v45 编码后的固定字节长度（历史兼容常量）。
 pub const PREFERENCES_V45_BYTE_LEN: usize = 75;
 /// v46 编码后的固定字节长度（历史兼容常量）。
@@ -38,6 +38,8 @@ pub const PREFERENCES_V50_BYTE_LEN: usize = 80;
 pub const PREFERENCES_V51_BYTE_LEN: usize = 81;
 /// v52 追加独立的围住涂抹参数。
 pub const PREFERENCES_V52_BYTE_LEN: usize = 88;
+/// v53 追加涂抹模式和穿线时忽略外部区域的开关。
+pub const PREFERENCES_V53_BYTE_LEN: usize = 90;
 
 /// 深色主题明度预设（100% 纯中性无彩色 R=G=B）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
@@ -574,11 +576,21 @@ enum TargetRepr {
     White,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[repr(u8)]
+pub enum EncloseMode {
+    #[default]
+    Enclose = 0,
+    Cross = 1,
+}
+
 /// Separate from the point bucket. A new empty layer normally samples
 /// the visible linework above it, including pale antialiased pencil lines.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct EncloseFillPreferences {
+    pub mode: EncloseMode,
+    pub ignore_exterior: bool,
     #[serde(with = "TargetRepr")]
     pub target: EncloseTarget,
     pub tolerance: u8,
@@ -592,6 +604,8 @@ pub struct EncloseFillPreferences {
 impl Default for EncloseFillPreferences {
     fn default() -> Self {
         Self {
+            mode: EncloseMode::Enclose,
+            ignore_exterior: true,
             target: EncloseTarget::WhiteOrTransparent,
             tolerance: 20,
             gap: 20,
@@ -842,7 +856,7 @@ impl AppPreferences {
         self.canvas_backend = CanvasBackend::RustWgpu;
     }
 
-    /// 编码为 75 字节 `.rinconfig` v45 二进制格式（与原 Dart `app_preferences_saver.dart` 字节级 1:1 一致）。
+    /// 编码为当前版本的定长 `.rinconfig`，保留历史字段偏移。
     pub fn encode(&self) -> Vec<u8> {
         let mut p = self.clone();
         p.sanitize();
@@ -959,12 +973,14 @@ impl AppPreferences {
             p.enclose.antialias,             // 85
             u8::from(p.enclose.all_layers),  // 86
             u8::from(p.enclose.canvas_edge), // 87
+            p.enclose.mode as u8,            // 88
+            u8::from(p.enclose.ignore_exterior), // 89
         ];
-        debug_assert_eq!(out.len(), PREFERENCES_V52_BYTE_LEN);
+        debug_assert_eq!(out.len(), PREFERENCES_V53_BYTE_LEN);
         out
     }
 
-    /// 解码 `.rinconfig`（兼容 v1–v52，损坏或空文件返回默认值）。
+    /// 解码 `.rinconfig`（兼容 v1–v53，缺失字段保留默认值）。
     pub fn decode(bytes: &[u8]) -> Self {
         if bytes.is_empty() {
             return Self::default();
@@ -989,8 +1005,15 @@ impl AppPreferences {
                 antialias: bytes[85],
                 all_layers: bytes[86] != 0,
                 canvas_edge: bytes[87] != 0,
+                ..prefs.enclose
             };
             prefs.enclose.sanitize();
+        }
+        if version >= 53 && bytes.len() >= PREFERENCES_V53_BYTE_LEN {
+            if bytes[88] == EncloseMode::Cross as u8 {
+                prefs.enclose.mode = EncloseMode::Cross;
+            }
+            prefs.enclose.ignore_exterior = bytes[89] != 0;
         }
         // 通用扩展块
         if version >= 15 && bytes.len() >= 20 {
@@ -1471,14 +1494,14 @@ mod appearance_tuning_tests {
         assert_eq!(loaded.dark_tone, DarkThemeTone::SoftNeutral);
         assert!((loaded.dark_brightness - 0.84).abs() < 1e-9);
 
-        // v52 preserves the v51 prefix including the reserved byte at index 80.
+        // Preserve the v51 prefix including the reserved byte at index 80.
         let mut prefs = AppPreferences::default();
         assert!(prefs.selection_pen_pressure_enabled);
         assert!(prefs.brush_cursor_follows_pressure);
         assert!(!prefs.eyedropper_ignore_layer_effects);
         assert!(prefs.lasso_mask_enabled);
         let encoded_default = prefs.encode();
-        assert_eq!(encoded_default.len(), PREFERENCES_V52_BYTE_LEN);
+        assert_eq!(encoded_default.len(), PREFERENCES_V53_BYTE_LEN);
         let mut legacy_v51 = encoded_default[..PREFERENCES_V51_BYTE_LEN].to_vec();
         legacy_v51[0] = 51;
         assert_eq!(

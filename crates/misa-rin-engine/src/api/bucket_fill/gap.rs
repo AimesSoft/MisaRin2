@@ -1,6 +1,6 @@
-//! 用局部通道宽度做分水岭。窄通道沿原掩码向两侧归属，
-//! 不需要指定哪一边是画布外侧，也不会把整圈色块向内收缩。
-
+//! Predict the missing ink, then partition the original paper. Virtual seams
+//! redirect connectivity to one side without erasing pixels or painting lines.
+mod predict;
 use std::collections::VecDeque;
 
 const PEAK: u8 = 0;
@@ -8,22 +8,22 @@ const LEFT: u8 = 1;
 const RIGHT: u8 = 2;
 const UP: u8 = 3;
 const DOWN: u8 = 4;
-const BORDER: u8 = 5;
+const SEAM: u8 = 5;
 const FILLED: u8 = 8;
 
 pub(super) fn connected(mask: &mut [u8], width: usize, height: usize, seed: usize, gap: usize) {
     if mask.iter().all(|&v| v != 0) {
         return;
     }
-    let mut parent = partition(mask, width, height, gap, false);
-    visit(mask, width, &mut parent, [seed]);
+    let mut parent = partition(mask, width, height, gap, true);
+    visit(mask, width, &mut parent, [seed], |_| {});
     for (out, dir) in mask.iter_mut().zip(parent) {
         *out = u8::from(dir & FILLED != 0);
     }
 }
 
 /// The caller supplies all exits from the lasso, not a seed per colour island.
-/// A watershed is built just once, even for thousands of enclosed cells.
+/// A single map covers every cell, including nested ones.
 pub(super) fn enclosed(
     mask: &mut [u8],
     width: usize,
@@ -31,97 +31,79 @@ pub(super) fn enclosed(
     gap: usize,
     exits: impl IntoIterator<Item = usize>,
 ) {
-    let mut parent = if gap == 0 {
-        vec![PEAK; mask.len()]
-    } else {
-        partition(mask, width, height, gap, true)
-    };
-    visit(mask, width, &mut parent, exits);
+    let mut parent = open_partition(mask, width, height, gap);
+    visit(mask, width, &mut parent, exits, |_| {});
     for (out, dir) in mask.iter_mut().zip(parent) {
         *out = u8::from(*out != 0 && dir & FILLED == 0);
     }
 }
 
-fn partition(mask: &mut [u8], width: usize, height: usize, gap: usize, open: bool) -> Vec<u8> {
-    let limit = (gap + 1) as u8;
-    if open {
-        // The canvas edge can seal a shape, but must not form a narrow
-        // channel with a stroke running parallel to it. Continue ink that
-        // actually reaches the edge into the clearance calculation.
-        let pad = limit.div_ceil(2) as usize;
-        let stride = width + 2 * pad;
-        let mut extended = vec![0; stride * (height + 2 * pad)];
-        for (y, row) in extended.chunks_exact_mut(stride).enumerate() {
-            let start = y.saturating_sub(pad).min(height - 1) * width;
-            row[..pad].fill(mask[start]);
-            row[pad..pad + width].copy_from_slice(&mask[start..start + width]);
-            row[pad + width..].fill(mask[start + width - 1]);
-        }
-        clearance(&mut extended, stride, height + 2 * pad, limit);
-        for (row, source) in mask
-            .chunks_exact_mut(width)
-            .zip(extended.chunks_exact(stride).skip(pad))
-        {
-            row.copy_from_slice(&source[pad..pad + width]);
-        }
-    } else {
-        clearance(mask, width, height, limit);
-    }
-    let mut parent = vec![PEAK; mask.len()];
-    remove_diagonal_spikes(mask, width, &mut parent);
+pub(super) fn open_partition(mask: &[u8], width: usize, height: usize, gap: usize) -> Vec<u8> {
+    partition(mask, width, height, gap, false)
+}
 
-    // 能放下 gap + 1 像素方块的所有位置都等高。较窄处指向最宽的
-    // 邻居，保留局部最大值，从而让小于方块尺寸的独立区域也能填色。
-    for (i, &size) in mask.iter().enumerate() {
-        if size == 0 || size == limit {
-            continue;
+fn partition(
+    mask: &[u8],
+    width: usize,
+    height: usize,
+    gap: usize,
+    extend_to_edge: bool,
+) -> Vec<u8> {
+    let mut parent = vec![PEAK; mask.len()];
+    if gap == 0 || width < 2 || height < 2 {
+        return parent;
+    }
+    let mut seams = Vec::new();
+    predict::connect(mask, width, height, gap, extend_to_edge, |i| {
+        if parent[i] == PEAK && mask[i] != 0 {
+            parent[i] = SEAM;
+            seams.push(i);
         }
-        let mut best = size;
+    });
+
+    // A virtual wall still needs a colour. Give each seam pixel one ordinary
+    // neighbour, with a stable tie-break independent of which side is painted
+    // first. Propagate inwards across bends with no direct paper neighbour.
+    let mut queue = VecDeque::new();
+    for &i in &seams {
         neighbors(i, width, mask.len(), |j, dir, _| {
-            if mask[j] > best {
-                best = mask[j];
+            if parent[i] == SEAM && mask[j] != 0 && parent[j] == PEAK {
                 parent[i] = dir;
+                queue.push_back(i);
             }
         });
     }
-    if !open {
-        protect_border(mask, width, height, &mut parent);
-    }
-
-    // 只将等宽段的入口排队。两头同时向内推进，末端封闭的尖角
-    // 则全部归还给唯一的入口。
-    let mut queue = VecDeque::new();
-    for (i, &dir) in parent.iter().enumerate() {
-        if dir == PEAK || dir == BORDER {
-            continue;
-        }
-        let mut edge = false;
-        neighbors(i, width, mask.len(), |j, _, _| {
-            edge |= mask[j] == mask[i] && parent[j] == PEAK;
-        });
-        if edge {
-            queue.push_back(i);
-        }
-    }
     while let Some(i) = queue.pop_front() {
         neighbors(i, width, mask.len(), |j, _, back| {
-            if mask[j] == mask[i] && parent[j] == PEAK {
+            if parent[j] == SEAM {
                 parent[j] = back;
                 queue.push_back(j);
             }
         });
     }
-
+    for i in seams {
+        if parent[i] == SEAM {
+            parent[i] = PEAK;
+        }
+    }
     parent
 }
 
-fn visit(mask: &[u8], width: usize, parent: &mut [u8], seeds: impl IntoIterator<Item = usize>) {
+// Keep the visited flag between calls so a dragged stroke never traverses
+// an already selected region (or an excluded exterior) twice.
+pub(super) fn visit(
+    mask: &[u8],
+    width: usize,
+    parent: &mut [u8],
+    seeds: impl IntoIterator<Item = usize>,
+    mut hit: impl FnMut(usize),
+) {
     let mut queue = VecDeque::new();
     for mut root in seeds {
         if mask[root] == 0 {
             continue;
         }
-        // 从每个起点归属的峰出发，反向收集同一片区域。
+        // 从接缝沿唯一归属方向找到起点，再反向收集同一片区域。
         loop {
             root = match parent[root] {
                 LEFT => root - 1,
@@ -137,11 +119,12 @@ fn visit(mask: &[u8], width: usize, parent: &mut [u8], seeds: impl IntoIterator<
         }
     }
     while let Some(i) = queue.pop_front() {
+        hit(i);
         neighbors(i, width, mask.len(), |j, _, back| {
             if parent[j] == back {
                 parent[j] |= FILLED;
                 queue.push_back(j);
-            } else if parent[i] == FILLED && matches!(parent[j], PEAK | BORDER) && mask[j] != 0 {
+            } else if parent[i] == FILLED && parent[j] == PEAK && mask[j] != 0 {
                 parent[j] = FILLED;
                 queue.push_back(j);
             }
@@ -163,113 +146,6 @@ fn neighbors(i: usize, width: usize, len: usize, mut visit: impl FnMut(usize, u8
     }
     if i + width < len {
         visit(i + width, DOWN, UP);
-    }
-}
-
-/// 斜向细通道会在棋盘上出现一串只对角相接的局部峰值。
-/// 这些方块不能向四邻移动一步，以能移动的宽度计，避免切碎尖角。
-fn remove_diagonal_spikes(mask: &mut [u8], width: usize, scratch: &mut [u8]) {
-    let len = mask.len();
-    for (y, row) in mask.chunks_exact(width).enumerate() {
-        for (x, &v) in row.iter().enumerate() {
-            if v < 2 || (x > 0 && row[x - 1] >= v) || (x + 1 < width && row[x + 1] >= v) {
-                continue;
-            }
-            let i = y * width + x;
-            if (i >= width && mask[i - width] >= v) || (i + width < len && mask[i + width] >= v) {
-                continue;
-            }
-            let diagonal = |j| (x > 0 && mask[j - 1] >= v) || (x + 1 < width && mask[j + 1] >= v);
-            if (i >= width && diagonal(i - width)) || (i + width < len && diagonal(i + width)) {
-                neighbors(i, width, len, |j, _, _| {
-                    scratch[i] = scratch[i].max(mask[j])
-                });
-            }
-        }
-    }
-    for (size, lower) in mask.iter_mut().zip(scratch) {
-        if *lower != 0 {
-            *size = *lower;
-            *lower = 0;
-        }
-    }
-}
-
-/// 线稿距画布仅 1 px 时，紧贴整段画布边缘的狭窄区域仍然是外侧的
-/// 独立来源。若沿边能通往宽区，则继续参与正常的通道划分。
-fn protect_border(mask: &[u8], width: usize, height: usize, parent: &mut [u8]) {
-    if width < 2 || height < 2 {
-        return;
-    }
-    let mut protect = |start: usize, inner: usize, step: usize, len: usize| {
-        let mut from = 0;
-        let mut narrow = true;
-        let mut touches_wall = false;
-        for pos in 0..=len {
-            let i = start + step * pos;
-            if pos < len && mask[i] != 0 {
-                narrow &= mask[i] == 1 && matches!(parent[i], PEAK | BORDER);
-                touches_wall |= mask[inner + step * pos] == 0;
-                continue;
-            }
-            if narrow && touches_wall && pos - from >= 2 {
-                for c in from..pos {
-                    parent[start + c * step] = BORDER;
-                }
-            }
-            from = pos + 1;
-            narrow = true;
-            touches_wall = false;
-        }
-    };
-    protect(0, width, 1, width);
-    protect(mask.len() - width, mask.len() - 2 * width, 1, width);
-    protect(0, 1, width, height);
-    protect(width - 1, width - 2, width, height);
-}
-
-/// 两次棋盘距离变换给出每个像素为中心的最大奇数边长方块。
-/// 偶数边长的中心位于四个像素之间，取四个距离的最小值。
-/// 因此 1 px、2 px 缺口的判定不同，时间开销不随 gap 成倍增长。
-fn clearance(mask: &mut [u8], width: usize, height: usize, limit: u8) {
-    let cap = limit.div_ceil(2);
-    if cap > 1 {
-        for y in 1..height - 1 {
-            let mut left = mask[y * width];
-            for x in 1..width - 1 {
-                let i = y * width + x;
-                let t = i - width;
-                let nearest = mask[t - 1].min(mask[t]).min(mask[t + 1]).min(left);
-                left = if mask[i] != 0 {
-                    cap.min(nearest + 1)
-                } else {
-                    0
-                };
-                mask[i] = left;
-            }
-        }
-        for y in (1..height - 1).rev() {
-            let mut right = mask[y * width + width - 1];
-            for x in (1..width - 1).rev() {
-                let i = y * width + x;
-                let b = i + width;
-                let nearest = mask[b - 1].min(mask[b]).min(mask[b + 1]).min(right);
-                right = mask[i].min(nearest + 1);
-                mask[i] = right;
-            }
-        }
-    }
-    for y in 0..height {
-        for x in 0..width {
-            let i = y * width + x;
-            let d = mask[i];
-            if d != 0 {
-                let even = x + 1 < width
-                    && y + 1 < height
-                    && mask[i + 1].min(mask[i + width]).min(mask[i + width + 1]) >= d;
-                mask[i] = (2 * d - 1 + u8::from(even)).min(limit);
-            }
-        }
     }
 }
 

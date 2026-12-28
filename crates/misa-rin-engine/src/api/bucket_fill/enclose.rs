@@ -27,7 +27,7 @@ pub struct EncloseOptions {
 }
 
 impl EncloseOptions {
-    fn accepts(self, pixel: u32) -> bool {
+    pub fn accepts(self, pixel: u32) -> bool {
         let transparent = (pixel >> 24) as u8 <= self.tolerance;
         match self.target {
             EncloseTarget::WhiteOrTransparent => {
@@ -47,7 +47,7 @@ impl EncloseOptions {
 /// Never cover a lower layer's line when painting from above.
 pub fn enclose_fill_patch(
     width: usize,
-    mut pixels: Vec<u32>,
+    pixels: Vec<u32>,
     reference: Option<&[u32]>,
     scope: &[u8],
     color: u32,
@@ -81,23 +81,7 @@ pub fn enclose_fill_patch(
         neighbors(i, width, len, |j| adjacent |= scope[j] != 0);
         adjacent
     });
-    let mut exits = Vec::new();
-    // A real canvas edge can close clipped shapes. A stretch of blank
-    // paper connected to a corner still belongs to the background.
-    for (start, step, length) in [
-        (0, 1, width),
-        (len - width, 1, width),
-        (0, width, height),
-        (width - 1, width, height),
-    ] {
-        let line = (0..length).map(|k| start + step * k);
-        if options.canvas_edge {
-            exits.extend(line.clone().take_while(|&i| paper[i] != 0));
-            exits.extend(line.rev().take_while(|&i| paper[i] != 0));
-        } else {
-            exits.extend(line);
-        }
-    }
+    let exits = canvas_exits(&paper, width, options.canvas_edge);
     gap::enclosed(
         &mut mask,
         width,
@@ -135,6 +119,42 @@ pub fn enclose_fill_patch(
     if options.expand != 0 {
         resize(&mut mask, width, options.expand.clamp(-16, 16));
     }
+    paint_mask(width, pixels, mask, Some(scope), color, options, false)
+}
+
+pub(super) fn canvas_exits(paper: &[u8], width: usize, canvas_edge: bool) -> Vec<usize> {
+    let len = paper.len();
+    let height = len / width;
+    let mut exits = Vec::new();
+    // A real canvas edge can close clipped shapes. A stretch of blank
+    // paper connected to a corner still belongs to the background.
+    for (start, step, length) in [
+        (0, 1, width),
+        (len - width, 1, width),
+        (0, width, height),
+        (width - 1, width, height),
+    ] {
+        let line = (0..length).map(|k| start + step * k);
+        if canvas_edge {
+            exits.extend(line.clone().take_while(|&i| paper[i] != 0));
+            exits.extend(line.rev().take_while(|&i| paper[i] != 0));
+        } else {
+            exits.extend(line);
+        }
+    }
+    exits
+}
+
+pub(super) fn paint_mask(
+    width: usize,
+    mut pixels: Vec<u32>,
+    mut mask: Vec<u8>,
+    scope: Option<&[u8]>,
+    color: u32,
+    options: EncloseOptions,
+    replace_flat: bool,
+) -> FloodFillPatch {
+    let height = pixels.len() / width;
     // A composite can contain ink above a blank layer. Only the actual
     // destination determines whether an antialiased stroke needs its old
     // backing replaced. Reuse the bucket's ramp tracing on that layer.
@@ -143,7 +163,10 @@ pub fn enclose_fill_patch(
     let mut has_ink = false;
     for (i, m) in mask.iter_mut().enumerate() {
         let px = pixels[i];
-        if *m != 0 && scope[i] != 0 && (px >> 24 == 0 || options.accepts(px)) {
+        if *m != 0
+            && scope.is_none_or(|s| s[i] != 0)
+            && (replace_flat || px >> 24 == 0 || options.accepts(px))
+        {
             *m = INTERIOR;
             white |= px >> 24 == 255;
             transparent |= px >> 24 == 0;
@@ -152,13 +175,13 @@ pub fn enclose_fill_patch(
             has_ink |= px != 0 && px != u32::MAX;
         }
     }
-    if has_ink && options.expand >= 0 {
+    if !replace_flat && has_ink && options.expand >= 0 {
         let guides = Guides {
             colors: &[],
             pixels: &pixels,
             samples: &pixels,
             start: 0,
-            selection: Some(scope),
+            selection: scope,
         };
         for (needed, base) in [(transparent, 0), (white, u32::MAX)] {
             if needed {
@@ -166,7 +189,7 @@ pub fn enclose_fill_patch(
                     width,
                     height,
                     samples: &pixels,
-                    selection: Some(scope),
+                    selection: scope,
                     base,
                     tolerance: options.tolerance,
                 }
@@ -207,7 +230,7 @@ pub fn enclose_fill_patch(
 
 // Assign ink to the closest side. A dividing line between two interior
 // regions belongs entirely to the flat. A contour stops at its centre.
-fn back_ink(mask: &mut [u8], paper: &[u8], width: usize) {
+pub(super) fn back_ink(mask: &mut [u8], paper: &[u8], width: usize) {
     let mut queue = VecDeque::new();
     for (i, &passable) in paper.iter().enumerate() {
         if passable == 0 && has_neighbor(paper, width, i, 1) {
@@ -238,7 +261,7 @@ fn back_ink(mask: &mut [u8], paper: &[u8], width: usize) {
 
 // Propagate only the contour. Negative offsets run the same operation
 // in the complement, so shrinkage does not cut off the canvas border.
-fn resize(mask: &mut [u8], width: usize, amount: i8) {
+pub(super) fn resize(mask: &mut [u8], width: usize, amount: i8) {
     let source = u8::from(amount > 0);
     let mut queue = VecDeque::new();
     for i in 0..mask.len() {

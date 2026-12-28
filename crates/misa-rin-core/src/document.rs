@@ -1555,6 +1555,8 @@ pub struct ActiveStrokeSession {
     pub drag_origin: Point2,
     pub rotate_anchor_angle: Option<f64>,
     pub selection_additive_drag: bool,
+    pub(crate) enclose_settings: Option<misa_rin_formats::preferences::EncloseFillPreferences>,
+    pub(crate) cross_fill: Option<Box<misa_rin_engine::api::bucket_fill::CrossFill>>,
     pub selection_pen_erase: bool,
     pub polygon_points: Vec<Point2>,
     pub layer_drag_backup: Option<Arc<Vec<u32>>>,
@@ -1640,6 +1642,7 @@ pub struct LiveDocument {
     pub tile_undo_recorder: Option<StrokeTileRecorder>,
     brush_preview: Option<BrushPreview>,
     selection_brush: Option<SelectionBrush>,
+    pub(crate) cross_fill_cache: misa_rin_engine::api::bucket_fill::CrossFillCache,
     shared_brush: Option<SharedBrush>,
     #[cfg(not(target_family = "wasm"))]
     pending_copy: std::sync::Weak<BrushCopy>,
@@ -1796,6 +1799,7 @@ impl LiveDocument {
             tile_undo_recorder: None,
             brush_preview: None,
             selection_brush: None,
+            cross_fill_cache: Default::default(),
             shared_brush: None,
             #[cfg(not(target_family = "wasm"))]
             pending_copy: std::sync::Weak::new(),
@@ -1977,6 +1981,7 @@ impl LiveDocument {
             tile_undo_recorder: None,
             brush_preview: None,
             selection_brush: None,
+            cross_fill_cache: Default::default(),
             shared_brush: None,
             #[cfg(not(target_family = "wasm"))]
             pending_copy: std::sync::Weak::new(),
@@ -4718,6 +4723,7 @@ impl LiveDocument {
     fn prepared_visible_nodes_from<'a>(
         layers: &'a [LiveLayer],
         selected_layer_id: &str,
+        skip_selected: bool,
         active_text_preview: &'a Option<ActiveTextPreview>,
         layer_adjust_preview: &'a Option<LayerAdjustPreview>,
         width: u32,
@@ -4733,6 +4739,7 @@ impl LiveDocument {
             layers: &'a [LiveLayer],
             parent_id: Option<&str>,
             selected_layer_id: &str,
+            skip_selected: bool,
             active_text_preview: &'a Option<ActiveTextPreview>,
             new_text_preview: Option<&'a ActiveTextPreview>,
             inserted_new_text: &mut bool,
@@ -4743,7 +4750,9 @@ impl LiveDocument {
         ) -> Vec<PreparedNode<'a>> {
             let mut out = Vec::new();
             for l in layers {
-                if l.parent_id.as_deref() != parent_id {
+                if l.parent_id.as_deref() != parent_id
+                    || (skip_selected && l.id == selected_layer_id)
+                {
                     continue;
                 }
                 if l.visible {
@@ -4752,6 +4761,7 @@ impl LiveDocument {
                             layers,
                             Some(l.id.as_str()),
                             selected_layer_id,
+                            skip_selected,
                             active_text_preview,
                             new_text_preview,
                             inserted_new_text,
@@ -4806,6 +4816,7 @@ impl LiveDocument {
             layers,
             None,
             selected_layer_id,
+            skip_selected,
             active_text_preview,
             new_text_preview,
             &mut inserted_new_text,
@@ -4835,6 +4846,7 @@ impl LiveDocument {
         Self::prepared_visible_nodes_from(
             &self.layers,
             &self.selected_layer_id,
+            false,
             &self.active_text_preview,
             &self.layer_adjust_preview,
             self.width,
@@ -5401,6 +5413,7 @@ impl LiveDocument {
                 let nodes = Self::prepared_visible_nodes_from(
                     &self.layers,
                     &self.selected_layer_id,
+                    false,
                     &self.active_text_preview,
                     &self.layer_adjust_preview,
                     self.width,

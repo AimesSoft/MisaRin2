@@ -4148,10 +4148,10 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
             }
 
             // 9. Tool-aware cursor overlay (uses local hover position so pure hover skips JSON parsing)
-            val cursorCenter = hoverViewPos.takeUnless { ov.cursorResizing } ?: if (ov.cursorVisible) {
+            val cursorCenter = if (ov.cursorResizing) {
                 holder.canvasToView(ov.cursorX, ov.cursorY, size, rulerPx)
             } else {
-                null
+                hoverViewPos
             }
             if (cursorCenter != null && !spacePressed) {
                 if (ov.cursorKind == "brush") {
@@ -4309,10 +4309,10 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
             }
 
             // 1px bright white real-time hover/active cursor hairlines
-            val indicatorPt = hoverViewPos ?: if (ov.cursorVisible) {
+            val indicatorPt = if (ov.cursorResizing) {
                 holder.canvasToView(ov.cursorX, ov.cursorY, size, rulerPx)
             } else {
-                null
+                hoverViewPos
             }
             if (indicatorPt != null) {
                 if (indicatorPt.x in rulerPx..size.width) {

@@ -2698,7 +2698,7 @@ private final class CanvasCursorLayerController {
     func sync(renderer: CanvasSurfaceRenderer, viewSize: CGSize) {
         let r = CanvasSurfaceRenderer.rulerThickness
         let indicatorPt: CGPoint? = renderer.hoverViewPoint ?? renderer.overlay.flatMap { ov in
-            ov.cursor.visible
+            ov.cursor.resizing == true
                 ? renderer.canvasToView(CGPoint(x: ov.cursor.x, y: ov.cursor.y), viewSize: viewSize)
                 : nil
         }
@@ -2715,13 +2715,13 @@ private final class CanvasCursorLayerController {
             let kind = ov.cursor_kind ?? ov.cursor.kind ?? "brush"
             if kind == "brush" || kind == "crosshair" || kind == "eyedropper" || kind == "bucket" || kind == "wand" {
                 let center: CGPoint?
-                if ov.cursor.resizing != true, let hoverPt = renderer.hoverViewPoint {
-                    center = hoverPt
-                } else if ov.cursor.visible {
+                if ov.cursor.resizing == true {
                     center = renderer.canvasToView(
                         CGPoint(x: ov.cursor.x, y: ov.cursor.y),
                         viewSize: viewSize
                     )
+                } else if let hoverPt = renderer.hoverViewPoint {
+                    center = hoverPt
                 } else {
                     center = nil
                 }
@@ -4289,7 +4289,7 @@ private final class CanvasSurfaceRenderer {
         let r = Self.rulerThickness
         guard viewSize.width > r && viewSize.height > r else { return }
         let indicatorPt: CGPoint? = hoverViewPoint ?? overlay.flatMap { ov in
-            ov.cursor.visible
+            ov.cursor.resizing == true
                 ? canvasToView(CGPoint(x: ov.cursor.x, y: ov.cursor.y), viewSize: viewSize)
                 : nil
         }
@@ -5567,13 +5567,13 @@ private final class CanvasSurfaceRenderer {
             return
         }
         let center: CGPoint
-        if overlay.cursor.resizing != true, let hoverPt = hoverViewPoint {
-            center = hoverPt
-        } else if overlay.cursor.visible {
+        if overlay.cursor.resizing == true {
             center = canvasToView(
                 CGPoint(x: overlay.cursor.x, y: overlay.cursor.y),
                 viewSize: viewSize
             )
+        } else if let hoverPt = hoverViewPoint {
+            center = hoverPt
         } else {
             return
         }
@@ -8427,8 +8427,16 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
             lifecycleObservers.append(
                 center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                     MainActor.assumeIsolated {
-                        self?.cancelPendingDirectTouch()
-                        self?.frameClockPaused = true
+                        guard let self else { return }
+                        self.cancelPendingDirectTouch()
+                        self.frameClockPaused = true
+                        self.clearHoverState(
+                            notifyCore: self.activeStrokeTouch == nil
+                                && self.activeToolTouch == nil
+                                && !self.toolPanning
+                                && !self.toolRotating,
+                            resumeClock: false
+                        )
                         misarin_bridge_reset_frame_clock()
                     }
                 }
@@ -8461,7 +8469,7 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
             detachOuterUiTouchBlocker()
         }
         if newWindow == nil {
-            isPencilHoverActive = false
+            clearHoverState(notifyCore: true, resumeClock: false)
             uiTouchGuardCooldownUntil = 0.0
             cancelPendingDirectTouch()
             resetSingleFingerTapTracking(clearHistory: true)
@@ -8480,7 +8488,7 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
             requestRedraw(metal: true, overlay: true, ruler: true, cursor: true)
         } else {
             detachOuterUiTouchBlocker()
-            isPencilHoverActive = false
+            clearHoverState(notifyCore: true, resumeClock: false)
             uiTouchGuardCooldownUntil = 0.0
             cancelPendingDirectTouch()
             resetSingleFingerTapTracking(clearHistory: true)
@@ -9041,6 +9049,46 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
         return (tiltX, tiltY, barrelRotationDeg, hoverZ, altitudeDeg, azimuthDeg)
     }
 
+    private func sendHoverCancelToCore(
+        deviceType: UInt32 = BridgeDeviceType.stylus,
+        timestampMs: Double = CACurrentMediaTime() * 1000.0
+    ) {
+        _ = misarin_bridge_pointer_event_pencil(
+            BridgePointerKind.cancel,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            90.0,
+            0.0,
+            deviceType,
+            0,
+            timestampMs
+        )
+        pendingBridgeSync = true
+    }
+
+    private func clearHoverState(notifyCore: Bool, resumeClock: Bool = true) {
+        isPencilHoverActive = false
+        renderer.hoverViewPoint = nil
+        if renderer.hasMetalBackend {
+            cursorController.sync(renderer: renderer, viewSize: bounds.size)
+        }
+        if notifyCore {
+            sendHoverCancelToCore()
+        }
+        if !renderer.hasMetalBackend {
+            if resumeClock {
+                requestRedraw(metal: false, overlay: false, ruler: false, cursor: true)
+            }
+        } else if notifyCore && resumeClock {
+            resumeDisplayLink()
+        }
+    }
+
     @objc private func handleHover(_ recognizer: UIHoverGestureRecognizer) {
         switch recognizer.state {
         case .began, .changed:
@@ -9080,35 +9128,13 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
                 requestRedraw(metal: false, overlay: false, ruler: false, cursor: true)
             }
         case .ended, .cancelled:
-            isPencilHoverActive = false
             uiTouchGuardCooldownUntil = CACurrentMediaTime() + Self.uiTouchGuardCooldownDuration
-            renderer.hoverViewPoint = nil
-            if renderer.hasMetalBackend {
-                cursorController.sync(renderer: renderer, viewSize: bounds.size)
-            }
-            if activeStrokeTouch == nil && activeToolTouch == nil && !toolPanning && !toolRotating {
-                _ = misarin_bridge_pointer_event_pencil(
-                    BridgePointerKind.cancel,
-                    0.0,
-                    0.0,
-                    0.0,
-                    0.0,
-                    0.0,
-                    0.0,
-                    0.0,
-                    90.0,
-                    0.0,
-                    BridgeDeviceType.stylus,
-                    0,
-                    CACurrentMediaTime() * 1000.0
-                )
-                pendingBridgeSync = true
-            }
-            if !renderer.hasMetalBackend {
-                requestRedraw(metal: false, overlay: false, ruler: false, cursor: true)
-            } else {
-                resumeDisplayLink()
-            }
+            clearHoverState(
+                notifyCore: activeStrokeTouch == nil
+                    && activeToolTouch == nil
+                    && !toolPanning
+                    && !toolRotating
+            )
         default:
             break
         }
@@ -9584,6 +9610,14 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
                 toolRotating = false
                 renderer.suppressCursorOverlay = false
             }
+            if renderer.hoverViewPoint != nil {
+                renderer.hoverViewPoint = nil
+                if renderer.hasMetalBackend {
+                    cursorController.sync(renderer: renderer, viewSize: bounds.size)
+                } else {
+                    requestRedraw(metal: false, overlay: false, ruler: false, cursor: true)
+                }
+            }
             if !isMultiTouchGestureActive {
                 isMultiTouchGestureActive = true
                 multiTouchStartTime = touchBeganNow
@@ -9911,11 +9945,15 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
         }
 
         if let toolTouch = activeToolTouch, touches.contains(toolTouch) {
+            let endedToolType = toolTouch.type
             activeToolTouch = nil
             uiTouchGuardCooldownUntil = CACurrentMediaTime() + Self.uiTouchGuardCooldownDuration
             toolPanning = false
             toolRotating = false
             renderer.suppressCursorOverlay = false
+            if endedToolType == .pencil && !isPencilHoverActive {
+                sendHoverCancelToCore(deviceType: BridgeDeviceType.stylus, timestampMs: toolTouch.timestamp * 1000.0)
+            }
             pendingGestureEndFlush = true
             cursorNeedsSync = true
             resumeDisplayLink()
@@ -9956,12 +9994,13 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
                         syncTextEditingStateFromOverlay()
                     }
                     pendingBridgeSync = true
-                    requestRedraw(metal: true, overlay: false, ruler: false, cursor: false)
+                    requestRedraw(metal: true, overlay: false, ruler: false, cursor: !renderer.hasMetalBackend)
                 }
             }
         }
 
         if let stroke = activeStrokeTouch, touches.contains(stroke) {
+            let endedTouchType = stroke.type
             if shouldTriggerSingleFingerDoubleTapUndo {
                 // Cancel Tap 2's in-progress stroke in-place so the core rolls back pixels without pushing undo.
                 dispatchTouchSample(stroke, kind: BridgePointerKind.cancel, event: event)
@@ -9973,6 +10012,12 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
                     dispatchTouchSample(sample, kind: BridgePointerKind.move, event: event)
                 }
                 dispatchTouchSample(samples.last ?? stroke, kind: BridgePointerKind.up, event: event)
+            }
+            if !shouldTriggerSingleFingerDoubleTapUndo
+                && endedTouchType == .pencil
+                && !isPencilHoverActive
+            {
+                sendHoverCancelToCore(deviceType: BridgeDeviceType.stylus, timestampMs: stroke.timestamp * 1000.0)
             }
             activeStrokeTouch = nil
             uiTouchGuardCooldownUntil = CACurrentMediaTime() + Self.uiTouchGuardCooldownDuration
@@ -9986,7 +10031,7 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
                 syncTextEditingStateFromOverlay()
             }
             pendingBridgeSync = true
-            requestRedraw(metal: true, overlay: false, ruler: false, cursor: false)
+            requestRedraw(metal: true, overlay: false, ruler: false, cursor: !renderer.hasMetalBackend)
         }
 
         if recordAsTap1Candidate {
@@ -10105,11 +10150,15 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
         }
         resetSingleFingerTapTracking(clearHistory: true)
         if let toolTouch = activeToolTouch, touches.contains(toolTouch) {
+            let cancelledToolType = toolTouch.type
             activeToolTouch = nil
             uiTouchGuardCooldownUntil = CACurrentMediaTime() + Self.uiTouchGuardCooldownDuration
             toolPanning = false
             toolRotating = false
             renderer.suppressCursorOverlay = false
+            if cancelledToolType == .pencil && !isPencilHoverActive {
+                sendHoverCancelToCore(deviceType: BridgeDeviceType.stylus, timestampMs: toolTouch.timestamp * 1000.0)
+            }
             pendingGestureEndFlush = true
             cursorNeedsSync = true
             resumeDisplayLink()
@@ -10119,6 +10168,7 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
                misarin_bridge_is_freehand_stroke_active() != 0,
                let lastPt = lastStrokeCanvasPoint {
                 renderer.hoverViewPoint = nil
+                let deviceType = lastStrokeDeviceType
                 _ = misarin_bridge_pointer_event_pencil(
                     BridgePointerKind.up,
                     Double(lastPt.x),
@@ -10130,10 +10180,13 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
                     0.0,
                     90.0,
                     0.0,
-                    lastStrokeDeviceType,
+                    deviceType,
                     0,
                     stroke.timestamp * 1000.0
                 )
+                if !isPencilHoverActive {
+                    sendHoverCancelToCore(deviceType: deviceType, timestampMs: stroke.timestamp * 1000.0)
+                }
                 lastStrokeCanvasPoint = nil
                 lastStrokeEstimationUpdateIndex = nil
             } else {

@@ -931,12 +931,12 @@ pub fn dispatch_pointer_event_pencil(
     if viewport_changed {
         bump_viewport_revision();
     }
+    if overlay_changed {
+        bump_overlay_revision();
+    }
     if changed {
         if pixel_changed || overlay_changed || !viewport_changed {
             bump_revision();
-        }
-        if overlay_changed {
-            bump_overlay_revision();
         }
         if should_wake_ui {
             // The native canvas consumes pixel revisions directly. Defer only

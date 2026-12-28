@@ -9203,7 +9203,9 @@ impl CoreState {
         } else {
             tilt_to_altitude_azimuth(tilt_x, tilt_y)
         };
-        let eff_hover_z = if kind == POINTER_CANCEL {
+        let clears_hover =
+            kind == POINTER_CANCEL || (kind == POINTER_UP && device_type == DEVICE_TOUCH);
+        let eff_hover_z = if clears_hover {
             0.0
         } else if hover_z.is_finite() {
             hover_z.clamp(0.0, 1.0)
@@ -9228,7 +9230,7 @@ impl CoreState {
 
         self.hover_x = x;
         self.hover_y = y;
-        self.hover_active = kind != POINTER_CANCEL;
+        self.hover_active = !clears_hover;
         if kind == POINTER_HOVER
             && matches!(
                 device_type,
@@ -9241,7 +9243,7 @@ impl CoreState {
         } else {
             self.live_hover_cursor = None;
         }
-        if kind == POINTER_CANCEL {
+        if clears_hover {
             self.hover_z = 0.0;
         } else {
             self.hover_z = eff_hover_z;
@@ -9856,14 +9858,16 @@ impl CoreState {
             );
         }
 
-        let hover_cancel_cleared = kind == POINTER_CANCEL
+        let hover_cleared = (prev_hover_active && !self.hover_active)
+            || (kind == POINTER_CANCEL && prev_hover_z > 1e-4);
+        if hover_cleared {
+            self.active_doc_mut().mark_overlay_changed();
+        }
+        let stylus_hover_cancel_cleared = kind == POINTER_CANCEL
             && (prev_hover_z > 1e-4
                 || (matches!(device_type, DEVICE_STYLUS | DEVICE_STYLUS_ERASER)
                     && prev_hover_active));
-        if hover_cancel_cleared {
-            self.active_doc_mut().mark_overlay_changed();
-        }
-        let changed = changed || contact_changed || hover_cancel_cleared;
+        let changed = changed || contact_changed || stylus_hover_cancel_cleared;
         if kind == POINTER_UP {
             if changed && had_active_stroke_before_up {
                 self.actions.finish_stroke_capture(Some(Point2::new(x, y)));
@@ -9972,7 +9976,7 @@ impl CoreState {
         let overlay_changed = if is_pure_paint_tool || is_viewport_tool {
             doc_overlay_bumped
         } else {
-            changed && (kind != POINTER_MOVE || is_overlay_tool || doc_overlay_bumped)
+            doc_overlay_bumped || (changed && (kind != POINTER_MOVE || is_overlay_tool))
         };
         if should_wake_ui {
             self.bridge_mutated = true;
@@ -25721,6 +25725,135 @@ mod touch_cancel_and_commit_tests {
             assert!(!touch_evt(&mut core, POINTER_DOWN, 20.0, 20.0, 0, 90.0));
             assert!(touch_evt(&mut core, POINTER_UP, 20.0, 20.0, 0, 100.0));
             assert!(core.text_layer_guard.is_some());
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn touch_up_and_non_stylus_cancel_clear_hover_active_and_bump_overlay() {
+        let (engine, dir) = make_test_engine("touch-hover-clear", 96, 96, 0xFFFF_FFFF);
+        {
+            let shared = engine.shared_core();
+            let mut core = shared.lock().unwrap();
+            core.active_tool = CanvasTool::Pen;
+            core.prefs.pen_stroke_width = 16.0;
+
+            // Finger touch DOWN enables active cursor while touching, then UP immediately clears
+            // hover_active and marks overlay changed so stale canvas-space cursors cannot linger.
+            assert!(!core.hover_active);
+            let (_, _, _) = core.handle_pointer_event_detailed_pencil(
+                POINTER_DOWN,
+                24.0,
+                28.0,
+                1.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                90.0,
+                0.0,
+                DEVICE_TOUCH,
+                0,
+                10.0,
+            );
+            assert!(core.hover_active);
+            let ov_before_up = core.active_doc().overlay_revision;
+            let (_, _, overlay_changed_up) = core.handle_pointer_event_detailed_pencil(
+                POINTER_UP,
+                28.0,
+                30.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                90.0,
+                0.0,
+                DEVICE_TOUCH,
+                0,
+                20.0,
+            );
+            assert!(!core.hover_active);
+            assert!(overlay_changed_up);
+            assert!(core.active_doc().overlay_revision > ov_before_up);
+            let overlay: serde_json::Value =
+                serde_json::from_str(&core.build_overlay_json()).unwrap();
+            assert_eq!(overlay["cursor"]["visible"], false);
+
+            // Touch CANCEL (e.g. second finger starting pinch-zoom) also clears hover_active and
+            // bumps overlay_revision even when the cancelled touch did not mutate pixels.
+            let _ = core.handle_pointer_event_detailed_pencil(
+                POINTER_DOWN,
+                32.0,
+                32.0,
+                1.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                90.0,
+                0.0,
+                DEVICE_TOUCH,
+                0,
+                30.0,
+            );
+            assert!(core.hover_active);
+            let ov_before_cancel = core.active_doc().overlay_revision;
+            let (_, _, overlay_changed_cancel) = core.handle_pointer_event_detailed_pencil(
+                POINTER_CANCEL,
+                32.0,
+                32.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                90.0,
+                0.0,
+                DEVICE_TOUCH,
+                0,
+                40.0,
+            );
+            assert!(!core.hover_active);
+            assert!(overlay_changed_cancel);
+            assert!(core.active_doc().overlay_revision > ov_before_cancel);
+
+            // Mouse exit (POINTER_CANCEL with DEVICE_MOUSE) clears hover_active and bumps overlay.
+            let _ = core.handle_pointer_event_detailed_pencil(
+                POINTER_HOVER,
+                40.0,
+                40.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                90.0,
+                0.0,
+                DEVICE_MOUSE,
+                0,
+                50.0,
+            );
+            assert!(core.hover_active);
+            let ov_before_mouse_cancel = core.active_doc().overlay_revision;
+            let (_, _, overlay_changed_mouse_cancel) = core.handle_pointer_event_detailed_pencil(
+                POINTER_CANCEL,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                90.0,
+                0.0,
+                DEVICE_MOUSE,
+                0,
+                60.0,
+            );
+            assert!(!core.hover_active);
+            assert!(overlay_changed_mouse_cancel);
+            assert!(core.active_doc().overlay_revision > ov_before_mouse_cancel);
         }
         let _ = std::fs::remove_dir_all(dir);
     }

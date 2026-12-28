@@ -11626,7 +11626,7 @@ impl misarin::Commands for MisaRinEngine {
                     actions,
                 });
             }
-            crate::core_state::open_desktop_floating_card_window(&cid);
+            crate::core_state::open_floating_card_window(&cid);
             Ok(())
         })
     }
@@ -11709,7 +11709,7 @@ impl misarin::Commands for MisaRinEngine {
                 .map(|c| c.plugin_id.clone())
             else {
                 if action_id == "close" {
-                    crate::core_state::close_desktop_floating_card_window(&card_id);
+                    crate::core_state::close_floating_card_window(&card_id);
                     return Ok(());
                 }
                 return Err(CommandError::new("not_found", "未找到悬浮卡片"));
@@ -11731,7 +11731,7 @@ impl misarin::Commands for MisaRinEngine {
                 if core.floating_cards.iter().any(|c| c.id == card_id) {
                     core.close_floating_card(&card_id);
                 } else {
-                    crate::core_state::close_desktop_floating_card_window(&card_id);
+                    crate::core_state::close_floating_card_window(&card_id);
                 }
                 return Ok(());
             }
@@ -15530,7 +15530,7 @@ fn dispatch_plugin_cli_on_core(
             } else {
                 core.floating_cards.push(card);
             }
-            crate::core_state::open_desktop_floating_card_window(&cid);
+            crate::core_state::open_floating_card_window(&cid);
             Ok(json!({ "ok": true, "card_id": cid }))
         }
         "misarin.plugin_close_floating_card" => {

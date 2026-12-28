@@ -2545,11 +2545,6 @@ impl PluginManager {
             has_menu_view: has_slot("view"),
             has_menu_workspace: has_slot("workspace"),
             has_menu_window: has_slot("window"),
-            use_in_canvas_floating_cards: cfg!(any(
-                target_os = "ios",
-                target_os = "android",
-                target_arch = "wasm32"
-            )),
             enabled_menus,
             has_installed_plugins,
             has_store_items,

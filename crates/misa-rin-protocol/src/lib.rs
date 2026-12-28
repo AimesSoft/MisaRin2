@@ -3558,7 +3558,6 @@ pub mod misarin {
         pub has_menu_view: bool,
         pub has_menu_workspace: bool,
         pub has_menu_window: bool,
-        pub use_in_canvas_floating_cards: bool,
         pub floating_cards: Vec<FloatingCardState>,
         pub active_modal: PluginModalState,
         #[content]

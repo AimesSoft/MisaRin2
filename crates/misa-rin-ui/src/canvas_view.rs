@@ -4,7 +4,6 @@
 
 use crate::color_range_panel::{color_range_floating_panel, color_range_floating_panel_props};
 use crate::dialogs::{filter_params_controls, filter_params_controls_props};
-use crate::plugin_ui::{plugin_floating_cards_overlay, plugin_floating_cards_overlay_props};
 use crate::scene3d_ui::{scene3d_overlay_bar, scene3d_overlay_bar_props};
 use crate::state::StudioDraft;
 use crate::touch_canvas_bar::{touch_canvas_action_bar, touch_canvas_action_bar_props};
@@ -256,14 +255,7 @@ pub fn canvas_stage(app: misarin::Client, #[session] draft: StudioDraft) -> impl
             // 5.5 Touch-mode top-left floating quick-action bar (keyboard-dependent desktop ops)
             touch_canvas_action_bar(app: app)
 
-            // 6. Touch/mobile/Web fallback: canvas-embedded draggable external plugin floating cards
-            // (Desktop platforms host floating cards in multi-instance borderless OS utility windows,
-            // even on desktops with pen tablets or touchscreens where `window.touch` is true.)
-            if app.plugins.use_in_canvas_floating_cards {
-                plugin_floating_cards_overlay(app: app)
-            }
-
-            // 7. Direction A: Cursor-adjacent frozen Darkroom Split-Cell text-layer guard HUD
+            // 6. Direction A: Cursor-adjacent frozen Darkroom Split-Cell text-layer guard HUD
             text_layer_guard_hud(app: app)
         }
     }

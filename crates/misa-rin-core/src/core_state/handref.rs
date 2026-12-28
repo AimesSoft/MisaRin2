@@ -23,7 +23,7 @@ use misa_rin_protocol::misarin::{
 
 use super::{
     CoreState, create_reference_card, encode_png_rgba, file_io, make_layer_from_rgba, mem_images,
-    open_desktop_floating_card_window,
+    open_floating_card_window,
 };
 #[cfg(not(target_family = "wasm"))]
 use crate::handref_host::HandRefRenderScene;
@@ -471,7 +471,7 @@ impl CoreState {
 
         self.handref_state.active_card_id = card_id.clone();
         self.render_handref_card_now(&card_id);
-        open_desktop_floating_card_window(&card_id);
+        open_floating_card_window(&card_id);
         Ok(card_id)
     }
 

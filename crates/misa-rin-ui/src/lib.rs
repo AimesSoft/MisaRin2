@@ -691,11 +691,6 @@ style! {
     }
 
     // --- External Plugins: floating 3D cards & plugin manager cards ---
-    Stack.floating_card_shell {
-        background: surface.raised,
-        border: control.border,
-        corner: 4,
-    }
     Stack.floating_card_header {
         background: surface.panel,
         corner: 0,

@@ -1,7 +1,7 @@
 //! External Plugin UI layer & shared 3D interactive host components:
-//! - `viewport_3d_host`: cross-platform 5-backend interactive 3D viewport (`NativeView(id: viewport_3d)`)
-//! - `floating_drag_bar_host`: jitter-free 2D card drag handle (`NativeView(id: floating_drag_bar)`)
-//! - `plugin_floating_cards_overlay`: canvas-embedded multi-instance draggable floating cards
+//! - `viewport_3d_host`: cross-platform interactive 3D viewport (`NativeView(id: viewport_3d)`)
+//! - `floating_3d_window_body`: unified multi-instance borderless utility floating window body
+//!   (`Window(id: floating_3d_window, role: utility, chrome: borderless, multi: true)`)
 //! - `plugin_manager_modal`: install / enable / disable / uninstall / quick-launch plugins
 //! - `plugin_generic_modal`: declarative modal UI driven by third-party external JS plugins
 //! - `bedrock_actions_modal`: 1:1 MisaRin1 split pose & animation browser with live 3D preview
@@ -67,52 +67,6 @@ pub fn viewport_3d_host(
                         "ko" => "3D 미리보기"
                     },
                 )
-            }
-        }
-    }
-}
-
-/// Shared floating card header drag handle backed by all 5 platform-native `floating_drag_bar` views.
-#[component]
-pub fn floating_drag_bar_host(
-    app: misarin::Client,
-    target_card_id: String,
-    #[content] card_title: String,
-) -> impl View {
-    ui! {
-        NativeView(
-            id: floating_drag_bar,
-            label: tr! {
-                "zh-Hans" => "悬浮卡片拖拽栏",
-                "zh-Hant" => "懸浮卡片拖曳列",
-                "en" => "Floating Card Drag Bar",
-                "ja" => "フローティングカードドラッグバー",
-                "ko" => "플로팅 카드 드래그 바"
-            },
-            swiftui: "native/floating_drag_bar.swiftui.swift",
-            winui3: "native/floating_drag_bar.winui3.cpp",
-            compose: "native/floating_drag_bar.compose.kt",
-            gtk: "native/floating_drag_bar.gtk.rs",
-            gpui: "native/floating_drag_bar.gpui.rs",
-            qt: "native/floating_drag_bar.qt.cpp",
-            web: "native/floating_drag_bar.web.js",
-        ) {
-            NativeValue(name: card_id, value: target_card_id)
-            NativeValue(name: title, value: card_title)
-
-            NativeAction(
-                id: focus_card,
-                label: tr! {
-                    "zh-Hans" => "置顶卡片",
-                    "zh-Hant" => "置頂卡片",
-                    "en" => "Focus Card",
-                    "ja" => "前面へ移動",
-                    "ko" => "앞으로 가져오기"
-                },
-            ) => app.plugin_focus_floating_card(target_card_id)
-
-            Fallback {
-                Text(content: card_title, style: caption, bold: true, lines: 1)
             }
         }
     }
@@ -519,112 +473,6 @@ pub fn floating_3d_window_body(
                                         height: 20,
                                         variant: sharp_micro,
                                     ) => app.plugin_set_floating_card_zoom(card.id, 1.0)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// Canvas-embedded multi-instance draggable floating plugin cards overlay (1:1 MisaRin1 parity).
-/// Mounted inside `canvas_stage`'s top-level `Stack` above the drawing canvas surface.
-#[component]
-pub fn plugin_floating_cards_overlay(app: misarin::Client) -> impl View {
-    ui! {
-        Stack {
-            ForEach(items: app.plugins.floating_cards, key: id) |card| {
-                Positioned(x: card.x, y: card.y, width: card.width, height: card.height) {
-                    Stack(variant: floating_card_shell) {
-                        Column(gap: 0) {
-                            // 32px draggable header bar + compact right-aligned action buttons
-                            Stack(variant: floating_card_header, height: 32) {
-                                Row(gap: 2, padding_x: 4, padding_y: 0, height: 32, align: center) {
-                                    floating_drag_bar_host(
-                                        app: app,
-                                        target_card_id: card.id,
-                                        card_title: card.title,
-                                    )
-                                    ForEach(items: card.actions, key: id) |act| {
-                                        floating_card_action_button(
-                                            app: app,
-                                            card_id: card.id,
-                                            act_id: act.id,
-                                            act_label: act.label,
-                                            act_active: act.active,
-                                            act_enabled: act.enabled,
-                                        )
-                                    }
-                                }
-                            }
-                            Divider
-
-                            // Interactive 3D viewport body filling remaining height
-                            Stack {
-                                viewport_3d_host(
-                                    app: app,
-                                    vp_id: card.viewport_id,
-                                    vp_revision: card.viewport_revision,
-                                    is_six_view: card.show_six_view_labels,
-                                    fallback: card.viewport_url,
-                                )
-                            }
-
-                            // Optional compact bottom strip: active shading mode chip + zoom slider + 1× reset
-                            if card.show_zoom_slider {
-                                Divider
-                                Stack(variant: floating_card_footer, height: 28) {
-                                    Row(gap: 6, padding_x: 8, padding_y: 0, height: 28, align: center) {
-                                        if card.plugin_id == "handref-3d" && card.subtitle != "" {
-                                            Button(
-                                                id: fc_hr_shade,
-                                                label: card.subtitle,
-                                                height: 20,
-                                                variant: sharp_micro,
-                                            ) => app.host3d_handref_card_cycle_shading(card.id)
-                                        } else if card.subtitle != "" {
-                                            Stack(variant: sharp_tag) {
-                                                Row(padding_x: 5, padding_y: 1, align: center) {
-                                                    Text(
-                                                        content: card.subtitle,
-                                                        style: caption2,
-                                                        emphasis: secondary,
-                                                        lines: 1,
-                                                    )
-                                                }
-                                            }
-                                        }
-                                        Slider(
-                                            id: fc_zoom_slider,
-                                            label: tr! {
-                                                "zh-Hans" => "缩放",
-                                                "zh-Hant" => "縮放",
-                                                "en" => "Zoom",
-                                                "ja" => "ズーム",
-                                                "ko" => "확대"
-                                            },
-                                            label_hidden: true,
-                                            current: card.zoom,
-                                            continuous: true,
-                                            min: 0.4,
-                                            max: 4.0,
-                                            step: 0.05,
-                                        ) => app.plugin_set_floating_card_zoom(card.id, card.zoom)
-                                        Button(
-                                            id: fc_zoom_1x,
-                                            label: tr! {
-                                                "zh-Hans" => "1×",
-                                                "zh-Hant" => "1×",
-                                                "en" => "1×",
-                                                "ja" => "1×",
-                                                "ko" => "1×"
-                                            },
-                                            height: 20,
-                                            variant: sharp_micro,
-                                        ) => app.plugin_set_floating_card_zoom(card.id, 1.0)
-                                    }
                                 }
                             }
                         }

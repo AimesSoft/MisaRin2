@@ -138,32 +138,19 @@ use crate::{
     },
 };
 
-/// Opens or activates the desktop multi-instance borderless OS utility window for a floating card.
-/// On mobile / Web targets, floating cards fall back to the canvas-embedded overlay.
-pub(crate) fn open_desktop_floating_card_window(card_id: &str) {
-    #[cfg(not(any(target_os = "ios", target_os = "android", target_arch = "wasm32")))]
-    {
-        if !card_id.is_empty() {
-            bern::window::open_keyed("floating_3d_window", card_id);
-        }
-    }
-    #[cfg(any(target_os = "ios", target_os = "android", target_arch = "wasm32"))]
-    {
-        let _ = card_id;
+/// Opens or activates the unified multi-instance borderless Bern utility window
+/// (`Window(id: floating_3d_window, role: utility, multi: true)`) for a floating card
+/// across all platforms (desktop, iOS/iPadOS, Android, and Web).
+pub(crate) fn open_floating_card_window(card_id: &str) {
+    if !card_id.is_empty() {
+        bern::window::open_keyed("floating_3d_window", card_id);
     }
 }
 
-/// Closes the desktop multi-instance borderless OS utility window for a floating card.
-pub(crate) fn close_desktop_floating_card_window(card_id: &str) {
-    #[cfg(not(any(target_os = "ios", target_os = "android", target_arch = "wasm32")))]
-    {
-        if !card_id.is_empty() {
-            bern::window::close_keyed("floating_3d_window", card_id);
-        }
-    }
-    #[cfg(any(target_os = "ios", target_os = "android", target_arch = "wasm32"))]
-    {
-        let _ = card_id;
+/// Closes the unified multi-instance borderless Bern utility window for a floating card.
+pub(crate) fn close_floating_card_window(card_id: &str) {
+    if !card_id.is_empty() {
+        bern::window::close_keyed("floating_3d_window", card_id);
     }
 }
 
@@ -8411,7 +8398,7 @@ impl CoreState {
         });
 
         self.schedule_bedrock_card_render(&card_id);
-        open_desktop_floating_card_window(&card_id);
+        open_floating_card_window(&card_id);
         Ok(card_id)
     }
 
@@ -8419,7 +8406,7 @@ impl CoreState {
         let Some(card) = self.floating_cards.iter_mut().find(|c| c.id == card_id) else {
             return false;
         };
-        open_desktop_floating_card_window(card_id);
+        open_floating_card_window(card_id);
         if card.z_order + 1 == self.next_card_z_order {
             return false;
         }
@@ -8492,7 +8479,7 @@ impl CoreState {
         {
             self.active_dialog = DialogKind::None;
         }
-        close_desktop_floating_card_window(card_id);
+        close_floating_card_window(card_id);
         true
     }
 
@@ -21623,7 +21610,7 @@ impl CoreState {
 
         self.anime_pose_state.active_card_id = card_id.clone();
         self.render_anime_pose_card_now(&card_id);
-        open_desktop_floating_card_window(&card_id);
+        open_floating_card_window(&card_id);
         Ok(card_id)
     }
 

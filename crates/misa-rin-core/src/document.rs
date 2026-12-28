@@ -8780,11 +8780,17 @@ impl LiveDocument {
     // Free Transform (10-Handle) & Canvas Geometry
     // -------------------------------------------------------------------------
 
-    /// Compute tight bounding box of non-transparent pixels (`alpha > 0`) in a layer.
-    pub fn non_transparent_bounds(&self, pixels: &[u32]) -> Option<Rect2D> {
-        let w = self.width as usize;
-        let h = self.height as usize;
-        if w == 0 || h == 0 || pixels.len() < w * h {
+    /// Tight half-open `(x0, y0, x1, y1)` bounding box of non-transparent pixels
+    /// in an arbitrary `width x height` ARGB buffer, in its own pixel coordinates.
+    fn non_transparent_bounds_wh(
+        pixels: &[u32],
+        width: u32,
+        height: u32,
+    ) -> Option<(i32, i32, i32, i32)> {
+        let w = width as usize;
+        let h = height as usize;
+        let expected = w.checked_mul(h)?;
+        if w == 0 || h == 0 || pixels.len() < expected {
             return None;
         }
         let mut min_x = w;
@@ -8812,16 +8818,24 @@ impl LiveDocument {
                 }
             }
         }
-        if !any {
-            None
-        } else {
-            Some(Rect2D::from_ltwh(
-                min_x as f64,
-                min_y as f64,
-                (max_x - min_x + 1) as f64,
-                (max_y - min_y + 1) as f64,
-            ))
-        }
+        any.then(|| {
+            let x0 = i32::try_from(min_x).unwrap_or(i32::MAX);
+            let y0 = i32::try_from(min_y).unwrap_or(i32::MAX);
+            let x1 = i32::try_from(max_x).unwrap_or(i32::MAX).saturating_add(1);
+            let y1 = i32::try_from(max_y).unwrap_or(i32::MAX).saturating_add(1);
+            (x0, y0, x1, y1)
+        })
+    }
+
+    /// Compute tight bounding box of non-transparent pixels (`alpha > 0`) in a layer.
+    pub fn non_transparent_bounds(&self, pixels: &[u32]) -> Option<Rect2D> {
+        let (x0, y0, x1, y1) = Self::non_transparent_bounds_wh(pixels, self.width, self.height)?;
+        Some(Rect2D::from_ltwh(
+            x0 as f64,
+            y0 as f64,
+            (x1 - x0) as f64,
+            (y1 - y0) as f64,
+        ))
     }
 
     pub fn begin_free_transform(&mut self) -> Result<FreeTransformViewState, String> {
@@ -9339,12 +9353,22 @@ impl LiveDocument {
             }
             let bounds = if !crop_outside {
                 if let Some(ov) = self.layers[idx].overflow.as_ref() {
-                    Some((
-                        ov.origin_x,
-                        ov.origin_y,
-                        ov.origin_x + ov.width as i32,
-                        ov.origin_y + ov.height as i32,
-                    ))
+                    // Use the tight non-transparent bounds inside the overflow
+                    // buffer (translated by its origin) instead of the whole
+                    // buffer rectangle. Committing a move promotes the canvas
+                    // into a full-canvas overflow buffer, so marking the whole
+                    // buffer dirty would re-composite the entire canvas on
+                    // every subsequent drag frame.
+                    Self::non_transparent_bounds_wh(&ov.pixels, ov.width, ov.height).map(
+                        |(x0, y0, x1, y1)| {
+                            (
+                                x0.saturating_add(ov.origin_x),
+                                y0.saturating_add(ov.origin_y),
+                                x1.saturating_add(ov.origin_x),
+                                y1.saturating_add(ov.origin_y),
+                            )
+                        },
+                    )
                 } else {
                     self.non_transparent_bounds(&self.layers[idx].pixels)
                         .map(|r| {
@@ -9401,9 +9425,14 @@ impl LiveDocument {
         let multi = prev.layer_ids.len() > 1;
         let layer_id = prev.layer_id.clone();
         let old_rect = prev.last_dirty_rect;
-        let new_rect = prev
-            .content_bounds
-            .map(|(x0, y0, x1, y1)| (x0 + dx, y0 + dy, x1 + dx, y1 + dy));
+        let new_rect = prev.content_bounds.map(|(x0, y0, x1, y1)| {
+            (
+                x0.saturating_add(dx),
+                y0.saturating_add(dy),
+                x1.saturating_add(dx),
+                y1.saturating_add(dy),
+            )
+        });
         prev.last_dirty_rect = new_rect;
 
         match union_i32_rect(old_rect, new_rect) {
@@ -9427,15 +9456,15 @@ impl LiveDocument {
             return false;
         };
         if prev.dx != 0 || prev.dy != 0 {
-            if prev.layer_ids.len() > 1 {
-                self.invalidate_tier_cache();
-            }
             if let Some((ux0, uy0, ux1, uy1)) =
                 union_i32_rect(prev.last_dirty_rect, prev.content_bounds)
             {
+                if prev.layer_ids.len() > 1 {
+                    self.invalidate_tier_cache();
+                }
                 self.mark_layer_changed_rect(&prev.layer_id, ux0, uy0, ux1, uy1, false);
             } else {
-                self.mark_active_layer_changed(false);
+                self.mark_overlay_changed();
             }
         }
         self.sync_dirty_from_revision();
@@ -9483,19 +9512,23 @@ impl LiveDocument {
                         height: self.height,
                         pixels: self.layers[idx].pixels.clone(),
                     });
-                let new_ox = ov.origin_x + dx;
-                let new_oy = ov.origin_y + dy;
+                let new_ox = ov.origin_x.saturating_add(dx);
+                let new_oy = ov.origin_y.saturating_add(dy);
                 let ow = ov.width as i32;
                 let oh = ov.height as i32;
                 for y in 0..oh {
-                    let ny = y + new_oy;
+                    let Some(ny) = y.checked_add(new_oy) else {
+                        continue;
+                    };
                     if ny < 0 || ny >= h {
                         continue;
                     }
                     let src_row = (y as usize) * (ow as usize);
                     let dst_row = (ny as usize) * (w as usize);
                     for x in 0..ow {
-                        let nx = x + new_ox;
+                        let Some(nx) = x.checked_add(new_ox) else {
+                            continue;
+                        };
                         if nx < 0 || nx >= w {
                             continue;
                         }
@@ -9513,14 +9546,18 @@ impl LiveDocument {
             } else {
                 let src = self.layers[idx].pixels.clone();
                 for y in 0..h {
-                    let ny = y + dy;
+                    let Some(ny) = y.checked_add(dy) else {
+                        continue;
+                    };
                     if ny < 0 || ny >= h {
                         continue;
                     }
                     let src_row = (y as usize) * (w as usize);
                     let dst_row = (ny as usize) * (w as usize);
                     for x in 0..w {
-                        let nx = x + dx;
+                        let Some(nx) = x.checked_add(dx) else {
+                            continue;
+                        };
                         if nx < 0 || nx >= w {
                             continue;
                         }
@@ -9538,14 +9575,24 @@ impl LiveDocument {
             self.layers[idx].thumb_dirty = true;
         }
         if prev.layer_ids.len() > 1 {
-            self.invalidate_tier_cache();
-            self.mark_changed(true);
+            if let Some((ux0, uy0, ux1, uy1)) =
+                union_i32_rect(prev.last_dirty_rect, prev.content_bounds)
+            {
+                self.invalidate_tier_cache();
+                self.mark_changed_rect(ux0, uy0, ux1, uy1, true);
+            } else {
+                self.mark_overlay_changed();
+                self.dirty = true;
+            }
         } else if let Some((ux0, uy0, ux1, uy1)) =
             union_i32_rect(prev.last_dirty_rect, prev.content_bounds)
         {
             self.mark_layer_changed_rect(&prev.layer_id, ux0, uy0, ux1, uy1, true);
         } else {
-            self.mark_active_layer_changed(true);
+            // Fully transparent layer / overflow: nothing visible changed, so avoid
+            // triggering a full-canvas composite invalidation.
+            self.mark_overlay_changed();
+            self.dirty = true;
         }
         true
     }
@@ -13606,5 +13653,92 @@ mod tests {
         assert_eq!(doc.sample_raw_layer_argb(-1, 0), 0);
         assert_eq!(doc.sample_raw_layer_argb(8, 0), 0);
         assert_eq!(doc.sample_eyedropper_argb(0, 99, true), 0);
+    }
+
+    #[test]
+    fn layer_adjust_transparent_overflow_commit_avoids_full_canvas_dirty() {
+        let mut doc = LiveDocument::new("layer_adjust_transparent", 64, 64, 0xFFFF_FFFF);
+        let layer_id = doc.selected_layer_id.clone();
+        doc.selected_layer_mut().unwrap().overflow = Some(LayerOverflowBuffer {
+            origin_x: -10,
+            origin_y: -10,
+            width: 64,
+            height: 64,
+            pixels: Arc::new(vec![0u32; 64 * 64]),
+        });
+        doc.ensure_composite_cache_rgba();
+        let pixel_rev_before = doc.pixel_revision;
+
+        assert!(doc.begin_layer_adjust_preview(&layer_id, false));
+        assert_eq!(
+            doc.layer_adjust_preview.as_ref().unwrap().content_bounds,
+            None
+        );
+        assert!(doc.update_layer_adjust_preview(12, -8));
+        assert_eq!(doc.pixel_revision, pixel_rev_before);
+
+        assert!(doc.commit_layer_adjust_preview(16));
+        assert_eq!(
+            doc.pixel_revision, pixel_rev_before,
+            "committing a transparent overflow move must not invalidate the full canvas pixel cache"
+        );
+        assert!(doc.dirty);
+        let ov = doc.selected_layer().unwrap().overflow.as_ref().unwrap();
+        assert_eq!((ov.origin_x, ov.origin_y), (2, -18));
+
+        // Checked multiplication prevents overflow panic on huge dimensions.
+        assert_eq!(
+            LiveDocument::non_transparent_bounds_wh(&[], u32::MAX, u32::MAX),
+            None
+        );
+    }
+
+    #[test]
+    fn layer_adjust_negative_overflow_drag_back_restores_pixels_with_tight_bounds() {
+        let mut doc = LiveDocument::new("layer_adjust_negative", 64, 64, 0xFFFF_FFFF);
+        let layer_id = doc.selected_layer_id.clone();
+        let red = 0xFFE0_2020u32;
+        {
+            let px = doc.selected_layer_mut().unwrap().pixels_mut();
+            for y in 4..12 {
+                for x in 6..14 {
+                    px[y * 64 + x] = red;
+                }
+            }
+        }
+        doc.mark_changed(false);
+        doc.ensure_composite_cache_rgba();
+
+        // 1. Drag completely off-canvas into negative coordinates and commit.
+        assert!(doc.begin_layer_adjust_preview(&layer_id, false));
+        assert_eq!(
+            doc.layer_adjust_preview.as_ref().unwrap().content_bounds,
+            Some((6, 4, 14, 12))
+        );
+        assert!(doc.update_layer_adjust_preview(-20, -16));
+        assert!(doc.commit_layer_adjust_preview(16));
+        assert!(
+            doc.selected_layer().unwrap().pixels.iter().all(|&p| p == 0),
+            "all pixels should be off-canvas after negative drag"
+        );
+
+        // 2. Drag back into the canvas: tight bounds must start at negative overflow coords.
+        assert!(doc.begin_layer_adjust_preview(&layer_id, false));
+        assert_eq!(
+            doc.layer_adjust_preview.as_ref().unwrap().content_bounds,
+            Some((-14, -12, -6, -4))
+        );
+        assert!(doc.update_layer_adjust_preview(24, 20));
+        assert_eq!(
+            doc.layer_adjust_preview.as_ref().unwrap().last_dirty_rect,
+            Some((10, 8, 18, 16))
+        );
+        assert!(doc.commit_layer_adjust_preview(16));
+
+        let layer = doc.selected_layer().unwrap();
+        assert_eq!(layer.pixels[8 * 64 + 10], red);
+        assert_eq!(layer.pixels[15 * 64 + 17], red);
+        assert_eq!(layer.pixels[7 * 64 + 10], 0);
+        assert_eq!(layer.pixels[16 * 64 + 10], 0);
     }
 }

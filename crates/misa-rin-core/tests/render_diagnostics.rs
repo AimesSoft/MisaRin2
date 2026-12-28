@@ -15,7 +15,8 @@ use misa_rin_core::{
     MisaRinEngine,
     native_bridge::{
         is_cpu_sampling_enabled, live_cpu_percent, misarin_bridge_frame_tick,
-        misarin_bridge_set_render_backend, render_backend_generation, set_render_backend_info,
+        misarin_bridge_set_render_backend, render_backend_generation, set_display_refresh_hz,
+        set_presented_fps, set_render_backend_info,
     },
 };
 use misa_rin_protocol::misarin::{Commands, DialogKind, Engine, PreferenceItemId, PreferencesTab};
@@ -252,13 +253,20 @@ fn copy_render_diagnostics_formats_plain_text_summary_to_clipboard() {
         .expect("copy_render_diagnostics should invoke bern::platform::copy_text");
     assert!(initial.contains("Rendering Diagnostics"));
     assert!(initial.contains("Backend: —"));
-    assert!(initial.contains("Frames: —"));
+    assert!(initial.contains("Render: —"));
+    assert!(initial.contains("Presented: —"));
+    assert!(initial.contains("Display: —"));
     assert!(initial.contains("CPU: —"));
     assert!(initial.contains("Stroke Latency: —"));
     assert!(initial.contains("Canvas Revision:"));
 
-    // 2. After backend + FPS report: live values appear in the summary.
+    // 2. After backend + FPS + presented FPS + display refresh + CPU sampling:
+    //    live values appear cleanly in the clipboard summary.
+    engine.set_perf_overlay(true).unwrap();
     set_render_backend_info("macOS", "Metal (Apple M3)");
+    set_display_refresh_hz(Some(120.0));
+    set_presented_fps(Some(59.8));
+    burn_cpu(Duration::from_millis(270));
     for i in 0..=30 {
         misarin_bridge_frame_tick(1000.0 * i as f64 / 60.0);
     }
@@ -267,8 +275,15 @@ fn copy_render_diagnostics_formats_plain_text_summary_to_clipboard() {
     let populated = host.copied.lock().unwrap().clone().unwrap();
     assert!(populated.contains("Platform: macOS"));
     assert!(populated.contains("Backend: Metal (Apple M3)"));
-    assert!(populated.contains("Frames: 60.0 FPS (16.7 ms)"));
+    assert!(populated.contains("Render: 60.0 FPS (16.7 ms)"));
+    assert!(populated.contains("Presented: 59.8 FPS"));
+    assert!(populated.contains("Display: 120 Hz"));
+    assert!(
+        populated.contains("(whole machine)"),
+        "CPU diagnostic line should report whole-machine percentage, got:\n{populated}"
+    );
     assert!(populated.contains("Canvas: "));
 
+    engine.set_perf_overlay(false).unwrap();
     let _ = fs::remove_dir_all(&dir);
 }

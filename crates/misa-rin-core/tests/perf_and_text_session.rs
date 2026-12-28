@@ -2994,3 +2994,144 @@ fn test_live_pressure_cursor_zero_overlay_storm_and_stroke_throttle() {
     misarin_bridge_reset_frame_clock();
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_layer_adjust_repeated_drag_keeps_overflow_bounds_tight() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = temp_dir("layer_adjust_overflow_bounds");
+    let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+    engine.bind_native_bridge();
+    engine.set_layer_adjust_crop_outside(false).unwrap();
+    engine
+        .new_canvas_with_options("图层移动重复拖动".into(), 512, 512, 0xFFFF_FFFFu32 as i64)
+        .unwrap();
+
+    {
+        let core = engine.shared_core();
+        let mut g = core.lock().unwrap();
+        let doc = g.active_doc_mut();
+        let w = doc.width as usize;
+        let layer = doc.selected_layer_mut().unwrap();
+        let px = layer.pixels_mut();
+        for y in 20..40 {
+            for x in 20..40 {
+                px[y * w + x] = 0xFFE8_2020;
+            }
+        }
+        doc.mark_changed(true);
+        doc.ensure_composite_cache_rgba();
+    }
+
+    engine.select_tool(CanvasTool::LayerAdjust).unwrap();
+
+    // First drag: 20x20 square (20..40, 20..40) -> (50..70, 45..65).
+    assert_eq!(
+        misarin_bridge_pointer_event(
+            POINTER_DOWN,
+            30.0,
+            30.0,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            10.0
+        ),
+        1
+    );
+    assert_eq!(
+        misarin_bridge_pointer_event(
+            POINTER_MOVE,
+            60.0,
+            55.0,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            20.0
+        ),
+        1
+    );
+    assert_eq!(
+        misarin_bridge_pointer_event(POINTER_UP, 60.0, 55.0, 0.0, 0.0, 0.0, DEVICE_MOUSE, 0, 30.0),
+        1
+    );
+
+    {
+        let core = engine.shared_core();
+        let g = core.lock().unwrap();
+        let doc = g.active_doc();
+        let layer = doc.selected_layer().unwrap();
+        let ov = layer
+            .overflow
+            .as_ref()
+            .expect("first commit promotes canvas into overflow");
+        assert_eq!((ov.width, ov.height), (512, 512));
+    }
+
+    // Second drag after the full-canvas overflow buffer exists: bounds must
+    // come from the tight non-transparent square, not the whole overflow.
+    assert_eq!(
+        misarin_bridge_pointer_event(
+            POINTER_DOWN,
+            60.0,
+            55.0,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            40.0
+        ),
+        1
+    );
+    {
+        let core = engine.shared_core();
+        let g = core.lock().unwrap();
+        let preview = g.active_doc().layer_adjust_preview.as_ref().unwrap();
+        assert_eq!(preview.content_bounds, Some((50, 45, 70, 65)));
+        assert_eq!(preview.last_dirty_rect, Some((50, 45, 70, 65)));
+    }
+    assert_eq!(
+        misarin_bridge_pointer_event(
+            POINTER_MOVE,
+            65.0,
+            58.0,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            50.0
+        ),
+        1
+    );
+    {
+        let core = engine.shared_core();
+        let g = core.lock().unwrap();
+        let preview = g.active_doc().layer_adjust_preview.as_ref().unwrap();
+        assert_eq!(preview.last_dirty_rect, Some((55, 48, 75, 68)));
+        let dirty_area = (preview.last_dirty_rect.unwrap().2 - preview.last_dirty_rect.unwrap().0)
+            * (preview.last_dirty_rect.unwrap().3 - preview.last_dirty_rect.unwrap().1);
+        assert!(
+            dirty_area < 1000,
+            "repeated drag must not mark the whole canvas dirty"
+        );
+    }
+    assert_eq!(
+        misarin_bridge_pointer_event(POINTER_UP, 65.0, 58.0, 0.0, 0.0, 0.0, DEVICE_MOUSE, 0, 60.0),
+        1
+    );
+    {
+        let core = engine.shared_core();
+        let g = core.lock().unwrap();
+        let doc = g.active_doc();
+        assert!(doc.layer_adjust_preview.is_none());
+        let layer = doc.selected_layer().unwrap();
+        assert_eq!(layer.pixels[50 * 512 + 57], 0xFFE8_2020);
+        assert_eq!(layer.pixels[47 * 512 + 52], 0);
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}

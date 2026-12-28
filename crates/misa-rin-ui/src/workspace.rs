@@ -1312,12 +1312,12 @@ pub fn phone_performance_text(app: misarin::Client) -> impl View {
         if app.perf.fps > 0.0 {
             Text(
                 content: tr! {
-                    "zh-Hans" => "{fps} FPS · {lat}",
-                    "zh-Hant" => "{fps} FPS · {lat}",
-                    "en" => "{fps} FPS · {lat}",
-                    "ja" => "{fps} FPS · {lat}",
-                    "ko" => "{fps} FPS · {lat}";
-                    fps: app.perf.fps,
+                    "zh-Hans" => "{fps} · {lat}",
+                    "zh-Hant" => "{fps} · {lat}",
+                    "en" => "{fps} · {lat}",
+                    "ja" => "{fps} · {lat}",
+                    "ko" => "{fps} · {lat}";
+                    fps: app.perf.render_fps_label,
                     lat: app.perf.stroke_latency_label
                 },
                 style: code,
@@ -1359,11 +1359,11 @@ pub fn performance_status(app: misarin::Client) -> impl View {
                 "en" => "Frame Rate and Stroke Latency", "ja" => "フレームレートと描画遅延", "ko" => "프레임 속도 및 획 지연"
             },
             detail: tr! {
-                "zh-Hans" => "帧率和帧间隔按最近半秒的界面刷新回调计算。笔触延迟是引擎处理最近一次绘画输入的耗时，不含屏幕显示时间。",
-                "zh-Hant" => "幀率與幀間隔依最近半秒的介面更新回呼計算。筆觸延遲是引擎處理最近一次繪畫輸入的耗時，不含螢幕顯示時間。",
-                "en" => "Frame rate and interval use the last half second of display callbacks. Stroke latency measures the last paint input processed by the engine, excluding display time.",
-                "ja" => "直近の0.5秒の画面更新からフレームレートと間隔を算出します。描画遅延は最後の描画入力の処理時間で、画面表示時間は含みません。",
-                "ko" => "최근 0.5초의 화면 갱신을 기준으로 프레임 속도와 간격을 계산합니다. 획 지연은 화면 표시 시간을 제외한 마지막 그리기 입력 처리 시간입니다."
+                "zh-Hans" => "渲染帧率和帧间隔按最近半秒的画布绘制回调计算；屏幕显示当前输出刷新率。笔触延迟是引擎处理最近一次绘画输入的耗时，不含屏幕显示时间。",
+                "zh-Hant" => "渲染幀率與幀間隔依最近半秒的畫布繪製回呼計算；螢幕顯示目前輸出更新率。筆觸延遲是引擎處理最近一次繪畫輸入的耗時，不含螢幕顯示時間。",
+                "en" => "Render FPS and interval use the last half second of canvas paint callbacks; display shows the current output refresh rate. Stroke latency measures the last paint input processed by the engine, excluding display time.",
+                "ja" => "描画フレームレートと間隔は直近0.5秒のキャンバス描画コールバックから算出し、画面は現在の出力リフレッシュレートを表示します。描画遅延は最後の描画入力の処理時間で、画面表示時間は含みません。",
+                "ko" => "렌더 프레임 속도와 간격은 최근 0.5초의 캔버스 그리기 콜백을 기준으로 계산하며, 화면은 현재 출력 주사율을 표시합니다. 획 지연은 화면 표시 시간을 제외한 마지막 그리기 입력 처리 시간입니다."
             },
         ) {
             Row(gap: 0, align: center) {
@@ -1377,15 +1377,33 @@ pub fn performance_status(app: misarin::Client) -> impl View {
 #[component]
 pub fn performance_values(app: misarin::Client) -> impl View {
     ui! {
-        if app.perf.fps > 0.0 {
+        if app.perf.fps > 0.0 && app.perf.display_refresh_hz > 0.0 {
             Text(
                 content: tr! {
-                    "zh-Hans" => "{fps} FPS · {frame} ms/帧 · 笔触延迟 {lat}",
-                    "zh-Hant" => "{fps} FPS · {frame} ms/幀 · 筆觸延遲 {lat}",
-                    "en" => "{fps} FPS · {frame} ms/frame · Stroke latency {lat}",
-                    "ja" => "{fps} FPS · {frame} ms/フレーム · 描画遅延 {lat}",
-                    "ko" => "{fps} FPS · {frame} ms/프레임 · 획 지연 {lat}";
-                    fps: app.perf.fps,
+                    "zh-Hans" => "渲染 {fps} · {frame} ms/帧 · 屏幕 {display} · 笔触延迟 {lat}",
+                    "zh-Hant" => "渲染 {fps} · {frame} ms/幀 · 螢幕 {display} · 筆觸延遲 {lat}",
+                    "en" => "Render {fps} · {frame} ms/frame · Display {display} · Stroke latency {lat}",
+                    "ja" => "描画 {fps} · {frame} ms/フレーム · 画面 {display} · 描画遅延 {lat}",
+                    "ko" => "렌더 {fps} · {frame} ms/프레임 · 화면 {display} · 획 지연 {lat}";
+                    fps: app.perf.render_fps_label,
+                    frame: app.perf.frame_interval_ms,
+                    display: app.perf.display_refresh_label,
+                    lat: app.perf.stroke_latency_label
+                },
+                style: code,
+                font_size: 11,
+                emphasis: secondary,
+                lines: 1,
+            )
+        } else if app.perf.fps > 0.0 {
+            Text(
+                content: tr! {
+                    "zh-Hans" => "渲染 {fps} · {frame} ms/帧 · 笔触延迟 {lat}",
+                    "zh-Hant" => "渲染 {fps} · {frame} ms/幀 · 筆觸延遲 {lat}",
+                    "en" => "Render {fps} · {frame} ms/frame · Stroke latency {lat}",
+                    "ja" => "描画 {fps} · {frame} ms/フレーム · 描画遅延 {lat}",
+                    "ko" => "렌더 {fps} · {frame} ms/프레임 · 획 지연 {lat}";
+                    fps: app.perf.render_fps_label,
                     frame: app.perf.frame_interval_ms,
                     lat: app.perf.stroke_latency_label
                 },

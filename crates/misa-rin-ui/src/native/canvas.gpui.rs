@@ -1762,6 +1762,104 @@ fn handle_text_key_down(
     !mods.control && !mods.platform && !alt
 }
 
+fn parse_env_flag(value: Option<&std::ffi::OsStr>) -> bool {
+    let Some(value) = value else {
+        return false;
+    };
+    let Some(text) = value.to_str() else {
+        return true;
+    };
+    let trimmed = text.trim();
+    !trimmed.is_empty()
+        && !trimmed.eq_ignore_ascii_case("0")
+        && !trimmed.eq_ignore_ascii_case("false")
+        && !trimmed.eq_ignore_ascii_case("off")
+        && !trimmed.eq_ignore_ascii_case("no")
+}
+
+fn active_drawing_gpu_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| parse_env_flag(std::env::var_os("MISA_GPU_ACTIVE_DRAW").as_deref()))
+}
+
+const FRAME_PROFILE_MAX_GAP_US: u64 = 1_000_000;
+
+#[derive(Default)]
+struct FrameProfileState {
+    last_paint: Option<Instant>,
+    frames: u64,
+    gap_samples: u64,
+    gap_us: u64,
+    paint_us: u64,
+    sync_us: u64,
+    compositor_us: u64,
+    overlay_us: u64,
+}
+
+fn frame_profile_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| parse_env_flag(std::env::var_os("MISA_FRAME_PROFILE").as_deref()))
+}
+
+fn frame_profile_record(
+    paint_us: u64,
+    sync_us: u64,
+    compositor_us: u64,
+    overlay_us: u64,
+    frame_start: Instant,
+) {
+    thread_local! {
+        static PROFILE: RefCell<FrameProfileState> = RefCell::new(FrameProfileState::default());
+    }
+    PROFILE.with(|cell| {
+        let mut p = cell.borrow_mut();
+        if let Some(last) = p.last_paint {
+            let gap_us = frame_start.saturating_duration_since(last).as_micros() as u64;
+            // Skip >1000 ms idle gaps so paused windows never skew active frame cadence.
+            if gap_us <= FRAME_PROFILE_MAX_GAP_US {
+                p.gap_us += gap_us;
+                p.gap_samples += 1;
+            }
+        }
+        p.last_paint = Some(frame_start);
+        p.paint_us += paint_us;
+        p.sync_us += sync_us;
+        p.compositor_us += compositor_us;
+        p.overlay_us += overlay_us;
+        p.frames += 1;
+        if p.frames >= 240 {
+            let n = p.frames;
+            let gap_ms = if p.gap_samples > 0 {
+                p.gap_us as f64 / p.gap_samples as f64 / 1000.0
+            } else {
+                0.0
+            };
+            let fps = if p.gap_samples > 0 && p.gap_us > 0 {
+                p.gap_samples as f64 * 1_000_000.0 / p.gap_us as f64
+            } else {
+                0.0
+            };
+            eprintln!(
+                "[MISA_FRAME_PROFILE] frames={} gap_ms={:.2} paint_ms={:.2} sync_ms={:.2} compositor_ms={:.2} overlay_ms={:.2} fps={:.1}",
+                n,
+                gap_ms,
+                p.paint_us as f64 / n as f64 / 1000.0,
+                p.sync_us as f64 / n as f64 / 1000.0,
+                p.compositor_us as f64 / n as f64 / 1000.0,
+                p.overlay_us as f64 / n as f64 / 1000.0,
+                fps,
+            );
+            p.frames = 0;
+            p.gap_samples = 0;
+            p.gap_us = 0;
+            p.paint_us = 0;
+            p.sync_us = 0;
+            p.compositor_us = 0;
+            p.overlay_us = 0;
+        }
+    });
+}
+
 pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement {
     bern_gpui::set_tooltips_enabled(props.show_tooltips);
     let state = shared_state();
@@ -1811,6 +1909,10 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
             let paint_w = (vw - RULER_SIZE).max(1.0);
             let paint_h = (vh - RULER_SIZE).max(1.0);
             let scale = (window.scale_factor() as f64).max(1.0);
+            let profile_enabled = frame_profile_enabled();
+            let frame_start = profile_enabled.then(Instant::now);
+            let mut profile_sync_done: Option<Instant> = None;
+            let mut profile_comp_done: Option<Instant> = None;
 
             // 1. Frame tick, viewport sync, spray tick, dirty BGRA8 pull & tiled composite RenderImage
             let window_active = window.is_window_active();
@@ -1830,6 +1932,12 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                 st.begin_canvas_frame(window.window_handle().window_id(), window.current_view());
                 st.flush_pending_mouse_moves();
                 let ts = st.now_ms();
+                native_bridge::set_display_refresh_hz(
+                    window
+                        .refresh_interval(cx)
+                        .map(|interval| 1.0 / interval.as_secs_f64()),
+                );
+                native_bridge::set_presented_fps(window.presented_fps());
                 native_bridge::frame_tick(ts);
                 st.flush_pending_pan();
                 st.flush_pending_rotate();
@@ -1843,6 +1951,9 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                 st.sync_from_bridge(false);
                 let ants_active = st.advance_marching_ants();
                 let (needs_text_focus, needs_caret_blink) = st.sync_text_editing_state();
+                if profile_enabled {
+                    profile_sync_done = Some(Instant::now());
+                }
 
                 let show_grid = st.show_pixel_grid;
                 let params = CompositeParams {
@@ -1861,13 +1972,18 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                     backdrop_rgb: st.chrome.backdrop_rgb(),
                     paper_border_rgb: st.chrome.paper_border_rgb(),
                 };
-                let allow_gpu = !st.mirror_preview && !st.monochrome_preview && !st.active_drawing;
+                let allow_gpu = !st.mirror_preview
+                    && !st.monochrome_preview
+                    && (!st.active_drawing || active_drawing_gpu_enabled());
                 let CanvasState {
                     ref mut source,
                     ref mut compositor,
                     ..
                 } = *st;
                 let frame = compositor.render_frame(source, &params, allow_gpu, window);
+                if profile_enabled {
+                    profile_comp_done = Some(Instant::now());
+                }
                 let cursor = st.resolve_cursor(vw, vh);
                 let request_raf = st.frame_chain_requested(spraying);
                 (
@@ -1978,6 +2094,26 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                     window,
                 );
                 vector_overlay::paint_rulers(&mut st, bounds, vw, vh, window);
+            }
+            if let Some(start) = frame_start {
+                let now = Instant::now();
+                let sync_us = profile_sync_done
+                    .map(|t| t.saturating_duration_since(start).as_micros() as u64)
+                    .unwrap_or(0);
+                let compositor_us = match (profile_sync_done, profile_comp_done) {
+                    (Some(a), Some(b)) => b.saturating_duration_since(a).as_micros() as u64,
+                    _ => 0,
+                };
+                let overlay_us = profile_comp_done
+                    .map(|t| now.saturating_duration_since(t).as_micros() as u64)
+                    .unwrap_or(0);
+                frame_profile_record(
+                    now.saturating_duration_since(start).as_micros() as u64,
+                    sync_us,
+                    compositor_us,
+                    overlay_us,
+                    start,
+                );
             }
 
             // 5. Mouse down listener

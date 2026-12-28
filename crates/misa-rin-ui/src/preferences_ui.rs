@@ -5536,16 +5536,79 @@ fn pref_render_diag_items_compact(app: misarin::Client) -> impl View {
                         "ko" => "프레임 속도"
                     },
                 )
-                if app.perf.fps > 0.0 {
+                if app.perf.fps > 0.0 && app.perf.presented_fps > 0.0 && app.perf.display_refresh_hz > 0.0 {
                     Text(
                         content: tr! {
-                            "zh-Hans" => "{fps} FPS · {ms} ms",
-                            "zh-Hant" => "{fps} FPS · {ms} ms",
-                            "en" => "{fps} FPS · {ms} ms",
-                            "ja" => "{fps} FPS · {ms} ms",
-                            "ko" => "{fps} FPS · {ms} ms";
-                            fps: app.perf.fps,
+                            "zh-Hans" => "渲染 {fps} · {ms} ms · 呈现 {presented} · 屏幕 {display}",
+                            "zh-Hant" => "渲染 {fps} · {ms} ms · 呈現 {presented} · 螢幕 {display}",
+                            "en" => "Render {fps} · {ms} ms · Presented {presented} · Display {display}",
+                            "ja" => "描画 {fps} · {ms} ms · 表示 {presented} · 画面 {display}",
+                            "ko" => "렌더 {fps} · {ms} ms · 표시 {presented} · 화면 {display}";
+                            fps: app.perf.render_fps_label,
+                            ms: app.perf.frame_interval_ms,
+                            presented: app.perf.presented_fps_label,
+                            display: app.perf.display_refresh_label
+                        },
+                        style: code,
+                        emphasis: secondary,
+                        selectable: true,
+                    )
+                } else if app.perf.fps > 0.0 && app.perf.presented_fps > 0.0 {
+                    Text(
+                        content: tr! {
+                            "zh-Hans" => "渲染 {fps} · {ms} ms · 呈现 {presented}",
+                            "zh-Hant" => "渲染 {fps} · {ms} ms · 呈現 {presented}",
+                            "en" => "Render {fps} · {ms} ms · Presented {presented}",
+                            "ja" => "描画 {fps} · {ms} ms · 表示 {presented}",
+                            "ko" => "렌더 {fps} · {ms} ms · 표시 {presented}";
+                            fps: app.perf.render_fps_label,
+                            ms: app.perf.frame_interval_ms,
+                            presented: app.perf.presented_fps_label
+                        },
+                        style: code,
+                        emphasis: secondary,
+                        selectable: true,
+                    )
+                } else if app.perf.fps > 0.0 && app.perf.display_refresh_hz > 0.0 {
+                    Text(
+                        content: tr! {
+                            "zh-Hans" => "渲染 {fps} · {ms} ms · 屏幕 {display}",
+                            "zh-Hant" => "渲染 {fps} · {ms} ms · 螢幕 {display}",
+                            "en" => "Render {fps} · {ms} ms · Display {display}",
+                            "ja" => "描画 {fps} · {ms} ms · 画面 {display}",
+                            "ko" => "렌더 {fps} · {ms} ms · 화면 {display}";
+                            fps: app.perf.render_fps_label,
+                            ms: app.perf.frame_interval_ms,
+                            display: app.perf.display_refresh_label
+                        },
+                        style: code,
+                        emphasis: secondary,
+                        selectable: true,
+                    )
+                } else if app.perf.fps > 0.0 {
+                    Text(
+                        content: tr! {
+                            "zh-Hans" => "渲染 {fps} · {ms} ms",
+                            "zh-Hant" => "渲染 {fps} · {ms} ms",
+                            "en" => "Render {fps} · {ms} ms",
+                            "ja" => "描画 {fps} · {ms} ms",
+                            "ko" => "렌더 {fps} · {ms} ms";
+                            fps: app.perf.render_fps_label,
                             ms: app.perf.frame_interval_ms
+                        },
+                        style: code,
+                        emphasis: secondary,
+                        selectable: true,
+                    )
+                } else if app.perf.display_refresh_hz > 0.0 {
+                    Text(
+                        content: tr! {
+                            "zh-Hans" => "屏幕 {display}",
+                            "zh-Hant" => "螢幕 {display}",
+                            "en" => "Display {display}",
+                            "ja" => "画面 {display}",
+                            "ko" => "화면 {display}";
+                            display: app.perf.display_refresh_label
                         },
                         style: code,
                         emphasis: secondary,
@@ -5578,15 +5641,15 @@ fn pref_render_diag_items_compact(app: misarin::Client) -> impl View {
                         "ko" => "CPU 사용률"
                     },
                 )
-                if app.perf.cpu_percent > 0.0 {
+                if app.perf.cpu_machine_percent > 0.0 {
                     Text(
                         content: tr! {
-                            "zh-Hans" => "{cpu}%",
-                            "zh-Hant" => "{cpu}%",
-                            "en" => "{cpu}%",
-                            "ja" => "{cpu}%",
-                            "ko" => "{cpu}%";
-                            cpu: app.perf.cpu_percent
+                            "zh-Hans" => "整机 {cpu}",
+                            "zh-Hant" => "整機 {cpu}",
+                            "en" => "Whole-machine {cpu}",
+                            "ja" => "全体 {cpu}",
+                            "ko" => "전체 {cpu}";
+                            cpu: app.perf.cpu_machine_percent_label
                         },
                         style: code,
                         emphasis: secondary,
@@ -5752,16 +5815,83 @@ fn pref_render_diag_items_wide(app: misarin::Client) -> impl View {
                         lines: 1,
                     )
                 }
-                if app.perf.fps > 0.0 {
+                if app.perf.fps > 0.0 && app.perf.presented_fps > 0.0 && app.perf.display_refresh_hz > 0.0 {
                     Text(
                         content: tr! {
-                            "zh-Hans" => "{fps} FPS · {ms} ms",
-                            "zh-Hant" => "{fps} FPS · {ms} ms",
-                            "en" => "{fps} FPS · {ms} ms",
-                            "ja" => "{fps} FPS · {ms} ms",
-                            "ko" => "{fps} FPS · {ms} ms";
-                            fps: app.perf.fps,
+                            "zh-Hans" => "渲染 {fps} · {ms} ms · 呈现 {presented} · 屏幕 {display}",
+                            "zh-Hant" => "渲染 {fps} · {ms} ms · 呈現 {presented} · 螢幕 {display}",
+                            "en" => "Render {fps} · {ms} ms · Presented {presented} · Display {display}",
+                            "ja" => "描画 {fps} · {ms} ms · 表示 {presented} · 画面 {display}",
+                            "ko" => "렌더 {fps} · {ms} ms · 표시 {presented} · 화면 {display}";
+                            fps: app.perf.render_fps_label,
+                            ms: app.perf.frame_interval_ms,
+                            presented: app.perf.presented_fps_label,
+                            display: app.perf.display_refresh_label
+                        },
+                        style: code,
+                        emphasis: secondary,
+                        selectable: true,
+                        lines: 1,
+                    )
+                } else if app.perf.fps > 0.0 && app.perf.presented_fps > 0.0 {
+                    Text(
+                        content: tr! {
+                            "zh-Hans" => "渲染 {fps} · {ms} ms · 呈现 {presented}",
+                            "zh-Hant" => "渲染 {fps} · {ms} ms · 呈現 {presented}",
+                            "en" => "Render {fps} · {ms} ms · Presented {presented}",
+                            "ja" => "描画 {fps} · {ms} ms · 表示 {presented}",
+                            "ko" => "렌더 {fps} · {ms} ms · 표시 {presented}";
+                            fps: app.perf.render_fps_label,
+                            ms: app.perf.frame_interval_ms,
+                            presented: app.perf.presented_fps_label
+                        },
+                        style: code,
+                        emphasis: secondary,
+                        selectable: true,
+                        lines: 1,
+                    )
+                } else if app.perf.fps > 0.0 && app.perf.display_refresh_hz > 0.0 {
+                    Text(
+                        content: tr! {
+                            "zh-Hans" => "渲染 {fps} · {ms} ms · 屏幕 {display}",
+                            "zh-Hant" => "渲染 {fps} · {ms} ms · 螢幕 {display}",
+                            "en" => "Render {fps} · {ms} ms · Display {display}",
+                            "ja" => "描画 {fps} · {ms} ms · 画面 {display}",
+                            "ko" => "렌더 {fps} · {ms} ms · 화면 {display}";
+                            fps: app.perf.render_fps_label,
+                            ms: app.perf.frame_interval_ms,
+                            display: app.perf.display_refresh_label
+                        },
+                        style: code,
+                        emphasis: secondary,
+                        selectable: true,
+                        lines: 1,
+                    )
+                } else if app.perf.fps > 0.0 {
+                    Text(
+                        content: tr! {
+                            "zh-Hans" => "渲染 {fps} · {ms} ms",
+                            "zh-Hant" => "渲染 {fps} · {ms} ms",
+                            "en" => "Render {fps} · {ms} ms",
+                            "ja" => "描画 {fps} · {ms} ms",
+                            "ko" => "렌더 {fps} · {ms} ms";
+                            fps: app.perf.render_fps_label,
                             ms: app.perf.frame_interval_ms
+                        },
+                        style: code,
+                        emphasis: secondary,
+                        selectable: true,
+                        lines: 1,
+                    )
+                } else if app.perf.display_refresh_hz > 0.0 {
+                    Text(
+                        content: tr! {
+                            "zh-Hans" => "屏幕 {display}",
+                            "zh-Hant" => "螢幕 {display}",
+                            "en" => "Display {display}",
+                            "ja" => "画面 {display}",
+                            "ko" => "화면 {display}";
+                            display: app.perf.display_refresh_label
                         },
                         style: code,
                         emphasis: secondary,
@@ -5800,15 +5930,15 @@ fn pref_render_diag_items_wide(app: misarin::Client) -> impl View {
                         lines: 1,
                     )
                 }
-                if app.perf.cpu_percent > 0.0 {
+                if app.perf.cpu_machine_percent > 0.0 {
                     Text(
                         content: tr! {
-                            "zh-Hans" => "{cpu}%",
-                            "zh-Hant" => "{cpu}%",
-                            "en" => "{cpu}%",
-                            "ja" => "{cpu}%",
-                            "ko" => "{cpu}%";
-                            cpu: app.perf.cpu_percent
+                            "zh-Hans" => "整机 {cpu}",
+                            "zh-Hant" => "整機 {cpu}",
+                            "en" => "Whole-machine {cpu}",
+                            "ja" => "全体 {cpu}",
+                            "ko" => "전체 {cpu}";
+                            cpu: app.perf.cpu_machine_percent_label
                         },
                         style: code,
                         emphasis: secondary,

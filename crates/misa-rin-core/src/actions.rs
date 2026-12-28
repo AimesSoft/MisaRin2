@@ -4924,11 +4924,28 @@ pub fn execute_action_command(
                 .get("swallow_color_line")
                 .and_then(Value::as_bool)
                 .unwrap_or(core.prefs.bucket_swallow_color_line);
-            let color = params
-                .get("color_argb")
-                .and_then(Value::as_i64)
-                .map(normalize_opaque_color_argb)
-                .unwrap_or(core.prefs.primary_color);
+            let erase = params.get("erase").and_then(Value::as_bool);
+            let color = if erase == Some(true) {
+                0
+            } else {
+                params
+                    .get("color_argb")
+                    .and_then(Value::as_i64)
+                    .map(|raw| {
+                        if raw == 0 {
+                            0
+                        } else {
+                            normalize_opaque_color_argb(raw)
+                        }
+                    })
+                    .unwrap_or_else(|| {
+                        if erase.is_none() && core.prefs.brush_tools_eraser_mode {
+                            0
+                        } else {
+                            core.prefs.primary_color
+                        }
+                    })
+            };
             let swallow_mode = swallow_mode_from_pref(core.prefs.bucket_swallow_color_line_mode);
             let changed = core.active_doc_mut().apply_bucket_fill(
                 x,

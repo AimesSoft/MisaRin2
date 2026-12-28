@@ -506,3 +506,51 @@ fn turning_swallow_on_after_an_ordinary_fill_removes_the_old_fringe() {
     assert_eq!(out, [paint, paint, paint, paint, 0x7993_4c21, 0]);
     assert_eq!(bucket(&mut out, Some(vec![RED])).width, 0);
 }
+
+#[test]
+fn transparent_bucket_fill_erases_solid_and_swallowed_guide_without_black_stain() {
+    // 25% / 75% blue line over white backing: erasing the white backing keeps blue ink transparency.
+    let mut ramp = [WHITE, 0xffbf_bfff, 0xff40_40ff, 0xff00_00ff, WHITE];
+    flood_fill_in_place(
+        ramp.as_mut_ptr() as usize,
+        ramp.len() as i32,
+        1,
+        None,
+        0,
+        0,
+        0,
+        None,
+        true,
+        0,
+        0,
+        None,
+        None,
+        2,
+    );
+    assert_eq!(ramp[0], 0);
+    assert_eq!(ramp[3], 0xff00_00ff);
+    assert_eq!(ramp[4], WHITE);
+    assert_eq!(ramp[1] & 0x00ff_ffff, 0x0000_00ff);
+    assert_eq!(ramp[2] & 0x00ff_ffff, 0x0000_00ff);
+    assert!(ramp[1] >> 24 > 0 && (ramp[1] >> 24) < (ramp[2] >> 24));
+
+    // With swallow_colors enabled, erasing must clear swallowed guide pixels to transparent instead of black.
+    let mut with_guide = [GREEN, GREEN, RED, 0x80ff_0000, 0];
+    flood_fill_in_place(
+        with_guide.as_mut_ptr() as usize,
+        with_guide.len() as i32,
+        1,
+        None,
+        0,
+        0,
+        0,
+        None,
+        true,
+        0,
+        0,
+        None,
+        Some(vec![RED]),
+        0,
+    );
+    assert_eq!(with_guide, [0, 0, 0, 0, 0]);
+}

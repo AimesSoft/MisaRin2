@@ -1,6 +1,7 @@
 //! Touch-mode contextual quick-action floating bar docked to the top-left of the
 //! drawing canvas area (offset clear of the 22px canvas rulers), surfacing
-//! keyboard-dependent desktop operations (deselect, additive multi-select, end curve pen,
+//! high-frequency actions (undo, redo, transparent-eraser mode for brush & fill tools)
+//! plus keyboard-dependent desktop operations (deselect, additive multi-select, end curve pen,
 //! vector pen commit/anchor/modifier toggles, polygon close/undo, Shift/Alt/Ctrl constraints,
 //! selection clipboard & transform) so tablets match desktop parity.
 
@@ -40,6 +41,9 @@ pub fn touch_canvas_action_bar(app: misarin::Client, #[session] draft: StudioDra
 
                     Row(gap: 0, align: top) {
                         Column(gap: 4, align: leading) {
+                            // 0. Always-available quick actions: Undo, Redo, and Eraser mode toggle for brush/fill tools
+                            touch_quick_actions_strip(app: app)
+
                             // 1. Active selection quick strip (visible under any tool while a selection exists)
                             if app.selection.has_selection
                                 && !app.free_transform.active
@@ -164,6 +168,147 @@ pub fn touch_canvas_action_bar(app: misarin::Client, #[session] draft: StudioDra
                             }
                         }
                         Spacer
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Always-available top-left quick actions: Undo, Redo, and (when using brush-related
+/// tools or Bucket) transparent-eraser mode toggle.
+#[component]
+fn touch_quick_actions_strip(app: misarin::Client) -> impl View {
+    ui! {
+        Stack(variant: hud_panel) {
+            Row(gap: 4, padding_x: 6, padding_y: 4, align: center) {
+                Tooltip(
+                    content: tr! {
+                        "zh-Hans" => "撤销",
+                        "zh-Hant" => "還原",
+                        "en" => "Undo",
+                        "ja" => "取り消す",
+                        "ko" => "실행 취소"
+                    },
+                    keys: "cmd+z",
+                ) {
+                    IconButton(
+                        id: touch_hud_undo,
+                        icon: "assets/icons/undo.svg",
+                        font_size: 13,
+                        height: 28,
+                        enabled: app.can_undo,
+                        repeat: true,
+                        variant: touch_hud_btn,
+                        label: tr! {
+                            "zh-Hans" => "撤销",
+                            "zh-Hant" => "還原",
+                            "en" => "Undo",
+                            "ja" => "取り消す",
+                            "ko" => "실행 취소"
+                        },
+                    ) => app.undo()
+                }
+
+                Tooltip(
+                    content: tr! {
+                        "zh-Hans" => "恢复",
+                        "zh-Hant" => "重做",
+                        "en" => "Redo",
+                        "ja" => "やり直す",
+                        "ko" => "다시 실행"
+                    },
+                    keys: "cmd+shift+z",
+                ) {
+                    IconButton(
+                        id: touch_hud_redo,
+                        icon: "assets/icons/redo.svg",
+                        font_size: 13,
+                        height: 28,
+                        enabled: app.can_redo,
+                        repeat: true,
+                        variant: touch_hud_btn,
+                        label: tr! {
+                            "zh-Hans" => "恢复",
+                            "zh-Hant" => "重做",
+                            "en" => "Redo",
+                            "ja" => "やり直す",
+                            "ko" => "다시 실행"
+                        },
+                    ) => app.redo()
+                }
+
+                if !app.free_transform.active
+                    && !app.filter_session.active
+                    && !(app.active_scene3d.active && app.active_scene3d.orbit_mode)
+                    && (app.canvas_controls.active_tool == CanvasTool::Pen
+                        || app.canvas_controls.active_tool == CanvasTool::PerspectivePen
+                        || app.canvas_controls.active_tool == CanvasTool::Spray
+                        || app.canvas_controls.active_tool == CanvasTool::CurvePen
+                        || app.canvas_controls.active_tool == CanvasTool::VectorPen
+                        || app.canvas_controls.active_tool == CanvasTool::Shape
+                        || app.canvas_controls.active_tool == CanvasTool::Bucket)
+                {
+                    Tooltip(
+                        content: tr! {
+                            "zh-Hans" => "切换为橡皮（透明绘制）",
+                            "zh-Hant" => "切換為橡皮（透明繪製）",
+                            "en" => "Erase Mode (Transparent)",
+                            "ja" => "消しゴム切替（透明描画）",
+                            "ko" => "지우개 전환(투명 그리기)"
+                        },
+                    ) {
+                        if app.brush_options.global_eraser_mode {
+                            Button(
+                                id: touch_hud_eraser_on,
+                                label: tr! {
+                                    "zh-Hans" => "橡皮",
+                                    "zh-Hant" => "橡皮",
+                                    "en" => "Eraser",
+                                    "ja" => "消しゴム",
+                                    "ko" => "지우개"
+                                },
+                                height: 28,
+                                variant: touch_hud_active,
+                            ) {
+                                Label(
+                                    title: tr! {
+                                        "zh-Hans" => "橡皮",
+                                        "zh-Hant" => "橡皮",
+                                        "en" => "Eraser",
+                                        "ja" => "消しゴム",
+                                        "ko" => "지우개"
+                                    },
+                                    icon: "assets/icons/tool_eraser.svg",
+                                    font_size: 12,
+                                )
+                            } => app.set_global_eraser_mode(false)
+                        } else {
+                            Button(
+                                id: touch_hud_eraser_off,
+                                label: tr! {
+                                    "zh-Hans" => "橡皮",
+                                    "zh-Hant" => "橡皮",
+                                    "en" => "Eraser",
+                                    "ja" => "消しゴム",
+                                    "ko" => "지우개"
+                                },
+                                height: 28,
+                                variant: touch_hud_btn,
+                            ) {
+                                Label(
+                                    title: tr! {
+                                        "zh-Hans" => "橡皮",
+                                        "zh-Hant" => "橡皮",
+                                        "en" => "Eraser",
+                                        "ja" => "消しゴム",
+                                        "ko" => "지우개"
+                                    },
+                                    icon: "assets/icons/tool_eraser.svg",
+                                    font_size: 12,
+                                )
+                            } => app.set_global_eraser_mode(true)
+                        }
                     }
                 }
             }

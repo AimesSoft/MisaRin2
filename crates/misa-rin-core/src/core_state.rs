@@ -10738,6 +10738,7 @@ impl CoreState {
         &mut self,
         pos: Point2,
         primary_color: u32,
+        is_erase: bool,
         history_limit: usize,
     ) -> bool {
         let Some((locked, is_text)) = self
@@ -10776,10 +10777,11 @@ impl CoreState {
         let contiguous = self.prefs.bucket_contiguous;
         let swallow = self.prefs.bucket_swallow_color_line;
         let swallow_mode = swallow_mode_from_pref(self.prefs.bucket_swallow_color_line_mode);
+        let fill_color = if is_erase { 0 } else { primary_color };
         let filled = self.active_doc_mut().apply_bucket_fill(
             fx,
             fy,
-            primary_color,
+            fill_color,
             tol,
             gap,
             aa,
@@ -10801,9 +10803,14 @@ impl CoreState {
                     "sample_all_layers": all_layers,
                     "contiguous": contiguous,
                     "swallow_color_line": swallow,
+                    "erase": is_erase,
                 }),
                 Some(misa_rin_formats::actions::LayerTargetRef::Active),
-                "油漆桶填充",
+                if is_erase {
+                    "油漆桶擦除"
+                } else {
+                    "油漆桶填充"
+                },
                 format!("坐标 ({fx}, {fy}) · 容差 {tol}"),
                 vec![
                     format!("位置: ({fx}, {fy})"),
@@ -12134,7 +12141,7 @@ impl CoreState {
                     self.active_doc_mut().active_stroke = Some(session);
                     return false;
                 }
-                self.execute_bucket_fill_at(pos, primary_color, history_limit)
+                self.execute_bucket_fill_at(pos, primary_color, is_erase, history_limit)
             }),
             CanvasTool::MagicWand => run_tool_handler(|| {
                 let additive = self.selection_additive || (hardware_modifiers & MOD_SHIFT) != 0;
@@ -14938,7 +14945,7 @@ impl CoreState {
                     if max_move_dist.max(pos.distance(down_pos)) > tap_thresh {
                         return false;
                     }
-                    self.execute_bucket_fill_at(down_pos, primary_color, history_limit)
+                    self.execute_bucket_fill_at(down_pos, primary_color, is_erase, history_limit)
                 }
                 PendingTouchAction::MagicWand {
                     down_pos,

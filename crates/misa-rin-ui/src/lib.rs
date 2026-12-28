@@ -294,6 +294,16 @@ style! {
         pressed: background(selection.background) + foreground(selection.foreground) + border(accent) + opacity(0.76),
         disabled: background(disabled.surface) + foreground(disabled.foreground) + border(control.border),
     }
+    IconButton.touch_hud_btn {
+        background: fill.subtle,
+        foreground: icon.primary,
+        border: control.border,
+        corner: 2,
+        padding: 6,
+        hover: background(fill.strong) + foreground(icon.primary) + border(control.border),
+        pressed: background(selection.background) + foreground(selection.foreground),
+        disabled: background(disabled.surface) + foreground(disabled.foreground) + border(control.border),
+    }
     Button.sharp_toggle_on {
         foreground: text.primary,
         corner: 0,

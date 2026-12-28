@@ -564,3 +564,102 @@ fn point_sampling_tools_align_to_floor_pixel_cells_and_boundaries() {
     drop(engine);
     let _ = fs::remove_dir_all(dir);
 }
+
+#[test]
+fn bucket_tool_erases_when_global_eraser_mode_is_enabled_on_stylus_and_touch() {
+    let dir =
+        std::env::temp_dir().join(format!("misarin-bucket-eraser-mode-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+    engine
+        .new_canvas_with_options("油漆桶橡皮".into(), 16, 16, 0xffff_ffff)
+        .unwrap();
+    engine.select_tool(CanvasTool::Bucket).unwrap();
+    engine
+        .set_bucket_params(0, 0, 0, false, true, false, SwallowColorLineMode::All)
+        .unwrap();
+    engine.set_primary_color_argb(i64::from(RED)).unwrap();
+
+    // 1. Fill the transparent layer with RED.
+    {
+        let shared = engine.shared_core();
+        let mut core = shared.lock().unwrap();
+        core.active_doc_mut().view_zoom = 1.0;
+        for (ev, p, t) in [(POINTER_DOWN, 1.0, 10.0), (POINTER_UP, 0.0, 14.0)] {
+            core.handle_pointer_event(ev, 8.0, 8.0, p, 0.0, 0.0, DEVICE_STYLUS, 0, t);
+        }
+    }
+    assert_eq!(pixels(&engine)[8 * 16 + 8], RED);
+
+    // 2. Switch to global eraser mode (keeping RED as primary color!) and tap via stylus:
+    //    previously this early-returned because fill color stayed RED; now it must erase to 0.
+    engine.set_global_eraser_mode(true).unwrap();
+    {
+        let shared = engine.shared_core();
+        let mut core = shared.lock().unwrap();
+        for (ev, p, t) in [(POINTER_DOWN, 1.0, 20.0), (POINTER_UP, 0.0, 24.0)] {
+            core.handle_pointer_event(ev, 8.0, 8.0, p, 0.0, 0.0, DEVICE_STYLUS, 0, t);
+        }
+    }
+    assert!(
+        pixels(&engine).iter().all(|&px| px == 0),
+        "bucket fill in global eraser mode should erase same-color region to transparent"
+    );
+
+    // 3. Undo restores RED, Redo erases again.
+    engine.undo().unwrap();
+    assert_eq!(pixels(&engine)[8 * 16 + 8], RED);
+    engine.redo().unwrap();
+    assert_eq!(pixels(&engine)[8 * 16 + 8], 0);
+
+    // 4. Undo back to RED, then erase via touch tap (PendingTouchAction::Bucket).
+    engine.undo().unwrap();
+    assert_eq!(pixels(&engine)[8 * 16 + 8], RED);
+    {
+        let shared = engine.shared_core();
+        let mut core = shared.lock().unwrap();
+        for (ev, p, t) in [(POINTER_DOWN, 1.0, 30.0), (POINTER_UP, 0.0, 36.0)] {
+            core.handle_pointer_event(ev, 4.0, 4.0, p, 0.0, 0.0, DEVICE_TOUCH, 0, t);
+        }
+    }
+    assert!(
+        pixels(&engine).iter().all(|&px| px == 0),
+        "touch bucket tap in global eraser mode should erase region to transparent"
+    );
+
+    // 5. With alpha_lock enabled, bucket erase must NOT clear opaque pixels.
+    engine.undo().unwrap();
+    assert_eq!(pixels(&engine)[8 * 16 + 8], RED);
+    {
+        let shared = engine.shared_core();
+        let mut core = shared.lock().unwrap();
+        let idx = core.active_doc().selected_layer_index().unwrap();
+        core.active_doc_mut().layers[idx].alpha_lock = true;
+        for (ev, p, t) in [(POINTER_DOWN, 1.0, 40.0), (POINTER_UP, 0.0, 44.0)] {
+            core.handle_pointer_event(ev, 8.0, 8.0, p, 0.0, 0.0, DEVICE_STYLUS, 0, t);
+        }
+    }
+    assert_eq!(
+        pixels(&engine)[8 * 16 + 8],
+        RED,
+        "alpha_lock must protect opaque pixels from bucket erase"
+    );
+
+    // 6. CLI `canvas_bucket_fill` also honors global_eraser_mode when alpha_lock is off.
+    {
+        let shared = engine.shared_core();
+        let mut core = shared.lock().unwrap();
+        let idx = core.active_doc().selected_layer_index().unwrap();
+        core.active_doc_mut().layers[idx].alpha_lock = false;
+    }
+    engine
+        .canvas_bucket_fill(8, 8, 0, 0, 0, false, true, false)
+        .unwrap();
+    assert!(
+        pixels(&engine).iter().all(|&px| px == 0),
+        "canvas_bucket_fill should erase when global_eraser_mode is enabled"
+    );
+
+    drop(engine);
+    let _ = fs::remove_dir_all(dir);
+}

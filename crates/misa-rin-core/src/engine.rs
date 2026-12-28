@@ -10394,7 +10394,12 @@ impl misarin::Commands for MisaRinEngine {
     ) -> Result<(), CommandError> {
         self.with_core(true, |core| {
             let limit = core.prefs.history_limit as usize;
-            let color = core.prefs.primary_color;
+            let is_erase = core.prefs.brush_tools_eraser_mode;
+            let color = if is_erase {
+                0
+            } else {
+                core.prefs.primary_color
+            };
             let swallow_mode = swallow_mode_from_pref(core.prefs.bucket_swallow_color_line_mode);
             let filled = core.active_doc_mut().apply_bucket_fill(
                 x as i32,
@@ -10423,9 +10428,14 @@ impl misarin::Commands for MisaRinEngine {
                     "sample_all_layers": sample_all_layers,
                     "contiguous": contiguous,
                     "swallow_color_line": swallow_color_line,
+                    "erase": is_erase,
                 }),
                 Some(LayerTargetRef::Active),
-                "油漆桶填充",
+                if is_erase {
+                    "油漆桶擦除"
+                } else {
+                    "油漆桶填充"
+                },
                 format!("坐标 ({x}, {y}) · 容差 {tolerance}"),
                 vec![
                     format!("位置: ({x}, {y})"),

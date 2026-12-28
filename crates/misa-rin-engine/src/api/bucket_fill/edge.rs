@@ -188,6 +188,9 @@ pub(super) fn underpaint(pixel: u32, base: u32, fill: u32, ink: u8) -> u32 {
     let ink = u32::from(ink);
     let backing = ((255 - ink) * (fill >> 24) + 127) / 255;
     let alpha = ink + backing;
+    if alpha == 0 {
+        return 0;
+    }
     let mut out = alpha << 24;
     for shift in [0, 8, 16] {
         let channel = |c: u32| (c >> shift) & 255;

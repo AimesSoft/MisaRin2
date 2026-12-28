@@ -7865,8 +7865,20 @@ impl LiveDocument {
             None
         };
 
-        if is_3d_layer && !self.begin_3d_stroke_proxy(&layer_id, Scene3dProxyMode::Overlay) {
+        let is_erase = (fill_color_argb >> 24) == 0;
+        let alpha_lock = self.layers[idx].alpha_lock;
+        if alpha_lock && is_erase {
             return false;
+        }
+        if is_3d_layer {
+            let mode = if is_erase {
+                Scene3dProxyMode::Replace
+            } else {
+                Scene3dProxyMode::Overlay
+            };
+            if !self.begin_3d_stroke_proxy(&layer_id, mode) {
+                return false;
+            }
         }
 
         let patch = flood_fill_patch(
@@ -7891,10 +7903,56 @@ impl LiveDocument {
             }
             return false;
         }
+        let w = self.width as usize;
+        let selection = self
+            .selection_mask
+            .as_deref()
+            .filter(|mask| mask.len() == self.layers[idx].pixels.len());
+        if alpha_lock {
+            let cur_pixels = self.layers[idx].pixels.as_slice();
+            let mut would_change = false;
+            'alpha_check: for py in 0..patch.height as usize {
+                let cy = patch.top + py as i32;
+                if cy < 0 || cy >= self.height as i32 {
+                    continue;
+                }
+                for px in 0..patch.width as usize {
+                    let cx = patch.left + px as i32;
+                    if cx < 0 || cx >= self.width as i32 {
+                        continue;
+                    }
+                    let i = cy as usize * w + cx as usize;
+                    let dst = cur_pixels[i];
+                    let dst_a = dst & 0xFF00_0000;
+                    if dst_a == 0 {
+                        continue;
+                    }
+                    let src = patch.pixels[py * patch.width as usize + px];
+                    let locked = if (src >> 24) == 0 {
+                        dst
+                    } else {
+                        dst_a | (src & 0x00FF_FFFF)
+                    };
+                    let next = match selection {
+                        Some(mask) => mix_selected_argb(dst, locked, mask[i]),
+                        None => locked,
+                    };
+                    if next != dst {
+                        would_change = true;
+                        break 'alpha_check;
+                    }
+                }
+            }
+            if !would_change {
+                if is_3d_layer {
+                    self.cancel_3d_stroke_proxy(&layer_id);
+                }
+                return false;
+            }
+        }
         if !is_3d_layer {
             self.push_undo(history_limit);
         }
-        let w = self.width as usize;
         let dst_pixels = self.layers[idx].pixels_mut();
         // Flood connectivity uses nonzero membership. Apply coverage once,
         // after any expansion or antialiasing of the fill.
@@ -7914,6 +7972,17 @@ impl LiveDocument {
                 }
                 let i = cy as usize * w + cx as usize;
                 let fill = patch.pixels[py * patch.width as usize + px];
+                let fill = if alpha_lock {
+                    let dst = dst_pixels[i];
+                    let dst_a = dst & 0xFF00_0000;
+                    if dst_a == 0 || (fill >> 24) == 0 {
+                        dst
+                    } else {
+                        dst_a | (fill & 0x00FF_FFFF)
+                    }
+                } else {
+                    fill
+                };
                 dst_pixels[i] = match selection {
                     Some(mask) => mix_selected_argb(dst_pixels[i], fill, mask[i]),
                     None => fill,

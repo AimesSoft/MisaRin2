@@ -137,6 +137,13 @@ fn flattened_coverage(base: u32, guide: u32, pixel: u32) -> Option<u8> {
 }
 
 pub(super) fn dye(pixel: u32, base: u32, fill: u32, opacity: u8) -> u32 {
+    if fill >> 24 == 0 {
+        return if opacity < 255 && pixel >> 24 == 255 {
+            mix(base, 0, u32::from(opacity))
+        } else {
+            0
+        };
+    }
     let rgb = fill & RGB;
     if opacity < 255 && pixel >> 24 == 255 {
         mix(base, 0xff00_0000 | rgb, u32::from(opacity))

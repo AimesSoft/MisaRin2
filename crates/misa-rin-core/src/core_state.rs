@@ -9662,7 +9662,8 @@ impl CoreState {
             matches!(effective_tool, CanvasTool::Eraser | CanvasTool::IntersectEraser)
                 || (effective_tool != CanvasTool::SelectionPen
                     && self.prefs.brush_tools_eraser_mode)
-                || (effective_tool == CanvasTool::Pen && brush_params.is_eraser);
+                || (matches!(effective_tool, CanvasTool::Pen | CanvasTool::Shape)
+                    && brush_params.is_eraser);
 
         // Pressure source selection ends here. Keep the original pointer identity
         // for shortcuts, erasers and touch policy. Only the raw signal is replaced.
@@ -10296,6 +10297,445 @@ impl CoreState {
             pending_touch_action: None,
             intersect_eraser_active: false,
             intersect_eraser_points: Vec::new(),
+        }
+    }
+
+    /// Draw a shape (`rectangle` / `ellipse` / `triangle` / `line`, filled or stroked)
+    /// using the active brush preset, full custom tip/mask/pattern assets, symmetry,
+    /// and virtual pressure dynamics when enabled.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn apply_shape_with_brush(
+        &mut self,
+        variant: ShapeVariant,
+        filled: bool,
+        start: Point2,
+        end: Point2,
+        stroke_width: f64,
+        color_argb: u32,
+        erase: bool,
+        shift_constrained: bool,
+        history_limit: usize,
+        timestamp_ms: f64,
+    ) -> bool {
+        let preset = self.effective_brush_preset();
+        let params = BrushDrawParams::from_preset(&preset);
+        let effective_erase = erase || params.is_eraser;
+
+        if filled && variant != ShapeVariant::Line {
+            return self.active_doc_mut().apply_shape(
+                variant,
+                true,
+                start,
+                end,
+                stroke_width,
+                color_argb,
+                &preset,
+                effective_erase,
+                shift_constrained,
+                history_limit,
+            );
+        }
+
+        let Some((layer_id, is_3d_layer, missing_3d)) = self
+            .active_doc()
+            .selected_layer_index()
+            .and_then(|idx| {
+                let doc = self.active_doc();
+                let l = &doc.layers[idx];
+                if l.is_group || doc.is_effective_locked(idx) || l.text.is_some() {
+                    return None;
+                }
+                Some((
+                    l.id.clone(),
+                    l.scene_3d.is_some(),
+                    l.scene_3d
+                        .as_ref()
+                        .is_some_and(|s| s.missing_asset || s.asset.is_none()),
+                ))
+            })
+        else {
+            return false;
+        };
+        if missing_3d {
+            return false;
+        }
+
+        let creative_variant = Self::shape_variant_to_creative(&variant);
+        let effective_end = if shift_constrained {
+            ShapeGenerator::apply_shift_constraint(start, end, creative_variant)
+        } else {
+            end
+        };
+        let check_pts =
+            ShapeGenerator::build_stroke_points(start, effective_end, creative_variant, false);
+        if check_pts.len() < 2 {
+            return false;
+        }
+
+        let sim_p = self.appearance_tuning.feature_virtual_pressure
+            && self.prefs.simulate_pen_pressure;
+        let spacing = if sim_p {
+            (stroke_width * 0.15).clamp(0.75, 2.5)
+        } else {
+            (stroke_width * 0.5).clamp(1.0, 4.0)
+        };
+
+        // Densify each segment while preserving exact corner vertices and tracking arc distance.
+        let mut sampled: Vec<(Point2, f64)> = Vec::with_capacity(check_pts.len() * 4);
+        let mut total_len = 0.0f64;
+        sampled.push((check_pts[0], 0.0));
+        for pair in check_pts.windows(2) {
+            let a = pair[0];
+            let b = pair[1];
+            let seg_len = a.distance(b);
+            if seg_len <= 1e-6 {
+                continue;
+            }
+            let steps = (seg_len / spacing).ceil().max(1.0) as usize;
+            let step_len = seg_len / steps as f64;
+            for k in 1..=steps {
+                let t = k as f64 / steps as f64;
+                total_len += step_len;
+                sampled.push((a.lerp(b, t), total_len));
+            }
+        }
+        if sampled.len() < 2 || total_len <= 1e-6 {
+            return false;
+        }
+
+        let base_r = (stroke_width * 0.5).max(0.5);
+        let mut session = self.build_new_stroke_session(
+            layer_id.clone(),
+            effective_erase,
+            sampled[0].0,
+            base_r as f32,
+            base_r,
+            timestamp_ms,
+            if sim_p {
+                PressureSource::Stylus(0.0)
+            } else {
+                PressureSource::Constant
+            },
+            color_argb,
+            None,
+            None,
+            None,
+            None,
+            false,
+        );
+        if let Some(tip) = self.resolve_active_brush_tip() {
+            session.custom_mask = Some(tip.custom_mask);
+            session.custom_rgba_tip = tip.rgba_tip;
+            session.custom_extra_masks = tip.extra_masks;
+            session.custom_frame_selection_mode = tip.frame_selection_mode;
+        }
+        session.masked_custom_mask = self.resolve_active_masked_brush_mask();
+        session.pattern_raster = self.resolve_active_pattern_raster();
+
+        let canvas_rot = self.active_doc().view_rotation_deg;
+        if sim_p {
+            let zero_info = StrokeSampleInfo {
+                pressure: 0.0,
+                canvas_rotation_deg: canvas_rot,
+                ..StrokeSampleInfo::default()
+            };
+            let full_info = StrokeSampleInfo {
+                pressure: 1.0,
+                canvas_rotation_deg: canvas_rot,
+                ..StrokeSampleInfo::default()
+            };
+            let size_responds = (session.brush_dynamics.eval_size(&full_info)
+                - session.brush_dynamics.eval_size(&zero_info))
+            .abs()
+                > 1e-4;
+            if !size_responds
+                && !session.brush_dynamics.opacity.enabled
+                && !session.brush_dynamics.flow.enabled
+            {
+                let mut fallback_preset = preset.clone();
+                fallback_preset.size_dynamics_enabled = true;
+                fallback_preset.size_curve = "0,0;1,1;".to_string();
+                fallback_preset.size_sensor = "pressure".to_string();
+                session.brush_dynamics = fallback_preset.build_dynamics();
+            }
+        }
+
+        let min_r: f32 = if sim_p { 0.02 } else { 0.5 };
+        let sample_angles: Vec<f64> = (0..sampled.len())
+            .map(|idx| {
+                let cur = sampled[idx].0;
+                for &(next_pos, _) in &sampled[idx + 1..] {
+                    let d = next_pos.sub(cur);
+                    if d.length_squared() > 1e-10 {
+                        return d.y.atan2(d.x);
+                    }
+                }
+                for &(prev_pos, _) in sampled[..idx].iter().rev() {
+                    let d = cur.sub(prev_pos);
+                    if d.length_squared() > 1e-10 {
+                        return d.y.atan2(d.x);
+                    }
+                }
+                0.0
+            })
+            .collect();
+
+        let sample_eval: Vec<(f64, f32)> = sampled
+            .iter()
+            .zip(sample_angles.iter().copied())
+            .map(|(&(_, dist), angle_rad)| {
+                if !sim_p {
+                    (1.0, (base_r as f32).max(0.5))
+                } else {
+                    let raw_p = CurvePenPath::virtual_pressure_at(dist, total_len);
+                    let mp = self.map_pressure(raw_p.clamp(0.0, 1.0));
+                    let info = StrokeSampleInfo {
+                        pressure: mp,
+                        drawing_angle_rad: angle_rad,
+                        canvas_rotation_deg: canvas_rot,
+                        ..StrokeSampleInfo::default()
+                    };
+                    let r = ((base_r * session.brush_dynamics.eval_size(&info)) as f32).max(min_r);
+                    (mp, r)
+                }
+            })
+            .collect();
+
+        if is_3d_layer {
+            let mode = if effective_erase {
+                Scene3dProxyMode::Replace
+            } else {
+                Scene3dProxyMode::Overlay
+            };
+            if !self.active_doc_mut().begin_3d_stroke_proxy(&layer_id, mode) {
+                return false;
+            }
+        }
+
+        let tile_undo_started = self
+            .active_doc_mut()
+            .begin_tile_undo(&layer_id, history_limit);
+        if tile_undo_started && !is_3d_layer {
+            self.active_doc_mut().prepare_shared_brush(&layer_id);
+        }
+
+        let drew = if !params.is_hollow_active(effective_erase) && !params.snap_to_pixel {
+            session.scratch_dabs.clear();
+            session.scratch_colors.clear();
+            let mut residual = 0.0f32;
+            let (p_first, r_first) = sample_eval[0];
+            if !sim_p || r_first > 0.05 {
+                let (dab, dab_col) = make_brush_dab_for_session(
+                    &mut session,
+                    sampled[0].0.x as f32,
+                    sampled[0].0.y as f32,
+                    r_first * 2.0,
+                    p_first,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    sample_angles[0],
+                    canvas_rot,
+                    params,
+                    color_argb,
+                );
+                if dab.opacity * dab.flow > 1e-4 {
+                    session.scratch_dabs.push(dab);
+                    if let Some(col) = dab_col {
+                        session.scratch_colors.push(col);
+                    }
+                }
+            }
+
+            for i in 0..sampled.len() - 1 {
+                let (p0, r0) = sample_eval[i];
+                let (p1, r1) = sample_eval[i + 1];
+                sample_brush_dabs_along_chord(
+                    &mut session,
+                    sampled[i].0.x as f32,
+                    sampled[i].0.y as f32,
+                    sampled[i + 1].0.x as f32,
+                    sampled[i + 1].0.y as f32,
+                    r0,
+                    r1,
+                    p0,
+                    p1,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    canvas_rot,
+                    params,
+                    color_argb,
+                    &mut residual,
+                );
+            }
+
+            let (p_last, last_r) = *sample_eval.last().unwrap();
+            if !sim_p || last_r > 0.05 {
+                let end_step = directional_spacing(
+                    last_r * 2.0,
+                    last_r * 2.0 * params.ratio,
+                    params.use_auto_spacing,
+                    params.auto_spacing_coeff,
+                    params.spacing,
+                    params.isotropic_spacing,
+                    1.0,
+                    1.0,
+                    0.0,
+                    0.0,
+                    1.0,
+                );
+                if residual >= (end_step * 0.25).min(0.5) || session.scratch_dabs.is_empty() {
+                    let last_pt = sampled.last().unwrap().0;
+                    let last_angle = *sample_angles.last().unwrap_or(&0.0);
+                    let (dab, dab_col) = make_brush_dab_for_session(
+                        &mut session,
+                        last_pt.x as f32,
+                        last_pt.y as f32,
+                        last_r * 2.0,
+                        p_last,
+                        0.0,
+                        0.0,
+                        0.0,
+                        0.0,
+                        last_angle,
+                        canvas_rot,
+                        params,
+                        color_argb,
+                    );
+                    if dab.opacity * dab.flow > 1e-4 {
+                        session.scratch_dabs.push(dab);
+                        if let Some(col) = dab_col {
+                            session.scratch_colors.push(col);
+                        }
+                    }
+                }
+            } else if session.scratch_dabs.is_empty() {
+                let mid_idx = sampled.len() / 2;
+                let (p_mid, r_mid) = sample_eval[mid_idx];
+                let (dab, dab_col) = make_brush_dab_for_session(
+                    &mut session,
+                    sampled[mid_idx].0.x as f32,
+                    sampled[mid_idx].0.y as f32,
+                    r_mid.max(0.02) * 2.0,
+                    p_mid,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    sample_angles[mid_idx],
+                    canvas_rot,
+                    params,
+                    color_argb,
+                );
+                session.scratch_dabs.push(dab);
+                if let Some(col) = dab_col {
+                    session.scratch_colors.push(col);
+                }
+            }
+
+            self.draw_sampled_dabs(&mut session, params)
+        } else {
+            let mut batch = Vec::new();
+            let mut residual = 0.0f32;
+            let cm_dims = session.custom_mask.as_ref().map(|(w, h, _)| (*w, *h));
+            for (i, pair) in sampled.windows(2).enumerate() {
+                let (_, r0) = sample_eval[i];
+                let (_, r1) = sample_eval[i + 1];
+                let include_start = i == 0 && (!sim_p || r0 > 0.05);
+                cpu_brush_sample_segment_points_with_residual(
+                    &mut batch,
+                    pair[0].0.x as f32,
+                    pair[0].0.y as f32,
+                    pair[1].0.x as f32,
+                    pair[1].0.y as f32,
+                    r0,
+                    r1,
+                    params.shape,
+                    include_start,
+                    params.random_rotation,
+                    params.smooth_rotation,
+                    (i as u32).wrapping_add(1),
+                    params.rotation_jitter,
+                    params.spacing,
+                    params.scatter,
+                    params.snap_to_pixel,
+                    cm_dims,
+                    &mut residual,
+                );
+            }
+            let (_, last_r) = *sample_eval.last().unwrap();
+            let end_step =
+                (last_r.abs().max(min_r) * 2.0 * params.spacing.clamp(0.02, 2.5)).max(0.25);
+            if (!sim_p || last_r > 0.05)
+                && (residual >= (end_step * 0.25).min(0.5) || batch.is_empty())
+                && let Some(&(last_pt, _)) = sampled.last()
+            {
+                let pt = cpu_brush_single_stamp_point(
+                    last_pt.x as f32,
+                    last_pt.y as f32,
+                    last_r.max(min_r),
+                    params.shape,
+                    params.random_rotation,
+                    (sampled.len() as u32).wrapping_add(1),
+                    params.rotation_jitter,
+                    params.snap_to_pixel,
+                    session.custom_mask.is_some(),
+                );
+                batch.push(pt);
+            }
+            if batch.is_empty() {
+                let mid_idx = sampled.len() / 2;
+                let (_, r_mid) = sample_eval[mid_idx];
+                batch.push(cpu_brush_single_stamp_point(
+                    sampled[mid_idx].0.x as f32,
+                    sampled[mid_idx].0.y as f32,
+                    r_mid.max(min_r),
+                    params.shape,
+                    params.random_rotation,
+                    1,
+                    params.rotation_jitter,
+                    params.snap_to_pixel,
+                    session.custom_mask.is_some(),
+                ));
+            }
+            let assets = session.brush_assets();
+            let custom_mask_ref = session.custom_mask.as_ref();
+            if params.is_hollow_active(effective_erase) {
+                self.render_hollow_stroke_points_sym(
+                    &layer_id,
+                    &batch,
+                    color_argb,
+                    params,
+                    custom_mask_ref,
+                    false,
+                    assets,
+                )
+            } else {
+                self.draw_brush_points_sym(
+                    &layer_id,
+                    &batch,
+                    color_argb,
+                    params,
+                    effective_erase,
+                    custom_mask_ref,
+                    assets,
+                )
+            }
+        };
+
+        if drew {
+            self.finish_stroke_undo_or_3d_proxy(&layer_id, tile_undo_started, history_limit);
+            true
+        } else {
+            self.cancel_stroke_undo_or_3d_proxy(&layer_id, tile_undo_started, false);
+            false
         }
     }
 
@@ -16097,18 +16537,17 @@ impl CoreState {
                 self.active_doc_mut().perspective.reset_lock();
                 let filled = self.prefs.shape_tool_fill_enabled;
                 let width = self.prefs.pen_stroke_width;
-                let preset = self.effective_brush_preset();
-                let ok = self.active_doc_mut().apply_shape(
+                let ok = self.apply_shape_with_brush(
                     variant.clone(),
                     filled,
                     session.drag_origin,
                     end,
                     width,
                     primary_color,
-                    &preset,
                     is_erase,
                     false,
                     history_limit,
+                    timestamp_ms,
                 );
                 self.active_doc_mut().mark_overlay_changed();
                 if ok {

@@ -625,7 +625,7 @@ pub fn tablet_document_tab_bar(app: misarin::Client) -> impl View {
 }
 
 /// Direction-1 34px precision scale track & view inspection bar:
-/// - Left: active brush selector popover (Pen / PerspectivePen / CurvePen / SelectionPen) or tool title
+/// - Left: active brush selector popover (Pen / PerspectivePen / CurvePen / SelectionPen / Shape) or tool title
 /// - Center: horizontal scrollable precision scale tracks & tool options for the active tool
 /// - Right: hard-bordered view inspection bay (`透视尺` | `水平镜像` | `像素网格` | `黑白校色`)
 #[component]
@@ -659,6 +659,7 @@ pub fn tool_options_bar_inner(
                     || app.canvas_controls.active_tool == CanvasTool::PerspectivePen
                     || app.canvas_controls.active_tool == CanvasTool::CurvePen
                     || app.canvas_controls.active_tool == CanvasTool::SelectionPen
+                    || app.canvas_controls.active_tool == CanvasTool::Shape
                 {
                     Tooltip(
                         content: tr! {
@@ -758,55 +759,7 @@ pub fn tool_options_bar_inner(
                                 liquify_options_inline(app: app)
                             }
                             CanvasTool::Shape => {
-                                Row(gap: 8, align: center) {
-                                    Tooltip(
-                                        content: tr! {
-                                            "zh-Hans" => "形状类型",
-                                            "zh-Hant" => "形狀類型",
-                                            "en" => "Shape Type",
-                                            "ja" => "図形タイプ",
-                                            "ko" => "도형 유형",
-                                        },
-                                        detail: tr! {
-                                            "zh-Hans" => "选择要绘制的几何图形，支持矩形、椭圆、三角形与直线段。",
-                                            "zh-Hant" => "選擇要繪製的幾何圖形，支援矩形、橢圓、三角形與直線段。",
-                                            "en" => "Choose the geometric shape to draw: rectangle, ellipse, triangle, or line.",
-                                            "ja" => "描画する図形を矩形・楕円・三角形・直線から選択します。",
-                                            "ko" => "사각형, 타원, 삼각형, 직선 중 그릴 기하 도형을 선택합니다.",
-                                        },
-                                    ) {
-                                        Picker(
-                                            id: shape_var,
-                                            label: tr! { "zh-Hans" => "形状", "zh-Hant" => "形狀", "en" => "Shape", "ja" => "図形", "ko" => "도형" },
-                                            selected: app.tools.shape_variant,
-                                            style: segmented,
-                                            label_hidden: true,
-                                        ) => app.set_shape_params(app.tools.shape_variant, app.tools.shape_filled)
-                                    }
-                                    Tooltip(
-                                        content: tr! {
-                                            "zh-Hans" => "实心填充",
-                                            "zh-Hant" => "實心填滿",
-                                            "en" => "Solid Fill",
-                                            "ja" => "塗りつぶし",
-                                            "ko" => "단색 채우기",
-                                        },
-                                        detail: tr! {
-                                            "zh-Hans" => "开启后直接绘制实心填充色块，关闭则仅绘制空心几何轮廓。",
-                                            "zh-Hant" => "開啟後直接繪製實心填滿色塊，關閉則僅繪製空心幾何輪廓。",
-                                            "en" => "Draw a solid filled shape when enabled, or a hollow outline when disabled.",
-                                            "ja" => "オンで塗りつぶした図形を描画し、オフで輪郭線のみ描画します。",
-                                            "ko" => "켜면 내부가 채워진 도형을 그리고, 끄면 윤곽선만 그립니다.",
-                                        },
-                                    ) {
-                                        Switch(
-                                            id: shape_fill,
-                                            label: tr! { "zh-Hans" => "填充", "zh-Hant" => "填滿", "en" => "Filled", "ja" => "塗りつぶし", "ko" => "채우기" },
-                                            checked: app.tools.shape_filled,
-                                            style: checkbox,
-                                        ) => app.set_shape_params(app.tools.shape_variant, app.tools.shape_filled)
-                                    }
-                                }
+                                shape_options_inline(app: app)
                             }
                             CanvasTool::Bucket => {
                                 bucket_options_inline(app: app)
@@ -2248,6 +2201,170 @@ pub fn brush_size_readout(app: misarin::Client) -> impl View {
                 )
             }
             scrub_tick_track(pos: app.brush_size_display.pos)
+        }
+    }
+}
+
+/// Shape tool inline controls: shape variant, solid fill toggle, brush size scrub track,
+/// and virtual pressure toggle (when enabled in feature settings).
+#[component]
+pub fn shape_options_inline(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
+    ui! {
+        Row(gap: 8, align: center) {
+            Tooltip(
+                content: tr! {
+                    "zh-Hans" => "形状类型",
+                    "zh-Hant" => "形狀類型",
+                    "en" => "Shape Type",
+                    "ja" => "図形タイプ",
+                    "ko" => "도형 유형",
+                },
+                detail: tr! {
+                    "zh-Hans" => "选择要绘制的几何图形，支持矩形、椭圆、三角形与直线段。",
+                    "zh-Hant" => "選擇要繪製的幾何圖形，支援矩形、橢圓、三角形與直線段。",
+                    "en" => "Choose the geometric shape to draw: rectangle, ellipse, triangle, or line.",
+                    "ja" => "描画する図形を矩形・楕円・三角形・直線から選択します。",
+                    "ko" => "사각형, 타원, 삼각형, 직선 중 그릴 기하 도형을 선택합니다.",
+                },
+            ) {
+                Picker(
+                    id: shape_var,
+                    label: tr! { "zh-Hans" => "形状", "zh-Hant" => "形狀", "en" => "Shape", "ja" => "図形", "ko" => "도형" },
+                    selected: app.tools.shape_variant,
+                    style: segmented,
+                    label_hidden: true,
+                ) => app.set_shape_params(app.tools.shape_variant, app.tools.shape_filled)
+            }
+
+            Tooltip(
+                content: tr! {
+                    "zh-Hans" => "实心填充",
+                    "zh-Hant" => "實心填滿",
+                    "en" => "Solid Fill",
+                    "ja" => "塗りつぶし",
+                    "ko" => "단색 채우기",
+                },
+                detail: tr! {
+                    "zh-Hans" => "开启后直接绘制实心填充色块，关闭则仅绘制空心几何轮廓。",
+                    "zh-Hant" => "開啟後直接繪製實心填滿色塊，關閉則僅繪製空心幾何輪廓。",
+                    "en" => "Draw a solid filled shape when enabled, or a hollow outline when disabled.",
+                    "ja" => "オンで塗りつぶした図形を描画し、オフで輪郭線のみ描画します。",
+                    "ko" => "켜면 내부가 채워진 도형을 그리고, 끄면 윤곽선만 그립니다.",
+                },
+            ) {
+                Switch(
+                    id: shape_fill,
+                    label: tr! { "zh-Hans" => "填充", "zh-Hant" => "填滿", "en" => "Filled", "ja" => "塗りつぶし", "ko" => "채우기" },
+                    checked: app.tools.shape_filled,
+                    style: checkbox,
+                ) => app.set_shape_params(app.tools.shape_variant, app.tools.shape_filled)
+            }
+
+            // Brush size precision scrub track + numeric/preset popover
+            Stack(width: 126, height: 28) {
+                brush_size_background(app: app, tool: CanvasTool::Pen)
+                Row(gap: 0, width: 126, height: 28, align: center) {
+                    Tooltip(
+                        content: tr! {
+                            "zh-Hans" => "画笔尺寸",
+                            "zh-Hant" => "畫筆尺寸",
+                            "en" => "Brush Size",
+                            "ja" => "ブラシサイズ",
+                            "ko" => "브러시 크기",
+                        },
+                        detail: tr! {
+                            "zh-Hans" => "设置形状描边的像素直径，左右拖拽或滚动滚轮精细调节。",
+                            "zh-Hant" => "設定形狀描邊的像素直徑，左右拖曳或滾動滾輪精細調節。",
+                            "en" => "Set the pixel diameter of shape strokes. Drag horizontally or scroll to adjust.",
+                            "ja" => "図形の輪郭線のピクセル径を設定します。左右ドラッグまたはホイールで調整できます。",
+                            "ko" => "도형 윤곽선의 픽셀 지름을 설정합니다. 좌우 드래그 또는 휠로 미세 조절하세요.",
+                        },
+                    ) {
+                        Swipe(
+                            id: shape_scrub_pen_sz,
+                            label: tr! { "zh-Hans" => "尺寸", "zh-Hant" => "尺寸", "en" => "Size", "ja" => "サイズ", "ko" => "크기" },
+                            value: draft.scrub_pen_size,
+                            min: 0,
+                            max: 100,
+                            axis: horizontal,
+                            track: true,
+                            continuous: true,
+                            active: draft.scrub_pen_size_active,
+                        ) {
+                            OnCommit => app.set_pen_size_pos(draft.scrub_pen_size)
+                            Stack(width: 106, height: 28) {
+                                WheelUp => app.step_pen_size(1.0)
+                                WheelDown => app.step_pen_size(-1.0)
+                                brush_size_readout(app: app)
+                            }
+                        } => app.preview_brush_size_pos(CanvasTool::Pen, draft.scrub_pen_size)
+                    }
+                    Divider
+                    Stack(width: 19, height: 26, align: center) {
+                        Tooltip(
+                            content: tr! {
+                                "zh-Hans" => "尺寸预设与量程",
+                                "zh-Hant" => "尺寸預設與量程",
+                                "en" => "Size Presets & Range",
+                                "ja" => "サイズプリセットと範囲",
+                                "ko" => "크기 프리셋 및 범위",
+                            },
+                            detail: tr! {
+                                "zh-Hans" => "展开精确数值输入、常用笔刷尺寸预设与 4 档滑块量程切换。",
+                                "zh-Hant" => "展開精確數值輸入、常用筆刷尺寸預設與 4 檔滑桿量程切換。",
+                                "en" => "Open exact numeric entry, quick brush size presets, and 4 slider range tiers.",
+                                "ja" => "数値直接入力・定番サイズプリセット・4 段階のスライダー範囲を切り替えます。",
+                                "ko" => "정확한 수치 입력, 자주 쓰는 크기 프리셋, 4단계 슬라이더 범위를 엽니다.",
+                            },
+                        ) {
+                            PopoverButton(
+                                id: shape_pen_size_pop_btn,
+                                icon: "chevron.down",
+                                font_size: 9,
+                                label: tr! { "zh-Hans" => "尺寸预设与量程", "zh-Hant" => "尺寸預設與量程", "en" => "Size Presets & Range", "ja" => "サイズプリセット", "ko" => "크기 프리셋" },
+                                height: 19,
+                                prominence: plain,
+                                placement: below,
+                                presented: draft.pen_size_pop_open,
+                            ) {
+                                pen_size_popover(app: app)
+                            }
+                        }
+                    }
+                }
+            }
+
+            if app.features.virtual_pressure {
+                Tooltip(
+                    content: tr! { "zh-Hans" => "虚拟压感", "zh-Hant" => "虛擬筆壓", "en" => "Virtual Pressure", "ja" => "仮想筆圧", "ko" => "가상 필압" },
+                    detail: tr! {
+                        "zh-Hans" => "开启后形状描边起止两端自动收尖并应用笔刷压感动力学；关闭则保持均匀线宽。",
+                        "zh-Hant" => "開啟後形狀描邊起止兩端自動收尖並套用筆刷筆壓動力學；關閉則保持均勻線寬。",
+                        "en" => "Taper shape stroke ends with virtual pressure and brush dynamics; turn off for uniform stroke width.",
+                        "ja" => "オンにすると図形輪郭の両端に仮想筆圧とブラシダイナミクスを適用します。オフでは均一な線幅になります。",
+                        "ko" => "켜면 도형 윤곽선 양끝에 가상 필압과 브러시 다이내믹스를 적용하며, 끄면 균일한 선 굵기를 유지합니다.",
+                    },
+                ) {
+                    Stack(variant: view_group_frame, height: 28) {
+                        if app.brush_options.simulate_pressure {
+                            Button(
+                                id: shape_vpress_on,
+                                label: tr! { "zh-Hans" => "虚拟压感 开", "zh-Hant" => "虛擬筆壓 開", "en" => "Pressure On", "ja" => "仮想筆圧 入", "ko" => "가상 필압 켬" },
+                                height: 26,
+                                variant: view_toggle_active,
+                            ) => app.set_simulate_pressure(false)
+                        } else {
+                            Button(
+                                id: shape_vpress_off,
+                                label: tr! { "zh-Hans" => "虚拟压感 关", "zh-Hant" => "虛擬筆壓 關", "en" => "Pressure Off", "ja" => "仮想筆圧 切", "ko" => "가상 필압 끔" },
+                                height: 26,
+                                prominence: plain,
+                                variant: view_toggle_idle,
+                            ) => app.set_simulate_pressure(true)
+                        }
+                    }
+                }
+            }
         }
     }
 }

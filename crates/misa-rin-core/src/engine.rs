@@ -10600,19 +10600,18 @@ impl misarin::Commands for MisaRinEngine {
             let limit = core.prefs.history_limit as usize;
             let color = core.prefs.primary_color;
             let erase = core.prefs.brush_tools_eraser_mode;
-            let preset = core.effective_brush_preset();
             let v_name = actions::shape_variant_name(&variant);
-            let ok = core.active_doc_mut().apply_shape(
+            let ok = core.apply_shape_with_brush(
                 variant,
                 filled,
                 Point2::new(x1, y1),
                 Point2::new(x2, y2),
                 stroke_width.max(0.5),
                 color,
-                &preset,
                 erase,
                 shift_constrained,
                 limit,
+                0.0,
             );
             if ok {
                 core.schedule_thumbnail_refresh();

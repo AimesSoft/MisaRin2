@@ -5059,18 +5059,17 @@ pub fn execute_action_command(
                 .get("erase")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            let preset = core.effective_brush_preset();
-            let ok = core.active_doc_mut().apply_shape(
+            let ok = core.apply_shape_with_brush(
                 variant,
                 filled,
                 Point2::new(x1, y1),
                 Point2::new(x2, y2),
                 stroke_width,
                 color,
-                &preset,
                 erase,
                 shift_constrained,
                 limit,
+                0.0,
             );
             if ok {
                 core.schedule_thumbnail_refresh();

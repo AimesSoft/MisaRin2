@@ -6495,6 +6495,28 @@ private final class MacCanvasSurfaceView: NSView {
         }
     }
 
+    // A stepper uses the last value acknowledged by the engine. When its
+    // field is still being edited, step the draft and commit it just once.
+    private func stepEditingRadius(_ editor: NSTextView, click: NSEvent) -> Bool {
+        guard let root = window?.contentView,
+              let radius = Double(editor.string.trimmingCharacters(in: .whitespacesAndNewlines)),
+              radius.isFinite else { return false }
+        let point = click.locationInWindow
+        var view = root.hitTest(root.superview?.convert(point, from: nil) ?? point)
+        while let current = view {
+            if let stepper = current as? NSStepper, stepper.isEnabled {
+                let y = stepper.convert(point, from: nil).y
+                let up = (y < stepper.bounds.midY) == stepper.isFlipped
+                let hundredths = (min(20, max(0, radius)) * 100).rounded() + (up ? 1 : -1)
+                editor.selectAll(nil)
+                editor.insertText(String(format: "%.2f", hundredths / 100), replacementRange: editor.selectedRange())
+                return true
+            }
+            view = current.superview
+        }
+        return false
+    }
+
     private func attachKeyMonitor() {
         detachKeyMonitor()
         localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp, .leftMouseDown]) { [weak self] event in
@@ -6508,7 +6530,16 @@ private final class MacCanvasSurfaceView: NSView {
                self.bounds.intersects(self.convert(editor.visibleRect, from: editor)) {
                 if event.type == .leftMouseDown,
                    !editor.visibleRect.contains(editor.convert(event.locationInWindow, from: nil)) {
+                    let stepped = self.stepEditingRadius(editor, click: event)
                     win.makeFirstResponder(nil)
+                    // Flush SwiftUI's focus-loss commit before the slider
+                    // enters its tracking loop and sends a new radius.
+                    win.contentView?.layoutSubtreeIfNeeded()
+                    if stepped { return nil }
+                } else if event.type == .keyDown, !editor.hasMarkedText(),
+                          event.keyCode == 36 || event.keyCode == 76 {
+                    win.makeFirstResponder(nil)
+                    return nil
                 } else if event.type == .keyDown,
                           event.modifierFlags.intersection([.command, .control, .option, .shift]) == .command,
                           event.charactersIgnoringModifiers == "a" {

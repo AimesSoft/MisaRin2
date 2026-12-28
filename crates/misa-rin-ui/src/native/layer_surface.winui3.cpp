@@ -89,7 +89,8 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
         drag->pendingCollapse = false;
         drag->doubleTapped = false;
         drag->modifierDown = shift || ctrl;
-        drag->isTouch = e.Pointer().PointerDeviceType() != xaml::Input::PointerDeviceType::Mouse;
+        auto deviceType = e.Pointer().PointerDeviceType();
+        drag->isTouch = deviceType != decltype(deviceType)::Mouse;
         if (shift) {
             drag->active = false;
             actions.range_select_row();

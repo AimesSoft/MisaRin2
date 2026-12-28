@@ -1,4 +1,4 @@
-//! `app_preferences.rinconfig` v53 二进制偏好设置持久化（向后兼容 v1–v52）。
+//! `app_preferences.rinconfig` v54 二进制偏好设置持久化（向后兼容 v1–v53）。
 //!
 //! 对照原 Dart `lib/app/preferences/{app_preferences.dart, app_preferences_defaults.dart,
 //! app_preferences_models.dart, app_preferences_codec.dart, app_preferences_loader.dart,
@@ -21,7 +21,7 @@ pub const PREFERENCES_FILE_NAME: &str = "app_preferences.rinconfig";
 /// 外观调优伴生 JSON 文件名（独立于 v45 75 字节二进制布局）。
 pub const APPEARANCE_TUNING_FILE_NAME: &str = "appearance_tuning.json";
 /// 当前偏好设置二进制格式版本。
-pub const PREFERENCES_VERSION: u8 = 53;
+pub const PREFERENCES_VERSION: u8 = 54;
 /// v45 编码后的固定字节长度（历史兼容常量）。
 pub const PREFERENCES_V45_BYTE_LEN: usize = 75;
 /// v46 编码后的固定字节长度（历史兼容常量）。
@@ -40,6 +40,15 @@ pub const PREFERENCES_V51_BYTE_LEN: usize = 81;
 pub const PREFERENCES_V52_BYTE_LEN: usize = 88;
 /// v53 追加涂抹模式和穿线时忽略外部区域的开关。
 pub const PREFERENCES_V53_BYTE_LEN: usize = 90;
+/// v54 追加油漆桶纹理类型、单元素大小与疏密程度。
+pub const PREFERENCES_V54_BYTE_LEN: usize = 94;
+
+pub const BUCKET_PATTERN_MIN_SIZE: f64 = 1.0;
+pub const BUCKET_PATTERN_MAX_SIZE: f64 = 128.0;
+pub const BUCKET_PATTERN_DEFAULT_SIZE: f64 = 4.0;
+pub const BUCKET_PATTERN_MIN_DENSITY: u8 = 5;
+pub const BUCKET_PATTERN_MAX_DENSITY: u8 = 95;
+pub const BUCKET_PATTERN_DEFAULT_DENSITY: u8 = 35;
 
 /// 深色主题明度预设（100% 纯中性无彩色 R=G=B）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
@@ -502,6 +511,34 @@ impl BucketSwallowColorLineMode {
     }
 }
 
+/// 油漆桶填充纹理模式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[repr(u8)]
+pub enum BucketTexturePreference {
+    #[default]
+    Solid = 0,
+    Screentone = 1,
+    MangaGrid = 2,
+}
+
+impl BucketTexturePreference {
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::Screentone,
+            2 => Self::MangaGrid,
+            _ => Self::Solid,
+        }
+    }
+}
+
+fn default_bucket_pattern_size() -> f64 {
+    BUCKET_PATTERN_DEFAULT_SIZE
+}
+
+fn default_bucket_pattern_density() -> u8 {
+    BUCKET_PATTERN_DEFAULT_DENSITY
+}
+
 /// 喷枪模式。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[repr(u8)]
@@ -673,6 +710,12 @@ pub struct AppPreferences {
     pub color_line_color: u32,
     pub bucket_swallow_color_line: bool,
     pub bucket_swallow_color_line_mode: BucketSwallowColorLineMode,
+    #[serde(default)]
+    pub bucket_texture: BucketTexturePreference,
+    #[serde(default = "default_bucket_pattern_size")]
+    pub bucket_pattern_size: f64,
+    #[serde(default = "default_bucket_pattern_density")]
+    pub bucket_pattern_density: u8,
     /// ARGB (`0xAARRGGBB`)
     pub primary_color: u32,
     pub shape_tool_fill_enabled: bool,
@@ -748,6 +791,9 @@ impl Default for AppPreferences {
             color_line_color: DEFAULT_COLOR_LINE_COLOR,
             bucket_swallow_color_line: false,
             bucket_swallow_color_line_mode: BucketSwallowColorLineMode::All,
+            bucket_texture: BucketTexturePreference::Solid,
+            bucket_pattern_size: BUCKET_PATTERN_DEFAULT_SIZE,
+            bucket_pattern_density: BUCKET_PATTERN_DEFAULT_DENSITY,
             primary_color: 0xFF00_0000,
             shape_tool_fill_enabled: false,
             bucket_tolerance: 0,
@@ -839,6 +885,15 @@ impl AppPreferences {
         self.enclose.sanitize();
         self.bucket_antialias_level = self.bucket_antialias_level.min(9);
         self.bucket_fill_gap = self.bucket_fill_gap.min(64);
+        self.bucket_pattern_size = round_bucket_pattern_size(clamp_finite(
+            self.bucket_pattern_size,
+            BUCKET_PATTERN_DEFAULT_SIZE,
+            BUCKET_PATTERN_MIN_SIZE,
+            BUCKET_PATTERN_MAX_SIZE,
+        ));
+        self.bucket_pattern_density = self
+            .bucket_pattern_density
+            .clamp(BUCKET_PATTERN_MIN_DENSITY, BUCKET_PATTERN_MAX_DENSITY);
         self.new_canvas_width =
             decode_new_canvas_dimension(self.new_canvas_width, DEFAULT_NEW_CANVAS_WIDTH);
         self.new_canvas_height =
@@ -879,6 +934,10 @@ impl AppPreferences {
 
         let primary = p.primary_color;
         let new_bg = p.new_canvas_background_color;
+        let bucket_pattern_size_tenths = (p.bucket_pattern_size * 10.0).round().clamp(
+            BUCKET_PATTERN_MIN_SIZE * 10.0,
+            BUCKET_PATTERN_MAX_SIZE * 10.0,
+        ) as u16;
 
         let out = vec![
             PREFERENCES_VERSION,                  // 0
@@ -975,12 +1034,16 @@ impl AppPreferences {
             u8::from(p.enclose.canvas_edge), // 87
             p.enclose.mode as u8,            // 88
             u8::from(p.enclose.ignore_exterior), // 89
+            p.bucket_texture as u8,          // 90
+            (bucket_pattern_size_tenths & 0xff) as u8, // 91
+            (bucket_pattern_size_tenths >> 8) as u8, // 92
+            p.bucket_pattern_density,        // 93
         ];
-        debug_assert_eq!(out.len(), PREFERENCES_V53_BYTE_LEN);
+        debug_assert_eq!(out.len(), PREFERENCES_V54_BYTE_LEN);
         out
     }
 
-    /// 解码 `.rinconfig`（兼容 v1–v53，缺失字段保留默认值）。
+    /// 解码 `.rinconfig`（兼容 v1–v54，缺失字段保留默认值）。
     pub fn decode(bytes: &[u8]) -> Self {
         if bytes.is_empty() {
             return Self::default();
@@ -1014,6 +1077,18 @@ impl AppPreferences {
                 prefs.enclose.mode = EncloseMode::Cross;
             }
             prefs.enclose.ignore_exterior = bytes[89] != 0;
+        }
+        if version >= 54 && bytes.len() >= PREFERENCES_V54_BYTE_LEN {
+            prefs.bucket_texture = BucketTexturePreference::from_u8(bytes[90]);
+            let raw_size = u16::from_le_bytes([bytes[91], bytes[92]]);
+            prefs.bucket_pattern_size = round_bucket_pattern_size(clamp_finite(
+                f64::from(raw_size) / 10.0,
+                BUCKET_PATTERN_DEFAULT_SIZE,
+                BUCKET_PATTERN_MIN_SIZE,
+                BUCKET_PATTERN_MAX_SIZE,
+            ));
+            prefs.bucket_pattern_density =
+                bytes[93].clamp(BUCKET_PATTERN_MIN_DENSITY, BUCKET_PATTERN_MAX_DENSITY);
         }
         // 通用扩展块
         if version >= 15 && bytes.len() >= 20 {
@@ -1300,6 +1375,10 @@ fn clamp_autosave_threshold_mb(v: u16) -> u16 {
     }
 }
 
+fn round_bucket_pattern_size(v: f64) -> f64 {
+    (v.clamp(BUCKET_PATTERN_MIN_SIZE, BUCKET_PATTERN_MAX_SIZE) * 10.0).round() / 10.0
+}
+
 fn clamp_finite(value: f64, fallback: f64, min: f64, max: f64) -> f64 {
     if value.is_finite() {
         value.clamp(min, max)
@@ -1501,7 +1580,16 @@ mod appearance_tuning_tests {
         assert!(!prefs.eyedropper_ignore_layer_effects);
         assert!(prefs.lasso_mask_enabled);
         let encoded_default = prefs.encode();
-        assert_eq!(encoded_default.len(), PREFERENCES_V53_BYTE_LEN);
+        assert_eq!(encoded_default.len(), PREFERENCES_V54_BYTE_LEN);
+        let mut legacy_v53 = encoded_default[..PREFERENCES_V53_BYTE_LEN].to_vec();
+        legacy_v53[0] = 53;
+        let decoded_v53 = AppPreferences::decode(&legacy_v53);
+        assert_eq!(decoded_v53.bucket_texture, BucketTexturePreference::Solid);
+        assert_eq!(decoded_v53.bucket_pattern_size, BUCKET_PATTERN_DEFAULT_SIZE);
+        assert_eq!(
+            decoded_v53.bucket_pattern_density,
+            BUCKET_PATTERN_DEFAULT_DENSITY
+        );
         let mut legacy_v51 = encoded_default[..PREFERENCES_V51_BYTE_LEN].to_vec();
         legacy_v51[0] = 51;
         assert_eq!(
@@ -1652,5 +1740,33 @@ mod appearance_tuning_tests {
                 "ratio {expected} drifted to {decoded} (raw={raw})"
             );
         }
+    }
+
+    #[test]
+    fn bucket_texture_preferences_v54_roundtrip() {
+        for (texture, size, density) in [
+            (BucketTexturePreference::Solid, 4.0, 35),
+            (BucketTexturePreference::Screentone, 6.5, 55),
+            (BucketTexturePreference::MangaGrid, 128.0, 95),
+            (BucketTexturePreference::Screentone, 1.0, 5),
+        ] {
+            let mut prefs = AppPreferences::default();
+            prefs.bucket_texture = texture;
+            prefs.bucket_pattern_size = size;
+            prefs.bucket_pattern_density = density;
+            let encoded = prefs.encode();
+            assert_eq!(encoded.len(), PREFERENCES_V54_BYTE_LEN);
+            let decoded = AppPreferences::decode(&encoded);
+            assert_eq!(decoded.bucket_texture, texture);
+            assert_eq!(decoded.bucket_pattern_size, size);
+            assert_eq!(decoded.bucket_pattern_density, density);
+        }
+
+        let mut out_of_range = AppPreferences::default();
+        out_of_range.bucket_pattern_size = 999.0;
+        out_of_range.bucket_pattern_density = 250;
+        let decoded = AppPreferences::decode(&out_of_range.encode());
+        assert_eq!(decoded.bucket_pattern_size, BUCKET_PATTERN_MAX_SIZE);
+        assert_eq!(decoded.bucket_pattern_density, BUCKET_PATTERN_MAX_DENSITY);
     }
 }

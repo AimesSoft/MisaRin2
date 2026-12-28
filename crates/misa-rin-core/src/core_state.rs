@@ -26,6 +26,7 @@ use misa_rin_creative::{GpuPathTracerContext, gpu_pathtracer::gpu_safe_batch_spp
 #[cfg(not(target_family = "wasm"))]
 use misa_rin_engine::api::cpu_filters::EdgeSofteningPreview;
 use misa_rin_engine::{
+    api::bucket_fill::{BucketPattern, BucketTextureKind},
     brush_math::{
         MIN_DISTANCE_SPACING, StrokeSampleInfo, StrokeSpeedSmoother, apply_hsv_jitter,
         directional_spacing, normalize_barrel_rotation_deg, pixel_rand01,
@@ -51,11 +52,12 @@ use misa_rin_formats::{
     },
     pattern_library::BrushPatternLibrary,
     preferences::{
-        AppPreferences, AppearanceTuning, BucketSwallowColorLineMode,
-        CanvasFilterMode as PrefCanvasFilterMode, DarkThemeTone as PrefDarkThemeTone,
-        EncloseFillPreferences, EncloseMode as ModePref, EncloseTarget as TargetPref,
-        ExitConfirmMode as PrefExitConfirmMode, LocaleOverride, PenStrokeSliderRange,
-        SprayMode as PrefSprayMode, ThemeMode as PrefThemeMode,
+        AppPreferences, AppearanceTuning, BUCKET_PATTERN_MAX_DENSITY, BUCKET_PATTERN_MAX_SIZE,
+        BUCKET_PATTERN_MIN_DENSITY, BUCKET_PATTERN_MIN_SIZE, BucketSwallowColorLineMode,
+        BucketTexturePreference, CanvasFilterMode as PrefCanvasFilterMode,
+        DarkThemeTone as PrefDarkThemeTone, EncloseFillPreferences, EncloseMode as ModePref,
+        EncloseTarget as TargetPref, ExitConfirmMode as PrefExitConfirmMode, LocaleOverride,
+        PenStrokeSliderRange, SprayMode as PrefSprayMode, ThemeMode as PrefThemeMode,
         TouchActionBarMode as PrefTouchActionBarMode, WorkspaceLayoutPreference, round_ratio,
         round_stroke_width, round_stroke_width_clamped,
     },
@@ -67,7 +69,7 @@ use misa_rin_protocol::misarin::{
     AppLocale, AppThemeMode, BakeAtmosphere, BakeGroundMaterial, BakePreset, BakeQuality,
     BakeResolution, BedrockActionsModalState, BedrockBakeState, BedrockModelKind, BedrockState,
     BedrockViewMode, BitmapExportFormat, BrushPatternInfo, BrushPresetInfo, BrushShapeInfo,
-    BrushShapeKind, CanvasFilterMode, CanvasTool, ColorPickerMode, ColorRangeEyedropperMode,
+    BrushShapeKind, BucketTexture, CanvasFilterMode, CanvasTool, ColorPickerMode, ColorRangeEyedropperMode,
     ColorState, Cube3dTextState, CubeExportFormat, CubeMaterialFace, DarkThemeTone, DialogKind,
     EncloseMode, EncloseTarget, ExitConfirmMode, ExportDialogState, ExportModeKind, FilterKind,
     FilterSessionState, FloatingCardActionState, FloatingCardState, HandRefState, NamedOption,
@@ -3296,6 +3298,10 @@ pub struct CoreState {
     pub brush_active_preview_urls: HashMap<String, bern::media::MediaSource>,
     pub brush_tip_preview_urls: HashMap<String, bern::media::MediaSource>,
     pub brush_pattern_preview_urls: HashMap<String, bern::media::MediaSource>,
+    pub bucket_solid_preview_url: bern::media::MediaSource,
+    pub bucket_screentone_preview_url: bern::media::MediaSource,
+    pub bucket_manga_grid_preview_url: bern::media::MediaSource,
+    pub bucket_texture_preview_url: bern::media::MediaSource,
     pub symmetry: SymmetryState,
     pub text_tool: TextToolState,
     pub text_editor: TextEditorState,
@@ -3957,6 +3963,33 @@ impl CoreState {
             axis_y: default_h as f64 * 0.5,
             radial_count: 6,
         };
+        let bucket_solid_preview_url = render_bucket_texture_preview(
+            "bucket_tex_solid",
+            BucketTextureKind::Solid,
+            7.0,
+            42.0,
+        );
+        let bucket_screentone_preview_url = render_bucket_texture_preview(
+            "bucket_tex_screentone",
+            BucketTextureKind::Screentone,
+            7.0,
+            42.0,
+        );
+        let bucket_manga_grid_preview_url = render_bucket_texture_preview(
+            "bucket_tex_manga_grid",
+            BucketTextureKind::MangaGrid,
+            3.0,
+            35.0,
+        );
+        let bucket_texture_preview_url = if prefs.bucket_texture == BucketTexturePreference::Solid {
+            bucket_solid_preview_url.clone()
+        } else {
+            render_active_bucket_texture_preview(
+                prefs.bucket_texture,
+                prefs.bucket_pattern_size,
+                prefs.bucket_pattern_density,
+            )
+        };
         let mut core = Self {
             assets_dir,
             shortcut_profile: crate::shortcuts::ShortcutProfile::load(&user_data_dir),
@@ -4033,6 +4066,10 @@ impl CoreState {
             brush_active_preview_urls: HashMap::new(),
             brush_tip_preview_urls: HashMap::new(),
             brush_pattern_preview_urls,
+            bucket_solid_preview_url,
+            bucket_screentone_preview_url,
+            bucket_manga_grid_preview_url,
+            bucket_texture_preview_url,
             symmetry,
             text_tool,
             text_editor: TextEditorState::default(),
@@ -11238,8 +11275,10 @@ impl CoreState {
         let contiguous = self.prefs.bucket_contiguous;
         let swallow = self.prefs.bucket_swallow_color_line;
         let swallow_mode = swallow_mode_from_pref(self.prefs.bucket_swallow_color_line_mode);
+        let pattern = self.current_bucket_pattern();
+        let texture_tag = bucket_texture_action_tag(self.prefs.bucket_texture);
         let fill_color = if is_erase { 0 } else { primary_color };
-        let filled = self.active_doc_mut().apply_bucket_fill(
+        let filled = self.active_doc_mut().apply_bucket_fill_with_pattern(
             fx,
             fy,
             fill_color,
@@ -11250,6 +11289,7 @@ impl CoreState {
             contiguous,
             swallow,
             swallow_mode,
+            pattern,
             history_limit,
         );
         if filled && self.actions.is_recording_active() {
@@ -11264,6 +11304,9 @@ impl CoreState {
                     "sample_all_layers": all_layers,
                     "contiguous": contiguous,
                     "swallow_color_line": swallow,
+                    "texture": texture_tag,
+                    "pattern_size": self.prefs.bucket_pattern_size,
+                    "pattern_density": self.prefs.bucket_pattern_density as i64,
                     "erase": is_erase,
                 }),
                 Some(misa_rin_formats::actions::LayerTargetRef::Active),
@@ -20318,6 +20361,27 @@ impl CoreState {
             bucket_contiguous: self.prefs.bucket_contiguous,
             bucket_swallow_color_line: self.prefs.bucket_swallow_color_line,
             bucket_swallow_mode: swallow_mode_from_pref(self.prefs.bucket_swallow_color_line_mode),
+            bucket_texture: bucket_texture_from_pref(self.prefs.bucket_texture),
+            bucket_pattern_size: self.prefs.bucket_pattern_size,
+            bucket_pattern_size_pos: size_to_log_pos(
+                self.prefs.bucket_pattern_size,
+                BUCKET_PATTERN_MIN_SIZE,
+                BUCKET_PATTERN_MAX_SIZE,
+            ),
+            bucket_pattern_size_label: format_bucket_pattern_size(self.prefs.bucket_pattern_size),
+            bucket_pattern_density: self.prefs.bucket_pattern_density as i64,
+            bucket_pattern_density_value: f64::from(self.prefs.bucket_pattern_density),
+            bucket_pattern_density_pos: bucket_density_to_pos(self.prefs.bucket_pattern_density),
+            bucket_texture_preview_url: if self.prefs.bucket_texture
+                == BucketTexturePreference::Solid
+            {
+                self.bucket_solid_preview_url.clone()
+            } else {
+                self.bucket_texture_preview_url.clone()
+            },
+            bucket_solid_preview_url: self.bucket_solid_preview_url.clone(),
+            bucket_screentone_preview_url: self.bucket_screentone_preview_url.clone(),
+            bucket_manga_grid_preview_url: self.bucket_manga_grid_preview_url.clone(),
             color_line_argb: self.prefs.color_line_color as i64,
             magic_wand_tolerance: self.prefs.magic_wand_tolerance as i64,
             wand_tolerance_pos: int_to_linear_pos(self.prefs.magic_wand_tolerance, 255),
@@ -24065,6 +24129,167 @@ pub fn swallow_mode_to_pref(m: SwallowColorLineMode) -> BucketSwallowColorLineMo
         SwallowColorLineMode::Red => BucketSwallowColorLineMode::Red,
         SwallowColorLineMode::Green => BucketSwallowColorLineMode::Green,
         SwallowColorLineMode::Blue => BucketSwallowColorLineMode::Blue,
+    }
+}
+
+pub fn bucket_texture_from_pref(t: BucketTexturePreference) -> BucketTexture {
+    match t {
+        BucketTexturePreference::Solid => BucketTexture::Solid,
+        BucketTexturePreference::Screentone => BucketTexture::Screentone,
+        BucketTexturePreference::MangaGrid => BucketTexture::MangaGrid,
+    }
+}
+
+pub fn bucket_texture_to_pref(t: BucketTexture) -> BucketTexturePreference {
+    match t {
+        BucketTexture::Solid => BucketTexturePreference::Solid,
+        BucketTexture::Screentone => BucketTexturePreference::Screentone,
+        BucketTexture::MangaGrid => BucketTexturePreference::MangaGrid,
+    }
+}
+
+pub fn bucket_texture_kind_from_pref(t: BucketTexturePreference) -> BucketTextureKind {
+    match t {
+        BucketTexturePreference::Solid => BucketTextureKind::Solid,
+        BucketTexturePreference::Screentone => BucketTextureKind::Screentone,
+        BucketTexturePreference::MangaGrid => BucketTextureKind::MangaGrid,
+    }
+}
+
+pub fn bucket_texture_action_tag(t: BucketTexturePreference) -> &'static str {
+    match t {
+        BucketTexturePreference::Solid => "solid",
+        BucketTexturePreference::Screentone => "screentone",
+        BucketTexturePreference::MangaGrid => "manga_grid",
+    }
+}
+
+pub fn bucket_texture_from_action_tag(tag: &str) -> BucketTexturePreference {
+    match tag {
+        "screentone" => BucketTexturePreference::Screentone,
+        "manga_grid" => BucketTexturePreference::MangaGrid,
+        _ => BucketTexturePreference::Solid,
+    }
+}
+
+pub fn round_bucket_pattern_size_px(size: f64) -> f64 {
+    let clamped = if size.is_finite() {
+        size.clamp(BUCKET_PATTERN_MIN_SIZE, BUCKET_PATTERN_MAX_SIZE)
+    } else {
+        misa_rin_formats::preferences::BUCKET_PATTERN_DEFAULT_SIZE
+    };
+    if clamped < 10.0 {
+        (clamped * 2.0).round() / 2.0
+    } else {
+        clamped.round()
+    }
+}
+
+pub fn format_bucket_pattern_size(size: f64) -> String {
+    let rounded = (size * 10.0).round() / 10.0;
+    if (rounded - rounded.round()).abs() < 1e-6 {
+        format!("{}", rounded.round() as i64)
+    } else {
+        format!("{rounded:.1}")
+    }
+}
+
+pub fn bucket_density_to_pos(density: u8) -> f64 {
+    let span = f64::from(BUCKET_PATTERN_MAX_DENSITY - BUCKET_PATTERN_MIN_DENSITY);
+    let clamped = density.clamp(BUCKET_PATTERN_MIN_DENSITY, BUCKET_PATTERN_MAX_DENSITY);
+    ((f64::from(clamped - BUCKET_PATTERN_MIN_DENSITY) / span) * 100.0).clamp(0.0, 100.0)
+}
+
+pub fn bucket_pos_to_density(pos: f64) -> u8 {
+    let p = if pos.is_finite() {
+        pos.clamp(0.0, 100.0)
+    } else {
+        0.0
+    };
+    let span = f64::from(BUCKET_PATTERN_MAX_DENSITY - BUCKET_PATTERN_MIN_DENSITY);
+    (f64::from(BUCKET_PATTERN_MIN_DENSITY) + (p / 100.0) * span)
+        .round()
+        .clamp(
+            f64::from(BUCKET_PATTERN_MIN_DENSITY),
+            f64::from(BUCKET_PATTERN_MAX_DENSITY),
+        ) as u8
+}
+
+fn render_bucket_texture_preview(
+    slot: &str,
+    kind: BucketTextureKind,
+    element_size: f32,
+    density: f32,
+) -> bern::media::MediaSource {
+    const W: usize = 160;
+    const H: usize = 44;
+    const INSET: usize = 2;
+    let prepared = BucketPattern::new(kind, element_size, density).prepare();
+    let mut rgba = vec![0u8; W * H * 4];
+    for y in INSET..(H - INSET) {
+        let on_y_edge = y == INSET || y == H - INSET - 1;
+        for x in INSET..(W - INSET) {
+            let on_x_edge = x == INSET || x == W - INSET - 1;
+            // Subtle 1px chamfered corners.
+            if on_y_edge && on_x_edge {
+                continue;
+            }
+            let alpha = if kind == BucketTextureKind::Solid {
+                230u8
+            } else {
+                let cov = prepared.coverage_at_xy(x as f32 + 0.5, y as f32 + 0.5, 4);
+                let fill_a = (cov * 235.0).round().clamp(0.0, 235.0) as u8;
+                if on_x_edge || on_y_edge {
+                    fill_a.max(76)
+                } else {
+                    fill_a
+                }
+            };
+            if alpha > 0 {
+                let off = (y * W + x) * 4;
+                rgba[off] = 255;
+                rgba[off + 1] = 255;
+                rgba[off + 2] = 255;
+                rgba[off + 3] = alpha;
+            }
+        }
+    }
+    mem_images::put_rgba(slot, &rgba, W as u32, H as u32)
+}
+
+pub fn render_active_bucket_texture_preview(
+    texture: BucketTexturePreference,
+    element_size: f64,
+    density: u8,
+) -> bern::media::MediaSource {
+    let kind = bucket_texture_kind_from_pref(texture);
+    let preview_elem = match kind {
+        BucketTextureKind::Solid => 7.0,
+        BucketTextureKind::Screentone => (element_size as f32 * 1.4).clamp(3.0, 20.0),
+        BucketTextureKind::MangaGrid => (element_size as f32 * 0.9).clamp(2.0, 14.0),
+    };
+    render_bucket_texture_preview("bucket_tex_active", kind, preview_elem, f32::from(density))
+}
+
+impl CoreState {
+    pub fn current_bucket_pattern(&self) -> BucketPattern {
+        BucketPattern::new(
+            bucket_texture_kind_from_pref(self.prefs.bucket_texture),
+            self.prefs.bucket_pattern_size as f32,
+            f32::from(self.prefs.bucket_pattern_density),
+        )
+    }
+
+    pub fn refresh_bucket_texture_preview(&mut self) {
+        if self.prefs.bucket_texture == BucketTexturePreference::Solid {
+            self.bucket_texture_preview_url = self.bucket_solid_preview_url.clone();
+        } else {
+            self.bucket_texture_preview_url = render_active_bucket_texture_preview(
+                self.prefs.bucket_texture,
+                self.prefs.bucket_pattern_size,
+                self.prefs.bucket_pattern_density,
+            );
+        }
     }
 }
 

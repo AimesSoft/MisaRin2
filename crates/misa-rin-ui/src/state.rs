@@ -502,6 +502,12 @@ pub struct StudioDraft {
     #[initial(0.0)]
     pub scrub_bucket_gap: f64,
     pub scrub_bucket_gap_active: bool,
+    #[initial(28.57)]
+    pub scrub_bucket_pat_size: f64,
+    pub scrub_bucket_pat_size_active: bool,
+    #[initial(33.33)]
+    pub scrub_bucket_pat_density: f64,
+    pub scrub_bucket_pat_density_active: bool,
     #[initial(31.25)]
     pub scrub_enclose_gap: f64,
     pub scrub_enclose_gap_active: bool,
@@ -600,6 +606,13 @@ pub struct StudioDraft {
     pub text_size_input: f64,
     pub text_typo_pop_open: bool,
     pub bkt_aa_pop_open: bool,
+    pub bucket_texture_pop_open: bool,
+    pub bucket_pat_size_pop_open: bool,
+    #[initial(4.0)]
+    pub bucket_pat_size_input: f64,
+    pub bucket_pat_density_pop_open: bool,
+    #[initial(35.0)]
+    pub bucket_pat_density_input: f64,
     pub enclose_pop_open: bool,
     pub persp_pop_open: bool,
     pub symmetry_pop_open: bool,

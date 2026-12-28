@@ -10,8 +10,8 @@ use crate::panels::{brush_quick_panel, brush_quick_panel_props};
 use crate::state::StudioDraft;
 use bern::prelude::*;
 use misa_rin_protocol::misarin::{
-    self, CanvasTool, DialogKind, PerspectiveMode, SelectionShape, ShapeVariant, StrokeSliderRange,
-    SymmetryMode, TouchActionBarMode, WorkspaceLayout,
+    self, BucketTexture, CanvasTool, DialogKind, PerspectiveMode, SelectionShape, ShapeVariant,
+    StrokeSliderRange, SymmetryMode, TouchActionBarMode, WorkspaceLayout,
 };
 
 /// Pure-Bern precision scale track (102×6) for normalized `f64` position (`0.0..=100.0`).
@@ -709,6 +709,8 @@ pub fn tool_options_bar_inner(
                             }
                         }
                     }
+                } else if app.canvas_controls.active_tool == CanvasTool::Bucket {
+                    bucket_texture_picker_trigger(app: app)
                 } else if app.canvas_controls.active_tool != CanvasTool::EncloseFill {
                     Text(
                         content: tr! {
@@ -3870,7 +3872,489 @@ pub fn vector_pen_options_inline(app: misarin::Client) -> impl View {
     }
 }
 
-/// Bucket fill inline precision controls (Tolerance, Gap, AA popover, All Layers, Contiguous, Swallow Color Line).
+/// Bucket texture dropdown trigger matching the brush preset dropdown in the top bar & docked panels.
+#[component]
+pub fn bucket_texture_picker_trigger(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
+    ui! {
+        Tooltip(
+            content: tr! {
+                "zh-Hans" => "填充纹理",
+                "zh-Hant" => "填充紋理",
+                "en" => "Fill Texture",
+                "ja" => "塗りつぶしテクスチャ",
+                "ko" => "채우기 텍스처",
+            },
+            detail: tr! {
+                "zh-Hans" => "切换油漆桶纹理：纯色、网点纸或漫画网格。",
+                "zh-Hant" => "切換油漆桶紋理：純色、網點紙或漫畫網格。",
+                "en" => "Switch bucket fill texture between Solid, Screentone, and Manga Grid.",
+                "ja" => "塗りつぶしのテクスチャを単色・スクリーントーン・漫画グリッドから切り替えます。",
+                "ko" => "채우기 텍스처를 단색, 스크린톤, 만화 그리드 중에서 전환합니다.",
+            },
+        ) {
+            Stack(variant: topbar_ctrl_box, height: 28) {
+                Row(gap: 0, padding_x: 2, padding_y: 0, height: 26, align: center) {
+                    Button(
+                        id: top_bucket_tex_preview_btn,
+                        label: tr! {
+                            "zh-Hans" => "{t}",
+                            "zh-Hant" => "{t}",
+                            "en" => "{t}",
+                            "ja" => "{t}",
+                            "ko" => "{t}";
+                            t: app.tools.bucket_texture
+                        },
+                        height: 24,
+                        variant: swatch_btn,
+                    ) {
+                        Row(gap: 0, padding_x: 4, padding_y: 0, height: 24, align: center) {
+                            Image(
+                                source: app.tools.bucket_texture_preview_url,
+                                width: 68,
+                                height: 18,
+                                fit: contain,
+                                rendering: template,
+                                label: tr! {
+                                    "zh-Hans" => "{t}",
+                                    "zh-Hant" => "{t}",
+                                    "en" => "{t}",
+                                    "ja" => "{t}",
+                                    "ko" => "{t}";
+                                    t: app.tools.bucket_texture
+                                },
+                            )
+                        }
+                    } => draft.bucket_texture_pop_open.toggle()
+                    PopoverButton(
+                        id: top_bucket_tex_picker,
+                        label: tr! {
+                            "zh-Hans" => "{t}",
+                            "zh-Hant" => "{t}",
+                            "en" => "{t}",
+                            "ja" => "{t}",
+                            "ko" => "{t}";
+                            t: app.tools.bucket_texture
+                        },
+                        height: 26,
+                        prominence: plain,
+                        placement: below,
+                        presented: draft.bucket_texture_pop_open,
+                    ) {
+                        bucket_texture_popover(app: app)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Bucket texture selector popover modeled after `brush_quick_panel` rows (accent bar + template preview).
+#[component]
+pub fn bucket_texture_popover(app: misarin::Client) -> impl View {
+    ui! {
+        Column(gap: 2, padding: 6, width: 224) {
+            // 1. Solid
+            if app.tools.bucket_texture == BucketTexture::Solid {
+                Stack(variant: layer_row_active, height: 36) {
+                    Row(gap: 6, padding_x: 0, padding_y: 0, height: 36, align: center) {
+                        Stack(variant: active_accent_line, width: 2, height: 32) {}
+                        Button(
+                            id: bkt_tex_solid_on,
+                            label: tr! { "zh-Hans" => "纯色", "zh-Hant" => "純色", "en" => "Solid", "ja" => "単色", "ko" => "단색" },
+                            width: fill,
+                            height: 34,
+                            variant: layer_name_active,
+                        ) {
+                            Row(gap: 6, padding_x: 4, padding_y: 0, height: 32, align: center) {
+                                Text(content: tr! { "zh-Hans" => "纯色", "zh-Hant" => "純色", "en" => "Solid", "ja" => "単色", "ko" => "단색" }, style: caption, bold: true, lines: 1)
+                                Spacer
+                                Image(
+                                    source: app.tools.bucket_solid_preview_url,
+                                    width: 80,
+                                    height: 22,
+                                    fit: contain,
+                                    rendering: template,
+                                    label: tr! { "zh-Hans" => "纯色", "zh-Hant" => "純色", "en" => "Solid", "ja" => "単色", "ko" => "단색" },
+                                )
+                            }
+                        } => app.set_bucket_texture(BucketTexture::Solid)
+                    }
+                }
+            } else {
+                Column(gap: 0, padding_x: 6, padding_y: 1, height: 36) {
+                    Button(
+                        id: bkt_tex_solid_off,
+                        label: tr! { "zh-Hans" => "纯色", "zh-Hant" => "純色", "en" => "Solid", "ja" => "単色", "ko" => "단색" },
+                        width: fill,
+                        height: 34,
+                        variant: layer_name_idle,
+                    ) {
+                        Row(gap: 6, padding_x: 2, padding_y: 0, height: 32, align: center) {
+                            Text(content: tr! { "zh-Hans" => "纯色", "zh-Hant" => "純色", "en" => "Solid", "ja" => "単色", "ko" => "단색" }, style: caption, emphasis: secondary, lines: 1)
+                            Spacer
+                            Image(
+                                source: app.tools.bucket_solid_preview_url,
+                                width: 80,
+                                height: 22,
+                                fit: contain,
+                                rendering: template,
+                                label: tr! { "zh-Hans" => "纯色", "zh-Hant" => "純色", "en" => "Solid", "ja" => "単色", "ko" => "단색" },
+                            )
+                        }
+                    } => app.set_bucket_texture(BucketTexture::Solid)
+                }
+            }
+
+            // 2. Screentone
+            if app.tools.bucket_texture == BucketTexture::Screentone {
+                Stack(variant: layer_row_active, height: 36) {
+                    Row(gap: 6, padding_x: 0, padding_y: 0, height: 36, align: center) {
+                        Stack(variant: active_accent_line, width: 2, height: 32) {}
+                        Button(
+                            id: bkt_tex_tone_on,
+                            label: tr! { "zh-Hans" => "网点纸", "zh-Hant" => "網點紙", "en" => "Screentone", "ja" => "スクリーントーン", "ko" => "스크린톤" },
+                            width: fill,
+                            height: 34,
+                            variant: layer_name_active,
+                        ) {
+                            Row(gap: 6, padding_x: 4, padding_y: 0, height: 32, align: center) {
+                                Text(content: tr! { "zh-Hans" => "网点纸", "zh-Hant" => "網點紙", "en" => "Screentone", "ja" => "スクリーントーン", "ko" => "스크린톤" }, style: caption, bold: true, lines: 1)
+                                Spacer
+                                Image(
+                                    source: app.tools.bucket_screentone_preview_url,
+                                    width: 80,
+                                    height: 22,
+                                    fit: contain,
+                                    rendering: template,
+                                    label: tr! { "zh-Hans" => "网点纸", "zh-Hant" => "網點紙", "en" => "Screentone", "ja" => "スクリーントーン", "ko" => "스크린톤" },
+                                )
+                            }
+                        } => app.set_bucket_texture(BucketTexture::Screentone)
+                    }
+                }
+            } else {
+                Column(gap: 0, padding_x: 6, padding_y: 1, height: 36) {
+                    Button(
+                        id: bkt_tex_tone_off,
+                        label: tr! { "zh-Hans" => "网点纸", "zh-Hant" => "網點紙", "en" => "Screentone", "ja" => "スクリーントーン", "ko" => "스크린톤" },
+                        width: fill,
+                        height: 34,
+                        variant: layer_name_idle,
+                    ) {
+                        Row(gap: 6, padding_x: 2, padding_y: 0, height: 32, align: center) {
+                            Text(content: tr! { "zh-Hans" => "网点纸", "zh-Hant" => "網點紙", "en" => "Screentone", "ja" => "スクリーントーン", "ko" => "스크린톤" }, style: caption, emphasis: secondary, lines: 1)
+                            Spacer
+                            Image(
+                                source: app.tools.bucket_screentone_preview_url,
+                                width: 80,
+                                height: 22,
+                                fit: contain,
+                                rendering: template,
+                                label: tr! { "zh-Hans" => "网点纸", "zh-Hant" => "網點紙", "en" => "Screentone", "ja" => "スクリーントーン", "ko" => "스크린톤" },
+                            )
+                        }
+                    } => app.set_bucket_texture(BucketTexture::Screentone)
+                }
+            }
+
+            // 3. Manga Grid
+            if app.tools.bucket_texture == BucketTexture::MangaGrid {
+                Stack(variant: layer_row_active, height: 36) {
+                    Row(gap: 6, padding_x: 0, padding_y: 0, height: 36, align: center) {
+                        Stack(variant: active_accent_line, width: 2, height: 32) {}
+                        Button(
+                            id: bkt_tex_grid_on,
+                            label: tr! { "zh-Hans" => "漫画网格", "zh-Hant" => "漫畫網格", "en" => "Manga Grid", "ja" => "漫画グリッド", "ko" => "만화 그리드" },
+                            width: fill,
+                            height: 34,
+                            variant: layer_name_active,
+                        ) {
+                            Row(gap: 6, padding_x: 4, padding_y: 0, height: 32, align: center) {
+                                Text(content: tr! { "zh-Hans" => "漫画网格", "zh-Hant" => "漫畫網格", "en" => "Manga Grid", "ja" => "漫画グリッド", "ko" => "만화 그리드" }, style: caption, bold: true, lines: 1)
+                                Spacer
+                                Image(
+                                    source: app.tools.bucket_manga_grid_preview_url,
+                                    width: 80,
+                                    height: 22,
+                                    fit: contain,
+                                    rendering: template,
+                                    label: tr! { "zh-Hans" => "漫画网格", "zh-Hant" => "漫畫網格", "en" => "Manga Grid", "ja" => "漫画グリッド", "ko" => "만화 그리드" },
+                                )
+                            }
+                        } => app.set_bucket_texture(BucketTexture::MangaGrid)
+                    }
+                }
+            } else {
+                Column(gap: 0, padding_x: 6, padding_y: 1, height: 36) {
+                    Button(
+                        id: bkt_tex_grid_off,
+                        label: tr! { "zh-Hans" => "漫画网格", "zh-Hant" => "漫畫網格", "en" => "Manga Grid", "ja" => "漫画グリッド", "ko" => "만화 그리드" },
+                        width: fill,
+                        height: 34,
+                        variant: layer_name_idle,
+                    ) {
+                        Row(gap: 6, padding_x: 2, padding_y: 0, height: 32, align: center) {
+                            Text(content: tr! { "zh-Hans" => "漫画网格", "zh-Hant" => "漫畫網格", "en" => "Manga Grid", "ja" => "漫画グリッド", "ko" => "만화 그리드" }, style: caption, emphasis: secondary, lines: 1)
+                            Spacer
+                            Image(
+                                source: app.tools.bucket_manga_grid_preview_url,
+                                width: 80,
+                                height: 22,
+                                fit: contain,
+                                rendering: template,
+                                label: tr! { "zh-Hans" => "漫画网格", "zh-Hant" => "漫畫網格", "en" => "Manga Grid", "ja" => "漫画グリッド", "ko" => "만화 그리드" },
+                            )
+                        }
+                    } => app.set_bucket_texture(BucketTexture::MangaGrid)
+                }
+            }
+        }
+    }
+}
+
+/// Bucket pattern element-size precision scrub track + exact numeric & preset popover (brush-size style).
+#[component]
+pub fn bucket_pattern_size_control(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
+    ui! {
+        Stack(width: 126, height: 28) {
+            if draft.scrub_bucket_pat_size_active {
+                Stack(variant: scrub_box_active, width: 126, height: 28) {}
+            } else {
+                Stack(variant: scrub_box, width: 126, height: 28) {}
+                Watch(value: app.tools.bucket_pattern_size_pos) => draft.scrub_bucket_pat_size.set(app.tools.bucket_pattern_size_pos)
+            }
+            if !draft.bucket_pat_size_pop_open {
+                Watch(value: app.tools.bucket_pattern_size) => draft.bucket_pat_size_input.set(app.tools.bucket_pattern_size)
+            }
+            Row(gap: 0, width: 126, height: 28, align: center) {
+                Tooltip(
+                    content: tr! {
+                        "zh-Hans" => "单元素大小",
+                        "zh-Hant" => "單元素大小",
+                        "en" => "Element Size",
+                        "ja" => "要素サイズ",
+                        "ko" => "요소 크기",
+                    },
+                    detail: tr! {
+                        "zh-Hans" => "调节单个网点直径或网格线宽（1–128 px），左右拖拽或滚动滚轮微调。",
+                        "zh-Hant" => "調節單個網點直徑或網格線寬（1–128 px），左右拖曳或滾動滾輪微調。",
+                        "en" => "Set the dot diameter or grid line width (1–128 px). Drag horizontally or scroll to adjust.",
+                        "ja" => "ドットの直径またはグリッド線の太さ（1–128 px）を調整します。左右ドラッグまたはホイールで微調整できます。",
+                        "ko" => "점 지름 또는 그리드 선 두께(1–128 px)를 조절합니다. 좌우 드래그 또는 휠로 미세 조절하세요.",
+                    },
+                ) {
+                    Swipe(
+                        id: scrub_bkt_pat_sz,
+                        label: tr! { "zh-Hans" => "元素", "zh-Hant" => "元素", "en" => "Size", "ja" => "要素", "ko" => "크기" },
+                        value: draft.scrub_bucket_pat_size,
+                        min: 0,
+                        max: 100,
+                        axis: horizontal,
+                        track: true,
+                        continuous: true,
+                        active: draft.scrub_bucket_pat_size_active,
+                    ) {
+                        Stack(width: 106, height: 28) {
+                            WheelUp => app.step_bucket_pattern_size(1.0)
+                            WheelDown => app.step_bucket_pattern_size(-1.0)
+                            Column(gap: 0, width: 106, height: 26, align: center) {
+                                Row(gap: 4, padding_x: 6, padding_y: 0, width: 106, height: 20, align: center) {
+                                    Text(
+                                        content: tr! { "zh-Hans" => "元素", "zh-Hant" => "元素", "en" => "Elem", "ja" => "要素", "ko" => "요소" },
+                                        style: caption,
+                                        emphasis: secondary,
+                                        lines: 1,
+                                    )
+                                    Spacer
+                                    Text(
+                                        content: tr! { "zh-Hans" => "{v} px", "zh-Hant" => "{v} px", "en" => "{v} px", "ja" => "{v} px", "ko" => "{v} px"; v: app.tools.bucket_pattern_size_label },
+                                        style: code,
+                                        lines: 1,
+                                    )
+                                }
+                                scrub_tick_track(pos: draft.scrub_bucket_pat_size)
+                            }
+                        }
+                    } => app.set_bucket_pattern_size_pos(draft.scrub_bucket_pat_size)
+                }
+                Divider
+                Stack(width: 19, height: 26, align: center) {
+                    PopoverButton(
+                        id: bkt_pat_sz_pop_btn,
+                        icon: "chevron.down",
+                        font_size: 9,
+                        label: tr! { "zh-Hans" => "单元素大小预设", "zh-Hant" => "單元素大小預設", "en" => "Element Size Presets", "ja" => "要素サイズプリセット", "ko" => "요소 크기 프리셋" },
+                        height: 19,
+                        prominence: plain,
+                        placement: below,
+                        presented: draft.bucket_pat_size_pop_open,
+                    ) {
+                        bucket_pattern_size_popover(app: app)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Bucket pattern element-size exact numeric input and quick presets.
+#[component]
+pub fn bucket_pattern_size_popover(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
+    ui! {
+        Column(gap: 8, padding: 10, width: 224) {
+            NumberInput(
+                id: bkt_pat_sz_exact,
+                label: tr! { "zh-Hans" => "单元素大小 (px)", "zh-Hant" => "單元素大小 (px)", "en" => "Element Size (px)", "ja" => "要素サイズ (px)", "ko" => "요소 크기 (px)" },
+                value: draft.bucket_pat_size_input,
+                min: 1,
+                max: 128,
+                step: 1,
+                precision: 1,
+            ) => app.set_bucket_pattern_size(draft.bucket_pat_size_input)
+
+            Row(gap: 4, align: center) {
+                Button(id: bkt_pat_sz_2, label: tr! { "zh-Hans" => "2", "zh-Hant" => "2", "en" => "2", "ja" => "2", "ko" => "2" }, width: fill, height: 24, variant: sharp_btn) {
+                    Text(content: tr! { "zh-Hans" => "2", "zh-Hant" => "2", "en" => "2", "ja" => "2", "ko" => "2" }, font_size: 12, lines: 1)
+                } => app.set_bucket_pattern_size(2.0)
+                Button(id: bkt_pat_sz_4, label: tr! { "zh-Hans" => "4", "zh-Hant" => "4", "en" => "4", "ja" => "4", "ko" => "4" }, width: fill, height: 24, variant: sharp_btn) {
+                    Text(content: tr! { "zh-Hans" => "4", "zh-Hant" => "4", "en" => "4", "ja" => "4", "ko" => "4" }, font_size: 12, lines: 1)
+                } => app.set_bucket_pattern_size(4.0)
+                Button(id: bkt_pat_sz_8, label: tr! { "zh-Hans" => "8", "zh-Hant" => "8", "en" => "8", "ja" => "8", "ko" => "8" }, width: fill, height: 24, variant: sharp_btn) {
+                    Text(content: tr! { "zh-Hans" => "8", "zh-Hant" => "8", "en" => "8", "ja" => "8", "ko" => "8" }, font_size: 12, lines: 1)
+                } => app.set_bucket_pattern_size(8.0)
+                Button(id: bkt_pat_sz_16, label: tr! { "zh-Hans" => "16", "zh-Hant" => "16", "en" => "16", "ja" => "16", "ko" => "16" }, width: fill, height: 24, variant: sharp_btn) {
+                    Text(content: tr! { "zh-Hans" => "16", "zh-Hant" => "16", "en" => "16", "ja" => "16", "ko" => "16" }, font_size: 12, lines: 1)
+                } => app.set_bucket_pattern_size(16.0)
+                Button(id: bkt_pat_sz_32, label: tr! { "zh-Hans" => "32", "zh-Hant" => "32", "en" => "32", "ja" => "32", "ko" => "32" }, width: fill, height: 24, variant: sharp_btn) {
+                    Text(content: tr! { "zh-Hans" => "32", "zh-Hant" => "32", "en" => "32", "ja" => "32", "ko" => "32" }, font_size: 12, lines: 1)
+                } => app.set_bucket_pattern_size(32.0)
+            }
+        }
+    }
+}
+
+/// Bucket pattern density precision scrub track + exact numeric & preset popover (brush-size style).
+#[component]
+pub fn bucket_pattern_density_control(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
+    ui! {
+        Stack(width: 126, height: 28) {
+            if draft.scrub_bucket_pat_density_active {
+                Stack(variant: scrub_box_active, width: 126, height: 28) {}
+            } else {
+                Stack(variant: scrub_box, width: 126, height: 28) {}
+                Watch(value: app.tools.bucket_pattern_density_pos) => draft.scrub_bucket_pat_density.set(app.tools.bucket_pattern_density_pos)
+            }
+            if !draft.bucket_pat_density_pop_open {
+                Watch(value: app.tools.bucket_pattern_density_value) => draft.bucket_pat_density_input.set(app.tools.bucket_pattern_density_value)
+            }
+            Row(gap: 0, width: 126, height: 28, align: center) {
+                Tooltip(
+                    content: tr! {
+                        "zh-Hans" => "疏密程度",
+                        "zh-Hant" => "疏密程度",
+                        "en" => "Density",
+                        "ja" => "密度",
+                        "ko" => "밀도",
+                    },
+                    detail: tr! {
+                        "zh-Hans" => "调节网点或网格的疏密占比（5%–95%），左右拖拽或滚动滚轮微调。",
+                        "zh-Hant" => "調節網點或網格的疏密佔比（5%–95%），左右拖曳或滾動滾輪微調。",
+                        "en" => "Adjust pattern density coverage (5%–95%). Drag horizontally or scroll to adjust.",
+                        "ja" => "ドットやグリッドの密度（5%–95%）を調整します。左右ドラッグまたはホイールで微調整できます。",
+                        "ko" => "점 또는 그리드의 밀도(5%–95%)를 조절합니다. 좌우 드래그 또는 휠로 미세 조절하세요.",
+                    },
+                ) {
+                    Swipe(
+                        id: scrub_bkt_pat_dens,
+                        label: tr! { "zh-Hans" => "疏密", "zh-Hant" => "疏密", "en" => "Dens", "ja" => "密度", "ko" => "밀도" },
+                        value: draft.scrub_bucket_pat_density,
+                        min: 0,
+                        max: 100,
+                        axis: horizontal,
+                        track: true,
+                        continuous: true,
+                        active: draft.scrub_bucket_pat_density_active,
+                    ) {
+                        Stack(width: 106, height: 28) {
+                            WheelUp => app.step_bucket_pattern_density(5.0)
+                            WheelDown => app.step_bucket_pattern_density(-5.0)
+                            Column(gap: 0, width: 106, height: 26, align: center) {
+                                Row(gap: 4, padding_x: 6, padding_y: 0, width: 106, height: 20, align: center) {
+                                    Text(
+                                        content: tr! { "zh-Hans" => "疏密", "zh-Hant" => "疏密", "en" => "Dens", "ja" => "密度", "ko" => "밀도" },
+                                        style: caption,
+                                        emphasis: secondary,
+                                        lines: 1,
+                                    )
+                                    Spacer
+                                    Text(
+                                        content: tr! { "zh-Hans" => "{v}%", "zh-Hant" => "{v}%", "en" => "{v}%", "ja" => "{v}%", "ko" => "{v}%"; v: app.tools.bucket_pattern_density },
+                                        style: code,
+                                        lines: 1,
+                                    )
+                                }
+                                scrub_tick_track(pos: draft.scrub_bucket_pat_density)
+                            }
+                        }
+                    } => app.set_bucket_pattern_density_pos(draft.scrub_bucket_pat_density)
+                }
+                Divider
+                Stack(width: 19, height: 26, align: center) {
+                    PopoverButton(
+                        id: bkt_pat_dens_pop_btn,
+                        icon: "chevron.down",
+                        font_size: 9,
+                        label: tr! { "zh-Hans" => "疏密程度预设", "zh-Hant" => "疏密程度預設", "en" => "Density Presets", "ja" => "密度プリセット", "ko" => "밀도 프리셋" },
+                        height: 19,
+                        prominence: plain,
+                        placement: below,
+                        presented: draft.bucket_pat_density_pop_open,
+                    ) {
+                        bucket_pattern_density_popover(app: app)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Bucket pattern density exact numeric input and quick presets.
+#[component]
+pub fn bucket_pattern_density_popover(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
+    ui! {
+        Column(gap: 8, padding: 10, width: 224) {
+            NumberInput(
+                id: bkt_pat_dens_exact,
+                label: tr! { "zh-Hans" => "疏密程度 (%)", "zh-Hant" => "疏密程度 (%)", "en" => "Density (%)", "ja" => "密度 (%)", "ko" => "밀도 (%)" },
+                value: draft.bucket_pat_density_input,
+                min: 5,
+                max: 95,
+                step: 5,
+                precision: 0,
+            ) => app.set_bucket_pattern_density(draft.bucket_pat_density_input)
+
+            Row(gap: 4, align: center) {
+                Button(id: bkt_pat_dn_15, label: tr! { "zh-Hans" => "15%", "zh-Hant" => "15%", "en" => "15%", "ja" => "15%", "ko" => "15%" }, width: fill, height: 24, variant: sharp_btn) {
+                    Text(content: tr! { "zh-Hans" => "15", "zh-Hant" => "15", "en" => "15", "ja" => "15", "ko" => "15" }, font_size: 12, lines: 1)
+                } => app.set_bucket_pattern_density(15.0)
+                Button(id: bkt_pat_dn_30, label: tr! { "zh-Hans" => "30%", "zh-Hant" => "30%", "en" => "30%", "ja" => "30%", "ko" => "30%" }, width: fill, height: 24, variant: sharp_btn) {
+                    Text(content: tr! { "zh-Hans" => "30", "zh-Hant" => "30", "en" => "30", "ja" => "30", "ko" => "30" }, font_size: 12, lines: 1)
+                } => app.set_bucket_pattern_density(30.0)
+                Button(id: bkt_pat_dn_50, label: tr! { "zh-Hans" => "50%", "zh-Hant" => "50%", "en" => "50%", "ja" => "50%", "ko" => "50%" }, width: fill, height: 24, variant: sharp_btn) {
+                    Text(content: tr! { "zh-Hans" => "50", "zh-Hant" => "50", "en" => "50", "ja" => "50", "ko" => "50" }, font_size: 12, lines: 1)
+                } => app.set_bucket_pattern_density(50.0)
+                Button(id: bkt_pat_dn_70, label: tr! { "zh-Hans" => "70%", "zh-Hant" => "70%", "en" => "70%", "ja" => "70%", "ko" => "70%" }, width: fill, height: 24, variant: sharp_btn) {
+                    Text(content: tr! { "zh-Hans" => "70", "zh-Hant" => "70", "en" => "70", "ja" => "70", "ko" => "70" }, font_size: 12, lines: 1)
+                } => app.set_bucket_pattern_density(70.0)
+                Button(id: bkt_pat_dn_85, label: tr! { "zh-Hans" => "85%", "zh-Hant" => "85%", "en" => "85%", "ja" => "85%", "ko" => "85%" }, width: fill, height: 24, variant: sharp_btn) {
+                    Text(content: tr! { "zh-Hans" => "85", "zh-Hant" => "85", "en" => "85", "ja" => "85", "ko" => "85" }, font_size: 12, lines: 1)
+                } => app.set_bucket_pattern_density(85.0)
+            }
+        }
+    }
+}
+
+/// Bucket fill inline precision controls (Pattern Element Size & Density when textured, Tolerance, Gap, AA popover, All Layers, Contiguous, Swallow Color Line).
 #[component]
 pub fn bucket_options_inline(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
     ui! {
@@ -3883,6 +4367,12 @@ pub fn bucket_options_inline(app: misarin::Client, #[session] draft: StudioDraft
             }
 
             Row(gap: 6, align: center) {
+                if app.tools.bucket_texture != BucketTexture::Solid {
+                    bucket_pattern_size_control(app: app)
+                    bucket_pattern_density_control(app: app)
+                    Divider
+                }
+
                 Stack(width: 106, height: 28) {
                     if draft.scrub_bucket_tol_active {
                         Stack(variant: scrub_box_active, width: 106, height: 28) {}

@@ -23,9 +23,10 @@ use misa_rin_formats::{
         extract_palette_from_rgba, import_palette, is_builtin_palette_id,
     },
     preferences::{
-        AppPreferences, AppearanceTuning, EncloseFillPreferences, EncloseMode as ModePref,
-        EncloseTarget as TargetPref, round_ratio, round_stroke_width, round_stroke_width_clamped,
-        round_stylus_curve,
+        AppPreferences, AppearanceTuning, BUCKET_PATTERN_MAX_DENSITY, BUCKET_PATTERN_MAX_SIZE,
+        BUCKET_PATTERN_MIN_DENSITY, BUCKET_PATTERN_MIN_SIZE, EncloseFillPreferences,
+        EncloseMode as ModePref, EncloseTarget as TargetPref, round_ratio, round_stroke_width,
+        round_stroke_width_clamped, round_stylus_curve,
     },
     psd_export::{export_psd_bytes, import_psd_bytes},
     rin::{self, generate_project_id, now_micros},
@@ -36,7 +37,8 @@ use misa_rin_protocol::misarin::{
     AnimePoseLightingPreset, AnimePoseRenderMode, AppLocale, AppThemeMode, BakeAtmosphere,
     BakeGroundMaterial, BakePreset, BakeQuality, BakeResolution, BatchDestinationKind,
     BatchSourceKind, BedrockBakeState, BedrockModelKind, BedrockViewMode, BitmapExportFormat,
-    BlendMode, BrushPresetInfo, BrushShapeKind, CanvasAnchor, CanvasFilterMode, CanvasTool,
+    BlendMode, BrushPresetInfo, BrushShapeKind, BucketTexture, CanvasAnchor, CanvasFilterMode,
+    CanvasTool,
     ColorPickerMode, ColorRangeEyedropperMode, ColorRangePreviewMode, ColorRangeSelectMode,
     ColorRangeThumbView, CubeExportFormat, CubeMaterialFace, CubeMaterialMode,
     CubeMaterialSlotState, CubeOverlayKind, CubeTextObjectState, DarkThemeTone, DialogKind,
@@ -67,14 +69,15 @@ use crate::{
         PENCIL_PHASE_CHANGED, PENCIL_PHASE_ENDED, POINTER_CANCEL, POINTER_DOWN, POINTER_HOVER,
         POINTER_MOVE, POINTER_UP, PendingOpacityTransaction, PendingPerspectiveTransaction,
         PendingTextDraftTransaction, argb_to_hex, brush_preset_from_info, brush_shape_to_proto,
+        bucket_pos_to_density, bucket_texture_action_tag, bucket_texture_to_pref,
         build_bedrock_card_actions, build_palette_swatch, canvas_filter_mode_to_pref,
         create_palette_card, create_reference_card, dark_tone_to_pref, exit_confirm_mode_to_pref,
-        layout_from_pref, layout_to_pref, linear_pos_to_int, locale_to_pref, log_pos_to_zoom,
-        make_layer_from_rgba, normalize_opaque_color_argb, parse_floating_card_actions_json,
-        parse_hex_argb, parse_plugin_modal_fields_json, pct_to_ratio,
-        rebuild_palette_card_swatches, slider_range_to_pref, spray_mode_to_pref,
-        step_ratio_by_delta, swallow_mode_from_pref, swallow_mode_to_pref, theme_to_pref,
-        touch_action_bar_mode_to_pref,
+        layout_from_pref, layout_to_pref, linear_pos_to_int, locale_to_pref, log_pos_to_size,
+        log_pos_to_zoom, make_layer_from_rgba, normalize_opaque_color_argb,
+        parse_floating_card_actions_json, parse_hex_argb, parse_plugin_modal_fields_json,
+        pct_to_ratio, rebuild_palette_card_swatches, round_bucket_pattern_size_px,
+        slider_range_to_pref, spray_mode_to_pref, step_ratio_by_delta, swallow_mode_from_pref,
+        swallow_mode_to_pref, theme_to_pref, touch_action_bar_mode_to_pref,
     },
     cube3d_host::{Cube3dHost, apply_face_slot, default_cube_object, get_face_slot},
     document::{
@@ -2775,6 +2778,114 @@ impl misarin::Commands for MisaRinEngine {
         self.with_core(false, |core| {
             core.prefs.bucket_fill_gap = linear_pos_to_int(pos, 64);
             core.save_preferences_best_effort();
+            Ok(())
+        })
+    }
+
+    fn set_bucket_texture(&mut self, texture: BucketTexture) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let next = bucket_texture_to_pref(texture);
+            if core.prefs.bucket_texture != next {
+                core.prefs.bucket_texture = next;
+                core.refresh_bucket_texture_preview();
+                core.save_preferences_best_effort();
+            }
+            Ok(())
+        })
+    }
+
+    fn set_bucket_pattern_size(&mut self, size: f64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let clamped = if size.is_finite() {
+                (size.clamp(BUCKET_PATTERN_MIN_SIZE, BUCKET_PATTERN_MAX_SIZE) * 10.0).round() / 10.0
+            } else {
+                core.prefs.bucket_pattern_size
+            };
+            if (core.prefs.bucket_pattern_size - clamped).abs() > 1e-6 {
+                core.prefs.bucket_pattern_size = clamped;
+                core.refresh_bucket_texture_preview();
+                core.save_preferences_best_effort();
+            }
+            Ok(())
+        })
+    }
+
+    fn set_bucket_pattern_size_pos(&mut self, pos: f64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let next = round_bucket_pattern_size_px(log_pos_to_size(
+                pos,
+                BUCKET_PATTERN_MIN_SIZE,
+                BUCKET_PATTERN_MAX_SIZE,
+            ));
+            if (core.prefs.bucket_pattern_size - next).abs() > 1e-6 {
+                core.prefs.bucket_pattern_size = next;
+                core.refresh_bucket_texture_preview();
+                core.save_preferences_best_effort();
+            }
+            Ok(())
+        })
+    }
+
+    fn step_bucket_pattern_size(&mut self, delta: f64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let d = if delta.is_finite() { delta } else { 0.0 };
+            let cur = core.prefs.bucket_pattern_size;
+            let step = if cur < 10.0 { 0.5 } else { 1.0 };
+            let next = round_bucket_pattern_size_px(cur + d * step);
+            if (core.prefs.bucket_pattern_size - next).abs() > 1e-6 {
+                core.prefs.bucket_pattern_size = next;
+                core.refresh_bucket_texture_preview();
+                core.save_preferences_best_effort();
+            }
+            Ok(())
+        })
+    }
+
+    fn set_bucket_pattern_density(&mut self, density: f64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let next = if density.is_finite() {
+                density.round().clamp(
+                    f64::from(BUCKET_PATTERN_MIN_DENSITY),
+                    f64::from(BUCKET_PATTERN_MAX_DENSITY),
+                ) as u8
+            } else {
+                core.prefs.bucket_pattern_density
+            };
+            if core.prefs.bucket_pattern_density != next {
+                core.prefs.bucket_pattern_density = next;
+                core.refresh_bucket_texture_preview();
+                core.save_preferences_best_effort();
+            }
+            Ok(())
+        })
+    }
+
+    fn set_bucket_pattern_density_pos(&mut self, pos: f64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let next = bucket_pos_to_density(pos);
+            if core.prefs.bucket_pattern_density != next {
+                core.prefs.bucket_pattern_density = next;
+                core.refresh_bucket_texture_preview();
+                core.save_preferences_best_effort();
+            }
+            Ok(())
+        })
+    }
+
+    fn step_bucket_pattern_density(&mut self, delta: f64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let d = if delta.is_finite() { delta } else { 0.0 };
+            let next = (f64::from(core.prefs.bucket_pattern_density) + d)
+                .round()
+                .clamp(
+                    f64::from(BUCKET_PATTERN_MIN_DENSITY),
+                    f64::from(BUCKET_PATTERN_MAX_DENSITY),
+                ) as u8;
+            if core.prefs.bucket_pattern_density != next {
+                core.prefs.bucket_pattern_density = next;
+                core.refresh_bucket_texture_preview();
+                core.save_preferences_best_effort();
+            }
             Ok(())
         })
     }
@@ -10411,7 +10522,9 @@ impl misarin::Commands for MisaRinEngine {
                 core.prefs.primary_color
             };
             let swallow_mode = swallow_mode_from_pref(core.prefs.bucket_swallow_color_line_mode);
-            let filled = core.active_doc_mut().apply_bucket_fill(
+            let pattern = core.current_bucket_pattern();
+            let texture_tag = bucket_texture_action_tag(core.prefs.bucket_texture);
+            let filled = core.active_doc_mut().apply_bucket_fill_with_pattern(
                 x as i32,
                 y as i32,
                 color,
@@ -10422,6 +10535,7 @@ impl misarin::Commands for MisaRinEngine {
                 contiguous,
                 swallow_color_line,
                 swallow_mode,
+                pattern,
                 limit,
             );
             if filled {
@@ -10438,6 +10552,9 @@ impl misarin::Commands for MisaRinEngine {
                     "sample_all_layers": sample_all_layers,
                     "contiguous": contiguous,
                     "swallow_color_line": swallow_color_line,
+                    "texture": texture_tag,
+                    "pattern_size": core.prefs.bucket_pattern_size,
+                    "pattern_density": core.prefs.bucket_pattern_density as i64,
                     "erase": is_erase,
                 }),
                 Some(LayerTargetRef::Active),

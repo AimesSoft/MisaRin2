@@ -1,4 +1,7 @@
-use misa_rin_engine::api::bucket_fill::{flood_fill_in_place, flood_fill_patch};
+use misa_rin_engine::api::bucket_fill::{
+    BucketPattern, BucketTextureKind, flood_fill_in_place, flood_fill_in_place_with_pattern,
+    flood_fill_patch, flood_fill_patch_with_pattern,
+};
 
 const RED: u32 = 0xffff_0000;
 const GREEN: u32 = 0xff00_ff00;
@@ -553,4 +556,227 @@ fn transparent_bucket_fill_erases_solid_and_swallowed_guide_without_black_stain(
         0,
     );
     assert_eq!(with_guide, [0, 0, 0, 0, 0]);
+}
+
+#[test]
+fn screentone_and_manga_grid_patterns_respect_element_size_density_and_backing() {
+    let w = 64i32;
+    let h = 64i32;
+    let len = (w * h) as usize;
+
+    // 1. Screentone on transparent layer: increasing density increases ink coverage.
+    let sparse = flood_fill_patch_with_pattern(
+        w,
+        h,
+        vec![0; len],
+        None,
+        10,
+        10,
+        BLACK,
+        None,
+        true,
+        0,
+        0,
+        None,
+        None,
+        0,
+        BucketPattern::new(BucketTextureKind::Screentone, 6.0, 15.0),
+    );
+    let dense = flood_fill_patch_with_pattern(
+        w,
+        h,
+        vec![0; len],
+        None,
+        10,
+        10,
+        BLACK,
+        None,
+        true,
+        0,
+        0,
+        None,
+        None,
+        0,
+        BucketPattern::new(BucketTextureKind::Screentone, 6.0, 75.0),
+    );
+    let sparse_ink = sparse.pixels.iter().filter(|&&p| p == BLACK).count();
+    let dense_ink = dense.pixels.iter().filter(|&&p| p == BLACK).count();
+    assert!(sparse_ink > 0 && sparse_ink < len);
+    assert!(dense_ink > sparse_ink * 3 && dense_ink < len);
+
+    // Increasing element_size enlarges individual dot runs while staying patterned.
+    let large_dot = flood_fill_patch_with_pattern(
+        w,
+        h,
+        vec![0; len],
+        None,
+        10,
+        10,
+        BLACK,
+        None,
+        true,
+        0,
+        0,
+        None,
+        None,
+        0,
+        BucketPattern::new(BucketTextureKind::Screentone, 16.0, 35.0),
+    );
+    let max_run = |pixels: &[u32]| -> usize {
+        let mut best = 0usize;
+        for row in pixels.chunks(w as usize) {
+            let mut cur = 0usize;
+            for &p in row {
+                if p == BLACK {
+                    cur += 1;
+                    best = best.max(cur);
+                } else {
+                    cur = 0;
+                }
+            }
+        }
+        best
+    };
+    let small_dot = flood_fill_patch_with_pattern(
+        w,
+        h,
+        vec![0; len],
+        None,
+        10,
+        10,
+        BLACK,
+        None,
+        true,
+        0,
+        0,
+        None,
+        None,
+        0,
+        BucketPattern::new(BucketTextureKind::Screentone, 4.0, 35.0),
+    );
+    assert!(max_run(&large_dot.pixels) > max_run(&small_dot.pixels) * 2);
+
+    // 2. Manga Grid on white backing preserves white paper in gaps and paints grid lines in BLACK.
+    let grid_on_white = flood_fill_patch_with_pattern(
+        w,
+        h,
+        vec![WHITE; len],
+        None,
+        10,
+        10,
+        BLACK,
+        None,
+        true,
+        0,
+        0,
+        None,
+        None,
+        0,
+        BucketPattern::new(BucketTextureKind::MangaGrid, 2.0, 35.0),
+    );
+    let has_black = grid_on_white.pixels.iter().any(|&p| p == BLACK);
+    let has_white = grid_on_white.pixels.iter().any(|&p| p == WHITE);
+    let has_transparent = grid_on_white.pixels.iter().any(|&p| (p >> 24) == 0);
+    assert!(has_black && has_white && !has_transparent);
+
+    // Verify grid contains both full horizontal and full vertical black lines.
+    let has_h_line = (0..h as usize)
+        .any(|y| (0..w as usize).all(|x| grid_on_white.pixels[y * w as usize + x] == BLACK));
+    let has_v_line = (0..w as usize)
+        .any(|x| (0..h as usize).all(|y| grid_on_white.pixels[y * w as usize + x] == BLACK));
+    assert!(has_h_line && has_v_line);
+
+    // 3. Patterned eraser mode punches transparent holes while preserving gaps.
+    let mut erase_buf = vec![GREEN; len];
+    flood_fill_in_place_with_pattern(
+        erase_buf.as_mut_ptr() as usize,
+        w,
+        h,
+        None,
+        10,
+        10,
+        0,
+        None,
+        true,
+        0,
+        0,
+        None,
+        None,
+        0,
+        BucketPattern::new(BucketTextureKind::MangaGrid, 2.0, 35.0),
+    );
+    assert!(erase_buf.iter().any(|&p| p == 0));
+    assert!(erase_buf.iter().any(|&p| p == GREEN));
+}
+
+#[test]
+fn patterned_bucket_swallow_erases_color_line_directly_without_tinting() {
+    const BLUE: u32 = 0xff00_00ff;
+    let w = 24usize;
+    let h = 16usize;
+    for kind in [BucketTextureKind::Screentone, BucketTextureKind::MangaGrid] {
+        let mut pixels = vec![0u32; w * h];
+        // Draw a vertical red guide line at x = 12 with soft AA fringes at x = 11 and x = 13,
+        // and a blue barrier at x = 18 that must NOT be swallowed when swallowing RED only.
+        for y in 0..h {
+            pixels[y * w + 11] = 0x60ff_0000;
+            pixels[y * w + 12] = RED;
+            pixels[y * w + 13] = 0x80ff_0000;
+            pixels[y * w + 18] = BLUE;
+        }
+        let pattern = BucketPattern::new(kind, 3.0, 45.0);
+        let rect = flood_fill_in_place_with_pattern(
+            pixels.as_mut_ptr() as usize,
+            w as i32,
+            h as i32,
+            None,
+            2,
+            8,
+            BLACK,
+            None,
+            true,
+            0,
+            0,
+            None,
+            Some(vec![RED]),
+            2,
+            pattern,
+        );
+        assert!(rect.width > 0 && rect.height > 0);
+
+        // Left side (x in 0..11) must contain textured black ink and transparent gaps.
+        let mut left_ink = 0usize;
+        let mut left_gap = 0usize;
+        for y in 0..h {
+            for x in 0..11 {
+                let p = pixels[y * w + x];
+                if p == 0 {
+                    left_gap += 1;
+                } else {
+                    assert_eq!(p & 0x00ff_ffff, 0, "left fill should use BLACK RGB");
+                    left_ink += 1;
+                }
+            }
+        }
+        assert!(
+            left_ink > 0 && left_gap > 0,
+            "kind={kind:?} must be patterned"
+        );
+
+        // Swallowed red color line (x = 11, 12, 13) must be erased directly to transparent 0.
+        for y in 0..h {
+            for x in 11..=13 {
+                assert_eq!(
+                    pixels[y * w + x],
+                    0,
+                    "kind={kind:?} guide pixel ({x},{y}) should be erased to 0"
+                );
+            }
+            // Right of guide stays untouched (transparent) and blue line stays intact.
+            for x in 14..18 {
+                assert_eq!(pixels[y * w + x], 0);
+            }
+            assert_eq!(pixels[y * w + 18], BLUE);
+        }
+    }
 }

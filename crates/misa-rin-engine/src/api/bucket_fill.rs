@@ -5,6 +5,12 @@ mod edge;
 mod enclose;
 pub use enclose::{enclose_fill_patch, EncloseOptions, EncloseTarget};
 mod gap;
+mod pattern;
+pub use pattern::{
+    BUCKET_PATTERN_DEFAULT_DENSITY, BUCKET_PATTERN_DEFAULT_SIZE, BUCKET_PATTERN_MAX_DENSITY,
+    BUCKET_PATTERN_MAX_SIZE, BUCKET_PATTERN_MIN_DENSITY, BUCKET_PATTERN_MIN_SIZE, BucketPattern,
+    BucketTextureKind, PreparedPattern,
+};
 mod swallow;
 
 use std::cmp;
@@ -52,6 +58,42 @@ impl FloodFillRect {
 pub fn flood_fill_patch(
     width: i32,
     height: i32,
+    pixels: Vec<u32>,
+    sample_pixels: Option<Vec<u32>>,
+    start_x: i32,
+    start_y: i32,
+    color_value: u32,
+    target_color_value: Option<u32>,
+    contiguous: bool,
+    tolerance: i32,
+    fill_gap: i32,
+    selection_mask: Option<Vec<u8>>,
+    swallow_colors: Option<Vec<u32>>,
+    antialias_level: i32,
+) -> FloodFillPatch {
+    flood_fill_patch_with_pattern(
+        width,
+        height,
+        pixels,
+        sample_pixels,
+        start_x,
+        start_y,
+        color_value,
+        target_color_value,
+        contiguous,
+        tolerance,
+        fill_gap,
+        selection_mask,
+        swallow_colors,
+        antialias_level,
+        BucketPattern::SOLID,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn flood_fill_patch_with_pattern(
+    width: i32,
+    height: i32,
     mut pixels: Vec<u32>,
     sample_pixels: Option<Vec<u32>>,
     start_x: i32,
@@ -64,6 +106,7 @@ pub fn flood_fill_patch(
     selection_mask: Option<Vec<u8>>,
     swallow_colors: Option<Vec<u32>>,
     antialias_level: i32,
+    pattern: BucketPattern,
 ) -> FloodFillPatch {
     if width <= 0 || height <= 0 {
         return FloodFillPatch::empty();
@@ -93,6 +136,7 @@ pub fn flood_fill_patch(
         selection_mask,
         swallow_colors,
         antialias_level,
+        pattern,
     ) else {
         return FloodFillPatch::empty();
     };
@@ -115,6 +159,43 @@ pub fn flood_fill_in_place(
     selection_mask: Option<Vec<u8>>,
     swallow_colors: Option<Vec<u32>>,
     antialias_level: i32,
+) -> FloodFillRect {
+    flood_fill_in_place_with_pattern(
+        ptr,
+        width,
+        height,
+        sample_pixels,
+        start_x,
+        start_y,
+        color_value,
+        target_color_value,
+        contiguous,
+        tolerance,
+        fill_gap,
+        selection_mask,
+        swallow_colors,
+        antialias_level,
+        BucketPattern::SOLID,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn flood_fill_in_place_with_pattern(
+    ptr: usize,
+    width: i32,
+    height: i32,
+    sample_pixels: Option<Vec<u32>>,
+    start_x: i32,
+    start_y: i32,
+    color_value: u32,
+    target_color_value: Option<u32>,
+    contiguous: bool,
+    tolerance: i32,
+    fill_gap: i32,
+    selection_mask: Option<Vec<u8>>,
+    swallow_colors: Option<Vec<u32>>,
+    antialias_level: i32,
+    pattern: BucketPattern,
 ) -> FloodFillRect {
     if ptr == 0 || width <= 0 || height <= 0 {
         return FloodFillRect::empty();
@@ -146,6 +227,7 @@ pub fn flood_fill_in_place(
         selection_mask,
         swallow_colors,
         antialias_level,
+        pattern,
     ) else {
         return FloodFillRect::empty();
     };
@@ -239,6 +321,7 @@ pub fn magic_wand_mask(
     Some(fill_mask)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn flood_fill_bounds(
     width: usize,
     height: usize,
@@ -254,6 +337,7 @@ fn flood_fill_bounds(
     selection_mask: Option<Vec<u8>>,
     swallow_colors: Option<Vec<u32>>,
     antialias_level: i32,
+    fill_pattern: BucketPattern,
 ) -> Option<(i32, i32, i32, i32)> {
     if width == 0 || height == 0 {
         return None;
@@ -269,6 +353,9 @@ fn flood_fill_bounds(
         return None;
     }
 
+    let is_solid = fill_pattern.is_solid();
+    let prepared_pattern = fill_pattern.prepare();
+
     let start = start_y as usize * width + start_x as usize;
     let sample_pixels = sample_pixels.filter(|p| p.len() == len);
     let samples = sample_pixels.as_deref().unwrap_or(pixels);
@@ -276,7 +363,7 @@ fn flood_fill_bounds(
     let selection = selection_mask.as_deref().filter(|m| m.len() == len);
     let swallow = swallow_colors.as_deref().unwrap_or_default();
     if selection.is_some_and(|mask| mask[start] == 0)
-        || (pixels[start] == color_value && base == color_value && swallow.is_empty())
+        || (is_solid && pixels[start] == color_value && base == color_value && swallow.is_empty())
     {
         return None;
     }
@@ -330,7 +417,7 @@ fn flood_fill_bounds(
     };
     edges.trace(&mut mask, &guides);
     let swallowed = guides.trace(&mut mask, width);
-    if swallowed.is_none() && pixels[start] == color_value && base == color_value {
+    if is_solid && swallowed.is_none() && pixels[start] == color_value && base == color_value {
         return None;
     }
 
@@ -346,7 +433,38 @@ fn flood_fill_bounds(
         let dst = pixels[i];
         let opacity = swallowed.as_ref().map_or(0, |line| line[i]);
         let next = if opacity != 0 {
-            swallow::dye(dst, dst_base, color_value, opacity)
+            if is_solid {
+                swallow::dye(dst, dst_base, color_value, opacity)
+            } else {
+                // Non-solid textured bucket fills still trace and swallow color lines,
+                // erasing the guide pixels directly instead of tinting them to a flat color.
+                swallow::dye(dst, dst_base, 0, opacity)
+            }
+        } else if !is_solid {
+            let x = i % width;
+            let y = i / width;
+            let tex_cov = prepared_pattern.coverage_at(x, y, aa);
+            if coverage != INTERIOR {
+                let backed = pattern::apply_pixel(dst_base, color_value, tex_cov);
+                edge::underpaint(dst, dst_base, backed, coverage)
+            } else {
+                let painted = pattern::apply_pixel(dst, color_value, tex_cov);
+                if aa > 0 && has_neighbor(&mask, width, i, 0) {
+                    edge::smooth(
+                        &mask,
+                        width,
+                        height,
+                        i,
+                        aa,
+                        pixels,
+                        sample_pixels.as_deref(),
+                        selection,
+                        painted,
+                    )
+                } else {
+                    painted
+                }
+            }
         } else if coverage != INTERIOR {
             edge::underpaint(dst, dst_base, color_value, coverage)
         } else if aa > 0 && has_neighbor(&mask, width, i, 0) {

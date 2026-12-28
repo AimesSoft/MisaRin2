@@ -50,7 +50,7 @@ use misa_rin_creative::{
 };
 use misa_rin_engine::{
     api::{
-        bucket_fill::{flood_fill_patch, magic_wand_mask},
+        bucket_fill::{BucketPattern, flood_fill_patch_with_pattern, magic_wand_mask},
         cpu_filters::{EdgeSofteningPreview, antialias_argb, cpu_filters_apply_filter_rgba_bytes},
     },
     blend::blend_brush_pixel,
@@ -7614,7 +7614,7 @@ impl LiveDocument {
         true
     }
 
-    /// Execute bucket fill using `misa_rin_engine::api::bucket_fill::flood_fill_patch`.
+    /// Execute solid bucket fill using `misa_rin_engine::api::bucket_fill::flood_fill_patch_with_pattern`.
     #[allow(clippy::too_many_arguments)]
     pub fn apply_bucket_fill(
         &mut self,
@@ -7628,6 +7628,39 @@ impl LiveDocument {
         contiguous: bool,
         swallow_color_line: bool,
         swallow_mode: SwallowColorLineMode,
+        history_limit: usize,
+    ) -> bool {
+        self.apply_bucket_fill_with_pattern(
+            start_x,
+            start_y,
+            fill_color_argb,
+            tolerance,
+            fill_gap,
+            antialias_level,
+            sample_all_layers,
+            contiguous,
+            swallow_color_line,
+            swallow_mode,
+            BucketPattern::SOLID,
+            history_limit,
+        )
+    }
+
+    /// Execute bucket fill with an optional procedural texture pattern (Solid / Screentone / MangaGrid).
+    #[allow(clippy::too_many_arguments)]
+    pub fn apply_bucket_fill_with_pattern(
+        &mut self,
+        start_x: i32,
+        start_y: i32,
+        fill_color_argb: u32,
+        tolerance: i32,
+        fill_gap: i32,
+        antialias_level: i32,
+        sample_all_layers: bool,
+        contiguous: bool,
+        swallow_color_line: bool,
+        swallow_mode: SwallowColorLineMode,
+        pattern: BucketPattern,
         history_limit: usize,
     ) -> bool {
         let Some(idx) = self.selected_layer_index() else {
@@ -7751,7 +7784,7 @@ impl LiveDocument {
 
             let (sub_idx, paint_w, paint_h, uv_x, uv_y, sublayer_pixels, sample_pixels) =
                 uv_fill_prep;
-            let patch = flood_fill_patch(
+            let patch = flood_fill_patch_with_pattern(
                 paint_w as i32,
                 paint_h as i32,
                 sublayer_pixels,
@@ -7766,6 +7799,7 @@ impl LiveDocument {
                 None,
                 swallow_colors,
                 antialias_level.clamp(0, 9),
+                pattern,
             );
             if patch.width <= 0 || patch.height <= 0 || patch.pixels.is_empty() {
                 return false;
@@ -7894,7 +7928,7 @@ impl LiveDocument {
             }
         }
 
-        let patch = flood_fill_patch(
+        let patch = flood_fill_patch_with_pattern(
             self.width as i32,
             self.height as i32,
             (*self.layers[idx].pixels).clone(),
@@ -7909,6 +7943,7 @@ impl LiveDocument {
             self.selection_mask.as_deref().map(|m| m.to_vec()),
             swallow_colors,
             antialias_level.clamp(0, 9),
+            pattern,
         );
         if patch.width <= 0 || patch.height <= 0 || patch.pixels.is_empty() {
             if is_3d_layer {

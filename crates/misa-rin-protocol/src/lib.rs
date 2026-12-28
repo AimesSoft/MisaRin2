@@ -149,6 +149,17 @@ pub mod misarin {
         Blue,
     }
 
+    /// Bucket fill texture mode (Solid / Screentone / Manga Grid).
+    #[value]
+    pub enum BucketTexture {
+        #[label(tr! { "zh-Hans" => "纯色", "zh-Hant" => "純色", "en" => "Solid", "ja" => "単色", "ko" => "단색" })]
+        Solid,
+        #[label(tr! { "zh-Hans" => "网点纸", "zh-Hant" => "網點紙", "en" => "Screentone", "ja" => "スクリーントーン", "ko" => "스크린톤" })]
+        Screentone,
+        #[label(tr! { "zh-Hans" => "漫画网格", "zh-Hant" => "漫畫網格", "en" => "Manga Grid", "ja" => "漫画グリッド", "ko" => "만화 그리드" })]
+        MangaGrid,
+    }
+
     /// Selection tool 3 shapes.
     #[value]
     pub enum SelectionShape {
@@ -1478,6 +1489,18 @@ pub mod misarin {
         pub bucket_contiguous: bool,
         pub bucket_swallow_color_line: bool,
         pub bucket_swallow_mode: SwallowColorLineMode,
+        pub bucket_texture: BucketTexture,
+        pub bucket_pattern_size: f64,
+        pub bucket_pattern_size_pos: f64,
+        #[content]
+        pub bucket_pattern_size_label: String,
+        pub bucket_pattern_density: i64,
+        pub bucket_pattern_density_value: f64,
+        pub bucket_pattern_density_pos: f64,
+        pub bucket_texture_preview_url: MediaSource,
+        pub bucket_solid_preview_url: MediaSource,
+        pub bucket_screentone_preview_url: MediaSource,
+        pub bucket_manga_grid_preview_url: MediaSource,
         pub color_line_argb: i64,
         pub magic_wand_tolerance: i64,
         pub wand_tolerance_pos: f64,
@@ -4108,6 +4131,27 @@ pub mod misarin {
         /// Set bucket fill gap from normalized slider position (`0.0..=100.0`, `0..=64`).
         #[idempotent]
         fn set_bucket_gap_pos(&mut self, pos: f64) -> Result<(), CommandError>;
+        /// Set bucket fill texture mode (Solid / Screentone / MangaGrid).
+        #[idempotent]
+        fn set_bucket_texture(&mut self, texture: BucketTexture) -> Result<(), CommandError>;
+        /// Set bucket pattern single-element size in px (`1.0..=128.0`).
+        #[idempotent]
+        fn set_bucket_pattern_size(&mut self, size: f64) -> Result<(), CommandError>;
+        /// Set bucket pattern single-element size from normalized logarithmic position (`0.0..=100.0`).
+        #[idempotent]
+        fn set_bucket_pattern_size_pos(&mut self, pos: f64) -> Result<(), CommandError>;
+        /// Step bucket pattern single-element size by mouse wheel delta.
+        #[idempotent]
+        fn step_bucket_pattern_size(&mut self, delta: f64) -> Result<(), CommandError>;
+        /// Set bucket pattern density percentage (`5.0..=95.0`).
+        #[idempotent]
+        fn set_bucket_pattern_density(&mut self, density: f64) -> Result<(), CommandError>;
+        /// Set bucket pattern density from normalized slider position (`0.0..=100.0`, `5..=95`).
+        #[idempotent]
+        fn set_bucket_pattern_density_pos(&mut self, pos: f64) -> Result<(), CommandError>;
+        /// Step bucket pattern density percentage by mouse wheel delta.
+        #[idempotent]
+        fn step_bucket_pattern_density(&mut self, delta: f64) -> Result<(), CommandError>;
         /// Set magic wand tolerance (0–255).
         #[idempotent]
         fn set_magic_wand_tolerance(&mut self, tolerance: i64) -> Result<(), CommandError>;

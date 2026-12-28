@@ -22,7 +22,10 @@ use crate::panels::{
 use crate::state::{Sai2StudioTab, Sai2TabletTab, StudioDraft};
 use crate::tool_bar::{
     brush_size_background, brush_size_background_props, brush_size_readout,
-    brush_size_readout_props, bucket_aa_popover, bucket_aa_popover_props, eraser_size_control,
+    brush_size_readout_props, bucket_aa_popover, bucket_aa_popover_props,
+    bucket_pattern_density_control, bucket_pattern_density_control_props,
+    bucket_pattern_size_control, bucket_pattern_size_control_props,
+    bucket_texture_picker_trigger, bucket_texture_picker_trigger_props, eraser_size_control,
     eraser_size_control_props, fg_bg_transparent_swatch_cluster,
     fg_bg_transparent_swatch_cluster_props, lasso_mask_switch, lasso_mask_switch_props,
     pen_size_popover, pen_size_popover_props, rotate_options_inline, rotate_options_inline_props,
@@ -33,7 +36,7 @@ use crate::tool_bar::{
     tool_rail_cell, tool_rail_cell_props, wand_options_inline, wand_options_inline_props,
 };
 use bern::prelude::*;
-use misa_rin_protocol::misarin::{self, CanvasTool, DialogKind};
+use misa_rin_protocol::misarin::{self, BucketTexture, CanvasTool, DialogKind};
 
 /// SAI2 leftmost column 1: existing `navigator_section` directly above `layers_panel_docked`.
 #[component]
@@ -1325,6 +1328,15 @@ pub fn sai2_smudge_options_panel(app: misarin::Client, #[session] draft: StudioD
             }
 
             Column(gap: 6) {
+                bucket_texture_picker_trigger(app: app)
+
+                if app.tools.bucket_texture != BucketTexture::Solid {
+                    Flow(gap: 6) {
+                        bucket_pattern_size_control(app: app)
+                        bucket_pattern_density_control(app: app)
+                    }
+                }
+
                 Flow(gap: 6) {
                     Stack(width: 106, height: 28) {
                         brush_size_background(app: app, tool: CanvasTool::Smudge)
@@ -1436,6 +1448,15 @@ pub fn sai2_liquify_options_panel(
             }
 
             Column(gap: 6) {
+                bucket_texture_picker_trigger(app: app)
+
+                if app.tools.bucket_texture != BucketTexture::Solid {
+                    Flow(gap: 6) {
+                        bucket_pattern_size_control(app: app)
+                        bucket_pattern_density_control(app: app)
+                    }
+                }
+
                 Flow(gap: 6) {
                     Stack(width: 106, height: 28) {
                         brush_size_background(app: app, tool: CanvasTool::Liquify)
@@ -1740,6 +1761,15 @@ pub fn sai2_bucket_options_panel(app: misarin::Client, #[session] draft: StudioD
             }
 
             Column(gap: 6) {
+                bucket_texture_picker_trigger(app: app)
+
+                if app.tools.bucket_texture != BucketTexture::Solid {
+                    Flow(gap: 6) {
+                        bucket_pattern_size_control(app: app)
+                        bucket_pattern_density_control(app: app)
+                    }
+                }
+
                 Flow(gap: 6) {
                     Stack(width: 106, height: 28) {
                         if draft.scrub_bucket_tol_active {

@@ -50,7 +50,8 @@ use crate::{
     clock::MonotonicInstant,
     core_state::{
         CoreState, DEVICE_MOUSE, DEVICE_STYLUS, POINTER_DOWN, POINTER_MOVE, POINTER_UP,
-        normalize_opaque_color_argb, parse_hex_argb, swallow_mode_from_pref,
+        bucket_texture_from_action_tag, bucket_texture_kind_from_pref, normalize_opaque_color_argb,
+        parse_hex_argb, swallow_mode_from_pref,
     },
     document::{
         LiveDocument, LiveLayer, blend_to_rin, mix_selected_argb, text_align_to_rin,
@@ -4951,7 +4952,28 @@ pub fn execute_action_command(
                     })
             };
             let swallow_mode = swallow_mode_from_pref(core.prefs.bucket_swallow_color_line_mode);
-            let changed = core.active_doc_mut().apply_bucket_fill(
+            let pattern = match params.get("texture").and_then(Value::as_str) {
+                Some(tag) => {
+                    let pref = bucket_texture_from_action_tag(tag);
+                    let elem_size = params
+                        .get("pattern_size")
+                        .and_then(Value::as_f64)
+                        .unwrap_or(core.prefs.bucket_pattern_size)
+                        as f32;
+                    let density = params
+                        .get("pattern_density")
+                        .and_then(Value::as_i64)
+                        .unwrap_or(core.prefs.bucket_pattern_density as i64)
+                        as f32;
+                    misa_rin_engine::api::bucket_fill::BucketPattern::new(
+                        bucket_texture_kind_from_pref(pref),
+                        elem_size,
+                        density,
+                    )
+                }
+                None => misa_rin_engine::api::bucket_fill::BucketPattern::SOLID,
+            };
+            let changed = core.active_doc_mut().apply_bucket_fill_with_pattern(
                 x,
                 y,
                 color,
@@ -4962,6 +4984,7 @@ pub fn execute_action_command(
                 contiguous,
                 swallow_color_line,
                 swallow_mode,
+                pattern,
                 limit,
             );
             if changed {

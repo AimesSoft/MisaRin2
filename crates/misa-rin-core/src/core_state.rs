@@ -205,7 +205,6 @@ pub const PENCIL_PHASE_CANCELLED: u32 = 3;
 pub const PENCIL_ACTION_DEFAULT: u32 = 0;
 pub const PENCIL_ACTION_SWITCH_ERASER: u32 = 1;
 pub const PENCIL_ACTION_SWITCH_PREVIOUS: u32 = 2;
-pub const PENCIL_ACTION_TOGGLE_BRUSH_WHEEL: u32 = 3;
 pub const PENCIL_ACTION_TOGGLE_COLOR_PANEL: u32 = 4;
 pub const PENCIL_ACTION_UNDO: u32 = 5;
 pub const PENCIL_ACTION_EYEDROPPER: u32 = 6;
@@ -3873,7 +3872,6 @@ impl CoreState {
             sai2_layer_panel_width_split: prefs.sai2_layer_panel_width_split,
             floating_color_panel_height: prefs.floating_color_panel_height.unwrap_or(280.0),
             sai2_color_panel_height: prefs.sai2_color_panel_height.unwrap_or(260.0),
-            brush_wheel_open: false,
         };
 
         let nc_w = (prefs.new_canvas_width as i64).clamp(1, 16000);
@@ -4101,7 +4099,7 @@ impl CoreState {
             stylus_last_interaction: String::new(),
             stylus_squeeze_active: false,
             apple_pencil_double_tap_action: PencilAction::SwitchEraser,
-            apple_pencil_squeeze_action: PencilAction::ToggleBrushWheel,
+            apple_pencil_squeeze_action: PencilAction::ToggleColorPanel,
             apple_pencil_hover_preview_enabled: true,
             canvas_view_w: 960.0,
             canvas_view_h: 640.0,
@@ -17847,7 +17845,6 @@ impl CoreState {
             PencilAction::Default => PENCIL_ACTION_DEFAULT,
             PencilAction::SwitchEraser => PENCIL_ACTION_SWITCH_ERASER,
             PencilAction::SwitchPrevious => PENCIL_ACTION_SWITCH_PREVIOUS,
-            PencilAction::ToggleBrushWheel => PENCIL_ACTION_TOGGLE_BRUSH_WHEEL,
             PencilAction::ToggleColorPanel => PENCIL_ACTION_TOGGLE_COLOR_PANEL,
             PencilAction::Undo => PENCIL_ACTION_UNDO,
             PencilAction::Eyedropper => PENCIL_ACTION_EYEDROPPER,
@@ -17860,7 +17857,6 @@ impl CoreState {
         match code {
             PENCIL_ACTION_SWITCH_ERASER => PencilAction::SwitchEraser,
             PENCIL_ACTION_SWITCH_PREVIOUS => PencilAction::SwitchPrevious,
-            PENCIL_ACTION_TOGGLE_BRUSH_WHEEL => PencilAction::ToggleBrushWheel,
             PENCIL_ACTION_TOGGLE_COLOR_PANEL => PencilAction::ToggleColorPanel,
             PENCIL_ACTION_UNDO => PencilAction::Undo,
             PENCIL_ACTION_EYEDROPPER => PencilAction::Eyedropper,
@@ -17943,7 +17939,7 @@ impl CoreState {
             PENCIL_INTERACTION_SQUEEZE => {
                 if explicit_action == PencilAction::Default {
                     match &self.apple_pencil_squeeze_action {
-                        PencilAction::Default => PencilAction::ToggleBrushWheel,
+                        PencilAction::Default => PencilAction::ToggleColorPanel,
                         other => other.clone(),
                     }
                 } else {
@@ -18003,9 +17999,6 @@ impl CoreState {
                         self.active_tool = CanvasTool::Eraser;
                     }
                 }
-                PencilAction::ToggleBrushWheel => {
-                    self.panels.brush_wheel_open = !self.panels.brush_wheel_open;
-                }
                 PencilAction::ToggleColorPanel => {
                     self.panels.color_panel_open = !self.panels.color_panel_open;
                 }
@@ -18043,7 +18036,6 @@ impl CoreState {
             PencilAction::Default => "default",
             PencilAction::SwitchEraser => "switch_eraser",
             PencilAction::SwitchPrevious => "switch_previous",
-            PencilAction::ToggleBrushWheel => "toggle_brush_wheel",
             PencilAction::ToggleColorPanel => "toggle_color_panel",
             PencilAction::Undo => "undo",
             PencilAction::Eyedropper => "eyedropper",

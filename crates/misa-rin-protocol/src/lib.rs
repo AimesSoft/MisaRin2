@@ -765,8 +765,6 @@ pub mod misarin {
         SwitchEraser,
         #[label(tr! { "zh-Hans" => "切换上一工具", "zh-Hant" => "切換上一工具", "en" => "Switch Previous Tool", "ja" => "前のツールに切替", "ko" => "이전 도구 전환" })]
         SwitchPrevious,
-        #[label(tr! { "zh-Hans" => "开关画笔转盘", "zh-Hant" => "開關畫筆轉盤", "en" => "Toggle Brush Wheel", "ja" => "ブラシホイール切替", "ko" => "브러시 휠 전환" })]
-        ToggleBrushWheel,
         #[label(tr! { "zh-Hans" => "开关色盘面板", "zh-Hant" => "開關色盤面板", "en" => "Toggle Color Panel", "ja" => "カラーパネル切替", "ko" => "색상 패널 전환" })]
         ToggleColorPanel,
         #[label(tr! { "zh-Hans" => "撤销", "zh-Hant" => "還原", "en" => "Undo", "ja" => "取り消す", "ko" => "실행 취소" })]
@@ -1275,7 +1273,6 @@ pub mod misarin {
         pub sai2_layer_panel_width_split: f64,
         pub floating_color_panel_height: f64,
         pub sai2_color_panel_height: f64,
-        pub brush_wheel_open: bool,
     }
 
     /// Performance & stroke latency overlay telemetry.
@@ -3898,9 +3895,6 @@ pub mod misarin {
             floating_color_height: f64,
             sai2_color_height: f64,
         ) -> Result<(), CommandError>;
-        /// Open or close the quick brush wheel (`Cmd/Ctrl` long-press).
-        #[idempotent]
-        fn set_brush_wheel_open(&mut self, open: bool) -> Result<(), CommandError>;
         /// Open one of the 14+ application dialogs.
         #[idempotent]
         fn open_dialog(&mut self, dialog: DialogKind) -> Result<(), CommandError>;

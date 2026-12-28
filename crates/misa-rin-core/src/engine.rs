@@ -62,19 +62,19 @@ use crate::{
         GESTURE_THREE_FINGER_TAP_REDO, GESTURE_TWO_FINGER_FLICK_RESET, GESTURE_TWO_FINGER_TAP_UNDO,
         PENCIL_ACTION_DEFAULT, PENCIL_ACTION_EYEDROPPER, PENCIL_ACTION_IGNORE,
         PENCIL_ACTION_SWITCH_ERASER, PENCIL_ACTION_SWITCH_PREVIOUS,
-        PENCIL_ACTION_TOGGLE_BRUSH_WHEEL, PENCIL_ACTION_TOGGLE_COLOR_PANEL, PENCIL_ACTION_UNDO,
-        PENCIL_INTERACTION_DOUBLE_TAP, PENCIL_INTERACTION_SQUEEZE, PENCIL_PHASE_BEGAN,
-        PENCIL_PHASE_CANCELLED, PENCIL_PHASE_CHANGED, PENCIL_PHASE_ENDED, POINTER_CANCEL,
-        POINTER_DOWN, POINTER_HOVER, POINTER_MOVE, POINTER_UP, PendingOpacityTransaction,
-        PendingPerspectiveTransaction, PendingTextDraftTransaction, argb_to_hex,
-        brush_preset_from_info, brush_shape_to_proto, build_bedrock_card_actions,
-        build_palette_swatch, canvas_filter_mode_to_pref, create_palette_card,
-        create_reference_card, dark_tone_to_pref, exit_confirm_mode_to_pref, layout_from_pref,
-        layout_to_pref, linear_pos_to_int, locale_to_pref, log_pos_to_zoom, make_layer_from_rgba,
-        normalize_opaque_color_argb, parse_floating_card_actions_json, parse_hex_argb,
-        parse_plugin_modal_fields_json, pct_to_ratio, rebuild_palette_card_swatches,
-        slider_range_to_pref, spray_mode_to_pref, step_ratio_by_delta, swallow_mode_from_pref,
-        swallow_mode_to_pref, theme_to_pref, touch_action_bar_mode_to_pref,
+        PENCIL_ACTION_TOGGLE_COLOR_PANEL, PENCIL_ACTION_UNDO, PENCIL_INTERACTION_DOUBLE_TAP,
+        PENCIL_INTERACTION_SQUEEZE, PENCIL_PHASE_BEGAN, PENCIL_PHASE_CANCELLED,
+        PENCIL_PHASE_CHANGED, PENCIL_PHASE_ENDED, POINTER_CANCEL, POINTER_DOWN, POINTER_HOVER,
+        POINTER_MOVE, POINTER_UP, PendingOpacityTransaction, PendingPerspectiveTransaction,
+        PendingTextDraftTransaction, argb_to_hex, brush_preset_from_info, brush_shape_to_proto,
+        build_bedrock_card_actions, build_palette_swatch, canvas_filter_mode_to_pref,
+        create_palette_card, create_reference_card, dark_tone_to_pref, exit_confirm_mode_to_pref,
+        layout_from_pref, layout_to_pref, linear_pos_to_int, locale_to_pref, log_pos_to_zoom,
+        make_layer_from_rgba, normalize_opaque_color_argb, parse_floating_card_actions_json,
+        parse_hex_argb, parse_plugin_modal_fields_json, pct_to_ratio,
+        rebuild_palette_card_swatches, slider_range_to_pref, spray_mode_to_pref,
+        step_ratio_by_delta, swallow_mode_from_pref, swallow_mode_to_pref, theme_to_pref,
+        touch_action_bar_mode_to_pref,
     },
     cube3d_host::{Cube3dHost, apply_face_slot, default_cube_object, get_face_slot},
     document::{
@@ -1659,13 +1659,6 @@ impl misarin::Commands for MisaRinEngine {
             core.prefs.floating_color_panel_height = Some(core.panels.floating_color_panel_height);
             core.prefs.sai2_color_panel_height = Some(core.panels.sai2_color_panel_height);
             core.save_preferences_best_effort();
-            Ok(())
-        })
-    }
-
-    fn set_brush_wheel_open(&mut self, open: bool) -> Result<(), CommandError> {
-        self.with_core(false, |core| {
-            core.panels.brush_wheel_open = open;
             Ok(())
         })
     }
@@ -14480,13 +14473,11 @@ fn parse_pencil_preferred_action(action: &str) -> Result<u32, CommandError> {
         "" | "default" => Ok(PENCIL_ACTION_DEFAULT),
         "switch_eraser" | "eraser" => Ok(PENCIL_ACTION_SWITCH_ERASER),
         "switch_previous" | "previous" => Ok(PENCIL_ACTION_SWITCH_PREVIOUS),
-        "toggle_brush_wheel"
-        | "brush_wheel"
+        "toggle_color_panel"
+        | "color_panel"
+        | "show_color_palette"
         | "show_contextual_palette"
-        | "show_ink_attributes" => Ok(PENCIL_ACTION_TOGGLE_BRUSH_WHEEL),
-        "toggle_color_panel" | "color_panel" | "show_color_palette" => {
-            Ok(PENCIL_ACTION_TOGGLE_COLOR_PANEL)
-        }
+        | "show_ink_attributes" => Ok(PENCIL_ACTION_TOGGLE_COLOR_PANEL),
         "undo" => Ok(PENCIL_ACTION_UNDO),
         "eyedropper" => Ok(PENCIL_ACTION_EYEDROPPER),
         "ignore" | "none" => Ok(PENCIL_ACTION_IGNORE),
@@ -17358,7 +17349,7 @@ mod platform_service_tests {
         engine
             .set_apple_pencil_prefs(
                 PencilAction::SwitchEraser,
-                PencilAction::ToggleBrushWheel,
+                PencilAction::ToggleColorPanel,
                 true,
                 true,
             )
@@ -17509,8 +17500,8 @@ mod platform_service_tests {
         assert_eq!(engine.state().tools.active_tool, CanvasTool::Spray);
         engine.select_tool(CanvasTool::Pen).unwrap();
 
-        // 3. Squeeze lifecycle: began -> squeeze_active=true, cancelled -> false (no toggle), ended -> toggles brush_wheel_open.
-        assert!(!engine.state().panels.brush_wheel_open);
+        // 3. Squeeze lifecycle: began -> squeeze_active=true, cancelled -> false (no toggle), ended -> toggles color_panel_open.
+        let color_open_initial = engine.state().panels.color_panel_open;
         engine
             .stylus_pencil_interaction(
                 "squeeze_began".into(),
@@ -17524,7 +17515,7 @@ mod platform_service_tests {
             )
             .unwrap();
         assert!(engine.state().stylus_telemetry.squeeze_active);
-        assert!(!engine.state().panels.brush_wheel_open);
+        assert_eq!(engine.state().panels.color_panel_open, color_open_initial);
         assert!(
             (engine.state().stylus_telemetry.hover_barrel_rotation_deg - (-170.0)).abs() < 1e-6
         );
@@ -17542,7 +17533,7 @@ mod platform_service_tests {
             )
             .unwrap();
         assert!(!engine.state().stylus_telemetry.squeeze_active);
-        assert!(!engine.state().panels.brush_wheel_open);
+        assert_eq!(engine.state().panels.color_panel_open, color_open_initial);
 
         engine
             .stylus_pencil_interaction(
@@ -17556,7 +17547,7 @@ mod platform_service_tests {
                 0.0,
             )
             .unwrap();
-        assert!(engine.state().panels.brush_wheel_open);
+        assert_eq!(engine.state().panels.color_panel_open, !color_open_initial);
 
         // 4. Toggle color panel via show_color_palette alias.
         let color_open_before = engine.state().panels.color_panel_open;
@@ -17671,10 +17662,11 @@ mod platform_service_tests {
         );
         assert_eq!(rc_hover, 1);
 
+        let color_open_before = engine.state().panels.color_panel_open;
         let rc_squeeze = native_bridge::misarin_bridge_pencil_interaction(
             PENCIL_INTERACTION_SQUEEZE,
             PENCIL_PHASE_ENDED,
-            PENCIL_ACTION_TOGGLE_BRUSH_WHEEL,
+            PENCIL_ACTION_TOGGLE_COLOR_PANEL,
             1,
             32.0,
             44.0,
@@ -17685,7 +17677,7 @@ mod platform_service_tests {
         );
         assert_eq!(rc_squeeze, 1);
         engine.wake();
-        assert!(engine.state().panels.brush_wheel_open);
+        assert_eq!(engine.state().panels.color_panel_open, !color_open_before);
         assert!((engine.state().stylus_telemetry.hover_barrel_rotation_deg - (-60.0)).abs() < 1e-6);
 
         let _ = fs::remove_dir_all(&dir);

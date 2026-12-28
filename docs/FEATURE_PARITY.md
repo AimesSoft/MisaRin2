@@ -73,7 +73,7 @@
 | `[x]` | 20 | `Hand` 抓手 | 否 | `H` / `Space` | 平移画布视口 |
 | `[x]` | 21 | `Rotate` 旋转视图 | 否 | `R` | -180°..+180° 滑块、复位 0°、画布拖拽旋转 |
 
-- `[x]` **Clean-room 笔刷生态**：内置 **11 支 `.mrb`**（`pencil`, `cel`, `pen`, `sumi_e`, `chalk`, `screentone`, `pixel`, `triangle`, `square`, `star`, `foam`）+ 4 个内置 `.svg` 笔尖 + 11 通道传感器动力学与全端图形化三次样条曲线编辑器 + 双笔尖 Masked Brush + 无缝纸纹 + 27 种笔刷级混合模式 + Color Smudge 厚涂 + 快捷笔刷轮盘（`Cmd/Ctrl` 长按）+ 支持 `.mrb` / `.abr` / `.kpp` / `.bundle` / `.myb`（含 `.gbr` / `.gih` / `.pat`）导入，以及官方商店 275 支免费 CC-0 笔刷包。
+- `[x]` **Clean-room 笔刷生态**：内置 **11 支 `.mrb`**（`pencil`, `cel`, `pen`, `sumi_e`, `chalk`, `screentone`, `pixel`, `triangle`, `square`, `star`, `foam`）+ 4 个内置 `.svg` 笔尖 + 11 通道传感器动力学与全端图形化三次样条曲线编辑器 + 双笔尖 Masked Brush + 无缝纸纹 + 27 种笔刷级混合模式 + Color Smudge 厚涂 + 支持 `.mrb` / `.abr` / `.kpp` / `.bundle` / `.myb`（含 `.gbr` / `.gih` / `.pat`）导入，以及官方商店 275 支免费 CC-0 笔刷包。
 
 ---
 

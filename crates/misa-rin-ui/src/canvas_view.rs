@@ -1,6 +1,6 @@
 //! Central native painting canvas surface (`NativeView` contract) and
 //! conditional canvas overlays (free transform bar, real-time filter bar,
-//! manga text overlay bar, performance telemetry HUD, quick brush wheel).
+//! manga text overlay bar, performance telemetry HUD).
 
 use crate::color_range_panel::{color_range_floating_panel, color_range_floating_panel_props};
 use crate::dialogs::{filter_params_controls, filter_params_controls_props};
@@ -59,7 +59,6 @@ pub fn canvas_stage(app: misarin::Client, #[session] draft: StudioDraft) -> impl
                     name: modal_open,
                     value: app.active_dialog != DialogKind::None
                         || draft.command_palette_open
-                        || app.panels.brush_wheel_open
                         || draft.palette_dialog_open
                         || draft.tablet_diag_open
                         || draft.layer_rename_open,
@@ -251,11 +250,6 @@ pub fn canvas_stage(app: misarin::Client, #[session] draft: StudioDraft) -> impl
                 // 4. Manga Horizontal / Vertical Text Tool lightweight WYSIWYG session strip
                 if app.canvas_controls.active_tool == CanvasTool::Text && app.text_tool.session_active {
                     text_tool_overlay_bar(app: app)
-                }
-
-                // 5. Quick Brush Wheel (Cmd/Ctrl long-press)
-                if app.panels.brush_wheel_open {
-                    quick_brush_wheel(app: app)
                 }
             }
 
@@ -1219,140 +1213,6 @@ pub fn text_tool_overlay_bar(app: misarin::Client) -> impl View {
                             lines: 1,
                         )
                     } => app.commit_text_session()
-                }
-            }
-        }
-    }
-}
-
-#[component]
-pub fn quick_brush_wheel(app: misarin::Client) -> impl View {
-    ui! {
-        Row(gap: 0, align: top) {
-            Spacer
-            Stack(variant: hud_panel, width: 344) {
-                Column(gap: 6, padding: 8) {
-                    Row(gap: 8, align: center) {
-                        Text(
-                            content: tr! {
-                                "zh-Hans" => "快捷笔刷轮盘",
-                                "zh-Hant" => "快捷筆刷輪盤",
-                                "en" => "Quick Brush Wheel",
-                                "ja" => "クイックブラシホイール",
-                                "ko" => "빠른 브러시 휠"
-                            },
-                            style: caption,
-                            bold: true,
-                        )
-                        Spacer
-                        Tooltip(
-                            content: tr! {
-                                "zh-Hans" => "关闭快捷轮盘",
-                                "zh-Hant" => "關閉快捷輪盤",
-                                "en" => "Close Quick Brush Wheel",
-                                "ja" => "クイックホイールを閉じる",
-                                "ko" => "빠른 브러시 휠 닫기"
-                            },
-                            detail: tr! {
-                                "zh-Hans" => "收起画布上的快捷笔刷轮盘，可随时在底部状态栏再次打开。",
-                                "zh-Hant" => "收合畫布上的快捷筆刷輪盤，可隨時在底部狀態列再次開啟。",
-                                "en" => "Dismiss the floating brush wheel overlay; reopen it anytime from the status bar.",
-                                "ja" => "キャンバス上のブラシホイールを閉じます。下部ステータスバーからいつでも再開できます。",
-                                "ko" => "캔버스 위 브러시 휠을 닫습니다. 하단 상태 표시줄에서 언제든 다시 열 수 있습니다."
-                            },
-                        ) {
-                            IconButton(
-                                id: wheel_close,
-                                icon: "xmark",
-                                font_size: 11,
-                                prominence: plain,
-                                label: tr! {
-                                    "zh-Hans" => "关闭轮盘",
-                                    "zh-Hant" => "關閉輪盤",
-                                    "en" => "Close Wheel",
-                                    "ja" => "ホイールを閉じる",
-                                    "ko" => "휠 닫기"
-                                },
-                            ) => app.set_brush_wheel_open(false)
-                        }
-                    }
-                    Flow(gap: 4) {
-                        ForEach(items: app.brushes, key: id) |brush| {
-                            if brush.id == app.selected_brush_id {
-                                Tooltip(
-                                    content: tr! {
-                                        "zh-Hans" => "{name}（当前笔刷）",
-                                        "zh-Hant" => "{name}（目前筆刷）",
-                                        "en" => "{name} (Active Brush)",
-                                        "ja" => "{name}（使用中）",
-                                        "ko" => "{name} (현재 브러시)";
-                                        name: brush.name
-                                    },
-                                    detail: tr! {
-                                        "zh-Hans" => "当前正在使用的画笔预设，点击其他轮盘项即可快速更换笔刷。",
-                                        "zh-Hant" => "目前正在使用的畫筆預設，點擊其他輪盤項即可快速更換筆刷。",
-                                        "en" => "Currently active brush preset; click any other item on the wheel to switch.",
-                                        "ja" => "現在使用中のブラシプリセットです。他の項目をクリックして素早く持ち替えられます。",
-                                        "ko" => "현재 사용 중인 브러시 프리셋입니다. 휠의 다른 항목을 눌러 바로 전환할 수 있습니다."
-                                    },
-                                ) {
-                                    Button(
-                                        id: wheel_brush_active,
-                                        label: brush.name,
-                                        variant: sharp_primary,
-                                    ) {
-                                        Column(gap: 2, padding_x: 4, padding_y: 2, align: center) {
-                                            Text(content: brush.name, style: caption2, bold: true, lines: 1)
-                                            Image(
-                                                source: brush.active_preview_url,
-                                                width: 84,
-                                                height: 18,
-                                                fit: contain,
-                                                rendering: template,
-                                                label: brush.name,
-                                            )
-                                        }
-                                    } => app.select_brush(brush.id)
-                                }
-                            } else {
-                                Tooltip(
-                                    content: tr! {
-                                        "zh-Hans" => "{name}",
-                                        "zh-Hant" => "{name}",
-                                        "en" => "{name}",
-                                        "ja" => "{name}",
-                                        "ko" => "{name}";
-                                        name: brush.name
-                                    },
-                                    detail: tr! {
-                                        "zh-Hans" => "点击快速切换为此笔刷预设，立即应用其笔尖形状与压感配置。",
-                                        "zh-Hant" => "點擊快速切換為此筆刷預設，立即套用其筆尖形狀與壓感設定。",
-                                        "en" => "Click to switch immediately to this brush preset with its tip shape and dynamics.",
-                                        "ja" => "クリックしてこのブラシプリセットへ即座に切り替え、先端形状と筆圧設定を適用します。",
-                                        "ko" => "클릭하여 이 브러시 프리셋으로 즉시 전환하고 팁 모양과 필압 설정을 적용합니다."
-                                    },
-                                ) {
-                                    Button(
-                                        id: wheel_brush_item,
-                                        label: brush.name,
-                                        variant: sharp_btn,
-                                    ) {
-                                        Column(gap: 2, padding_x: 4, padding_y: 2, align: center) {
-                                            Text(content: brush.name, style: caption2, lines: 1)
-                                            Image(
-                                                source: brush.preview_url,
-                                                width: 84,
-                                                height: 18,
-                                                fit: contain,
-                                                rendering: template,
-                                                label: brush.name,
-                                            )
-                                        }
-                                    } => app.select_brush(brush.id)
-                                }
-                            }
-                        }
-                    }
                 }
             }
         }

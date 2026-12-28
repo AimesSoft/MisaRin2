@@ -1119,7 +1119,7 @@ pub fn phone_workspace(
 }
 
 /// Bottom 26px micro status bar matching r3/pc.png & r3/ipad.png:
-/// `{zoom}× · {w} × {h} px · {deg}°` | `历史 {u}/{r}` | FPS · frame interval · stroke latency | status notice | right bare `轮盘` `色卡` `双栏`.
+/// `{zoom}× · {w} × {h} px · {deg}°` | `历史 {u}/{r}` | FPS · frame interval · stroke latency | status notice | right bare `色卡` `双栏`.
 #[component(cached)]
 pub fn micro_status_bar(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
     ui! {
@@ -1215,35 +1215,6 @@ pub fn micro_status_bar(app: misarin::Client, #[session] draft: StudioDraft) -> 
                             )
                         } => app.open_timelapse_dialog()
                     }
-                }
-                Tooltip(
-                    content: tr! {
-                        "zh-Hans" => "快捷笔刷轮盘",
-                        "zh-Hant" => "快捷筆刷輪盤",
-                        "en" => "Quick Brush Wheel",
-                        "ja" => "クイックブラシホイール",
-                        "ko" => "빠른 브러시 휠"
-                    },
-                    detail: tr! {
-                        "zh-Hans" => "开启或关闭画布上方的快捷笔刷轮盘，便于创作中快速切换常用笔刷。",
-                        "zh-Hant" => "開啟或關閉畫布上方的快捷筆刷輪盤，便於創作中快速切換常用筆刷。",
-                        "en" => "Toggle the floating quick brush wheel overlay for rapid preset switching while drawing.",
-                        "ja" => "キャンバス上にブラシ切替ホイールを表示・非表示にし、描画中に素早く持ち替えます。",
-                        "ko" => "캔버스 위 빠른 브러시 휠을 켜거나 꺼 작업 중 자주 쓰는 브러시를 즉시 전환합니다."
-                    },
-                ) {
-                    Button(
-                        id: status_wheel,
-                        label: tr! { "zh-Hans" => "轮盘", "zh-Hant" => "輪盤", "en" => "Wheel", "ja" => "ホイール", "ko" => "휠" },
-                        height: 22,
-                        variant: sharp_toggle_off,
-                    ) {
-                        Text(
-                            content: tr! { "zh-Hans" => "轮盘", "zh-Hant" => "輪盤", "en" => "Wheel", "ja" => "ホイール", "ko" => "휠" },
-                            font_size: 11,
-                            lines: 1,
-                        )
-                    } => app.set_brush_wheel_open(!app.panels.brush_wheel_open)
                 }
                 if app.features.palette_area {
                     Tooltip(

@@ -613,7 +613,6 @@ private enum BridgePencilAction {
     static let defaultAction: UInt32 = 0
     static let switchEraser: UInt32 = 1
     static let switchPrevious: UInt32 = 2
-    static let toggleBrushWheel: UInt32 = 3
     static let toggleColorPanel: UInt32 = 4
     static let undo: UInt32 = 5
     static let eyedropper: UInt32 = 6
@@ -8840,16 +8839,14 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
             return BridgePencilAction.switchEraser
         case .switchPrevious:
             return BridgePencilAction.switchPrevious
-        case .showColorPalette:
+        case .showColorPalette, .showInkAttributes:
             return BridgePencilAction.toggleColorPanel
-        case .showInkAttributes:
-            return BridgePencilAction.toggleBrushWheel
         case .ignore:
             return BridgePencilAction.ignore
         default:
             if #available(iOS 17.5, *) {
                 if action == .showContextualPalette {
-                    return BridgePencilAction.toggleBrushWheel
+                    return BridgePencilAction.toggleColorPanel
                 }
             }
             return BridgePencilAction.defaultAction

@@ -26,9 +26,17 @@ pub fn touch_canvas_action_bar(app: misarin::Client, #[session] draft: StudioDra
             {
                 Column(gap: 0, padding_x: 26, padding_y: 0) {
                     // Vertical offset: clear 22px top ruler normally, or sit neatly below any active full-width top bar.
-                    if app.free_transform.active
-                        || (app.canvas_controls.active_tool == CanvasTool::Text
-                            && app.text_tool.session_active)
+                    if app.free_transform.active {
+                        Adaptive(id: touch_ft_top_offset) {
+                            Layout(size: expanded) {
+                                Stack(height: 68) {}
+                            }
+                            Layout(size: compact) {
+                                Stack(height: 108) {}
+                            }
+                        }
+                    } else if app.canvas_controls.active_tool == CanvasTool::Text
+                        && app.text_tool.session_active
                     {
                         Stack(height: 68) {}
                     } else if app.active_scene3d.active && !app.filter_session.active {

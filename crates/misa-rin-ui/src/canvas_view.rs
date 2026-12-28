@@ -604,18 +604,71 @@ pub fn free_transform_bar(app: misarin::Client, #[session] draft: StudioDraft) -
                 Watch(value: app.free_transform.rotation_deg) => draft.scrub_ft_rot.set(app.free_transform.rotation_deg)
             }
 
-            Row(gap: 8, padding_x: 10, padding_y: 6, align: center) {
-            Text(
-                content: tr! {
-                    "zh-Hans" => "自由变换",
-                    "zh-Hant" => "自由變形",
-                    "en" => "Free Transform",
-                    "ja" => "自由変形",
-                    "ko" => "자유 변형"
-                },
-                style: caption,
-                bold: true,
-            )
+            Adaptive(id: free_transform_layout) {
+                Layout(size: expanded) {
+                    Row(gap: 8, padding_x: 10, padding_y: 6, align: center) {
+                        Text(
+                            content: tr! {
+                                "zh-Hans" => "自由变换",
+                                "zh-Hant" => "自由變形",
+                                "en" => "Free Transform",
+                                "ja" => "自由変形",
+                                "ko" => "자유 변형"
+                            },
+                            style: caption,
+                            bold: true,
+                            lines: 1,
+                        )
+                        ScrollView(
+                            axis: horizontal,
+                            indicators: mouse,
+                            wheel: cross,
+                            drag_scroll: true,
+                            clip: true,
+                        ) {
+                            free_transform_fields(app: app)
+                        }
+                        free_transform_actions(app: app)
+                    }
+                }
+                Layout(size: compact) {
+                    Column(gap: 6, padding_x: 10, padding_y: 6, align: leading) {
+                        Row(gap: 6, align: center) {
+                            Text(
+                                content: tr! {
+                                    "zh-Hans" => "自由变换",
+                                    "zh-Hant" => "自由變形",
+                                    "en" => "Free Transform",
+                                    "ja" => "自由変形",
+                                    "ko" => "자유 변형"
+                                },
+                                style: caption,
+                                bold: true,
+                                lines: 1,
+                            )
+                            Spacer
+                            free_transform_actions(app: app)
+                        }
+                        ScrollView(
+                            axis: horizontal,
+                            indicators: mouse,
+                            wheel: cross,
+                            drag_scroll: true,
+                            clip: true,
+                        ) {
+                            free_transform_fields(app: app)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn free_transform_fields(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
+    ui! {
+        Row(gap: 8, align: center) {
             Row(gap: 3, align: center) {
                 Tooltip(
                     content: tr! {
@@ -911,7 +964,14 @@ pub fn free_transform_bar(app: misarin::Client, #[session] draft: StudioDraft) -
                     draft.scrub_ft_rot,
                 )
             }
-            Spacer
+        }
+    }
+}
+
+#[component]
+fn free_transform_actions(app: misarin::Client) -> impl View {
+    ui! {
+        Row(gap: 6, align: center) {
             Tooltip(
                 content: tr! {
                     "zh-Hans" => "复位变换参数",
@@ -981,7 +1041,6 @@ pub fn free_transform_bar(app: misarin::Client, #[session] draft: StudioDraft) -
                     prominence: prominent,
                     variant: sharp_primary,
                 ) => app.apply_free_transform()
-            }
             }
         }
     }

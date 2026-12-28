@@ -5,7 +5,6 @@
 //! vector pen commit/anchor/modifier toggles, polygon close/undo, Shift/Alt/Ctrl constraints,
 //! selection clipboard & transform) so tablets match desktop parity.
 
-use crate::state::StudioDraft;
 use bern::prelude::*;
 use misa_rin_protocol::misarin::{
     self, CanvasTool, SelectionPenMode, SelectionShape, TouchActionBarMode, TouchModifierKind,
@@ -14,12 +13,14 @@ use misa_rin_protocol::misarin::{
 /// Top-left contextual floating bar inside `canvas_stage` for touch devices
 /// (or always when opted in via Brush & Stylus preferences).
 #[component]
-pub fn touch_canvas_action_bar(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
+pub fn touch_canvas_action_bar(app: misarin::Client) -> impl View {
     ui! {
         Stack(align: top) {
-            if app.touch_assist.clipboard_revision > 0 {
-                Watch(value: app.touch_assist.clipboard_revision) => draft.touch_paste_hint.set(true)
-            }
+            Timer(
+                interval: 1.5,
+                enabled: (app.touch_assist.bar_mode == TouchActionBarMode::Auto && window.touch)
+                    || app.touch_assist.bar_mode == TouchActionBarMode::Always,
+            ) => app.refresh_clipboard_state()
 
             if (app.touch_assist.bar_mode == TouchActionBarMode::Auto && window.touch)
                 || app.touch_assist.bar_mode == TouchActionBarMode::Always
@@ -60,15 +61,6 @@ pub fn touch_canvas_action_bar(app: misarin::Client, #[session] draft: StudioDra
                                     && app.text_tool.session_active)
                             {
                                 touch_selection_strip(app: app)
-                            } else if !app.selection.has_selection
-                                && draft.touch_paste_hint
-                                && app.touch_assist.has_clipboard
-                                && !app.free_transform.active
-                                && !app.filter_session.active
-                                && !(app.canvas_controls.active_tool == CanvasTool::Text
-                                    && app.text_tool.session_active)
-                            {
-                                touch_paste_ready_pill(app: app)
                             }
 
                             // 2. Curve Pen active anchor disconnect (desktop: Esc / Cmd+Click) & eyedropper
@@ -319,6 +311,26 @@ fn touch_quick_actions_strip(app: misarin::Client) -> impl View {
                         }
                     }
                 }
+
+                if app.touch_assist.has_clipboard
+                    && !app.free_transform.active
+                    && !app.filter_session.active
+                    && !(app.canvas_controls.active_tool == CanvasTool::Text
+                        && app.text_tool.session_active)
+                {
+                    Tooltip(
+                        content: tr! {
+                            "zh-Hans" => "粘贴为新图层",
+                            "zh-Hant" => "貼上為新圖層",
+                            "en" => "Paste as New Layer",
+                            "ja" => "新規レイヤーに貼り付け",
+                            "ko" => "새 레이어로 붙여넣기"
+                        },
+                        keys: app.keymap.mb_paste,
+                    ) {
+                        touch_paste_btn(app: app)
+                    }
+                }
             }
         }
     }
@@ -356,9 +368,6 @@ fn touch_selection_strip(app: misarin::Client) -> impl View {
                         touch_transform_btn(app: app)
                         touch_copy_btn(app: app)
                         touch_cut_btn(app: app)
-                        if app.touch_assist.has_clipboard {
-                            touch_paste_btn(app: app)
-                        }
                     }
                 }
             } else {
@@ -385,9 +394,6 @@ fn touch_selection_strip(app: misarin::Client) -> impl View {
                         touch_transform_btn(app: app)
                         touch_copy_btn(app: app)
                         touch_cut_btn(app: app)
-                        if app.touch_assist.has_clipboard {
-                            touch_paste_btn(app: app)
-                        }
                     }
                 }
             }
@@ -411,32 +417,6 @@ fn touch_selection_tool_modifiers_strip(app: misarin::Client) -> impl View {
                         touch_square_toggle_btn(app: app)
                     }
                 }
-            }
-        }
-    }
-}
-
-#[component]
-fn touch_paste_ready_pill(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
-    ui! {
-        Stack(variant: hud_panel) {
-            Row(gap: 4, padding_x: 6, padding_y: 4, align: center) {
-                touch_paste_btn(app: app)
-                IconButton(
-                    id: touch_hud_dismiss_paste,
-                    icon: "xmark",
-                    font_size: 11,
-                    height: 24,
-                    prominence: plain,
-                    variant: sharp_tool,
-                    label: tr! {
-                        "zh-Hans" => "隐藏粘贴",
-                        "zh-Hant" => "隱藏貼上",
-                        "en" => "Hide Paste",
-                        "ja" => "ペーストを隠す",
-                        "ko" => "붙여넣기 숨기기"
-                    },
-                ) => draft.touch_paste_hint.set(false)
             }
         }
     }
@@ -1337,10 +1317,10 @@ fn touch_paste_btn(app: misarin::Client) -> impl View {
             height: 28,
             variant: touch_hud_btn,
         ) {
-            Text(
-                content: tr! { "zh-Hans" => "粘贴", "zh-Hant" => "貼上", "en" => "Paste", "ja" => "貼付", "ko" => "붙여넣기" },
+            Label(
+                title: tr! { "zh-Hans" => "粘贴", "zh-Hant" => "貼上", "en" => "Paste", "ja" => "貼付", "ko" => "붙여넣기" },
+                icon: "assets/icons/paste.svg",
                 font_size: 12,
-                lines: 1,
             )
         } => app.paste_as_new_layer()
     }

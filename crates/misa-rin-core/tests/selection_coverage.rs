@@ -72,10 +72,12 @@ fn selection_coverage_survives_commands_replay_and_undo() {
                 CommandExecOutcome::Completed
             ));
         }
+        let clip = core.clipboard.as_ref().unwrap();
         assert_eq!(
-            core.clipboard.as_ref().unwrap().pixels,
-            [0, 0, 0x40ff_0000, RED]
+            (clip.origin_x, clip.origin_y, clip.width, clip.height),
+            (1, 0, 3, 1)
         );
+        assert_eq!(clip.pixels, [0, 0x40ff_0000, RED]);
     }
     assert_eq!(pixels().as_slice(), FILLED);
     engine.delete_selection_pixels().unwrap();

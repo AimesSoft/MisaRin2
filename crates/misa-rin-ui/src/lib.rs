@@ -1293,6 +1293,10 @@ pub fn app(
                         shortcut: app.keymap.mb_new,
                     ) => app.open_dialog(DialogKind::NewCanvas)
                     CommandItem(
+                        id: mb_new_from_clipboard,
+                        label: tr! { "zh-Hans" => "从剪贴板新建画布", "zh-Hant" => "從剪貼簿新建畫布", "en" => "New Canvas from Clipboard", "ja" => "クリップボードから新規作成", "ko" => "클립보드에서 새 캔버스" },
+                    ) => app.new_canvas_from_clipboard()
+                    CommandItem(
                         id: mb_open,
                         label: tr! { "zh-Hans" => "打开文件…", "zh-Hant" => "開啟檔案…", "en" => "Open…", "ja" => "開く…", "ko" => "열기…" },
                         shortcut: app.keymap.mb_open,

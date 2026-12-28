@@ -4644,12 +4644,17 @@ pub mod misarin {
         fn cancel_color_range_selection(&mut self) -> Result<(), CommandError>;
         /// Delete pixels inside the active selection on the selected layer.
         fn delete_selection_pixels(&mut self) -> Result<(), CommandError>;
-        /// Cut the selected pixels into the internal clipboard.
+        /// Cut the selected pixels into the system and internal clipboard.
         fn cut_selection(&mut self) -> Result<(), CommandError>;
-        /// Copy the selected pixels (or full active layer) into the internal clipboard.
+        /// Copy the selected pixels (or full active layer) into the system and internal clipboard.
         fn copy_selection(&mut self) -> Result<(), CommandError>;
         /// Paste clipboard pixels as a new layer.
         fn paste_as_new_layer(&mut self) -> Result<(), CommandError>;
+        /// Create a new canvas document sized to the clipboard image and place the image on it.
+        fn new_canvas_from_clipboard(&mut self) -> Result<(), CommandError>;
+        /// Refresh lightweight system clipboard image availability state (for touch HUD visibility).
+        #[idempotent]
+        fn refresh_clipboard_state(&mut self) -> Result<(), CommandError>;
         /// Import an image file or clipboard PNG bytes as a new layer.
         fn import_clipboard_image(&mut self, path_or_uri: String) -> Result<(), CommandError>;
         /// Export current selection or composite to a PNG file for system clipboard handoff.

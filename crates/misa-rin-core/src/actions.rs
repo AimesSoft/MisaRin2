@@ -4712,18 +4712,10 @@ pub fn execute_action_command(
                 .apply_select_similar_color_with_fringe(tol, limit);
             CommandExecOutcome::Completed
         }
-        "misarin.copy_selection" => {
-            let doc = core.active_doc();
-            let Some(pixels) = doc.copy_selected_pixels() else {
-                return CommandExecOutcome::Failed("没有选中的图层".to_string());
-            };
-            core.clipboard = Some(crate::core_state::ClipboardPixels {
-                width: doc.width,
-                height: doc.height,
-                pixels,
-            });
-            CommandExecOutcome::Completed
-        }
+        "misarin.copy_selection" => match core.copy_selection_to_clipboard() {
+            Ok(_) => CommandExecOutcome::Completed,
+            Err(e) => CommandExecOutcome::Failed(e.message),
+        },
         "misarin.cut_selection" => {
             match execute_action_command(core, "misarin.copy_selection", params, layer_target) {
                 CommandExecOutcome::Completed => execute_action_command(
@@ -4736,40 +4728,15 @@ pub fn execute_action_command(
             }
         }
         "misarin.paste_as_new_layer" | "misarin.paste_selection" => {
-            let Some(clip) = core.clipboard.clone() else {
-                return CommandExecOutcome::Failed("剪贴板为空".to_string());
-            };
-            let locale = core.effective_locale_tag();
-            let doc = core.active_doc_mut();
-            doc.push_undo(limit);
-            let mut layer = LiveLayer::blank(
-                crate::i18n::pasted_layer_name(locale, doc.layers.len() + 1),
-                doc.width,
-                doc.height,
-            );
-            let cw = doc.width as usize;
-            let ch = doc.height as usize;
-            let sw = clip.width as usize;
-            let sh = clip.height as usize;
-            {
-                let dst = layer.pixels_mut();
-                for y in 0..sh.min(ch) {
-                    for x in 0..sw.min(cw) {
-                        dst[y * cw + x] = clip.pixels[y * sw + x];
-                    }
-                }
+            match core.paste_clipboard_as_new_layer() {
+                Ok(_) => CommandExecOutcome::Completed,
+                Err(e) => CommandExecOutcome::Failed(e.message),
             }
-            let new_id = layer.id.clone();
-            let insert_at = doc
-                .selected_layer_index()
-                .map(|i| i + 1)
-                .unwrap_or(doc.layers.len());
-            doc.layers.insert(insert_at, layer);
-            doc.selected_layer_id = new_id;
-            doc.mark_changed(true);
-            core.schedule_thumbnail_refresh();
-            CommandExecOutcome::Completed
         }
+        "misarin.new_canvas_from_clipboard" => match core.create_new_canvas_from_clipboard() {
+            Ok(_) => CommandExecOutcome::Completed,
+            Err(e) => CommandExecOutcome::Failed(e.message),
+        },
 
         // --- Color & Tools ---
         "misarin.set_primary_color_argb" => {

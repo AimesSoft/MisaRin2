@@ -186,6 +186,11 @@ pub fn compact_main_menu_body(
                 icon: "assets/icons/layer_new.svg",
             ) => app.open_dialog(DialogKind::NewCanvas)
             MenuItem(
+                id: tm_new_from_clipboard,
+                label: tr! { "zh-Hans" => "从剪贴板新建画布", "zh-Hant" => "從剪貼簿新建畫布", "en" => "New Canvas from Clipboard", "ja" => "クリップボードから新規作成", "ko" => "클립보드에서 새 캔버스" },
+                icon: "assets/icons/paste.svg",
+            ) => app.new_canvas_from_clipboard()
+            MenuItem(
                 id: tm_open,
                 label: tr! { "zh-Hans" => "打开文件…", "zh-Hant" => "開啟檔案…", "en" => "Open File…", "ja" => "ファイルを開く…", "ko" => "파일 열기…" },
                 icon: "assets/icons/folder.svg",
@@ -248,6 +253,7 @@ pub fn compact_main_menu_body(
             MenuItem(
                 id: tm_paste,
                 label: tr! { "zh-Hans" => "粘贴为新图层", "zh-Hant" => "貼上為新圖層", "en" => "Paste as New Layer", "ja" => "新規レイヤーに貼り付け", "ko" => "새 레이어로 붙여넣기" },
+                icon: "assets/icons/paste.svg",
             ) => app.paste_as_new_layer()
             MenuItem(
                 id: tm_transform,
@@ -447,6 +453,11 @@ pub fn in_app_menu_bar(
                                 icon: "assets/icons/layer_new.svg",
                             ) => app.open_dialog(DialogKind::NewCanvas)
                             MenuItem(
+                                id: iamb_new_from_clipboard,
+                                label: tr! { "zh-Hans" => "从剪贴板新建画布", "zh-Hant" => "從剪貼簿新建畫布", "en" => "New Canvas from Clipboard", "ja" => "クリップボードから新規作成", "ko" => "클립보드에서 새 캔버스" },
+                                icon: "assets/icons/paste.svg",
+                            ) => app.new_canvas_from_clipboard()
+                            MenuItem(
                                 id: iamb_open,
                                 label: tr! { "zh-Hans" => "打开文件…", "zh-Hant" => "開啟檔案…", "en" => "Open File…", "ja" => "ファイルを開く…", "ko" => "파일 열기…" },
                                 icon: "assets/icons/folder.svg",
@@ -571,6 +582,7 @@ pub fn in_app_menu_bar(
                             MenuItem(
                                 id: iamb_paste,
                                 label: tr! { "zh-Hans" => "粘贴为新图层", "zh-Hant" => "貼上為新圖層", "en" => "Paste as New Layer", "ja" => "新規レイヤーに貼り付け", "ko" => "새 레이어로 붙여넣기" },
+                                icon: "assets/icons/paste.svg",
                                 enabled: !app.text_tool.session_active,
                             ) => app.paste_as_new_layer()
                             MenuItem(
@@ -1164,6 +1176,7 @@ pub fn command_palette_modal(
                             Section(title: tr! { "zh-Hans" => "文件与图像", "zh-Hant" => "檔案與圖像", "en" => "File & Image", "ja" => "ファイル・画像", "ko" => "파일 및 이미지" }) {
                                 Flow(gap: 6) {
                                     Button(id: cp_new, label: tr! { "zh-Hans" => "新建画布", "zh-Hant" => "新建畫布", "en" => "New Canvas", "ja" => "新規キャンバス", "ko" => "새 캔버스" }, variant: sharp_btn) => app.open_dialog(DialogKind::NewCanvas)
+                                    Button(id: cp_new_from_clipboard, label: tr! { "zh-Hans" => "从剪贴板新建画布", "zh-Hant" => "從剪貼簿新建畫布", "en" => "New from Clipboard", "ja" => "クリップボードから新規作成", "ko" => "클립보드에서 새 캔버스" }, variant: sharp_btn) => app.new_canvas_from_clipboard()
                                     Button(id: cp_save, label: tr! { "zh-Hans" => "保存 .rin", "zh-Hant" => "儲存 .rin", "en" => "Save .rin", "ja" => ".rin 保存", "ko" => ".rin 저장" }, variant: sharp_btn) => app.save_project()
                                     Button(id: cp_export, label: tr! { "zh-Hans" => "导出作品", "zh-Hant" => "匯出作品", "en" => "Export", "ja" => "書き出し", "ko" => "내보내기" }, variant: sharp_btn) => app.open_dialog(DialogKind::Export)
                                     Button(id: cp_actions, label: tr! { "zh-Hans" => "动作面板", "zh-Hant" => "動作面板", "en" => "Actions Panel", "ja" => "アクションパネル", "ko" => "액션 패널" }, variant: sharp_btn) => app.open_actions_panel()

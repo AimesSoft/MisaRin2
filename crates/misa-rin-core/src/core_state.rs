@@ -267,11 +267,14 @@ fn device_type_name(device_type: u32) -> &'static str {
     }
 }
 
-/// Internal clipboard buffer holding copied/cut ARGB pixels.
+/// Internal clipboard buffer holding copied/cut ARGB pixels and optional source origin.
 #[derive(Clone)]
 pub struct ClipboardPixels {
     pub width: u32,
     pub height: u32,
+    pub origin_x: i32,
+    pub origin_y: i32,
+    pub source_doc_id: Option<String>,
     pub pixels: Vec<u32>,
 }
 
@@ -3247,6 +3250,10 @@ pub struct CoreState {
     pub active_doc_index: usize,
     pub clipboard: Option<ClipboardPixels>,
     pub clipboard_revision: i64,
+    pub has_os_clipboard_image: bool,
+    pub os_clipboard_probe_available: bool,
+    pub os_clipboard_synced_from_app: bool,
+    pub last_clipboard_probe_ms: f64,
     pub touch_mod_shift: bool,
     pub touch_mod_alt: bool,
     pub touch_mod_ctrl: bool,
@@ -4014,6 +4021,10 @@ impl CoreState {
             active_doc_index: 0,
             clipboard: None,
             clipboard_revision: 0,
+            has_os_clipboard_image: false,
+            os_clipboard_probe_available: false,
+            os_clipboard_synced_from_app: false,
+            last_clipboard_probe_ms: -10_000.0,
             touch_mod_shift: false,
             touch_mod_alt: false,
             touch_mod_ctrl: false,
@@ -21206,7 +21217,7 @@ impl CoreState {
                 has_brush_line_anchor: doc.last_brush_anchor.is_some(),
                 vector_pen_anchor_count: doc.vector_pen.anchor_count() as i64,
                 vector_pen_closed: doc.vector_pen.closed,
-                has_clipboard: self.clipboard.is_some(),
+                has_clipboard: self.effective_has_clipboard_image(),
                 clipboard_revision: self.clipboard_revision,
             },
             free_transform: doc.free_transform_view(),
@@ -25123,33 +25134,312 @@ pub fn make_layer_from_rgba(
     canvas_w: u32,
     canvas_h: u32,
 ) -> LiveLayer {
+    let off_x = (canvas_w as i32 - img_w as i32) / 2;
+    let off_y = (canvas_h as i32 - img_h as i32) / 2;
+    make_layer_from_rgba_at(name, rgba, img_w, img_h, canvas_w, canvas_h, off_x, off_y)
+}
+
+pub fn make_layer_from_rgba_at(
+    name: impl Into<String>,
+    rgba: &[u8],
+    img_w: u32,
+    img_h: u32,
+    canvas_w: u32,
+    canvas_h: u32,
+    off_x: i32,
+    off_y: i32,
+) -> LiveLayer {
     let mut layer = LiveLayer::blank(name, canvas_w, canvas_h);
     let src_argb = rgba_to_argb(rgba);
-    let off_x = ((canvas_w as i32 - img_w as i32) / 2).max(0) as usize;
-    let off_y = ((canvas_h as i32 - img_h as i32) / 2).max(0) as usize;
-    let cw = canvas_w as usize;
-    let ch = canvas_h as usize;
-    let sw = img_w as usize;
-    let sh = img_h as usize;
+    let cw = canvas_w as i32;
+    let ch = canvas_h as i32;
+    let sw = img_w as i32;
+    let sh = img_h as i32;
     let dst_pixels = layer.pixels_mut();
-    for y in 0..sh {
-        let cy = off_y + y;
-        if cy >= ch {
-            break;
-        }
-        for x in 0..sw {
-            let cx = off_x + x;
-            if cx >= cw {
-                break;
-            }
-            if let Some(&px) = src_argb.get(y * sw + x) {
-                dst_pixels[cy * cw + cx] = px;
+    let dst_y0 = off_y.max(0);
+    let dst_y1 = (off_y + sh).min(ch);
+    let dst_x0 = off_x.max(0);
+    let dst_x1 = (off_x + sw).min(cw);
+    if dst_x0 < dst_x1 && dst_y0 < dst_y1 {
+        let cw_u = canvas_w as usize;
+        let sw_u = img_w as usize;
+        for cy in dst_y0..dst_y1 {
+            let sy = (cy - off_y) as usize;
+            let src_row = sy * sw_u;
+            let dst_row = (cy as usize) * cw_u;
+            for cx in dst_x0..dst_x1 {
+                let sx = (cx - off_x) as usize;
+                if let Some(&px) = src_argb.get(src_row + sx) {
+                    dst_pixels[dst_row + cx as usize] = px;
+                }
             }
         }
     }
     layer.id = generate_layer_id();
     layer.thumb_dirty = true;
     layer
+}
+
+impl CoreState {
+    /// Whether the clipboard currently holds an image usable for paste / new canvas.
+    pub fn effective_has_clipboard_image(&self) -> bool {
+        if self.os_clipboard_probe_available && self.os_clipboard_synced_from_app {
+            self.has_os_clipboard_image
+        } else {
+            self.clipboard.is_some() || self.has_os_clipboard_image
+        }
+    }
+
+    /// Lightweight metadata-only probe of the OS system clipboard (no image decode,
+    /// no iOS/Android paste prompt). Returns `true` when effective clipboard visibility changed.
+    pub fn refresh_os_clipboard_image_flag(&mut self, force: bool) -> bool {
+        #[cfg(target_family = "wasm")]
+        {
+            let _ = force;
+            return false;
+        }
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let now_ms = crate::clock::now_monotonic_ms();
+            if !force && (now_ms - self.last_clipboard_probe_ms) < 800.0 {
+                return false;
+            }
+            self.last_clipboard_probe_ms = now_ms;
+            let prev_effective = self.effective_has_clipboard_image();
+            match bern::platform::has_clipboard_image() {
+                Ok(has) => {
+                    self.os_clipboard_probe_available = true;
+                    let became_available = !self.has_os_clipboard_image && has;
+                    self.has_os_clipboard_image = has;
+                    if became_available {
+                        self.clipboard_revision = self.clipboard_revision.saturating_add(1);
+                    }
+                    self.effective_has_clipboard_image() != prev_effective || became_available
+                }
+                Err(_) => false,
+            }
+        }
+    }
+
+    /// Compute placement offset `(off_x, off_y)` when pasting an image into the active document:
+    /// - In-place `(origin_x, origin_y)` if the image matches our last in-app copy and overlaps the canvas.
+    /// - Centered inside the active selection bounds if a selection exists.
+    /// - Centered in the canvas otherwise.
+    pub fn compute_paste_offset(
+        &self,
+        img_w: u32,
+        img_h: u32,
+        in_app_origin: Option<(i32, i32, Option<&str>)>,
+    ) -> (i32, i32) {
+        let doc = self.active_doc();
+        let cw = doc.width as i32;
+        let ch = doc.height as i32;
+        let iw = img_w as i32;
+        let ih = img_h as i32;
+        if let Some((ox, oy, src_doc_id)) = in_app_origin {
+            let same_doc = src_doc_id == Some(doc.id.as_str());
+            let overlaps = ox < cw && oy < ch && (ox + iw) > 0 && (oy + ih) > 0;
+            if same_doc || (src_doc_id.is_some() && overlaps) {
+                return (ox, oy);
+            }
+        }
+        let sel = doc.selection_state();
+        if sel.has_selection && sel.bounds_w > 0 && sel.bounds_h > 0 {
+            let off_x = sel.bounds_x as i32 + (sel.bounds_w as i32 - iw) / 2;
+            let off_y = sel.bounds_y as i32 + (sel.bounds_h as i32 - ih) / 2;
+            return (off_x, off_y);
+        }
+        ((cw - iw) / 2, (ch - ih) / 2)
+    }
+
+    /// Copy the active selection (cropped to selection bounds) or full active layer into
+    /// both the OS system clipboard (best-effort) and the internal pixel cache.
+    pub fn copy_selection_to_clipboard(&mut self) -> Result<(u32, u32), CommandError> {
+        let (doc_id, region) = {
+            let doc = self.active_doc();
+            let Some(region) = doc.copy_selected_region() else {
+                return Err(CommandError::new("not_found", "没有选中的图层"));
+            };
+            (doc.id.clone(), region)
+        };
+        let rgba = argb_to_rgba(&region.pixels);
+        let copied_to_os = encode_png_rgba(&rgba, region.width, region.height)
+            .ok()
+            .is_some_and(|png| bern::platform::copy_image(&png).is_ok());
+        self.clipboard = Some(ClipboardPixels {
+            width: region.width,
+            height: region.height,
+            origin_x: region.origin_x,
+            origin_y: region.origin_y,
+            source_doc_id: Some(doc_id),
+            pixels: region.pixels,
+        });
+        if copied_to_os {
+            self.has_os_clipboard_image = true;
+            self.os_clipboard_synced_from_app = true;
+        }
+        self.clipboard_revision = self.clipboard_revision.saturating_add(1);
+        Ok((region.width, region.height))
+    }
+
+    /// Read clipboard image from OS system clipboard first, falling back to internal pixel cache.
+    /// Returns `(width, height, rgba, in_app_origin, from_system_clipboard)`.
+    pub fn read_clipboard_rgba_for_paste(
+        &mut self,
+    ) -> Option<(u32, u32, Vec<u8>, Option<(i32, i32, Option<String>)>, bool)> {
+        if let Ok(Some(png_bytes)) = bern::platform::read_clipboard_image() {
+            if !png_bytes.is_empty() {
+                if let Ok(decoded) = misa_rin_formats::export::decode_bitmap_or_svg(
+                    &png_bytes,
+                    Some(self.svg_raster_size_px as u32),
+                ) {
+                    if decoded.width > 0 && decoded.height > 0 {
+                        let argb = rgba_to_argb(&decoded.rgba);
+                        let matched_origin = self.clipboard.as_ref().and_then(|clip| {
+                            (clip.width == decoded.width
+                                && clip.height == decoded.height
+                                && clip.pixels == argb)
+                                .then(|| {
+                                    (clip.origin_x, clip.origin_y, clip.source_doc_id.clone())
+                                })
+                        });
+                        if matched_origin.is_none() {
+                            self.clipboard = Some(ClipboardPixels {
+                                width: decoded.width,
+                                height: decoded.height,
+                                origin_x: 0,
+                                origin_y: 0,
+                                source_doc_id: None,
+                                pixels: argb,
+                            });
+                            self.clipboard_revision = self.clipboard_revision.saturating_add(1);
+                        }
+                        self.has_os_clipboard_image = true;
+                        return Some((
+                            decoded.width,
+                            decoded.height,
+                            decoded.rgba,
+                            matched_origin,
+                            true,
+                        ));
+                    }
+                }
+            }
+        }
+        if let Some(clip) = self.clipboard.clone() {
+            let rgba = argb_to_rgba(&clip.pixels);
+            return Some((
+                clip.width,
+                clip.height,
+                rgba,
+                Some((clip.origin_x, clip.origin_y, clip.source_doc_id)),
+                false,
+            ));
+        }
+        self.has_os_clipboard_image = false;
+        None
+    }
+
+    /// Paste clipboard image into the active document as a new layer above the selected layer.
+    /// Returns `true` when sourced from the OS system clipboard.
+    pub fn paste_clipboard_as_new_layer(&mut self) -> Result<bool, CommandError> {
+        let limit = self.prefs.history_limit as usize;
+        let locale = self.effective_locale_tag();
+        let Some((img_w, img_h, rgba, origin, from_os)) = self.read_clipboard_rgba_for_paste()
+        else {
+            self.status_notice = crate::i18n::notice_clipboard_empty(locale);
+            return Err(CommandError::new("empty_clipboard", "剪贴板为空"));
+        };
+        let (off_x, off_y) = self.compute_paste_offset(
+            img_w,
+            img_h,
+            origin
+                .as_ref()
+                .map(|(ox, oy, id)| (*ox, *oy, id.as_deref())),
+        );
+        let doc = self.active_doc_mut();
+        doc.push_undo(limit);
+        let layer = make_layer_from_rgba_at(
+            crate::i18n::pasted_layer_name(locale, doc.layers.len() + 1),
+            &rgba,
+            img_w,
+            img_h,
+            doc.width,
+            doc.height,
+            off_x,
+            off_y,
+        );
+        let new_id = layer.id.clone();
+        let insert_at = doc
+            .selected_layer_index()
+            .map(|i| i + 1)
+            .unwrap_or(doc.layers.len());
+        doc.layers.insert(insert_at, layer);
+        doc.selected_layer_id = new_id;
+        // Clear selection after pasting so the user can immediately paint or transform the new layer;
+        // undo restores both the previous layer stack and the previous selection mask.
+        if doc.selection_mask.is_some() {
+            doc.set_selection_mask_owned(None);
+            doc.mark_overlay_changed();
+        }
+        doc.mark_changed(true);
+        self.schedule_thumbnail_refresh();
+        Ok(from_os)
+    }
+
+    /// Create and activate a new canvas document sized to the clipboard image, placing the
+    /// clipboard image onto its drawing layer (preserving transparency when present).
+    pub fn create_new_canvas_from_clipboard(&mut self) -> Result<(u32, u32), CommandError> {
+        let locale = self.effective_locale_tag();
+        let Some((img_w, img_h, rgba, _origin, _from_os)) = self.read_clipboard_rgba_for_paste()
+        else {
+            self.status_notice = crate::i18n::notice_clipboard_empty(locale);
+            return Err(CommandError::new("empty_clipboard", "剪贴板为空"));
+        };
+        if img_w == 0 || img_h == 0 || img_w > 16000 || img_h > 16000 {
+            return Err(CommandError::invalid_params(
+                "clipboard image dimensions must be in 1..=16000",
+            ));
+        }
+        let _ = self.commit_text_session();
+        let has_transparency = rgba.chunks_exact(4).any(|px| px[3] < 255);
+        let title = crate::i18n::clipboard_canvas_title(locale, self.documents.len() + 1);
+        let mut doc =
+            LiveDocument::new_localized(title.clone(), img_w, img_h, 0xFFFF_FFFF, locale);
+        if has_transparency {
+            if let Some(bg) = doc.layers.first_mut() {
+                bg.visible = false;
+            }
+        }
+        let img_layer = make_layer_from_rgba_at(
+            crate::i18n::pasted_layer_name(locale, 1),
+            &rgba,
+            img_w,
+            img_h,
+            img_w,
+            img_h,
+            0,
+            0,
+        );
+        let img_layer_id = img_layer.id.clone();
+        if doc.layers.len() > 1 {
+            doc.layers[1] = img_layer;
+        } else {
+            doc.layers.push(img_layer);
+        }
+        doc.selected_layer_id = img_layer_id;
+        doc.mark_changed(true);
+        self.documents.push(doc);
+        self.active_doc_index = self.documents.len() - 1;
+        self.dismiss_text_layer_guard();
+        self.reset_symmetry_axis_to_active_doc();
+        self.export_options.width = img_w as i64;
+        self.export_options.height = img_h as i64;
+        self.active_dialog = DialogKind::None;
+        self.schedule_thumbnail_refresh();
+        self.status_notice = crate::i18n::notice_new_canvas_from_clipboard(locale, img_w, img_h);
+        Ok((img_w, img_h))
+    }
 }
 
 #[cfg(target_family = "wasm")]

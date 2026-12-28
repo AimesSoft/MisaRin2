@@ -145,15 +145,8 @@ function installWebNoTextCopyShield() {
   }
 
   const blockCopyOrCut = (e) => {
+    if (isWebFormInputElement(e.target)) return;
     e.preventDefault();
-    e.stopImmediatePropagation();
-    try {
-      if (e.clipboardData && typeof e.clipboardData.setData === "function") {
-        e.clipboardData.setData("text/plain", "");
-      }
-    } catch {
-      // Ignore clipboard errors
-    }
   };
 
   const blockSelectStart = (e) => {

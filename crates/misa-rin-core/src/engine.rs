@@ -973,6 +973,10 @@ impl misarin::Engine for MisaRinEngine {
                 changed = true;
             }
 
+            if guard.refresh_os_clipboard_image_flag(false) {
+                changed = true;
+            }
+
             let cur_ui_lang = bern::platform::ui_language();
             if cur_ui_lang != guard.last_ui_language {
                 guard.last_ui_language = cur_ui_lang;
@@ -6530,23 +6534,7 @@ impl misarin::Commands for MisaRinEngine {
 
     fn copy_selection(&mut self) -> Result<(), CommandError> {
         self.with_core(false, |core| {
-            let doc = core.active_doc();
-            let Some(pixels) = doc.copy_selected_pixels() else {
-                return Err(CommandError::new("not_found", "没有选中的图层"));
-            };
-            let w = doc.width;
-            let h = doc.height;
-            let rgba = argb_to_rgba(&pixels);
-            if let Ok(png) = encode_png_rgba(&rgba, w, h) {
-                // Best-effort sync to OS bitmap clipboard; seamlessly falls back to internal cache in headless/tests.
-                let _ = bern::platform::copy_image(&png);
-            }
-            core.clipboard = Some(ClipboardPixels {
-                width: w,
-                height: h,
-                pixels,
-            });
-            core.clipboard_revision = core.clipboard_revision.saturating_add(1);
+            let _ = core.copy_selection_to_clipboard()?;
             core.status_notice = "已复制到剪贴板".to_string();
             core.actions.record_command(
                 "misarin.copy_selection",
@@ -6562,104 +6550,50 @@ impl misarin::Commands for MisaRinEngine {
     }
 
     fn cut_selection(&mut self) -> Result<(), CommandError> {
-        let is_editable_text = {
+        let (has_layer, is_group, locked, is_editable_text) = {
             let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            g.active_doc()
-                .selected_layer()
-                .is_some_and(|l| !l.locked && l.text.is_some())
+            let doc = g.active_doc();
+            match doc.selected_layer_index() {
+                Some(idx) => {
+                    let layer = &doc.layers[idx];
+                    let eff_locked = doc.is_effective_locked(idx);
+                    (
+                        true,
+                        layer.is_group,
+                        eff_locked,
+                        !eff_locked && layer.text.is_some(),
+                    )
+                }
+                None => (false, false, false, false),
+            }
         };
+        if !has_layer {
+            return Err(CommandError::new("not_found", "没有选中的图层"));
+        }
         if is_editable_text {
             return self.with_core(false, |core| {
                 core.trigger_text_layer_guard(None);
                 Ok(())
             });
         }
+        if locked {
+            return Err(CommandError::new("layer_locked", "图层已锁定"));
+        }
         self.copy_selection()?;
+        if is_group {
+            return Ok(());
+        }
         self.delete_selection_pixels()
     }
 
     fn paste_as_new_layer(&mut self) -> Result<(), CommandError> {
         self.with_core(true, |core| {
-            let limit = core.prefs.history_limit as usize;
-            // Prefer OS bitmap clipboard when available; smoothly fall back to internal cache.
-            if let Ok(Some(png_bytes)) = bern::platform::read_clipboard_image() {
-                if !png_bytes.is_empty() {
-                    if let Ok(decoded) =
-                        decode_bitmap_or_svg(&png_bytes, Some(core.svg_raster_size_px as u32))
-                    {
-                        core.clipboard = Some(ClipboardPixels {
-                            width: decoded.width,
-                            height: decoded.height,
-                            pixels: rgba_to_argb(&decoded.rgba),
-                        });
-                        let locale = core.effective_locale_tag();
-                        let doc = core.active_doc_mut();
-                        doc.push_undo(limit);
-                        let layer = make_layer_from_rgba(
-                            crate::i18n::pasted_layer_name(locale, doc.layers.len() + 1),
-                            &decoded.rgba,
-                            decoded.width,
-                            decoded.height,
-                            doc.width,
-                            doc.height,
-                        );
-                        let new_id = layer.id.clone();
-                        let insert_at = doc
-                            .selected_layer_index()
-                            .map(|i| i + 1)
-                            .unwrap_or(doc.layers.len());
-                        doc.layers.insert(insert_at, layer);
-                        doc.selected_layer_id = new_id;
-                        doc.mark_changed(true);
-                        core.schedule_thumbnail_refresh();
-                        core.status_notice = "已从系统剪贴板粘贴为新图层".to_string();
-                        core.actions.record_command(
-                            "misarin.paste_as_new_layer",
-                            json!({}),
-                            None,
-                            "粘贴为新图层",
-                            "粘贴剪贴板图像",
-                            vec!["操作: 粘贴为新图层".to_string()],
-                            false,
-                        );
-                        return Ok(());
-                    }
-                }
-            }
-
-            let Some(clip) = core.clipboard.clone() else {
-                return Err(CommandError::new("empty_clipboard", "剪贴板为空"));
+            let from_os = core.paste_clipboard_as_new_layer()?;
+            core.status_notice = if from_os {
+                "已从系统剪贴板粘贴为新图层".to_string()
+            } else {
+                "已粘贴为新图层".to_string()
             };
-            let locale = core.effective_locale_tag();
-            let doc = core.active_doc_mut();
-            doc.push_undo(limit);
-            let mut layer = LiveLayer::blank(
-                crate::i18n::pasted_layer_name(locale, doc.layers.len() + 1),
-                doc.width,
-                doc.height,
-            );
-            let cw = doc.width as usize;
-            let ch = doc.height as usize;
-            let sw = clip.width as usize;
-            let sh = clip.height as usize;
-            {
-                let dst = layer.pixels_mut();
-                for y in 0..sh.min(ch) {
-                    for x in 0..sw.min(cw) {
-                        dst[y * cw + x] = clip.pixels[y * sw + x];
-                    }
-                }
-            }
-            let new_id = layer.id.clone();
-            let insert_at = doc
-                .selected_layer_index()
-                .map(|i| i + 1)
-                .unwrap_or(doc.layers.len());
-            doc.layers.insert(insert_at, layer);
-            doc.selected_layer_id = new_id;
-            doc.mark_changed(true);
-            core.schedule_thumbnail_refresh();
-            core.status_notice = "已粘贴为新图层".to_string();
             core.actions.record_command(
                 "misarin.paste_as_new_layer",
                 json!({}),
@@ -6671,6 +6605,34 @@ impl misarin::Commands for MisaRinEngine {
             );
             Ok(())
         })
+    }
+
+    fn new_canvas_from_clipboard(&mut self) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            let (w, h) = core.create_new_canvas_from_clipboard()?;
+            core.actions.record_command(
+                "misarin.new_canvas_from_clipboard",
+                json!({ "width": w, "height": h }),
+                None,
+                "从剪贴板新建画布",
+                format!("{w} × {h} px"),
+                vec![format!("尺寸: {w} × {h} px")],
+                false,
+            );
+            Ok(())
+        })
+    }
+
+    fn refresh_clipboard_state(&mut self) -> Result<(), CommandError> {
+        let changed = {
+            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            guard.refresh_os_clipboard_image_flag(true)
+        };
+        if changed {
+            let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            self.state = guard.build_protocol_state();
+        }
+        Ok(())
     }
 
     fn import_clipboard_image(&mut self, path_or_uri: String) -> Result<(), CommandError> {
@@ -6686,8 +6648,12 @@ impl misarin::Commands for MisaRinEngine {
                         core.clipboard = Some(ClipboardPixels {
                             width: decoded.width,
                             height: decoded.height,
+                            origin_x: 0,
+                            origin_y: 0,
+                            source_doc_id: None,
                             pixels: rgba_to_argb(&decoded.rgba),
                         });
+                        core.has_os_clipboard_image = true;
                         let doc = core.active_doc_mut();
                         doc.push_undo(limit);
                         let layer = make_layer_from_rgba(
@@ -6764,9 +6730,17 @@ impl misarin::Commands for MisaRinEngine {
             core.clipboard = Some(ClipboardPixels {
                 width: w,
                 height: h,
+                origin_x: 0,
+                origin_y: 0,
+                source_doc_id: Some(core.active_doc().id.clone()),
                 pixels: rgba_to_argb(&rgba),
             });
             let copied_to_host = bern::platform::copy_image(&png).is_ok();
+            if copied_to_host {
+                core.has_os_clipboard_image = true;
+                core.os_clipboard_synced_from_app = true;
+            }
+            core.clipboard_revision = core.clipboard_revision.saturating_add(1);
             let trimmed = output_path.trim();
             if !trimmed.is_empty() {
                 let target = file_io::normalize_download_ext(trimmed, "png");
@@ -16050,6 +16024,10 @@ mod platform_service_tests {
                     *self.copied_image.lock().unwrap() = Some(first.to_string());
                     Ok(String::new())
                 }
+                "has_clipboard_image" => {
+                    let has = !self.clipboard_image.lock().unwrap().trim().is_empty();
+                    Ok(if has { "1" } else { "0" }.to_string())
+                }
                 "read_clipboard_image" => Ok(self.clipboard_image.lock().unwrap().clone()),
                 "system_fonts" => Ok(self.fonts_json.lock().unwrap().clone()),
                 "reveal_path" => {
@@ -16121,25 +16099,85 @@ mod platform_service_tests {
             );
         }
 
-        // 2. Copy selection pushes PNG to bern::platform::copy_image()
+        // 2. Copy selection pushes cropped PNG to bern::platform::copy_image()
         engine
             .new_canvas_with_options("剪贴板测试".into(), 16, 16, 0xFF11_2233u32 as i64)
             .unwrap();
-        engine.copy_selection().unwrap();
+        {
+            let shared = engine.shared_core();
+            let mut g = shared.lock().unwrap();
+            let doc = g.active_doc_mut();
+            let idx = doc.selected_layer_index().unwrap();
+            // Paint a 4x3 red block at (2, 3) and select it.
+            {
+                let px = doc.layers[idx].pixels_mut();
+                for y in 3..6 {
+                    for x in 2..6 {
+                        px[y * 16 + x] = 0xFFFF_0000;
+                    }
+                }
+            }
+            let mut mask = vec![0u8; 16 * 16];
+            for y in 3..6 {
+                for x in 2..6 {
+                    mask[y * 16 + x] = 255;
+                }
+            }
+            doc.set_selection_mask_owned(Some(mask));
+        }
+        engine.cut_selection().unwrap();
         let copied_b64 = host
             .copied_image
             .lock()
             .unwrap()
             .clone()
-            .expect("copy_selection should push PNG to bern::platform::copy_image");
+            .expect("cut_selection should push PNG to bern::platform::copy_image");
         let copied_png = platform::decode_base64(&copied_b64).unwrap();
         assert!(copied_png.starts_with(b"\x89PNG"));
+        let decoded = decode_bitmap_or_svg(&copied_png, None).unwrap();
+        assert_eq!((decoded.width, decoded.height), (4, 3));
+        // Cut cleared the selected pixels on the active layer.
+        {
+            let shared = engine.shared_core();
+            let g = shared.lock().unwrap();
+            let layer = g.active_doc().selected_layer().unwrap();
+            assert_eq!(layer.pixels[3 * 16 + 2], 0);
+        }
 
-        // 3. Paste reads PNG from bern::platform::read_clipboard_image()
-        *host.clipboard_image.lock().unwrap() = copied_b64;
+        // 3. Paste reads PNG from bern::platform::read_clipboard_image() and places in-place at (2, 3)
+        *host.clipboard_image.lock().unwrap() = copied_b64.clone();
         let layers_before = engine.state().layers.len();
         engine.paste_as_new_layer().unwrap();
         assert_eq!(engine.state().layers.len(), layers_before + 1);
+        assert!(!engine.state().selection.has_selection);
+        {
+            let shared = engine.shared_core();
+            let g = shared.lock().unwrap();
+            let pasted = g.active_doc().selected_layer().unwrap();
+            assert_eq!(pasted.pixels[3 * 16 + 2], 0xFFFF_0000);
+            assert_eq!(pasted.pixels[0], 0);
+        }
+
+        // 3.5. New canvas from clipboard creates a 4x3 document containing the clipboard image
+        let docs_before = engine.state().tabs.len();
+        engine.new_canvas_from_clipboard().unwrap();
+        assert_eq!(engine.state().tabs.len(), docs_before + 1);
+        assert_eq!((engine.state().canvas_width, engine.state().canvas_height), (4, 3));
+        {
+            let shared = engine.shared_core();
+            let g = shared.lock().unwrap();
+            let active = g.active_doc().selected_layer().unwrap();
+            assert_eq!(active.pixels[0], 0xFFFF_0000);
+            assert_eq!(active.pixels.len(), 12);
+        }
+
+        // 3.6. refresh_clipboard_state tracks OS clipboard presence (touch HUD visibility)
+        host.clipboard_image.lock().unwrap().clear();
+        engine.refresh_clipboard_state().unwrap();
+        assert!(!engine.state().touch_assist.has_clipboard);
+        *host.clipboard_image.lock().unwrap() = copied_b64;
+        engine.refresh_clipboard_state().unwrap();
+        assert!(engine.state().touch_assist.has_clipboard);
 
         // 4. Reveal project in file manager calls bern::platform::reveal_in_file_manager()
         let rin_path = dir.join("sample.rin");

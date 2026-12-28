@@ -1609,6 +1609,16 @@ impl ActiveStrokeSession {
     }
 }
 
+/// Cropped selection bitmap and its top-left origin inside the source document.
+#[derive(Clone, Debug)]
+pub(crate) struct CopiedSelection {
+    pub origin_x: i32,
+    pub origin_y: i32,
+    pub width: u32,
+    pub height: u32,
+    pub pixels: Vec<u32>,
+}
+
 /// Complete live document inside a workspace tab.
 pub struct LiveDocument {
     pub id: String,
@@ -8695,17 +8705,89 @@ impl LiveDocument {
         layer.thumb_dirty = true;
     }
 
-    pub(crate) fn copy_selected_pixels(&self) -> Option<Vec<u32>> {
-        let layer = self.selected_layer()?;
-        Some(if let Some(mask) = self.selection_mask.as_deref() {
-            layer
-                .pixels
+    /// Copy the active layer (or visible descendants when a group layer is selected),
+    /// masked by `selection_mask` and cropped tightly to the active selection bounds.
+    /// When no selection is active, exports the full canvas dimensions at `(0, 0)`.
+    pub(crate) fn copy_selected_region(&self) -> Option<CopiedSelection> {
+        let sel_idx = self.selected_layer_index()?;
+        let layer = &self.layers[sel_idx];
+        let cw = self.width as usize;
+        let ch = self.height as usize;
+        if cw == 0 || ch == 0 {
+            return None;
+        }
+
+        // Resolve source pixels: either the active raster/text/3D layer or a composite of
+        // visible non-group descendants when the active selection is a layer group.
+        let group_buf: Option<Vec<u32>> = if layer.is_group {
+            let group_id = layer.id.as_str();
+            let prepared: Vec<PreparedLayer<'_>> = self
+                .layers
                 .iter()
-                .zip(mask)
-                .map(|(&px, &coverage)| mix_selected_argb(0, px, coverage))
-                .collect()
+                .enumerate()
+                .filter(|(i, l)| !l.is_group && l.visible && self.is_descendant_of(*i, group_id))
+                .map(|(_, l)| {
+                    Self::build_prepared_layer(
+                        &self.active_text_preview,
+                        &self.layer_adjust_preview,
+                        self.width,
+                        self.height,
+                        l,
+                        None,
+                    )
+                })
+                .collect();
+            let mut buf = vec![0u32; cw * ch];
+            if !prepared.is_empty() {
+                for y in 0..ch {
+                    let row = y * cw;
+                    let yi = y as i32;
+                    for x in 0..cw {
+                        let idx = row + x;
+                        buf[idx] = composite_layers_step(&prepared, x as i32, yi, idx, 0, 0).0;
+                    }
+                }
+            }
+            Some(buf)
         } else {
-            (*layer.pixels).clone()
+            None
+        };
+        let src_pixels: &[u32] = group_buf.as_deref().unwrap_or(&layer.pixels);
+
+        if let Some(mask) = self.selection_mask.as_deref() {
+            let state = self.selection_state();
+            if state.has_selection && state.bounds_w > 0 && state.bounds_h > 0 {
+                let x0 = (state.bounds_x.max(0) as usize).min(cw - 1);
+                let y0 = (state.bounds_y.max(0) as usize).min(ch - 1);
+                let bw = (state.bounds_w as usize).min(cw - x0).max(1);
+                let bh = (state.bounds_h as usize).min(ch - y0).max(1);
+                let mut cropped = vec![0u32; bw * bh];
+                for y in 0..bh {
+                    let src_row = (y0 + y) * cw + x0;
+                    let dst_row = y * bw;
+                    for x in 0..bw {
+                        let idx = src_row + x;
+                        let px = src_pixels.get(idx).copied().unwrap_or(0);
+                        let cov = mask.get(idx).copied().unwrap_or(0);
+                        cropped[dst_row + x] = mix_selected_argb(0, px, cov);
+                    }
+                }
+                return Some(CopiedSelection {
+                    origin_x: x0 as i32,
+                    origin_y: y0 as i32,
+                    width: bw as u32,
+                    height: bh as u32,
+                    pixels: cropped,
+                });
+            }
+        }
+
+        Some(CopiedSelection {
+            origin_x: 0,
+            origin_y: 0,
+            width: self.width,
+            height: self.height,
+            pixels: src_pixels.to_vec(),
         })
     }
 

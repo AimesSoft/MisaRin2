@@ -711,9 +711,6 @@ pub struct StudioDraft {
     #[initial(true)]
     pub log_auto_scroll: bool,
     pub log_export_path: String,
-
-    // --- Touch-mode top-left floating action bar local state ---
-    pub touch_paste_hint: bool,
 }
 
 /// Dedicated per-window session state for the floating Reference Image utility window.

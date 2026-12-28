@@ -2,7 +2,7 @@
 //
 // Features:
 // - Single 112×28 switch matching `streamline_button`'s face.
-// - Animated freehand lasso loop with dashed outline and translucent purple mask fill
+// - Animated freehand lasso loop with dashed outline and translucent monochrome mask fill
 //   fading in/out over 115ms cubic ease-out.
 // - Clicking toggles `actions.set_mask_enabled` without stealing keyboard focus so canvas
 //   drawing shortcuts stay active.
@@ -231,8 +231,8 @@ private:
             loop.append(QPointF(cx + 14.5 * wobble * std::cos(a), cy + 7.4 * wobble * std::sin(a)));
         }
         if (m_t > 0.01) {
-            QColor maskFill(138, 43, 226);
-            maskFill.setAlphaF(0.48 * m_t);
+            QColor maskFill = m_primary;
+            maskFill.setAlphaF(maskFill.alphaF() * 0.32 * m_t);
             painter->setPen(Qt::NoPen);
             painter->setBrush(maskFill);
             painter->drawPolygon(loop);

@@ -23,7 +23,7 @@ private struct LassoMaskInk: View, Animatable {
             if t > 0.01 {
                 ctx.fill(
                     loop,
-                    with: .color(Color(red: 138.0 / 255.0, green: 43.0 / 255.0, blue: 226.0 / 255.0).opacity(0.48 * t))
+                    with: .color(color.opacity(0.32 * t))
                 )
             }
             ctx.stroke(

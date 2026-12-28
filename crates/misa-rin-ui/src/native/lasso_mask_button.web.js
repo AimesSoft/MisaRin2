@@ -60,8 +60,11 @@ export function mount(context) {
     }
     ctx.closePath();
     if (t > 0.01) {
-      ctx.fillStyle = `rgba(138, 43, 226, ${(0.48 * t).toFixed(4)})`;
+      ctx.save();
+      ctx.globalAlpha = 0.32 * t;
+      ctx.fillStyle = colors.primary;
       ctx.fill();
+      ctx.restore();
     }
     ctx.save();
     ctx.globalAlpha = 0.72 + 0.28 * t;

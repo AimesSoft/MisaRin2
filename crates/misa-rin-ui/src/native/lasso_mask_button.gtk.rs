@@ -32,7 +32,7 @@ fn draw_lasso_mask_glyph(cr: &cairo::Context, t: f64, width: f64, primary: gdk::
     }
     cr.close_path();
     if t > 0.01 {
-        cr.set_source_rgba(138.0 / 255.0, 43.0 / 255.0, 226.0 / 255.0, 0.48 * t);
+        source(cr, primary, 0.32 * t);
         let _ = cr.fill_preserve();
     }
     source(cr, primary, 0.72 + 0.28 * t);

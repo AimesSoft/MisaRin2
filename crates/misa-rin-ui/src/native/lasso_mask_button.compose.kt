@@ -23,7 +23,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -114,7 +113,7 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
             }
             path.close()
             if (progress > 0.01f) {
-                drawPath(path, Color(0xFF8A2BE2), alpha = 0.48f * progress)
+                drawPath(path, theme.textPrimary, alpha = 0.32f * progress)
             }
             drawPath(
                 path,

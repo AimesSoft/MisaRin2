@@ -1,6 +1,6 @@
 // Co-located GPUI native single Lasso Mask Toggle Switch (`id: lasso_mask_button`).
 // Single 112×28 switch matching `streamline_button`'s face with an animated freehand lasso loop
-// whose translucent purple mask fill fades in/out over 115ms cubic ease-out.
+// whose translucent monochrome mask fill fades in/out over 115ms cubic ease-out.
 
 use super::{Actions, Props, Theme};
 use bern_gpui::gpui::{self, prelude::*};
@@ -127,15 +127,9 @@ fn paint_mask_preview(
         }
         fill_builder.close();
         if let Ok(path) = fill_builder.build() {
-            window.paint_path(
-                path,
-                gpui::Rgba {
-                    r: 138.0 / 255.0,
-                    g: 43.0 / 255.0,
-                    b: 226.0 / 255.0,
-                    a: (0.48 * t) as f32,
-                },
-            );
+            let mut fill = theme.text_primary;
+            fill.a *= (0.32 * t) as f32;
+            window.paint_path(path, fill);
         }
     }
 

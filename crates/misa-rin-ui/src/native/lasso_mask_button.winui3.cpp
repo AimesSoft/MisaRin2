@@ -8,7 +8,6 @@ struct LassoMaskInk : std::enable_shared_from_this<LassoMaskInk> {
     controls::Border shell;
     media::SolidColorBrush fill{nullptr}, hoverFill{nullptr}, pressedFill{nullptr};
     media::SolidColorBrush border{nullptr}, primary{nullptr}, secondary{nullptr};
-    media::SolidColorBrush maskBrush{nullptr};
     double t = 0, from = 0;
     std::chrono::steady_clock::time_point start;
     winrt::event_token token{};
@@ -27,9 +26,7 @@ struct LassoMaskInk : std::enable_shared_from_this<LassoMaskInk> {
             fillPts.Append({px, py});
             strokePts.Append({px, py});
         }
-        maskBrush = media::SolidColorBrush(winrt::Windows::UI::ColorHelper::FromArgb(255, 138, 43, 226));
         maskPoly.Points(fillPts);
-        maskPoly.Fill(maskBrush);
         maskPoly.Opacity(0.0);
 
         strokePoly.Points(strokePts);
@@ -54,12 +51,13 @@ struct LassoMaskInk : std::enable_shared_from_this<LassoMaskInk> {
         primary = media::SolidColorBrush(theme.text_primary());
         secondary = media::SolidColorBrush(theme.text_secondary());
         border = media::SolidColorBrush(theme.border());
+        maskPoly.Fill(primary);
         strokePoly.Stroke(primary);
         style(hovered, pressed);
     }
 
     void paint() {
-        maskPoly.Opacity(0.48 * t);
+        maskPoly.Opacity(0.32 * t);
         strokePoly.Opacity(0.72 + 0.28 * t);
     }
 

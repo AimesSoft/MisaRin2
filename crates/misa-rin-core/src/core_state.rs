@@ -54,7 +54,8 @@ use misa_rin_formats::{
         AppPreferences, AppearanceTuning, BucketSwallowColorLineMode,
         CanvasFilterMode as PrefCanvasFilterMode, DarkThemeTone as PrefDarkThemeTone,
         ExitConfirmMode as PrefExitConfirmMode, LocaleOverride, PenStrokeSliderRange,
-        SprayMode as PrefSprayMode, ThemeMode as PrefThemeMode, WorkspaceLayoutPreference,
+        SprayMode as PrefSprayMode, ThemeMode as PrefThemeMode,
+        TouchActionBarMode as PrefTouchActionBarMode, WorkspaceLayoutPreference,
         round_ratio, round_stroke_width, round_stroke_width_clamped,
     },
     project_store::ProjectStore,
@@ -65,7 +66,8 @@ use misa_rin_protocol::misarin::{
     AppLocale, AppThemeMode, BakeAtmosphere, BakeGroundMaterial, BakePreset, BakeQuality,
     BakeResolution, BedrockActionsModalState, BedrockBakeState, BedrockModelKind, BedrockState,
     BedrockViewMode, BitmapExportFormat, BrushPatternInfo, BrushPresetInfo, BrushShapeInfo,
-    BrushShapeKind, CanvasFilterMode, CanvasTool, ColorPickerMode, ColorState, Cube3dTextState,
+    BrushShapeKind, CanvasFilterMode, CanvasTool, ColorPickerMode, ColorRangeEyedropperMode,
+    ColorState, Cube3dTextState,
     CubeExportFormat, CubeMaterialFace, DarkThemeTone, DialogKind, ExitConfirmMode,
     ExportDialogState, ExportModeKind, FilterKind, FilterSessionState, FloatingCardActionState,
     FloatingCardState, HandRefState, NamedOption, NewCanvasCategory, NewCanvasPresetItem,
@@ -74,8 +76,9 @@ use misa_rin_protocol::misarin::{
     PreferencesState, PreferencesTab, ProjectRecordInfo, ReferenceCardInfo, RenderDiag,
     ResampleMode, SelectionPenMode, SelectionShape, ShapeVariant, SprayMode, State,
     StrokeSliderRange, StylusTelemetry, SwallowColorLineMode, SymmetryMode, SymmetryState,
-    TextAlign, TextLayerGuardState, TextOrientation, TextToolState, ToolSettings, VectorPenMode,
-    ViewTransformState, WorkspaceLayout, WorkspacePanelsState, WorkspaceTabSummary,
+    TextAlign, TextLayerGuardState, TextOrientation, TextToolState, ToolSettings,
+    TouchActionBarMode, TouchAssistState, TouchModifierKind, VectorPenMode, ViewTransformState,
+    WorkspaceLayout, WorkspacePanelsState, WorkspaceTabSummary,
 };
 use serde_json::{Value, json};
 
@@ -95,13 +98,13 @@ use crate::{
         CurvePenInteractiveState, EyedropperCancelSnapshot, LAYER_THUMB_CHECKER_CELL,
         LAYER_THUMB_MAX_SIDE, LayerOverflowBuffer, LiveDocument, LiveLayer, LiveReferenceCard,
         NAV_THUMB_CHECKER_CELL, NAV_THUMB_MAX_SIDE, PendingTouchAction, PerspectivePenPreview,
-        PressureSource, SelectionPreviewOverlay, ShapePreviewOverlay, blend_from_rin, blend_to_rin,
-        compute_filter_full_preview, default_spray_settings, expand_brush_dabs_with_symmetry,
-        expand_spray_particles_with_symmetry, expand_stamp_points_with_symmetry,
-        filter_is_identity, perspective_guide_eq, render_fallback_thumbnail_from_raw,
-        sample_argb_raw_nearest, sample_rgba_raw_nearest, sanitize_perspective_guide,
-        symmetry_guide_lines, symmetry_transform_points, text_align_from_rin, text_align_to_rin,
-        text_orientation_from_rin, text_orientation_to_rin,
+        PressureSource, SelectionPreviewKind, SelectionPreviewOverlay, ShapePreviewOverlay,
+        blend_from_rin, blend_to_rin, compute_layer_filter_preview, default_spray_settings,
+        expand_brush_dabs_with_symmetry, expand_spray_particles_with_symmetry,
+        expand_stamp_points_with_symmetry, filter_is_identity, perspective_guide_eq,
+        render_fallback_thumbnail_from_raw, sample_argb_raw_nearest, sample_rgba_raw_nearest,
+        sanitize_perspective_guide, symmetry_guide_lines, symmetry_transform_points,
+        text_align_from_rin, text_align_to_rin, text_orientation_from_rin, text_orientation_to_rin,
     },
     file_io,
     handref_host::{
@@ -2460,6 +2463,7 @@ impl BedrockBakeAsyncWorker {
 #[cfg(not(target_family = "wasm"))]
 struct FilterJob {
     doc_id: String,
+    edges: Option<Arc<EdgeSofteningPreview>>,
     layer_id: String,
     width: u32,
     height: u32,
@@ -2473,7 +2477,6 @@ struct FilterJob {
 #[cfg(not(target_family = "wasm"))]
 struct FilterWorkerState {
     latest: Option<FilterJob>,
-    edges: Option<Arc<EdgeSofteningPreview>>,
     shutdown: bool,
     core: Weak<Mutex<CoreState>>,
 }
@@ -2493,7 +2496,6 @@ impl FilterAsyncWorker {
         let worker = Arc::new(Self {
             state: Mutex::new(FilterWorkerState {
                 latest: None,
-                edges: None,
                 shutdown: false,
                 core: Weak::new(),
             }),
@@ -2505,7 +2507,7 @@ impl FilterAsyncWorker {
             .name("misarin-filter-worker".into())
             .spawn(move || {
                 loop {
-                    let (job, core_arc, edges) = {
+                    let (job, core_arc) = {
                         let mut guard =
                             bg.state.lock().unwrap_or_else(|poison| poison.into_inner());
                         loop {
@@ -2513,20 +2515,7 @@ impl FilterAsyncWorker {
                                 return;
                             }
                             if let Some(job) = guard.latest.take() {
-                                // Reuse only this session's immutable original. Actual
-                                // reconstruction runs after releasing the worker lock.
-                                if job.session.kind != FilterKind::EdgeSoftening {
-                                    guard.edges = None;
-                                } else if guard.edges.as_ref().is_none_or(|e| {
-                                    !e.matches(&job.original_pixels, job.width, job.height)
-                                }) {
-                                    guard.edges = Some(Arc::new(EdgeSofteningPreview::new(
-                                        Arc::clone(&job.original_pixels),
-                                        job.width,
-                                        job.height,
-                                    )));
-                                }
-                                break (job, guard.core.upgrade(), guard.edges.clone());
+                                break (job, guard.core.upgrade());
                             }
                             guard = bg
                                 .cv
@@ -2622,26 +2611,15 @@ impl FilterAsyncWorker {
 
                     // Stage 2 (or single-stage for per-pixel / small canvas filters):
                     // 100% full-resolution exact computation.
-                    let mask = job.selection_mask.as_deref().map(Vec::as_slice);
-                    let (full_pixels, full_colors) = if let Some(edges) = edges {
-                        let level = job.session.edge_softening_level.clamp(0, 9) as u32;
-                        let pixels = crate::document::merge_filtered_with_selection(
-                            &job.original_pixels,
-                            edges.render(level),
-                            job.width,
-                            mask,
-                        );
-                        (pixels, None)
-                    } else {
-                        compute_filter_full_preview(
-                            &job.original_pixels,
-                            job.width,
-                            job.height,
-                            &job.session,
-                            job.content_bbox,
-                            mask,
-                        )
-                    };
+                    let (full_pixels, full_colors) = compute_layer_filter_preview(
+                        &job.original_pixels,
+                        job.width,
+                        job.height,
+                        &job.session,
+                        job.content_bbox,
+                        job.selection_mask.as_deref().map(Vec::as_slice),
+                        job.edges.as_deref(),
+                    );
                     if bg.generation.load(Ordering::Acquire) != job.generation {
                         continue;
                     }
@@ -2702,7 +2680,6 @@ impl FilterAsyncWorker {
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner());
             guard.latest = None;
-            guard.edges = None;
         }
         self.cv.notify_one();
         next
@@ -2717,7 +2694,6 @@ impl FilterAsyncWorker {
                 .unwrap_or_else(|poison| poison.into_inner());
             guard.shutdown = true;
             guard.latest = None;
-            guard.edges = None;
         }
         self.cv.notify_one();
     }
@@ -3204,6 +3180,11 @@ pub struct CoreState {
     pub documents: Vec<LiveDocument>,
     pub active_doc_index: usize,
     pub clipboard: Option<ClipboardPixels>,
+    pub clipboard_revision: i64,
+    pub touch_mod_shift: bool,
+    pub touch_mod_alt: bool,
+    pub touch_mod_ctrl: bool,
+    pub touch_eyedropper_oneshot: bool,
 
     brush_resize: Option<brush_resize::BrushResize>,
     pub(crate) shortcut_profile: crate::shortcuts::ShortcutProfile,
@@ -3322,6 +3303,9 @@ pub struct CoreState {
     canvas_viewport_explicit: bool,
     /// Most recent canvas-space pointer position observed via `POINTER_HOVER`.
     pub last_hover_canvas_pos: Option<Point2>,
+    /// Live canvas-space hover cursor position currently hovering over the canvas
+    /// (cleared immediately on pointer cancel or active stroke contact).
+    pub live_hover_cursor: Option<Point2>,
     // Only one spare across all documents. Dropped on edits or tab changes.
     #[cfg(not(target_family = "wasm"))]
     pub(crate) hover_copy: Option<Arc<crate::document::BrushCopy>>,
@@ -3558,6 +3542,11 @@ impl CoreState {
             let fallback = PathBuf::from("misarin2-projects");
             ProjectStore::new(fallback).expect("temp project store")
         });
+        #[cfg(target_os = "ios")]
+        if !has_user_root_override {
+            let legacy_project_root = user_data_dir.join("projects");
+            project_store.migrate_legacy_root(&legacy_project_root);
+        }
 
         let init_locale: &'static str = match prefs.locale_override {
             Some(LocaleOverride::ZhCn) => "zh-Hans",
@@ -3928,6 +3917,11 @@ impl CoreState {
             documents: vec![doc],
             active_doc_index: 0,
             clipboard: None,
+            clipboard_revision: 0,
+            touch_mod_shift: false,
+            touch_mod_alt: false,
+            touch_mod_ctrl: false,
+            touch_eyedropper_oneshot: false,
             active_tool: CanvasTool::Pen,
             previous_tool: CanvasTool::Pen,
             previous_non_eraser_tool: CanvasTool::Pen,
@@ -4036,6 +4030,7 @@ impl CoreState {
             canvas_ruler_px: 18.0,
             canvas_viewport_explicit: false,
             last_hover_canvas_pos: None,
+            live_hover_cursor: None,
             #[cfg(not(target_family = "wasm"))]
             hover_copy: None,
             text_layer_guard: None,
@@ -4300,6 +4295,13 @@ impl CoreState {
                 None,
                 "tool:eraser",
             ),
+            CanvasTool::IntersectEraser => crate::timelapse::make_tool_action_event(
+                "交叉线橡皮",
+                None,
+                Some(self.prefs.eraser_stroke_width),
+                None,
+                "tool:intersect_eraser",
+            ),
             CanvasTool::Spray => crate::timelapse::make_tool_action_event(
                 "喷枪",
                 None,
@@ -4362,14 +4364,15 @@ impl CoreState {
                 "",
                 "tool:layer_adjust",
             ),
-            CanvasTool::Selection | CanvasTool::SelectionPen | CanvasTool::MagicWand => {
-                crate::timelapse::make_simple_action_event(
-                    misa_rin_formats::timelapse::TimelapseActionCategory::Selection,
-                    "编辑选区",
-                    "",
-                    "tool:selection",
-                )
-            }
+            CanvasTool::Selection
+            | CanvasTool::Lasso
+            | CanvasTool::SelectionPen
+            | CanvasTool::MagicWand => crate::timelapse::make_simple_action_event(
+                misa_rin_formats::timelapse::TimelapseActionCategory::Selection,
+                "编辑选区",
+                "",
+                "tool:selection",
+            ),
             _ => crate::timelapse::make_tool_action_event(
                 "绘制",
                 None,
@@ -5001,10 +5004,12 @@ impl CoreState {
             CanvasTool::VectorPen => "vector_pen",
             CanvasTool::Shape => "shape",
             CanvasTool::Eraser => "eraser",
+            CanvasTool::IntersectEraser => "intersect_eraser",
             CanvasTool::Bucket => "bucket",
             CanvasTool::MagicWand => "magic_wand",
             CanvasTool::Eyedropper => "eyedropper",
             CanvasTool::Selection => "selection",
+            CanvasTool::Lasso => "lasso",
             CanvasTool::SelectionPen => "selection_pen",
             CanvasTool::Text => "text",
             CanvasTool::Hand => "hand",
@@ -5024,6 +5029,16 @@ impl CoreState {
         }
     }
 
+    pub fn active_selection_fill_alpha(&self) -> f64 {
+        if self.active_doc().color_range.is_some() {
+            return 0.0;
+        }
+        match self.active_tool {
+            CanvasTool::Lasso if self.prefs.lasso_mask_enabled => 85.0 / 255.0,
+            _ => Self::selection_fill_alpha(&self.active_tool),
+        }
+    }
+
     /// Cursor style hint exported in `overlay_json` so native canvases only draw brush circles
     /// for brush-type tools and show native/tool-specific cursors for non-brush tools.
     pub fn cursor_kind_id(tool: &CanvasTool, free_transform_active: bool) -> &'static str {
@@ -5033,6 +5048,7 @@ impl CoreState {
         match tool {
             CanvasTool::Pen
             | CanvasTool::Eraser
+            | CanvasTool::IntersectEraser
             | CanvasTool::Spray
             | CanvasTool::Smudge
             | CanvasTool::Liquify
@@ -5044,6 +5060,7 @@ impl CoreState {
             CanvasTool::MagicWand => "wand",
             CanvasTool::Text => "text",
             CanvasTool::Selection
+            | CanvasTool::Lasso
             | CanvasTool::Shape
             | CanvasTool::PerspectivePen
             | CanvasTool::CurvePen
@@ -6467,6 +6484,7 @@ impl CoreState {
         self.documents[active_idx].mark_overlay_changed();
         self.schedule_thumbnail_refresh();
         self.record_text_layer_step(&td_for_record);
+        self.clear_touch_modifiers();
         self.status_notice = "已渲染文本图层".to_string();
         Ok(true)
     }
@@ -6487,6 +6505,7 @@ impl CoreState {
             self.active_doc_mut().set_active_text_preview(None);
         }
         self.active_doc_mut().mark_overlay_changed();
+        self.clear_touch_modifiers();
         self.sync_text_editing_flag();
         was_active
     }
@@ -8772,6 +8791,7 @@ impl CoreState {
 
     /// Start a live-filter session and asynchronously schedule its initial preview frame.
     pub fn begin_filter_async(&mut self, kind: FilterKind) -> Result<(), String> {
+        let _ = self.active_doc_mut().cancel_color_range_selection();
         let generation = self.invalidate_filter_jobs();
         let session = self.active_doc_mut().begin_filter_session(kind)?;
         if filter_is_identity(&session) {
@@ -8848,50 +8868,24 @@ impl CoreState {
         let next_gen = self.filter_generation.fetch_add(1, Ordering::AcqRel) + 1;
         #[cfg(target_family = "wasm")]
         {
-            let (
-                doc_id,
-                layer_id,
-                width,
-                height,
-                original_pixels,
-                selection_mask,
-                content_bbox,
-                session,
-            ) = {
-                let doc = self.active_doc();
-                let Some(backup) = doc.filter_backup.as_ref() else {
-                    return;
-                };
-                (
-                    doc.id.clone(),
-                    backup.layer_id.clone(),
-                    doc.width,
-                    doc.height,
-                    Arc::clone(&backup.original_pixels),
-                    doc.selection_mask.clone(),
-                    backup.original_content_bbox,
-                    backup.session.clone(),
-                )
+            let doc = self.active_doc();
+            let Some(backup) = doc.filter_backup.as_ref() else {
+                return;
             };
-            let (full_pixels, full_colors) = compute_filter_full_preview(
-                &original_pixels,
-                width,
-                height,
-                &session,
-                content_bbox,
-                selection_mask.as_deref().map(Vec::as_slice),
+            let layer_id = backup.layer_id.clone();
+            let (full_pixels, full_colors) = compute_layer_filter_preview(
+                &backup.original_pixels,
+                doc.width,
+                doc.height,
+                &backup.session,
+                backup.original_content_bbox,
+                doc.selection_mask.as_deref().map(Vec::as_slice),
+                backup.edges.as_deref(),
             );
-            if let Some(doc) = self.documents.iter_mut().find(|d| d.id == doc_id) {
-                if doc.apply_async_filter_preview(
-                    &layer_id,
-                    full_pixels,
-                    full_colors,
-                    next_gen,
-                    true,
-                ) {
-                    self.bridge_mutated = true;
-                    crate::native_bridge::bump_revision();
-                }
+            let doc = self.active_doc_mut();
+            if doc.apply_async_filter_preview(&layer_id, full_pixels, full_colors, next_gen, true) {
+                self.bridge_mutated = true;
+                crate::native_bridge::bump_revision();
             }
         }
         #[cfg(not(target_family = "wasm"))]
@@ -8901,6 +8895,7 @@ impl CoreState {
                 return;
             };
             let job = FilterJob {
+                edges: backup.edges.clone(),
                 doc_id: doc.id.clone(),
                 layer_id: backup.layer_id.clone(),
                 width: doc.width,
@@ -9168,6 +9163,9 @@ impl CoreState {
             return (false, false, false);
         }
 
+        let hardware_modifiers = modifiers;
+        let modifiers = hardware_modifiers | self.effective_touch_modifiers();
+
         let barrel_rot = normalize_barrel_rotation_deg(barrel_rotation_deg);
         let mut tilt_x = if tilt_x.is_finite() {
             tilt_x.clamp(-1.0, 1.0)
@@ -9223,6 +9221,18 @@ impl CoreState {
         self.hover_x = x;
         self.hover_y = y;
         self.hover_active = kind != POINTER_CANCEL;
+        if kind == POINTER_HOVER
+            && matches!(
+                device_type,
+                DEVICE_MOUSE | DEVICE_STYLUS | DEVICE_STYLUS_ERASER
+            )
+            && x.is_finite()
+            && y.is_finite()
+        {
+            self.live_hover_cursor = Some(Point2::new(x, y));
+        } else {
+            self.live_hover_cursor = None;
+        }
         if kind == POINTER_CANCEL {
             self.hover_z = 0.0;
         } else {
@@ -9349,8 +9359,9 @@ impl CoreState {
                 preview_pts.push(pos);
                 let doc = self.active_doc_mut();
                 doc.selection_preview = Some(SelectionPreviewOverlay {
-                    shape: SelectionShape::Polygon,
+                    shape: SelectionPreviewKind::Polygon,
                     additive,
+                    fill: true,
                     start,
                     end: pos,
                     closed: false,
@@ -9463,14 +9474,17 @@ impl CoreState {
                                 | CanvasTool::Rotate
                                 | CanvasTool::Eyedropper
                                 | CanvasTool::Selection
+                                | CanvasTool::Lasso
                                 | CanvasTool::SelectionPen
                                 | CanvasTool::MagicWand
                                 | CanvasTool::Text
                         ))));
+        let color_range_active = self.active_doc().color_range.is_some();
         let alt_reserved_by_tool = matches!(
             self.active_tool,
             CanvasTool::VectorPen | CanvasTool::SelectionPen
-        ) || scene3d_camera_mode;
+        ) || scene3d_camera_mode
+            || color_range_active;
         let effective_tool = if self.active_doc().painting_selection()
             && matches!(kind, POINTER_MOVE | POINTER_UP | POINTER_CANCEL)
         {
@@ -9490,9 +9504,11 @@ impl CoreState {
         let history_limit = self.prefs.history_limit as usize;
         let brush_params = self.stroke_draw_params(effective_tool == CanvasTool::SelectionPen);
         let primary_color = self.prefs.primary_color;
-        let is_erase_tool = effective_tool == CanvasTool::Eraser
-            || (effective_tool != CanvasTool::SelectionPen && self.prefs.brush_tools_eraser_mode)
-            || (effective_tool == CanvasTool::Pen && brush_params.is_eraser);
+        let is_erase_tool =
+            matches!(effective_tool, CanvasTool::Eraser | CanvasTool::IntersectEraser)
+                || (effective_tool != CanvasTool::SelectionPen
+                    && self.prefs.brush_tools_eraser_mode)
+                || (effective_tool == CanvasTool::Pen && brush_params.is_eraser);
 
         // Pressure source selection ends here. Keep the original pointer identity
         // for shortcuts, erasers and touch policy. Only the raw signal is replaced.
@@ -9580,21 +9596,26 @@ impl CoreState {
             mapped_pressure
         };
 
-        let is_eyedropper = effective_tool == CanvasTool::Eyedropper;
-        let is_painting_tool_down = matches!(
-            effective_tool,
-            CanvasTool::Pen
-                | CanvasTool::Eraser
-                | CanvasTool::PerspectivePen
-                | CanvasTool::Spray
-                | CanvasTool::Smudge
-                | CanvasTool::Liquify
-                | CanvasTool::LayerAdjust
-        );
+        let is_eyedropper = effective_tool == CanvasTool::Eyedropper
+            || (color_range_active
+                && !matches!(effective_tool, CanvasTool::Hand | CanvasTool::Rotate));
+        let is_painting_tool_down = !color_range_active
+            && matches!(
+                effective_tool,
+                CanvasTool::Pen
+                    | CanvasTool::Eraser
+                    | CanvasTool::IntersectEraser
+                    | CanvasTool::PerspectivePen
+                    | CanvasTool::Spray
+                    | CanvasTool::Smudge
+                    | CanvasTool::Liquify
+                    | CanvasTool::LayerAdjust
+            );
         let is_viewport_tool = matches!(effective_tool, CanvasTool::Hand | CanvasTool::Rotate);
         let is_overlay_tool = matches!(
             effective_tool,
             CanvasTool::Selection
+                | CanvasTool::Lasso
                 | CanvasTool::SelectionPen
                 | CanvasTool::Shape
                 | CanvasTool::PerspectivePen
@@ -9602,12 +9623,15 @@ impl CoreState {
                 | CanvasTool::VectorPen
                 | CanvasTool::Text
         ) || self.active_doc().free_transform.is_some()
-            || self.active_doc().perspective.active_handle().is_some();
+            || self.active_doc().perspective.active_handle().is_some()
+            || color_range_active;
 
-        let is_pure_paint_tool = matches!(
-            effective_tool,
-            CanvasTool::Pen
+        let is_pure_paint_tool = !color_range_active
+            && matches!(
+                effective_tool,
+                CanvasTool::Pen
                 | CanvasTool::Eraser
+                | CanvasTool::IntersectEraser
                 | CanvasTool::Spray
                 | CanvasTool::Smudge
                 | CanvasTool::Liquify
@@ -9624,6 +9648,7 @@ impl CoreState {
         let prev_guard_gen = self.text_layer_guard_gen;
         let prev_actions_rev = self.actions.mutation_revision;
         let prev_history_rev = self.active_doc().history_revision;
+        let prev_touch_assist_sig = self.touch_assist_signature();
         let prev_notice = if kind != POINTER_MOVE {
             Some(self.status_notice.clone())
         } else {
@@ -9663,6 +9688,7 @@ impl CoreState {
             effective_tool,
             CanvasTool::Pen
                 | CanvasTool::Eraser
+                | CanvasTool::IntersectEraser
                 | CanvasTool::Spray
                 | CanvasTool::Smudge
                 | CanvasTool::Liquify
@@ -9705,6 +9731,7 @@ impl CoreState {
                 source,
                 device_type,
                 modifiers,
+                hardware_modifiers,
                 timestamp_ms,
                 brush_params,
                 primary_color,
@@ -9735,6 +9762,7 @@ impl CoreState {
                 mapped_pressure,
                 timestamp_ms,
                 modifiers,
+                hardware_modifiers,
                 brush_params,
                 primary_color,
                 is_erase_tool,
@@ -9754,7 +9782,7 @@ impl CoreState {
 
         // Start stroke capture ONLY after `pointer_down_impl` confirmed an active drawing stroke
         // (avoids false captures during Free Transform, perspective handle drags, 3D camera/gizmo
-        // drags, locked/text layer rejections, deferred touch taps, or out-of-selection clicks).
+        // drags, locked/text layer rejections, or deferred touch taps).
         if kind == POINTER_DOWN
             && changed
             && !has_pending_touch
@@ -9772,7 +9800,7 @@ impl CoreState {
             && self.active_doc().active_stroke.is_some()
         {
             let stroke_size = match effective_tool {
-                CanvasTool::Eraser => self.prefs.eraser_stroke_width,
+                CanvasTool::Eraser | CanvasTool::IntersectEraser => self.prefs.eraser_stroke_width,
                 CanvasTool::Spray => self.prefs.spray_stroke_width,
                 CanvasTool::Smudge => self.prefs.smudge_stroke_width,
                 CanvasTool::Liquify => self.prefs.liquify_stroke_width,
@@ -9884,6 +9912,7 @@ impl CoreState {
             .is_some_and(|prev| prev != self.status_notice.as_str());
         let guard_changed = self.text_layer_guard_gen != prev_guard_gen;
         let actions_changed = self.actions.mutation_revision != prev_actions_rev;
+        let touch_assist_changed = self.touch_assist_signature() != prev_touch_assist_sig;
         let should_wake_ui = match kind {
             POINTER_MOVE => {
                 if changed && is_eyedropper {
@@ -9899,7 +9928,7 @@ impl CoreState {
                 }
             }
             POINTER_DOWN => {
-                if notice_changed || guard_changed || actions_changed {
+                if notice_changed || guard_changed || actions_changed || touch_assist_changed {
                     true
                 } else if changed && (is_painting_tool_down || is_viewport_tool) {
                     false
@@ -9912,7 +9941,11 @@ impl CoreState {
                     self.last_eyedropper_wake_ms = timestamp_ms;
                     true
                 } else {
-                    changed || notice_changed || guard_changed || actions_changed
+                    changed
+                        || notice_changed
+                        || guard_changed
+                        || actions_changed
+                        || touch_assist_changed
                 }
             }
             _ => false,
@@ -9932,8 +9965,11 @@ impl CoreState {
     }
 
     fn sample_eyedropper_at(&mut self, pos: Point2) -> bool {
-        let x = pos.x.round() as i32;
-        let y = pos.y.round() as i32;
+        if !pos.x.is_finite() || !pos.y.is_finite() {
+            return false;
+        }
+        let x = pos.x.floor() as i32;
+        let y = pos.y.floor() as i32;
         let doc = self.active_doc();
         if x < 0 || y < 0 || x >= doc.width as i32 || y >= doc.height as i32 {
             return false;
@@ -10100,6 +10136,8 @@ impl CoreState {
             eyedropper_backup: None,
             vector_pen_backup: None,
             pending_touch_action: None,
+            intersect_eraser_active: false,
+            intersect_eraser_points: Vec::new(),
         }
     }
 
@@ -10430,7 +10468,10 @@ impl CoreState {
         if is_erase
             || matches!(
                 tool,
-                CanvasTool::Eraser | CanvasTool::Smudge | CanvasTool::Liquify
+                CanvasTool::Eraser
+                    | CanvasTool::IntersectEraser
+                    | CanvasTool::Smudge
+                    | CanvasTool::Liquify
             )
             || (*tool == CanvasTool::Pen && smudge_enabled)
         {
@@ -10526,6 +10567,11 @@ impl CoreState {
         if self.guard_active_scene3d_missing() || self.guard_active_scene3d_sublayer_locked() {
             return true;
         }
+        if !pos.x.is_finite() || !pos.y.is_finite() {
+            return false;
+        }
+        let fx = pos.x.floor() as i32;
+        let fy = pos.y.floor() as i32;
         if !self.active_doc().is_point_inside_selection(pos) {
             return false;
         }
@@ -10536,8 +10582,6 @@ impl CoreState {
         let contiguous = self.prefs.bucket_contiguous;
         let swallow = self.prefs.bucket_swallow_color_line;
         let swallow_mode = swallow_mode_from_pref(self.prefs.bucket_swallow_color_line_mode);
-        let fx = pos.x.round() as i32;
-        let fy = pos.y.round() as i32;
         let filled = self.active_doc_mut().apply_bucket_fill(
             fx,
             fy,
@@ -10579,9 +10623,12 @@ impl CoreState {
     }
 
     fn execute_magic_wand_at(&mut self, pos: Point2, additive: bool, history_limit: usize) -> bool {
+        if !pos.x.is_finite() || !pos.y.is_finite() {
+            return false;
+        }
         let tol = self.prefs.magic_wand_tolerance as i32;
-        let wx = pos.x.round() as i32;
-        let wy = pos.y.round() as i32;
+        let wx = pos.x.floor() as i32;
+        let wy = pos.y.floor() as i32;
         let ok = self
             .active_doc_mut()
             .apply_magic_wand(wx, wy, tol, additive, history_limit);
@@ -10648,9 +10695,6 @@ impl CoreState {
         }
         if self.guard_active_scene3d_missing() || self.guard_active_scene3d_sublayer_locked() {
             return true;
-        }
-        if !self.active_doc().is_point_inside_selection(pos) {
-            return false;
         }
         let existing_anchor = self
             .active_doc()
@@ -10903,9 +10947,6 @@ impl CoreState {
             .active_doc_mut()
             .perspective
             .snap_stroke_point(pos, None);
-        if !self.active_doc().is_point_inside_selection(snapped) {
-            return false;
-        }
         let base_r = (self.prefs.pen_stroke_width * 0.5).max(0.5);
         let sim_p =
             self.appearance_tuning.feature_virtual_pressure && self.prefs.simulate_pen_pressure;
@@ -10988,6 +11029,232 @@ impl CoreState {
         true
     }
 
+    #[inline]
+    pub fn effective_touch_modifiers(&self) -> u32 {
+        let mut m = 0u32;
+        if self.touch_mod_shift {
+            m |= MOD_SHIFT;
+        }
+        if self.touch_mod_alt {
+            m |= MOD_ALT;
+        }
+        if self.touch_mod_ctrl {
+            m |= MOD_CTRL;
+        }
+        m
+    }
+
+    pub fn clear_touch_modifiers(&mut self) {
+        self.touch_mod_shift = false;
+        self.touch_mod_alt = false;
+        self.touch_mod_ctrl = false;
+        self.touch_eyedropper_oneshot = false;
+    }
+
+    pub fn set_touch_modifier(&mut self, modifier: TouchModifierKind, active: bool) {
+        let in_scene3d_orbit = self.active_doc().selected_layer().is_some_and(|l| l.scene_3d.is_some())
+            && self.scene3d_orbit_mode
+            && self.active_doc().free_transform.is_none()
+            && self.active_doc().filter_backup.is_none();
+        match modifier {
+            TouchModifierKind::Shift => {
+                self.touch_mod_shift = active;
+                if active && in_scene3d_orbit {
+                    self.touch_mod_alt = false;
+                    self.touch_eyedropper_oneshot = false;
+                }
+            }
+            TouchModifierKind::Alt => {
+                self.touch_mod_alt = active;
+                self.touch_eyedropper_oneshot = false;
+                if active {
+                    if self.active_tool == CanvasTool::VectorPen {
+                        self.touch_mod_ctrl = false;
+                    }
+                    if in_scene3d_orbit {
+                        self.touch_mod_shift = false;
+                    }
+                }
+            }
+            TouchModifierKind::Ctrl => {
+                self.touch_mod_ctrl = active;
+                if active && self.active_tool == CanvasTool::VectorPen {
+                    self.touch_mod_alt = false;
+                    self.touch_eyedropper_oneshot = false;
+                }
+            }
+        }
+        self.active_doc_mut().mark_overlay_changed();
+    }
+
+    /// Smart touch eyedropper action for Brush / Bucket / CurvePen / PerspectivePen:
+    /// - If single-shot eyedropper (or virtual Alt) is already armed, cancel it.
+    /// - If a live hover cursor (e.g. Apple Pencil hover) is currently inside the canvas,
+    ///   sample the color at that cursor immediately without changing tools.
+    /// - Otherwise arm single-shot eyedropper mode (virtual Alt) so the next canvas tap/drag
+    ///   samples a color and automatically disarms on pointer up.
+    pub fn touch_eyedropper_trigger(&mut self) {
+        if self.touch_eyedropper_oneshot || self.touch_mod_alt {
+            self.touch_mod_alt = false;
+            self.touch_eyedropper_oneshot = false;
+            self.active_doc_mut().mark_overlay_changed();
+            return;
+        }
+
+        if let Some(pos) = self.live_hover_cursor {
+            let doc = self.active_doc();
+            let doc_w = doc.width as f64;
+            let doc_h = doc.height as f64;
+            if pos.x.is_finite()
+                && pos.y.is_finite()
+                && pos.x >= 0.0
+                && pos.y >= 0.0
+                && pos.x < doc_w
+                && pos.y < doc_h
+                && self.sample_eyedropper_at(pos)
+            {
+                if self.actions.is_recording_active() {
+                    let ex = pos.x.round() as i64;
+                    let ey = pos.y.round() as i64;
+                    self.actions.record_command(
+                        "misarin.canvas_eyedropper",
+                        json!({ "x": ex, "y": ey }),
+                        None,
+                        "吸管采色",
+                        format!("取样坐标 ({ex}, {ey})"),
+                        vec![format!("坐标: ({ex}, {ey})")],
+                        false,
+                    );
+                }
+                self.active_doc_mut().mark_overlay_changed();
+                return;
+            }
+        }
+
+        self.touch_mod_alt = true;
+        self.touch_eyedropper_oneshot = true;
+        self.active_doc_mut().mark_overlay_changed();
+    }
+
+    #[inline]
+    fn touch_assist_signature(&self) -> (usize, bool, bool, i64, usize, bool, bool, bool, bool) {
+        let doc = self.active_doc();
+        (
+            doc.polygon_selection_points.len(),
+            doc.perspective_pen_preview.is_some(),
+            doc.last_brush_anchor.is_some(),
+            doc.active_curve_point_count(),
+            doc.vector_pen.anchor_count(),
+            doc.vector_pen.closed,
+            self.touch_mod_shift,
+            self.touch_mod_alt,
+            self.touch_mod_ctrl,
+        )
+    }
+
+    /// Close and commit an in-progress polygon selection (>= 3 vertices).
+    pub fn commit_polygon_selection(&mut self) -> bool {
+        if self.active_doc().polygon_selection_points.len() < 3 {
+            return false;
+        }
+        let pts = self.active_doc().polygon_selection_points.clone();
+        let additive = self.active_doc().polygon_selection_additive;
+        let history_limit = self.prefs.history_limit as usize;
+        let doc = self.active_doc_mut();
+        doc.push_undo(history_limit);
+        doc.set_selection_polygon(&pts, additive);
+        doc.polygon_selection_points.clear();
+        doc.polygon_selection_additive = false;
+        doc.polygon_last_tap_ms = None;
+        doc.polygon_last_tap_pos = None;
+        doc.selection_preview = None;
+        doc.mark_overlay_changed();
+        if self.actions.is_recording_active() {
+            let coords: Vec<[f64; 2]> = pts.iter().map(|p| [p.x, p.y]).collect();
+            let points_json =
+                serde_json::to_string(&coords).unwrap_or_else(|_| "[]".to_string());
+            self.actions.record_command(
+                "misarin.canvas_select_polygon",
+                json!({
+                    "points_json": points_json,
+                    "additive": additive,
+                }),
+                None,
+                "多边形选区",
+                format!("{} 个顶点", pts.len()),
+                vec![format!("顶点数: {}, 累加: {additive}", pts.len())],
+                false,
+            );
+        }
+        true
+    }
+
+    /// Pop the most recently placed vertex of an in-progress polygon selection.
+    pub fn undo_polygon_selection_point(&mut self) -> bool {
+        let doc = self.active_doc_mut();
+        if doc.polygon_selection_points.pop().is_none() {
+            return false;
+        }
+        doc.polygon_last_tap_ms = None;
+        doc.polygon_last_tap_pos = doc.polygon_selection_points.last().copied();
+        if doc.polygon_selection_points.is_empty() {
+            doc.polygon_selection_additive = false;
+            doc.selection_preview = None;
+        } else {
+            let pts = doc.polygon_selection_points.clone();
+            let additive = doc.polygon_selection_additive;
+            let last = *pts.last().unwrap();
+            doc.selection_preview = Some(SelectionPreviewOverlay {
+                shape: SelectionPreviewKind::Polygon,
+                additive,
+                fill: true,
+                start: pts[0],
+                end: last,
+                closed: false,
+                points: pts,
+                hover: Some(last),
+            });
+        }
+        doc.mark_overlay_changed();
+        true
+    }
+
+    /// Cancel an in-progress polygon selection without altering the existing selection mask.
+    pub fn cancel_polygon_selection(&mut self) -> bool {
+        let doc = self.active_doc_mut();
+        let had = !doc.polygon_selection_points.is_empty()
+            || doc
+                .selection_preview
+                .as_ref()
+                .is_some_and(|p| p.shape == SelectionPreviewKind::Polygon);
+        if !had {
+            return false;
+        }
+        doc.polygon_selection_points.clear();
+        doc.polygon_selection_additive = false;
+        doc.polygon_last_tap_ms = None;
+        doc.polygon_last_tap_pos = None;
+        if doc
+            .selection_preview
+            .as_ref()
+            .is_some_and(|p| p.shape == SelectionPreviewKind::Polygon)
+        {
+            doc.selection_preview = None;
+        }
+        doc.mark_overlay_changed();
+        true
+    }
+
+    /// Cancel a pending 1st start anchor of Perspective Pen.
+    pub fn clear_perspective_pen_anchor(&mut self) -> bool {
+        let doc = self.active_doc_mut();
+        if doc.perspective_pen_preview.take().is_none() {
+            return false;
+        }
+        doc.mark_overlay_changed();
+        true
+    }
+
     fn commit_polygon_selection_tap(
         &mut self,
         pos: Point2,
@@ -11016,8 +11283,9 @@ impl CoreState {
             doc.polygon_last_tap_ms = Some(timestamp_ms);
             doc.polygon_last_tap_pos = Some(pos);
             doc.selection_preview = Some(SelectionPreviewOverlay {
-                shape: SelectionShape::Polygon,
+                shape: SelectionPreviewKind::Polygon,
                 additive,
+                fill: true,
                 start: pos,
                 end: pos,
                 closed: false,
@@ -11071,8 +11339,9 @@ impl CoreState {
         let pts = doc.polygon_selection_points.clone();
         let additive = doc.polygon_selection_additive;
         doc.selection_preview = Some(SelectionPreviewOverlay {
-            shape: SelectionShape::Polygon,
+            shape: SelectionPreviewKind::Polygon,
             additive,
+            fill: true,
             start: pts[0],
             end: pos,
             closed: false,
@@ -11376,6 +11645,7 @@ impl CoreState {
         pressure_source: PressureSource,
         device_type: u32,
         modifiers: u32,
+        hardware_modifiers: u32,
         timestamp_ms: f64,
         params: BrushDrawParams,
         primary_color: u32,
@@ -11383,6 +11653,31 @@ impl CoreState {
         history_limit: usize,
     ) -> bool {
         self.flush_pending_property_transactions();
+
+        // When Color Range selection dialog is active, route canvas clicks/drags to its eyedropper.
+        if self.active_doc().color_range.is_some()
+            && !matches!(tool, CanvasTool::Hand | CanvasTool::Rotate)
+        {
+            let eff_mode = if (modifiers & MOD_SHIFT) != 0 || (hardware_modifiers & MOD_SHIFT) != 0
+            {
+                ColorRangeEyedropperMode::Add
+            } else if (modifiers & MOD_ALT) != 0 || (hardware_modifiers & MOD_ALT) != 0 {
+                ColorRangeEyedropperMode::Subtract
+            } else {
+                self.active_doc()
+                    .color_range
+                    .as_ref()
+                    .map(|cr| cr.eyedropper_mode.clone())
+                    .unwrap_or(ColorRangeEyedropperMode::Sample)
+            };
+            if let Some(cr) = self.active_doc_mut().color_range.as_mut() {
+                cr.active_drag_mode = Some(eff_mode.clone());
+                cr.last_drag_argb = None;
+            }
+            return self
+                .active_doc_mut()
+                .color_range_sample_at(pos, eff_mode, false);
+        }
 
         // When Free Transform is active, route to its handles and block painting tools from bleeding through.
         if self.active_doc().free_transform.is_some()
@@ -11486,6 +11781,7 @@ impl CoreState {
                             | CanvasTool::Rotate
                             | CanvasTool::Eyedropper
                             | CanvasTool::Selection
+                            | CanvasTool::Lasso
                             | CanvasTool::SelectionPen
                             | CanvasTool::MagicWand
                             | CanvasTool::Text
@@ -11631,7 +11927,7 @@ impl CoreState {
                 self.execute_bucket_fill_at(pos, primary_color, history_limit)
             }),
             CanvasTool::MagicWand => run_tool_handler(|| {
-                let additive = self.selection_additive || (modifiers & MOD_SHIFT) != 0;
+                let additive = self.selection_additive || (hardware_modifiers & MOD_SHIFT) != 0;
                 if device_type == DEVICE_TOUCH {
                     let session = self.build_pending_touch_session(
                         pos,
@@ -11793,9 +12089,6 @@ impl CoreState {
                     .active_doc_mut()
                     .perspective
                     .snap_stroke_point(pos, current_anchor);
-                if !self.active_doc().is_point_inside_selection(snapped) {
-                    return false;
-                }
                 let base_r = (self.prefs.pen_stroke_width * 0.5).max(0.5);
                 // 2nd+ press: begin bending quadratic Bézier segment from anchor -> snapped.
                 let start = current_anchor.unwrap();
@@ -11881,7 +12174,7 @@ impl CoreState {
                             PressureSource::Constant,
                             primary_color,
                             PendingTouchAction::PolygonTap {
-                                modifiers,
+                                modifiers: hardware_modifiers,
                                 prev_preview,
                             },
                         );
@@ -11890,26 +12183,65 @@ impl CoreState {
                     }
                     return self.commit_polygon_selection_tap(
                         pos,
-                        modifiers,
+                        hardware_modifiers,
                         timestamp_ms,
                         history_limit,
                     );
                 }
 
                 // Rectangle / Ellipse selection: update ONLY `selection_preview` during drag.
-                let additive = (self.selection_additive || (modifiers & MOD_SHIFT) != 0)
+                let additive = (self.selection_additive || (hardware_modifiers & MOD_SHIFT) != 0)
                     && self.active_doc().selection_mask.is_some();
                 let shape = self.selection_shape.clone();
                 let preview_pts = Self::build_selection_preview_points(&shape, pos, pos);
                 {
                     let doc = self.active_doc_mut();
                     doc.selection_preview = Some(SelectionPreviewOverlay {
-                        shape,
+                        shape: SelectionPreviewKind::from(shape),
                         additive,
+                        fill: true,
                         start: pos,
                         end: pos,
                         closed: true,
                         points: preview_pts,
+                        hover: None,
+                    });
+                    doc.mark_overlay_changed();
+                }
+                let mut session = self.build_new_stroke_session(
+                    String::new(),
+                    false,
+                    pos,
+                    1.0,
+                    1.0,
+                    timestamp_ms,
+                    PressureSource::Constant,
+                    primary_color,
+                    None,
+                    None,
+                    None,
+                    None,
+                    false,
+                );
+                session.selection_additive_drag = additive;
+                self.active_doc_mut().active_stroke = Some(session);
+                true
+            }),
+            CanvasTool::Lasso => run_tool_handler(|| {
+                // Freehand Lasso: live marching-ants stroke with optional translucent mask preview.
+                let additive = (self.selection_additive || (hardware_modifiers & MOD_SHIFT) != 0)
+                    && self.active_doc().selection_mask.is_some();
+                let fill = self.prefs.lasso_mask_enabled;
+                {
+                    let doc = self.active_doc_mut();
+                    doc.selection_preview = Some(SelectionPreviewOverlay {
+                        shape: SelectionPreviewKind::Lasso,
+                        additive,
+                        fill,
+                        start: pos,
+                        end: pos,
+                        closed: false,
+                        points: vec![pos],
                         hover: None,
                     });
                     doc.mark_overlay_changed();
@@ -12292,9 +12624,6 @@ impl CoreState {
                 {
                     return true;
                 }
-                if !self.active_doc().is_point_inside_selection(pos) {
-                    return false;
-                }
                 self.active_doc_mut().perspective.reset_lock();
                 let variant = self.shape_variant.clone();
                 let filled = self.prefs.shape_tool_fill_enabled;
@@ -12332,6 +12661,7 @@ impl CoreState {
             }),
             CanvasTool::Pen
             | CanvasTool::Eraser
+            | CanvasTool::IntersectEraser
             | CanvasTool::SelectionPen
             | CanvasTool::Spray
             | CanvasTool::Smudge
@@ -12379,9 +12709,6 @@ impl CoreState {
                         .active_doc()
                         .layer_index(&layer_id)
                         .is_some_and(|i| self.active_doc().layers[i].scene_3d.is_some());
-                    if !self.active_doc().is_point_inside_selection(pos) {
-                        return false;
-                    }
 
                     (layer_id, is_3d_layer)
                 };
@@ -12489,7 +12816,10 @@ impl CoreState {
 
                 let uses_brush = matches!(
                     tool,
-                    CanvasTool::Pen | CanvasTool::Eraser | CanvasTool::SelectionPen
+                    CanvasTool::Pen
+                        | CanvasTool::Eraser
+                        | CanvasTool::IntersectEraser
+                        | CanvasTool::SelectionPen
                 );
                 let cached_brush_tip = if uses_brush {
                     self.resolve_active_brush_tip()
@@ -12565,7 +12895,25 @@ impl CoreState {
                         .next_speed(pos.x * init_zoom, pos.y * init_zoom, 0.0);
 
                 match tool {
-                    CanvasTool::Pen | CanvasTool::Eraser | CanvasTool::SelectionPen => {
+                    CanvasTool::IntersectEraser if !is_3d_layer => {
+                        // 「交叉线橡皮」工具：按下与拖拽期间只记录轨迹并显示临时路径预览，
+                        // 松手后再一次性擦除碰到的线条并止步于交叉点。
+                        session.intersect_eraser_active = true;
+                        session.streamline = None;
+                        session.pending_start_stamp = false;
+                        session.intersect_eraser_points.push(
+                            misa_rin_engine::api::intersect_eraser::IntersectErasePoint {
+                                x: pos.x as f32,
+                                y: pos.y as f32,
+                                radius: (base_radius as f32).max(1.0),
+                            },
+                        );
+                        crate::native_bridge::bump_pixel_revision();
+                    }
+                    CanvasTool::Pen
+                    | CanvasTool::Eraser
+                    | CanvasTool::IntersectEraser
+                    | CanvasTool::SelectionPen => {
                         let is_plain_mouse = device_type == DEVICE_MOUSE && !uses_pressure;
                         self.stroke_smoother.begin(
                             pos,
@@ -12827,7 +13175,29 @@ impl CoreState {
         params: BrushDrawParams,
         primary_color: u32,
     ) -> bool {
+        // Active Color Range live canvas eyedropper drag.
+        if let Some(drag_mode) = self
+            .active_doc()
+            .color_range
+            .as_ref()
+            .and_then(|cr| cr.active_drag_mode.clone())
+        {
+            if !matches!(tool, CanvasTool::Hand | CanvasTool::Rotate) {
+                return self
+                    .active_doc_mut()
+                    .color_range_sample_at(pos, drag_mode, true);
+            }
+        }
+
         // Active free transform handle drag.
+        // End Color Range eyedropper drag.
+        if let Some(cr) = self.active_doc_mut().color_range.as_mut() {
+            if cr.active_drag_mode.take().is_some() {
+                cr.last_drag_argb = None;
+                return true;
+            }
+        }
+
         if let Some(ft) = self.active_doc().free_transform.as_ref() {
             if ft.state.active_handle().is_some() {
                 let shift = (modifiers & MOD_SHIFT) != 0;
@@ -13026,8 +13396,9 @@ impl CoreState {
             preview_pts.push(pos);
             let doc = self.active_doc_mut();
             doc.selection_preview = Some(SelectionPreviewOverlay {
-                shape: SelectionShape::Polygon,
+                shape: SelectionPreviewKind::Polygon,
                 additive,
+                fill: true,
                 start: pts[0],
                 end: pos,
                 closed: false,
@@ -13128,7 +13499,37 @@ impl CoreState {
                 }
                 true
             }
-            CanvasTool::Pen | CanvasTool::Eraser | CanvasTool::SelectionPen => {
+            CanvasTool::Pen
+            | CanvasTool::Eraser
+            | CanvasTool::IntersectEraser
+            | CanvasTool::SelectionPen => {
+                if session.intersect_eraser_active {
+                    let target = self
+                        .active_doc_mut()
+                        .perspective
+                        .snap_stroke_point(pos, Some(session.anchor_point));
+                    let should_push = session
+                        .intersect_eraser_points
+                        .last()
+                        .is_none_or(|last| {
+                            let dx = target.x as f32 - last.x;
+                            let dy = target.y as f32 - last.y;
+                            dx * dx + dy * dy >= 0.25
+                        });
+                    if should_push {
+                        session.intersect_eraser_points.push(
+                            misa_rin_engine::api::intersect_eraser::IntersectErasePoint {
+                                x: target.x as f32,
+                                y: target.y as f32,
+                                radius: (session.base_radius as f32).max(1.0),
+                            },
+                        );
+                        session.last_point = target;
+                        crate::native_bridge::bump_pixel_revision();
+                    }
+                    self.active_doc_mut().active_stroke = Some(session);
+                    return should_push;
+                }
                 // Dynamic stylus promotion: if pointerdown fell back to `DEVICE_MOUSE` (e.g.
                 // Wayland/AppKit missed initial proximity) and pointermove now delivers real
                 // stylus pressure, upgrade the active stroke cleanly instead of staying locked
@@ -13786,8 +14187,9 @@ impl CoreState {
                 let pts = Self::build_selection_preview_points(&shape, session.drag_origin, end);
                 let doc = self.active_doc_mut();
                 doc.selection_preview = Some(SelectionPreviewOverlay {
-                    shape,
+                    shape: SelectionPreviewKind::from(shape),
                     additive: session.selection_additive_drag,
+                    fill: true,
                     start: session.drag_origin,
                     end,
                     closed: true,
@@ -13797,6 +14199,49 @@ impl CoreState {
                 doc.mark_overlay_changed();
                 session.last_point = end;
                 true
+            }
+            CanvasTool::Lasso => {
+                let zoom = self.active_doc().view_zoom.max(0.05);
+                let min_step = (1.5 / zoom).clamp(0.5, 2.5);
+                let min_step_sq = min_step * min_step;
+                let fill = self.prefs.lasso_mask_enabled;
+                let doc = self.active_doc_mut();
+                let mut changed = false;
+                if let Some(ref mut sp) = doc.selection_preview
+                    && sp.shape == SelectionPreviewKind::Lasso
+                {
+                    let should_push = sp.points.last().is_none_or(|last| {
+                        let dx = pos.x - last.x;
+                        let dy = pos.y - last.y;
+                        dx * dx + dy * dy >= min_step_sq
+                    });
+                    if should_push {
+                        sp.points.push(pos);
+                        sp.start.x = sp.start.x.min(pos.x);
+                        sp.start.y = sp.start.y.min(pos.y);
+                        sp.end.x = sp.end.x.max(pos.x);
+                        sp.end.y = sp.end.y.max(pos.y);
+                        changed = true;
+                    }
+                } else {
+                    let p0 = session.drag_origin;
+                    doc.selection_preview = Some(SelectionPreviewOverlay {
+                        shape: SelectionPreviewKind::Lasso,
+                        additive: session.selection_additive_drag,
+                        fill,
+                        start: Point2::new(p0.x.min(pos.x), p0.y.min(pos.y)),
+                        end: Point2::new(p0.x.max(pos.x), p0.y.max(pos.y)),
+                        closed: false,
+                        points: vec![p0, pos],
+                        hover: None,
+                    });
+                    changed = true;
+                }
+                if changed {
+                    doc.mark_overlay_changed();
+                    session.last_point = pos;
+                }
+                changed
             }
             CanvasTool::LayerAdjust => {
                 let dx = (pos.x - session.drag_origin.x).round() as i32;
@@ -14055,12 +14500,21 @@ impl CoreState {
         pressure: f64,
         timestamp_ms: f64,
         modifiers: u32,
+        hardware_modifiers: u32,
         params: BrushDrawParams,
         primary_color: u32,
         is_erase: bool,
         history_limit: usize,
         cancelled: bool,
     ) -> bool {
+        // End Color Range eyedropper drag.
+        if let Some(cr) = self.active_doc_mut().color_range.as_mut() {
+            if cr.active_drag_mode.take().is_some() {
+                cr.last_drag_argb = None;
+                return true;
+            }
+        }
+
         if let Some(ft) = self.active_doc().free_transform.as_ref() {
             if ft.state.active_handle().is_some() {
                 if cancelled {
@@ -14223,7 +14677,7 @@ impl CoreState {
                     if max_move_dist.max(pos.distance(down_pos)) > tap_thresh {
                         return false;
                     }
-                    self.execute_bucket_fill_at(pos, primary_color, history_limit)
+                    self.execute_bucket_fill_at(down_pos, primary_color, history_limit)
                 }
                 PendingTouchAction::MagicWand {
                     down_pos,
@@ -14234,14 +14688,14 @@ impl CoreState {
                     if max_move_dist.max(pos.distance(down_pos)) > tap_thresh {
                         return false;
                     }
-                    self.execute_magic_wand_at(pos, additive, history_limit)
+                    self.execute_magic_wand_at(down_pos, additive, history_limit)
                 }
                 PendingTouchAction::PolygonTap {
                     modifiers: down_mods,
                     ..
                 } => self.commit_polygon_selection_tap(
                     pos,
-                    down_mods | modifiers,
+                    down_mods | hardware_modifiers,
                     timestamp_ms,
                     history_limit,
                 ),
@@ -14402,8 +14856,9 @@ impl CoreState {
                     let pts = doc.polygon_selection_points.clone();
                     let additive = doc.polygon_selection_additive;
                     doc.selection_preview = Some(SelectionPreviewOverlay {
-                        shape: SelectionShape::Polygon,
+                        shape: SelectionPreviewKind::Polygon,
                         additive,
+                        fill: true,
                         start: pts[0],
                         end: *pts.last().unwrap(),
                         closed: false,
@@ -14413,6 +14868,12 @@ impl CoreState {
                 } else {
                     doc.selection_preview = None;
                 }
+                doc.mark_overlay_changed();
+                return true;
+            }
+            if tool == CanvasTool::Lasso {
+                let doc = self.active_doc_mut();
+                doc.selection_preview = None;
                 doc.mark_overlay_changed();
                 return true;
             }
@@ -14465,7 +14926,57 @@ impl CoreState {
         }
 
         match tool {
-            CanvasTool::Pen | CanvasTool::Eraser | CanvasTool::SelectionPen => {
+            CanvasTool::Pen
+            | CanvasTool::Eraser
+            | CanvasTool::IntersectEraser
+            | CanvasTool::SelectionPen => {
+                if session.intersect_eraser_active {
+                    let end_pt = self
+                        .active_doc_mut()
+                        .perspective
+                        .snap_stroke_point(pos, Some(session.anchor_point));
+                    let should_push = session
+                        .intersect_eraser_points
+                        .last()
+                        .is_none_or(|last| {
+                            let dx = end_pt.x as f32 - last.x;
+                            let dy = end_pt.y as f32 - last.y;
+                            dx * dx + dy * dy >= 0.0625
+                        });
+                    if should_push {
+                        session.intersect_eraser_points.push(
+                            misa_rin_engine::api::intersect_eraser::IntersectErasePoint {
+                                x: end_pt.x as f32,
+                                y: end_pt.y as f32,
+                                radius: (session.base_radius as f32).max(1.0),
+                            },
+                        );
+                    }
+                    let erase_res = self.active_doc_mut().apply_intersect_eraser_stroke(
+                        &session.layer_id,
+                        &session.intersect_eraser_points,
+                    );
+                    self.stroke_smoother.reset();
+                    if erase_res.modified_pixels > 0 {
+                        self.finish_stroke_undo_or_3d_proxy(
+                            &session.layer_id,
+                            session.tile_undo_active,
+                            history_limit,
+                        );
+                        self.schedule_thumbnail_refresh();
+                    } else {
+                        self.cancel_stroke_undo_or_3d_proxy(
+                            &session.layer_id,
+                            session.tile_undo_active,
+                            session.history_pushed,
+                        );
+                    }
+                    let doc = self.active_doc_mut();
+                    doc.perspective.reset_lock();
+                    doc.last_brush_anchor = Some(end_pt);
+                    crate::native_bridge::bump_pixel_revision();
+                    return true;
+                }
                 // On pointer-up, always target the true release point rather than
                 // truncating 45% short through the low-pass EMA filter.
                 let end_pt = self
@@ -15209,6 +15720,81 @@ impl CoreState {
                 }
                 true
             }
+            CanvasTool::Lasso => {
+                let preview = self.active_doc_mut().selection_preview.take();
+                let additive = session.selection_additive_drag;
+                let mut pts = preview
+                    .map(|p| p.points)
+                    .unwrap_or_else(|| vec![session.drag_origin]);
+                if pts.last().is_none_or(|last| last.distance(pos) > 0.5) {
+                    pts.push(pos);
+                }
+                let (mut min_x, mut min_y, mut max_x, mut max_y) = (
+                    f64::INFINITY,
+                    f64::INFINITY,
+                    f64::NEG_INFINITY,
+                    f64::NEG_INFINITY,
+                );
+                for p in &pts {
+                    min_x = min_x.min(p.x);
+                    min_y = min_y.min(p.y);
+                    max_x = max_x.max(p.x);
+                    max_y = max_y.max(p.y);
+                }
+                let span_x = if max_x.is_finite() && min_x.is_finite() {
+                    max_x - min_x
+                } else {
+                    0.0
+                };
+                let span_y = if max_y.is_finite() && min_y.is_finite() {
+                    max_y - min_y
+                } else {
+                    0.0
+                };
+                if pts.len() < 3 || (span_x < 1.0 && span_y < 1.0) {
+                    if !additive && self.active_doc().selection_mask.is_some() {
+                        let doc = self.active_doc_mut();
+                        doc.push_undo(history_limit);
+                        doc.set_selection_mask_owned(None);
+                        doc.mark_overlay_changed();
+                        if self.actions.is_recording_active() {
+                            self.actions.record_command(
+                                "misarin.deselect",
+                                json!({}),
+                                None,
+                                "取消选择",
+                                "清除当前选区",
+                                vec!["选区: 无".to_string()],
+                                false,
+                            );
+                        }
+                    } else {
+                        self.active_doc_mut().mark_overlay_changed();
+                    }
+                    return true;
+                }
+                let doc = self.active_doc_mut();
+                doc.push_undo(history_limit);
+                doc.set_selection_polygon(&pts, additive);
+                if self.actions.is_recording_active() {
+                    let coords: Vec<[f64; 2]> = pts.iter().map(|p| [p.x, p.y]).collect();
+                    let points_json =
+                        serde_json::to_string(&coords).unwrap_or_else(|_| "[]".to_string());
+                    self.actions.record_command(
+                        "misarin.canvas_select_polygon",
+                        json!({
+                            "points_json": points_json,
+                            "additive": additive,
+                        }),
+                        None,
+                        "套索选区",
+                        format!("{} 个采样点", pts.len()),
+                        vec![format!("采样点: {}, 累加: {additive}", pts.len())],
+                        false,
+                    );
+                }
+                true
+            }
             CanvasTool::Shape => {
                 let preview = self.active_doc_mut().shape_preview.take();
                 let variant = self.shape_variant.clone();
@@ -15373,18 +15959,25 @@ impl CoreState {
                 true
             }
             CanvasTool::Eyedropper => {
-                if !cancelled && self.actions.is_recording_active() {
-                    let ex = pos.x.round() as i64;
-                    let ey = pos.y.round() as i64;
-                    self.actions.record_command(
-                        "misarin.canvas_eyedropper",
-                        json!({ "x": ex, "y": ey }),
-                        None,
-                        "吸管采色",
-                        format!("取样坐标 ({ex}, {ey})"),
-                        vec![format!("坐标: ({ex}, {ey})")],
-                        false,
-                    );
+                if !cancelled {
+                    if self.touch_eyedropper_oneshot {
+                        self.touch_eyedropper_oneshot = false;
+                        self.touch_mod_alt = false;
+                        self.active_doc_mut().mark_overlay_changed();
+                    }
+                    if self.actions.is_recording_active() {
+                        let ex = pos.x.round() as i64;
+                        let ey = pos.y.round() as i64;
+                        self.actions.record_command(
+                            "misarin.canvas_eyedropper",
+                            json!({ "x": ex, "y": ey }),
+                            None,
+                            "吸管采色",
+                            format!("取样坐标 ({ex}, {ey})"),
+                            vec![format!("坐标: ({ex}, {ey})")],
+                            false,
+                        );
+                    }
                 }
                 false
             }
@@ -16501,6 +17094,7 @@ impl CoreState {
                 self.hover_y = y;
                 self.hover_active = true;
                 self.last_hover_canvas_pos = Some(Point2::new(x, y));
+                self.live_hover_cursor = Some(Point2::new(x, y));
             }
             if hover_z.is_finite() {
                 self.hover_z = hover_z.clamp(0.0, 1.0);
@@ -16761,9 +17355,10 @@ impl CoreState {
             .filter(|_| self.active_tool != CanvasTool::SelectionPen);
         let selection_preview = preview.map(|sp| {
             let shape_str = match sp.shape {
-                SelectionShape::Rectangle => "rectangle",
-                SelectionShape::Ellipse => "ellipse",
-                SelectionShape::Polygon => "polygon",
+                SelectionPreviewKind::Rectangle => "rectangle",
+                SelectionPreviewKind::Ellipse => "ellipse",
+                SelectionPreviewKind::Polygon => "polygon",
+                SelectionPreviewKind::Lasso => "lasso",
             };
             let min_x = sp.start.x.min(sp.end.x);
             let min_y = sp.start.y.min(sp.end.y);
@@ -16772,6 +17367,7 @@ impl CoreState {
             json!({
                 "shape": shape_str,
                 "additive": sp.additive,
+                "fill": sp.fill,
                 "closed": sp.closed,
                 "bounds": [min_x, min_y, max_x, max_y],
                 "points": sp.points.iter().map(|p| [p.x, p.y]).collect::<Vec<_>>(),
@@ -16957,6 +17553,10 @@ impl CoreState {
         let (cursor_center, cursor_diameter, resizing) = self.static_brush_cursor();
         let cursor_kind_str = if resizing {
             "brush"
+        } else if doc.color_range.is_some()
+            && !matches!(self.active_tool, CanvasTool::Hand | CanvasTool::Rotate)
+        {
+            "eyedropper"
         } else {
             Self::cursor_kind_id(&self.active_tool, doc.free_transform.is_some())
         };
@@ -17051,7 +17651,7 @@ impl CoreState {
                 "hover_preview_enabled": self.apple_pencil_hover_preview_enabled,
             },
             "selection_polygons": ants,
-            "selection_fill_alpha": Self::selection_fill_alpha(&self.active_tool),
+            "selection_fill_alpha": self.active_selection_fill_alpha(),
             "selection_preview": selection_preview,
             "shape_preview": shape_preview,
             "perspective": {
@@ -18811,7 +19411,9 @@ impl CoreState {
         tools: &ToolSettings,
     ) -> misa_rin_protocol::misarin::BrushSizeDisplay {
         let (size, pos) = match tools.active_tool {
-            CanvasTool::Eraser => (tools.eraser_size, tools.eraser_size_pos),
+            CanvasTool::Eraser | CanvasTool::IntersectEraser => {
+                (tools.eraser_size, tools.eraser_size_pos)
+            }
             CanvasTool::Spray => (tools.spray_size, tools.spray_size_pos),
             CanvasTool::Smudge => (tools.smudge_size, tools.smudge_size_pos),
             CanvasTool::Liquify => (tools.liquify_size, tools.liquify_size_pos),
@@ -18909,6 +19511,7 @@ impl CoreState {
             wand_tolerance_pos: int_to_linear_pos(self.prefs.magic_wand_tolerance, 255),
             selection_shape: self.selection_shape.clone(),
             selection_additive: self.selection_additive,
+            lasso_mask_enabled: self.prefs.lasso_mask_enabled,
             selection_pen_mode: self.selection_pen_mode.clone(),
             selection_pen_size,
             selection_pen_size_pos: size_to_log_pos(selection_pen_size, 1.0, 500.0),
@@ -19059,7 +19662,7 @@ impl CoreState {
             enabled: self.prefs.show_fps_overlay,
             fps: f64::from(fps_x10) / 10.0,
             render_fps_label: if fps_x10 > 0 {
-                format!("{:.0} FPS", f64::from(fps_x10) / 10.0)
+                format!("{:.1} FPS", f64::from(fps_x10) / 10.0)
             } else {
                 "—".to_string()
             },
@@ -19076,7 +19679,7 @@ impl CoreState {
                 "—".to_string()
             },
             presented_fps_label: if presented_fps > 0.0 {
-                format!("{:.0} FPS", presented_fps)
+                format!("{:.1} FPS", presented_fps)
             } else {
                 "—".to_string()
             },
@@ -19621,6 +20224,7 @@ impl CoreState {
                 liquify_blend_pct: tools.liquify_blend_pct,
                 selection_shape: tools.selection_shape.clone(),
                 selection_additive: tools.selection_additive,
+                lasso_mask_enabled: tools.lasso_mask_enabled,
                 selection_pen_mode: tools.selection_pen_mode.clone(),
                 selection_pen_pressure_enabled: tools.selection_pen_pressure_enabled,
                 vector_pen_mode: tools.vector_pen_mode.clone(),
@@ -19675,8 +20279,24 @@ impl CoreState {
             active_layer_is_3d,
             active_scene3d,
             selection: doc.selection_state(),
+            touch_assist: TouchAssistState {
+                bar_mode: touch_action_bar_mode_from_pref(
+                    self.appearance_tuning.touch_action_bar_mode,
+                ),
+                shift_active: self.touch_mod_shift,
+                alt_active: self.touch_mod_alt,
+                ctrl_active: self.touch_mod_ctrl,
+                polygon_selection_point_count: doc.polygon_selection_points.len() as i64,
+                perspective_pen_has_anchor: doc.perspective_pen_preview.is_some(),
+                has_brush_line_anchor: doc.last_brush_anchor.is_some(),
+                vector_pen_anchor_count: doc.vector_pen.anchor_count() as i64,
+                vector_pen_closed: doc.vector_pen.closed,
+                has_clipboard: self.clipboard.is_some(),
+                clipboard_revision: self.clipboard_revision,
+            },
             free_transform: doc.free_transform_view(),
             filter_session,
+            color_range_session: doc.color_range_session_state(),
             view: ViewTransformState {
                 zoom: (doc.view_zoom * 100.0).round() / 100.0,
                 zoom_pos: zoom_to_log_pos(doc.view_zoom),
@@ -22699,6 +23319,22 @@ pub fn exit_confirm_mode_to_pref(m: ExitConfirmMode) -> PrefExitConfirmMode {
     }
 }
 
+pub fn touch_action_bar_mode_from_pref(m: PrefTouchActionBarMode) -> TouchActionBarMode {
+    match m {
+        PrefTouchActionBarMode::Auto => TouchActionBarMode::Auto,
+        PrefTouchActionBarMode::Always => TouchActionBarMode::Always,
+        PrefTouchActionBarMode::Off => TouchActionBarMode::Off,
+    }
+}
+
+pub fn touch_action_bar_mode_to_pref(m: TouchActionBarMode) -> PrefTouchActionBarMode {
+    match m {
+        TouchActionBarMode::Auto => PrefTouchActionBarMode::Auto,
+        TouchActionBarMode::Always => PrefTouchActionBarMode::Always,
+        TouchActionBarMode::Off => PrefTouchActionBarMode::Off,
+    }
+}
+
 /// 分段线性插值（锚点：`0.0`, `0.25` 方案 A, `0.50` 方案 B, `0.80` 方案 C, `1.0`），
 /// 返回纯中性无彩色单通道字节 `v`（满足 `R = G = B = v`，零蓝偏）。
 fn interpolate_neutral_gray(brightness: f64, anchors: [u8; 5]) -> u8 {
@@ -22869,6 +23505,8 @@ pub fn build_runtime_palette_json(brightness: f64) -> String {
         "on_accent":            { "light": "#F8F8FA", "dark": dark_on_accent },
         "selection.background": { "light": "#D6D6DF", "dark": dark_sel_bg },
         "selection.foreground": { "light": "#101014", "dark": dark_sel_fg },
+        "selection.container":  { "light": "#D6D6DF", "dark": dark_sel_bg },
+        "selection.on_container": { "light": "#101014", "dark": dark_sel_fg },
     })
     .to_string()
 }
@@ -22978,6 +23616,8 @@ mod view_color_bridge_tests {
         assert_eq!(pal_a["accent"]["dark"], "#E8E8E8");
         assert_eq!(pal_a["on_accent"]["dark"], "#181818");
         assert_eq!(pal_a["selection.background"]["dark"], "#424242");
+        assert_eq!(pal_a["selection.container"]["dark"], "#424242");
+        assert_eq!(pal_a["selection.on_container"]["dark"], pal_a["selection.foreground"]["dark"]);
         assert_eq!(pal_a["selection.foreground"]["dark"], "#F0F0F0");
 
         // Scheme B (0.50 default) exact hex verification
@@ -23000,6 +23640,8 @@ mod view_color_bridge_tests {
         assert_eq!(pal_b["accent"]["dark"], "#EAEAEA");
         assert_eq!(pal_b["on_accent"]["dark"], "#1E1E1E");
         assert_eq!(pal_b["selection.background"]["dark"], "#4E4E4E");
+        assert_eq!(pal_b["selection.container"]["dark"], "#4E4E4E");
+        assert_eq!(pal_b["selection.on_container"]["dark"], pal_b["selection.foreground"]["dark"]);
         assert_eq!(pal_b["selection.foreground"]["dark"], "#F4F4F4");
         assert_eq!(pal_b["surface.canvas"]["light"], "#ECECEF");
         assert_eq!(pal_b["surface.panel"]["light"], "#E5E5E9");
@@ -23025,6 +23667,8 @@ mod view_color_bridge_tests {
         assert_eq!(pal_c["accent"]["dark"], "#EFEFEF");
         assert_eq!(pal_c["on_accent"]["dark"], "#222222");
         assert_eq!(pal_c["selection.background"]["dark"], "#5D5D5D");
+        assert_eq!(pal_c["selection.container"]["dark"], "#5D5D5D");
+        assert_eq!(pal_c["selection.on_container"]["dark"], pal_c["selection.foreground"]["dark"]);
         assert_eq!(pal_c["selection.foreground"]["dark"], "#F8F8F8");
 
         fn hex_luminance(hex: &str) -> f64 {

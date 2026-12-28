@@ -17,7 +17,7 @@ use misa_rin_protocol::misarin::{self, ActionPlaybackMode, BatchDestinationKind,
 #[component]
 pub fn new_action_set_modal(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
     ui! {
-        Modal(width: 380, cover: compact) {
+        Modal(width: 380) {
             Stack(variant: modal_surface) {
                 Column(gap: 12, padding: 16) {
                     Text(
@@ -64,7 +64,7 @@ pub fn new_action_set_modal(app: misarin::Client, #[session] draft: StudioDraft)
 #[component]
 pub fn new_action_modal(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
     ui! {
-        Modal(width: 420, cover: compact) {
+        Modal(width: 420) {
             Stack(variant: modal_surface) {
                 Column(gap: 12, padding: 16) {
                     Watch(value: app.actions.selected_set_id) => draft.action_target_set_id.set(app.actions.selected_set_id)
@@ -156,7 +156,7 @@ pub fn new_action_modal(app: misarin::Client, #[session] draft: StudioDraft) -> 
 #[component]
 pub fn action_options_modal(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
     ui! {
-        Modal(width: 420, cover: compact) {
+        Modal(width: 420) {
             Stack(variant: modal_surface) {
                 Column(gap: 12, padding: 16) {
                     ForEach(items: app.actions.sets, key: id) |set| {
@@ -249,7 +249,7 @@ pub fn action_playback_options_modal(
     #[session] draft: StudioDraft,
 ) -> impl View {
     ui! {
-        Modal(width: 380, cover: compact) {
+        Modal(width: 380) {
             Stack(variant: modal_surface) {
                 Column(gap: 12, padding: 16) {
                     Watch(value: app.actions.playback_mode) => draft.action_playback_mode.set(app.actions.playback_mode)
@@ -313,7 +313,7 @@ pub fn action_playback_options_modal(
 #[component]
 pub fn insert_action_stop_modal(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
     ui! {
-        Modal(width: 420, cover: compact) {
+        Modal(width: 420) {
             Stack(variant: modal_surface) {
                 Column(gap: 12, padding: 16) {
                     Text(
@@ -373,7 +373,7 @@ pub fn insert_action_menu_item_modal(
     #[session] draft: StudioDraft,
 ) -> impl View {
     ui! {
-        Modal(width: 520, height: 520, cover: compact) {
+        Modal(width: 520, height: 520) {
             Stack(variant: modal_surface) {
                 Column(gap: 10, padding: 16) {
                     Text(
@@ -491,7 +491,7 @@ pub fn insert_action_script_modal(
     #[session] draft: StudioDraft,
 ) -> impl View {
     ui! {
-        Modal(width: 500, height: 400, cover: compact) {
+        Modal(width: 500, height: 400) {
             Stack(variant: modal_surface) {
                 Column(gap: 12, padding: 16) {
                     Text(
@@ -555,7 +555,7 @@ pub fn insert_action_script_modal(
 #[component]
 pub fn action_stop_prompt_modal(app: misarin::Client) -> impl View {
     ui! {
-        Modal(width: 400, cover: compact) {
+        Modal(width: 400) {
             Stack(variant: modal_surface) {
                 Column(gap: 12, padding: 16) {
                     Text(
@@ -596,7 +596,7 @@ pub fn action_stop_prompt_modal(app: misarin::Client) -> impl View {
 #[component]
 pub fn batch_process_modal(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
     ui! {
-        Modal(width: 760, height: 560, cover: compact) {
+        Modal(width: 760, height: 560) {
             Stack(variant: modal_surface) {
                 Column(gap: 10, padding: 16) {
                     Watch(value: app.actions.selected_set_id) => draft.batch_set_id.set(app.actions.selected_set_id)

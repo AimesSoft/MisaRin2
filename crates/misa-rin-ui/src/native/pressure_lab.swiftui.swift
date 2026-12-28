@@ -1429,6 +1429,7 @@ struct PressureLabNativeView: View {
     let theme: BernNativeTheme
 
     @StateObject private var controller = PressureLabController()
+    @State private var availableWidth: CGFloat = 600
 
     private var palette: PressureLabPalette {
         PressureLabPalette.fromTheme(theme, dark: theme.dark)
@@ -1443,184 +1444,35 @@ struct PressureLabNativeView: View {
 
     var body: some View {
         let pal = palette
-        HStack(spacing: 0) {
-            // LEFT PANE (50%): Interactive Gamma Pressure Curve
-            VStack(spacing: 0) {
-                // Top Header Bar (30px)
-                HStack(spacing: 6) {
-                    Text(verbatim: props.titleCurve)
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundColor(pal.textPrimary.swiftUIColor)
-                        .lineLimit(1)
-                    Spacer(minLength: 4)
-                    Text(verbatim: PressureLabMath.format("γ %.2f", controller.gamma))
-                        .font(.system(size: 11.5, weight: .medium, design: .monospaced))
-                        .monospacedDigit()
-                        .foregroundColor(pal.textPrimary.swiftUIColor)
-                        .padding(.horizontal, 6)
-                        .frame(height: 20)
-                        .background(
-                            RoundedRectangle(cornerRadius: 2)
-                                .fill(pal.surfaceRaised.swiftUIColor)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 2)
-                                .strokeBorder(pal.controlBorder.swiftUIColor, lineWidth: 1)
-                        )
-                    ResetLinearIconButton(palette: pal) {
-                        controller.setGammaInteractive(1.00, forceCommit: true)
-                    }
+        let stacked = availableWidth > 0 && availableWidth < 500
+        Group {
+            if stacked {
+                VStack(spacing: 0) {
+                    curvePane(pal: pal)
+                        .frame(minWidth: 0, maxWidth: .infinity)
+                        .frame(height: 266)
+                    Rectangle()
+                        .fill(pal.controlBorder.swiftUIColor)
+                        .frame(height: 1)
+                    paperPane(pal: pal)
+                        .frame(minWidth: 0, maxWidth: .infinity)
+                        .frame(height: 266)
                 }
-                .padding(.horizontal, 9)
-                .frame(height: 30)
-                .background(pal.surfacePanel.swiftUIColor)
-
-                Rectangle()
-                    .fill(pal.controlBorder.swiftUIColor)
-                    .frame(height: 1)
-
-                // Middle Curve Stage (200px; 30 + 1 + 200 + 1 + 34 = 266)
-                Group {
-                    #if os(macOS)
-                    MacPressureCurveRepresentable(controller: controller, palette: pal)
-                    #elseif os(iOS)
-                    IOSPressureCurveRepresentable(controller: controller, palette: pal)
-                    #else
-                    pal.surfaceCanvas.swiftUIColor
-                    #endif
-                }
-                .frame(maxWidth: .infinity)
-                .frame(height: 200)
-
-                Rectangle()
-                    .fill(pal.controlBorder.swiftUIColor)
-                    .frame(height: 1)
-
-                // Bottom 4-Preset Bar (34px)
+            } else {
                 HStack(spacing: 0) {
-                    presetCell(label: props.presetLight, gamma: 0.65, pal: pal)
-                    Rectangle().fill(pal.controlBorder.swiftUIColor).frame(width: 1)
-                    presetCell(label: props.presetLinear, gamma: 1.00, pal: pal)
-                    Rectangle().fill(pal.controlBorder.swiftUIColor).frame(width: 1)
-                    presetCell(label: props.presetHeavy, gamma: 1.55, pal: pal)
-                    Rectangle().fill(pal.controlBorder.swiftUIColor).frame(width: 1)
-                    presetCell(label: props.presetHard, gamma: 2.20, pal: pal)
+                    curvePane(pal: pal)
+                        .frame(minWidth: 0, maxWidth: .infinity)
+                    Rectangle()
+                        .fill(pal.controlBorder.swiftUIColor)
+                        .frame(width: 1)
+                    paperPane(pal: pal)
+                        .frame(minWidth: 0, maxWidth: .infinity)
                 }
-                .frame(height: 34)
-                .background(pal.surfacePanel.swiftUIColor)
             }
-            .frame(maxWidth: .infinity)
-            .opacity(props.pressureEnabled ? 1.0 : 0.45)
-
-            // Center 1px vertical divider
-            Rectangle()
-                .fill(pal.controlBorder.swiftUIColor)
-                .frame(width: 1)
-
-            // RIGHT PANE (50%): Pure White High-Contrast Stylus Test Paper
-            VStack(spacing: 0) {
-                // Top Header Bar (30px)
-                HStack(spacing: 6) {
-                    // 3-nib sharp segmented toggle
-                    HStack(spacing: 0) {
-                        nibSegment(label: props.brushPencil, nib: .pencil, pal: pal)
-                        Rectangle().fill(pal.controlBorder.swiftUIColor).frame(width: 1)
-                        nibSegment(label: props.brushCel, nib: .cel, pal: pal)
-                        Rectangle().fill(pal.controlBorder.swiftUIColor).frame(width: 1)
-                        nibSegment(label: props.brushInk, nib: .ink, pal: pal)
-                    }
-                    .frame(height: 22)
-                    .background(pal.surfaceCanvas.swiftUIColor)
-                    .clipShape(RoundedRectangle(cornerRadius: 2))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 2)
-                            .strokeBorder(pal.controlBorder.swiftUIColor, lineWidth: 1)
-                    )
-
-                    Spacer(minLength: 4)
-
-                    SharpChromeButton(label: props.btnRedraw, palette: pal) {
-                        controller.redrawStrokes()
-                    }
-                    SharpChromeButton(label: props.btnClear, palette: pal) {
-                        controller.clearStrokes()
-                    }
-                }
-                .padding(.horizontal, 8)
-                .frame(height: 30)
-                .background(pal.surfacePanel.swiftUIColor)
-
-                Rectangle()
-                    .fill(pal.controlBorder.swiftUIColor)
-                    .frame(height: 1)
-
-                // Pure White Paper Drawing Area (200px)
-                Group {
-                    #if os(macOS)
-                    MacPressurePaperRepresentable(controller: controller)
-                    #elseif os(iOS)
-                    IOSPressurePaperRepresentable(controller: controller)
-                    #else
-                    Color.white
-                    #endif
-                }
-                .frame(maxWidth: .infinity)
-                .frame(height: 200)
-
-                Rectangle()
-                    .fill(pal.controlBorder.swiftUIColor)
-                    .frame(height: 1)
-
-                // Bottom Dual-Track Micro-Meter & Tabular Telemetry Bar (34px)
-                HStack(spacing: 6) {
-                    dualTrackMeter(raw: controller.telRaw, mapped: controller.telMapped, pal: pal)
-
-                    HStack(spacing: 3) {
-                        Text(verbatim: props.lblRaw)
-                            .foregroundColor(pal.textSecondary.swiftUIColor)
-                        Text(verbatim: PressureLabMath.format("%.2f", controller.telRaw))
-                            .fontWeight(.semibold)
-                            .foregroundColor(pal.textPrimary.swiftUIColor)
-                        Text(verbatim: "→")
-                            .foregroundColor(pal.textMuted.swiftUIColor)
-                        Text(verbatim: props.lblMapped)
-                            .foregroundColor(pal.textSecondary.swiftUIColor)
-                        Text(verbatim: PressureLabMath.format("%.2f", controller.telMapped))
-                            .fontWeight(.semibold)
-                            .foregroundColor(pal.textPrimary.swiftUIColor)
-                    }
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.85)
-
-                    Spacer(minLength: 2)
-
-                    HStack(spacing: 3) {
-                        Text(verbatim: props.lblWidth)
-                            .foregroundColor(pal.textSecondary.swiftUIColor)
-                        Text(verbatim: PressureLabMath.format("%.1fpx", controller.telWidth))
-                            .fontWeight(.semibold)
-                            .foregroundColor(pal.textPrimary.swiftUIColor)
-                        Text(verbatim: "·")
-                            .foregroundColor(pal.textMuted.swiftUIColor)
-                        Text(verbatim: props.lblTilt)
-                            .foregroundColor(pal.textSecondary.swiftUIColor)
-                        Text(verbatim: PressureLabMath.format("%d°", Int(controller.telTiltDeg.rounded())))
-                            .fontWeight(.semibold)
-                            .foregroundColor(pal.textPrimary.swiftUIColor)
-                    }
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.85)
-                }
-                .font(.system(size: 10.5, design: .monospaced))
-                .monospacedDigit()
-                .padding(.horizontal, 8)
-                .frame(height: 34)
-                .background(pal.surfacePanel.swiftUIColor)
-            }
-            .frame(maxWidth: .infinity)
         }
-        .frame(maxWidth: .infinity)
-        .frame(height: 266)
+        .frame(minWidth: 0, maxWidth: .infinity)
+        .frame(height: stacked ? 533 : 266)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { availableWidth = $0 }
         .background(pal.surfaceCanvas.swiftUIColor)
         .clipShape(RoundedRectangle(cornerRadius: 2))
         .overlay(
@@ -1633,6 +1485,178 @@ struct PressureLabNativeView: View {
         .onChange(of: props.simulatePressure) { _, _ in syncController() }
         .onChange(of: theme.dark) { _, _ in syncController() }
         .onChange(of: pal) { _, next in controller.syncPalette(next) }
+    }
+
+    @ViewBuilder
+    private func curvePane(pal: PressureLabPalette) -> some View {
+        VStack(spacing: 0) {
+            // Top Header Bar (30px)
+            HStack(spacing: 6) {
+                Text(verbatim: props.titleCurve)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundColor(pal.textPrimary.swiftUIColor)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                Text(verbatim: PressureLabMath.format("γ %.2f", controller.gamma))
+                    .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                    .monospacedDigit()
+                    .foregroundColor(pal.textPrimary.swiftUIColor)
+                    .padding(.horizontal, 6)
+                    .frame(height: 20)
+                    .background(
+                        RoundedRectangle(cornerRadius: 2)
+                            .fill(pal.surfaceRaised.swiftUIColor)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 2)
+                            .strokeBorder(pal.controlBorder.swiftUIColor, lineWidth: 1)
+                    )
+                ResetLinearIconButton(palette: pal) {
+                    controller.setGammaInteractive(1.00, forceCommit: true)
+                }
+            }
+            .padding(.horizontal, 9)
+            .frame(height: 30)
+            .background(pal.surfacePanel.swiftUIColor)
+
+            Rectangle()
+                .fill(pal.controlBorder.swiftUIColor)
+                .frame(height: 1)
+
+            // Middle Curve Stage (200px; 30 + 1 + 200 + 1 + 34 = 266)
+            Group {
+                #if os(macOS)
+                MacPressureCurveRepresentable(controller: controller, palette: pal)
+                #elseif os(iOS)
+                IOSPressureCurveRepresentable(controller: controller, palette: pal)
+                #else
+                pal.surfaceCanvas.swiftUIColor
+                #endif
+            }
+            .frame(minWidth: 0, maxWidth: .infinity)
+            .frame(height: 200)
+
+            Rectangle()
+                .fill(pal.controlBorder.swiftUIColor)
+                .frame(height: 1)
+
+            // Bottom 4-Preset Bar (34px)
+            HStack(spacing: 0) {
+                presetCell(label: props.presetLight, gamma: 0.65, pal: pal)
+                Rectangle().fill(pal.controlBorder.swiftUIColor).frame(width: 1)
+                presetCell(label: props.presetLinear, gamma: 1.00, pal: pal)
+                Rectangle().fill(pal.controlBorder.swiftUIColor).frame(width: 1)
+                presetCell(label: props.presetHeavy, gamma: 1.55, pal: pal)
+                Rectangle().fill(pal.controlBorder.swiftUIColor).frame(width: 1)
+                presetCell(label: props.presetHard, gamma: 2.20, pal: pal)
+            }
+            .frame(height: 34)
+            .background(pal.surfacePanel.swiftUIColor)
+        }
+        .opacity(props.pressureEnabled ? 1.0 : 0.45)
+    }
+
+    @ViewBuilder
+    private func paperPane(pal: PressureLabPalette) -> some View {
+        VStack(spacing: 0) {
+            // Top Header Bar (30px)
+            HStack(spacing: 6) {
+                // 3-nib sharp segmented toggle
+                HStack(spacing: 0) {
+                    nibSegment(label: props.brushPencil, nib: .pencil, pal: pal)
+                    Rectangle().fill(pal.controlBorder.swiftUIColor).frame(width: 1)
+                    nibSegment(label: props.brushCel, nib: .cel, pal: pal)
+                    Rectangle().fill(pal.controlBorder.swiftUIColor).frame(width: 1)
+                    nibSegment(label: props.brushInk, nib: .ink, pal: pal)
+                }
+                .frame(height: 22)
+                .background(pal.surfaceCanvas.swiftUIColor)
+                .clipShape(RoundedRectangle(cornerRadius: 2))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 2)
+                        .strokeBorder(pal.controlBorder.swiftUIColor, lineWidth: 1)
+                )
+
+                Spacer(minLength: 4)
+
+                SharpChromeButton(label: props.btnRedraw, palette: pal) {
+                    controller.redrawStrokes()
+                }
+                SharpChromeButton(label: props.btnClear, palette: pal) {
+                    controller.clearStrokes()
+                }
+            }
+            .padding(.horizontal, 8)
+            .frame(height: 30)
+            .background(pal.surfacePanel.swiftUIColor)
+
+            Rectangle()
+                .fill(pal.controlBorder.swiftUIColor)
+                .frame(height: 1)
+
+            // Pure White Paper Drawing Area (200px)
+            Group {
+                #if os(macOS)
+                MacPressurePaperRepresentable(controller: controller)
+                #elseif os(iOS)
+                IOSPressurePaperRepresentable(controller: controller)
+                #else
+                Color.white
+                #endif
+            }
+            .frame(minWidth: 0, maxWidth: .infinity)
+            .frame(height: 200)
+
+            Rectangle()
+                .fill(pal.controlBorder.swiftUIColor)
+                .frame(height: 1)
+
+            // Bottom Dual-Track Micro-Meter & Tabular Telemetry Bar (34px)
+            HStack(spacing: 6) {
+                dualTrackMeter(raw: controller.telRaw, mapped: controller.telMapped, pal: pal)
+
+                HStack(spacing: 3) {
+                    Text(verbatim: props.lblRaw)
+                        .foregroundColor(pal.textSecondary.swiftUIColor)
+                    Text(verbatim: PressureLabMath.format("%.2f", controller.telRaw))
+                        .fontWeight(.semibold)
+                        .foregroundColor(pal.textPrimary.swiftUIColor)
+                    Text(verbatim: "→")
+                        .foregroundColor(pal.textMuted.swiftUIColor)
+                    Text(verbatim: props.lblMapped)
+                        .foregroundColor(pal.textSecondary.swiftUIColor)
+                    Text(verbatim: PressureLabMath.format("%.2f", controller.telMapped))
+                        .fontWeight(.semibold)
+                        .foregroundColor(pal.textPrimary.swiftUIColor)
+                }
+                .lineLimit(1)
+                .minimumScaleFactor(0.72)
+
+                Spacer(minLength: 2)
+
+                HStack(spacing: 3) {
+                    Text(verbatim: props.lblWidth)
+                        .foregroundColor(pal.textSecondary.swiftUIColor)
+                    Text(verbatim: PressureLabMath.format("%.1fpx", controller.telWidth))
+                        .fontWeight(.semibold)
+                        .foregroundColor(pal.textPrimary.swiftUIColor)
+                    Text(verbatim: "·")
+                        .foregroundColor(pal.textMuted.swiftUIColor)
+                    Text(verbatim: props.lblTilt)
+                        .foregroundColor(pal.textSecondary.swiftUIColor)
+                    Text(verbatim: PressureLabMath.format("%d°", Int(controller.telTiltDeg.rounded())))
+                        .fontWeight(.semibold)
+                        .foregroundColor(pal.textPrimary.swiftUIColor)
+                }
+                .lineLimit(1)
+                .minimumScaleFactor(0.72)
+            }
+            .font(.system(size: 10.5, design: .monospaced))
+            .monospacedDigit()
+            .padding(.horizontal, 8)
+            .frame(height: 34)
+            .background(pal.surfacePanel.swiftUIColor)
+        }
     }
 
     @ViewBuilder

@@ -12,6 +12,7 @@ use rayon::prelude::*;
 
 mod footprint;
 mod geometry;
+mod guide;
 mod hairline;
 mod profiles;
 mod shoulder;
@@ -91,9 +92,36 @@ impl Raster<'_> {
     }
 
     fn pixel<const TWO_COLORS: bool>(self, x: usize, y: usize) -> u32 {
+        self.estimate::<TWO_COLORS>(x, y, |a, b| self.at(x, y, a, b))
+    }
+
+    fn estimate<const TWO_COLORS: bool>(
+        self,
+        x: usize,
+        y: usize,
+        sample: impl Fn(i32, i32) -> u32,
+    ) -> u32 {
         let raw = self.pixels[y * self.width + x];
         let center = visible(raw);
-        let sample = |a, b| self.at(x, y, a, b);
+        let face = if !TWO_COLORS && self.paper == Some(0) && self.line_art < 0.5 {
+            paint_face(center, &sample)
+        } else {
+            None
+        };
+        let sample = |x, y| {
+            let c = sample(x, y);
+            if let Some(peer) = face {
+                if c != center && c != peer && c >> 24 == 255 {
+                    if channel_delta(c, center) <= 2 {
+                        return center;
+                    }
+                    if channel_delta(c, peer) <= 2 {
+                        return peer;
+                    }
+                }
+            }
+            c
+        };
         // Classify the immediate boundary, including a third flat colour at
         // a junction. Never smooth a gradient or textured patch.
         let mut other = [center; 2];
@@ -366,6 +394,31 @@ fn coverage(shape: &Features) -> [f32; 7] {
     affine(&b, &COVERAGE)
 }
 
+// A small amount of shading inside a cel fill is not a pre-existing AA
+// ramp across two faces. Require a distinct jump between opaque paints.
+// Keep the actual centre and an actual facing sample for reconstruction.
+fn paint_face(center: u32, sample: &impl Fn(i32, i32) -> u32) -> Option<u32> {
+    if center >> 24 != 255 {
+        return None;
+    }
+    let mut far = (0, center);
+    for j in -1..=1 {
+        for i in -1..=1 {
+            let c = sample(i, j);
+            if c >> 24 != 255 {
+                return None;
+            }
+            far = far.max((channel_delta(center, c), c));
+        }
+    }
+    (far.0 >= 24).then_some(far.1)
+}
+
+fn channel_delta(a: u32, b: u32) -> u32 {
+    let d = |k: u32| ((a >> k) & 255).abs_diff((b >> k) & 255);
+    d(0).max(d(8)).max(d(16))
+}
+
 fn vector(p: u32) -> [f32; 4] {
     let t = (p >> 24) as f32;
     [
@@ -438,11 +491,13 @@ pub struct EdgeSofteningPreview {
     original: Arc<Vec<u32>>,
     width: u32,
     height: u32,
+    overlays: Vec<Arc<Vec<u32>>>,
     contour: OnceLock<Option<Contour>>,
 }
 
 struct Contour {
     profile: profiles::Profile,
+    guide: guide::Guide,
     coverage: Vec<u32>,
     backdrop: Option<u32>,
 }
@@ -453,8 +508,17 @@ impl EdgeSofteningPreview {
             original,
             width,
             height,
+            overlays: Vec::new(),
             contour: OnceLock::new(),
         }
+    }
+
+    /// Supply the visible, independently occluding layers above a paint layer.
+    /// Only their alpha channels are read. Reconstruction remains lazy.
+    pub fn with_overlays(mut self, overlays: Vec<Arc<Vec<u32>>>) -> Self {
+        self.overlays = overlays;
+        self.contour = OnceLock::new();
+        self
     }
 
     pub fn matches(&self, original: &Arc<Vec<u32>>, width: u32, height: u32) -> bool {
@@ -470,12 +534,12 @@ impl EdgeSofteningPreview {
         let (w, h) = (w as usize, h as usize);
         let Some(c) = self
             .contour
-            .get_or_init(|| prepare(pixels, w, h, false).ok())
+            .get_or_init(|| prepare(pixels, w, h, false, &self.overlays).ok())
         else {
             return pixels.to_vec();
         };
         let mut out = c.coverage.clone();
-        footprint::sample(c.raster(pixels, w, h), &mut out, level.min(9));
+        footprint::sample(c.raster(pixels, w, h), &mut out, level.min(9), &c.guide);
         out
     }
 }
@@ -503,6 +567,7 @@ fn prepare(
     width: usize,
     height: usize,
     preview_only: bool,
+    overlays: &[Arc<Vec<u32>>],
 ) -> Result<Contour, Antialias> {
     let profile = profiles::analyze(pixels, width, height).ok_or(Antialias::Unchanged)?;
     // On opaque paper, keep alpha available for the footprint integration
@@ -512,15 +577,28 @@ fn prepare(
         .filter(|&p| p >> 24 == 255 && pixels.iter().all(|p| p >> 24 == 255));
     let mut contour = Contour {
         profile,
+        guide: guide::Guide::new(overlays, pixels, width, height),
         backdrop,
         coverage: Vec::new(),
     };
     let src = contour.raster(pixels, width, height);
     let profile = &contour.profile;
     let base = if profile.ink.is_some() {
-        render::<true>(src, preview_only, &profile.starts, profile.wide)
+        render::<true>(
+            src,
+            preview_only,
+            &profile.starts,
+            profile.wide,
+            &contour.guide,
+        )
     } else {
-        render::<false>(src, preview_only, &profile.starts, profile.wide)
+        render::<false>(
+            src,
+            preview_only,
+            &profile.starts,
+            profile.wide,
+            &contour.guide,
+        )
     };
     let Antialias::Rendered(out) = base else {
         return Err(base);
@@ -537,12 +615,12 @@ pub(super) fn apply(
     level: u32,
     preview_only: bool,
 ) -> Antialias {
-    let mut contour = match prepare(pixels, width, height, preview_only && level == 1) {
+    let mut contour = match prepare(pixels, width, height, preview_only && level == 1, &[]) {
         Ok(c) => c,
         Err(result) => return result,
     };
     let src = contour.raster(pixels, width, height);
-    footprint::sample(src, &mut contour.coverage, level);
+    footprint::sample(src, &mut contour.coverage, level, &contour.guide);
     if (level > 1 || src.backdrop.is_some()) && contour.coverage == pixels {
         return Antialias::Unchanged;
     }
@@ -558,6 +636,7 @@ fn render<const TWO_COLORS: bool>(
     preview_only: bool,
     starts: &[hairline::Start],
     wide: bool,
+    guide: &guide::Guide,
 ) -> Antialias {
     let Raster {
         pixels,
@@ -590,7 +669,9 @@ fn render<const TWO_COLORS: bool>(
             {
                 continue;
             }
-            *dst = src.pixel::<TWO_COLORS>(x, y);
+            if !guide.active(y * width + x) {
+                *dst = src.pixel::<TWO_COLORS>(x, y);
+            }
         }
     };
     #[cfg(not(target_family = "wasm"))]
@@ -607,6 +688,9 @@ fn render<const TWO_COLORS: bool>(
     if wide {
         wide::render(src, &mut out);
     }
+    // Reconstruct contacts last so a crossing hairline or wide-tip correction
+    // cannot reintroduce a sample from the far side of the upper stroke.
+    guide.reconstruct(src, &mut out);
     if out == pixels {
         Antialias::Unchanged
     } else {

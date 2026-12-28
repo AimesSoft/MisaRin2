@@ -2,7 +2,7 @@
 //! Only pairs touching an actual coverage correction participate. Each pair
 //! exchanges equal weights, conserving premultiplied colour and opacity
 //! before rounding, regardless of strength or processing order.
-use super::{composite, keep_hidden, visible, Raster};
+use super::{composite, guide::Guide, keep_hidden, visible, Raster};
 #[cfg(not(target_family = "wasm"))]
 use rayon::prelude::*;
 
@@ -46,6 +46,7 @@ fn sample_row(
     cache: &mut [Vec<u8>; 3],
     dst: &mut [u32],
     step: u32,
+    guide: &Guide,
 ) {
     let Raster {
         width,
@@ -100,6 +101,9 @@ fn sample_row(
                     if p == q || !changed && rows[r][xx] == pixels[j] {
                         continue;
                     }
+                    if guide.blocked(i, j, y * width + xx, yy * width + x) {
+                        continue;
+                    }
                     let cb = visible(pixels[j]);
                     let dx = (xx as isize - x as isize) as i32;
                     // Don't fill a one-pixel channel between two strokes.
@@ -130,7 +134,7 @@ fn sample_row(
     }
 }
 
-pub(super) fn sample(src: Raster<'_>, coverage: &mut [u32], level: u32) {
+pub(super) fn sample(src: Raster<'_>, coverage: &mut [u32], level: u32, guide: &Guide) {
     debug_assert!((1..=9).contains(&level));
     if level == 1 {
         // Zero additional footprint. Only opaque originals need compositing.
@@ -170,7 +174,15 @@ pub(super) fn sample(src: Raster<'_>, coverage: &mut [u32], level: u32) {
             let (dst, rest) = tail.split_at_mut(width);
             current.copy_from_slice(dst);
             let next = rest.get(..width).unwrap_or(below);
-            sample_row(src, y, [&prev, &current, next], &mut cache, dst, level - 1);
+            sample_row(
+                src,
+                y,
+                [&prev, &current, next],
+                &mut cache,
+                dst,
+                level - 1,
+                guide,
+            );
             std::mem::swap(&mut prev, &mut current);
             cache.rotate_left(1);
             cache[2].fill(0);

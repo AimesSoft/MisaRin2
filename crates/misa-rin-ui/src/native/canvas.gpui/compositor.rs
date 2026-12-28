@@ -961,11 +961,6 @@ pub(super) enum CanvasFrame {
     Gpu(GpuFrame),
 }
 
-struct GpuMipLevel {
-    rev: u64,
-    image: Arc<gpui::RenderImage>,
-}
-
 #[derive(Default)]
 struct GpuCanvasCache {
     width: u32,
@@ -976,19 +971,20 @@ struct GpuCanvasCache {
     /// Upper bound learned when the GPU atlas rejects an oversized texture;
     /// dimensions `>= rejected_max_dim` fall back directly to tiled CPU output.
     rejected_max_dim: Option<u32>,
-    /// Mip levels are built and uploaded lazily, one level at a time, and are
-    /// tagged with the source pixel revision they were built from. Editing
-    /// pixels therefore only rebuilds the currently visible level instead of
-    /// uploading the entire mip chain.
-    levels: Vec<Option<GpuMipLevel>>,
+    /// Mip levels are built and uploaded lazily, one level at a time, in a
+    /// zero-heap fixed array; each slot tracks the source pixel revision it
+    /// was built from so editing pixels only rebuilds the visible level.
+    levels: [Option<Arc<gpui::RenderImage>>; MAX_MIP_LEVEL + 1],
+    level_revs: [u64; MAX_MIP_LEVEL + 1],
 }
 
 impl GpuCanvasCache {
     fn clear_levels(&mut self, window: &mut gpui::Window) {
-        for old in self.levels.drain(..) {
-            if let Some(level) = old {
-                let _ = window.drop_image(level.image);
+        for (slot, rev) in self.levels.iter_mut().zip(self.level_revs.iter_mut()) {
+            if let Some(image) = slot.take() {
+                let _ = window.drop_image(image);
             }
+            *rev = 0;
         }
     }
 
@@ -997,15 +993,13 @@ impl GpuCanvasCache {
     }
 
     fn level_is_current(&self, source: &SourceCanvasCache, level: usize) -> bool {
-        self.matches_dims(source)
+        level < self.levels.len()
+            && self.matches_dims(source)
             && self.checked
             && self.checked_rev == source.last_pixel_rev
             && self.opaque
-            && self
-                .levels
-                .get(level)
-                .and_then(|slot| slot.as_ref())
-                .is_some_and(|slot| slot.rev == source.last_pixel_rev)
+            && self.levels[level].is_some()
+            && self.level_revs[level] == source.last_pixel_rev
     }
 }
 
@@ -1031,18 +1025,16 @@ fn viewport_base_key(source: &SourceCanvasCache, p: &CompositeParams) -> Viewpor
 }
 
 /// Keep using the already-warm CPU tile cache instead of switching to the GPU
-/// path when that would discard the tiles and force a full cache rebuild
-/// (e.g. right after a layer-drag frame updated a few CPU tiles).
-fn should_prefer_cpu(cache_valid: bool, dirty_pending: bool, gpu_level_ready: bool) -> bool {
-    cache_valid && (dirty_pending || !gpu_level_ready)
+/// path only while there is still a pending dirty update for the exact same
+/// view (e.g. incremental brush-stroke or live-filter tile updates). Once
+/// `dirty_pending` is false (such as after pen-up), allow switching back to the
+/// GPU path to lazily build the visible mip level instead of pinning idle/pan
+/// frames to CPU tiles indefinitely.
+fn should_prefer_cpu(cache_valid: bool, has_tiles: bool, dirty_pending: bool) -> bool {
+    cache_valid && has_tiles && dirty_pending
 }
 
-fn choose_gpu_mip_level(
-    tier: u8,
-    effective_scale: f64,
-    width: u32,
-    height: u32,
-) -> usize {
+fn choose_gpu_mip_level(tier: u8, effective_scale: f64, width: u32, height: u32) -> usize {
     if tier == 0 || width < 2 || height < 2 {
         return 0;
     }
@@ -1192,15 +1184,15 @@ impl ViewportCompositor {
             .gpu
             .rejected_max_dim
             .is_none_or(|limit| max_dim < limit);
-        let viewport_key =
-            large_enough.then(|| viewport_base_key(source, p));
-        // When warm CPU tiles already exist for the exact same view (e.g.
-        // pointer-up right after a brush stroke or live filter preview at fixed
-        // zoom), incrementally update only the dirty tiles instead of scanning
-        // and uploading the full canvas only to drop the warm CPU tile cache.
-        let keep_warm_cpu_tiles = dirty.is_some()
-            && !self.tiles.is_empty()
-            && viewport_key.as_ref() == self.base_key.as_ref();
+        let viewport_key = large_enough.then(|| viewport_base_key(source, p));
+        let cpu_cache_valid = viewport_key.as_ref() == self.base_key.as_ref();
+        // When warm CPU tiles already exist for the exact same view and there is
+        // still a pending dirty update (e.g. pointer-up final dirty rect right
+        // after a brush stroke or live filter preview at fixed zoom), update
+        // only the dirty CPU tiles incrementally. Once dirty is cleared and
+        // active drawing has ended (`allow_gpu == true`), switch back to GPU.
+        let keep_warm_cpu_tiles =
+            should_prefer_cpu(cpu_cache_valid, !self.tiles.is_empty(), dirty.is_some());
         let gpu_eligible = allow_gpu
             && !keep_warm_cpu_tiles
             && under_rejected_limit
@@ -1226,18 +1218,15 @@ impl ViewportCompositor {
                 p.rotation_deg,
             );
             let level = choose_gpu_mip_level(tier, effective_scale, source.width, source.height);
-            let cpu_cache_valid = viewport_key.as_ref() == self.base_key.as_ref();
-            let gpu_level_ready = self.gpu.level_is_current(source, level);
-            if !should_prefer_cpu(cpu_cache_valid, dirty.is_some(), gpu_level_ready) {
-                if let Some(frame) = self.ensure_gpu_frame(source, p, tier, level, window) {
-                    if dirty.is_some() {
-                        // Source pixels changed while the CPU tile cache was
-                        // bypassed; force a full rebuild if it is used again.
-                        self.base_key = None;
-                        self.drop_all_tiles(window);
-                    }
-                    return CanvasFrame::Gpu(frame);
+            if let Some(frame) = self.ensure_gpu_frame(source, p, tier, level, window) {
+                if dirty.is_some() || !cpu_cache_valid {
+                    // Source pixels or viewport changed while the CPU tile cache
+                    // was bypassed; drop stale tiles so they are rebuilt cleanly
+                    // if CPU compositing is needed again.
+                    self.base_key = None;
+                    self.drop_all_tiles(window);
                 }
+                return CanvasFrame::Gpu(frame);
             }
         }
         CanvasFrame::Cpu(self.ensure_tiles_with_dirty(source, p, window, dirty))
@@ -1282,6 +1271,9 @@ impl ViewportCompositor {
         if !self.gpu.opaque {
             return None;
         }
+        if level >= self.gpu.levels.len() {
+            return None;
+        }
         if !self.gpu.level_is_current(source, level) {
             let built = if level == 0 {
                 Some((source.width, source.height, source.bgra_premul.clone()))
@@ -1296,18 +1288,15 @@ impl ViewportCompositor {
                 return None;
             };
             let Some(image) = bern_gpui::bgra_render_image(w, h, bytes) else {
-                self.gpu.opaque = false;
-                self.gpu.clear_levels(window);
+                self.mark_gpu_upload_failed(w.max(h), window);
                 return None;
             };
-            if self.gpu.levels.len() <= level {
-                self.gpu.levels.resize_with(level + 1, || None);
+            if let Some(old) = self.gpu.levels[level].replace(image) {
+                let _ = window.drop_image(old);
             }
-            if let Some(old) = self.gpu.levels[level].replace(GpuMipLevel { rev, image }) {
-                let _ = window.drop_image(old.image);
-            }
+            self.gpu.level_revs[level] = rev;
         }
-        let image = self.gpu.levels.get(level)?.as_ref()?.image.clone();
+        let image = self.gpu.levels[level].as_ref()?.clone();
         let nearest = tier == 0;
         let z = p.zoom.max(0.05);
         let w = p.canvas_w as f64 * z;
@@ -2779,17 +2768,18 @@ mod tests {
     }
 
     #[test]
-    fn cpu_cache_is_preferred_over_rebuilding_gpu_cache() {
-        // A warm CPU cache stays authoritative while dirty updates are applied
-        // or when the visible GPU mip level is stale.
-        assert!(should_prefer_cpu(true, true, false));
+    fn cpu_cache_is_preferred_only_while_dirty_updates_hit_warm_tiles() {
+        // Warm CPU tiles matching the current view keep incremental updates
+        // while a dirty region is pending.
         assert!(should_prefer_cpu(true, true, true));
-        assert!(should_prefer_cpu(true, false, false));
-        // When the GPU level is already current, no work is needed there.
+        // Once pen-up clears dirty (`dirty_pending == false`), allow switching
+        // back to GPU even if CPU tiles are still warm.
+        assert!(!should_prefer_cpu(true, true, false));
+        // Empty tile cache or mismatched viewport never blocks the GPU path.
         assert!(!should_prefer_cpu(true, false, true));
-        // A cold CPU cache never blocks the GPU path.
-        assert!(!should_prefer_cpu(false, true, false));
-        assert!(!should_prefer_cpu(false, false, true));
+        assert!(!should_prefer_cpu(true, false, false));
+        assert!(!should_prefer_cpu(false, true, true));
+        assert!(!should_prefer_cpu(false, false, false));
     }
 
     #[test]

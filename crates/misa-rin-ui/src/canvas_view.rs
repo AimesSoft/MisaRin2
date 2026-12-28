@@ -2,10 +2,12 @@
 //! conditional canvas overlays (free transform bar, real-time filter bar,
 //! manga text overlay bar, performance telemetry HUD, quick brush wheel).
 
+use crate::color_range_panel::{color_range_floating_panel, color_range_floating_panel_props};
 use crate::dialogs::{filter_params_controls, filter_params_controls_props};
 use crate::plugin_ui::{plugin_floating_cards_overlay, plugin_floating_cards_overlay_props};
 use crate::scene3d_ui::{scene3d_overlay_bar, scene3d_overlay_bar_props};
 use crate::state::StudioDraft;
+use crate::touch_canvas_bar::{touch_canvas_action_bar, touch_canvas_action_bar_props};
 use bern::prelude::*;
 use misa_rin_protocol::misarin::{self, CanvasTool, DialogKind, FilterKind};
 
@@ -229,8 +231,14 @@ pub fn canvas_stage(app: misarin::Client, #[session] draft: StudioDraft) -> impl
                     filter_floating_panel(app: app)
                 }
 
+                // 3.2 Non-modal Color Range Selection Floating Panel (live canvas eyedropper + preview)
+                Watch(value: app.color_range_session.active) => draft.color_range_panel_collapsed.set(false)
+                if app.color_range_session.active {
+                    color_range_floating_panel(app: app)
+                }
+
                 // 3.5 Generic 3D Layer contextual launcher strip & collapsible inspector
-                if app.active_scene3d.active && !app.free_transform.active && !app.filter_session.active {
+                if app.active_scene3d.active && !app.free_transform.active && !app.filter_session.active && !app.color_range_session.active {
                     scene3d_overlay_bar(app: app)
                 }
 
@@ -245,6 +253,9 @@ pub fn canvas_stage(app: misarin::Client, #[session] draft: StudioDraft) -> impl
                 }
             }
 
+            // 5.5 Touch-mode top-left floating quick-action bar (keyboard-dependent desktop ops)
+            touch_canvas_action_bar(app: app)
+
             // 6. Touch/mobile/Web fallback: canvas-embedded draggable external plugin floating cards
             // (Desktop platforms host floating cards in multi-instance borderless OS utility windows,
             // even on desktops with pen tablets or touchscreens where `window.touch` is true.)
@@ -258,20 +269,23 @@ pub fn canvas_stage(app: misarin::Client, #[session] draft: StudioDraft) -> impl
     }
 }
 
-/// Fixed-geometry performance reading strip.
+/// Performance reading strip with locale-adaptive labels and fixed-width
+/// monospace value slots.
 ///
-/// Each readout occupies a fixed-width cell and right-aligns its value inside
-/// a fixed-width monospace slot, so changing digits or dash placeholders never
-/// resize the panel border or shift neighboring labels.
+/// Labels size naturally to their localized text so no language truncates,
+/// while each readout value right-aligns inside a fixed-width monospace slot
+/// so changing digits never jitter neighboring segments. Platform-optional
+/// segments (`presented_fps`, `display_refresh_hz`) are hidden when unavailable
+/// to keep the strip compact on non-reporting backends and narrow screens.
 #[component]
 pub fn performance_hud(app: misarin::Client) -> impl View {
     ui! {
         if app.perf.fps > 0.0 {
             Row(gap: 0, align: top) {
                 Spacer
-                Stack(variant: hud_panel, width: 688, height: 28) {
-                    Row(gap: 6, padding_x: 8, padding_y: 0, height: 28, align: center) {
-                        Row(width: 104, gap: 4, align: center) {
+                Stack(variant: hud_panel, height: 28) {
+                    Row(gap: 10, padding_x: 10, padding_y: 0, height: 28, align: center) {
+                        Row(gap: 4, align: center) {
                             Text(
                                 content: tr! {
                                     "zh-Hans" => "渲染",
@@ -284,45 +298,49 @@ pub fn performance_hud(app: misarin::Client) -> impl View {
                                 emphasis: secondary,
                                 lines: 1,
                             )
-                            Stack(width: 60, align: trailing) {
+                            Stack(width: 76, align: trailing) {
                                 Text(content: app.perf.render_fps_label, style: code, lines: 1)
                             }
                         }
-                        Row(width: 110, gap: 4, align: center) {
-                            Text(
-                                content: tr! {
-                                    "zh-Hans" => "呈现",
-                                    "zh-Hant" => "呈現",
-                                    "en" => "Present",
-                                    "ja" => "表示",
-                                    "ko" => "표시"
-                                },
-                                style: code,
-                                emphasis: secondary,
-                                lines: 1,
-                            )
-                            Stack(width: 60, align: trailing) {
-                                Text(content: app.perf.presented_fps_label, style: code, lines: 1)
+                        if app.perf.presented_fps > 0.0 {
+                            Row(gap: 4, align: center) {
+                                Text(
+                                    content: tr! {
+                                        "zh-Hans" => "呈现",
+                                        "zh-Hant" => "呈現",
+                                        "en" => "Present",
+                                        "ja" => "表示",
+                                        "ko" => "표시"
+                                    },
+                                    style: code,
+                                    emphasis: secondary,
+                                    lines: 1,
+                                )
+                                Stack(width: 76, align: trailing) {
+                                    Text(content: app.perf.presented_fps_label, style: code, lines: 1)
+                                }
                             }
                         }
-                        Row(width: 102, gap: 4, align: center) {
-                            Text(
-                                content: tr! {
-                                    "zh-Hans" => "屏幕",
-                                    "zh-Hant" => "螢幕",
-                                    "en" => "Display",
-                                    "ja" => "画面",
-                                    "ko" => "화면"
-                                },
-                                style: code,
-                                emphasis: secondary,
-                                lines: 1,
-                            )
-                            Stack(width: 56, align: trailing) {
-                                Text(content: app.perf.display_refresh_label, style: code, lines: 1)
+                        if app.perf.display_refresh_hz > 0.0 {
+                            Row(gap: 4, align: center) {
+                                Text(
+                                    content: tr! {
+                                        "zh-Hans" => "屏幕",
+                                        "zh-Hant" => "螢幕",
+                                        "en" => "Display",
+                                        "ja" => "画面",
+                                        "ko" => "화면"
+                                    },
+                                    style: code,
+                                    emphasis: secondary,
+                                    lines: 1,
+                                )
+                                Stack(width: 58, align: trailing) {
+                                    Text(content: app.perf.display_refresh_label, style: code, lines: 1)
+                                }
                             }
                         }
-                        Row(width: 104, gap: 4, align: center) {
+                        Row(gap: 4, align: center) {
                             Text(
                                 content: tr! {
                                     "zh-Hans" => "整机 CPU",
@@ -335,11 +353,11 @@ pub fn performance_hud(app: misarin::Client) -> impl View {
                                 emphasis: secondary,
                                 lines: 1,
                             )
-                            Stack(width: 44, align: trailing) {
+                            Stack(width: 56, align: trailing) {
                                 Text(content: app.perf.cpu_machine_percent_label, style: code, lines: 1)
                             }
                         }
-                        Row(width: 112, gap: 4, align: center) {
+                        Row(gap: 4, align: center) {
                             Text(
                                 content: tr! {
                                     "zh-Hans" => "延迟",
@@ -352,11 +370,11 @@ pub fn performance_hud(app: misarin::Client) -> impl View {
                                 emphasis: secondary,
                                 lines: 1,
                             )
-                            Stack(width: 60, align: trailing) {
+                            Stack(width: 74, align: trailing) {
                                 Text(content: app.perf.stroke_latency_label, style: code, lines: 1)
                             }
                         }
-                        Row(width: 76, gap: 4, align: center) {
+                        Row(gap: 4, align: center) {
                             Text(
                                 content: tr! {
                                     "zh-Hans" => "Rev",
@@ -369,7 +387,7 @@ pub fn performance_hud(app: misarin::Client) -> impl View {
                                 emphasis: secondary,
                                 lines: 1,
                             )
-                            Stack(width: 48, align: trailing) {
+                            Stack(width: 52, align: trailing) {
                                 Text(
                                     content: tr! {
                                         "zh-Hans" => "{rev}",
@@ -491,9 +509,15 @@ pub fn filter_floating_panel(app: misarin::Client, #[session] draft: StudioDraft
                                 Button(
                                     id: filter_hud_reset,
                                     label: tr! { "zh-Hans" => "复位", "zh-Hant" => "重設", "en" => "Reset", "ja" => "リセット", "ko" => "초기화" },
-                                    height: 22,
+                                    height: 24,
                                     variant: sharp_btn,
-                                ) => app.begin_filter(app.filter_session.kind)
+                                ) {
+                                    Text(
+                                        content: tr! { "zh-Hans" => "复位", "zh-Hant" => "重設", "en" => "Reset", "ja" => "リセット", "ko" => "초기화" },
+                                        font_size: 12,
+                                        lines: 1,
+                                    )
+                                } => app.begin_filter(app.filter_session.kind)
                             }
                         }
                         Tooltip(
@@ -516,10 +540,16 @@ pub fn filter_floating_panel(app: misarin::Client, #[session] draft: StudioDraft
                             Button(
                                 id: filter_hud_cancel,
                                 label: tr! { "zh-Hans" => "取消", "zh-Hant" => "取消", "en" => "Cancel", "ja" => "キャンセル", "ko" => "취소" },
-                                height: 22,
+                                height: 24,
                                 role: cancel,
                                 variant: sharp_btn,
-                            ) => app.cancel_filter()
+                            ) {
+                                Text(
+                                    content: tr! { "zh-Hans" => "取消", "zh-Hant" => "取消", "en" => "Cancel", "ja" => "キャンセル", "ko" => "취소" },
+                                    font_size: 12,
+                                    lines: 1,
+                                )
+                            } => app.cancel_filter()
                         }
                         Tooltip(
                             content: tr! {
@@ -540,10 +570,15 @@ pub fn filter_floating_panel(app: misarin::Client, #[session] draft: StudioDraft
                             Button(
                                 id: filter_hud_apply,
                                 label: tr! { "zh-Hans" => "应用", "zh-Hant" => "套用", "en" => "Apply", "ja" => "適用", "ko" => "적용" },
-                                height: 22,
-                                prominence: prominent,
+                                height: 24,
                                 variant: sharp_primary,
-                            ) => app.commit_filter()
+                            ) {
+                                Text(
+                                    content: tr! { "zh-Hans" => "应用", "zh-Hant" => "套用", "en" => "Apply", "ja" => "適用", "ko" => "적용" },
+                                    font_size: 12,
+                                    lines: 1,
+                                )
+                            } => app.commit_filter()
                         }
                     }
 
@@ -993,7 +1028,19 @@ pub fn text_tool_overlay_bar(app: misarin::Client) -> impl View {
                             },
                             height: 24,
                             variant: view_toggle_active,
-                        ) => app.toggle_text_box_mode()
+                        ) {
+                            Text(
+                                content: tr! {
+                                    "zh-Hans" => "区域框",
+                                    "zh-Hant" => "區域框",
+                                    "en" => "Area",
+                                    "ja" => "エリア",
+                                    "ko" => "영역"
+                                },
+                                font_size: 12,
+                                lines: 1,
+                            )
+                        } => app.toggle_text_box_mode()
                     }
                 } else {
                     Tooltip(
@@ -1023,7 +1070,19 @@ pub fn text_tool_overlay_bar(app: misarin::Client) -> impl View {
                             },
                             height: 24,
                             variant: sharp_btn,
-                        ) => app.toggle_text_box_mode()
+                        ) {
+                            Text(
+                                content: tr! {
+                                    "zh-Hans" => "点文字",
+                                    "zh-Hant" => "點文字",
+                                    "en" => "Point",
+                                    "ja" => "ポイント",
+                                    "ko" => "포인트"
+                                },
+                                font_size: 12,
+                                lines: 1,
+                            )
+                        } => app.toggle_text_box_mode()
                     }
                 }
                 if let Some(tid) = app.text_tool.editing_layer_id {
@@ -1054,7 +1113,19 @@ pub fn text_tool_overlay_bar(app: misarin::Client) -> impl View {
                             },
                             height: 24,
                             variant: sharp_btn,
-                        ) => app.rasterize_text_layer(tid)
+                        ) {
+                            Text(
+                                content: tr! {
+                                    "zh-Hans" => "栅格化",
+                                    "zh-Hant" => "柵格化",
+                                    "en" => "Rasterize",
+                                    "ja" => "ラスタライズ",
+                                    "ko" => "래스터화"
+                                },
+                                font_size: 12,
+                                lines: 1,
+                            )
+                        } => app.rasterize_text_layer(tid)
                     }
                 }
                 Divider
@@ -1087,7 +1158,19 @@ pub fn text_tool_overlay_bar(app: misarin::Client) -> impl View {
                         height: 24,
                         role: cancel,
                         variant: sharp_btn,
-                    ) => app.cancel_text_session()
+                    ) {
+                        Text(
+                            content: tr! {
+                                "zh-Hans" => "取消",
+                                "zh-Hant" => "取消",
+                                "en" => "Cancel",
+                                "ja" => "キャンセル",
+                                "ko" => "취소"
+                            },
+                            font_size: 12,
+                            lines: 1,
+                        )
+                    } => app.cancel_text_session()
                 }
                 Tooltip(
                     content: tr! {
@@ -1116,9 +1199,20 @@ pub fn text_tool_overlay_bar(app: misarin::Client) -> impl View {
                             "ko" => "확인"
                         },
                         height: 24,
-                        prominence: prominent,
                         variant: sharp_primary,
-                    ) => app.commit_text_session()
+                    ) {
+                        Text(
+                            content: tr! {
+                                "zh-Hans" => "确定",
+                                "zh-Hant" => "確定",
+                                "en" => "Done",
+                                "ja" => "確定",
+                                "ko" => "확인"
+                            },
+                            font_size: 12,
+                            lines: 1,
+                        )
+                    } => app.commit_text_session()
                 }
             }
         }

@@ -419,12 +419,14 @@ pub(crate) fn cpu_cores_from_percent_x10(percent_x10: u32) -> f64 {
     f64::from(percent_x10) / 1000.0
 }
 
-/// Returns the number of online logical CPUs in the machine.
+/// Returns the number of online logical CPUs in the machine (or container
+/// cgroup quota/cpuset limit on Linux).
 ///
-/// Deliberately ignores affinity masks so the HUD's normalized machine
-/// percentage means the same thing on every thread configuration. Falls back
-/// to `available_parallelism` when the platform cannot report online CPUs.
-#[cfg(all(unix, not(target_family = "wasm")))]
+/// Deliberately ignores per-thread affinity masks so the HUD's normalized
+/// machine percentage means the same thing on every thread configuration.
+/// Falls back to `available_parallelism` when the platform cannot report
+/// online CPUs.
+#[cfg(any(target_os = "linux", test))]
 fn parse_cpu_list_cpus(list: &str) -> Option<u32> {
     let mut total: u32 = 0;
     for part in list.trim().split(',') {
@@ -446,47 +448,248 @@ fn parse_cpu_list_cpus(list: &str) -> Option<u32> {
     (total > 0).then_some(total)
 }
 
-#[cfg(all(unix, not(target_family = "wasm")))]
-fn cgroup_logical_cpu_count() -> Option<u32> {
-    for path in [
-        "/sys/fs/cgroup/cpuset.cpus.effective",
-        "/sys/fs/cgroup/cpuset/cpuset.effective_cpus",
-        "/sys/fs/cgroup/cpuset/cpuset.cpus",
-    ] {
-        let Ok(text) = std::fs::read_to_string(path) else {
+#[cfg(any(target_os = "linux", test))]
+#[derive(Debug, Default, PartialEq, Eq)]
+struct CgroupPaths {
+    unified: Option<String>,
+    cpuset_v1: Option<String>,
+    cpu_v1: Option<String>,
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn normalize_cgroup_rel_path(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_start_matches('/');
+    if trimmed.is_empty() {
+        return Some(String::new());
+    }
+    if trimmed
+        .split('/')
+        .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+    {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn parse_proc_self_cgroup(content: &str) -> CgroupPaths {
+    let mut paths = CgroupPaths::default();
+    for line in content.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let mut fields = line.splitn(3, ':');
+        let (Some(hierarchy), Some(controllers), Some(path)) =
+            (fields.next(), fields.next(), fields.next())
+        else {
             continue;
         };
-        if let Some(count) = parse_cpu_list_cpus(&text) {
-            return Some(count);
+        let Some(rel) = normalize_cgroup_rel_path(path) else {
+            continue;
+        };
+        if hierarchy == "0" && controllers.is_empty() {
+            paths.unified = Some(rel);
+            continue;
+        }
+        for controller in controllers.split(',') {
+            match controller.trim() {
+                "cpuset" => paths.cpuset_v1 = Some(rel.clone()),
+                "cpu" => paths.cpu_v1 = Some(rel.clone()),
+                _ => {}
+            }
         }
     }
-    None
+    paths
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn parse_cgroup_v2_cpu_max(content: &str) -> Option<u32> {
+    let mut parts = content.split_whitespace();
+    let quota_str = parts.next()?;
+    if quota_str == "max" {
+        return None;
+    }
+    let period_str = parts.next()?;
+    let quota: u64 = quota_str.parse().ok()?;
+    let period: u64 = period_str.parse().ok()?;
+    if quota == 0 || period == 0 {
+        return None;
+    }
+    Some(quota.div_ceil(period).clamp(1, u64::from(u32::MAX)) as u32)
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn parse_cgroup_v1_cpu_quota(quota_content: &str, period_content: &str) -> Option<u32> {
+    let quota: i64 = quota_content.trim().parse().ok()?;
+    let period: i64 = period_content.trim().parse().ok()?;
+    if quota <= 0 || period <= 0 {
+        return None;
+    }
+    let quota = quota as u64;
+    let period = period as u64;
+    Some(quota.div_ceil(period).clamp(1, u64::from(u32::MAX)) as u32)
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn combine_cgroup_cpu_limits(cpuset: Option<u32>, quota: Option<u32>) -> Option<u32> {
+    match (cpuset.filter(|&v| v > 0), quota.filter(|&v| v > 0)) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn cgroup_ancestor_dirs(root: &str, rel: &str) -> Vec<std::path::PathBuf> {
+    use std::path::PathBuf;
+    let root_path = PathBuf::from(root);
+    let mut dirs = Vec::new();
+    if !rel.is_empty() {
+        let mut current = root_path.join(rel);
+        loop {
+            dirs.push(current.clone());
+            if current == root_path {
+                break;
+            }
+            let Some(parent) = current.parent() else {
+                break;
+            };
+            current = parent.to_path_buf();
+            if !current.starts_with(&root_path) {
+                break;
+            }
+        }
+    } else {
+        dirs.push(root_path);
+    }
+    dirs
+}
+
+#[cfg(target_os = "linux")]
+fn cgroup_logical_cpu_count() -> Option<u32> {
+    let paths = std::fs::read_to_string("/proc/self/cgroup")
+        .map(|text| parse_proc_self_cgroup(&text))
+        .unwrap_or_default();
+
+    let mut cpuset_limit: Option<u32> = None;
+    if let Some(rel) = paths.unified.as_deref() {
+        for dir in cgroup_ancestor_dirs("/sys/fs/cgroup", rel) {
+            for name in ["cpuset.cpus.effective", "cpuset.cpus"] {
+                if let Ok(text) = std::fs::read_to_string(dir.join(name)) {
+                    if let Some(count) = parse_cpu_list_cpus(&text) {
+                        cpuset_limit = Some(count);
+                        break;
+                    }
+                }
+            }
+            if cpuset_limit.is_some() {
+                break;
+            }
+        }
+    }
+    if cpuset_limit.is_none() {
+        let v1_rel = paths.cpuset_v1.as_deref().unwrap_or("");
+        for dir in cgroup_ancestor_dirs("/sys/fs/cgroup/cpuset", v1_rel) {
+            for name in ["cpuset.effective_cpus", "cpuset.cpus"] {
+                if let Ok(text) = std::fs::read_to_string(dir.join(name)) {
+                    if let Some(count) = parse_cpu_list_cpus(&text) {
+                        cpuset_limit = Some(count);
+                        break;
+                    }
+                }
+            }
+            if cpuset_limit.is_some() {
+                break;
+            }
+        }
+    }
+    if cpuset_limit.is_none() {
+        for path in [
+            "/sys/fs/cgroup/cpuset.cpus.effective",
+            "/sys/fs/cgroup/cpuset.cpus",
+            "/sys/fs/cgroup/cpuset/cpuset.effective_cpus",
+            "/sys/fs/cgroup/cpuset/cpuset.cpus",
+        ] {
+            if let Ok(text) = std::fs::read_to_string(path) {
+                if let Some(count) = parse_cpu_list_cpus(&text) {
+                    cpuset_limit = Some(count);
+                    break;
+                }
+            }
+        }
+    }
+
+    let mut quota_limit: Option<u32> = None;
+    if let Some(rel) = paths.unified.as_deref() {
+        for dir in cgroup_ancestor_dirs("/sys/fs/cgroup", rel) {
+            if let Ok(text) = std::fs::read_to_string(dir.join("cpu.max")) {
+                if let Some(limit) = parse_cgroup_v2_cpu_max(&text) {
+                    quota_limit = Some(quota_limit.map_or(limit, |prev| prev.min(limit)));
+                }
+            }
+        }
+    }
+    if quota_limit.is_none() {
+        let v1_rel = paths.cpu_v1.as_deref().unwrap_or("");
+        for root in ["/sys/fs/cgroup/cpu", "/sys/fs/cgroup/cpu,cpuacct"] {
+            for dir in cgroup_ancestor_dirs(root, v1_rel) {
+                let (Ok(quota_text), Ok(period_text)) = (
+                    std::fs::read_to_string(dir.join("cpu.cfs_quota_us")),
+                    std::fs::read_to_string(dir.join("cpu.cfs_period_us")),
+                ) else {
+                    continue;
+                };
+                if let Some(limit) = parse_cgroup_v1_cpu_quota(&quota_text, &period_text) {
+                    quota_limit = Some(quota_limit.map_or(limit, |prev| prev.min(limit)));
+                }
+            }
+            if quota_limit.is_some() {
+                break;
+            }
+        }
+    }
+    if quota_limit.is_none() {
+        if let Ok(text) = std::fs::read_to_string("/sys/fs/cgroup/cpu.max") {
+            quota_limit = parse_cgroup_v2_cpu_max(&text);
+        }
+    }
+
+    combine_cgroup_cpu_limits(cpuset_limit, quota_limit)
 }
 
 pub(crate) fn logical_cpu_count() -> u32 {
-    use std::sync::OnceLock;
-    static COUNT: OnceLock<u32> = OnceLock::new();
-    *COUNT.get_or_init(|| {
-        #[cfg(target_family = "wasm")]
-        {
-            1
-        }
-        #[cfg(all(unix, not(target_family = "wasm")))]
-        {
+    #[cfg(target_family = "wasm")]
+    {
+        1
+    }
+    #[cfg(not(target_family = "wasm"))]
+    {
+        use std::sync::OnceLock;
+        static COUNT: OnceLock<u32> = OnceLock::new();
+        *COUNT.get_or_init(|| {
+            #[cfg(unix)]
+            let host_online: Option<u32> = {
+                // SAFETY: sysconf has no pointer arguments or memory-safety preconditions.
+                let online = unsafe { libc::sysconf(libc::_SC_NPROCESSORS_ONLN) };
+                (online > 0).then(|| u32::try_from(online).unwrap_or(u32::MAX).max(1))
+            };
+            #[cfg(target_os = "linux")]
             if let Some(cgroup_count) = cgroup_logical_cpu_count() {
-                return cgroup_count.max(1);
+                let bounded = host_online.map_or(cgroup_count, |online| cgroup_count.min(online));
+                return bounded.max(1);
             }
-            // SAFETY: sysconf has no pointer arguments or memory-safety preconditions.
-            let online = unsafe { libc::sysconf(libc::_SC_NPROCESSORS_ONLN) };
-            if online > 0 {
-                return u32::try_from(online).unwrap_or(u32::MAX).max(1);
+            #[cfg(unix)]
+            if let Some(online) = host_online {
+                return online;
             }
-        }
-        std::thread::available_parallelism()
-            .map(|n| n.get().min(u32::MAX as usize) as u32)
-            .unwrap_or(1)
-            .max(1)
-    })
+            std::thread::available_parallelism()
+                .map(|n| n.get().min(u32::MAX as usize) as u32)
+                .unwrap_or(1)
+                .max(1)
+        })
+    }
 }
 
 /// Normalizes process CPU cores against the machine's online logical CPUs.
@@ -540,12 +743,64 @@ mod portability_tests {
         assert!(logical_cpu_count() >= 1);
     }
 
-    #[cfg(all(unix, not(target_family = "wasm")))]
     #[test]
     fn cgroup_cpu_list_parses_ranges_and_lists() {
         assert_eq!(parse_cpu_list_cpus("0-3,8,10-11"), Some(7));
         assert_eq!(parse_cpu_list_cpus(" 4 "), Some(1));
         assert_eq!(parse_cpu_list_cpus("3-1"), None);
         assert_eq!(parse_cpu_list_cpus(""), None);
+    }
+
+    #[test]
+    fn cgroup_proc_self_and_quota_parsers_handle_v2_v1_and_limits() {
+        let proc_v2 = "0::/user.slice/user-1000.slice/session-2.scope\n";
+        assert_eq!(
+            parse_proc_self_cgroup(proc_v2),
+            CgroupPaths {
+                unified: Some("user.slice/user-1000.slice/session-2.scope".into()),
+                cpuset_v1: None,
+                cpu_v1: None,
+            }
+        );
+
+        let proc_v1 = "\
+12:cpuset:/kubepods/burstable/pod123
+4:cpu,cpuacct:/kubepods/burstable/pod123
+0::/
+";
+        assert_eq!(
+            parse_proc_self_cgroup(proc_v1),
+            CgroupPaths {
+                unified: Some(String::new()),
+                cpuset_v1: Some("kubepods/burstable/pod123".into()),
+                cpu_v1: Some("kubepods/burstable/pod123".into()),
+            }
+        );
+
+        // Path traversal segments must be ignored safely.
+        assert_eq!(parse_proc_self_cgroup("0::/../escape\n").unified, None);
+
+        // cgroup v2 cpu.max
+        assert_eq!(parse_cgroup_v2_cpu_max("max 100000\n"), None);
+        assert_eq!(parse_cgroup_v2_cpu_max("200000 100000\n"), Some(2));
+        assert_eq!(parse_cgroup_v2_cpu_max("150000 100000\n"), Some(2));
+        assert_eq!(parse_cgroup_v2_cpu_max("50000 100000\n"), Some(1));
+        assert_eq!(parse_cgroup_v2_cpu_max("0 100000"), None);
+        assert_eq!(parse_cgroup_v2_cpu_max("100000 0"), None);
+
+        // cgroup v1 cfs quota / period
+        assert_eq!(parse_cgroup_v1_cpu_quota("-1\n", "100000\n"), None);
+        assert_eq!(parse_cgroup_v1_cpu_quota("400000\n", "100000\n"), Some(4));
+        assert_eq!(parse_cgroup_v1_cpu_quota("50000\n", "100000\n"), Some(1));
+        assert_eq!(parse_cgroup_v1_cpu_quota("0", "100000"), None);
+        assert_eq!(parse_cgroup_v1_cpu_quota("100000", "0"), None);
+
+        // Combining cpuset and quota picks the smaller positive bound.
+        assert_eq!(combine_cgroup_cpu_limits(Some(8), Some(2)), Some(2));
+        assert_eq!(combine_cgroup_cpu_limits(Some(2), Some(8)), Some(2));
+        assert_eq!(combine_cgroup_cpu_limits(Some(4), None), Some(4));
+        assert_eq!(combine_cgroup_cpu_limits(None, Some(3)), Some(3));
+        assert_eq!(combine_cgroup_cpu_limits(Some(0), Some(3)), Some(3));
+        assert_eq!(combine_cgroup_cpu_limits(None, None), None);
     }
 }

@@ -12,7 +12,7 @@ use misa_rin_protocol::misarin::{self, DialogKind, TimelapseLayerHudPosition};
 #[component]
 pub fn timelapse_modal(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
     ui! {
-        Modal(width: 960, height: 636, cover: compact) {
+        Modal(width: 960, height: 636) {
             Stack(variant: modal_surface, width: 960, height: 636) {
                 // Dedicated ~30fps playback clock driven only while the modal is open and playing
                 Timer(
@@ -577,6 +577,20 @@ pub fn timelapse_modal(app: misarin::Client, #[session] draft: StudioDraft) -> i
                             role: cancel,
                             variant: sharp_btn,
                         ) => app.close_dialog()
+                        if app.features.photos_export {
+                            Button(
+                                id: tl_export_photos,
+                                label: tr! {
+                                    "zh-Hans" => "保存到相册",
+                                    "zh-Hant" => "儲存至相簿",
+                                    "en" => "Save to Photos",
+                                    "ja" => "写真に保存",
+                                    "ko" => "사진에 저장"
+                                },
+                                variant: sharp_btn,
+                                enabled: app.timelapse.filtered_frames > 0 && !app.timelapse.exporting,
+                            ) => app.export_timelapse_to_photos()
+                        }
                         Button(
                             id: tl_export_mp4,
                             label: tr! {

@@ -639,7 +639,7 @@ pub fn plugin_floating_cards_overlay(app: misarin::Client) -> impl View {
 #[component]
 pub fn plugin_manager_modal(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
     ui! {
-        Modal(width: 700, height: 480, cover: compact) {
+        Modal(width: 700, height: 480) {
             Stack(variant: modal_surface, align: top_leading) {
                 Column(gap: 10, padding: 16) {
                     Flow(gap: 8) {
@@ -1992,7 +1992,7 @@ pub fn plugin_manager_modal(app: misarin::Client, #[session] draft: StudioDraft)
 #[component]
 pub fn plugin_generic_modal(app: misarin::Client) -> impl View {
     ui! {
-        Modal(width: 560, height: 520, cover: compact) {
+        Modal(width: 560, height: 520) {
             Stack(variant: modal_surface) {
                 Column(gap: 10, padding: 16) {
                     Text(content: app.plugins.active_modal.title, style: headline)
@@ -2130,7 +2130,7 @@ pub fn plugin_generic_modal(app: misarin::Client) -> impl View {
 #[component]
 pub fn bedrock_actions_modal(app: misarin::Client) -> impl View {
     ui! {
-        Modal(width: 760, height: 520, cover: compact) {
+        Modal(width: 760, height: 520) {
             Stack(variant: modal_surface) {
                 Column(gap: 10, padding: 16) {
                     Row(gap: 8, align: center) {

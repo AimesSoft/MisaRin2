@@ -305,6 +305,7 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
         bool active = false;
         std::wstring shape;
         bool additive = true;
+        bool fill = true;
         bool closed = false;
         double bounds[4] = {0.0, 0.0, 0.0, 0.0};
         std::vector<Pt2> points;
@@ -693,18 +694,27 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
         double startY = 0.0;
         double curX = 0.0;
         double curY = 0.0;
+        double downMs = 0.0;
     };
     std::vector<ActiveTouchPoint> activeTouches;
     bool multiTouchActive = false;
     bool multiTouchCanceled = false;
+    bool multiTouchTapEligible = false;
+    bool multiTouchTransformLocked = false;
+    bool multiTouchEverReleasedFinger = false;
     double multiTouchStartMs = 0.0;
     uint32_t multiTouchMaxCount = 0;
     double multiTouchMaxTravel = 0.0;
+    double multiTouchInitCx = 0.0;
+    double multiTouchInitCy = 0.0;
+    double multiTouchInitDist = 0.0;
+    double multiTouchInitAngle = 0.0;
     bool pinchHasPrev = false;
     double pinchPrevCx = 0.0;
     double pinchPrevCy = 0.0;
     double pinchPrevDist = 0.0;
     double pinchPrevAngle = 0.0;
+    double lastMultiTouchTransformEndMs = -1e9;
 
     bool singleTouchTracking = false;
     uint32_t singleTouchPointerId = 0;
@@ -902,8 +912,15 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
     static constexpr uint32_t kGestureTwoFingerTapUndo = 1;
     static constexpr uint32_t kGestureThreeFingerTapRedo = 4;
 
-    static constexpr double kMultiTouchTapMaxMs = 280.0;
-    static constexpr double kMultiTouchTapMaxTravelDip = 24.0;
+    static constexpr double kMultiTouchTapMaxMs = 260.0;
+    static constexpr double kMultiTouchTapMaxStaggerMs = 140.0;
+    static constexpr double kMultiTouchTapMaxTravelDip = 14.0;
+    static constexpr double kMultiTouchTapMaxCentroidDip = 12.0;
+    static constexpr double kMultiTouchTapMaxSpanDeltaDip = 10.0;
+    static constexpr double kMultiTouchTapMaxScaleDelta = 0.06;
+    static constexpr double kMultiTouchTapMinScaleSpanDip = 20.0;
+    static constexpr double kMultiTouchTapMaxRotationRad = 0.087266; // ~5 deg
+    static constexpr double kPostMultiTouchTransformCooldownMs = 180.0;
     static constexpr double kSingleTapMaxMs = 260.0;
     static constexpr double kSingleTapMaxTravelDip = 20.0;
     static constexpr double kSingleDoubleTapGapMaxMs = 320.0;
@@ -3036,6 +3053,7 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
             selectionPreview.active = true;
             selectionPreview.shape = GetStringOr(spObj, L"shape", L"rectangle");
             selectionPreview.additive = spObj.GetNamedBoolean(L"additive", true);
+            selectionPreview.fill = spObj.GetNamedBoolean(L"fill", true);
             selectionPreview.closed = spObj.GetNamedBoolean(L"closed", false);
             winrt::Windows::Data::Json::JsonArray bArr{nullptr};
             if (TryGetArray(spObj, L"bounds", bArr) && bArr.Size() >= 4) {
@@ -3045,6 +3063,9 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
             }
             ReadPt2List(spObj, L"points", selectionPreview.points);
             selectionPreview.hasHover = TryGetPt2(spObj, L"hover", selectionPreview.hover);
+            if (selectionPreview.shape == L"lasso") {
+                hasMarchingAnts = true;
+            }
         }
 
         // Live shape preview
@@ -3907,7 +3928,46 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
         if (selectionPreview.active) {
             ID2D1StrokeStyle* dashStyle = selectionPreviewDashStroke.get();
             auto const& pts = selectionPreview.points;
-            if (selectionPreview.shape == L"polygon") {
+            if (selectionPreview.shape == L"lasso") {
+                if (selectionPreview.fill && pts.size() >= 3) {
+                    winrt::com_ptr<ID2D1PathGeometry> fillGeo;
+                    winrt::com_ptr<ID2D1GeometrySink> sink;
+                    if (SUCCEEDED(d2dFactory->CreatePathGeometry(fillGeo.put())) &&
+                        SUCCEEDED(fillGeo->Open(sink.put()))) {
+                        sink->BeginFigure(CanvasToView(pts[0].x, pts[0].y, vw, vh), D2D1_FIGURE_BEGIN_FILLED);
+                        for (size_t i = 1; i < pts.size(); ++i) {
+                            sink->AddLine(CanvasToView(pts[i].x, pts[i].y, vw, vh));
+                        }
+                        sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+                        if (SUCCEEDED(sink->Close())) {
+                            solidBrush->SetColor(D2D1::ColorF(138.0f / 255.0f, 43.0f / 255.0f, 226.0f / 255.0f, 85.0f / 255.0f));
+                            d2dContext->FillGeometry(fillGeo.get(), solidBrush.get());
+                        }
+                    }
+                }
+                if (pts.size() >= 2) {
+                    winrt::com_ptr<ID2D1PathGeometry> lineGeo;
+                    winrt::com_ptr<ID2D1GeometrySink> sink;
+                    if (SUCCEEDED(d2dFactory->CreatePathGeometry(lineGeo.put())) &&
+                        SUCCEEDED(lineGeo->Open(sink.put()))) {
+                        sink->BeginFigure(CanvasToView(pts[0].x, pts[0].y, vw, vh), D2D1_FIGURE_BEGIN_HOLLOW);
+                        for (size_t i = 1; i < pts.size(); ++i) {
+                            sink->AddLine(CanvasToView(pts[i].x, pts[i].y, vw, vh));
+                        }
+                        sink->EndFigure(selectionPreview.closed ? D2D1_FIGURE_END_CLOSED : D2D1_FIGURE_END_OPEN);
+                        if (SUCCEEDED(sink->Close())) {
+                            double wrapped = std::fmod(marchingPhase, 10.0);
+                            if (wrapped < 0.0) wrapped += 10.0;
+                            size_t slot = static_cast<size_t>(wrapped * (static_cast<double>(kMarchingDashSlots) / 10.0)) % kMarchingDashSlots;
+                            ID2D1StrokeStyle* antDash = selectionDashStrokes[slot] ? selectionDashStrokes[slot].get() : dashStyle;
+                            solidBrush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.96f));
+                            d2dContext->DrawGeometry(lineGeo.get(), solidBrush.get(), 1.25f);
+                            solidBrush->SetColor(D2D1::ColorF(16.0f / 255.0f, 16.0f / 255.0f, 20.0f / 255.0f, 0.96f));
+                            d2dContext->DrawGeometry(lineGeo.get(), solidBrush.get(), 1.25f, antDash);
+                        }
+                    }
+                }
+            } else if (selectionPreview.shape == L"polygon") {
                 size_t committedCount = pts.size();
                 if (selectionPreview.hasHover && committedCount >= 2) {
                     auto const& back = pts.back();
@@ -3916,7 +3976,7 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
                         committedCount = pts.size() - 1;
                     }
                 }
-                if (pts.size() >= 3) {
+                if (selectionPreview.fill && pts.size() >= 3) {
                     winrt::com_ptr<ID2D1PathGeometry> fillGeo;
                     winrt::com_ptr<ID2D1GeometrySink> sink;
                     if (SUCCEEDED(d2dFactory->CreatePathGeometry(fillGeo.put())) &&
@@ -3985,8 +4045,10 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
                     }
                     sink->EndFigure(D2D1_FIGURE_END_CLOSED);
                     if (SUCCEEDED(sink->Close())) {
-                        solidBrush->SetColor(D2D1::ColorF(138.0f / 255.0f, 43.0f / 255.0f, 226.0f / 255.0f, 85.0f / 255.0f));
-                        d2dContext->FillGeometry(geo.get(), solidBrush.get());
+                        if (selectionPreview.fill) {
+                            solidBrush->SetColor(D2D1::ColorF(138.0f / 255.0f, 43.0f / 255.0f, 226.0f / 255.0f, 85.0f / 255.0f));
+                            d2dContext->FillGeometry(geo.get(), solidBrush.get());
+                        }
                         solidBrush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.90f));
                         d2dContext->DrawGeometry(geo.get(), solidBrush.get(), 1.5f);
                         solidBrush->SetColor(D2D1::ColorF(138.0f / 255.0f, 43.0f / 255.0f, 226.0f / 255.0f, 0.98f));
@@ -5848,9 +5910,16 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
         activeTouches.clear();
         multiTouchActive = false;
         multiTouchCanceled = false;
+        multiTouchTapEligible = false;
+        multiTouchTransformLocked = false;
+        multiTouchEverReleasedFinger = false;
         multiTouchStartMs = 0.0;
         multiTouchMaxCount = 0;
         multiTouchMaxTravel = 0.0;
+        multiTouchInitCx = 0.0;
+        multiTouchInitCy = 0.0;
+        multiTouchInitDist = 0.0;
+        multiTouchInitAngle = 0.0;
         pinchHasPrev = false;
         pinchPrevCx = 0.0;
         pinchPrevCy = 0.0;
@@ -5944,15 +6013,24 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
 
     void FinishMultiTouchGesture(double nowMs) {
         bool canceled = multiTouchCanceled;
+        bool tapEligible = multiTouchTapEligible;
+        bool transformLocked = multiTouchTransformLocked;
         double elapsed = nowMs - multiTouchStartMs;
         uint32_t maxCount = multiTouchMaxCount;
         double maxTravel = multiTouchMaxTravel;
 
         multiTouchActive = false;
         multiTouchCanceled = false;
+        multiTouchTapEligible = false;
+        multiTouchTransformLocked = false;
+        multiTouchEverReleasedFinger = false;
         multiTouchStartMs = 0.0;
         multiTouchMaxCount = 0;
         multiTouchMaxTravel = 0.0;
+        multiTouchInitCx = 0.0;
+        multiTouchInitCy = 0.0;
+        multiTouchInitDist = 0.0;
+        multiTouchInitAngle = 0.0;
         pinchHasPrev = false;
         pinchPrevCx = 0.0;
         pinchPrevCy = 0.0;
@@ -5962,7 +6040,8 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
         RefreshUiTouchGuardCooldown();
         SyncNavOverlayHiddenToShared(false);
 
-        if (!canceled && elapsed >= 0.0 && elapsed <= kMultiTouchTapMaxMs &&
+        if (!canceled && !transformLocked && tapEligible &&
+            elapsed >= 0.0 && elapsed <= kMultiTouchTapMaxMs &&
             maxTravel <= kMultiTouchTapMaxTravelDip) {
             if (maxCount == 2u) {
                 TriggerTouchUndo();
@@ -5970,6 +6049,9 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
                 TriggerTouchRedo();
             }
         } else {
+            if (transformLocked) {
+                lastMultiTouchTransformEndMs = nowMs;
+            }
             misarin_bridge_gesture_at(kGesturePinchPanRotate, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0);
             WakeRenderThread();
         }
@@ -6488,7 +6570,8 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
                     static_cast<double>(pos.X),
                     static_cast<double>(pos.Y),
                     static_cast<double>(pos.X),
-                    static_cast<double>(pos.Y)
+                    static_cast<double>(pos.Y),
+                    nowMs
                 });
             }
 
@@ -6502,20 +6585,54 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
                     state->ClearSingleTouchTapState(true);
                     state->multiTouchActive = true;
                     state->multiTouchCanceled = false;
-                    state->multiTouchStartMs = nowMs;
-                    state->multiTouchMaxCount = curCount;
+                    state->multiTouchEverReleasedFinger = false;
+                    double earliestDown = nowMs;
                     state->multiTouchMaxTravel = 0.0;
                     for (auto const& tp : state->activeTouches) {
+                        if (tp.downMs > 0.0 && tp.downMs < earliestDown) {
+                            earliestDown = tp.downMs;
+                        }
                         double travel = std::hypot(tp.curX - tp.startX, tp.curY - tp.startY);
                         if (travel > state->multiTouchMaxTravel) {
                             state->multiTouchMaxTravel = travel;
                         }
                     }
-                    state->SyncNavOverlayHiddenToShared(false);
-                } else if (curCount > state->multiTouchMaxCount) {
+                    state->multiTouchStartMs = earliestDown;
                     state->multiTouchMaxCount = curCount;
+                    double staggerMs = nowMs - earliestDown;
+                    state->multiTouchTapEligible =
+                        staggerMs >= 0.0 &&
+                        staggerMs <= CanvasSurfaceState::kMultiTouchTapMaxStaggerMs &&
+                        state->multiTouchMaxTravel <= CanvasSurfaceState::kMultiTouchTapMaxTravelDip;
+                    state->multiTouchTransformLocked = !state->multiTouchTapEligible;
+                    state->ReanchorPinchFromActiveTouches();
+                    if (state->pinchHasPrev) {
+                        state->multiTouchInitCx = state->pinchPrevCx;
+                        state->multiTouchInitCy = state->pinchPrevCy;
+                        state->multiTouchInitDist = state->pinchPrevDist;
+                        state->multiTouchInitAngle = state->pinchPrevAngle;
+                    }
+                    state->SyncNavOverlayHiddenToShared(false);
+                } else {
+                    if (state->multiTouchEverReleasedFinger) {
+                        state->multiTouchTapEligible = false;
+                        state->multiTouchTransformLocked = true;
+                    } else if ((nowMs - state->multiTouchStartMs) >
+                               CanvasSurfaceState::kMultiTouchTapMaxStaggerMs) {
+                        state->multiTouchTapEligible = false;
+                    }
+                    if (curCount > state->multiTouchMaxCount) {
+                        state->multiTouchMaxCount = curCount;
+                    }
+                    state->ReanchorPinchFromActiveTouches();
+                    if (!state->multiTouchTransformLocked && state->pinchHasPrev &&
+                        state->multiTouchInitDist <= 0.0) {
+                        state->multiTouchInitCx = state->pinchPrevCx;
+                        state->multiTouchInitCy = state->pinchPrevCy;
+                        state->multiTouchInitDist = state->pinchPrevDist;
+                        state->multiTouchInitAngle = state->pinchPrevAngle;
+                    }
                 }
-                state->ReanchorPinchFromActiveTouches();
                 state->UpdateCursor();
                 e.Handled(true);
                 return;
@@ -6524,7 +6641,10 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
             // Single finger touch down: track for single-finger double-tap undo (even when
             // touch drawing is off so finger double-tap undo & 2nd-finger upgrade both work).
             bool textEditing = (misarin_bridge_text_is_editing() != 0);
-            bool eligible = inPaintArea && !textEditing && !state->spacePressed;
+            bool inPostTransformCooldown =
+                (nowMs - state->lastMultiTouchTransformEndMs) <
+                CanvasSurfaceState::kPostMultiTouchTransformCooldownMs;
+            bool eligible = inPaintArea && !textEditing && !state->spacePressed && !inPostTransformCooldown;
             if (eligible && state->uiTouchDrawingEnabled &&
                 CanvasSurfaceState::IsSingleTouchDoubleTapSkippedTool(activeToolSnapshot)) {
                 eligible = false;
@@ -6704,6 +6824,9 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
                     if (fingerTravel > state->multiTouchMaxTravel) {
                         state->multiTouchMaxTravel = fingerTravel;
                     }
+                    if (state->multiTouchMaxTravel > CanvasSurfaceState::kMultiTouchTapMaxTravelDip) {
+                        state->multiTouchTapEligible = false;
+                    }
                     if (state->activeTouches.size() == 2) {
                         auto const& p0 = state->activeTouches[0];
                         auto const& p1 = state->activeTouches[1];
@@ -6718,42 +6841,78 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
                             state->pinchPrevDist = dist;
                             state->pinchPrevAngle = angle;
                             state->pinchHasPrev = true;
-                        } else {
-                            double panDx = cx - state->pinchPrevCx;
-                            double panDy = cy - state->pinchPrevCy;
-                            double scale = (std::clamp)(
-                                dist / (std::max)(1.0, state->pinchPrevDist), 0.25, 4.0
-                            );
-                            double dAngle = angle - state->pinchPrevAngle;
-                            while (dAngle > CanvasSurfaceState::kPi) dAngle -= 2.0 * CanvasSurfaceState::kPi;
-                            while (dAngle < -CanvasSurfaceState::kPi) dAngle += 2.0 * CanvasSurfaceState::kPi;
-
-                            state->pinchPrevCx = cx;
-                            state->pinchPrevCy = cy;
-                            state->pinchPrevDist = dist;
-                            state->pinchPrevAngle = angle;
-
-                            double vw = state->uiCachedPanelWidth;
-                            double vh = state->uiCachedPanelHeight;
-                            if (vw < 1.0 || vh < 1.0) {
-                                vw = state->panel.ActualWidth();
-                                vh = state->panel.ActualHeight();
-                                if (vw > 0.0) state->uiCachedPanelWidth = vw;
-                                if (vh > 0.0) state->uiCachedPanelHeight = vh;
+                            if (state->multiTouchInitDist <= 0.0) {
+                                state->multiTouchInitCx = cx;
+                                state->multiTouchInitCy = cy;
+                                state->multiTouchInitDist = dist;
+                                state->multiTouchInitAngle = angle;
                             }
-                            double r = state->UiEffectiveRulerSize();
-                            double paintW = (std::max)(1.0, vw - r);
-                            double paintH = (std::max)(1.0, vh - r);
-                            double focalDx = cx - (r + paintW * 0.5);
-                            double focalDy = cy - (r + paintH * 0.5);
-
-                            if (std::fabs(scale - 1.0) > 1e-4 || std::fabs(dAngle) > 1e-4 ||
-                                std::fabs(panDx) > 1e-4 || std::fabs(panDy) > 1e-4) {
-                                misarin_bridge_gesture_at(
-                                    CanvasSurfaceState::kGesturePinchPanRotate,
-                                    scale, dAngle, panDx, panDy, focalDx, focalDy
+                        } else {
+                            if (!state->multiTouchTransformLocked) {
+                                double centroidDist = std::hypot(
+                                    cx - state->multiTouchInitCx,
+                                    cy - state->multiTouchInitCy
                                 );
-                                state->WakeRenderThread();
+                                double spanDelta = std::fabs(dist - state->multiTouchInitDist);
+                                double scaleRatio =
+                                    state->multiTouchInitDist >= CanvasSurfaceState::kMultiTouchTapMinScaleSpanDip
+                                        ? (std::max)(
+                                              dist / state->multiTouchInitDist,
+                                              state->multiTouchInitDist / (std::max)(1.0, dist)
+                                          )
+                                        : 1.0;
+                                double rotDelta = angle - state->multiTouchInitAngle;
+                                while (rotDelta > CanvasSurfaceState::kPi) rotDelta -= 2.0 * CanvasSurfaceState::kPi;
+                                while (rotDelta < -CanvasSurfaceState::kPi) rotDelta += 2.0 * CanvasSurfaceState::kPi;
+                                double elapsed = CanvasSurfaceState::NowMs() - state->multiTouchStartMs;
+                                if (!state->multiTouchTapEligible ||
+                                    state->multiTouchMaxTravel > CanvasSurfaceState::kMultiTouchTapMaxTravelDip ||
+                                    centroidDist > CanvasSurfaceState::kMultiTouchTapMaxCentroidDip ||
+                                    spanDelta > CanvasSurfaceState::kMultiTouchTapMaxSpanDeltaDip ||
+                                    scaleRatio > (1.0 + CanvasSurfaceState::kMultiTouchTapMaxScaleDelta) ||
+                                    std::fabs(rotDelta) > CanvasSurfaceState::kMultiTouchTapMaxRotationRad ||
+                                    elapsed > CanvasSurfaceState::kMultiTouchTapMaxMs) {
+                                    state->multiTouchTransformLocked = true;
+                                    state->multiTouchTapEligible = false;
+                                }
+                            }
+                            if (state->multiTouchTransformLocked) {
+                                double panDx = cx - state->pinchPrevCx;
+                                double panDy = cy - state->pinchPrevCy;
+                                double scale = (std::clamp)(
+                                    dist / (std::max)(1.0, state->pinchPrevDist), 0.25, 4.0
+                                );
+                                double dAngle = angle - state->pinchPrevAngle;
+                                while (dAngle > CanvasSurfaceState::kPi) dAngle -= 2.0 * CanvasSurfaceState::kPi;
+                                while (dAngle < -CanvasSurfaceState::kPi) dAngle += 2.0 * CanvasSurfaceState::kPi;
+
+                                state->pinchPrevCx = cx;
+                                state->pinchPrevCy = cy;
+                                state->pinchPrevDist = dist;
+                                state->pinchPrevAngle = angle;
+
+                                double vw = state->uiCachedPanelWidth;
+                                double vh = state->uiCachedPanelHeight;
+                                if (vw < 1.0 || vh < 1.0) {
+                                    vw = state->panel.ActualWidth();
+                                    vh = state->panel.ActualHeight();
+                                    if (vw > 0.0) state->uiCachedPanelWidth = vw;
+                                    if (vh > 0.0) state->uiCachedPanelHeight = vh;
+                                }
+                                double r = state->UiEffectiveRulerSize();
+                                double paintW = (std::max)(1.0, vw - r);
+                                double paintH = (std::max)(1.0, vh - r);
+                                double focalDx = cx - (r + paintW * 0.5);
+                                double focalDy = cy - (r + paintH * 0.5);
+
+                                if (std::fabs(scale - 1.0) > 1e-4 || std::fabs(dAngle) > 1e-4 ||
+                                    std::fabs(panDx) > 1e-4 || std::fabs(panDy) > 1e-4) {
+                                    misarin_bridge_gesture_at(
+                                        CanvasSurfaceState::kGesturePinchPanRotate,
+                                        scale, dAngle, panDx, panDy, focalDx, focalDy
+                                    );
+                                    state->WakeRenderThread();
+                                }
                             }
                         }
                     }
@@ -6923,12 +7082,16 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
                     if (fingerTravel > state->multiTouchMaxTravel) {
                         state->multiTouchMaxTravel = fingerTravel;
                     }
+                    if (state->multiTouchMaxTravel > CanvasSurfaceState::kMultiTouchTapMaxTravelDip) {
+                        state->multiTouchTapEligible = false;
+                    }
                     state->RemoveActiveTouch(pid);
                 }
                 state->panel.ReleasePointerCapture(e.Pointer());
                 if (state->activeTouches.empty()) {
                     state->FinishMultiTouchGesture(nowMs);
                 } else {
+                    state->multiTouchEverReleasedFinger = true;
                     state->ReanchorPinchFromActiveTouches();
                 }
                 e.Handled(true);
@@ -7147,9 +7310,11 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
             if (state->RemoveActiveTouch(pid)) {
                 if (state->multiTouchActive) {
                     state->multiTouchCanceled = true;
+                    state->multiTouchTapEligible = false;
                     if (state->activeTouches.empty()) {
                         state->FinishMultiTouchGesture(CanvasSurfaceState::NowMs());
                     } else {
+                        state->multiTouchEverReleasedFinger = true;
                         state->ReanchorPinchFromActiveTouches();
                     }
                     return;
@@ -7218,9 +7383,11 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
             if (state->RemoveActiveTouch(pid)) {
                 if (state->multiTouchActive) {
                     state->multiTouchCanceled = true;
+                    state->multiTouchTapEligible = false;
                     if (state->activeTouches.empty()) {
                         state->FinishMultiTouchGesture(CanvasSurfaceState::NowMs());
                     } else {
+                        state->multiTouchEverReleasedFinger = true;
                         state->ReanchorPinchFromActiveTouches();
                     }
                     return;

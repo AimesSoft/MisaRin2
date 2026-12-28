@@ -217,6 +217,11 @@ pub fn compact_main_menu_body(
                 label: tr! { "zh-Hans" => "反选", "zh-Hant" => "反選", "en" => "Invert Selection", "ja" => "選択範囲を反転", "ko" => "선택 반전" },
                 enabled: app.selection.has_selection,
             ) => app.invert_selection()
+            MenuItem(
+                id: tm_color_range_sel,
+                label: tr! { "zh-Hans" => "色彩范围…", "zh-Hant" => "色彩範圍…", "en" => "Color Range…", "ja" => "色域指定…", "ko" => "색상 범위…" },
+                enabled: !app.text_tool.session_active,
+            ) => app.begin_color_range_selection()
             Divider
             MenuItem(
                 id: tm_import_3d_glb,
@@ -686,6 +691,11 @@ pub fn in_app_menu_bar(
                                 label: tr! { "zh-Hans" => "反选", "zh-Hant" => "反選", "en" => "Invert Selection", "ja" => "選択範囲を反転", "ko" => "선택 반전" },
                                 enabled: app.selection.has_selection && !app.text_tool.session_active,
                             ) => app.invert_selection()
+                            MenuItem(
+                                id: iamb_sel_color_range,
+                                label: tr! { "zh-Hans" => "色彩范围…", "zh-Hant" => "色彩範圍…", "en" => "Color Range…", "ja" => "色域指定…", "ko" => "색상 범위…" },
+                                enabled: !app.text_tool.session_active,
+                            ) => app.begin_color_range_selection()
                             Divider
                             MenuItem(
                                 id: iamb_sel_del,
@@ -960,7 +970,7 @@ pub fn command_palette_modal(
     #[session] draft: StudioDraft,
 ) -> impl View {
     ui! {
-        Modal(width: 520, height: 540, cover: compact) {
+        Modal(width: 520, height: 540) {
             Stack(variant: modal_surface) {
             Column(gap: 10, padding: 16) {
                 Text(
@@ -1039,6 +1049,7 @@ pub fn command_palette_modal(
                                     Button(id: cp_sel_all, label: tr! { "zh-Hans" => "全选", "zh-Hant" => "全選", "en" => "Select All", "ja" => "すべて選択", "ko" => "모두 선택" }, variant: sharp_btn) => app.select_all()
                                     Button(id: cp_desel, label: tr! { "zh-Hans" => "取消选区", "zh-Hant" => "取消選區", "en" => "Deselect", "ja" => "選択解除", "ko" => "선택 해제" }, variant: sharp_btn) => app.deselect()
                                     Button(id: cp_inv_sel, label: tr! { "zh-Hans" => "反选", "zh-Hant" => "反選", "en" => "Invert Selection", "ja" => "選択反転", "ko" => "선택 반전" }, variant: sharp_btn) => app.invert_selection()
+                                    Button(id: cp_color_range_sel, label: tr! { "zh-Hans" => "色彩范围…", "zh-Hant" => "色彩範圍…", "en" => "Color Range…", "ja" => "色域指定…", "ko" => "색상 범위…" }, variant: sharp_btn) => app.begin_color_range_selection()
                                     Button(id: cp_del_sel, label: tr! { "zh-Hans" => "删除选区像素", "zh-Hant" => "刪除選區像素", "en" => "Delete Selection", "ja" => "選択範囲を削除", "ko" => "선택 삭제" }, variant: sharp_btn) => app.delete_selection_pixels()
                                     if app.features.plugins && (app.plugins.has_menu_edit || app.plugins.has_menu_layer || app.plugins.has_menu_select || app.plugins.has_menu_text) {
                                         ForEach(items: app.plugins.enabled_menus, key: id) |item| {

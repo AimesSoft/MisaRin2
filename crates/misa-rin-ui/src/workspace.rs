@@ -21,7 +21,9 @@ use crate::state::{
 };
 use crate::tool_bar::*;
 use bern::prelude::*;
-use misa_rin_protocol::misarin::{self, BedrockModelKind, CanvasTool, DialogKind, WorkspaceLayout};
+use misa_rin_protocol::misarin::{
+    self, BedrockModelKind, CanvasTool, DialogKind, TouchActionBarMode, WorkspaceLayout,
+};
 
 #[component]
 pub fn studio_workspace(
@@ -186,7 +188,7 @@ pub fn studio_workspace(
 pub fn workspace_shortcuts(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
     ui! {
         Stack {
-            // Global single-key tool shortcuts (all 18 tools) + 3 view proof keys + colors + command palette
+            // Global single-key tool shortcuts (all 19 tools) + 3 view proof keys + colors + command palette
             Shortcut(key: app.keymap.brush_smaller, enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !draft.layer_rename_open && !app.text_tool.session_active && !app.free_transform.active) => app.step_brush_preset(false)
             Shortcut(key: app.keymap.brush_larger, enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !draft.layer_rename_open && !app.text_tool.session_active && !app.free_transform.active) => app.step_brush_preset(true)
             Shortcut(key: app.keymap.tool_layer_adjust, enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::LayerAdjust)
@@ -199,10 +201,12 @@ pub fn workspace_shortcuts(app: misarin::Client, #[session] draft: StudioDraft) 
             Shortcut(key: app.keymap.tool_vector_pen, enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::VectorPen)
             Shortcut(key: app.keymap.tool_shape, enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::Shape)
             Shortcut(key: app.keymap.tool_eraser, enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::Eraser)
+            Shortcut(key: app.keymap.tool_intersect_eraser, enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::IntersectEraser)
             Shortcut(key: app.keymap.tool_bucket, enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::Bucket)
             Shortcut(key: app.keymap.tool_magic_wand, enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::MagicWand)
             Shortcut(key: app.keymap.tool_eyedropper, enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::Eyedropper)
             Shortcut(key: app.keymap.tool_selection, enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::Selection)
+            Shortcut(key: app.keymap.tool_lasso, enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::Lasso)
             Shortcut(key: app.keymap.tool_selection_pen, enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::SelectionPen)
             Shortcut(key: app.keymap.tool_text, enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::Text)
             Shortcut(key: app.keymap.tool_hand, enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::Hand)
@@ -223,10 +227,12 @@ pub fn workspace_shortcuts(app: misarin::Client, #[session] draft: StudioDraft) 
             Shortcut(key: app.keymap.mb_cmd_pal, enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => draft.command_palette_open.toggle()
 
             Shortcut(key: "return", enabled: app.free_transform.active && app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.apply_free_transform()
+            Shortcut(key: "return", enabled: app.color_range_session.active && app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.commit_color_range_selection()
             Shortcut(key: "escape", enabled: app.active_dialog != DialogKind::None && app.active_dialog != DialogKind::Filter) => app.close_dialog()
             Shortcut(key: "escape", enabled: draft.palette_dialog_open && app.active_dialog == DialogKind::None) => draft.palette_dialog_open.set(false)
             Shortcut(key: "escape", enabled: app.free_transform.active && app.active_dialog == DialogKind::None) => app.cancel_free_transform()
             Shortcut(key: "escape", enabled: app.filter_session.active && (app.active_dialog == DialogKind::None || app.active_dialog == DialogKind::Filter)) => app.cancel_filter()
+            Shortcut(key: "escape", enabled: app.color_range_session.active && app.active_dialog == DialogKind::None) => app.cancel_color_range_selection()
             Shortcut(key: "escape", enabled: app.canvas_controls.active_tool == CanvasTool::Text && app.text_tool.session_active && !app.text_tool.has_preedit && app.active_dialog == DialogKind::None && !draft.command_palette_open) => app.cancel_text_session()
             Shortcut(key: "cmd+return", enabled: app.canvas_controls.active_tool == CanvasTool::Text && app.text_tool.session_active && app.active_dialog == DialogKind::None && !draft.command_palette_open) => app.commit_text_session()
             Shortcut(key: "escape", enabled: app.canvas_controls.active_tool == CanvasTool::CurvePen && app.canvas_controls.curve_point_count > 0 && app.active_dialog == DialogKind::None && !draft.command_palette_open && !app.free_transform.active && !app.filter_session.active) => app.curve_pen_clear()
@@ -673,6 +679,7 @@ pub fn phone_workspace(
                                 prominence: plain,
                                 variant: sharp_tool,
                                 enabled: app.can_undo,
+                                repeat: window.touch || app.touch_assist.bar_mode == TouchActionBarMode::Always,
                                 label: tr! { "zh-Hans" => "撤销", "zh-Hant" => "還原", "en" => "Undo", "ja" => "取り消す", "ko" => "실행 취소" },
                             ) => app.undo()
                         }
@@ -701,6 +708,7 @@ pub fn phone_workspace(
                                 prominence: plain,
                                 variant: sharp_tool,
                                 enabled: app.can_redo,
+                                repeat: window.touch || app.touch_assist.bar_mode == TouchActionBarMode::Always,
                                 label: tr! { "zh-Hans" => "重做", "zh-Hant" => "重做", "en" => "Redo", "ja" => "やり直す", "ko" => "다시 실행" },
                             ) => app.redo()
                         }
@@ -904,9 +912,14 @@ pub fn phone_workspace(
                                 label: tr! { "zh-Hans" => "笔刷", "zh-Hant" => "筆刷", "en" => "Brush", "ja" => "ブラシ", "ko" => "브러시" },
                                 width: fill,
                                 height: 32,
-                                prominence: plain,
                                 variant: bare_tab_active,
-                            ) => draft.compact_sheet.set(CompactSheet::ToolParams)
+                            ) {
+                                Text(
+                                    content: tr! { "zh-Hans" => "笔刷", "zh-Hant" => "筆刷", "en" => "Brush", "ja" => "ブラシ", "ko" => "브러시" },
+                                    font_size: 12,
+                                    lines: 1,
+                                )
+                            } => draft.compact_sheet.set(CompactSheet::ToolParams)
                         }
                         Divider
                         Tooltip(
@@ -930,9 +943,14 @@ pub fn phone_workspace(
                                 label: tr! { "zh-Hans" => "颜色", "zh-Hant" => "顏色", "en" => "Color", "ja" => "カラー", "ko" => "색상" },
                                 width: fill,
                                 height: 32,
-                                prominence: plain,
                                 variant: bare_tab_active,
-                            ) => draft.compact_sheet.set(CompactSheet::Color)
+                            ) {
+                                Text(
+                                    content: tr! { "zh-Hans" => "颜色", "zh-Hant" => "顏色", "en" => "Color", "ja" => "カラー", "ko" => "색상" },
+                                    font_size: 12,
+                                    lines: 1,
+                                )
+                            } => draft.compact_sheet.set(CompactSheet::Color)
                         }
                         Divider
                         Tooltip(
@@ -956,9 +974,14 @@ pub fn phone_workspace(
                                 label: tr! { "zh-Hans" => "图层", "zh-Hant" => "圖層", "en" => "Layers", "ja" => "レイヤー", "ko" => "레이어" },
                                 width: fill,
                                 height: 32,
-                                prominence: plain,
                                 variant: bare_tab_active,
-                            ) => draft.compact_sheet.set(CompactSheet::Layers)
+                            ) {
+                                Text(
+                                    content: tr! { "zh-Hans" => "图层", "zh-Hant" => "圖層", "en" => "Layers", "ja" => "レイヤー", "ko" => "레이어" },
+                                    font_size: 12,
+                                    lines: 1,
+                                )
+                            } => draft.compact_sheet.set(CompactSheet::Layers)
                         }
                         Divider
                         Tooltip(
@@ -982,9 +1005,14 @@ pub fn phone_workspace(
                                 label: tr! { "zh-Hans" => "画布", "zh-Hant" => "畫布", "en" => "Canvas", "ja" => "キャンバス", "ko" => "캔버스" },
                                 width: fill,
                                 height: 32,
-                                prominence: plain,
                                 variant: bare_tab_active,
-                            ) => draft.compact_sheet.set(CompactSheet::Canvas3d)
+                            ) {
+                                Text(
+                                    content: tr! { "zh-Hans" => "画布", "zh-Hant" => "畫布", "en" => "Canvas", "ja" => "キャンバス", "ko" => "캔버스" },
+                                    font_size: 12,
+                                    lines: 1,
+                                )
+                            } => draft.compact_sheet.set(CompactSheet::Canvas3d)
                         }
                         Divider
                         Button(
@@ -992,9 +1020,14 @@ pub fn phone_workspace(
                             label: tr! { "zh-Hans" => "动作", "zh-Hant" => "動作", "en" => "Actions", "ja" => "アクション", "ko" => "액션" },
                             width: fill,
                             height: 32,
-                            prominence: plain,
                             variant: bare_tab_active,
-                        ) => draft.compact_sheet.set(CompactSheet::Actions)
+                        ) {
+                            Text(
+                                content: tr! { "zh-Hans" => "动作", "zh-Hant" => "動作", "en" => "Actions", "ja" => "アクション", "ko" => "액션" },
+                                font_size: 12,
+                                lines: 1,
+                            )
+                        } => draft.compact_sheet.set(CompactSheet::Actions)
                     }
                 }
 
@@ -1103,6 +1136,7 @@ pub fn micro_status_bar(app: misarin::Client, #[session] draft: StudioDraft) -> 
                                 deg: app.view.rotation_deg
                             },
                             style: code,
+                            font_size: 11,
                             emphasis: secondary,
                             lines: 1,
                         )
@@ -1137,9 +1171,20 @@ pub fn micro_status_bar(app: misarin::Client, #[session] draft: StudioDraft) -> 
                                 "ko" => "● 녹화"
                             },
                             height: 22,
-                            prominence: plain,
                             variant: sharp_toggle_on,
-                        ) => app.open_timelapse_dialog()
+                        ) {
+                            Text(
+                                content: tr! {
+                                    "zh-Hans" => "● 过程",
+                                    "zh-Hant" => "● 過程",
+                                    "en" => "● REC",
+                                    "ja" => "● 録画",
+                                    "ko" => "● 녹화"
+                                },
+                                font_size: 11,
+                                lines: 1,
+                            )
+                        } => app.open_timelapse_dialog()
                     } else {
                         Button(
                             id: status_timelapse_idle,
@@ -1151,9 +1196,20 @@ pub fn micro_status_bar(app: misarin::Client, #[session] draft: StudioDraft) -> 
                                 "ko" => "녹화"
                             },
                             height: 22,
-                            prominence: plain,
                             variant: sharp_toggle_off,
-                        ) => app.open_timelapse_dialog()
+                        ) {
+                            Text(
+                                content: tr! {
+                                    "zh-Hans" => "过程",
+                                    "zh-Hant" => "過程",
+                                    "en" => "Timelapse",
+                                    "ja" => "録画",
+                                    "ko" => "녹화"
+                                },
+                                font_size: 11,
+                                lines: 1,
+                            )
+                        } => app.open_timelapse_dialog()
                     }
                 }
                 Tooltip(
@@ -1176,9 +1232,14 @@ pub fn micro_status_bar(app: misarin::Client, #[session] draft: StudioDraft) -> 
                         id: status_wheel,
                         label: tr! { "zh-Hans" => "轮盘", "zh-Hant" => "輪盤", "en" => "Wheel", "ja" => "ホイール", "ko" => "휠" },
                         height: 22,
-                        prominence: plain,
                         variant: sharp_toggle_off,
-                    ) => app.set_brush_wheel_open(!app.panels.brush_wheel_open)
+                    ) {
+                        Text(
+                            content: tr! { "zh-Hans" => "轮盘", "zh-Hant" => "輪盤", "en" => "Wheel", "ja" => "ホイール", "ko" => "휠" },
+                            font_size: 11,
+                            lines: 1,
+                        )
+                    } => app.set_brush_wheel_open(!app.panels.brush_wheel_open)
                 }
                 if app.features.palette_area {
                     Tooltip(
@@ -1201,9 +1262,14 @@ pub fn micro_status_bar(app: misarin::Client, #[session] draft: StudioDraft) -> 
                             id: status_palette,
                             label: tr! { "zh-Hans" => "色卡", "zh-Hant" => "色卡", "en" => "Palettes", "ja" => "パレット", "ko" => "팔레트" },
                             height: 22,
-                            prominence: plain,
                             variant: sharp_toggle_off,
-                        ) => draft.palette_dialog_open.set(true)
+                        ) {
+                            Text(
+                                content: tr! { "zh-Hans" => "色卡", "zh-Hant" => "色卡", "en" => "Palettes", "ja" => "パレット", "ko" => "팔레트" },
+                                font_size: 11,
+                                lines: 1,
+                            )
+                        } => draft.palette_dialog_open.set(true)
                     }
                 }
                 Tooltip(
@@ -1226,9 +1292,14 @@ pub fn micro_status_bar(app: misarin::Client, #[session] draft: StudioDraft) -> 
                         id: status_right_toggle,
                         label: tr! { "zh-Hans" => "双栏", "zh-Hant" => "雙欄", "en" => "Dock", "ja" => "ドック", "ko" => "도크" },
                         height: 22,
-                        prominence: plain,
                         variant: sharp_toggle_off,
-                    ) => app.toggle_panel("right")
+                    ) {
+                        Text(
+                            content: tr! { "zh-Hans" => "双栏", "zh-Hant" => "雙欄", "en" => "Dock", "ja" => "ドック", "ko" => "도크" },
+                            font_size: 11,
+                            lines: 1,
+                        )
+                    } => app.toggle_panel("right")
                 }
             }
         }
@@ -1241,12 +1312,12 @@ pub fn phone_performance_text(app: misarin::Client) -> impl View {
         if app.perf.fps > 0.0 {
             Text(
                 content: tr! {
-                    "zh-Hans" => "{fps} FPS · {lat}",
-                    "zh-Hant" => "{fps} FPS · {lat}",
-                    "en" => "{fps} FPS · {lat}",
-                    "ja" => "{fps} FPS · {lat}",
-                    "ko" => "{fps} FPS · {lat}";
-                    fps: app.perf.fps,
+                    "zh-Hans" => "{fps} · {lat}",
+                    "zh-Hant" => "{fps} · {lat}",
+                    "en" => "{fps} · {lat}",
+                    "ja" => "{fps} · {lat}",
+                    "ko" => "{fps} · {lat}";
+                    fps: app.perf.render_fps_label,
                     lat: app.perf.stroke_latency_label
                 },
                 style: code,
@@ -1272,6 +1343,7 @@ pub fn history_status(app: misarin::Client) -> impl View {
                 r: app.redo_count
             },
             style: code,
+            font_size: 11,
             emphasis: secondary,
             lines: 1,
         )
@@ -1288,10 +1360,10 @@ pub fn performance_status(app: misarin::Client) -> impl View {
             },
             detail: tr! {
                 "zh-Hans" => "渲染帧率和帧间隔按最近半秒的画布绘制回调计算；屏幕显示当前输出刷新率。笔触延迟是引擎处理最近一次绘画输入的耗时，不含屏幕显示时间。",
-                "zh-Hant" => "幀率與幀間隔依最近半秒的介面更新回呼計算。筆觸延遲是引擎處理最近一次繪畫輸入的耗時，不含螢幕顯示時間。",
+                "zh-Hant" => "渲染幀率與幀間隔依最近半秒的畫布繪製回呼計算；螢幕顯示目前輸出更新率。筆觸延遲是引擎處理最近一次繪畫輸入的耗時，不含螢幕顯示時間。",
                 "en" => "Render FPS and interval use the last half second of canvas paint callbacks; display shows the current output refresh rate. Stroke latency measures the last paint input processed by the engine, excluding display time.",
-                "ja" => "直近の0.5秒の画面更新からフレームレートと間隔を算出します。描画遅延は最後の描画入力の処理時間で、画面表示時間は含みません。",
-                "ko" => "최근 0.5초의 화면 갱신을 기준으로 프레임 속도와 간격을 계산합니다. 획 지연은 화면 표시 시간을 제외한 마지막 그리기 입력 처리 시간입니다."
+                "ja" => "描画フレームレートと間隔は直近0.5秒のキャンバス描画コールバックから算出し、画面は現在の出力リフレッシュレートを表示します。描画遅延は最後の描画入力の処理時間で、画面表示時間は含みません。",
+                "ko" => "렌더 프레임 속도와 간격은 최근 0.5초의 캔버스 그리기 콜백을 기준으로 계산하며, 화면은 현재 출력 주사율을 표시합니다. 획 지연은 화면 표시 시간을 제외한 마지막 그리기 입력 처리 시간입니다."
             },
         ) {
             Row(gap: 0, align: center) {
@@ -1305,24 +1377,45 @@ pub fn performance_status(app: misarin::Client) -> impl View {
 #[component]
 pub fn performance_values(app: misarin::Client) -> impl View {
     ui! {
-        if app.perf.fps > 0.0 {
+        if app.perf.fps > 0.0 && app.perf.display_refresh_hz > 0.0 {
             Text(
                 content: tr! {
-                    "zh-Hans" => "渲染 {fps} FPS · {frame} ms/帧 · 屏幕 {display} · 笔触延迟 {lat}",
-                    "zh-Hant" => "渲染 {fps} FPS · {frame} ms/幀 · 螢幕 {display} · 筆觸延遲 {lat}",
-                    "en" => "Render {fps} FPS · {frame} ms/frame · Display {display} · Stroke latency {lat}",
-                    "ja" => "描画 {fps} FPS · {frame} ms/フレーム · 画面 {display} · 描画遅延 {lat}",
-                    "ko" => "렌더 {fps} FPS · {frame} ms/프레임 · 화면 {display} · 획 지연 {lat}";
-                    fps: app.perf.fps, frame: app.perf.frame_interval_ms, display: app.perf.display_refresh_label, lat: app.perf.stroke_latency_label
+                    "zh-Hans" => "渲染 {fps} · {frame} ms/帧 · 屏幕 {display} · 笔触延迟 {lat}",
+                    "zh-Hant" => "渲染 {fps} · {frame} ms/幀 · 螢幕 {display} · 筆觸延遲 {lat}",
+                    "en" => "Render {fps} · {frame} ms/frame · Display {display} · Stroke latency {lat}",
+                    "ja" => "描画 {fps} · {frame} ms/フレーム · 画面 {display} · 描画遅延 {lat}",
+                    "ko" => "렌더 {fps} · {frame} ms/프레임 · 화면 {display} · 획 지연 {lat}";
+                    fps: app.perf.render_fps_label,
+                    frame: app.perf.frame_interval_ms,
+                    display: app.perf.display_refresh_label,
+                    lat: app.perf.stroke_latency_label
                 },
                 style: code,
+                font_size: 11,
+                emphasis: secondary,
+                lines: 1,
+            )
+        } else if app.perf.fps > 0.0 {
+            Text(
+                content: tr! {
+                    "zh-Hans" => "渲染 {fps} · {frame} ms/帧 · 笔触延迟 {lat}",
+                    "zh-Hant" => "渲染 {fps} · {frame} ms/幀 · 筆觸延遲 {lat}",
+                    "en" => "Render {fps} · {frame} ms/frame · Stroke latency {lat}",
+                    "ja" => "描画 {fps} · {frame} ms/フレーム · 描画遅延 {lat}",
+                    "ko" => "렌더 {fps} · {frame} ms/프레임 · 획 지연 {lat}";
+                    fps: app.perf.render_fps_label,
+                    frame: app.perf.frame_interval_ms,
+                    lat: app.perf.stroke_latency_label
+                },
+                style: code,
+                font_size: 11,
                 emphasis: secondary,
                 lines: 1,
             )
         } else {
             Text(
                 content: tr! { "zh-Hans" => "— FPS", "zh-Hant" => "— FPS", "en" => "— FPS", "ja" => "— FPS", "ko" => "— FPS" },
-                style: code, emphasis: secondary, lines: 1,
+                style: code, font_size: 11, emphasis: secondary, lines: 1,
             )
         }
     }

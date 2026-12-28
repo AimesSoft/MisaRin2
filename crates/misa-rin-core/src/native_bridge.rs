@@ -76,7 +76,7 @@ pub use frame_stats::frame_tick;
 
 pub fn reset_frame_clock() {
     frame_stats::reset_frame_clock();
-    LIVE_PRESENTED_FPS_X10.store(0, Ordering::Release);
+    LIVE_PRESENTED_FPS.store(0, Ordering::Release);
 }
 
 // Pack both measurements so the status bar never mixes consecutive windows.
@@ -84,7 +84,15 @@ static LIVE_PERF: AtomicU64 = AtomicU64::new(0);
 // Explicit switch for HUD / diagnostics CPU sampling so hidden panels incur zero OS syscalls.
 static CPU_SAMPLING_ENABLED: AtomicBool = AtomicBool::new(false);
 static LIVE_CPU_X10: AtomicU32 = AtomicU32::new(0);
-static LIVE_PRESENTED_FPS_X10: AtomicU32 = AtomicU32::new(0);
+/// Maximum age (ms) before a `presented_fps` reading decays back to 0.0 when
+/// no new presentation feedback arrives (e.g. idle canvas).
+const PRESENTED_FPS_STALE_MS: u64 = 1000;
+const PRESENTED_FPS_X10_BITS: u32 = 20;
+const PRESENTED_FPS_X10_MASK: u64 = (1u64 << PRESENTED_FPS_X10_BITS) - 1;
+const PRESENTED_FPS_STAMP_MASK: u64 = (1u64 << (64 - PRESENTED_FPS_X10_BITS)) - 1;
+// Atomic pack: upper 44 bits = monotonic_ms + 1 (0 = unset), lower 20 bits = presented_fps_x10.
+static LIVE_PRESENTED_FPS: AtomicU64 = AtomicU64::new(0);
+static LAST_QUEUED_PRESENTED_FPS_X10: AtomicU32 = AtomicU32::new(0);
 static LIVE_DISPLAY_REFRESH_MHZ: AtomicU32 = AtomicU32::new(0);
 // Platform + native presentation backend reported by the active canvas surface.
 static RENDER_BACKEND_INFO: OnceLock<RwLock<(String, String)>> = OnceLock::new();
@@ -235,6 +243,9 @@ pub fn register_core(core: Arc<Mutex<CoreState>>) {
     SIZE_READY.store(false, Ordering::Release);
     LIVE_PERF.store(0, Ordering::Release);
     LIVE_CPU_X10.store(0, Ordering::Release);
+    LIVE_PRESENTED_FPS.store(0, Ordering::Release);
+    LAST_QUEUED_PRESENTED_FPS_X10.store(0, Ordering::Release);
+    LIVE_DISPLAY_REFRESH_MHZ.store(0, Ordering::Release);
     CPU_SAMPLING_ENABLED.store(sample_cpu, Ordering::Release);
     if sample_cpu {
         process_stats::prime();
@@ -482,16 +493,44 @@ pub fn live_frame_time_us() -> u32 {
     live_sample().1
 }
 
-pub fn live_presented_fps() -> f64 {
-    f64::from(LIVE_PRESENTED_FPS_X10.load(Ordering::Acquire)) / 10.0
+fn pack_presented_fps(x10: u32, now_ms: u64) -> u64 {
+    if x10 == 0 {
+        return 0;
+    }
+    let clamped_x10 = u64::from(x10.min(99_999));
+    let stamped = now_ms.saturating_add(1) & PRESENTED_FPS_STAMP_MASK;
+    (stamped << PRESENTED_FPS_X10_BITS) | clamped_x10
 }
 
-pub fn set_presented_fps(fps: Option<f64>) {
+fn live_presented_fps_x10_at(now_ms: u64) -> u32 {
+    let packed = LIVE_PRESENTED_FPS.load(Ordering::Acquire);
+    let x10 = (packed & PRESENTED_FPS_X10_MASK) as u32;
+    let stamped = packed >> PRESENTED_FPS_X10_BITS;
+    if x10 == 0 || stamped == 0 {
+        return 0;
+    }
+    let updated_ms = stamped - 1;
+    if now_ms.saturating_sub(updated_ms) > PRESENTED_FPS_STALE_MS {
+        0
+    } else {
+        x10
+    }
+}
+
+fn set_presented_fps_at(fps: Option<f64>, now_ms: u64) {
     let x10 = fps
         .filter(|value| value.is_finite() && *value > 0.0)
         .map(|value| (value.min(9_999.9) * 10.0).round() as u32)
         .unwrap_or(0);
-    LIVE_PRESENTED_FPS_X10.store(x10, Ordering::Release);
+    LIVE_PRESENTED_FPS.store(pack_presented_fps(x10, now_ms), Ordering::Release);
+}
+
+pub fn live_presented_fps() -> f64 {
+    f64::from(live_presented_fps_x10_at(monotonic_ms())) / 10.0
+}
+
+pub fn set_presented_fps(fps: Option<f64>) {
+    set_presented_fps_at(fps, monotonic_ms());
 }
 
 pub fn live_display_refresh_hz() -> f64 {
@@ -503,7 +542,9 @@ pub fn set_display_refresh_hz(hz: Option<f64>) {
         .filter(|value| value.is_finite() && *value > 0.0)
         .map(|value| (value.min(4_000_000.0) * 1000.0).round() as u32)
         .unwrap_or(0);
-    if LIVE_DISPLAY_REFRESH_MHZ.swap(mhz, Ordering::AcqRel) != mhz {
+    if LIVE_DISPLAY_REFRESH_MHZ.swap(mhz, Ordering::AcqRel) != mhz
+        && !PERF_WAKE_PENDING.swap(true, Ordering::AcqRel)
+    {
         wake_engine();
     }
 }
@@ -537,13 +578,6 @@ pub fn live_cpu_percent() -> f64 {
         return 0.0;
     }
     f64::from(LIVE_CPU_X10.load(Ordering::Acquire)) / 10.0
-}
-
-pub fn live_cpu_cores() -> f64 {
-    if !is_cpu_sampling_enabled() {
-        return 0.0;
-    }
-    process_stats::cpu_cores_from_percent_x10(LIVE_CPU_X10.load(Ordering::Acquire))
 }
 
 pub fn live_cpu_machine_percent() -> f64 {
@@ -640,10 +674,14 @@ fn queue_perf_sample(fps_x10: u32, frame_time_us: u32) -> bool {
     } else {
         LIVE_CPU_X10.swap(0, Ordering::AcqRel) != 0
     };
-    // Input or CPU usage can change even at a perfectly steady refresh rate.
-    // Skip idle engine wakes when no displayed measurement has changed.
+    let presented_x10 = live_presented_fps_x10_at(monotonic_ms());
+    let presented_changed =
+        LAST_QUEUED_PRESENTED_FPS_X10.swap(presented_x10, Ordering::AcqRel) != presented_x10;
+    // Input, CPU usage, or presented FPS (including idle expiration) can change
+    // even at a steady render rate. Skip idle wakes when nothing displayed changed.
     if !STROKE_LATENCY_DIRTY.swap(false, Ordering::AcqRel)
         && !cpu_changed
+        && !presented_changed
         && prev >> 32 == sample >> 32
         && frame_interval_tenths_ms(prev as u32) == frame_interval_tenths_ms(frame_time_us)
     {
@@ -1431,7 +1469,7 @@ pub fn overlay_snapshot() -> Option<OverlaySnapshot> {
         cursor_y: cursor_center.y,
         cursor_diameter,
         selection_polygons: guard.visible_selection_polygons(),
-        selection_fill_alpha: CoreState::selection_fill_alpha(&guard.active_tool),
+        selection_fill_alpha: guard.active_selection_fill_alpha(),
         perspective_visible,
         perspective_lines,
         perspective_handles,
@@ -2180,36 +2218,6 @@ pub extern "C" fn misarin_bridge_dark_ruler_bg_rgb() -> u32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn misarin_bridge_live_brush_cursor_diameter() -> f32 {
     live_brush_cursor_diameter()
-}
-
-/// Read the active foreground (primary) color as ARGB (`0xAARRGGBB`) without mutating state.
-/// Returns `0xFF00_0000` (opaque black) when no engine is registered.
-#[unsafe(no_mangle)]
-pub extern "C" fn misarin_bridge_primary_color_argb() -> u32 {
-    let Some(core_arc) = active_core() else {
-        return 0xFF00_0000;
-    };
-    let guard = core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
-    guard.prefs.primary_color
-}
-
-/// Read-only preview of the eyedropper color at canvas coordinates `(x, y)` honoring the current
-/// `eyedropper_ignore_layer_effects` setting. Returns `0` when out of bounds or transparent;
-/// never mutates primary color, eraser mode, or undo history.
-#[unsafe(no_mangle)]
-pub extern "C" fn misarin_bridge_peek_eyedropper_color(x: f64, y: f64) -> u32 {
-    if !x.is_finite() || !y.is_finite() {
-        return 0;
-    }
-    let Some(core_arc) = active_core() else {
-        return 0;
-    };
-    let guard = core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
-    let ix = x.round() as i32;
-    let iy = y.round() as i32;
-    guard
-        .active_doc()
-        .sample_eyedropper_argb(ix, iy, guard.prefs.eyedropper_ignore_layer_effects)
 }
 
 /// Mark the active document's presenter dirty state as requiring a full-canvas upload
@@ -5391,3 +5399,96 @@ pub mod wasm_bridge {
 
 #[cfg(target_family = "wasm")]
 pub use wasm_bridge::MisarinWasmBridge;
+
+#[cfg(test)]
+mod perf_bridge_tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    static PERF_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn display_refresh_hz_change_marks_perf_wake_pending_once() {
+        let _guard = PERF_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        LIVE_DISPLAY_REFRESH_MHZ.store(0, Ordering::Release);
+        PERF_WAKE_PENDING.store(false, Ordering::Release);
+
+        set_display_refresh_hz(Some(120.0));
+        assert_eq!(live_display_refresh_hz(), 120.0);
+        assert!(
+            take_perf_wake_pending(),
+            "display refresh rate change must set PERF_WAKE_PENDING"
+        );
+
+        // Re-reporting the same refresh rate must stay quiet.
+        set_display_refresh_hz(Some(120.0));
+        assert!(!take_perf_wake_pending());
+
+        // Clearing back to None also marks perf wake pending.
+        set_display_refresh_hz(None);
+        assert_eq!(live_display_refresh_hz(), 0.0);
+        assert!(take_perf_wake_pending());
+    }
+
+    #[test]
+    fn presented_fps_expires_after_idle_window_and_tracks_dirty_changes() {
+        let _guard = PERF_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        LIVE_PRESENTED_FPS.store(0, Ordering::Release);
+        LAST_QUEUED_PRESENTED_FPS_X10.store(0, Ordering::Release);
+        LIVE_PERF.store(0, Ordering::Release);
+        PERF_WAKE_PENDING.store(false, Ordering::Release);
+
+        let t0 = 5_000u64;
+        set_presented_fps_at(Some(59.8), t0);
+        assert_eq!(live_presented_fps_x10_at(t0), 598);
+        assert_eq!(live_presented_fps_x10_at(t0 + PRESENTED_FPS_STALE_MS), 598);
+        assert_eq!(
+            live_presented_fps_x10_at(t0 + PRESENTED_FPS_STALE_MS + 1),
+            0,
+            "presented_fps must decay to 0 once older than PRESENTED_FPS_STALE_MS"
+        );
+
+        // Invalid / non-positive inputs clear immediately.
+        set_presented_fps_at(Some(f64::NAN), t0);
+        assert_eq!(live_presented_fps_x10_at(t0), 0);
+        set_presented_fps_at(Some(-12.0), t0);
+        assert_eq!(live_presented_fps_x10_at(t0), 0);
+
+        // Steady render FPS still wakes via queue_perf_sample when presented_fps changes.
+        assert!(queue_perf_sample(600, 16_667));
+        assert!(take_perf_wake_pending());
+        assert!(!queue_perf_sample(600, 16_667));
+
+        set_presented_fps(Some(58.5));
+        assert!(
+            queue_perf_sample(600, 16_667),
+            "presented_fps change must trigger perf wake even at steady render FPS"
+        );
+        assert!(take_perf_wake_pending());
+        // Steady presented_fps stays quiet on the next 2 Hz beat.
+        assert!(!queue_perf_sample(600, 16_667));
+
+        // Resetting presented_fps back to 0 also wakes on the next perf sample.
+        set_presented_fps(None);
+        assert!(queue_perf_sample(600, 16_667));
+        assert!(take_perf_wake_pending());
+    }
+
+    #[test]
+    fn register_core_clears_presented_fps_and_display_refresh_state() {
+        let _guard = PERF_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        set_presented_fps(Some(144.0));
+        set_display_refresh_hz(Some(144.0));
+        let _ = queue_perf_sample(1440, 6_944);
+        assert!(live_presented_fps() > 0.0);
+        assert!(live_display_refresh_hz() > 0.0);
+
+        let core = Arc::new(Mutex::new(CoreState::initialize(None)));
+        register_core(core);
+
+        assert_eq!(live_presented_fps(), 0.0);
+        assert_eq!(live_display_refresh_hz(), 0.0);
+        assert_eq!(LAST_QUEUED_PRESENTED_FPS_X10.load(Ordering::Acquire), 0);
+        assert!(!take_perf_wake_pending());
+    }
+}

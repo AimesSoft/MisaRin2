@@ -64,6 +64,7 @@ fn shortcut_presets_switch_persist_and_reset_to_active_preset() {
         assert_eq!(engine.state().keymap.tool_smudge, "j");
         assert_eq!(engine.state().keymap.tool_spray, "a");
         assert_eq!(engine.state().keymap.tool_liquify, "cmd+shift+x");
+        assert_eq!(engine.state().keymap.tool_lasso, "l");
         assert_eq!(engine.state().keymap.mb_merge_down, "cmd+e");
         assert_eq!(engine.state().keymap.mb_export, "cmd+alt+shift+w");
 
@@ -78,7 +79,8 @@ fn shortcut_presets_switch_persist_and_reset_to_active_preset() {
         assert_eq!(engine.state().keymap.tool_layer_adjust, "k");
         assert_eq!(engine.state().keymap.tool_pen, "p");
         assert_eq!(engine.state().keymap.tool_spray, "b");
-        assert_eq!(engine.state().keymap.tool_liquify, "l");
+        assert_eq!(engine.state().keymap.tool_lasso, "l");
+        assert_eq!(engine.state().keymap.tool_liquify, "cmd+shift+x");
         assert_eq!(engine.state().keymap.tool_vector_pen, "o");
         assert_eq!(engine.state().keymap.grayscale, "cmd+alt+y");
 
@@ -86,6 +88,8 @@ fn shortcut_presets_switch_persist_and_reset_to_active_preset() {
         engine.set_shortcut_preset(ShortcutPreset::Sai2).unwrap();
         assert_eq!(engine.state().shortcut_preset, ShortcutPreset::Sai2);
         assert_eq!(engine.state().keymap.tool_pen, "n");
+        assert_eq!(engine.state().keymap.tool_lasso, "l");
+        assert_eq!(engine.state().keymap.tool_liquify, "cmd+shift+x");
         assert_eq!(engine.state().keymap.mirror, "h");
         assert_eq!(engine.state().keymap.tool_hand, "o");
 
@@ -116,6 +120,8 @@ fn shortcut_presets_switch_persist_and_reset_to_active_preset() {
         assert_eq!(engine.state().shortcut_preset, ShortcutPreset::Krita);
         assert_eq!(engine.state().keymap.tool_layer_adjust, "t");
         assert_eq!(engine.state().keymap.tool_selection, "cmd+r");
+        assert_eq!(engine.state().keymap.tool_lasso, "l");
+        assert_eq!(engine.state().keymap.tool_liquify, "cmd+shift+x");
         assert_eq!(engine.state().keymap.tool_text, "cmd+shift+t");
         assert_eq!(engine.state().keymap.mb_desel, "cmd+shift+a");
     }

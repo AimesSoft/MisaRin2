@@ -41,18 +41,106 @@ pub struct RecentProjectRecord {
 /// 最近项目索引 (`recent_projects.json`)。
 #[derive(Debug, Clone)]
 pub struct RecentProjectsIndex {
+    project_root: PathBuf,
     index_file: PathBuf,
 }
 
 impl RecentProjectsIndex {
     pub fn new(project_root: impl AsRef<Path>) -> Self {
+        let project_root = project_root.as_ref().to_path_buf();
+        let index_file = project_root.join(RECENT_INDEX_FILE_NAME);
         Self {
-            index_file: project_root.as_ref().join(RECENT_INDEX_FILE_NAME),
+            project_root,
+            index_file,
         }
     }
 
     pub fn index_file_path(&self) -> &Path {
         &self.index_file
+    }
+
+    /// 将位于 `project_root` 内部的绝对路径归一化为相对路径（如 `autosaves/xxx.rin`），
+    /// 避免 iOS/iPadOS 重装或系统更新导致沙盒容器 UUID 轮换后索引全部失效。
+    pub fn normalize_for_storage(&self, project_path: &str) -> String {
+        let trimmed = project_path.trim();
+        if trimmed.is_empty() {
+            return String::new();
+        }
+        let path = Path::new(trimmed);
+        if path.is_relative() {
+            return normalize_relative_separators(path);
+        }
+        if let Some(rel) = strip_root_prefix(path, &self.project_root) {
+            return normalize_relative_separators(&rel);
+        }
+        trimmed.to_string()
+    }
+
+    /// 将索引里保存的路径解析为当前磁盘上真实存在的绝对路径；
+    /// 兼容相对路径、当前绝对路径以及 iOS/iPadOS 旧沙盒容器 UUID 路径重定位。
+    pub fn resolve_entry_path(&self, stored_path: &str) -> Option<PathBuf> {
+        let trimmed = stored_path.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let raw = Path::new(trimmed);
+        if raw.is_relative() {
+            let candidate = self.project_root.join(raw);
+            return candidate.is_file().then_some(candidate);
+        }
+        if raw.is_file() {
+            return Some(raw.to_path_buf());
+        }
+
+        // 1. iOS/iPadOS 沙盒容器 UUID 轮换重定位：
+        //    /private/var/mobile/Containers/Data/Application/<OLD_UUID>/<tail>
+        // -> <current_container_root>/<tail>
+        if let Some(tail) = extract_app_container_tail(trimmed) {
+            if let Some(container_root) = current_app_container_root(&self.project_root) {
+                let candidate = container_root.join(&tail);
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+
+        // 2. 自动保存目录文件名回退重定位（兼容旧目录或容器迁移后）
+        if let Some(autosave_rel) = extract_subpath_after_segment(trimmed, AUTOSAVE_FOLDER_NAME) {
+            let candidate = self
+                .project_root
+                .join(AUTOSAVE_FOLDER_NAME)
+                .join(autosave_rel);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+
+        // 3. 项目根目录子路径回退重定位（兼容大小写 `Projects`/`projects`）
+        for seg in ["Projects", "projects"] {
+            if let Some(rel) = extract_subpath_after_segment(trimmed, seg) {
+                let candidate = self.project_root.join(rel);
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+
+        None
+    }
+
+    fn same_target(&self, a: &str, b: &str) -> bool {
+        if a == b {
+            return true;
+        }
+        let na = self.normalize_for_storage(a);
+        let nb = self.normalize_for_storage(b);
+        if na == nb {
+            return true;
+        }
+        match (self.resolve_entry_path(a), self.resolve_entry_path(b)) {
+            (Some(pa), Some(pb)) => paths_equivalent(&pa, &pb),
+            _ => false,
+        }
     }
 
     /// 读取所有最近项目记录（若文件不存在或损坏则返回空列表）。
@@ -68,31 +156,45 @@ impl RecentProjectsIndex {
 
     /// 更新或插入指定路径的打开时间，并按最近打开倒序写回。
     pub fn touch(&self, project_path: &str) -> Result<()> {
-        let now = Utc::now();
+        self.touch_at(project_path, Utc::now())
+    }
+
+    /// 使用指定时间戳更新或插入指定路径，并按最近打开倒序写回（去重旧绝对路径与相对路径）。
+    pub fn touch_at(&self, project_path: &str, opened_at: DateTime<Utc>) -> Result<()> {
+        let stored = self.normalize_for_storage(project_path);
+        if stored.is_empty() {
+            return Ok(());
+        }
         let mut entries = self.entries();
-        let mut found = false;
-        for entry in &mut entries {
-            if entry.path == project_path {
-                entry.last_opened = now;
-                found = true;
+        let mut merged_time = opened_at;
+        let mut kept = Vec::with_capacity(entries.len() + 1);
+        for entry in entries.drain(..) {
+            if self.same_target(&entry.path, &stored) || self.same_target(&entry.path, project_path)
+            {
+                if entry.last_opened > merged_time {
+                    merged_time = entry.last_opened;
+                }
+            } else {
+                kept.push(entry);
             }
         }
-        if !found {
-            entries.push(RecentProjectRecord {
-                path: project_path.to_string(),
-                last_opened: now,
-            });
-        }
-        entries.sort_by(|a, b| b.last_opened.cmp(&a.last_opened));
-        self.write_entries(&entries)
+        kept.push(RecentProjectRecord {
+            path: stored,
+            last_opened: merged_time,
+        });
+        kept.sort_by(|a, b| b.last_opened.cmp(&a.last_opened));
+        self.write_entries(&kept)
     }
 
     /// 移除指定路径记录。
     pub fn remove(&self, project_path: &str) -> Result<()> {
+        let stored = self.normalize_for_storage(project_path);
         let filtered: Vec<RecentProjectRecord> = self
             .entries()
             .into_iter()
-            .filter(|e| e.path != project_path)
+            .filter(|e| {
+                !self.same_target(&e.path, &stored) && !self.same_target(&e.path, project_path)
+            })
             .collect();
         self.write_entries(&filtered)
     }
@@ -103,7 +205,7 @@ impl RecentProjectsIndex {
         let before = current.len();
         let kept: Vec<RecentProjectRecord> = current
             .into_iter()
-            .filter(|e| Path::new(&e.path).exists())
+            .filter(|e| self.resolve_entry_path(&e.path).is_some())
             .collect();
         let removed = before - kept.len();
         if removed > 0 {
@@ -193,6 +295,72 @@ impl ProjectStore {
         &self.recent_index
     }
 
+    /// 将旧版本项目根目录（例如 iOS 早期版本写入 `Library/Application Support/.../projects`）
+    /// 中的 `.rin` 工程与最近打开时间无损迁移到当前 `project_root`。
+    #[cfg(not(target_family = "wasm"))]
+    pub fn migrate_legacy_root(&self, legacy_root: impl AsRef<Path>) {
+        let legacy_root = legacy_root.as_ref();
+        if !legacy_root.exists() || paths_equivalent(legacy_root, &self.project_root) {
+            return;
+        }
+        let _ = fs::create_dir_all(&self.autosave_dir);
+
+        // 先读取旧索引中的最后打开时间（按文件名索引，迁移后保留原时间戳）
+        let legacy_index = RecentProjectsIndex::new(legacy_root);
+        let mut legacy_times_by_name: std::collections::HashMap<String, DateTime<Utc>> =
+            std::collections::HashMap::new();
+        for rec in legacy_index.entries() {
+            if let Some(file_name) = Path::new(&rec.path).file_name().and_then(|n| n.to_str()) {
+                legacy_times_by_name
+                    .entry(file_name.to_string())
+                    .and_modify(|t| {
+                        if rec.last_opened > *t {
+                            *t = rec.last_opened;
+                        }
+                    })
+                    .or_insert(rec.last_opened);
+            }
+        }
+
+        let source_dirs = [
+            legacy_root.join(AUTOSAVE_FOLDER_NAME),
+            legacy_root.to_path_buf(),
+        ];
+        for dir in source_dirs {
+            let Ok(entries) = fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let src = entry.path();
+                if !src.is_file() || !is_rin_file(&src) {
+                    continue;
+                }
+                let Some(file_name) = src.file_name() else {
+                    continue;
+                };
+                let dest = self.autosave_dir.join(file_name);
+                if dest.exists() {
+                    continue;
+                }
+                if fs::rename(&src, &dest).is_err() {
+                    if fs::copy(&src, &dest).is_ok() {
+                        let _ = fs::remove_file(&src);
+                    } else {
+                        continue;
+                    }
+                }
+                let opened_at = file_name
+                    .to_str()
+                    .and_then(|n| legacy_times_by_name.get(n).copied())
+                    .or_else(|| file_modified_utc(&dest))
+                    .unwrap_or_else(Utc::now);
+                if let Some(dest_str) = dest.to_str() {
+                    let _ = self.recent_index.touch_at(dest_str, opened_at);
+                }
+            }
+        }
+    }
+
     #[cfg(not(target_family = "wasm"))]
     fn migrate_legacy_autosaves(&self) {
         let Ok(entries) = fs::read_dir(&self.project_root) else {
@@ -270,32 +438,90 @@ impl ProjectStore {
         Ok(doc)
     }
 
-    /// 列出所有有效最近项目摘要（自动清理不存在的失效条目，按最近打开时间倒序）。
+    /// 列出所有有效最近项目摘要（自动重定位 iOS/iPadOS 沙盒容器变化后的路径、
+    /// 清理真正不存在的失效条目，并自动回填 `autosaves/` 及项目根目录中尚未入索引的 `.rin` 工程，
+    /// 按最近打开/修改时间倒序）。
     pub fn list_recent_projects(&self) -> Result<Vec<ProjectSummary>> {
-        let mut records = self.recent_index.entries();
+        let original_records = self.recent_index.entries();
+        let mut records = original_records.clone();
         records.sort_by(|a, b| b.last_opened.cmp(&a.last_opened));
 
         let mut summaries = Vec::new();
-        let mut missing_paths = Vec::new();
+        let mut updated_records: Vec<RecentProjectRecord> = Vec::new();
+        let mut seen_keys: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut index_changed = false;
 
         for rec in records {
-            let path = Path::new(&rec.path);
-            if !path.is_file() {
-                missing_paths.push(rec.path);
+            let Some(resolved_path) = self.recent_index.resolve_entry_path(&rec.path) else {
+                index_changed = true;
+                continue;
+            };
+            let abs_str = resolved_path.to_string_lossy().into_owned();
+            let norm_key = self.recent_index.normalize_for_storage(&abs_str);
+            if !seen_keys.insert(norm_key.clone()) {
+                index_changed = true;
                 continue;
             }
-            if let Ok(bytes) = fs::read(path) {
+            if rec.path != norm_key {
+                index_changed = true;
+            }
+            if let Ok(bytes) = fs::read(&resolved_path) {
                 let last_opened_micros = rec.last_opened.timestamp_micros();
-                if let Ok(summary) =
-                    rin::decode_summary(&bytes, &rec.path, Some(last_opened_micros))
+                if let Ok(summary) = rin::decode_summary(&bytes, &abs_str, Some(last_opened_micros))
                 {
                     summaries.push(summary);
+                    updated_records.push(RecentProjectRecord {
+                        path: norm_key,
+                        last_opened: rec.last_opened,
+                    });
+                    continue;
+                }
+            }
+            // 保留无法临时解码但仍存在的有效记录或丢弃损坏项：此处若文件存在但解码失败不强删用户记录
+            updated_records.push(RecentProjectRecord {
+                path: norm_key,
+                last_opened: rec.last_opened,
+            });
+        }
+
+        // 回填磁盘上已存在但尚未进入 `recent_projects.json` 的 `.rin` 工程
+        // （例如此前因 iOS 沙盒容器 UUID 轮换被误清空的自动保存工程，或通过系统「文件」App 放入的 `.rin`）
+        let scan_dirs = [self.autosave_dir.as_path(), self.project_root.as_path()];
+        for dir in scan_dirs {
+            let Ok(entries) = fs::read_dir(dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if !path.is_file() || !is_rin_file(&path) {
+                    continue;
+                }
+                let abs_str = path.to_string_lossy().into_owned();
+                let norm_key = self.recent_index.normalize_for_storage(&abs_str);
+                if !seen_keys.insert(norm_key.clone()) {
+                    continue;
+                }
+                let Ok(bytes) = fs::read(&path) else {
+                    continue;
+                };
+                let modified_utc = file_modified_utc(&path).unwrap_or_else(Utc::now);
+                let modified_micros = modified_utc.timestamp_micros();
+                if let Ok(summary) = rin::decode_summary(&bytes, &abs_str, Some(modified_micros)) {
+                    summaries.push(summary);
+                    updated_records.push(RecentProjectRecord {
+                        path: norm_key,
+                        last_opened: modified_utc,
+                    });
+                    index_changed = true;
                 }
             }
         }
 
-        for missing in missing_paths {
-            let _ = self.recent_index.remove(&missing);
+        summaries.sort_by(|a, b| b.updated_at_micros.cmp(&a.updated_at_micros));
+        updated_records.sort_by(|a, b| b.last_opened.cmp(&a.last_opened));
+
+        if index_changed || updated_records != original_records {
+            let _ = self.recent_index.write_entries(&updated_records);
         }
 
         Ok(summaries)
@@ -472,6 +698,98 @@ fn is_rin_file(path: &Path) -> bool {
         .and_then(|e| e.to_str())
         .map(|e| e.eq_ignore_ascii_case("rin"))
         .unwrap_or(false)
+}
+
+fn file_modified_utc(path: &Path) -> Option<DateTime<Utc>> {
+    let modified = fs::metadata(path).ok()?.modified().ok()?;
+    Some(DateTime::<Utc>::from(modified))
+}
+
+fn normalize_relative_separators(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/")
+}
+
+fn strip_private_prefix(path: &Path) -> PathBuf {
+    if let Ok(stripped) = path.strip_prefix("/private") {
+        PathBuf::from("/").join(stripped)
+    } else {
+        path.to_path_buf()
+    }
+}
+
+fn paths_equivalent(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    if strip_private_prefix(a) == strip_private_prefix(b) {
+        return true;
+    }
+    match (fs::canonicalize(a), fs::canonicalize(b)) {
+        (Ok(ca), Ok(cb)) => ca == cb,
+        _ => false,
+    }
+}
+
+fn strip_root_prefix(path: &Path, root: &Path) -> Option<PathBuf> {
+    if let Ok(rel) = path.strip_prefix(root) {
+        return Some(rel.to_path_buf());
+    }
+    let pa = strip_private_prefix(path);
+    let pr = strip_private_prefix(root);
+    if let Ok(rel) = pa.strip_prefix(&pr) {
+        return Some(rel.to_path_buf());
+    }
+    if let (Ok(cp), Ok(cr)) = (fs::canonicalize(path), fs::canonicalize(root)) {
+        if let Ok(rel) = cp.strip_prefix(&cr) {
+            return Some(rel.to_path_buf());
+        }
+    }
+    None
+}
+
+/// 从 iOS/iPadOS 应用数据容器路径中提取 UUID 之后的相对尾路径：
+/// `/private/var/mobile/Containers/Data/Application/<UUID>/<tail>` -> `<tail>`
+fn extract_app_container_tail(raw: &str) -> Option<PathBuf> {
+    const MARKER: &str = "/Containers/Data/Application/";
+    let idx = raw.find(MARKER)?;
+    let after_marker = &raw[idx + MARKER.len()..];
+    let slash = after_marker.find('/')?;
+    let tail = &after_marker[slash + 1..];
+    if tail.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(tail))
+    }
+}
+
+/// 定位当前运行环境的 iOS/iPadOS 应用数据容器根目录。
+fn current_app_container_root(project_root: &Path) -> Option<PathBuf> {
+    const MARKER: &str = "/Containers/Data/Application/";
+    let root_str = project_root.to_string_lossy();
+    if let Some(idx) = root_str.find(MARKER) {
+        let after_marker = &root_str[idx + MARKER.len()..];
+        let uuid_end = after_marker.find('/').unwrap_or(after_marker.len());
+        let prefix = &root_str[..idx + MARKER.len() + uuid_end];
+        return Some(PathBuf::from(prefix));
+    }
+    #[cfg(target_os = "ios")]
+    if let Some(home) = std::env::var_os("HOME") {
+        return Some(PathBuf::from(home));
+    }
+    None
+}
+
+/// 从路径中提取指定目录段（例如 `autosaves`、`Projects`）之后的相对子路径。
+fn extract_subpath_after_segment(raw: &str, segment: &str) -> Option<PathBuf> {
+    let normalized = raw.replace('\\', "/");
+    let needle = format!("/{segment}/");
+    let idx = normalized.rfind(&needle)?;
+    let tail = &normalized[idx + needle.len()..];
+    if tail.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(tail))
+    }
 }
 
 fn build_rin_file_name(document: &ProjectDocument) -> String {

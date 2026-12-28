@@ -18,7 +18,7 @@ use misa_rin_protocol::misarin::{
 #[component]
 pub fn cube3d_text_modal(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
     ui! {
-        Modal(width: 920, height: 600, cover: compact) {
+        Modal(width: 920, height: 600) {
             Stack(variant: modal_surface) {
                 Column(gap: 10, padding: 14) {
                     Row(gap: 8, align: center) {
@@ -937,7 +937,7 @@ pub fn cube3d_text_modal(app: misarin::Client, #[session] draft: StudioDraft) ->
 #[component]
 pub fn bedrock_bake_modal(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
     ui! {
-        Modal(width: 1080, height: 700, cover: compact) {
+        Modal(width: 1080, height: 700) {
             Stack(variant: modal_surface) {
                 // Live 24h daylight cycle timer while dialog is open & animate_time is active
                 Timer(

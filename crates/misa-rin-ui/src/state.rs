@@ -572,8 +572,9 @@ pub struct StudioDraft {
     pub scrub_scene3d_dist: f64,
     pub scrub_scene3d_dist_active: bool,
 
-    // --- Non-modal filter floating panel ---
+    // --- Non-modal filter & Color Range floating panels ---
     pub filter_panel_collapsed: bool,
+    pub color_range_panel_collapsed: bool,
 
     // --- Top bar popovers & exact numeric inputs ---
     pub pen_size_pop_open: bool,
@@ -687,6 +688,9 @@ pub struct StudioDraft {
     #[initial(true)]
     pub log_auto_scroll: bool,
     pub log_export_path: String,
+
+    // --- Touch-mode top-left floating action bar local state ---
+    pub touch_paste_hint: bool,
 }
 
 /// Dedicated per-window session state for the floating Reference Image utility window.

@@ -21,7 +21,7 @@ pub const PREFERENCES_FILE_NAME: &str = "app_preferences.rinconfig";
 /// 外观调优伴生 JSON 文件名（独立于 v45 75 字节二进制布局）。
 pub const APPEARANCE_TUNING_FILE_NAME: &str = "appearance_tuning.json";
 /// 当前偏好设置二进制格式版本。
-pub const PREFERENCES_VERSION: u8 = 49;
+pub const PREFERENCES_VERSION: u8 = 51;
 /// v45 编码后的固定字节长度（历史兼容常量）。
 pub const PREFERENCES_V45_BYTE_LEN: usize = 75;
 /// v46 编码后的固定字节长度（历史兼容常量）。
@@ -30,8 +30,12 @@ pub const PREFERENCES_V46_BYTE_LEN: usize = 76;
 pub const PREFERENCES_V47_BYTE_LEN: usize = 77;
 /// v48 编码后的固定字节长度（历史兼容常量）。
 pub const PREFERENCES_V48_BYTE_LEN: usize = 78;
-/// v49 编码后的固定字节长度。
+/// v49 编码后的固定字节长度（历史兼容常量）。
 pub const PREFERENCES_V49_BYTE_LEN: usize = 79;
+/// v50 编码后的固定字节长度（历史兼容常量）。
+pub const PREFERENCES_V50_BYTE_LEN: usize = 80;
+/// v51 编码后的固定字节长度。
+pub const PREFERENCES_V51_BYTE_LEN: usize = 81;
 
 /// 深色主题明度预设（100% 纯中性无彩色 R=G=B）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
@@ -108,6 +112,19 @@ pub enum ExitConfirmMode {
     AllCanvases,
 }
 
+/// 触屏画布左上角悬浮快捷操作条的显示策略。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TouchActionBarMode {
+    /// 自动（默认）：在触屏设备（`window.touch`）上显示。
+    #[default]
+    Auto,
+    /// 始终显示（便于无触屏数位屏或桌面调试使用）。
+    Always,
+    /// 关闭。
+    Off,
+}
+
 /// 独立持久化的外观与扩展精细调优配置（伴生 JSON `appearance_tuning.json`）。
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct AppearanceTuning {
@@ -153,6 +170,9 @@ pub struct AppearanceTuning {
     /// 是否在鼠标悬停时显示工具、按钮和面板的提示卡片（默认开启）。
     #[serde(default = "default_true")]
     pub show_tooltips: bool,
+    /// 触屏画布左上角悬浮快捷操作条显示策略（默认自动跟随触屏设备）。
+    #[serde(default)]
+    pub touch_action_bar_mode: TouchActionBarMode,
 }
 
 fn default_true() -> bool {
@@ -205,6 +225,7 @@ impl Default for AppearanceTuning {
             feature_plugins: true,
             exit_confirm_mode: ExitConfirmMode::AllCanvases,
             show_tooltips: true,
+            touch_action_bar_mode: TouchActionBarMode::Auto,
         }
     }
 }
@@ -537,6 +558,10 @@ fn default_brush_cursor_follows_pressure() -> bool {
     true
 }
 
+fn default_lasso_mask_enabled() -> bool {
+    true
+}
+
 /// MisaRin2 完整应用偏好设置（v49 全字段）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AppPreferences {
@@ -600,6 +625,9 @@ pub struct AppPreferences {
     /// 吸管工具是否无视图层效果（混合模式、不透明度、剪贴蒙版），直接吸取图层原始像素颜色。
     #[serde(default)]
     pub eyedropper_ignore_layer_effects: bool,
+    /// 套索工具是否显示半透明紫色选区遮罩（默认开启，关闭时仅显示蚂蚁线）。
+    #[serde(default = "default_lasso_mask_enabled")]
+    pub lasso_mask_enabled: bool,
     pub bucket_antialias_level: u8,
     pub show_fps_overlay: bool,
     pub pixel_grid_visible: bool,
@@ -665,6 +693,7 @@ impl Default for AppPreferences {
             selection_pen_pressure_enabled: true,
             brush_cursor_follows_pressure: true,
             eyedropper_ignore_layer_effects: false,
+            lasso_mask_enabled: true,
             bucket_antialias_level: 2,
             show_fps_overlay: false,
             pixel_grid_visible: false,
@@ -868,8 +897,10 @@ impl AppPreferences {
             u8::from(p.selection_pen_pressure_enabled), // 76
             u8::from(p.brush_cursor_follows_pressure), // 77
             u8::from(p.eyedropper_ignore_layer_effects), // 78
+            u8::from(p.lasso_mask_enabled),       // 79
+            0,                                    // 80 (reserved; formerly eraser_erase_to_intersection)
         ];
-        debug_assert_eq!(out.len(), PREFERENCES_V49_BYTE_LEN);
+        debug_assert_eq!(out.len(), PREFERENCES_V51_BYTE_LEN);
         out
     }
 
@@ -1057,6 +1088,10 @@ impl AppPreferences {
                         if version >= 49 && bytes.len() >= 79 {
                             prefs.eyedropper_ignore_layer_effects = bytes[78] != 0;
                         }
+                        if version >= 50 && bytes.len() >= 80 {
+                            prefs.lasso_mask_enabled = bytes[79] != 0;
+                        }
+                        // Byte 80 (v51) is reserved after IntersectEraser became a standalone tool.
                     } else if version >= 25 && bytes.len() >= 37 {
                         prefs.spray_mode = SprayMode::from_u8(bytes[36]);
                         if version >= 26 && bytes.len() >= 38 {
@@ -1360,20 +1395,24 @@ mod appearance_tuning_tests {
         assert_eq!(loaded.dark_tone, DarkThemeTone::SoftNeutral);
         assert!((loaded.dark_brightness - 0.84).abs() < 1e-9);
 
-        // v49 binary layout remains strictly 79 bytes.
+        // v51 binary layout remains strictly 81 bytes (byte 80 reserved).
         let mut prefs = AppPreferences::default();
         assert!(prefs.selection_pen_pressure_enabled);
         assert!(prefs.brush_cursor_follows_pressure);
         assert!(!prefs.eyedropper_ignore_layer_effects);
+        assert!(prefs.lasso_mask_enabled);
         let encoded_default = prefs.encode();
-        assert_eq!(encoded_default.len(), PREFERENCES_V49_BYTE_LEN);
+        assert_eq!(encoded_default.len(), PREFERENCES_V51_BYTE_LEN);
+        assert_eq!(encoded_default[80], 0);
         prefs.selection_pen_pressure_enabled = false;
         prefs.brush_cursor_follows_pressure = false;
         prefs.eyedropper_ignore_layer_effects = true;
+        prefs.lasso_mask_enabled = false;
         let decoded_off = AppPreferences::decode(&prefs.encode());
         assert!(!decoded_off.selection_pen_pressure_enabled);
         assert!(!decoded_off.brush_cursor_follows_pressure);
         assert!(decoded_off.eyedropper_ignore_layer_effects);
+        assert!(!decoded_off.lasso_mask_enabled);
         let mut legacy_v46 = encoded_default[..PREFERENCES_V46_BYTE_LEN].to_vec();
         legacy_v46[0] = 46;
         assert!(AppPreferences::decode(&legacy_v46).selection_pen_pressure_enabled);
@@ -1383,6 +1422,12 @@ mod appearance_tuning_tests {
         let mut legacy_v48 = encoded_default[..PREFERENCES_V48_BYTE_LEN].to_vec();
         legacy_v48[0] = 48;
         assert!(!AppPreferences::decode(&legacy_v48).eyedropper_ignore_layer_effects);
+        let mut legacy_v49 = encoded_default[..PREFERENCES_V49_BYTE_LEN].to_vec();
+        legacy_v49[0] = 49;
+        assert!(AppPreferences::decode(&legacy_v49).lasso_mask_enabled);
+        let mut legacy_v50 = encoded_default[..PREFERENCES_V50_BYTE_LEN].to_vec();
+        legacy_v50[0] = 50;
+        assert!(AppPreferences::decode(&legacy_v50).lasso_mask_enabled);
 
         // Corrupted JSON falls back cleanly to Scheme B defaults.
         let json_path = AppearanceTuning::companion_path_for(&prefs_path);

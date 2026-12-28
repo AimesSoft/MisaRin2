@@ -10,7 +10,7 @@ use crate::state::StudioDraft;
 use bern::prelude::*;
 use misa_rin_protocol::misarin::{
     self, CanvasTool, DialogKind, PerspectiveMode, SelectionShape, ShapeVariant, StrokeSliderRange,
-    SymmetryMode, WorkspaceLayout,
+    SymmetryMode, TouchActionBarMode, WorkspaceLayout,
 };
 
 /// Pure-Bern precision scale track (102×6) for normalized `f64` position (`0.0..=100.0`).
@@ -116,9 +116,22 @@ pub fn document_tab_items(app: misarin::Client, tab_height: f64) -> impl View {
                                             z: app.view.zoom_pct
                                         },
                                         height: 24,
-                                        prominence: plain,
                                         variant: sharp_tab_active,
-                                    ) => app.switch_tab(tab.id)
+                                    ) {
+                                        Text(
+                                            content: tr! {
+                                                "zh-Hans" => "• {name}  {z}%",
+                                                "zh-Hant" => "• {name}  {z}%",
+                                                "en" => "• {name}  {z}%",
+                                                "ja" => "• {name}  {z}%",
+                                                "ko" => "• {name}  {z}%";
+                                                name: tab.title,
+                                                z: app.view.zoom_pct
+                                            },
+                                            font_size: 12,
+                                            lines: 1,
+                                        )
+                                    } => app.switch_tab(tab.id)
                                 }
                             } else {
                                 Tooltip(
@@ -149,9 +162,22 @@ pub fn document_tab_items(app: misarin::Client, tab_height: f64) -> impl View {
                                             z: app.view.zoom_pct
                                         },
                                         height: 24,
-                                        prominence: plain,
                                         variant: sharp_tab_active,
-                                    ) => app.switch_tab(tab.id)
+                                    ) {
+                                        Text(
+                                            content: tr! {
+                                                "zh-Hans" => "{name}  {z}%",
+                                                "zh-Hant" => "{name}  {z}%",
+                                                "en" => "{name}  {z}%",
+                                                "ja" => "{name}  {z}%",
+                                                "ko" => "{name}  {z}%";
+                                                name: tab.title,
+                                                z: app.view.zoom_pct
+                                            },
+                                            font_size: 12,
+                                            lines: 1,
+                                        )
+                                    } => app.switch_tab(tab.id)
                                 }
                             }
                             Tooltip(
@@ -220,9 +246,21 @@ pub fn document_tab_items(app: misarin::Client, tab_height: f64) -> impl View {
                                             name: tab.title
                                         },
                                         height: 24,
-                                        prominence: plain,
                                         variant: sharp_tab,
-                                    ) => app.switch_tab(tab.id)
+                                    ) {
+                                        Text(
+                                            content: tr! {
+                                                "zh-Hans" => "• {name}",
+                                                "zh-Hant" => "• {name}",
+                                                "en" => "• {name}",
+                                                "ja" => "• {name}",
+                                                "ko" => "• {name}";
+                                                name: tab.title
+                                            },
+                                            font_size: 12,
+                                            lines: 1,
+                                        )
+                                    } => app.switch_tab(tab.id)
                                 }
                             } else {
                                 Tooltip(
@@ -245,9 +283,14 @@ pub fn document_tab_items(app: misarin::Client, tab_height: f64) -> impl View {
                                         id: tab_select_idle_clean,
                                         label: tab.title,
                                         height: 24,
-                                        prominence: plain,
                                         variant: sharp_tab,
-                                    ) => app.switch_tab(tab.id)
+                                    ) {
+                                        Text(
+                                            content: tab.title,
+                                            font_size: 12,
+                                            lines: 1,
+                                        )
+                                    } => app.switch_tab(tab.id)
                                 }
                             }
                             Tooltip(
@@ -349,12 +392,17 @@ pub fn document_global_actions(app: misarin::Client, bar_height: f64) -> impl Vi
                 Button(
                     id: doc_undo,
                     label: tr! { "zh-Hans" => "撤销", "zh-Hant" => "還原", "en" => "Undo", "ja" => "取り消す", "ko" => "실행 취소" },
-                    icon: "assets/icons/undo.svg",
                     height: 24,
-                    prominence: plain,
                     enabled: app.can_undo,
+                    repeat: window.touch || app.touch_assist.bar_mode == TouchActionBarMode::Always,
                     variant: topbar_doc_action,
-                ) => app.undo()
+                ) {
+                    Label(
+                        title: tr! { "zh-Hans" => "撤销", "zh-Hant" => "還原", "en" => "Undo", "ja" => "取り消す", "ko" => "실행 취소" },
+                        icon: "assets/icons/undo.svg",
+                        font_size: 12,
+                    )
+                } => app.undo()
             }
             Tooltip(
                 content: tr! {
@@ -376,23 +424,32 @@ pub fn document_global_actions(app: misarin::Client, bar_height: f64) -> impl Vi
                 Button(
                     id: doc_redo,
                     label: tr! { "zh-Hans" => "重做", "zh-Hant" => "重做", "en" => "Redo", "ja" => "やり直す", "ko" => "다시 실행" },
-                    icon: "assets/icons/redo.svg",
                     height: 24,
-                    prominence: plain,
                     enabled: app.can_redo,
+                    repeat: window.touch || app.touch_assist.bar_mode == TouchActionBarMode::Always,
                     variant: topbar_doc_action,
-                ) => app.redo()
+                ) {
+                    Label(
+                        title: tr! { "zh-Hans" => "重做", "zh-Hant" => "重做", "en" => "Redo", "ja" => "やり直す", "ko" => "다시 실행" },
+                        icon: "assets/icons/redo.svg",
+                        font_size: 12,
+                    )
+                } => app.redo()
             }
             if app.features.plugins {
                 Divider
                 Button(
                     id: doc_plugins,
                     label: tr! { "zh-Hans" => "插件", "zh-Hant" => "外掛", "en" => "Plugins", "ja" => "プラグイン", "ko" => "플러그인" },
-                    icon: "assets/icons/plugin.svg",
                     height: 24,
-                    prominence: plain,
                     variant: topbar_doc_action,
-                ) => app.open_dialog(DialogKind::PluginManager)
+                ) {
+                    Label(
+                        title: tr! { "zh-Hans" => "插件", "zh-Hant" => "外掛", "en" => "Plugins", "ja" => "プラグイン", "ko" => "플러그인" },
+                        icon: "assets/icons/plugin.svg",
+                        font_size: 12,
+                    )
+                } => app.open_dialog(DialogKind::PluginManager)
             }
             Divider
             Tooltip(
@@ -415,11 +472,15 @@ pub fn document_global_actions(app: misarin::Client, bar_height: f64) -> impl Vi
                 Button(
                     id: doc_save,
                     label: tr! { "zh-Hans" => "保存", "zh-Hant" => "儲存", "en" => "Save", "ja" => "保存", "ko" => "저장" },
-                    icon: "assets/icons/save_disk.svg",
                     height: 24,
-                    prominence: plain,
                     variant: topbar_doc_action,
-                ) => app.save_project()
+                ) {
+                    Label(
+                        title: tr! { "zh-Hans" => "保存", "zh-Hant" => "儲存", "en" => "Save", "ja" => "保存", "ko" => "저장" },
+                        icon: "assets/icons/save_disk.svg",
+                        font_size: 12,
+                    )
+                } => app.save_project()
             }
             Tooltip(
                 content: tr! {
@@ -447,10 +508,21 @@ pub fn document_global_actions(app: misarin::Client, bar_height: f64) -> impl Vi
                         "ja" => "書き出し",
                         "ko" => "내보내기"
                     },
-                    icon: "assets/icons/export.svg",
                     height: 24,
                     variant: export_sharp,
-                ) => app.open_dialog(DialogKind::Export)
+                ) {
+                    Label(
+                        title: tr! {
+                            "zh-Hans" => "导出",
+                            "zh-Hant" => "匯出",
+                            "en" => "Export",
+                            "ja" => "書き出し",
+                            "ko" => "내보내기"
+                        },
+                        icon: "assets/icons/export.svg",
+                        font_size: 12,
+                    )
+                } => app.open_dialog(DialogKind::Export)
             }
         }
     }
@@ -509,7 +581,7 @@ pub fn document_tab_bar_row(
                     exit_fullscreen_button(windows: windows)
                 }
 
-                ScrollView(axis: horizontal, indicators: hidden, wheel: cross, drag_scroll: true) {
+                ScrollView(axis: horizontal, indicators: hidden, wheel: cross, drag_scroll: true, clip: true) {
                     Row(gap: 0, height: bar_height, align: center) {
                         document_tab_items(app: app, tab_height: bar_height)
                     }
@@ -534,7 +606,7 @@ pub fn tablet_document_tab_bar(app: misarin::Client) -> impl View {
     ui! {
         Stack(variant: tab_strip, height: 32) {
             Row(gap: 0, padding_x: 0, padding_y: 0, height: 32, align: center) {
-                ScrollView(axis: horizontal, indicators: hidden) {
+                ScrollView(axis: horizontal, indicators: hidden, wheel: cross, drag_scroll: true, clip: true) {
                     Row(gap: 6, height: 32, align: center) {
                         document_tab_items(app: app, tab_height: 32.0)
                         if app.panels.layout != WorkspaceLayout::Floating {
@@ -654,7 +726,7 @@ pub fn tool_options_bar_inner(
                 Divider
 
                 // Center zone: tool-specific precision controls (all 18 tools)
-                ScrollView(axis: horizontal, indicators: mouse, wheel: cross, drag_scroll: true) {
+                ScrollView(axis: horizontal, indicators: mouse, wheel: cross, drag_scroll: true, clip: true) {
                     Row(gap: 8, height: 34, align: center) {
                         match app.canvas_controls.active_tool {
                             CanvasTool::Pen => {
@@ -670,6 +742,9 @@ pub fn tool_options_bar_inner(
                                 vector_pen_options_inline(app: app)
                             }
                             CanvasTool::Eraser => {
+                                eraser_options_inline(app: app)
+                            }
+                            CanvasTool::IntersectEraser => {
                                 eraser_options_inline(app: app)
                             }
                             CanvasTool::Spray => {
@@ -740,6 +815,9 @@ pub fn tool_options_bar_inner(
                             }
                             CanvasTool::Selection => {
                                 selection_options_inline(app: app)
+                            }
+                            CanvasTool::Lasso => {
+                                lasso_options_inline(app: app)
                             }
                             CanvasTool::SelectionPen => {
                                 selection_pen_options_inline(app: app)
@@ -927,7 +1005,13 @@ pub fn view_inspection_bay_compact(
                                     label: tr! { "zh-Hans" => "1点", "zh-Hant" => "1點", "en" => "1P", "ja" => "1点", "ko" => "1점" },
                                     height: 24,
                                     variant: view_toggle_active,
-                                ) => draft.persp_pop_open.toggle()
+                                ) {
+                                    Text(
+                                        content: tr! { "zh-Hans" => "1点", "zh-Hant" => "1點", "en" => "1P", "ja" => "1点", "ko" => "1점" },
+                                        font_size: 11,
+                                        lines: 1,
+                                    )
+                                } => draft.persp_pop_open.toggle()
                             }
                             PerspectiveMode::TwoPoint => {
                                 Button(
@@ -935,7 +1019,13 @@ pub fn view_inspection_bay_compact(
                                     label: tr! { "zh-Hans" => "2点", "zh-Hant" => "2點", "en" => "2P", "ja" => "2点", "ko" => "2점" },
                                     height: 24,
                                     variant: view_toggle_active,
-                                ) => draft.persp_pop_open.toggle()
+                                ) {
+                                    Text(
+                                        content: tr! { "zh-Hans" => "2点", "zh-Hant" => "2點", "en" => "2P", "ja" => "2点", "ko" => "2점" },
+                                        font_size: 11,
+                                        lines: 1,
+                                    )
+                                } => draft.persp_pop_open.toggle()
                             }
                             PerspectiveMode::ThreePoint => {
                                 Button(
@@ -943,7 +1033,13 @@ pub fn view_inspection_bay_compact(
                                     label: tr! { "zh-Hans" => "3点", "zh-Hant" => "3點", "en" => "3P", "ja" => "3点", "ko" => "3점" },
                                     height: 24,
                                     variant: view_toggle_active,
-                                ) => draft.persp_pop_open.toggle()
+                                ) {
+                                    Text(
+                                        content: tr! { "zh-Hans" => "3点", "zh-Hant" => "3點", "en" => "3P", "ja" => "3点", "ko" => "3점" },
+                                        font_size: 11,
+                                        lines: 1,
+                                    )
+                                } => draft.persp_pop_open.toggle()
                             }
                         }
                     }
@@ -987,7 +1083,13 @@ pub fn view_inspection_bay_compact(
                                     label: tr! { "zh-Hans" => "V", "zh-Hant" => "V", "en" => "V", "ja" => "V", "ko" => "V" },
                                     height: 24,
                                     variant: view_toggle_active,
-                                ) => draft.symmetry_pop_open.toggle()
+                                ) {
+                                    Text(
+                                        content: tr! { "zh-Hans" => "V", "zh-Hant" => "V", "en" => "V", "ja" => "V", "ko" => "V" },
+                                        font_size: 11,
+                                        lines: 1,
+                                    )
+                                } => draft.symmetry_pop_open.toggle()
                             }
                             SymmetryMode::Horizontal => {
                                 Button(
@@ -995,7 +1097,13 @@ pub fn view_inspection_bay_compact(
                                     label: tr! { "zh-Hans" => "H", "zh-Hant" => "H", "en" => "H", "ja" => "H", "ko" => "H" },
                                     height: 24,
                                     variant: view_toggle_active,
-                                ) => draft.symmetry_pop_open.toggle()
+                                ) {
+                                    Text(
+                                        content: tr! { "zh-Hans" => "H", "zh-Hant" => "H", "en" => "H", "ja" => "H", "ko" => "H" },
+                                        font_size: 11,
+                                        lines: 1,
+                                    )
+                                } => draft.symmetry_pop_open.toggle()
                             }
                             SymmetryMode::Both => {
                                 Button(
@@ -1003,7 +1111,13 @@ pub fn view_inspection_bay_compact(
                                     label: tr! { "zh-Hans" => "4", "zh-Hant" => "4", "en" => "4", "ja" => "4", "ko" => "4" },
                                     height: 24,
                                     variant: view_toggle_active,
-                                ) => draft.symmetry_pop_open.toggle()
+                                ) {
+                                    Text(
+                                        content: tr! { "zh-Hans" => "4", "zh-Hant" => "4", "en" => "4", "ja" => "4", "ko" => "4" },
+                                        font_size: 11,
+                                        lines: 1,
+                                    )
+                                } => draft.symmetry_pop_open.toggle()
                             }
                             SymmetryMode::Radial => {
                                 Button(
@@ -1018,7 +1132,20 @@ pub fn view_inspection_bay_compact(
                                     },
                                     height: 24,
                                     variant: view_toggle_active,
-                                ) => draft.symmetry_pop_open.toggle()
+                                ) {
+                                    Text(
+                                        content: tr! {
+                                            "zh-Hans" => "{n}×",
+                                            "zh-Hant" => "{n}×",
+                                            "en" => "{n}×",
+                                            "ja" => "{n}×",
+                                            "ko" => "{n}×";
+                                            n: app.symmetry.radial_count
+                                        },
+                                        font_size: 11,
+                                        lines: 1,
+                                    )
+                                } => draft.symmetry_pop_open.toggle()
                             }
                         }
                     }
@@ -1953,6 +2080,84 @@ pub fn selection_pen_pressure_switch(app: misarin::Client) -> impl View {
     }
 }
 
+/// Single translucent selection mask switch for Lasso, matching `streamline_switch`'s face.
+#[component]
+pub fn lasso_mask_switch(app: misarin::Client) -> impl View {
+    ui! {
+        Stack(width: 112, height: 28) {
+            NativeView(
+                id: lasso_mask_button,
+                label: tr! {
+                    "zh-Hans" => "套索遮罩",
+                    "zh-Hant" => "套索遮罩",
+                    "en" => "Lasso Mask",
+                    "ja" => "投げ縄マスク",
+                    "ko" => "올가미 마스크",
+                },
+                gtk: "native/lasso_mask_button.gtk.rs",
+                gpui: "native/lasso_mask_button.gpui.rs",
+                qt: "native/lasso_mask_button.qt.cpp",
+                web: "native/lasso_mask_button.web.js",
+                swiftui: "native/lasso_mask_button.swiftui.swift",
+                winui3: "native/lasso_mask_button.winui3.cpp",
+                compose: "native/lasso_mask_button.compose.kt",
+            ) {
+                NativeBool(
+                    id: mask_enabled,
+                    label: tr! {
+                        "zh-Hans" => "套索遮罩",
+                        "zh-Hant" => "套索遮罩",
+                        "en" => "Lasso Mask",
+                        "ja" => "投げ縄マスク",
+                        "ko" => "올가미 마스크",
+                    },
+                    checked: app.brush_options.lasso_mask_enabled,
+                ) => app.set_lasso_mask_enabled(app.brush_options.lasso_mask_enabled)
+                NativeText(
+                    name: caption,
+                    content: tr! {
+                        "zh-Hans" => "遮罩",
+                        "zh-Hant" => "遮罩",
+                        "en" => "Mask",
+                        "ja" => "マスク",
+                        "ko" => "마스크",
+                    },
+                )
+                NativeText(
+                    name: on_text,
+                    content: tr! {
+                        "zh-Hans" => "开",
+                        "zh-Hant" => "開",
+                        "en" => "On",
+                        "ja" => "入",
+                        "ko" => "켬",
+                    },
+                )
+                NativeText(
+                    name: off_text,
+                    content: tr! {
+                        "zh-Hans" => "关",
+                        "zh-Hant" => "關",
+                        "en" => "Off",
+                        "ja" => "切",
+                        "ko" => "끔",
+                    },
+                )
+                NativeText(
+                    name: hint,
+                    content: tr! {
+                        "zh-Hans" => "开启后套索选区显示半透明紫色遮罩；关闭后仅显示蚂蚁线。",
+                        "zh-Hant" => "開啟後套索選區顯示半透明紫色遮罩；關閉後僅顯示螞蟻線。",
+                        "en" => "Show a translucent purple mask overlay for Lasso selections; turn off for marching ants only.",
+                        "ja" => "オンにすると投げ縄選択に半透明の紫マスクを表示します。オフでは点線のみ表示します。",
+                        "ko" => "켜면 올가미 선택 영역에 반투명 보라색 마스크를 표시하고, 끄면 점선만 표시합니다.",
+                    },
+                )
+            }
+        }
+    }
+}
+
 /// The active highlight and draft synchronization are local to the slider.
 /// Keep pointer down/up from invalidating the surrounding tool options.
 #[component]
@@ -1973,7 +2178,7 @@ pub fn brush_size_background(
                 if !draft.pen_size_pop_open {
                     Watch(value: app.brush_size_display.size) => draft.pen_size_input.set(app.brush_size_display.size)
                 }
-            } else if tool == CanvasTool::Eraser {
+            } else if tool == CanvasTool::Eraser || tool == CanvasTool::IntersectEraser {
                 if draft.scrub_eraser_size_active {
                     Stack(variant: scrub_box_active, width: 126, height: 28) {}
                 } else {
@@ -2298,11 +2503,21 @@ pub fn pen_size_popover(app: misarin::Client, #[session] draft: StudioDraft) -> 
             ) => app.set_pen_size(draft.pen_size_input)
 
             Row(gap: 4, align: center) {
-                Button(id: pen_pre_2, label: tr! { "zh-Hans" => "2", "zh-Hant" => "2", "en" => "2", "ja" => "2", "ko" => "2" }, width: fill, height: 24, variant: sharp_btn) => app.set_pen_size(2.0)
-                Button(id: pen_pre_5, label: tr! { "zh-Hans" => "5", "zh-Hant" => "5", "en" => "5", "ja" => "5", "ko" => "5" }, width: fill, height: 24, variant: sharp_btn) => app.set_pen_size(5.0)
-                Button(id: pen_pre_12, label: tr! { "zh-Hans" => "12", "zh-Hant" => "12", "en" => "12", "ja" => "12", "ko" => "12" }, width: fill, height: 24, variant: sharp_btn) => app.set_pen_size(12.0)
-                Button(id: pen_pre_24, label: tr! { "zh-Hans" => "24", "zh-Hant" => "24", "en" => "24", "ja" => "24", "ko" => "24" }, width: fill, height: 24, variant: sharp_btn) => app.set_pen_size(24.0)
-                Button(id: pen_pre_60, label: tr! { "zh-Hans" => "60", "zh-Hant" => "60", "en" => "60", "ja" => "60", "ko" => "60" }, width: fill, height: 24, variant: sharp_btn) => app.set_pen_size(60.0)
+                Button(id: pen_pre_2, label: tr! { "zh-Hans" => "2", "zh-Hant" => "2", "en" => "2", "ja" => "2", "ko" => "2" }, width: fill, height: 24, variant: sharp_btn) {
+                    Text(content: tr! { "zh-Hans" => "2", "zh-Hant" => "2", "en" => "2", "ja" => "2", "ko" => "2" }, font_size: 12, lines: 1)
+                } => app.set_pen_size(2.0)
+                Button(id: pen_pre_5, label: tr! { "zh-Hans" => "5", "zh-Hant" => "5", "en" => "5", "ja" => "5", "ko" => "5" }, width: fill, height: 24, variant: sharp_btn) {
+                    Text(content: tr! { "zh-Hans" => "5", "zh-Hant" => "5", "en" => "5", "ja" => "5", "ko" => "5" }, font_size: 12, lines: 1)
+                } => app.set_pen_size(5.0)
+                Button(id: pen_pre_12, label: tr! { "zh-Hans" => "12", "zh-Hant" => "12", "en" => "12", "ja" => "12", "ko" => "12" }, width: fill, height: 24, variant: sharp_btn) {
+                    Text(content: tr! { "zh-Hans" => "12", "zh-Hant" => "12", "en" => "12", "ja" => "12", "ko" => "12" }, font_size: 12, lines: 1)
+                } => app.set_pen_size(12.0)
+                Button(id: pen_pre_24, label: tr! { "zh-Hans" => "24", "zh-Hant" => "24", "en" => "24", "ja" => "24", "ko" => "24" }, width: fill, height: 24, variant: sharp_btn) {
+                    Text(content: tr! { "zh-Hans" => "24", "zh-Hant" => "24", "en" => "24", "ja" => "24", "ko" => "24" }, font_size: 12, lines: 1)
+                } => app.set_pen_size(24.0)
+                Button(id: pen_pre_60, label: tr! { "zh-Hans" => "60", "zh-Hant" => "60", "en" => "60", "ja" => "60", "ko" => "60" }, width: fill, height: 24, variant: sharp_btn) {
+                    Text(content: tr! { "zh-Hans" => "60", "zh-Hant" => "60", "en" => "60", "ja" => "60", "ko" => "60" }, font_size: 12, lines: 1)
+                } => app.set_pen_size(60.0)
             }
 
             Divider
@@ -2333,85 +2548,91 @@ pub fn pen_size_popover(app: misarin::Client, #[session] draft: StudioDraft) -> 
     }
 }
 
-/// Eraser inline precision scale track + size/range popover.
+/// Eraser precision size scale track + size/range popover (reused by top bar and docked panel).
 #[component]
-pub fn eraser_options_inline(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
+pub fn eraser_size_control(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
     ui! {
-        Stack {
-            Row(gap: 8, align: center) {
-                Stack(width: 126, height: 28) {
-                    brush_size_background(app: app, tool: CanvasTool::Eraser)
-                    Row(gap: 0, width: 126, height: 28, align: center) {
-                        Tooltip(
-                            content: tr! {
-                                "zh-Hans" => "橡皮尺寸",
-                                "zh-Hant" => "橡皮尺寸",
-                                "en" => "Eraser Size",
-                                "ja" => "消しゴムサイズ",
-                                "ko" => "지우개 크기",
-                            },
-                            detail: tr! {
-                                "zh-Hans" => "设置橡皮擦的像素直径，左右拖拽或滚动滚轮精细调节。",
-                                "zh-Hant" => "設定橡皮擦的像素直徑，左右拖曳或滾動滾輪精細調節。",
-                                "en" => "Set the pixel diameter of the eraser. Drag horizontally or scroll to adjust.",
-                                "ja" => "消しゴムのピクセル径を設定します。左右ドラッグまたはホイールで調整できます。",
-                                "ko" => "지우개의 픽셀 지름을 설정합니다. 좌우 드래그 또는 휠로 미세 조절하세요.",
-                            },
-                        ) {
-                            Swipe(
-                                id: scrub_eraser_sz,
-                                label: tr! { "zh-Hans" => "尺寸", "zh-Hant" => "尺寸", "en" => "Size", "ja" => "サイズ", "ko" => "크기" },
-                                value: draft.scrub_eraser_size,
-                                min: 0,
-                                max: 100,
-                                axis: horizontal,
-                                track: true,
-                                continuous: true,
-                                active: draft.scrub_eraser_size_active,
-                            ) {
-                                OnCommit => app.set_eraser_size_pos(draft.scrub_eraser_size)
-                                Stack(width: 106, height: 28) {
-                                    WheelUp => app.step_eraser_size(1.0)
-                                    WheelDown => app.step_eraser_size(-1.0)
-                                    brush_size_readout(app: app)
-                                }
-                            } => app.preview_brush_size_pos(CanvasTool::Eraser, draft.scrub_eraser_size)
+        Stack(width: 126, height: 28) {
+            brush_size_background(app: app, tool: CanvasTool::Eraser)
+            Row(gap: 0, width: 126, height: 28, align: center) {
+                Tooltip(
+                    content: tr! {
+                        "zh-Hans" => "橡皮尺寸",
+                        "zh-Hant" => "橡皮尺寸",
+                        "en" => "Eraser Size",
+                        "ja" => "消しゴムサイズ",
+                        "ko" => "지우개 크기",
+                    },
+                    detail: tr! {
+                        "zh-Hans" => "设置橡皮擦的像素直径，左右拖拽或滚动滚轮精细调节。",
+                        "zh-Hant" => "設定橡皮擦的像素直徑，左右拖曳或滾動滾輪精細調節。",
+                        "en" => "Set the pixel diameter of the eraser. Drag horizontally or scroll to adjust.",
+                        "ja" => "消しゴムのピクセル径を設定します。左右ドラッグまたはホイールで調整できます。",
+                        "ko" => "지우개의 픽셀 지름을 설정합니다. 좌우 드래그 또는 휠로 미세 조절하세요.",
+                    },
+                ) {
+                    Swipe(
+                        id: scrub_eraser_sz,
+                        label: tr! { "zh-Hans" => "尺寸", "zh-Hant" => "尺寸", "en" => "Size", "ja" => "サイズ", "ko" => "크기" },
+                        value: draft.scrub_eraser_size,
+                        min: 0,
+                        max: 100,
+                        axis: horizontal,
+                        track: true,
+                        continuous: true,
+                        active: draft.scrub_eraser_size_active,
+                    ) {
+                        OnCommit => app.set_eraser_size_pos(draft.scrub_eraser_size)
+                        Stack(width: 106, height: 28) {
+                            WheelUp => app.step_eraser_size(1.0)
+                            WheelDown => app.step_eraser_size(-1.0)
+                            brush_size_readout(app: app)
                         }
-                        Divider
-                        Stack(width: 19, height: 26, align: center) {
-                            Tooltip(
-                                content: tr! {
-                                    "zh-Hans" => "尺寸预设与量程",
-                                    "zh-Hant" => "尺寸預設與量程",
-                                    "en" => "Size Presets & Range",
-                                    "ja" => "サイズプリセットと範囲",
-                                    "ko" => "크기 프리셋 및 범위",
-                                },
-                                detail: tr! {
-                                    "zh-Hans" => "展开精确数值输入、常用橡皮尺寸预设与 4 档滑块量程切换。",
-                                    "zh-Hant" => "展開精確數值輸入、常用橡皮尺寸預設與 4 檔滑桿量程切換。",
-                                    "en" => "Open exact numeric entry, quick eraser size presets, and 4 slider range tiers.",
-                                    "ja" => "数値入力・定番消しゴムサイズ・4 段階のスライダー範囲を切り替えます。",
-                                    "ko" => "정확한 수치 입력, 자주 쓰는 지우개 크기 프리셋, 4단계 범위를 엽니다.",
-                                },
-                            ) {
-                                PopoverButton(
-                                    id: eraser_size_pop_btn,
-                                    icon: "chevron.down",
-                                    font_size: 9,
-                                    label: tr! { "zh-Hans" => "尺寸预设与量程", "zh-Hant" => "尺寸預設與量程", "en" => "Size Presets & Range", "ja" => "サイズプリセット", "ko" => "크기 프리셋" },
-                                    height: 19,
-                                    prominence: plain,
-                                    placement: below,
-                                    presented: draft.eraser_size_pop_open,
-                                ) {
-                                    eraser_size_popover(app: app)
-                                }
-                            }
+                    } => app.preview_brush_size_pos(CanvasTool::Eraser, draft.scrub_eraser_size)
+                }
+                Divider
+                Stack(width: 19, height: 26, align: center) {
+                    Tooltip(
+                        content: tr! {
+                            "zh-Hans" => "尺寸预设与量程",
+                            "zh-Hant" => "尺寸預設與量程",
+                            "en" => "Size Presets & Range",
+                            "ja" => "サイズプリセットと範囲",
+                            "ko" => "크기 프리셋 및 범위",
+                        },
+                        detail: tr! {
+                            "zh-Hans" => "展开精确数值输入、常用橡皮尺寸预设与 4 档滑块量程切换。",
+                            "zh-Hant" => "展開精確數值輸入、常用橡皮尺寸預設與 4 檔滑桿量程切換。",
+                            "en" => "Open exact numeric entry, quick eraser size presets, and 4 slider range tiers.",
+                            "ja" => "数値入力・定番消しゴムサイズ・4 段階のスライダー範囲を切り替えます。",
+                            "ko" => "정확한 수치 입력, 자주 쓰는 지우개 크기 프리셋, 4단계 범위를 엽니다.",
+                        },
+                    ) {
+                        PopoverButton(
+                            id: eraser_size_pop_btn,
+                            icon: "chevron.down",
+                            font_size: 9,
+                            label: tr! { "zh-Hans" => "尺寸预设与量程", "zh-Hant" => "尺寸預設與量程", "en" => "Size Presets & Range", "ja" => "サイズプリセット", "ko" => "크기 프리셋" },
+                            height: 19,
+                            prominence: plain,
+                            placement: below,
+                            presented: draft.eraser_size_pop_open,
+                        ) {
+                            eraser_size_popover(app: app)
                         }
                     }
                 }
             }
+        }
+    }
+}
+
+/// Eraser / Intersect Eraser inline precision scale track + size/range popover.
+#[component]
+pub fn eraser_options_inline(app: misarin::Client) -> impl View {
+    ui! {
+        Stack {
+            eraser_size_control(app: app)
         }
     }
 }
@@ -2432,11 +2653,21 @@ pub fn eraser_size_popover(app: misarin::Client, #[session] draft: StudioDraft) 
             ) => app.set_eraser_size(draft.eraser_size_input)
 
             Row(gap: 4, align: center) {
-                Button(id: er_pre_4, label: tr! { "zh-Hans" => "4", "zh-Hant" => "4", "en" => "4", "ja" => "4", "ko" => "4" }, width: fill, height: 24, variant: sharp_btn) => app.set_eraser_size(4.0)
-                Button(id: er_pre_12, label: tr! { "zh-Hans" => "12", "zh-Hant" => "12", "en" => "12", "ja" => "12", "ko" => "12" }, width: fill, height: 24, variant: sharp_btn) => app.set_eraser_size(12.0)
-                Button(id: er_pre_24, label: tr! { "zh-Hans" => "24", "zh-Hant" => "24", "en" => "24", "ja" => "24", "ko" => "24" }, width: fill, height: 24, variant: sharp_btn) => app.set_eraser_size(24.0)
-                Button(id: er_pre_60, label: tr! { "zh-Hans" => "60", "zh-Hant" => "60", "en" => "60", "ja" => "60", "ko" => "60" }, width: fill, height: 24, variant: sharp_btn) => app.set_eraser_size(60.0)
-                Button(id: er_pre_120, label: tr! { "zh-Hans" => "120", "zh-Hant" => "120", "en" => "120", "ja" => "120", "ko" => "120" }, width: fill, height: 24, variant: sharp_btn) => app.set_eraser_size(120.0)
+                Button(id: er_pre_4, label: tr! { "zh-Hans" => "4", "zh-Hant" => "4", "en" => "4", "ja" => "4", "ko" => "4" }, width: fill, height: 24, variant: sharp_btn) {
+                    Text(content: tr! { "zh-Hans" => "4", "zh-Hant" => "4", "en" => "4", "ja" => "4", "ko" => "4" }, font_size: 12, lines: 1)
+                } => app.set_eraser_size(4.0)
+                Button(id: er_pre_12, label: tr! { "zh-Hans" => "12", "zh-Hant" => "12", "en" => "12", "ja" => "12", "ko" => "12" }, width: fill, height: 24, variant: sharp_btn) {
+                    Text(content: tr! { "zh-Hans" => "12", "zh-Hant" => "12", "en" => "12", "ja" => "12", "ko" => "12" }, font_size: 12, lines: 1)
+                } => app.set_eraser_size(12.0)
+                Button(id: er_pre_24, label: tr! { "zh-Hans" => "24", "zh-Hant" => "24", "en" => "24", "ja" => "24", "ko" => "24" }, width: fill, height: 24, variant: sharp_btn) {
+                    Text(content: tr! { "zh-Hans" => "24", "zh-Hant" => "24", "en" => "24", "ja" => "24", "ko" => "24" }, font_size: 12, lines: 1)
+                } => app.set_eraser_size(24.0)
+                Button(id: er_pre_60, label: tr! { "zh-Hans" => "60", "zh-Hant" => "60", "en" => "60", "ja" => "60", "ko" => "60" }, width: fill, height: 24, variant: sharp_btn) {
+                    Text(content: tr! { "zh-Hans" => "60", "zh-Hant" => "60", "en" => "60", "ja" => "60", "ko" => "60" }, font_size: 12, lines: 1)
+                } => app.set_eraser_size(60.0)
+                Button(id: er_pre_120, label: tr! { "zh-Hans" => "120", "zh-Hant" => "120", "en" => "120", "ja" => "120", "ko" => "120" }, width: fill, height: 24, variant: sharp_btn) {
+                    Text(content: tr! { "zh-Hans" => "120", "zh-Hant" => "120", "en" => "120", "ja" => "120", "ko" => "120" }, font_size: 12, lines: 1)
+                } => app.set_eraser_size(120.0)
             }
 
             Divider
@@ -2591,11 +2822,21 @@ pub fn spray_size_popover(app: misarin::Client, #[session] draft: StudioDraft) -
             ) => app.set_spray_params(draft.spray_size_input, app.tools.spray_slider_range, app.brush_options.spray_mode)
 
             Row(gap: 4, align: center) {
-                Button(id: sp_pre_8, label: tr! { "zh-Hans" => "8", "zh-Hant" => "8", "en" => "8", "ja" => "8", "ko" => "8" }, width: fill, height: 24, variant: sharp_btn) => app.set_spray_params(8.0, app.tools.spray_slider_range, app.brush_options.spray_mode)
-                Button(id: sp_pre_24, label: tr! { "zh-Hans" => "24", "zh-Hant" => "24", "en" => "24", "ja" => "24", "ko" => "24" }, width: fill, height: 24, variant: sharp_btn) => app.set_spray_params(24.0, app.tools.spray_slider_range, app.brush_options.spray_mode)
-                Button(id: sp_pre_60, label: tr! { "zh-Hans" => "60", "zh-Hant" => "60", "en" => "60", "ja" => "60", "ko" => "60" }, width: fill, height: 24, variant: sharp_btn) => app.set_spray_params(60.0, app.tools.spray_slider_range, app.brush_options.spray_mode)
-                Button(id: sp_pre_120, label: tr! { "zh-Hans" => "120", "zh-Hant" => "120", "en" => "120", "ja" => "120", "ko" => "120" }, width: fill, height: 24, variant: sharp_btn) => app.set_spray_params(120.0, app.tools.spray_slider_range, app.brush_options.spray_mode)
-                Button(id: sp_pre_240, label: tr! { "zh-Hans" => "240", "zh-Hant" => "240", "en" => "240", "ja" => "240", "ko" => "240" }, width: fill, height: 24, variant: sharp_btn) => app.set_spray_params(240.0, app.tools.spray_slider_range, app.brush_options.spray_mode)
+                Button(id: sp_pre_8, label: tr! { "zh-Hans" => "8", "zh-Hant" => "8", "en" => "8", "ja" => "8", "ko" => "8" }, width: fill, height: 24, variant: sharp_btn) {
+                    Text(content: tr! { "zh-Hans" => "8", "zh-Hant" => "8", "en" => "8", "ja" => "8", "ko" => "8" }, font_size: 12, lines: 1)
+                } => app.set_spray_params(8.0, app.tools.spray_slider_range, app.brush_options.spray_mode)
+                Button(id: sp_pre_24, label: tr! { "zh-Hans" => "24", "zh-Hant" => "24", "en" => "24", "ja" => "24", "ko" => "24" }, width: fill, height: 24, variant: sharp_btn) {
+                    Text(content: tr! { "zh-Hans" => "24", "zh-Hant" => "24", "en" => "24", "ja" => "24", "ko" => "24" }, font_size: 12, lines: 1)
+                } => app.set_spray_params(24.0, app.tools.spray_slider_range, app.brush_options.spray_mode)
+                Button(id: sp_pre_60, label: tr! { "zh-Hans" => "60", "zh-Hant" => "60", "en" => "60", "ja" => "60", "ko" => "60" }, width: fill, height: 24, variant: sharp_btn) {
+                    Text(content: tr! { "zh-Hans" => "60", "zh-Hant" => "60", "en" => "60", "ja" => "60", "ko" => "60" }, font_size: 12, lines: 1)
+                } => app.set_spray_params(60.0, app.tools.spray_slider_range, app.brush_options.spray_mode)
+                Button(id: sp_pre_120, label: tr! { "zh-Hans" => "120", "zh-Hant" => "120", "en" => "120", "ja" => "120", "ko" => "120" }, width: fill, height: 24, variant: sharp_btn) {
+                    Text(content: tr! { "zh-Hans" => "120", "zh-Hant" => "120", "en" => "120", "ja" => "120", "ko" => "120" }, font_size: 12, lines: 1)
+                } => app.set_spray_params(120.0, app.tools.spray_slider_range, app.brush_options.spray_mode)
+                Button(id: sp_pre_240, label: tr! { "zh-Hans" => "240", "zh-Hant" => "240", "en" => "240", "ja" => "240", "ko" => "240" }, width: fill, height: 24, variant: sharp_btn) {
+                    Text(content: tr! { "zh-Hans" => "240", "zh-Hant" => "240", "en" => "240", "ja" => "240", "ko" => "240" }, font_size: 12, lines: 1)
+                } => app.set_spray_params(240.0, app.tools.spray_slider_range, app.brush_options.spray_mode)
             }
 
             Divider
@@ -3012,6 +3253,49 @@ pub fn wand_options_inline(app: misarin::Client, #[session] draft: StudioDraft) 
                         } => app.set_wand_tolerance_pos(draft.scrub_wand_tol)
                     }
                 }
+
+                Tooltip(
+                    content: tr! {
+                        "zh-Hans" => "选取同色（含毛边）",
+                        "zh-Hant" => "選取同色（含毛邊）",
+                        "en" => "Select Same Color (with Fringe)",
+                        "ja" => "同色を一括選択（フリンジ含む）",
+                        "ko" => "같은 색상 모두 선택(가장자리 포함)",
+                    },
+                    detail: tr! {
+                        "zh-Hans" => "选中画布中所有与当前选区相同的颜色区域，并自动包含抗锯齿毛边。",
+                        "zh-Hant" => "選中畫布中所有與目前選區相同的顏色區域，並自動包含抗鋸齒毛邊。",
+                        "en" => "Select all canvas areas matching the current selection's color and automatically include anti-aliased fringes.",
+                        "ja" => "現在の選択範囲と同じ色をキャンバス全体から選択し、アンチエイリアスのフリンジも自動で含めます。",
+                        "ko" => "현재 선택 영역과 같은 색상을 캔버스 전체에서 선택하고 안티앨리어싱 가장자리를 자동으로 포함합니다.",
+                    },
+                ) {
+                    Button(
+                        id: wand_select_same_color,
+                        label: tr! {
+                            "zh-Hans" => "选取同色",
+                            "zh-Hant" => "選取同色",
+                            "en" => "Same Color",
+                            "ja" => "同色選択",
+                            "ko" => "동일 색상",
+                        },
+                        height: 26,
+                        variant: sharp_btn,
+                        enabled: app.selection.has_selection,
+                    ) {
+                        Label(
+                            title: tr! {
+                                "zh-Hans" => "选取同色",
+                                "zh-Hant" => "選取同色",
+                                "en" => "Same Color",
+                                "ja" => "同色選択",
+                                "ko" => "동일 색상",
+                            },
+                            icon: "assets/icons/sparkles.svg",
+                            font_size: 12,
+                        )
+                    } => app.select_similar_color_with_fringe()
+                }
             }
         }
     }
@@ -3091,6 +3375,68 @@ pub fn selection_options_inline(app: misarin::Client) -> impl View {
                 ) {
                     Button(
                         id: sel_desel_btn,
+                        label: tr! { "zh-Hans" => "取消选区", "zh-Hant" => "取消選區", "en" => "Deselect", "ja" => "解除", "ko" => "해제" },
+                        height: 26,
+                        enabled: app.selection.has_selection,
+                        variant: sharp_btn,
+                    ) => app.deselect()
+                }
+            }
+        }
+    }
+}
+
+/// Freehand Lasso inline controls (Mask toggle + Additive toggle + Deselect).
+#[component]
+pub fn lasso_options_inline(app: misarin::Client) -> impl View {
+    ui! {
+        Stack {
+            Row(gap: 8, align: center) {
+                lasso_mask_switch(app: app)
+
+                Tooltip(
+                    content: tr! {
+                        "zh-Hans" => "叠加选区",
+                        "zh-Hant" => "疊加選區",
+                        "en" => "Additive Selection",
+                        "ja" => "選択範囲を追加",
+                        "ko" => "선택 영역 추가",
+                    },
+                    detail: tr! {
+                        "zh-Hans" => "开启后无需按住 Shift 也可多次圈选，并自动合并到现有选区。",
+                        "zh-Hant" => "開啟後無需按住 Shift 也可多次圈選，並自動合併到現有選區。",
+                        "en" => "Add new freehand selections to the existing selection automatically without holding Shift.",
+                        "ja" => "Shift キーを押さずに複数回の投げ縄選択を既存範囲へ追加・結合します。",
+                        "ko" => "Shift 키를 누르지 않고도 새 올가미 선택 영역을 기존 선택에 계속 합칩니다.",
+                    },
+                ) {
+                    Switch(
+                        id: lasso_add,
+                        label: tr! { "zh-Hans" => "叠加", "zh-Hant" => "疊加", "en" => "Add", "ja" => "追加", "ko" => "추가" },
+                        checked: app.brush_options.selection_additive,
+                        style: checkbox,
+                    ) => app.set_selection_params(app.brush_options.selection_shape, app.brush_options.selection_additive, app.tools.selection_pen_size)
+                }
+
+                Tooltip(
+                    content: tr! {
+                        "zh-Hans" => "取消选区",
+                        "zh-Hant" => "取消選區",
+                        "en" => "Deselect",
+                        "ja" => "選択を解除",
+                        "ko" => "선택 해제",
+                    },
+                    keys: app.keymap.mb_desel,
+                    detail: tr! {
+                        "zh-Hans" => "清除当前画布上的全部选区范围，恢复全图自由编辑。",
+                        "zh-Hant" => "清除目前畫布上的全部選區範圍，恢復全圖自由編輯。",
+                        "en" => "Clear the active selection on the canvas to resume editing the full layer.",
+                        "ja" => "現在の選択範囲をすべて解除し、キャンバス全体を描画可能に戻します。",
+                        "ko" => "현재 캔버스의 선택 영역을 모두 해제하고 전체 편집 상태로 돌아갑니다.",
+                    },
+                ) {
+                    Button(
+                        id: lasso_desel_btn,
                         label: tr! { "zh-Hans" => "取消选区", "zh-Hant" => "取消選區", "en" => "Deselect", "ja" => "解除", "ko" => "해제" },
                         height: 26,
                         enabled: app.selection.has_selection,
@@ -3533,13 +3879,57 @@ pub fn bucket_options_inline(app: misarin::Client, #[session] draft: StudioDraft
                                 bucket_aa_popover(app: app)
                             }
                             if app.tools.bucket_antialias_level == 0 {
-                                Button(id: bkt_aa_0, label: tr! { "zh-Hans" => "抗锯齿: 关闭", "zh-Hant" => "抗鋸齒: 關閉", "en" => "AA: Off", "ja" => "AA: 切", "ko" => "AA: 끔" }, height: 24, prominence: plain, variant: bare_tab_active) => draft.bkt_aa_pop_open.toggle()
+                                Button(
+                                    id: bkt_aa_0,
+                                    label: tr! { "zh-Hans" => "抗锯齿: 关闭", "zh-Hant" => "抗鋸齒: 關閉", "en" => "AA: Off", "ja" => "AA: 切", "ko" => "AA: 끔" },
+                                    height: 24,
+                                    variant: bare_tab_active,
+                                ) {
+                                    Text(
+                                        content: tr! { "zh-Hans" => "抗锯齿: 关闭", "zh-Hant" => "抗鋸齒: 關閉", "en" => "AA: Off", "ja" => "AA: 切", "ko" => "AA: 끔" },
+                                        font_size: 12,
+                                        lines: 1,
+                                    )
+                                } => draft.bkt_aa_pop_open.toggle()
                             } else if app.tools.bucket_antialias_level <= 3 {
-                                Button(id: bkt_aa_std, label: tr! { "zh-Hans" => "抗锯齿: 标准", "zh-Hant" => "抗鋸齒: 標準", "en" => "AA: Std", "ja" => "AA: 標準", "ko" => "AA: 표준" }, height: 24, prominence: plain, variant: bare_tab_active) => draft.bkt_aa_pop_open.toggle()
+                                Button(
+                                    id: bkt_aa_std,
+                                    label: tr! { "zh-Hans" => "抗锯齿: 标准", "zh-Hant" => "抗鋸齒: 標準", "en" => "AA: Std", "ja" => "AA: 標準", "ko" => "AA: 표준" },
+                                    height: 24,
+                                    variant: bare_tab_active,
+                                ) {
+                                    Text(
+                                        content: tr! { "zh-Hans" => "抗锯齿: 标准", "zh-Hant" => "抗鋸齒: 標準", "en" => "AA: Std", "ja" => "AA: 標準", "ko" => "AA: 표준" },
+                                        font_size: 12,
+                                        lines: 1,
+                                    )
+                                } => draft.bkt_aa_pop_open.toggle()
                             } else if app.tools.bucket_antialias_level <= 6 {
-                                Button(id: bkt_aa_sm, label: tr! { "zh-Hans" => "抗锯齿: 平滑", "zh-Hant" => "抗鋸齒: 平滑", "en" => "AA: Smooth", "ja" => "AA: 滑らか", "ko" => "AA: 부드럽게" }, height: 24, prominence: plain, variant: bare_tab_active) => draft.bkt_aa_pop_open.toggle()
+                                Button(
+                                    id: bkt_aa_sm,
+                                    label: tr! { "zh-Hans" => "抗锯齿: 平滑", "zh-Hant" => "抗鋸齒: 平滑", "en" => "AA: Smooth", "ja" => "AA: 滑らか", "ko" => "AA: 부드럽게" },
+                                    height: 24,
+                                    variant: bare_tab_active,
+                                ) {
+                                    Text(
+                                        content: tr! { "zh-Hans" => "抗锯齿: 平滑", "zh-Hant" => "抗鋸齒: 平滑", "en" => "AA: Smooth", "ja" => "AA: 滑らか", "ko" => "AA: 부드럽게" },
+                                        font_size: 12,
+                                        lines: 1,
+                                    )
+                                } => draft.bkt_aa_pop_open.toggle()
                             } else {
-                                Button(id: bkt_aa_sf, label: tr! { "zh-Hans" => "抗锯齿: 柔和", "zh-Hant" => "抗鋸齒: 柔和", "en" => "AA: Soft", "ja" => "AA: ソフト", "ko" => "AA: 소프트" }, height: 24, prominence: plain, variant: bare_tab_active) => draft.bkt_aa_pop_open.toggle()
+                                Button(
+                                    id: bkt_aa_sf,
+                                    label: tr! { "zh-Hans" => "抗锯齿: 柔和", "zh-Hant" => "抗鋸齒: 柔和", "en" => "AA: Soft", "ja" => "AA: ソフト", "ko" => "AA: 소프트" },
+                                    height: 24,
+                                    variant: bare_tab_active,
+                                ) {
+                                    Text(
+                                        content: tr! { "zh-Hans" => "抗锯齿: 柔和", "zh-Hant" => "抗鋸齒: 柔和", "en" => "AA: Soft", "ja" => "AA: ソフト", "ko" => "AA: 소프트" },
+                                        font_size: 12,
+                                        lines: 1,
+                                    )
+                                } => draft.bkt_aa_pop_open.toggle()
                             }
                         }
                     }
@@ -4396,19 +4786,29 @@ pub fn text_options_inline(app: misarin::Client, #[session] draft: StudioDraft) 
                                 Button(
                                     id: txt_typo_badge_stroke,
                                     label: tr! { "zh-Hans" => "描边", "zh-Hant" => "描邊", "en" => "Stroke", "ja" => "縁", "ko" => "외곽선" },
-                                    height: 20,
-                                    prominence: plain,
+                                    height: 24,
                                     variant: sharp_toggle_on,
-                                ) => draft.text_typo_pop_open.toggle()
+                                ) {
+                                    Text(
+                                        content: tr! { "zh-Hans" => "描边", "zh-Hant" => "描邊", "en" => "Stroke", "ja" => "縁", "ko" => "외곽선" },
+                                        font_size: 11,
+                                        lines: 1,
+                                    )
+                                } => draft.text_typo_pop_open.toggle()
                             }
                             if app.text_tool.rotation_deg > 0.05 || app.text_tool.rotation_deg < -0.05 {
                                 Button(
                                     id: txt_typo_badge_rot,
                                     label: tr! { "zh-Hans" => "{deg}°", "zh-Hant" => "{deg}°", "en" => "{deg}°", "ja" => "{deg}°", "ko" => "{deg}°"; deg: app.text_tool.rotation_deg },
-                                    height: 20,
-                                    prominence: plain,
+                                    height: 24,
                                     variant: sharp_toggle_on,
-                                ) => draft.text_typo_pop_open.toggle()
+                                ) {
+                                    Text(
+                                        content: tr! { "zh-Hans" => "{deg}°", "zh-Hant" => "{deg}°", "en" => "{deg}°", "ja" => "{deg}°", "ko" => "{deg}°"; deg: app.text_tool.rotation_deg },
+                                        font_size: 11,
+                                        lines: 1,
+                                    )
+                                } => draft.text_typo_pop_open.toggle()
                             }
                         }
                     }
@@ -4603,7 +5003,13 @@ pub fn text_typography_popover(app: misarin::Client, #[session] draft: StudioDra
                         label: tr! { "zh-Hans" => "0°", "zh-Hant" => "0°", "en" => "0°", "ja" => "0°", "ko" => "0°" },
                         height: 24,
                         variant: sharp_btn,
-                    ) => app.set_text_tool_rotation(0.0)
+                    ) {
+                        Text(
+                            content: tr! { "zh-Hans" => "0°", "zh-Hant" => "0°", "en" => "0°", "ja" => "0°", "ko" => "0°" },
+                            font_size: 12,
+                            lines: 1,
+                        )
+                    } => app.set_text_tool_rotation(0.0)
                 }
             }
 
@@ -4759,23 +5165,39 @@ pub fn text_size_popover(app: misarin::Client, #[session] draft: StudioDraft) ->
             )
 
             Row(gap: 4, align: center) {
-                Button(id: txt_pre_12, label: tr! { "zh-Hans" => "12", "zh-Hant" => "12", "en" => "12", "ja" => "12", "ko" => "12" }, width: fill, height: 24, variant: sharp_btn) => app.set_text_tool_style(12.0, app.text_tool.line_height, app.text_tool.letter_spacing, app.text_tool.align, app.text_tool.orientation, app.text_tool.antialias, app.text_tool.stroke_enabled, app.text_tool.stroke_color_argb, app.text_tool.stroke_width)
-                Button(id: txt_pre_18, label: tr! { "zh-Hans" => "18", "zh-Hant" => "18", "en" => "18", "ja" => "18", "ko" => "18" }, width: fill, height: 24, variant: sharp_btn) => app.set_text_tool_style(18.0, app.text_tool.line_height, app.text_tool.letter_spacing, app.text_tool.align, app.text_tool.orientation, app.text_tool.antialias, app.text_tool.stroke_enabled, app.text_tool.stroke_color_argb, app.text_tool.stroke_width)
-                Button(id: txt_pre_24, label: tr! { "zh-Hans" => "24", "zh-Hant" => "24", "en" => "24", "ja" => "24", "ko" => "24" }, width: fill, height: 24, variant: sharp_btn) => app.set_text_tool_style(24.0, app.text_tool.line_height, app.text_tool.letter_spacing, app.text_tool.align, app.text_tool.orientation, app.text_tool.antialias, app.text_tool.stroke_enabled, app.text_tool.stroke_color_argb, app.text_tool.stroke_width)
-                Button(id: txt_pre_36, label: tr! { "zh-Hans" => "36", "zh-Hant" => "36", "en" => "36", "ja" => "36", "ko" => "36" }, width: fill, height: 24, variant: sharp_btn) => app.set_text_tool_style(36.0, app.text_tool.line_height, app.text_tool.letter_spacing, app.text_tool.align, app.text_tool.orientation, app.text_tool.antialias, app.text_tool.stroke_enabled, app.text_tool.stroke_color_argb, app.text_tool.stroke_width)
+                Button(id: txt_pre_12, label: tr! { "zh-Hans" => "12", "zh-Hant" => "12", "en" => "12", "ja" => "12", "ko" => "12" }, width: fill, height: 24, variant: sharp_btn) {
+                    Text(content: tr! { "zh-Hans" => "12", "zh-Hant" => "12", "en" => "12", "ja" => "12", "ko" => "12" }, font_size: 12, lines: 1)
+                } => app.set_text_tool_style(12.0, app.text_tool.line_height, app.text_tool.letter_spacing, app.text_tool.align, app.text_tool.orientation, app.text_tool.antialias, app.text_tool.stroke_enabled, app.text_tool.stroke_color_argb, app.text_tool.stroke_width)
+                Button(id: txt_pre_18, label: tr! { "zh-Hans" => "18", "zh-Hant" => "18", "en" => "18", "ja" => "18", "ko" => "18" }, width: fill, height: 24, variant: sharp_btn) {
+                    Text(content: tr! { "zh-Hans" => "18", "zh-Hant" => "18", "en" => "18", "ja" => "18", "ko" => "18" }, font_size: 12, lines: 1)
+                } => app.set_text_tool_style(18.0, app.text_tool.line_height, app.text_tool.letter_spacing, app.text_tool.align, app.text_tool.orientation, app.text_tool.antialias, app.text_tool.stroke_enabled, app.text_tool.stroke_color_argb, app.text_tool.stroke_width)
+                Button(id: txt_pre_24, label: tr! { "zh-Hans" => "24", "zh-Hant" => "24", "en" => "24", "ja" => "24", "ko" => "24" }, width: fill, height: 24, variant: sharp_btn) {
+                    Text(content: tr! { "zh-Hans" => "24", "zh-Hant" => "24", "en" => "24", "ja" => "24", "ko" => "24" }, font_size: 12, lines: 1)
+                } => app.set_text_tool_style(24.0, app.text_tool.line_height, app.text_tool.letter_spacing, app.text_tool.align, app.text_tool.orientation, app.text_tool.antialias, app.text_tool.stroke_enabled, app.text_tool.stroke_color_argb, app.text_tool.stroke_width)
+                Button(id: txt_pre_36, label: tr! { "zh-Hans" => "36", "zh-Hant" => "36", "en" => "36", "ja" => "36", "ko" => "36" }, width: fill, height: 24, variant: sharp_btn) {
+                    Text(content: tr! { "zh-Hans" => "36", "zh-Hant" => "36", "en" => "36", "ja" => "36", "ko" => "36" }, font_size: 12, lines: 1)
+                } => app.set_text_tool_style(36.0, app.text_tool.line_height, app.text_tool.letter_spacing, app.text_tool.align, app.text_tool.orientation, app.text_tool.antialias, app.text_tool.stroke_enabled, app.text_tool.stroke_color_argb, app.text_tool.stroke_width)
             }
             Row(gap: 4, align: center) {
-                Button(id: txt_pre_48, label: tr! { "zh-Hans" => "48", "zh-Hant" => "48", "en" => "48", "ja" => "48", "ko" => "48" }, width: fill, height: 24, variant: sharp_btn) => app.set_text_tool_style(48.0, app.text_tool.line_height, app.text_tool.letter_spacing, app.text_tool.align, app.text_tool.orientation, app.text_tool.antialias, app.text_tool.stroke_enabled, app.text_tool.stroke_color_argb, app.text_tool.stroke_width)
-                Button(id: txt_pre_72, label: tr! { "zh-Hans" => "72", "zh-Hant" => "72", "en" => "72", "ja" => "72", "ko" => "72" }, width: fill, height: 24, variant: sharp_btn) => app.set_text_tool_style(72.0, app.text_tool.line_height, app.text_tool.letter_spacing, app.text_tool.align, app.text_tool.orientation, app.text_tool.antialias, app.text_tool.stroke_enabled, app.text_tool.stroke_color_argb, app.text_tool.stroke_width)
-                Button(id: txt_pre_120, label: tr! { "zh-Hans" => "120", "zh-Hant" => "120", "en" => "120", "ja" => "120", "ko" => "120" }, width: fill, height: 24, variant: sharp_btn) => app.set_text_tool_style(120.0, app.text_tool.line_height, app.text_tool.letter_spacing, app.text_tool.align, app.text_tool.orientation, app.text_tool.antialias, app.text_tool.stroke_enabled, app.text_tool.stroke_color_argb, app.text_tool.stroke_width)
-                Button(id: txt_pre_200, label: tr! { "zh-Hans" => "200", "zh-Hant" => "200", "en" => "200", "ja" => "200", "ko" => "200" }, width: fill, height: 24, variant: sharp_btn) => app.set_text_tool_style(200.0, app.text_tool.line_height, app.text_tool.letter_spacing, app.text_tool.align, app.text_tool.orientation, app.text_tool.antialias, app.text_tool.stroke_enabled, app.text_tool.stroke_color_argb, app.text_tool.stroke_width)
+                Button(id: txt_pre_48, label: tr! { "zh-Hans" => "48", "zh-Hant" => "48", "en" => "48", "ja" => "48", "ko" => "48" }, width: fill, height: 24, variant: sharp_btn) {
+                    Text(content: tr! { "zh-Hans" => "48", "zh-Hant" => "48", "en" => "48", "ja" => "48", "ko" => "48" }, font_size: 12, lines: 1)
+                } => app.set_text_tool_style(48.0, app.text_tool.line_height, app.text_tool.letter_spacing, app.text_tool.align, app.text_tool.orientation, app.text_tool.antialias, app.text_tool.stroke_enabled, app.text_tool.stroke_color_argb, app.text_tool.stroke_width)
+                Button(id: txt_pre_72, label: tr! { "zh-Hans" => "72", "zh-Hant" => "72", "en" => "72", "ja" => "72", "ko" => "72" }, width: fill, height: 24, variant: sharp_btn) {
+                    Text(content: tr! { "zh-Hans" => "72", "zh-Hant" => "72", "en" => "72", "ja" => "72", "ko" => "72" }, font_size: 12, lines: 1)
+                } => app.set_text_tool_style(72.0, app.text_tool.line_height, app.text_tool.letter_spacing, app.text_tool.align, app.text_tool.orientation, app.text_tool.antialias, app.text_tool.stroke_enabled, app.text_tool.stroke_color_argb, app.text_tool.stroke_width)
+                Button(id: txt_pre_120, label: tr! { "zh-Hans" => "120", "zh-Hant" => "120", "en" => "120", "ja" => "120", "ko" => "120" }, width: fill, height: 24, variant: sharp_btn) {
+                    Text(content: tr! { "zh-Hans" => "120", "zh-Hant" => "120", "en" => "120", "ja" => "120", "ko" => "120" }, font_size: 12, lines: 1)
+                } => app.set_text_tool_style(120.0, app.text_tool.line_height, app.text_tool.letter_spacing, app.text_tool.align, app.text_tool.orientation, app.text_tool.antialias, app.text_tool.stroke_enabled, app.text_tool.stroke_color_argb, app.text_tool.stroke_width)
+                Button(id: txt_pre_200, label: tr! { "zh-Hans" => "200", "zh-Hant" => "200", "en" => "200", "ja" => "200", "ko" => "200" }, width: fill, height: 24, variant: sharp_btn) {
+                    Text(content: tr! { "zh-Hans" => "200", "zh-Hant" => "200", "en" => "200", "ja" => "200", "ko" => "200" }, font_size: 12, lines: 1)
+                } => app.set_text_tool_style(200.0, app.text_tool.line_height, app.text_tool.letter_spacing, app.text_tool.align, app.text_tool.orientation, app.text_tool.antialias, app.text_tool.stroke_enabled, app.text_tool.stroke_color_argb, app.text_tool.stroke_width)
             }
         }
     }
 }
 
 /// Compact single-column left tool rail for PC (`expanded`), 52px wide:
-/// - All 18 tools grouped vertically in crisp 32×32 cells (pure white `#F2F2F5` + black `#0D0D0F` active square)
+/// - All 19 tools grouped vertically in crisp 32×32 cells (pure white `#F2F2F5` + black `#0D0D0F` active square)
 /// - Bottom-anchored overlapping FG/BG color pickers, swap arrow `⇅`, reset D, and checkerboard transparent bar
 #[component(cached)]
 pub fn left_tool_rail(app: misarin::Client) -> impl View {
@@ -4785,6 +5207,7 @@ pub fn left_tool_rail(app: misarin::Client) -> impl View {
                 ScrollView(indicators: hidden) {
                     Column(gap: 2, align: center) {
                         tool_rail_cell(app: app, tool: CanvasTool::Selection)
+                        tool_rail_cell(app: app, tool: CanvasTool::Lasso)
                         tool_rail_cell(app: app, tool: CanvasTool::MagicWand)
                         tool_rail_cell(app: app, tool: CanvasTool::SelectionPen)
                         tool_rail_cell(app: app, tool: CanvasTool::LayerAdjust)
@@ -4795,6 +5218,7 @@ pub fn left_tool_rail(app: misarin::Client) -> impl View {
                         tool_rail_cell(app: app, tool: CanvasTool::Smudge)
                         tool_rail_cell(app: app, tool: CanvasTool::Liquify)
                         tool_rail_cell(app: app, tool: CanvasTool::Eraser)
+                        tool_rail_cell(app: app, tool: CanvasTool::IntersectEraser)
                         Divider
                         tool_rail_cell(app: app, tool: CanvasTool::Bucket)
                         tool_rail_cell(app: app, tool: CanvasTool::Eyedropper)
@@ -5013,6 +5437,7 @@ pub fn tablet_tool_rail(app: misarin::Client) -> impl View {
                 ScrollView(indicators: hidden) {
                     Column(gap: 2, align: center) {
                         tool_rail_cell(app: app, tool: CanvasTool::Selection)
+                        tool_rail_cell(app: app, tool: CanvasTool::Lasso)
                         tool_rail_cell(app: app, tool: CanvasTool::MagicWand)
                         tool_rail_cell(app: app, tool: CanvasTool::LayerAdjust)
                         tool_rail_cell(app: app, tool: CanvasTool::Pen)
@@ -5023,6 +5448,7 @@ pub fn tablet_tool_rail(app: misarin::Client) -> impl View {
                         tool_rail_cell(app: app, tool: CanvasTool::CurvePen)
                         tool_rail_cell(app: app, tool: CanvasTool::VectorPen)
                         tool_rail_cell(app: app, tool: CanvasTool::Eraser)
+                        tool_rail_cell(app: app, tool: CanvasTool::IntersectEraser)
                         tool_rail_cell(app: app, tool: CanvasTool::Bucket)
                         tool_rail_cell(app: app, tool: CanvasTool::Eyedropper)
                         tool_rail_cell(app: app, tool: CanvasTool::Shape)
@@ -5091,7 +5517,7 @@ pub fn tablet_tool_rail(app: misarin::Client) -> impl View {
     }
 }
 
-/// Compact 46px phone left rail with daily tools, expandable full 18-tool popover, and color swatch.
+/// Compact 46px phone left rail with daily tools, expandable full 19-tool popover, and color swatch.
 #[component]
 pub fn compact_tool_rail(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
     ui! {
@@ -5108,11 +5534,11 @@ pub fn compact_tool_rail(app: misarin::Client, #[session] draft: StudioDraft) ->
                 Divider
                 Tooltip(
                     content: tr! {
-                        "zh-Hans" => "展开全部 18 种工具",
-                        "zh-Hant" => "展開全部 18 種工具",
-                        "en" => "Show All 18 Tools",
-                        "ja" => "全 18 ツールを表示",
-                        "ko" => "전체 18개 도구 보기",
+                        "zh-Hans" => "展开全部 20 种工具",
+                        "zh-Hant" => "展開全部 20 種工具",
+                        "en" => "Show All 20 Tools",
+                        "ja" => "全 20 ツールを表示",
+                        "ko" => "전체 20개 도구 보기",
                     },
                     detail: tr! {
                         "zh-Hans" => "打开完整工具箱弹层，快速切换到任意绘画、选区与视图工具。",
@@ -5125,7 +5551,7 @@ pub fn compact_tool_rail(app: misarin::Client, #[session] draft: StudioDraft) ->
                     PopoverButton(
                         id: compact_more_tools,
                         icon: "ellipsis",
-                        label: tr! { "zh-Hans" => "全部 18 工具", "zh-Hant" => "全部 18 工具", "en" => "All 18 Tools", "ja" => "全 18 ツール", "ko" => "전체 18개 도구" },
+                        label: tr! { "zh-Hans" => "全部 20 工具", "zh-Hant" => "全部 20 工具", "en" => "All 20 Tools", "ja" => "全 20 ツール", "ko" => "전체 20개 도구" },
                         prominence: plain,
                         presented: draft.compact_all_tools_open,
                     ) {
@@ -5328,6 +5754,25 @@ pub fn compact_tool_rail(app: misarin::Client, #[session] draft: StudioDraft) ->
                                 }
                                 Tooltip(
                                     content: tr! {
+                                        "zh-Hans" => "交叉线橡皮",
+                                        "zh-Hant" => "交叉線橡皮",
+                                        "en" => "Intersect Eraser",
+                                        "ja" => "交差線消しゴム",
+                                        "ko" => "교차선 지우개",
+                                    },
+                                    keys: app.keymap.tool_intersect_eraser,
+                                    detail: tr! {
+                                        "zh-Hans" => "松手后自动擦除碰到的整段线条，并精准止步于与其他线条的交叉点（自动处理抗锯齿）。",
+                                        "zh-Hant" => "鬆手後自動擦除碰到的整段線條，並精準止步於與其他線條的交叉點（自動處理抗鋸齒）。",
+                                        "en" => "On release, erases touched line segments cleanly up to their intersections with other lines, preserving antialiasing.",
+                                        "ja" => "離したときに触れた線を他線との交点まで自動で消去し、アンチエイリアスも滑らかに保ちます。",
+                                        "ko" => "손을 떼면 닿은 선을 다른 선과의 교차점까지 자동으로 지우며 안티앨리어싱을 자연스럽게 유지합니다.",
+                                    },
+                                ) {
+                                    Button(id: ct_ie, label: tr! { "zh-Hans" => "交叉线橡皮", "zh-Hant" => "交叉線橡皮", "en" => "Intersect Eraser", "ja" => "交差線消しゴム", "ko" => "교차선 지우개" }, variant: sharp_btn) => app.select_tool(CanvasTool::IntersectEraser)
+                                }
+                                Tooltip(
+                                    content: tr! {
                                         "zh-Hans" => "油漆桶",
                                         "zh-Hant" => "油漆桶",
                                         "en" => "Bucket",
@@ -5401,6 +5846,25 @@ pub fn compact_tool_rail(app: misarin::Client, #[session] draft: StudioDraft) ->
                                     },
                                 ) {
                                     Button(id: ct_m, label: tr! { "zh-Hans" => "选区", "zh-Hant" => "選區", "en" => "Select", "ja" => "選択", "ko" => "선택" }, variant: sharp_btn) => app.select_tool(CanvasTool::Selection)
+                                }
+                                Tooltip(
+                                    content: tr! {
+                                        "zh-Hans" => "套索",
+                                        "zh-Hant" => "套索",
+                                        "en" => "Lasso",
+                                        "ja" => "投げ縄",
+                                        "ko" => "올가미",
+                                    },
+                                    keys: app.keymap.tool_lasso,
+                                    detail: tr! {
+                                        "zh-Hans" => "手绘自由圈选任意轮廓选区，松手即自动闭合生成蚂蚁线选区。",
+                                        "zh-Hant" => "手繪自由圈選任意輪廓選區，放開即自動閉合產生螞蟻線選區。",
+                                        "en" => "Draw a freehand selection loop that closes automatically into marching ants on release.",
+                                        "ja" => "フリーハンドで自由に囲んで選択範囲を作成し、離すと自動で閉じて選択します。",
+                                        "ko" => "자유롭게 그려 원하는 윤곽을 선택하며, 손을 떼면 자동으로 닫혀 선택 영역이 생성됩니다.",
+                                    },
+                                ) {
+                                    Button(id: ct_lasso, label: tr! { "zh-Hans" => "套索", "zh-Hant" => "套索", "en" => "Lasso", "ja" => "投げ縄", "ko" => "올가미" }, variant: sharp_btn) => app.select_tool(CanvasTool::Lasso)
                                 }
                                 Tooltip(
                                     content: tr! {
@@ -5755,6 +6219,27 @@ pub fn tool_icon_button_active(app: misarin::Client, tool: CanvasTool) -> impl V
                     IconButton(id: ta_e, icon: "assets/icons/tool_eraser.svg", font_size: 19, height: 32, variant: sharp_tool_active, label: tr! { "zh-Hans" => "橡皮擦", "zh-Hant" => "橡皮擦", "en" => "Eraser", "ja" => "消しゴム", "ko" => "지우개" }) => app.select_tool(CanvasTool::Eraser)
                 }
             }
+            CanvasTool::IntersectEraser => {
+                Tooltip(
+                    content: tr! {
+                        "zh-Hans" => "交叉线橡皮",
+                        "zh-Hant" => "交叉線橡皮",
+                        "en" => "Intersect Eraser",
+                        "ja" => "交差線消しゴム",
+                        "ko" => "교차선 지우개",
+                    },
+                    keys: app.keymap.tool_intersect_eraser,
+                    detail: tr! {
+                        "zh-Hans" => "松手后自动擦除碰到的整段线条，并精准止步于与其他线条的交叉点（自动处理抗锯齿）。",
+                        "zh-Hant" => "鬆手後自動擦除碰到的整段線條，並精準止步於與其他線條的交叉點（自動處理抗鋸齒）。",
+                        "en" => "On release, erases touched line segments cleanly up to their intersections with other lines, preserving antialiasing.",
+                        "ja" => "離したときに触れた線を他線との交点まで自動で消去し、アンチエイリアスも滑らかに保ちます。",
+                        "ko" => "손을 떼면 닿은 선을 다른 선과의 교차점까지 자동으로 지우며 안티앨리어싱을 자연스럽게 유지합니다.",
+                    },
+                ) {
+                    IconButton(id: ta_ie, icon: "assets/icons/tool_intersect_eraser.svg", font_size: 19, height: 32, variant: sharp_tool_active, label: tr! { "zh-Hans" => "交叉线橡皮", "zh-Hant" => "交叉線橡皮", "en" => "Intersect Eraser", "ja" => "交差線消しゴム", "ko" => "교차선 지우개" }) => app.select_tool(CanvasTool::IntersectEraser)
+                }
+            }
             CanvasTool::Bucket => {
                 Tooltip(
                     content: tr! {
@@ -5847,6 +6332,27 @@ pub fn tool_icon_button_active(app: misarin::Client, tool: CanvasTool) -> impl V
                             IconButton(id: ta_m_poly, icon: "assets/icons/tool_selection_polygon.svg", font_size: 19, height: 32, variant: sharp_tool_active, label: tr! { "zh-Hans" => "选区", "zh-Hant" => "選區", "en" => "Selection", "ja" => "選択範囲", "ko" => "선택 영역" }) => app.select_tool(CanvasTool::Selection)
                         }
                     }
+                }
+            }
+            CanvasTool::Lasso => {
+                Tooltip(
+                    content: tr! {
+                        "zh-Hans" => "套索",
+                        "zh-Hant" => "套索",
+                        "en" => "Lasso",
+                        "ja" => "投げ縄",
+                        "ko" => "올가미",
+                    },
+                    keys: app.keymap.tool_lasso,
+                    detail: tr! {
+                        "zh-Hans" => "手绘自由圈选任意轮廓选区，松手即自动闭合生成蚂蚁线选区。",
+                        "zh-Hant" => "手繪自由圈選任意輪廓選區，放開即自動閉合產生螞蟻線選區。",
+                        "en" => "Draw a freehand selection loop that closes automatically into marching ants on release.",
+                        "ja" => "フリーハンドで自由に囲んで選択範囲を作成し、離すと自動で閉じて選択します。",
+                        "ko" => "자유롭게 그려 원하는 윤곽을 선택하며, 손을 떼면 자동으로 닫혀 선택 영역이 생성됩니다.",
+                    },
+                ) {
+                    IconButton(id: ta_lasso, icon: "assets/icons/tool_lasso.svg", font_size: 19, height: 32, variant: sharp_tool_active, label: tr! { "zh-Hans" => "套索", "zh-Hant" => "套索", "en" => "Lasso", "ja" => "投げ縄", "ko" => "올가미" }) => app.select_tool(CanvasTool::Lasso)
                 }
             }
             CanvasTool::SelectionPen => {
@@ -6164,6 +6670,27 @@ pub fn tool_icon_button_idle(app: misarin::Client, tool: CanvasTool) -> impl Vie
                     IconButton(id: ti_e, icon: "assets/icons/tool_eraser.svg", font_size: 19, height: 32, prominence: plain, variant: sharp_tool, label: tr! { "zh-Hans" => "橡皮擦", "zh-Hant" => "橡皮擦", "en" => "Eraser", "ja" => "消しゴム", "ko" => "지우개" }) => app.select_tool(CanvasTool::Eraser)
                 }
             }
+            CanvasTool::IntersectEraser => {
+                Tooltip(
+                    content: tr! {
+                        "zh-Hans" => "交叉线橡皮",
+                        "zh-Hant" => "交叉線橡皮",
+                        "en" => "Intersect Eraser",
+                        "ja" => "交差線消しゴム",
+                        "ko" => "교차선 지우개",
+                    },
+                    keys: app.keymap.tool_intersect_eraser,
+                    detail: tr! {
+                        "zh-Hans" => "松手后自动擦除碰到的整段线条，并精准止步于与其他线条的交叉点（自动处理抗锯齿）。",
+                        "zh-Hant" => "鬆手後自動擦除碰到的整段線條，並精準止步於與其他線條的交叉點（自動處理抗鋸齒）。",
+                        "en" => "On release, erases touched line segments cleanly up to their intersections with other lines, preserving antialiasing.",
+                        "ja" => "離したときに触れた線を他線との交点まで自動で消去し、アンチエイリアスも滑らかに保ちます。",
+                        "ko" => "손을 떼면 닿은 선을 다른 선과의 교차점까지 자동으로 지우며 안티앨리어싱을 자연스럽게 유지합니다.",
+                    },
+                ) {
+                    IconButton(id: ti_ie, icon: "assets/icons/tool_intersect_eraser.svg", font_size: 19, height: 32, prominence: plain, variant: sharp_tool, label: tr! { "zh-Hans" => "交叉线橡皮", "zh-Hant" => "交叉線橡皮", "en" => "Intersect Eraser", "ja" => "交差線消しゴム", "ko" => "교차선 지우개" }) => app.select_tool(CanvasTool::IntersectEraser)
+                }
+            }
             CanvasTool::Bucket => {
                 Tooltip(
                     content: tr! {
@@ -6256,6 +6783,27 @@ pub fn tool_icon_button_idle(app: misarin::Client, tool: CanvasTool) -> impl Vie
                             IconButton(id: ti_m_poly, icon: "assets/icons/tool_selection_polygon.svg", font_size: 19, height: 32, prominence: plain, variant: sharp_tool, label: tr! { "zh-Hans" => "选区", "zh-Hant" => "選區", "en" => "Selection", "ja" => "選択範囲", "ko" => "선택 영역" }) => app.select_tool(CanvasTool::Selection)
                         }
                     }
+                }
+            }
+            CanvasTool::Lasso => {
+                Tooltip(
+                    content: tr! {
+                        "zh-Hans" => "套索",
+                        "zh-Hant" => "套索",
+                        "en" => "Lasso",
+                        "ja" => "投げ縄",
+                        "ko" => "올가미",
+                    },
+                    keys: app.keymap.tool_lasso,
+                    detail: tr! {
+                        "zh-Hans" => "手绘自由圈选任意轮廓选区，松手即自动闭合生成蚂蚁线选区。",
+                        "zh-Hant" => "手繪自由圈選任意輪廓選區，放開即自動閉合產生螞蟻線選區。",
+                        "en" => "Draw a freehand selection loop that closes automatically into marching ants on release.",
+                        "ja" => "フリーハンドで自由に囲んで選択範囲を作成し、離すと自動で閉じて選択します。",
+                        "ko" => "자유롭게 그려 원하는 윤곽을 선택하며, 손을 떼면 자동으로 닫혀 선택 영역이 생성됩니다.",
+                    },
+                ) {
+                    IconButton(id: ti_lasso, icon: "assets/icons/tool_lasso.svg", font_size: 19, height: 32, prominence: plain, variant: sharp_tool, label: tr! { "zh-Hans" => "套索", "zh-Hant" => "套索", "en" => "Lasso", "ja" => "投げ縄", "ko" => "올가미" }) => app.select_tool(CanvasTool::Lasso)
                 }
             }
             CanvasTool::SelectionPen => {

@@ -46,6 +46,8 @@ pub mod misarin {
         Shape,
         #[label(tr! { "zh-Hans" => "橡皮擦", "zh-Hant" => "橡皮擦", "en" => "Eraser", "ja" => "消しゴム", "ko" => "지우개" })]
         Eraser,
+        #[label(tr! { "zh-Hans" => "交叉线橡皮", "zh-Hant" => "交叉線橡皮", "en" => "Intersect Eraser", "ja" => "交差線消しゴム", "ko" => "교차선 지우개" })]
+        IntersectEraser,
         #[label(tr! { "zh-Hans" => "油漆桶", "zh-Hant" => "油漆桶", "en" => "Bucket", "ja" => "塗りつぶし", "ko" => "채우기" })]
         Bucket,
         #[label(tr! { "zh-Hans" => "魔棒", "zh-Hant" => "魔棒", "en" => "Magic Wand", "ja" => "自動選択", "ko" => "자동 선택" })]
@@ -54,6 +56,8 @@ pub mod misarin {
         Eyedropper,
         #[label(tr! { "zh-Hans" => "选区", "zh-Hant" => "選區", "en" => "Selection", "ja" => "選択範囲", "ko" => "선택 영역" })]
         Selection,
+        #[label(tr! { "zh-Hans" => "套索", "zh-Hant" => "套索", "en" => "Lasso", "ja" => "投げ縄", "ko" => "올가미" })]
+        Lasso,
         #[label(tr! { "zh-Hans" => "选区笔", "zh-Hant" => "選區筆", "en" => "Selection Pen", "ja" => "選択ペン", "ko" => "선택 펜" })]
         SelectionPen,
         #[label(tr! { "zh-Hans" => "文本", "zh-Hant" => "文字", "en" => "Text", "ja" => "テキスト", "ko" => "텍스트" })]
@@ -655,6 +659,8 @@ pub mod misarin {
         FingerTouchDrawing,
         #[label(tr! { "zh-Hans" => "作画时屏蔽界面触控", "zh-Hant" => "作畫時屏蔽介面觸控", "en" => "Block UI Touch While Drawing", "ja" => "描画中UIタッチ無効", "ko" => "그리기 중 UI 터치 차단" })]
         BlockUiTouchWhileDrawing,
+        #[label(tr! { "zh-Hans" => "触屏快捷浮钮", "zh-Hant" => "觸控快捷浮鈕", "en" => "Touch Quick Actions", "ja" => "タッチ操作ボタン", "ko" => "터치 빠른 버튼" })]
+        TouchActionBar,
         #[label(tr! { "zh-Hans" => "模拟压感", "zh-Hant" => "模擬筆壓", "en" => "Simulate Pressure", "ja" => "疑似筆圧", "ko" => "가상 필압" })]
         SimulatePressure,
         #[label(tr! { "zh-Hans" => "自定义笔尖", "zh-Hant" => "自訂筆尖", "en" => "Custom Brush Tip", "ja" => "カスタム筆先", "ko" => "사용자 지정 브러시 팁" })]
@@ -1301,6 +1307,45 @@ pub mod misarin {
         pub perf_overlay_enabled: bool,
     }
 
+    /// Display mode for the top-left touch floating quick-action bar on the canvas.
+    #[value]
+    pub enum TouchActionBarMode {
+        #[label(tr! { "zh-Hans" => "自动（触屏）", "zh-Hant" => "自動（觸控）", "en" => "Auto (Touch)", "ja" => "自動（タッチ）", "ko" => "자동(터치)" })]
+        Auto,
+        #[label(tr! { "zh-Hans" => "始终显示", "zh-Hant" => "始終顯示", "en" => "Always", "ja" => "常に表示", "ko" => "항상 표시" })]
+        Always,
+        #[label(tr! { "zh-Hans" => "关闭", "zh-Hant" => "關閉", "en" => "Off", "ja" => "オフ", "ko" => "끄기" })]
+        Off,
+    }
+
+    /// Virtual keyboard modifier toggles exposed to touch/tablet canvas floating buttons.
+    #[value]
+    pub enum TouchModifierKind {
+        #[label(tr! { "zh-Hans" => "Shift", "zh-Hant" => "Shift", "en" => "Shift", "ja" => "Shift", "ko" => "Shift" })]
+        Shift,
+        #[label(tr! { "zh-Hans" => "Alt", "zh-Hant" => "Alt", "en" => "Alt", "ja" => "Alt", "ko" => "Alt" })]
+        Alt,
+        #[label(tr! { "zh-Hans" => "Ctrl", "zh-Hant" => "Ctrl", "en" => "Ctrl", "ja" => "Ctrl", "ko" => "Ctrl" })]
+        Ctrl,
+    }
+
+    /// Lightweight, discrete state for the touch-mode top-left canvas quick-action bar.
+    /// Kept isolated from continuous sliders/perf counters so Bern never rebuilds it during strokes.
+    #[value]
+    pub struct TouchAssistState {
+        pub bar_mode: TouchActionBarMode,
+        pub shift_active: bool,
+        pub alt_active: bool,
+        pub ctrl_active: bool,
+        pub polygon_selection_point_count: i64,
+        pub perspective_pen_has_anchor: bool,
+        pub has_brush_line_anchor: bool,
+        pub vector_pen_anchor_count: i64,
+        pub vector_pen_closed: bool,
+        pub has_clipboard: bool,
+        pub clipboard_revision: i64,
+    }
+
     /// Displayed diameter of the selected tool. Its readout is sampled on the
     /// display clock, independently of synchronous commands and the CLI state.
     #[value]
@@ -1333,6 +1378,7 @@ pub mod misarin {
         pub liquify_blend_pct: i64,
         pub selection_shape: SelectionShape,
         pub selection_additive: bool,
+        pub lasso_mask_enabled: bool,
         pub selection_pen_mode: SelectionPenMode,
         pub selection_pen_pressure_enabled: bool,
         pub vector_pen_mode: VectorPenMode,
@@ -1404,6 +1450,7 @@ pub mod misarin {
         pub wand_tolerance_pos: f64,
         pub selection_shape: SelectionShape,
         pub selection_additive: bool,
+        pub lasso_mask_enabled: bool,
         pub selection_pen_mode: SelectionPenMode,
         pub selection_pen_size: f64,
         pub selection_pen_size_pos: f64,
@@ -1828,6 +1875,68 @@ pub mod misarin {
         pub camera_presets: Vec<Scene3dCameraPresetSummary>,
     }
 
+    /// Photoshop-aligned Color Range selection source mode.
+    #[value]
+    pub enum ColorRangeSelectMode {
+        #[label(tr! { "zh-Hans" => "取样颜色", "zh-Hant" => "取樣顏色", "en" => "Sampled Colors", "ja" => "指定色域", "ko" => "샘플링된 색상" })]
+        SampledColors,
+        #[label(tr! { "zh-Hans" => "红色", "zh-Hant" => "紅色", "en" => "Reds", "ja" => "レッド系", "ko" => "빨강 계열" })]
+        Reds,
+        #[label(tr! { "zh-Hans" => "黄色", "zh-Hant" => "黃色", "en" => "Yellows", "ja" => "イエロー系", "ko" => "노랑 계열" })]
+        Yellows,
+        #[label(tr! { "zh-Hans" => "绿色", "zh-Hant" => "綠色", "en" => "Greens", "ja" => "グリーン系", "ko" => "녹색 계열" })]
+        Greens,
+        #[label(tr! { "zh-Hans" => "青色", "zh-Hant" => "青色", "en" => "Cyans", "ja" => "シアン系", "ko" => "시안 계열" })]
+        Cyans,
+        #[label(tr! { "zh-Hans" => "蓝色", "zh-Hant" => "藍色", "en" => "Blues", "ja" => "ブルー系", "ko" => "파랑 계열" })]
+        Blues,
+        #[label(tr! { "zh-Hans" => "洋红", "zh-Hant" => "洋紅", "en" => "Magentas", "ja" => "マゼンタ系", "ko" => "마젠타 계열" })]
+        Magentas,
+        #[label(tr! { "zh-Hans" => "高光", "zh-Hant" => "亮部", "en" => "Highlights", "ja" => "ハイライト", "ko" => "밝은 영역" })]
+        Highlights,
+        #[label(tr! { "zh-Hans" => "中间调", "zh-Hant" => "中間調", "en" => "Midtones", "ja" => "中間調", "ko" => "중간 영역" })]
+        Midtones,
+        #[label(tr! { "zh-Hans" => "阴影", "zh-Hant" => "陰影", "en" => "Shadows", "ja" => "シャドウ", "ko" => "어두운 영역" })]
+        Shadows,
+        #[label(tr! { "zh-Hans" => "肤色", "zh-Hant" => "膚色", "en" => "Skin Tones", "ja" => "スキントーン", "ko" => "피부 톤" })]
+        SkinTones,
+    }
+
+    /// Eyedropper interaction mode while Color Range session is active.
+    #[value]
+    pub enum ColorRangeEyedropperMode {
+        #[label(tr! { "zh-Hans" => "取样", "zh-Hant" => "取樣", "en" => "Sample", "ja" => "スポイト", "ko" => "샘플" })]
+        Sample,
+        #[label(tr! { "zh-Hans" => "添加到取样", "zh-Hant" => "加入取樣", "en" => "Add to Sample", "ja" => "色を追加", "ko" => "샘플에 추가" })]
+        Add,
+        #[label(tr! { "zh-Hans" => "从取样中减去", "zh-Hant" => "從取樣中減去", "en" => "Subtract from Sample", "ja" => "色を削除", "ko" => "샘플에서 빼기" })]
+        Subtract,
+    }
+
+    /// Live canvas overlay preview mode while Color Range session is active.
+    #[value]
+    pub enum ColorRangePreviewMode {
+        #[label(tr! { "zh-Hans" => "无", "zh-Hant" => "無", "en" => "None", "ja" => "なし", "ko" => "없음" })]
+        None,
+        #[label(tr! { "zh-Hans" => "灰度", "zh-Hant" => "灰階", "en" => "Grayscale", "ja" => "グレースケール", "ko" => "회색 음영" })]
+        Grayscale,
+        #[label(tr! { "zh-Hans" => "黑色杂边", "zh-Hant" => "黑色雜邊", "en" => "Black Matte", "ja" => "黒マット", "ko" => "검정 매트" })]
+        BlackMatte,
+        #[label(tr! { "zh-Hans" => "白色杂边", "zh-Hant" => "白色雜邊", "en" => "White Matte", "ja" => "白マット", "ko" => "흰색 매트" })]
+        WhiteMatte,
+        #[label(tr! { "zh-Hans" => "快速蒙版", "zh-Hant" => "快速遮色片", "en" => "Quick Mask", "ja" => "クイックマスク", "ko" => "빠른 마스크" })]
+        QuickMask,
+    }
+
+    /// Embedded preview thumbnail mode inside the Color Range dialog.
+    #[value]
+    pub enum ColorRangeThumbView {
+        #[label(tr! { "zh-Hans" => "选择范围", "zh-Hant" => "選擇範圍", "en" => "Selection", "ja" => "選択範囲", "ko" => "선택 영역" })]
+        Selection,
+        #[label(tr! { "zh-Hans" => "图像", "zh-Hant" => "影像", "en" => "Image", "ja" => "画像", "ko" => "이미지" })]
+        Image,
+    }
+
     /// Active selection mask summary.
     #[value]
     pub struct SelectionState {
@@ -1873,6 +1982,28 @@ pub mod misarin {
         pub color_range_current_colors: i64,
         pub color_range_target_colors: i64,
         pub is_preview_pending: bool,
+    }
+
+    /// Interactive Photoshop-aligned Color Range selection session state.
+    #[value]
+    pub struct ColorRangeSessionState {
+        pub active: bool,
+        pub select_mode: ColorRangeSelectMode,
+        pub eyedropper_mode: ColorRangeEyedropperMode,
+        pub fuzziness: i64,
+        pub localized_clusters: bool,
+        pub localized_range: i64,
+        pub range_min: i64,
+        pub range_max: i64,
+        pub invert: bool,
+        pub preview_mode: ColorRangePreviewMode,
+        pub thumb_view: ColorRangeThumbView,
+        pub preview_url: MediaSource,
+        pub sample_count: i64,
+        pub subtract_count: i64,
+        #[content]
+        pub active_sample_hex: String,
+        pub selected_percent: i64,
     }
 
     /// Canvas viewport transform & display proof toggles.
@@ -2658,6 +2789,8 @@ pub mod misarin {
         #[content]
         pub tool_eraser: String,
         #[content]
+        pub tool_intersect_eraser: String,
+        #[content]
         pub tool_bucket: String,
         #[content]
         pub tool_magic_wand: String,
@@ -2665,6 +2798,8 @@ pub mod misarin {
         pub tool_eyedropper: String,
         #[content]
         pub tool_selection: String,
+        #[content]
+        pub tool_lasso: String,
         #[content]
         pub tool_selection_pen: String,
         #[content]
@@ -3557,10 +3692,14 @@ pub mod misarin {
         pub active_scene3d: ActiveScene3dState,
         /// Active selection state.
         pub selection: SelectionState,
+        /// Touch-mode contextual quick-action bar & virtual modifier state.
+        pub touch_assist: TouchAssistState,
         /// Active 10-handle free transform state.
         pub free_transform: FreeTransformViewState,
         /// Real-time filter preview session.
         pub filter_session: FilterSessionState,
+        /// Interactive Color Range selection session.
+        pub color_range_session: ColorRangeSessionState,
         /// Canvas view transform & display modes.
         pub view: ViewTransformState,
         /// 1/2/3-point perspective ruler state.
@@ -3911,6 +4050,37 @@ pub mod misarin {
             additive: bool,
             selection_pen_size: f64,
         ) -> Result<(), CommandError>;
+        /// Toggle additive (multi-select) selection mode without touching other tool parameters.
+        #[idempotent]
+        fn set_selection_additive(&mut self, additive: bool) -> Result<(), CommandError>;
+        /// Commit an in-progress polygon selection (>= 3 vertices) into the active selection mask.
+        fn polygon_selection_commit(&mut self) -> Result<(), CommandError>;
+        /// Remove the most recently placed vertex of an in-progress polygon selection.
+        fn polygon_selection_undo_point(&mut self) -> Result<(), CommandError>;
+        /// Cancel an in-progress polygon selection without modifying the current selection mask.
+        fn polygon_selection_cancel(&mut self) -> Result<(), CommandError>;
+        /// Cancel the pending 1st start anchor of the Perspective Pen tool.
+        fn perspective_pen_clear_anchor(&mut self) -> Result<(), CommandError>;
+        /// Configure display policy for the touch-mode top-left canvas quick-action bar.
+        #[idempotent]
+        fn set_touch_action_bar_mode(
+            &mut self,
+            mode: TouchActionBarMode,
+        ) -> Result<(), CommandError>;
+        /// Toggle a virtual keyboard modifier (`Shift` / `Alt` / `Ctrl`) for touch/tablet drawing.
+        #[idempotent]
+        fn set_touch_modifier(
+            &mut self,
+            modifier: TouchModifierKind,
+            active: bool,
+        ) -> Result<(), CommandError>;
+        /// Clear all active virtual touch keyboard modifiers.
+        #[idempotent]
+        fn clear_touch_modifiers(&mut self) -> Result<(), CommandError>;
+        /// Smart touch eyedropper action: sample immediately at the active hover cursor when
+        /// hovering inside the canvas, otherwise toggle a single-shot eyedropper (virtual Alt)
+        /// that disarms automatically after one canvas pick.
+        fn touch_eyedropper_trigger(&mut self) -> Result<(), CommandError>;
         /// Set selection pen diameter from normalized logarithmic slider position (`0.0..=100.0`, `1..=500`).
         #[idempotent]
         fn set_selection_pen_size_pos(&mut self, pos: f64) -> Result<(), CommandError>;
@@ -3921,6 +4091,9 @@ pub mod misarin {
         #[idempotent]
         fn set_selection_pen_pressure_enabled(&mut self, enabled: bool)
         -> Result<(), CommandError>;
+        /// Toggle semi-transparent selection mask preview/overlay for the lasso tool.
+        #[idempotent]
+        fn set_lasso_mask_enabled(&mut self, enabled: bool) -> Result<(), CommandError>;
         /// Toggle whether the brush cursor ring follows the live pressure-driven
         /// brush diameter during a stroke (off keeps the fixed maximum diameter).
         #[idempotent]
@@ -4259,6 +4432,33 @@ pub mod misarin {
         fn deselect(&mut self) -> Result<(), CommandError>;
         /// Invert the active selection mask.
         fn invert_selection(&mut self) -> Result<(), CommandError>;
+        /// Select all pixels across the canvas matching the current selection's color(s),
+        /// automatically including anti-aliased / feathered fringes.
+        fn select_similar_color_with_fringe(&mut self) -> Result<(), CommandError>;
+        /// Open the interactive Color Range selection dialog & live canvas eyedropper session.
+        fn begin_color_range_selection(&mut self) -> Result<(), CommandError>;
+        /// Update live Color Range selection parameters and refresh mask preview.
+        #[idempotent]
+        #[allow(clippy::too_many_arguments)]
+        fn update_color_range_selection(
+            &mut self,
+            select_mode: ColorRangeSelectMode,
+            eyedropper_mode: ColorRangeEyedropperMode,
+            fuzziness: i64,
+            localized_clusters: bool,
+            localized_range: i64,
+            range_min: i64,
+            range_max: i64,
+            invert: bool,
+            preview_mode: ColorRangePreviewMode,
+            thumb_view: ColorRangeThumbView,
+        ) -> Result<(), CommandError>;
+        /// Reset Color Range parameters and sampled color points to defaults.
+        fn reset_color_range_selection(&mut self) -> Result<(), CommandError>;
+        /// Commit the live Color Range preview mask as the document's selection.
+        fn commit_color_range_selection(&mut self) -> Result<(), CommandError>;
+        /// Cancel the active Color Range session and restore the previous selection.
+        fn cancel_color_range_selection(&mut self) -> Result<(), CommandError>;
         /// Delete pixels inside the active selection on the selected layer.
         fn delete_selection_pixels(&mut self) -> Result<(), CommandError>;
         /// Cut the selected pixels into the internal clipboard.
@@ -6325,6 +6525,8 @@ pub mod misarin {
         fn timelapse_preview_cycle_speed(&mut self) -> Result<(), CommandError>;
         /// Export the active document's timelapse as MP4 video with configured HUD overlays.
         fn export_timelapse_video(&mut self, path: String) -> Result<(), CommandError>;
+        /// Export the active document's timelapse as MP4 video directly to the system photo library.
+        fn export_timelapse_to_photos(&mut self) -> Result<(), CommandError>;
         /// Global preference: auto-enable timelapse recording on new canvases.
         #[idempotent]
         fn set_pref_timelapse_auto_record(&mut self, enabled: bool) -> Result<(), CommandError>;

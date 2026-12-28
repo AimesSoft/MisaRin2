@@ -290,10 +290,12 @@ pub fn canvas_tool_name(tool: &CanvasTool) -> &'static str {
         CanvasTool::VectorPen => "VectorPen",
         CanvasTool::Shape => "Shape",
         CanvasTool::Eraser => "Eraser",
+        CanvasTool::IntersectEraser => "IntersectEraser",
         CanvasTool::Bucket => "Bucket",
         CanvasTool::MagicWand => "MagicWand",
         CanvasTool::Eyedropper => "Eyedropper",
         CanvasTool::Selection => "Selection",
+        CanvasTool::Lasso => "Lasso",
         CanvasTool::SelectionPen => "SelectionPen",
         CanvasTool::Text => "Text",
         CanvasTool::Hand => "Hand",
@@ -318,10 +320,12 @@ pub fn parse_canvas_tool(raw: &str) -> Option<CanvasTool> {
         "vectorpen" | "pentool" | "bezierpen" => Some(CanvasTool::VectorPen),
         "shape" => Some(CanvasTool::Shape),
         "eraser" => Some(CanvasTool::Eraser),
+        "intersecteraser" | "vectoreraser" | "lineeraser" => Some(CanvasTool::IntersectEraser),
         "bucket" | "fill" => Some(CanvasTool::Bucket),
         "magicwand" | "wand" => Some(CanvasTool::MagicWand),
         "eyedropper" | "picker" => Some(CanvasTool::Eyedropper),
         "selection" => Some(CanvasTool::Selection),
+        "lasso" => Some(CanvasTool::Lasso),
         "selectionpen" => Some(CanvasTool::SelectionPen),
         "text" => Some(CanvasTool::Text),
         "hand" => Some(CanvasTool::Hand),
@@ -623,7 +627,10 @@ pub fn parse_polygon_points_json(points_json: &str) -> Result<Vec<Point2>, Strin
 fn uses_timed_samples(tool: &CanvasTool) -> bool {
     matches!(
         tool,
-        CanvasTool::Pen | CanvasTool::Eraser | CanvasTool::SelectionPen
+        CanvasTool::Pen
+            | CanvasTool::Eraser
+            | CanvasTool::IntersectEraser
+            | CanvasTool::SelectionPen
     )
 }
 
@@ -4679,6 +4686,16 @@ pub fn execute_action_command(
             core.active_doc_mut().invert_selection(limit);
             CommandExecOutcome::Completed
         }
+        "misarin.select_similar_color_with_fringe" => {
+            let tol = params
+                .get("tolerance")
+                .and_then(|v| v.as_u64())
+                .map(|v| v.min(255) as u8)
+                .unwrap_or(core.prefs.magic_wand_tolerance);
+            core.active_doc_mut()
+                .apply_select_similar_color_with_fringe(tol, limit);
+            CommandExecOutcome::Completed
+        }
         "misarin.copy_selection" => {
             let doc = core.active_doc();
             let Some(pixels) = doc.copy_selected_pixels() else {
@@ -5730,7 +5747,7 @@ impl CoreState {
         self.prefs.primary_color = (alpha_u32 << 24) | (base_color & 0x00FF_FFFF);
 
         match tool {
-            CanvasTool::Eraser => {
+            CanvasTool::Eraser | CanvasTool::IntersectEraser => {
                 self.prefs.eraser_stroke_width = round_stroke_width(brush_size);
             }
             CanvasTool::Spray => {

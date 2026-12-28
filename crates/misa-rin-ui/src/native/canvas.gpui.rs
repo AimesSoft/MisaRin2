@@ -751,7 +751,7 @@ impl CanvasState {
             }
             if !matches!(
                 ov.active_tool.as_str(),
-                "pen" | "eraser" | "spray" | "smudge" | "liquify" | "selection_pen"
+                "pen" | "eraser" | "intersect_eraser" | "spray" | "smudge" | "liquify" | "selection_pen"
             ) {
                 return false;
             }
@@ -1762,18 +1762,33 @@ fn handle_text_key_down(
     !mods.control && !mods.platform && !alt
 }
 
+fn parse_env_flag(value: Option<&std::ffi::OsStr>) -> bool {
+    let Some(value) = value else {
+        return false;
+    };
+    let Some(text) = value.to_str() else {
+        return true;
+    };
+    let trimmed = text.trim();
+    !trimmed.is_empty()
+        && !trimmed.eq_ignore_ascii_case("0")
+        && !trimmed.eq_ignore_ascii_case("false")
+        && !trimmed.eq_ignore_ascii_case("off")
+        && !trimmed.eq_ignore_ascii_case("no")
+}
+
 fn active_drawing_gpu_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(|| {
-        std::env::var_os("MISA_GPU_ACTIVE_DRAW")
-            .is_some_and(|value| value != "0" && value != "false")
-    })
+    *ENABLED.get_or_init(|| parse_env_flag(std::env::var_os("MISA_GPU_ACTIVE_DRAW").as_deref()))
 }
+
+const FRAME_PROFILE_MAX_GAP_US: u64 = 1_000_000;
 
 #[derive(Default)]
 struct FrameProfileState {
     last_paint: Option<Instant>,
     frames: u64,
+    gap_samples: u64,
     gap_us: u64,
     paint_us: u64,
     sync_us: u64,
@@ -1783,7 +1798,7 @@ struct FrameProfileState {
 
 fn frame_profile_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(|| std::env::var_os("MISA_FRAME_PROFILE").is_some())
+    *ENABLED.get_or_init(|| parse_env_flag(std::env::var_os("MISA_FRAME_PROFILE").as_deref()))
 }
 
 fn frame_profile_record(
@@ -1798,12 +1813,15 @@ fn frame_profile_record(
     }
     PROFILE.with(|cell| {
         let mut p = cell.borrow_mut();
-        let gap_us = p
-            .last_paint
-            .map(|last| frame_start.saturating_duration_since(last).as_micros() as u64)
-            .unwrap_or(0);
+        if let Some(last) = p.last_paint {
+            let gap_us = frame_start.saturating_duration_since(last).as_micros() as u64;
+            // Skip >1000 ms idle gaps so paused windows never skew active frame cadence.
+            if gap_us <= FRAME_PROFILE_MAX_GAP_US {
+                p.gap_us += gap_us;
+                p.gap_samples += 1;
+            }
+        }
         p.last_paint = Some(frame_start);
-        p.gap_us += gap_us;
         p.paint_us += paint_us;
         p.sync_us += sync_us;
         p.compositor_us += compositor_us;
@@ -1811,17 +1829,28 @@ fn frame_profile_record(
         p.frames += 1;
         if p.frames >= 240 {
             let n = p.frames;
+            let gap_ms = if p.gap_samples > 0 {
+                p.gap_us as f64 / p.gap_samples as f64 / 1000.0
+            } else {
+                0.0
+            };
+            let fps = if p.gap_samples > 0 && p.gap_us > 0 {
+                p.gap_samples as f64 * 1_000_000.0 / p.gap_us as f64
+            } else {
+                0.0
+            };
             eprintln!(
                 "[MISA_FRAME_PROFILE] frames={} gap_ms={:.2} paint_ms={:.2} sync_ms={:.2} compositor_ms={:.2} overlay_ms={:.2} fps={:.1}",
                 n,
-                p.gap_us as f64 / n as f64 / 1000.0,
+                gap_ms,
                 p.paint_us as f64 / n as f64 / 1000.0,
                 p.sync_us as f64 / n as f64 / 1000.0,
                 p.compositor_us as f64 / n as f64 / 1000.0,
                 p.overlay_us as f64 / n as f64 / 1000.0,
-                n as f64 * 1_000_000.0 / p.gap_us.max(1) as f64,
+                fps,
             );
             p.frames = 0;
+            p.gap_samples = 0;
             p.gap_us = 0;
             p.paint_us = 0;
             p.sync_us = 0;

@@ -164,12 +164,6 @@ private func misarin_bridge_dark_ruler_bg_rgb() -> UInt32
 @_silgen_name("misarin_bridge_live_brush_cursor_diameter")
 private func misarin_bridge_live_brush_cursor_diameter() -> Float
 
-@_silgen_name("misarin_bridge_primary_color_argb")
-private func misarin_bridge_primary_color_argb() -> UInt32
-
-@_silgen_name("misarin_bridge_peek_eyedropper_color")
-private func misarin_bridge_peek_eyedropper_color(_ x: Double, _ y: Double) -> UInt32
-
 private func effectiveBrushCursorDiameter(base: Double) -> Double {
     let live = Double(misarin_bridge_live_brush_cursor_diameter())
     if live.isFinite && live > 0.0 {
@@ -700,6 +694,7 @@ private struct CanvasOverlayPayload: Decodable, Sendable {
     struct SelectionPreviewInfo: Decodable, Sendable {
         let shape: String
         let additive: Bool
+        let fill: Bool?
         let closed: Bool
         let bounds: [Double]
         let points: [[Double]]
@@ -2929,7 +2924,10 @@ private final class CanvasSurfaceRenderer {
     var cursorKind: String { overlay?.cursor_kind ?? overlay?.cursor.kind ?? "brush" }
     var textHoverCursor: String { overlay?.text_preview?.hover_cursor ?? "ibeam" }
     var hasSurface: Bool { metalBackend?.hasTexture ?? (cachedImage != nil) }
-    var hasMarchingAnts: Bool { !(overlay?.selection_polygons.isEmpty ?? true) }
+    var hasMarchingAnts: Bool {
+        !(overlay?.selection_polygons.isEmpty ?? true)
+            || (overlay?.selection_preview?.shape == "lasso")
+    }
 
     /// Returns `true` only when `CanvasOverlayLayer` actually has pixel grid or dynamic vector
     /// overlays to draw. When `false`, the 1px canvas outline is rendered by GPU `CAShapeLayer`
@@ -4376,7 +4374,43 @@ private final class CanvasSurfaceRenderer {
             h.count >= 2 ? CGPoint(x: h[0], y: h[1]) : nil
         }
 
-        if sp.shape == "polygon" {
+        let shouldFill = sp.fill ?? true
+        if sp.shape == "lasso" {
+            guard rawPts.count >= 2 else {
+                ctx.restoreGState()
+                return
+            }
+            let viewPts = rawPts.map { canvasToView($0, viewSize: viewSize) }
+            let path = CGMutablePath()
+            path.move(to: viewPts[0])
+            for pt in viewPts.dropFirst() {
+                path.addLine(to: pt)
+            }
+            if sp.closed {
+                path.closeSubpath()
+            }
+            if shouldFill && viewPts.count >= 3 {
+                let fillPath = CGMutablePath()
+                fillPath.move(to: viewPts[0])
+                for pt in viewPts.dropFirst() {
+                    fillPath.addLine(to: pt)
+                }
+                fillPath.closeSubpath()
+                ctx.setFillColor(red: 138.0 / 255.0, green: 43.0 / 255.0, blue: 226.0 / 255.0, alpha: 85.0 / 255.0)
+                ctx.addPath(fillPath)
+                ctx.fillPath(using: .evenOdd)
+            }
+            ctx.setLineWidth(1.25)
+            ctx.setLineDash(phase: 0, lengths: [])
+            ctx.setStrokeColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 0.95)
+            ctx.addPath(path)
+            ctx.strokePath()
+
+            ctx.setStrokeColor(red: 0.05, green: 0.05, blue: 0.08, alpha: 0.95)
+            ctx.setLineDash(phase: marchingPhase, lengths: [6.0, 6.0])
+            ctx.addPath(path)
+            ctx.strokePath()
+        } else if sp.shape == "polygon" {
             var committedCount = rawPts.count
             if let hp = hoverCanvasPt, committedCount >= 2 {
                 let last = rawPts[committedCount - 1]
@@ -4385,7 +4419,7 @@ private final class CanvasSurfaceRenderer {
                 }
             }
             let viewPts = rawPts.map { canvasToView($0, viewSize: viewSize) }
-            if viewPts.count >= 3 {
+            if shouldFill && viewPts.count >= 3 {
                 let fillPath = CGMutablePath()
                 fillPath.move(to: viewPts[0])
                 for pt in viewPts.dropFirst() {
@@ -4469,9 +4503,11 @@ private final class CanvasSurfaceRenderer {
             }
             path.closeSubpath()
 
-            ctx.setFillColor(red: 138.0 / 255.0, green: 43.0 / 255.0, blue: 226.0 / 255.0, alpha: 85.0 / 255.0)
-            ctx.addPath(path)
-            ctx.fillPath()
+            if shouldFill {
+                ctx.setFillColor(red: 138.0 / 255.0, green: 43.0 / 255.0, blue: 226.0 / 255.0, alpha: 85.0 / 255.0)
+                ctx.addPath(path)
+                ctx.fillPath()
+            }
 
             ctx.setLineWidth(1.5)
             ctx.setLineDash(phase: 0, lengths: [])
@@ -7665,7 +7701,7 @@ private final class CanvasOuterTouchBlockerGestureRecognizer: UIGestureRecognize
         guard touch.type == .direct, let canvasView else { return false }
         let isCanvasTouch = (touch.view === canvasView)
             || (touch.view?.isDescendant(of: canvasView) ?? false)
-        if isCanvasTouch {
+        if isCanvasTouch || canvasView.shouldAllowCanvasOverlayTouchDuringHover(touch) {
             return false
         }
         let isAlreadyBlocking = (state == .began || state == .changed || !blockedTouches.isEmpty)
@@ -7704,7 +7740,9 @@ private final class CanvasOuterTouchBlockerGestureRecognizer: UIGestureRecognize
         for touch in touches {
             let isCanvasTouch = (touch.view === canvasView)
                 || (touch.view?.isDescendant(of: canvasView) ?? false)
-            if shouldBlock && touch.type == .direct && !isCanvasTouch {
+            if shouldBlock && touch.type == .direct && !isCanvasTouch
+                && !canvasView.shouldAllowCanvasOverlayTouchDuringHover(touch)
+            {
                 blockedTouches.insert(touch)
                 newlyBlocked = true
             } else {
@@ -7747,302 +7785,6 @@ private final class CanvasOuterTouchBlockerGestureRecognizer: UIGestureRecognize
     override func reset() {
         super.reset()
         blockedTouches.removeAll()
-    }
-}
-
-@MainActor
-private final class EyedropperCrosshairView: UIView {
-    static let viewSize: CGFloat = 28.0
-
-    override init(frame: CGRect) {
-        super.init(frame: CGRect(x: 0, y: 0, width: Self.viewSize, height: Self.viewSize))
-        isOpaque = false
-        backgroundColor = .clear
-        isUserInteractionEnabled = false
-        isHidden = true
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    override func draw(_ rect: CGRect) {
-        guard let ctx = UIGraphicsGetCurrentContext() else { return }
-        let cx = rect.midX
-        let cy = rect.midY
-        let innerGap: CGFloat = 3.5
-        let armEnd: CGFloat = 10.5
-
-        let strokeCross = { (color: UIColor, width: CGFloat) in
-            ctx.setStrokeColor(color.cgColor)
-            ctx.setLineWidth(width)
-            ctx.setLineCap(.round)
-            ctx.beginPath()
-            ctx.move(to: CGPoint(x: cx - armEnd, y: cy))
-            ctx.addLine(to: CGPoint(x: cx - innerGap, y: cy))
-            ctx.move(to: CGPoint(x: cx + innerGap, y: cy))
-            ctx.addLine(to: CGPoint(x: cx + armEnd, y: cy))
-            ctx.move(to: CGPoint(x: cx, y: cy - armEnd))
-            ctx.addLine(to: CGPoint(x: cx, y: cy - innerGap))
-            ctx.move(to: CGPoint(x: cx, y: cy + innerGap))
-            ctx.addLine(to: CGPoint(x: cx, y: cy + armEnd))
-            ctx.strokePath()
-        }
-
-        strokeCross(UIColor.black.withAlphaComponent(0.75), 2.5)
-        strokeCross(UIColor.white.withAlphaComponent(0.96), 1.1)
-
-        // Subtle center reticle ring leaving the exact sampled pixel open.
-        let dotRect = CGRect(x: cx - 2.5, y: cy - 2.5, width: 5.0, height: 5.0)
-        ctx.setStrokeColor(UIColor.black.withAlphaComponent(0.70).cgColor)
-        ctx.setLineWidth(1.5)
-        ctx.strokeEllipse(in: dotRect)
-        ctx.setStrokeColor(UIColor.white.withAlphaComponent(0.95).cgColor)
-        ctx.setLineWidth(0.75)
-        ctx.strokeEllipse(in: dotRect.insetBy(dx: 0.4, dy: 0.4))
-    }
-}
-
-@MainActor
-private final class EyedropperLoupeView: UIView {
-    static let ringDiameter: CGFloat = 66.0
-    static let ringThickness: CGFloat = 11.5
-    static let verticalOffsetPt: CGFloat = 58.0
-    static let canvasPadding: CGFloat = 16.0
-    static let viewSize: CGFloat = ringDiameter + canvasPadding * 2.0
-
-    private var sampledArgb: UInt32 = 0xFF00_0000
-    private var previousArgb: UInt32 = 0xFF00_0000
-    private var visibilityGeneration: UInt64 = 0
-
-    override init(frame: CGRect) {
-        super.init(frame: CGRect(x: 0, y: 0, width: Self.viewSize, height: Self.viewSize))
-        isOpaque = false
-        backgroundColor = .clear
-        isUserInteractionEnabled = false
-        isHidden = true
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    private static func uiColor(fromArgb argb: UInt32) -> UIColor {
-        let r = CGFloat((argb >> 16) & 0xFF) / 255.0
-        let g = CGFloat((argb >> 8) & 0xFF) / 255.0
-        let b = CGFloat(argb & 0xFF) / 255.0
-        return UIColor(red: r, green: g, blue: b, alpha: 1.0)
-    }
-
-    private func computeRingCenter(for touchPoint: CGPoint, in containerBounds: CGRect) -> CGPoint {
-        let outerRadius = Self.ringDiameter * 0.5
-        let edgeMargin: CGFloat = 8.0
-        let topLimit = CanvasSurfaceRenderer.rulerThickness + edgeMargin + outerRadius
-        let bottomLimit = max(topLimit, containerBounds.height - edgeMargin - outerRadius)
-        let leftLimit = CanvasSurfaceRenderer.rulerThickness + edgeMargin + outerRadius
-        let rightLimit = max(leftLimit, containerBounds.width - edgeMargin - outerRadius)
-
-        let clampedX = min(max(touchPoint.x, leftLimit), rightLimit)
-        let aboveY = touchPoint.y - Self.verticalOffsetPt
-        let targetY: CGFloat
-        if aboveY < topLimit {
-            targetY = min(touchPoint.y + Self.verticalOffsetPt, bottomLimit)
-        } else {
-            targetY = min(aboveY, bottomLimit)
-        }
-        return CGPoint(x: clampedX, y: targetY)
-    }
-
-    func show(
-        at touchPoint: CGPoint,
-        in containerBounds: CGRect,
-        sampledArgb: UInt32,
-        previousArgb: UInt32,
-        crosshair: EyedropperCrosshairView
-    ) {
-        visibilityGeneration &+= 1
-        self.sampledArgb = sampledArgb
-        self.previousArgb = previousArgb
-        center = computeRingCenter(for: touchPoint, in: containerBounds)
-        crosshair.center = touchPoint
-        setNeedsDisplay()
-        crosshair.setNeedsDisplay()
-
-        layer.removeAllAnimations()
-        crosshair.layer.removeAllAnimations()
-        isHidden = false
-        crosshair.isHidden = false
-        alpha = 0.0
-        crosshair.alpha = 0.0
-        transform = CGAffineTransform(scaleX: 0.78, y: 0.78)
-        UIView.animate(
-            withDuration: 0.14,
-            delay: 0.0,
-            usingSpringWithDamping: 0.76,
-            initialSpringVelocity: 0.4,
-            options: [.beginFromCurrentState, .allowUserInteraction]
-        ) {
-            self.alpha = 1.0
-            self.transform = .identity
-            crosshair.alpha = 1.0
-        }
-    }
-
-    func update(
-        at touchPoint: CGPoint,
-        in containerBounds: CGRect,
-        sampledArgb: UInt32,
-        previousArgb: UInt32,
-        crosshair: EyedropperCrosshairView
-    ) {
-        let colorChanged = (self.sampledArgb != sampledArgb) || (self.previousArgb != previousArgb)
-        self.sampledArgb = sampledArgb
-        self.previousArgb = previousArgb
-        center = computeRingCenter(for: touchPoint, in: containerBounds)
-        crosshair.center = touchPoint
-        if colorChanged {
-            setNeedsDisplay()
-        }
-    }
-
-    func hide(crosshair: EyedropperCrosshairView, animated: Bool = true) {
-        visibilityGeneration &+= 1
-        let gen = visibilityGeneration
-        if !animated {
-            layer.removeAllAnimations()
-            crosshair.layer.removeAllAnimations()
-            isHidden = true
-            crosshair.isHidden = true
-            alpha = 0.0
-            crosshair.alpha = 0.0
-            transform = .identity
-            return
-        }
-        UIView.animate(
-            withDuration: 0.10,
-            delay: 0.0,
-            options: [.beginFromCurrentState, .curveEaseOut, .allowUserInteraction],
-            animations: {
-                self.alpha = 0.0
-                self.transform = CGAffineTransform(scaleX: 0.88, y: 0.88)
-                crosshair.alpha = 0.0
-            },
-            completion: { [weak self, weak crosshair] _ in
-                MainActor.assumeIsolated {
-                    guard let self, self.visibilityGeneration == gen else { return }
-                    self.isHidden = true
-                    self.transform = .identity
-                    crosshair?.isHidden = true
-                }
-            }
-        )
-    }
-
-    private func fillRingHalf(
-        in ctx: CGContext,
-        center: CGPoint,
-        outerRadius: CGFloat,
-        innerRadius: CGFloat,
-        isTopHalf: Bool,
-        argb: UInt32
-    ) {
-        ctx.saveGState()
-        let path = CGMutablePath()
-        if isTopHalf {
-            path.addArc(center: center, radius: outerRadius, startAngle: .pi, endAngle: 0, clockwise: false)
-            path.addArc(center: center, radius: innerRadius, startAngle: 0, endAngle: .pi, clockwise: true)
-        } else {
-            path.addArc(center: center, radius: outerRadius, startAngle: 0, endAngle: .pi, clockwise: false)
-            path.addArc(center: center, radius: innerRadius, startAngle: .pi, endAngle: 0, clockwise: true)
-        }
-        path.closeSubpath()
-        ctx.addPath(path)
-        ctx.clip()
-
-        let alphaByte = (argb >> 24) & 0xFF
-        let fillRect = CGRect(
-            x: center.x - outerRadius,
-            y: isTopHalf ? (center.y - outerRadius) : center.y,
-            width: outerRadius * 2.0,
-            height: outerRadius
-        )
-        if alphaByte == 0 {
-            // Transparent pixel preview: crisp light/gray checkerboard inside the upper/lower ring arc.
-            UIColor.white.setFill()
-            ctx.fill(fillRect)
-            UIColor(white: 0.78, alpha: 1.0).setFill()
-            let cell: CGFloat = 5.5
-            let cols = Int(ceil(fillRect.width / cell))
-            let rows = Int(ceil(fillRect.height / cell))
-            for r in 0..<rows {
-                for c in 0..<cols where (r + c) % 2 == 1 {
-                    let tile = CGRect(
-                        x: fillRect.minX + CGFloat(c) * cell,
-                        y: fillRect.minY + CGFloat(r) * cell,
-                        width: cell,
-                        height: cell
-                    )
-                    ctx.fill(tile)
-                }
-            }
-        } else {
-            Self.uiColor(fromArgb: argb).setFill()
-            ctx.fill(fillRect)
-        }
-        ctx.restoreGState()
-    }
-
-    override func draw(_ rect: CGRect) {
-        guard let ctx = UIGraphicsGetCurrentContext() else { return }
-        let center = CGPoint(x: rect.midX, y: rect.midY)
-        let outerRadius = Self.ringDiameter * 0.5
-        let innerRadius = outerRadius - Self.ringThickness
-
-        // 1) Soft drop shadow under the ring donut.
-        ctx.saveGState()
-        let ringPath = CGMutablePath()
-        ringPath.addArc(center: center, radius: outerRadius, startAngle: 0, endAngle: .pi * 2.0, clockwise: false)
-        ringPath.addArc(center: center, radius: innerRadius, startAngle: .pi * 2.0, endAngle: 0, clockwise: true)
-        ringPath.closeSubpath()
-        ctx.setShadow(
-            offset: CGSize(width: 0, height: 3.0),
-            blur: 8.0,
-            color: UIColor.black.withAlphaComponent(0.36).cgColor
-        )
-        ctx.addPath(ringPath)
-        ctx.setFillColor(UIColor.black.withAlphaComponent(0.01).cgColor)
-        ctx.fillPath(using: .evenOdd)
-        ctx.restoreGState()
-
-        // 2) Upper half = live sampled color (checkerboard if transparent), lower half = previous foreground color.
-        fillRingHalf(in: ctx, center: center, outerRadius: outerRadius, innerRadius: innerRadius, isTopHalf: true, argb: sampledArgb)
-        fillRingHalf(in: ctx, center: center, outerRadius: outerRadius, innerRadius: innerRadius, isTopHalf: false, argb: previousArgb)
-
-        // 3) Crisp horizontal split ticks separating new vs. previous halves on both sides of the ring.
-        ctx.saveGState()
-        ctx.setStrokeColor(UIColor.black.withAlphaComponent(0.32).cgColor)
-        ctx.setLineWidth(0.75)
-        ctx.beginPath()
-        ctx.move(to: CGPoint(x: center.x - outerRadius + 1.5, y: center.y))
-        ctx.addLine(to: CGPoint(x: center.x - innerRadius - 0.5, y: center.y))
-        ctx.move(to: CGPoint(x: center.x + innerRadius + 0.5, y: center.y))
-        ctx.addLine(to: CGPoint(x: center.x + outerRadius - 1.5, y: center.y))
-        ctx.strokePath()
-        ctx.restoreGState()
-
-        // 4) Dual white + dark strokes on outer & inner edges for visibility over both light and dark canvases.
-        let strokeCircle = { (radius: CGFloat, color: UIColor, width: CGFloat) in
-            let r = CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2.0, height: radius * 2.0)
-            ctx.setStrokeColor(color.cgColor)
-            ctx.setLineWidth(width)
-            ctx.strokeEllipse(in: r)
-        }
-        strokeCircle(outerRadius - 0.5, UIColor.black.withAlphaComponent(0.62), 1.0)
-        strokeCircle(outerRadius - 1.6, UIColor.white.withAlphaComponent(0.95), 1.4)
-        strokeCircle(innerRadius + 0.8, UIColor.white.withAlphaComponent(0.90), 1.1)
-        strokeCircle(innerRadius + 0.1, UIColor.black.withAlphaComponent(0.55), 0.75)
     }
 }
 
@@ -8131,30 +7873,36 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
     private var lastDispatchTsMs: Double = 0.0
     private var lastDispatchMediaMs: Double = 0.0
     private var multiTouchStartTime: TimeInterval = 0
+    private var multiTouchFirstDownTime: TimeInterval = 0
     private var multiTouchMaxCount: Int = 0
-    private var multiTouchMovedDistance: CGFloat = 0
+    private var multiTouchMaxFingerTravel: CGFloat = 0
+    private var multiTouchTapEligible: Bool = false
+    private var multiTouchTransformLocked: Bool = false
+    private var multiTouchEverReleasedFinger: Bool = false
+    private var multiTouchCanceled: Bool = false
+    private var multiInitialCentroid: CGPoint = .zero
+    private var multiInitialSpan: CGFloat = 0
+    private var multiInitialAngle: CGFloat = 0
     private var prevMultiCentroid: CGPoint = .zero
     private var prevMultiSpan: CGFloat = 0
     private var prevMultiAngle: CGFloat = 0
     private var isMultiTouchGestureActive = false
+    private var lastMultiTouchTransformEndTime: TimeInterval = 0
+    private var activeTouchStartLocations: [ObjectIdentifier: CGPoint] = [:]
+    private var activeTouchDownTimes: [ObjectIdentifier: TimeInterval] = [:]
     private let pencilTapFeedback = UISelectionFeedbackGenerator()
     private let pencilSqueezeFeedback = UIImpactFeedbackGenerator(style: .light)
 
-    // Hold-in-place long-press eyedropper state (supports both direct finger—regardless of
-    // touchDrawingEnabled—and Apple Pencil, with live dual-color comparison loupe).
-    private static let longPressEyedropperDelay: TimeInterval = 0.40
-    private static let longPressEyedropperMaxMovePt: CGFloat = 8.0
-    private var longPressCandidateTouch: UITouch?
-    private var longPressCandidateStartLoc: CGPoint = .zero
-    private nonisolated(unsafe) var longPressEyedropperTimer: Timer?
-    private var longPressEyedropperGeneration: UInt64 = 0
-    private var isLongPressEyedropperActive: Bool = false
-    private var longPressEyedropperTouch: UITouch?
-    private var longPressEyedropperPrevArgb: UInt32 = 0xFF00_0000
-    private var longPressEyedropperLastLoc: CGPoint = .zero
-    private let longPressEyedropperFeedback = UIImpactFeedbackGenerator(style: .medium)
-    private let eyedropperCrosshairView = EyedropperCrosshairView()
-    private let eyedropperLoupeView = EyedropperLoupeView()
+    // Multi-touch tap vs. pinch/pan/rotate mutual exclusion thresholds (points / seconds).
+    private static let multiTapMaxDuration: TimeInterval = 0.26
+    private static let multiTapMaxStagger: TimeInterval = 0.14
+    private static let multiTapMaxFingerTravelPt: CGFloat = 14.0
+    private static let multiTapMaxCentroidTravelPt: CGFloat = 12.0
+    private static let multiTapMaxSpanDeltaPt: CGFloat = 10.0
+    private static let multiTapMaxScaleDelta: CGFloat = 0.06
+    private static let multiTapMinScaleSpanPt: CGFloat = 20.0
+    private static let multiTapMaxRotationRad: CGFloat = 0.087266 // ~5 deg
+    private static let postMultiTouchTransformCooldown: TimeInterval = 0.18
 
     // Single-finger double-tap undo state (pure direct touch only; zero-residue rollback when touchDrawingEnabled).
     private static let singleTapMaxDuration: TimeInterval = 0.26
@@ -8199,10 +7947,6 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
         contentMode = .redraw
         backgroundColor = .clear
         setupLayers()
-        eyedropperCrosshairView.layer.zPosition = 199
-        eyedropperLoupeView.layer.zPosition = 200
-        addSubview(eyedropperCrosshairView)
-        addSubview(eyedropperLoupeView)
         installInteractions()
     }
 
@@ -8372,8 +8116,6 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
         caretBlinkTimer = nil
         pendingDirectTouchTimer?.invalidate()
         pendingDirectTouchTimer = nil
-        longPressEyedropperTimer?.invalidate()
-        longPressEyedropperTimer = nil
         for observer in lifecycleObservers {
             NotificationCenter.default.removeObserver(observer)
         }
@@ -8399,10 +8141,26 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
             activeStrokeTouch != nil
                 || pendingDirectTouch != nil
                 || activeToolTouch != nil
-                || isLongPressEyedropperActive
                 || isPencilHoverActive
                 || CACurrentMediaTime() < uiTouchGuardCooldownUntil
         )
+    }
+
+    /// While Apple Pencil is hovering (not actively mid-stroke), allow intentional fingertip taps
+    /// on the top-left contextual touch action bar overlaid inside the canvas frame (e.g. eyedropper),
+    /// while still blocking palm touches on side/bottom panels and during active drawing strokes.
+    func shouldAllowCanvasOverlayTouchDuringHover(_ touch: UITouch) -> Bool {
+        guard touch.type == .direct,
+              activeStrokeTouch == nil,
+              pendingDirectTouch == nil,
+              activeToolTouch == nil
+        else { return false }
+        let loc = touch.location(in: self)
+        let maxHudWidth = min(bounds.width, 520.0)
+        guard loc.x >= 0.0 && loc.x <= maxHudWidth && loc.y >= 0.0 && loc.y <= 156.0 else {
+            return false
+        }
+        return touch.majorRadius <= 38.0
     }
 
     private func attachOuterUiTouchBlocker(to targetWindow: UIWindow) {
@@ -8438,7 +8196,6 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
             lifecycleObservers.append(
                 center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                     MainActor.assumeIsolated {
-                        self?.cancelLongPressEyedropperIfNeeded(dispatchCancelToBridge: true, event: nil)
                         self?.cancelPendingDirectTouch()
                         self?.frameClockPaused = true
                         misarin_bridge_reset_frame_clock()
@@ -8475,9 +8232,9 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
         if newWindow == nil {
             isPencilHoverActive = false
             uiTouchGuardCooldownUntil = 0.0
-            cancelLongPressEyedropperIfNeeded(dispatchCancelToBridge: true, event: nil)
             cancelPendingDirectTouch()
             resetSingleFingerTapTracking(clearHistory: true)
+            resetMultiTouchGestureState(clearTouchOrigins: true)
         }
     }
 
@@ -8494,9 +8251,9 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
             detachOuterUiTouchBlocker()
             isPencilHoverActive = false
             uiTouchGuardCooldownUntil = 0.0
-            cancelLongPressEyedropperIfNeeded(dispatchCancelToBridge: true, event: nil)
             cancelPendingDirectTouch()
             resetSingleFingerTapTracking(clearHistory: true)
+            resetMultiTouchGestureState(clearTouchOrigins: true)
             detachLifecycleObservers()
             displayLink?.invalidate()
             displayLink = nil
@@ -9255,8 +9012,6 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
         pendingDirectTouchGeneration &+= 1
         pendingDirectTouchTimer?.invalidate()
         pendingDirectTouchTimer = nil
-        longPressEyedropperTimer?.invalidate()
-        longPressEyedropperTimer = nil
         pendingDirectTouch = nil
     }
 
@@ -9410,7 +9165,7 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
         switch tool {
         case "selection_pen", "magic_wand":
             return endOverlayRev != startOverlayRev
-        case "pen", "eraser", "spray", "smudge", "liquify", "bucket", "shape", "layer_adjust":
+        case "pen", "eraser", "intersect_eraser", "spray", "smudge", "liquify", "bucket", "shape", "layer_adjust":
             return endPixelRev != startPixelRev
         default:
             return false
@@ -9436,6 +9191,50 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
         }
     }
 
+    private func resetMultiTouchGestureState(clearTouchOrigins: Bool) {
+        isMultiTouchGestureActive = false
+        multiTouchStartTime = 0
+        multiTouchFirstDownTime = 0
+        multiTouchMaxCount = 0
+        multiTouchMaxFingerTravel = 0
+        multiTouchTapEligible = false
+        multiTouchTransformLocked = false
+        multiTouchEverReleasedFinger = false
+        multiTouchCanceled = false
+        multiInitialCentroid = .zero
+        multiInitialSpan = 0
+        multiInitialAngle = 0
+        prevMultiCentroid = .zero
+        prevMultiSpan = 0
+        prevMultiAngle = 0
+        if clearTouchOrigins {
+            activeTouchStartLocations.removeAll()
+            activeTouchDownTimes.removeAll()
+        }
+    }
+
+    private func wrapAngleRad(_ angle: CGFloat) -> CGFloat {
+        var wrapped = angle
+        while wrapped > .pi { wrapped -= 2 * .pi }
+        while wrapped < -.pi { wrapped += 2 * .pi }
+        return wrapped
+    }
+
+    private func recordMultiTouchFingerTravel(for touches: [UITouch]) {
+        for t in touches {
+            let key = ObjectIdentifier(t)
+            guard let startLoc = activeTouchStartLocations[key] else { continue }
+            let curLoc = t.location(in: self)
+            let travel = hypot(curLoc.x - startLoc.x, curLoc.y - startLoc.y)
+            if travel > multiTouchMaxFingerTravel {
+                multiTouchMaxFingerTravel = travel
+            }
+        }
+        if multiTouchMaxFingerTravel > Self.multiTapMaxFingerTravelPt {
+            multiTouchTapEligible = false
+        }
+    }
+
     private func multiTouchMetrics() -> (centroid: CGPoint, span: CGFloat, angle: CGFloat)? {
         guard activeTouchOrder.count >= 2 else { return nil }
         let p0 = activeTouchOrder[0].location(in: self)
@@ -9448,178 +9247,9 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
         return (centroid, span, angle)
     }
 
-    private func canScheduleLongPressEyedropper(for touch: UITouch, at loc: CGPoint) -> Bool {
-        guard touch.type == .direct || touch.type == .pencil else { return false }
-        guard loc.x >= CanvasSurfaceRenderer.rulerThickness,
-              loc.y >= CanvasSurfaceRenderer.rulerThickness
-        else { return false }
-        guard !isCanvasTextEditingActive(),
-              misarin_bridge_is_scene3d_camera_dragging() == 0,
-              !renderer.isSprayingFromBridge
-        else { return false }
-        switch renderer.activeTool {
-        case "hand", "rotate", "spray", "vector_pen", "selection_pen":
-            return false
-        default:
-            return true
-        }
-    }
-
-    private func cancelLongPressEyedropperCandidate() {
-        longPressEyedropperGeneration &+= 1
-        longPressEyedropperTimer?.invalidate()
-        longPressEyedropperTimer = nil
-        longPressCandidateTouch = nil
-    }
-
-    private func scheduleLongPressEyedropper(for touch: UITouch, at startLoc: CGPoint) {
-        cancelLongPressEyedropperCandidate()
-        longPressCandidateTouch = touch
-        longPressCandidateStartLoc = startLoc
-        longPressEyedropperFeedback.prepare()
-        let generation = longPressEyedropperGeneration
-        let timer = Timer(timeInterval: Self.longPressEyedropperDelay, repeats: false) { [weak self] _ in
-            MainActor.assumeIsolated {
-                self?.activateLongPressEyedropperIfCurrent(generation: generation)
-            }
-        }
-        RunLoop.main.add(timer, forMode: .common)
-        longPressEyedropperTimer = timer
-    }
-
-    private func dispatchLongPressEyedropperSample(
-        touch: UITouch?,
-        location: CGPoint,
-        kind: UInt32,
-        event: UIEvent?
-    ) {
-        let canvasPt = renderer.viewToCanvas(location, viewSize: bounds.size)
-        let dev: UInt32
-        if let touch {
-            dev = touch.type == .pencil ? BridgeDeviceType.stylus
-                : (touch.type == .indirectPointer ? BridgeDeviceType.mouse : BridgeDeviceType.touch)
-        } else {
-            dev = BridgeDeviceType.touch
-        }
-        let tsMs = (touch?.timestamp ?? event?.timestamp ?? CACurrentMediaTime()) * 1000.0
-        _ = misarin_bridge_pointer_event_pencil(
-            kind,
-            Double(canvasPt.x),
-            Double(canvasPt.y),
-            1.0,
-            0.0,
-            0.0,
-            0.0,
-            0.0,
-            90.0,
-            0.0,
-            dev,
-            BridgeModifiers.alt,
-            tsMs
-        )
-    }
-
-    private func activateLongPressEyedropperIfCurrent(generation: UInt64) {
-        guard generation == longPressEyedropperGeneration,
-              let touch = longPressCandidateTouch
-        else { return }
-        guard window != nil,
-              !isMultiTouchGestureActive,
-              !isLongPressEyedropperActive,
-              activeToolTouch == nil,
-              activeTouchOrder.count == 1,
-              activeTouchOrder.first === touch,
-              touch.phase != .ended,
-              touch.phase != .cancelled,
-              !isCanvasTextEditingActive(),
-              misarin_bridge_is_scene3d_camera_dragging() == 0,
-              !renderer.isSprayingFromBridge
-        else {
-            cancelLongPressEyedropperCandidate()
-            return
-        }
-        let loc = touch.preciseLocation(in: self)
-        let moved = hypot(loc.x - longPressCandidateStartLoc.x, loc.y - longPressCandidateStartLoc.y)
-        guard moved <= Self.longPressEyedropperMaxMovePt,
-              canScheduleLongPressEyedropper(for: touch, at: loc)
-        else {
-            cancelLongPressEyedropperCandidate()
-            return
-        }
-
-        // 1) Clean up pending candidate & roll back any initial stroke dab losslessly.
-        cancelLongPressEyedropperCandidate()
-        if pendingDirectTouch != nil {
-            cancelPendingDirectTouch()
-        }
-        if let stroke = activeStrokeTouch {
-            dispatchTouchSample(stroke, kind: BridgePointerKind.cancel, event: nil)
-            activeStrokeTouch = nil
-        }
-        resetSingleFingerTapTracking(clearHistory: true)
-
-        // 2) Tactile confirmation.
-        longPressEyedropperFeedback.impactOccurred()
-
-        // 3) Enter active long-press eyedropper session and record previous foreground color.
-        let prevArgb = misarin_bridge_primary_color_argb()
-        isLongPressEyedropperActive = true
-        longPressEyedropperTouch = touch
-        longPressEyedropperPrevArgb = prevArgb
-        longPressEyedropperLastLoc = loc
-        renderer.suppressCursorOverlay = true
-        renderer.hoverViewPoint = nil
-
-        // 4) Dispatch Alt+Down so Rust core samples & establishes EyedropperCancelSnapshot.
-        let canvasPt = renderer.viewToCanvas(loc, viewSize: bounds.size)
-        let liveArgb = misarin_bridge_peek_eyedropper_color(Double(canvasPt.x), Double(canvasPt.y))
-        dispatchLongPressEyedropperSample(
-            touch: touch,
-            location: loc,
-            kind: BridgePointerKind.down,
-            event: nil
-        )
-
-        // 5) Present native dual-color comparison loupe + precision crosshair.
-        eyedropperLoupeView.show(
-            at: loc,
-            in: bounds,
-            sampledArgb: liveArgb,
-            previousArgb: prevArgb,
-            crosshair: eyedropperCrosshairView
-        )
-        if renderer.hasMetalBackend {
-            cursorController.sync(renderer: renderer, viewSize: bounds.size)
-        }
-        pendingBridgeSync = true
-        requestRedraw(metal: true, overlay: true, ruler: false, cursor: true)
-    }
-
-    private func cancelLongPressEyedropperIfNeeded(dispatchCancelToBridge: Bool, event: UIEvent?) {
-        cancelLongPressEyedropperCandidate()
-        guard isLongPressEyedropperActive else { return }
-        let touch = longPressEyedropperTouch
-        let loc = touch?.preciseLocation(in: self) ?? longPressEyedropperLastLoc
-        isLongPressEyedropperActive = false
-        longPressEyedropperTouch = nil
-        renderer.suppressCursorOverlay = false
-        eyedropperLoupeView.hide(crosshair: eyedropperCrosshairView, animated: window != nil)
-        if dispatchCancelToBridge {
-            dispatchLongPressEyedropperSample(
-                touch: touch,
-                location: loc,
-                kind: BridgePointerKind.cancel,
-                event: event
-            )
-            pendingBridgeSync = true
-            requestRedraw(metal: true, overlay: true, ruler: false, cursor: true)
-        }
-    }
-
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         let hasActivePencil = (activeStrokeTouch?.type == .pencil)
             || (activeToolTouch?.type == .pencil)
-            || (longPressEyedropperTouch?.type == .pencil)
             || activeTouchOrder.contains(where: { $0.type == .pencil })
         let incomingPencil = touches.first(where: { $0.type == .pencil })
 
@@ -9632,7 +9262,6 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
         // 2) Apple Pencil (240Hz coalesced, or screen-space Hand/Rotate when active tool is hand/rotate).
         //    If an accidental finger/palm stroke or gesture was already active, cancel it cleanly first.
         if let pencil = incomingPencil {
-            cancelLongPressEyedropperIfNeeded(dispatchCancelToBridge: true, event: event)
             cancelPendingDirectTouch()
             resetSingleFingerTapTracking(clearHistory: true)
             if let prevStroke = activeStrokeTouch, prevStroke.type != .pencil {
@@ -9645,9 +9274,7 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
                 toolRotating = false
                 renderer.suppressCursorOverlay = false
             }
-            isMultiTouchGestureActive = false
-            multiTouchMaxCount = 0
-            multiTouchMovedDistance = 0
+            resetMultiTouchGestureState(clearTouchOrigins: true)
             activeTouchOrder.removeAll { $0.type != .pencil }
             if !activeTouchOrder.contains(pencil) {
                 activeTouchOrder.append(pencil)
@@ -9677,9 +9304,6 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
             for (idx, sample) in samples.enumerated() {
                 dispatchTouchSample(sample, kind: idx == 0 ? BridgePointerKind.down : BridgePointerKind.move, event: event)
             }
-            if canScheduleLongPressEyedropper(for: pencil, at: pLoc) {
-                scheduleLongPressEyedropper(for: pencil, at: pLoc)
-            }
             if renderer.hasMetalBackend {
                 cursorController.sync(renderer: renderer, viewSize: bounds.size)
             }
@@ -9695,7 +9319,6 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
         if renderer.blockUiTouchWhileDrawing && isPencilHoverActive && !isMultiTouchGestureActive {
             incomingTouches = touches.filter { $0.type != .direct }
             if incomingTouches.isEmpty {
-                cancelLongPressEyedropperCandidate()
                 cancelPendingDirectTouch()
                 resetSingleFingerTapTracking(clearHistory: true)
                 return
@@ -9704,8 +9327,12 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
             incomingTouches = touches
         }
 
+        let touchBeganNow = CACurrentMediaTime()
         for t in incomingTouches where !activeTouchOrder.contains(t) {
             activeTouchOrder.append(t)
+            let key = ObjectIdentifier(t)
+            activeTouchStartLocations[key] = t.location(in: self)
+            activeTouchDownTimes[key] = touchBeganNow
         }
         _ = renderer.refreshOverlayDetailed(force: false)
 
@@ -9713,8 +9340,7 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
         let isScreenRotate = (renderer.activeTool == "rotate")
 
         // Two or more finger touches -> cancel any accidental finger stroke / tool nav and begin multi-touch gesture.
-        if activeTouchOrder.count >= 2 {
-            cancelLongPressEyedropperIfNeeded(dispatchCancelToBridge: true, event: event)
+        if activeTouchOrder.count >= 2 || isMultiTouchGestureActive {
             cancelPendingDirectTouch()
             resetSingleFingerTapTracking(clearHistory: true)
             if let stroke = activeStrokeTouch, stroke.type != .pencil {
@@ -9729,19 +9355,49 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
             }
             if !isMultiTouchGestureActive {
                 isMultiTouchGestureActive = true
-                multiTouchStartTime = CACurrentMediaTime()
-                multiTouchMovedDistance = 0
+                multiTouchStartTime = touchBeganNow
+                let earliestDown = activeTouchOrder.compactMap { activeTouchDownTimes[ObjectIdentifier($0)] }.min()
+                    ?? touchBeganNow
+                multiTouchFirstDownTime = earliestDown
+                multiTouchMaxCount = activeTouchOrder.count
+                multiTouchMaxFingerTravel = 0
+                multiTouchEverReleasedFinger = false
+                multiTouchCanceled = false
+                recordMultiTouchFingerTravel(for: activeTouchOrder)
+                let stagger = touchBeganNow - earliestDown
+                multiTouchTapEligible = stagger >= 0.0
+                    && stagger <= Self.multiTapMaxStagger
+                    && multiTouchMaxFingerTravel <= Self.multiTapMaxFingerTravelPt
+                multiTouchTransformLocked = !multiTouchTapEligible
+                if let m = multiTouchMetrics() {
+                    multiInitialCentroid = m.centroid
+                    multiInitialSpan = m.span
+                    multiInitialAngle = m.angle
+                    prevMultiCentroid = m.centroid
+                    prevMultiSpan = m.span
+                    prevMultiAngle = m.angle
+                }
+            } else {
+                // Re-placing a finger after lifting one (e.g. 2 -> 1 -> 2) is never a tap.
+                if multiTouchEverReleasedFinger {
+                    multiTouchTapEligible = false
+                    multiTouchTransformLocked = true
+                } else if (touchBeganNow - multiTouchFirstDownTime) > Self.multiTapMaxStagger {
+                    multiTouchTapEligible = false
+                }
+                multiTouchMaxCount = max(multiTouchMaxCount, activeTouchOrder.count)
+                recordMultiTouchFingerTravel(for: activeTouchOrder)
+                if let m = multiTouchMetrics() {
+                    prevMultiCentroid = m.centroid
+                    prevMultiSpan = m.span
+                    prevMultiAngle = m.angle
+                    if !multiTouchTransformLocked && multiInitialSpan <= 0 {
+                        multiInitialCentroid = m.centroid
+                        multiInitialSpan = m.span
+                        multiInitialAngle = m.angle
+                    }
+                }
             }
-            multiTouchMaxCount = max(multiTouchMaxCount, activeTouchOrder.count)
-            if let m = multiTouchMetrics() {
-                prevMultiCentroid = m.centroid
-                prevMultiSpan = m.span
-                prevMultiAngle = m.angle
-            }
-            return
-        }
-
-        if isMultiTouchGestureActive {
             return
         }
 
@@ -9752,7 +9408,6 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
         if let finger = activeTouchOrder.first {
             let fLoc = finger.preciseLocation(in: self)
             if fLoc.x < CanvasSurfaceRenderer.rulerThickness || fLoc.y < CanvasSurfaceRenderer.rulerThickness {
-                cancelLongPressEyedropperCandidate()
                 cancelPendingDirectTouch()
                 resetSingleFingerTapTracking(clearHistory: true)
                 return
@@ -9761,13 +9416,15 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
             let activeTool = renderer.activeTool
             let canDirectTouchDraw = renderer.touchDrawingEnabled
             if finger.type == .direct {
-                if isSingleFingerDoubleTapBlocked(
+                let now = CACurrentMediaTime()
+                let inPostTransformCooldown =
+                    (now - lastMultiTouchTransformEndTime) < Self.postMultiTouchTransformCooldown
+                if inPostTransformCooldown || isSingleFingerDoubleTapBlocked(
                     activeTool: activeTool,
                     touchDrawingEnabled: canDirectTouchDraw
                 ) {
                     resetSingleFingerTapTracking(clearHistory: true)
                 } else {
-                    let now = CACurrentMediaTime()
                     let pixelRevBefore = misarin_bridge_pixel_revision()
                     let overlayRevBefore = misarin_bridge_overlay_revision()
                     let dt = now - lastSingleTapUpTime
@@ -9809,12 +9466,6 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
                 return
             }
 
-            // Always allow hold-in-place long-press eyedropper for direct finger touches even when
-            // `touchDrawingEnabled == false` (Apple Pencil-only drawing mode).
-            if finger.type == .direct && canScheduleLongPressEyedropper(for: finger, at: fLoc) {
-                scheduleLongPressEyedropper(for: finger, at: fLoc)
-            }
-
             if finger.type == .indirectPointer || canDirectTouchDraw {
                 if finger.type == .direct {
                     beginPendingDirectTouch(finger, startLocation: fLoc, event: event)
@@ -9848,44 +9499,6 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
-        if isLongPressEyedropperActive,
-           let eyeTouch = longPressEyedropperTouch,
-           touches.contains(eyeTouch)
-        {
-            let loc = eyeTouch.preciseLocation(in: self)
-            longPressEyedropperLastLoc = loc
-            let canvasPt = renderer.viewToCanvas(loc, viewSize: bounds.size)
-            let liveArgb = misarin_bridge_peek_eyedropper_color(Double(canvasPt.x), Double(canvasPt.y))
-            eyedropperLoupeView.update(
-                at: loc,
-                in: bounds,
-                sampledArgb: liveArgb,
-                previousArgb: longPressEyedropperPrevArgb,
-                crosshair: eyedropperCrosshairView
-            )
-            dispatchLongPressEyedropperSample(
-                touch: eyeTouch,
-                location: loc,
-                kind: BridgePointerKind.move,
-                event: event
-            )
-            pendingBridgeSync = true
-            resumeDisplayLink()
-            return
-        }
-
-        if let cand = longPressCandidateTouch, touches.contains(cand) {
-            let samples = event?.coalescedTouches(for: cand) ?? [cand]
-            for sample in samples {
-                let pt = sample.preciseLocation(in: self)
-                let dist = hypot(pt.x - longPressCandidateStartLoc.x, pt.y - longPressCandidateStartLoc.y)
-                if dist > Self.longPressEyedropperMaxMovePt {
-                    cancelLongPressEyedropperCandidate()
-                    break
-                }
-            }
-        }
-
         if let tracked = trackingSingleTapTouch, touches.contains(tracked) {
             let samples = event?.coalescedTouches(for: tracked) ?? [tracked]
             for sample in samples {
@@ -9964,59 +9577,55 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
             return
         }
 
-        if isMultiTouchGestureActive, let m = multiTouchMetrics() {
-            let dx = m.centroid.x - prevMultiCentroid.x
-            let dy = m.centroid.y - prevMultiCentroid.y
-            multiTouchMovedDistance += hypot(dx, dy)
-            let scale = prevMultiSpan > 1.0 ? Double(m.span / prevMultiSpan) : 1.0
-            var dAngle = m.angle - prevMultiAngle
-            if dAngle > .pi { dAngle -= 2 * .pi }
-            if dAngle < -.pi { dAngle += 2 * .pi }
-            let (focalDx, focalDy) = renderer.focalOffset(for: m.centroid, viewSize: bounds.size)
-            prevMultiCentroid = m.centroid
-            prevMultiSpan = m.span
-            prevMultiAngle = m.angle
+        if isMultiTouchGestureActive {
+            recordMultiTouchFingerTravel(for: activeTouchOrder)
+            if let m = multiTouchMetrics() {
+                if !multiTouchTransformLocked {
+                    let centroidDist = hypot(
+                        m.centroid.x - multiInitialCentroid.x,
+                        m.centroid.y - multiInitialCentroid.y
+                    )
+                    let spanDelta = abs(m.span - multiInitialSpan)
+                    let scaleRatio: CGFloat = multiInitialSpan >= Self.multiTapMinScaleSpanPt
+                        ? max(m.span / multiInitialSpan, multiInitialSpan / max(1.0, m.span))
+                        : 1.0
+                    let rotDelta = abs(wrapAngleRad(m.angle - multiInitialAngle))
+                    let elapsed = CACurrentMediaTime() - multiTouchFirstDownTime
+                    let exceededDeadzone = !multiTouchTapEligible
+                        || multiTouchMaxFingerTravel > Self.multiTapMaxFingerTravelPt
+                        || centroidDist > Self.multiTapMaxCentroidTravelPt
+                        || spanDelta > Self.multiTapMaxSpanDeltaPt
+                        || scaleRatio > (1.0 + Self.multiTapMaxScaleDelta)
+                        || rotDelta > Self.multiTapMaxRotationRad
+                        || elapsed > Self.multiTapMaxDuration
+                    if exceededDeadzone {
+                        multiTouchTransformLocked = true
+                        multiTouchTapEligible = false
+                    }
+                }
+                if multiTouchTransformLocked {
+                    let dx = m.centroid.x - prevMultiCentroid.x
+                    let dy = m.centroid.y - prevMultiCentroid.y
+                    let scale = prevMultiSpan > 1.0 ? Double(m.span / prevMultiSpan) : 1.0
+                    let dAngle = wrapAngleRad(m.angle - prevMultiAngle)
+                    let (focalDx, focalDy) = renderer.focalOffset(for: m.centroid, viewSize: bounds.size)
+                    prevMultiCentroid = m.centroid
+                    prevMultiSpan = m.span
+                    prevMultiAngle = m.angle
 
-            pendingPanDx += Double(dx)
-            pendingPanDy += Double(dy)
-            pendingZoomFactor = max(0.1, min(10.0, pendingZoomFactor * scale))
-            pendingRotateRad += Double(dAngle)
-            pendingFocalDx = focalDx
-            pendingFocalDy = focalDy
-            resumeDisplayLink()
+                    pendingPanDx += Double(dx)
+                    pendingPanDy += Double(dy)
+                    pendingZoomFactor = max(0.1, min(10.0, pendingZoomFactor * scale))
+                    pendingRotateRad += Double(dAngle)
+                    pendingFocalDx = focalDx
+                    pendingFocalDy = focalDy
+                    resumeDisplayLink()
+                }
+            }
         }
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
-        if let cand = longPressCandidateTouch, touches.contains(cand) {
-            cancelLongPressEyedropperCandidate()
-        }
-        if isLongPressEyedropperActive,
-           let eyeTouch = longPressEyedropperTouch,
-           touches.contains(eyeTouch)
-        {
-            let loc = eyeTouch.preciseLocation(in: self)
-            dispatchLongPressEyedropperSample(
-                touch: eyeTouch,
-                location: loc,
-                kind: BridgePointerKind.up,
-                event: event
-            )
-            isLongPressEyedropperActive = false
-            longPressEyedropperTouch = nil
-            renderer.suppressCursorOverlay = false
-            eyedropperLoupeView.hide(crosshair: eyedropperCrosshairView, animated: true)
-            uiTouchGuardCooldownUntil = CACurrentMediaTime() + Self.uiTouchGuardCooldownDuration
-            resetSingleFingerTapTracking(clearHistory: true)
-            activeTouchOrder.removeAll { touches.contains($0) }
-            if renderer.hasMetalBackend {
-                cursorController.sync(renderer: renderer, viewSize: bounds.size)
-            }
-            pendingBridgeSync = true
-            requestRedraw(metal: true, overlay: true, ruler: false, cursor: true)
-            return
-        }
-
         var shouldTriggerSingleFingerDoubleTapUndo = false
         var doubleTapTool = "pen"
         var doubleTapTouchDrawing = false
@@ -10193,61 +9802,73 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
             requestRedraw(metal: true, overlay: true, ruler: false, cursor: true)
         }
 
+        if isMultiTouchGestureActive {
+            recordMultiTouchFingerTravel(for: Array(touches))
+        }
+        for t in touches {
+            let key = ObjectIdentifier(t)
+            activeTouchStartLocations.removeValue(forKey: key)
+            activeTouchDownTimes.removeValue(forKey: key)
+        }
         activeTouchOrder.removeAll { touches.contains($0) }
 
-        if isMultiTouchGestureActive && activeTouchOrder.isEmpty {
-            let duration = CACurrentMediaTime() - multiTouchStartTime
-            let count = multiTouchMaxCount
-            let moved = multiTouchMovedDistance
-            isMultiTouchGestureActive = false
-            multiTouchMaxCount = 0
-            multiTouchMovedDistance = 0
+        if isMultiTouchGestureActive {
+            if activeTouchOrder.isEmpty {
+                let now = CACurrentMediaTime()
+                let duration = now - multiTouchFirstDownTime
+                let count = multiTouchMaxCount
+                let maxFingerTravel = multiTouchMaxFingerTravel
+                let canTriggerTap = !multiTouchCanceled
+                    && !multiTouchTransformLocked
+                    && multiTouchTapEligible
+                    && duration >= 0.0
+                    && duration <= Self.multiTapMaxDuration
+                    && maxFingerTravel <= Self.multiTapMaxFingerTravelPt
+                let wasTransformed = multiTouchTransformLocked
+                resetMultiTouchGestureState(clearTouchOrigins: true)
 
-            if duration < 0.28 && moved < 20.0 {
-                if count == 2 {
-                    if let onUndo {
-                        onUndo()
-                    } else {
-                        _ = misarin_bridge_gesture(BridgeGestureKind.twoFingerTapUndo, 1.0, 0.0, 0.0, 0.0)
+                if canTriggerTap {
+                    pendingPanDx = 0.0
+                    pendingPanDy = 0.0
+                    pendingZoomFactor = 1.0
+                    pendingRotateRad = 0.0
+                    if count == 2 {
+                        if let onUndo {
+                            onUndo()
+                        } else {
+                            _ = misarin_bridge_gesture(BridgeGestureKind.twoFingerTapUndo, 1.0, 0.0, 0.0, 0.0)
+                        }
+                        pendingBridgeSync = true
+                        requestRedraw(metal: true, overlay: true, ruler: false, cursor: true)
+                    } else if count >= 3 {
+                        if let onRedo {
+                            onRedo()
+                        } else {
+                            _ = misarin_bridge_gesture(BridgeGestureKind.threeFingerTapRedo, 1.0, 0.0, 0.0, 0.0)
+                        }
+                        pendingBridgeSync = true
+                        requestRedraw(metal: true, overlay: true, ruler: false, cursor: true)
                     }
-                    pendingBridgeSync = true
-                    requestRedraw(metal: true, overlay: true, ruler: false, cursor: true)
-                } else if count >= 3 {
-                    if let onRedo {
-                        onRedo()
-                    } else {
-                        _ = misarin_bridge_gesture(BridgeGestureKind.threeFingerTapRedo, 1.0, 0.0, 0.0, 0.0)
+                } else {
+                    if wasTransformed {
+                        lastMultiTouchTransformEndTime = now
                     }
-                    pendingBridgeSync = true
-                    requestRedraw(metal: true, overlay: true, ruler: false, cursor: true)
+                    pendingGestureEndFlush = true
+                    cursorNeedsSync = true
+                    resumeDisplayLink()
                 }
             } else {
-                pendingGestureEndFlush = true
-                cursorNeedsSync = true
-                resumeDisplayLink()
+                multiTouchEverReleasedFinger = true
+                if let m = multiTouchMetrics() {
+                    prevMultiCentroid = m.centroid
+                    prevMultiSpan = m.span
+                    prevMultiAngle = m.angle
+                }
             }
         }
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
-        if let cand = longPressCandidateTouch, touches.contains(cand) {
-            cancelLongPressEyedropperCandidate()
-        }
-        if isLongPressEyedropperActive,
-           let eyeTouch = longPressEyedropperTouch,
-           touches.contains(eyeTouch)
-        {
-            cancelLongPressEyedropperIfNeeded(dispatchCancelToBridge: true, event: event)
-            resetSingleFingerTapTracking(clearHistory: true)
-            uiTouchGuardCooldownUntil = CACurrentMediaTime() + Self.uiTouchGuardCooldownDuration
-            activeTouchOrder.removeAll { touches.contains($0) }
-            if activeTouchOrder.isEmpty {
-                isMultiTouchGestureActive = false
-                multiTouchMaxCount = 0
-                multiTouchMovedDistance = 0
-            }
-            return
-        }
         if let pending = pendingDirectTouch, touches.contains(pending.touch) {
             cancelPendingDirectTouch()
         }
@@ -10295,11 +9916,26 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
             pendingBridgeSync = true
             requestRedraw(metal: true, overlay: false, ruler: false, cursor: true)
         }
+        if isMultiTouchGestureActive {
+            multiTouchCanceled = true
+            multiTouchTapEligible = false
+        }
+        for t in touches {
+            let key = ObjectIdentifier(t)
+            activeTouchStartLocations.removeValue(forKey: key)
+            activeTouchDownTimes.removeValue(forKey: key)
+        }
         activeTouchOrder.removeAll { touches.contains($0) }
         if activeTouchOrder.isEmpty {
-            isMultiTouchGestureActive = false
-            multiTouchMaxCount = 0
-            multiTouchMovedDistance = 0
+            let wasTransformed = multiTouchTransformLocked
+            resetMultiTouchGestureState(clearTouchOrigins: true)
+            if wasTransformed {
+                lastMultiTouchTransformEndTime = CACurrentMediaTime()
+            }
+        } else if isMultiTouchGestureActive, let m = multiTouchMetrics() {
+            prevMultiCentroid = m.centroid
+            prevMultiSpan = m.span
+            prevMultiAngle = m.angle
         }
     }
 }

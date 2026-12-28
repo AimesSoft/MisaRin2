@@ -35,68 +35,99 @@ pub fn desktop_inner_dock_column(
         Stack(variant: dock_column) {
             Column(gap: 0) {
                 Stack(variant: tab_strip, height: 30) {
-                    Row(gap: 8, padding_x: 8, padding_y: 0, height: 30, align: center) {
-                        Column(gap: 1, align: center) {
-                            if draft.desktop_inner_tab == DesktopInnerTab::Studio {
-                                Button(
-                                    id: inner_tab_studio_on,
-                                    label: tr! { "zh-Hans" => "画室", "zh-Hant" => "畫室", "en" => "Studio", "ja" => "アトリエ", "ko" => "스튜디오" },
-                                    height: 24,
-                                    prominence: plain,
-                                    variant: bare_tab_active,
-                                ) => draft.desktop_inner_tab.set(DesktopInnerTab::Studio)
-                                Stack(variant: active_accent_line, width: 28, height: 2) {}
-                            } else {
-                                Button(
-                                    id: inner_tab_studio_off,
-                                    label: tr! { "zh-Hans" => "画室", "zh-Hant" => "畫室", "en" => "Studio", "ja" => "アトリエ", "ko" => "스튜디오" },
-                                    height: 24,
-                                    prominence: plain,
-                                    variant: bare_tab_idle,
-                                ) => draft.desktop_inner_tab.set(DesktopInnerTab::Studio)
+                    ScrollView(axis: horizontal, indicators: hidden, wheel: cross, drag_scroll: true, clip: true) {
+                        Row(gap: 8, padding_x: 8, padding_y: 0, height: 30, align: center) {
+                            Column(gap: 1, align: center) {
+                                if draft.desktop_inner_tab == DesktopInnerTab::Studio {
+                                    Button(
+                                        id: inner_tab_studio_on,
+                                        label: tr! { "zh-Hans" => "画室", "zh-Hant" => "畫室", "en" => "Studio", "ja" => "アトリエ", "ko" => "스튜디오" },
+                                        height: 24,
+                                        variant: bare_tab_active,
+                                    ) {
+                                        Text(
+                                            content: tr! { "zh-Hans" => "画室", "zh-Hant" => "畫室", "en" => "Studio", "ja" => "アトリエ", "ko" => "스튜디오" },
+                                            font_size: 12,
+                                            lines: 1,
+                                        )
+                                    } => draft.desktop_inner_tab.set(DesktopInnerTab::Studio)
+                                    Stack(variant: active_accent_line, width: 28, height: 2) {}
+                                } else {
+                                    Button(
+                                        id: inner_tab_studio_off,
+                                        label: tr! { "zh-Hans" => "画室", "zh-Hant" => "畫室", "en" => "Studio", "ja" => "アトリエ", "ko" => "스튜디오" },
+                                        height: 24,
+                                        variant: bare_tab_idle,
+                                    ) {
+                                        Text(
+                                            content: tr! { "zh-Hans" => "画室", "zh-Hant" => "畫室", "en" => "Studio", "ja" => "アトリエ", "ko" => "스튜디오" },
+                                            font_size: 12,
+                                            lines: 1,
+                                        )
+                                    } => draft.desktop_inner_tab.set(DesktopInnerTab::Studio)
+                                }
+                            }
+                            Column(gap: 1, align: center) {
+                                if draft.desktop_inner_tab == DesktopInnerTab::Reference3d {
+                                    Button(
+                                        id: inner_tab_ref3d_on,
+                                        label: tr! { "zh-Hans" => "参考", "zh-Hant" => "參考", "en" => "Reference", "ja" => "資料", "ko" => "참고" },
+                                        height: 24,
+                                        variant: bare_tab_active,
+                                    ) {
+                                        Text(
+                                            content: tr! { "zh-Hans" => "参考", "zh-Hant" => "參考", "en" => "Reference", "ja" => "資料", "ko" => "참고" },
+                                            font_size: 12,
+                                            lines: 1,
+                                        )
+                                    } => draft.desktop_inner_tab.set(DesktopInnerTab::Reference3d)
+                                    Stack(variant: active_accent_line, width: 28, height: 2) {}
+                                } else {
+                                    Button(
+                                        id: inner_tab_ref3d_off,
+                                        label: tr! { "zh-Hans" => "参考", "zh-Hant" => "參考", "en" => "Reference", "ja" => "資料", "ko" => "참고" },
+                                        height: 24,
+                                        variant: bare_tab_idle,
+                                    ) {
+                                        Text(
+                                            content: tr! { "zh-Hans" => "参考", "zh-Hant" => "參考", "en" => "Reference", "ja" => "資料", "ko" => "참고" },
+                                            font_size: 12,
+                                            lines: 1,
+                                        )
+                                    } => draft.desktop_inner_tab.set(DesktopInnerTab::Reference3d)
+                                }
+                            }
+                            Column(gap: 1, align: center) {
+                                if draft.desktop_inner_tab == DesktopInnerTab::Actions {
+                                    Button(
+                                        id: inner_tab_actions_on,
+                                        label: tr! { "zh-Hans" => "动作", "zh-Hant" => "動作", "en" => "Actions", "ja" => "アクション", "ko" => "액션" },
+                                        height: 24,
+                                        variant: bare_tab_active,
+                                    ) {
+                                        Text(
+                                            content: tr! { "zh-Hans" => "动作", "zh-Hant" => "動作", "en" => "Actions", "ja" => "アクション", "ko" => "액션" },
+                                            font_size: 12,
+                                            lines: 1,
+                                        )
+                                    } => draft.desktop_inner_tab.set(DesktopInnerTab::Actions)
+                                    Stack(variant: active_accent_line, width: 28, height: 2) {}
+                                } else {
+                                    Button(
+                                        id: inner_tab_actions_off,
+                                        label: tr! { "zh-Hans" => "动作", "zh-Hant" => "動作", "en" => "Actions", "ja" => "アクション", "ko" => "액션" },
+                                        height: 24,
+                                        variant: bare_tab_idle,
+                                    ) {
+                                        Text(
+                                            content: tr! { "zh-Hans" => "动作", "zh-Hant" => "動作", "en" => "Actions", "ja" => "アクション", "ko" => "액션" },
+                                            font_size: 12,
+                                            lines: 1,
+                                        )
+                                    } => draft.desktop_inner_tab.set(DesktopInnerTab::Actions)
+                                }
                             }
                         }
-                        Column(gap: 1, align: center) {
-                            if draft.desktop_inner_tab == DesktopInnerTab::Reference3d {
-                                Button(
-                                    id: inner_tab_ref3d_on,
-                                    label: tr! { "zh-Hans" => "参考", "zh-Hant" => "參考", "en" => "Reference", "ja" => "資料", "ko" => "참고" },
-                                    height: 24,
-                                    prominence: plain,
-                                    variant: bare_tab_active,
-                                ) => draft.desktop_inner_tab.set(DesktopInnerTab::Reference3d)
-                                Stack(variant: active_accent_line, width: 28, height: 2) {}
-                            } else {
-                                Button(
-                                    id: inner_tab_ref3d_off,
-                                    label: tr! { "zh-Hans" => "参考", "zh-Hant" => "參考", "en" => "Reference", "ja" => "資料", "ko" => "참고" },
-                                    height: 24,
-                                    prominence: plain,
-                                    variant: bare_tab_idle,
-                                ) => draft.desktop_inner_tab.set(DesktopInnerTab::Reference3d)
-                            }
-                        }
-                        Column(gap: 1, align: center) {
-                            if draft.desktop_inner_tab == DesktopInnerTab::Actions {
-                                Button(
-                                    id: inner_tab_actions_on,
-                                    label: tr! { "zh-Hans" => "动作", "zh-Hant" => "動作", "en" => "Actions", "ja" => "アクション", "ko" => "액션" },
-                                    height: 24,
-                                    prominence: plain,
-                                    variant: bare_tab_active,
-                                ) => draft.desktop_inner_tab.set(DesktopInnerTab::Actions)
-                                Stack(variant: active_accent_line, width: 28, height: 2) {}
-                            } else {
-                                Button(
-                                    id: inner_tab_actions_off,
-                                    label: tr! { "zh-Hans" => "动作", "zh-Hant" => "動作", "en" => "Actions", "ja" => "アクション", "ko" => "액션" },
-                                    height: 24,
-                                    prominence: plain,
-                                    variant: bare_tab_idle,
-                                ) => draft.desktop_inner_tab.set(DesktopInnerTab::Actions)
-                            }
-                        }
-                        Spacer
                     }
                 }
                 Divider
@@ -164,54 +195,78 @@ pub fn csp_color_section(
 ) -> impl View {
     ui! {
         Column(gap: 0) {
-            Stack(variant: tab_strip, height: 26) {
-                Row(gap: 6, padding_x: 8, padding_y: 0, height: 26, align: center) {
-                    Column(gap: 1, align: center) {
-                        if draft.csp_color_tab == CspColorTab::Wheel || !app.features.palette_area {
-                            Button(
-                                id: csp_col_wheel_on,
-                                label: tr! { "zh-Hans" => "色轮", "zh-Hant" => "色輪", "en" => "Wheel", "ja" => "色環", "ko" => "색상환" },
-                                height: 22,
-                                prominence: plain,
-                                variant: bare_tab_active,
-                            ) => draft.csp_color_tab.set(CspColorTab::Wheel)
-                            Stack(variant: active_accent_line, width: 24, height: 2) {}
-                        } else {
-                            Button(
-                                id: csp_col_wheel_off,
-                                label: tr! { "zh-Hans" => "色轮", "zh-Hant" => "色輪", "en" => "Wheel", "ja" => "色環", "ko" => "색상환" },
-                                height: 22,
-                                prominence: plain,
-                                variant: bare_tab_idle,
-                            ) => draft.csp_color_tab.set(CspColorTab::Wheel)
-                        }
-                    }
-                    if app.features.palette_area {
-                        Column(gap: 1, align: center) {
-                            if draft.csp_color_tab == CspColorTab::Palette {
-                                Button(
-                                    id: csp_col_pal_on,
-                                    label: tr! { "zh-Hans" => "色板", "zh-Hant" => "色板", "en" => "Swatches", "ja" => "色見本", "ko" => "팔레트" },
-                                    height: 22,
-                                    prominence: plain,
-                                    variant: bare_tab_active,
-                                ) => draft.csp_color_tab.set(CspColorTab::Palette)
-                                Stack(variant: active_accent_line, width: 24, height: 2) {}
-                            } else {
-                                Button(
-                                    id: csp_col_pal_off,
-                                    label: tr! { "zh-Hans" => "色板", "zh-Hant" => "色板", "en" => "Swatches", "ja" => "色見本", "ko" => "팔레트" },
-                                    height: 22,
-                                    prominence: plain,
-                                    variant: bare_tab_idle,
-                                ) => draft.csp_color_tab.set(CspColorTab::Palette)
+            Stack(variant: tab_strip, height: 28) {
+                Row(gap: 6, padding_x: 8, padding_y: 0, height: 28, align: center) {
+                    ScrollView(axis: horizontal, indicators: hidden, wheel: cross, drag_scroll: true, clip: true) {
+                        Row(gap: 6, height: 28, align: center) {
+                            Column(gap: 1, align: center) {
+                                if draft.csp_color_tab == CspColorTab::Wheel || !app.features.palette_area {
+                                    Button(
+                                        id: csp_col_wheel_on,
+                                        label: tr! { "zh-Hans" => "色轮", "zh-Hant" => "色輪", "en" => "Wheel", "ja" => "色環", "ko" => "색상환" },
+                                        height: 24,
+                                        variant: bare_tab_active,
+                                    ) {
+                                        Text(
+                                            content: tr! { "zh-Hans" => "色轮", "zh-Hant" => "色輪", "en" => "Wheel", "ja" => "色環", "ko" => "색상환" },
+                                            font_size: 12,
+                                            lines: 1,
+                                        )
+                                    } => draft.csp_color_tab.set(CspColorTab::Wheel)
+                                    Stack(variant: active_accent_line, width: 24, height: 2) {}
+                                } else {
+                                    Button(
+                                        id: csp_col_wheel_off,
+                                        label: tr! { "zh-Hans" => "色轮", "zh-Hant" => "色輪", "en" => "Wheel", "ja" => "色環", "ko" => "색상환" },
+                                        height: 24,
+                                        variant: bare_tab_idle,
+                                    ) {
+                                        Text(
+                                            content: tr! { "zh-Hans" => "色轮", "zh-Hant" => "色輪", "en" => "Wheel", "ja" => "色環", "ko" => "색상환" },
+                                            font_size: 12,
+                                            lines: 1,
+                                        )
+                                    } => draft.csp_color_tab.set(CspColorTab::Wheel)
+                                }
+                            }
+                            if app.features.palette_area {
+                                Column(gap: 1, align: center) {
+                                    if draft.csp_color_tab == CspColorTab::Palette {
+                                        Button(
+                                            id: csp_col_pal_on,
+                                            label: tr! { "zh-Hans" => "色板", "zh-Hant" => "色板", "en" => "Swatches", "ja" => "色見本", "ko" => "팔레트" },
+                                            height: 24,
+                                            variant: bare_tab_active,
+                                        ) {
+                                            Text(
+                                                content: tr! { "zh-Hans" => "色板", "zh-Hant" => "色板", "en" => "Swatches", "ja" => "色見本", "ko" => "팔레트" },
+                                                font_size: 12,
+                                                lines: 1,
+                                            )
+                                        } => draft.csp_color_tab.set(CspColorTab::Palette)
+                                        Stack(variant: active_accent_line, width: 24, height: 2) {}
+                                    } else {
+                                        Button(
+                                            id: csp_col_pal_off,
+                                            label: tr! { "zh-Hans" => "色板", "zh-Hant" => "色板", "en" => "Swatches", "ja" => "色見本", "ko" => "팔레트" },
+                                            height: 24,
+                                            variant: bare_tab_idle,
+                                        ) {
+                                            Text(
+                                                content: tr! { "zh-Hans" => "色板", "zh-Hant" => "色板", "en" => "Swatches", "ja" => "色見本", "ko" => "팔레트" },
+                                                font_size: 12,
+                                                lines: 1,
+                                            )
+                                        } => draft.csp_color_tab.set(CspColorTab::Palette)
+                                    }
+                                }
                             }
                         }
                     }
-                    Spacer
                     Text(
                         content: app.color.primary_hex,
                         style: code,
+                        font_size: 11,
                         emphasis: secondary,
                         lines: 1,
                     )
@@ -235,35 +290,52 @@ pub fn csp_color_section(
                 }
 
                 Row(gap: 4, align: center) {
-                    if draft.color_sliders_open {
-                        Button(
-                            id: csp_cw_sliders_on,
-                            label: tr! { "zh-Hans" => "滑块", "zh-Hant" => "滑桿", "en" => "Sliders", "ja" => "スライダー", "ko" => "슬라이더" },
-                            icon: "assets/icons/sliders.svg",
-                            height: 24,
-                            prominence: plain,
-                            variant: sharp_toggle_on,
-                        ) => draft.color_sliders_open.toggle()
-                    } else {
-                        Button(
-                            id: csp_cw_sliders_off,
-                            label: tr! { "zh-Hans" => "滑块", "zh-Hant" => "滑桿", "en" => "Sliders", "ja" => "スライダー", "ko" => "슬라이더" },
-                            icon: "assets/icons/sliders.svg",
-                            height: 24,
-                            prominence: plain,
-                            variant: sharp_toggle_off,
-                        ) => draft.color_sliders_open.toggle()
+                    ScrollView(axis: horizontal, indicators: hidden, wheel: cross, drag_scroll: true, clip: true) {
+                        Row(gap: 4, align: center) {
+                            if draft.color_sliders_open {
+                                Button(
+                                    id: csp_cw_sliders_on,
+                                    label: tr! { "zh-Hans" => "滑块", "zh-Hant" => "滑桿", "en" => "Sliders", "ja" => "スライダー", "ko" => "슬라이더" },
+                                    height: 24,
+                                    variant: sharp_toggle_on,
+                                ) {
+                                    Label(
+                                        title: tr! { "zh-Hans" => "滑块", "zh-Hant" => "滑桿", "en" => "Sliders", "ja" => "スライダー", "ko" => "슬라이더" },
+                                        icon: "assets/icons/sliders.svg",
+                                        font_size: 12,
+                                    )
+                                } => draft.color_sliders_open.toggle()
+                            } else {
+                                Button(
+                                    id: csp_cw_sliders_off,
+                                    label: tr! { "zh-Hans" => "滑块", "zh-Hant" => "滑桿", "en" => "Sliders", "ja" => "スライダー", "ko" => "슬라이더" },
+                                    height: 24,
+                                    variant: sharp_toggle_off,
+                                ) {
+                                    Label(
+                                        title: tr! { "zh-Hans" => "滑块", "zh-Hant" => "滑桿", "en" => "Sliders", "ja" => "スライダー", "ko" => "슬라이더" },
+                                        icon: "assets/icons/sliders.svg",
+                                        font_size: 12,
+                                    )
+                                } => draft.color_sliders_open.toggle()
+                            }
+                            if app.features.palette_area {
+                                Button(
+                                    id: csp_cw_manage_pal,
+                                    label: tr! { "zh-Hans" => "管理", "zh-Hant" => "管理", "en" => "Manage", "ja" => "管理", "ko" => "관리" },
+                                    height: 24,
+                                    variant: sharp_toggle_off,
+                                ) {
+                                    Label(
+                                        title: tr! { "zh-Hans" => "管理", "zh-Hant" => "管理", "en" => "Manage", "ja" => "管理", "ko" => "관리" },
+                                        icon: "assets/icons/palette.svg",
+                                        font_size: 12,
+                                    )
+                                } => draft.palette_dialog_open.set(true)
+                            }
+                        }
                     }
                     if app.features.palette_area {
-                        Button(
-                            id: csp_cw_manage_pal,
-                            label: tr! { "zh-Hans" => "管理", "zh-Hant" => "管理", "en" => "Manage", "ja" => "管理", "ko" => "관리" },
-                            icon: "assets/icons/palette.svg",
-                            height: 24,
-                            prominence: plain,
-                            variant: sharp_toggle_off,
-                        ) => draft.palette_dialog_open.set(true)
-                        Spacer
                         Tooltip(
                             content: tr! {
                                 "zh-Hans" => "弹出浮动调色盘",
@@ -283,8 +355,6 @@ pub fn csp_color_section(
                                 label: tr! { "zh-Hans" => "浮动色卡", "zh-Hant" => "浮動色卡", "en" => "Floating Palette", "ja" => "フローティングパレット", "ko" => "플로팅 팔레트" },
                             ) => windows.palette_window.open()
                         }
-                    } else {
-                        Spacer
                     }
                 }
 
@@ -340,60 +410,93 @@ pub fn csp_left_dock_column(
         Stack(variant: dock_column) {
             Column(gap: 0) {
                 Stack(variant: tab_strip, height: 30) {
-                    Row(gap: 8, padding_x: 8, padding_y: 0, height: 30, align: center) {
-                        Column(gap: 1, align: center) {
-                            if draft.csp_left_tab != CspLeftTab::Actions {
-                                Button(
-                                    id: csp_left_tab_bc_on,
-                                    label: tr! {
-                                        "zh-Hans" => "工具·属性",
-                                        "zh-Hant" => "工具·屬性",
-                                        "en" => "Tool·Prop",
-                                        "ja" => "ツール・属性",
-                                        "ko" => "도구·속성"
-                                    },
-                                    height: 24,
-                                    prominence: plain,
-                                    variant: bare_tab_active,
-                                ) => draft.csp_left_tab.set(CspLeftTab::Studio)
-                                Stack(variant: active_accent_line, width: 38, height: 2) {}
-                            } else {
-                                Button(
-                                    id: csp_left_tab_bc_off,
-                                    label: tr! {
-                                        "zh-Hans" => "工具·属性",
-                                        "zh-Hant" => "工具·屬性",
-                                        "en" => "Tool·Prop",
-                                        "ja" => "ツール・属性",
-                                        "ko" => "도구·속성"
-                                    },
-                                    height: 24,
-                                    prominence: plain,
-                                    variant: bare_tab_idle,
-                                ) => draft.csp_left_tab.set(CspLeftTab::Studio)
+                    ScrollView(axis: horizontal, indicators: hidden, wheel: cross, drag_scroll: true, clip: true) {
+                        Row(gap: 8, padding_x: 8, padding_y: 0, height: 30, align: center) {
+                            Column(gap: 1, align: center) {
+                                if draft.csp_left_tab != CspLeftTab::Actions {
+                                    Button(
+                                        id: csp_left_tab_bc_on,
+                                        label: tr! {
+                                            "zh-Hans" => "工具·属性",
+                                            "zh-Hant" => "工具·屬性",
+                                            "en" => "Tool·Prop",
+                                            "ja" => "ツール・属性",
+                                            "ko" => "도구·속성"
+                                        },
+                                        height: 24,
+                                        variant: bare_tab_active,
+                                    ) {
+                                        Text(
+                                            content: tr! {
+                                                "zh-Hans" => "工具·属性",
+                                                "zh-Hant" => "工具·屬性",
+                                                "en" => "Tool·Prop",
+                                                "ja" => "ツール・属性",
+                                                "ko" => "도구·속성"
+                                            },
+                                            font_size: 12,
+                                            lines: 1,
+                                        )
+                                    } => draft.csp_left_tab.set(CspLeftTab::Studio)
+                                    Stack(variant: active_accent_line, width: 38, height: 2) {}
+                                } else {
+                                    Button(
+                                        id: csp_left_tab_bc_off,
+                                        label: tr! {
+                                            "zh-Hans" => "工具·属性",
+                                            "zh-Hant" => "工具·屬性",
+                                            "en" => "Tool·Prop",
+                                            "ja" => "ツール・属性",
+                                            "ko" => "도구·속성"
+                                        },
+                                        height: 24,
+                                        variant: bare_tab_idle,
+                                    ) {
+                                        Text(
+                                            content: tr! {
+                                                "zh-Hans" => "工具·属性",
+                                                "zh-Hant" => "工具·屬性",
+                                                "en" => "Tool·Prop",
+                                                "ja" => "ツール・属性",
+                                                "ko" => "도구·속성"
+                                            },
+                                            font_size: 12,
+                                            lines: 1,
+                                        )
+                                    } => draft.csp_left_tab.set(CspLeftTab::Studio)
+                                }
+                            }
+                            Column(gap: 1, align: center) {
+                                if draft.csp_left_tab == CspLeftTab::Actions {
+                                    Button(
+                                        id: csp_left_tab_act_on,
+                                        label: tr! { "zh-Hans" => "动作", "zh-Hant" => "動作", "en" => "Actions", "ja" => "アクション", "ko" => "액션" },
+                                        height: 24,
+                                        variant: bare_tab_active,
+                                    ) {
+                                        Text(
+                                            content: tr! { "zh-Hans" => "动作", "zh-Hant" => "動作", "en" => "Actions", "ja" => "アクション", "ko" => "액션" },
+                                            font_size: 12,
+                                            lines: 1,
+                                        )
+                                    } => draft.csp_left_tab.set(CspLeftTab::Actions)
+                                    Stack(variant: active_accent_line, width: 28, height: 2) {}
+                                } else {
+                                    Button(
+                                        id: csp_left_tab_act_off,
+                                        label: tr! { "zh-Hans" => "动作", "zh-Hant" => "動作", "en" => "Actions", "ja" => "アクション", "ko" => "액션" },
+                                        height: 24,
+                                        variant: bare_tab_idle,
+                                    ) {
+                                        Text(
+                                            content: tr! { "zh-Hans" => "动作", "zh-Hant" => "動作", "en" => "Actions", "ja" => "アクション", "ko" => "액션" },
+                                            font_size: 12,
+                                            lines: 1,
+                                        )
+                                    } => draft.csp_left_tab.set(CspLeftTab::Actions)
+                                }
                             }
                         }
-                        Column(gap: 1, align: center) {
-                            if draft.csp_left_tab == CspLeftTab::Actions {
-                                Button(
-                                    id: csp_left_tab_act_on,
-                                    label: tr! { "zh-Hans" => "动作", "zh-Hant" => "動作", "en" => "Actions", "ja" => "アクション", "ko" => "액션" },
-                                    height: 24,
-                                    prominence: plain,
-                                    variant: bare_tab_active,
-                                ) => draft.csp_left_tab.set(CspLeftTab::Actions)
-                                Stack(variant: active_accent_line, width: 28, height: 2) {}
-                            } else {
-                                Button(
-                                    id: csp_left_tab_act_off,
-                                    label: tr! { "zh-Hans" => "动作", "zh-Hant" => "動作", "en" => "Actions", "ja" => "アクション", "ko" => "액션" },
-                                    height: 24,
-                                    prominence: plain,
-                                    variant: bare_tab_idle,
-                                ) => draft.csp_left_tab.set(CspLeftTab::Actions)
-                            }
-                        }
-                        Spacer
                     }
                 }
                 Divider
@@ -421,48 +524,69 @@ pub fn csp_right_dock_column(
         Stack(variant: dock_panel) {
             Column(gap: 0) {
                 Stack(variant: tab_strip, height: 30) {
-                    Row(gap: 8, padding_x: 8, padding_y: 0, height: 30, align: center) {
-                        Column(gap: 1, align: center) {
-                            if draft.csp_right_top_tab != DesktopInnerTab::Reference3d {
-                                Button(
-                                    id: csp_right_tab_nav_on,
-                                    label: tr! { "zh-Hans" => "图层", "zh-Hant" => "圖層", "en" => "Layers", "ja" => "レイヤー", "ko" => "레이어" },
-                                    height: 24,
-                                    prominence: plain,
-                                    variant: bare_tab_active,
-                                ) => draft.csp_right_top_tab.set(DesktopInnerTab::Studio)
-                                Stack(variant: active_accent_line, width: 28, height: 2) {}
-                            } else {
-                                Button(
-                                    id: csp_right_tab_nav_off,
-                                    label: tr! { "zh-Hans" => "图层", "zh-Hant" => "圖層", "en" => "Layers", "ja" => "レイヤー", "ko" => "레이어" },
-                                    height: 24,
-                                    prominence: plain,
-                                    variant: bare_tab_idle,
-                                ) => draft.csp_right_top_tab.set(DesktopInnerTab::Studio)
+                    ScrollView(axis: horizontal, indicators: hidden, wheel: cross, drag_scroll: true, clip: true) {
+                        Row(gap: 8, padding_x: 8, padding_y: 0, height: 30, align: center) {
+                            Column(gap: 1, align: center) {
+                                if draft.csp_right_top_tab != DesktopInnerTab::Reference3d {
+                                    Button(
+                                        id: csp_right_tab_nav_on,
+                                        label: tr! { "zh-Hans" => "图层", "zh-Hant" => "圖層", "en" => "Layers", "ja" => "レイヤー", "ko" => "레이어" },
+                                        height: 24,
+                                        variant: bare_tab_active,
+                                    ) {
+                                        Text(
+                                            content: tr! { "zh-Hans" => "图层", "zh-Hant" => "圖層", "en" => "Layers", "ja" => "レイヤー", "ko" => "레이어" },
+                                            font_size: 12,
+                                            lines: 1,
+                                        )
+                                    } => draft.csp_right_top_tab.set(DesktopInnerTab::Studio)
+                                    Stack(variant: active_accent_line, width: 28, height: 2) {}
+                                } else {
+                                    Button(
+                                        id: csp_right_tab_nav_off,
+                                        label: tr! { "zh-Hans" => "图层", "zh-Hant" => "圖層", "en" => "Layers", "ja" => "レイヤー", "ko" => "레이어" },
+                                        height: 24,
+                                        variant: bare_tab_idle,
+                                    ) {
+                                        Text(
+                                            content: tr! { "zh-Hans" => "图层", "zh-Hant" => "圖層", "en" => "Layers", "ja" => "レイヤー", "ko" => "레이어" },
+                                            font_size: 12,
+                                            lines: 1,
+                                        )
+                                    } => draft.csp_right_top_tab.set(DesktopInnerTab::Studio)
+                                }
+                            }
+                            Column(gap: 1, align: center) {
+                                if draft.csp_right_top_tab == DesktopInnerTab::Reference3d {
+                                    Button(
+                                        id: csp_right_tab_ref_on,
+                                        label: tr! { "zh-Hans" => "参考", "zh-Hant" => "參考", "en" => "Reference", "ja" => "資料", "ko" => "참고" },
+                                        height: 24,
+                                        variant: bare_tab_active,
+                                    ) {
+                                        Text(
+                                            content: tr! { "zh-Hans" => "参考", "zh-Hant" => "參考", "en" => "Reference", "ja" => "資料", "ko" => "참고" },
+                                            font_size: 12,
+                                            lines: 1,
+                                        )
+                                    } => draft.csp_right_top_tab.set(DesktopInnerTab::Reference3d)
+                                    Stack(variant: active_accent_line, width: 28, height: 2) {}
+                                } else {
+                                    Button(
+                                        id: csp_right_tab_ref_off,
+                                        label: tr! { "zh-Hans" => "参考", "zh-Hant" => "參考", "en" => "Reference", "ja" => "資料", "ko" => "참고" },
+                                        height: 24,
+                                        variant: bare_tab_idle,
+                                    ) {
+                                        Text(
+                                            content: tr! { "zh-Hans" => "参考", "zh-Hant" => "參考", "en" => "Reference", "ja" => "資料", "ko" => "참고" },
+                                            font_size: 12,
+                                            lines: 1,
+                                        )
+                                    } => draft.csp_right_top_tab.set(DesktopInnerTab::Reference3d)
+                                }
                             }
                         }
-                        Column(gap: 1, align: center) {
-                            if draft.csp_right_top_tab == DesktopInnerTab::Reference3d {
-                                Button(
-                                    id: csp_right_tab_ref_on,
-                                    label: tr! { "zh-Hans" => "参考", "zh-Hant" => "參考", "en" => "Reference", "ja" => "資料", "ko" => "참고" },
-                                    height: 24,
-                                    prominence: plain,
-                                    variant: bare_tab_active,
-                                ) => draft.csp_right_top_tab.set(DesktopInnerTab::Reference3d)
-                                Stack(variant: active_accent_line, width: 28, height: 2) {}
-                            } else {
-                                Button(
-                                    id: csp_right_tab_ref_off,
-                                    label: tr! { "zh-Hans" => "参考", "zh-Hant" => "參考", "en" => "Reference", "ja" => "資料", "ko" => "참고" },
-                                    height: 24,
-                                    prominence: plain,
-                                    variant: bare_tab_idle,
-                                ) => draft.csp_right_top_tab.set(DesktopInnerTab::Reference3d)
-                            }
-                        }
-                        Spacer
                     }
                 }
                 Divider
@@ -497,89 +621,129 @@ pub fn right_inspector_dock(
             Column(gap: 0) {
                 // Bare 4-tab darkroom header matching r3/ipad.png + Actions
                 Stack(variant: tab_strip, height: 30) {
-                    ScrollView(axis: horizontal, indicators: hidden) {
-                    Row(gap: 6, padding_x: 8, padding_y: 0, height: 30, align: center) {
-                        Column(gap: 1, align: center) {
-                            if draft.inspector_tab == InspectorTab::Layers {
-                                Button(
-                                    id: ipad_tab_layers_on,
-                                    label: tr! { "zh-Hans" => "图层", "zh-Hant" => "圖層", "en" => "Layers", "ja" => "レイヤー", "ko" => "레이어" },
-                                    height: 24,
-                                    prominence: plain,
-                                    variant: bare_tab_active,
-                                ) => draft.inspector_tab.set(InspectorTab::Layers)
-                                Stack(variant: active_accent_line, width: 28, height: 2) {}
-                            } else {
-                                Button(
-                                    id: ipad_tab_layers_off,
-                                    label: tr! { "zh-Hans" => "图层", "zh-Hant" => "圖層", "en" => "Layers", "ja" => "レイヤー", "ko" => "레이어" },
-                                    height: 24,
-                                    prominence: plain,
-                                    variant: bare_tab_idle,
-                                ) => draft.inspector_tab.set(InspectorTab::Layers)
+                    ScrollView(axis: horizontal, indicators: hidden, wheel: cross, drag_scroll: true, clip: true) {
+                        Row(gap: 6, padding_x: 8, padding_y: 0, height: 30, align: center) {
+                            Column(gap: 1, align: center) {
+                                if draft.inspector_tab == InspectorTab::Layers {
+                                    Button(
+                                        id: ipad_tab_layers_on,
+                                        label: tr! { "zh-Hans" => "图层", "zh-Hant" => "圖層", "en" => "Layers", "ja" => "レイヤー", "ko" => "레이어" },
+                                        height: 24,
+                                        variant: bare_tab_active,
+                                    ) {
+                                        Text(
+                                            content: tr! { "zh-Hans" => "图层", "zh-Hant" => "圖層", "en" => "Layers", "ja" => "レイヤー", "ko" => "레이어" },
+                                            font_size: 12,
+                                            lines: 1,
+                                        )
+                                    } => draft.inspector_tab.set(InspectorTab::Layers)
+                                    Stack(variant: active_accent_line, width: 28, height: 2) {}
+                                } else {
+                                    Button(
+                                        id: ipad_tab_layers_off,
+                                        label: tr! { "zh-Hans" => "图层", "zh-Hant" => "圖層", "en" => "Layers", "ja" => "レイヤー", "ko" => "레이어" },
+                                        height: 24,
+                                        variant: bare_tab_idle,
+                                    ) {
+                                        Text(
+                                            content: tr! { "zh-Hans" => "图层", "zh-Hant" => "圖層", "en" => "Layers", "ja" => "レイヤー", "ko" => "레이어" },
+                                            font_size: 12,
+                                            lines: 1,
+                                        )
+                                    } => draft.inspector_tab.set(InspectorTab::Layers)
+                                }
+                            }
+                            Column(gap: 1, align: center) {
+                                if draft.inspector_tab == InspectorTab::ColorBrush {
+                                    Button(
+                                        id: ipad_tab_cb_on,
+                                        label: tr! { "zh-Hans" => "色轮", "zh-Hant" => "色輪", "en" => "Color", "ja" => "カラー", "ko" => "색상" },
+                                        height: 24,
+                                        variant: bare_tab_active,
+                                    ) {
+                                        Text(
+                                            content: tr! { "zh-Hans" => "色轮", "zh-Hant" => "色輪", "en" => "Color", "ja" => "カラー", "ko" => "색상" },
+                                            font_size: 12,
+                                            lines: 1,
+                                        )
+                                    } => draft.inspector_tab.set(InspectorTab::ColorBrush)
+                                    Stack(variant: active_accent_line, width: 28, height: 2) {}
+                                } else {
+                                    Button(
+                                        id: ipad_tab_cb_off,
+                                        label: tr! { "zh-Hans" => "色轮", "zh-Hant" => "色輪", "en" => "Color", "ja" => "カラー", "ko" => "색상" },
+                                        height: 24,
+                                        variant: bare_tab_idle,
+                                    ) {
+                                        Text(
+                                            content: tr! { "zh-Hans" => "色轮", "zh-Hant" => "色輪", "en" => "Color", "ja" => "カラー", "ko" => "색상" },
+                                            font_size: 12,
+                                            lines: 1,
+                                        )
+                                    } => draft.inspector_tab.set(InspectorTab::ColorBrush)
+                                }
+                            }
+                            Column(gap: 1, align: center) {
+                                if draft.inspector_tab == InspectorTab::Reference3d {
+                                    Button(
+                                        id: ipad_tab_ref_on,
+                                        label: tr! { "zh-Hans" => "参考", "zh-Hant" => "參考", "en" => "Ref", "ja" => "資料", "ko" => "참고" },
+                                        height: 24,
+                                        variant: bare_tab_active,
+                                    ) {
+                                        Text(
+                                            content: tr! { "zh-Hans" => "参考", "zh-Hant" => "參考", "en" => "Ref", "ja" => "資料", "ko" => "참고" },
+                                            font_size: 12,
+                                            lines: 1,
+                                        )
+                                    } => draft.inspector_tab.set(InspectorTab::Reference3d)
+                                    Stack(variant: active_accent_line, width: 28, height: 2) {}
+                                } else {
+                                    Button(
+                                        id: ipad_tab_ref_off,
+                                        label: tr! { "zh-Hans" => "参考", "zh-Hant" => "參考", "en" => "Ref", "ja" => "資料", "ko" => "참고" },
+                                        height: 24,
+                                        variant: bare_tab_idle,
+                                    ) {
+                                        Text(
+                                            content: tr! { "zh-Hans" => "参考", "zh-Hant" => "參考", "en" => "Ref", "ja" => "資料", "ko" => "참고" },
+                                            font_size: 12,
+                                            lines: 1,
+                                        )
+                                    } => draft.inspector_tab.set(InspectorTab::Reference3d)
+                                }
+                            }
+                            Column(gap: 1, align: center) {
+                                if draft.inspector_tab == InspectorTab::Actions {
+                                    Button(
+                                        id: ipad_tab_actions_on,
+                                        label: tr! { "zh-Hans" => "动作", "zh-Hant" => "動作", "en" => "Actions", "ja" => "アクション", "ko" => "액션" },
+                                        height: 24,
+                                        variant: bare_tab_active,
+                                    ) {
+                                        Text(
+                                            content: tr! { "zh-Hans" => "动作", "zh-Hant" => "動作", "en" => "Actions", "ja" => "アクション", "ko" => "액션" },
+                                            font_size: 12,
+                                            lines: 1,
+                                        )
+                                    } => draft.inspector_tab.set(InspectorTab::Actions)
+                                    Stack(variant: active_accent_line, width: 28, height: 2) {}
+                                } else {
+                                    Button(
+                                        id: ipad_tab_actions_off,
+                                        label: tr! { "zh-Hans" => "动作", "zh-Hant" => "動作", "en" => "Actions", "ja" => "アクション", "ko" => "액션" },
+                                        height: 24,
+                                        variant: bare_tab_idle,
+                                    ) {
+                                        Text(
+                                            content: tr! { "zh-Hans" => "动作", "zh-Hant" => "動作", "en" => "Actions", "ja" => "アクション", "ko" => "액션" },
+                                            font_size: 12,
+                                            lines: 1,
+                                        )
+                                    } => draft.inspector_tab.set(InspectorTab::Actions)
+                                }
                             }
                         }
-                        Column(gap: 1, align: center) {
-                            if draft.inspector_tab == InspectorTab::ColorBrush {
-                                Button(
-                                    id: ipad_tab_cb_on,
-                                    label: tr! { "zh-Hans" => "色轮", "zh-Hant" => "色輪", "en" => "Color", "ja" => "カラー", "ko" => "색상" },
-                                    height: 24,
-                                    prominence: plain,
-                                    variant: bare_tab_active,
-                                ) => draft.inspector_tab.set(InspectorTab::ColorBrush)
-                                Stack(variant: active_accent_line, width: 28, height: 2) {}
-                            } else {
-                                Button(
-                                    id: ipad_tab_cb_off,
-                                    label: tr! { "zh-Hans" => "色轮", "zh-Hant" => "色輪", "en" => "Color", "ja" => "カラー", "ko" => "색상" },
-                                    height: 24,
-                                    prominence: plain,
-                                    variant: bare_tab_idle,
-                                ) => draft.inspector_tab.set(InspectorTab::ColorBrush)
-                            }
-                        }
-                        Column(gap: 1, align: center) {
-                            if draft.inspector_tab == InspectorTab::Reference3d {
-                                Button(
-                                    id: ipad_tab_ref_on,
-                                    label: tr! { "zh-Hans" => "参考", "zh-Hant" => "參考", "en" => "Ref", "ja" => "資料", "ko" => "참고" },
-                                    height: 24,
-                                    prominence: plain,
-                                    variant: bare_tab_active,
-                                ) => draft.inspector_tab.set(InspectorTab::Reference3d)
-                                Stack(variant: active_accent_line, width: 28, height: 2) {}
-                            } else {
-                                Button(
-                                    id: ipad_tab_ref_off,
-                                    label: tr! { "zh-Hans" => "参考", "zh-Hant" => "參考", "en" => "Ref", "ja" => "資料", "ko" => "참고" },
-                                    height: 24,
-                                    prominence: plain,
-                                    variant: bare_tab_idle,
-                                ) => draft.inspector_tab.set(InspectorTab::Reference3d)
-                            }
-                        }
-                        Column(gap: 1, align: center) {
-                            if draft.inspector_tab == InspectorTab::Actions {
-                                Button(
-                                    id: ipad_tab_actions_on,
-                                    label: tr! { "zh-Hans" => "动作", "zh-Hant" => "動作", "en" => "Actions", "ja" => "アクション", "ko" => "액션" },
-                                    height: 24,
-                                    prominence: plain,
-                                    variant: bare_tab_active,
-                                ) => draft.inspector_tab.set(InspectorTab::Actions)
-                                Stack(variant: active_accent_line, width: 28, height: 2) {}
-                            } else {
-                                Button(
-                                    id: ipad_tab_actions_off,
-                                    label: tr! { "zh-Hans" => "动作", "zh-Hant" => "動作", "en" => "Actions", "ja" => "アクション", "ko" => "액션" },
-                                    height: 24,
-                                    prominence: plain,
-                                    variant: bare_tab_idle,
-                                ) => draft.inspector_tab.set(InspectorTab::Actions)
-                            }
-                        }
-                    }
                     }
                 }
                 Divider
@@ -627,7 +791,7 @@ pub fn csp_tablet_left_dock(
         Stack(variant: dock_panel) {
             Column(gap: 0) {
                 Stack(variant: tab_strip, height: 30) {
-                    ScrollView(axis: horizontal, indicators: hidden) {
+                    ScrollView(axis: horizontal, indicators: hidden, wheel: cross, drag_scroll: true, clip: true) {
                         Row(gap: 6, padding_x: 8, padding_y: 0, height: 30, align: center) {
                             Column(gap: 1, align: center) {
                                 if draft.csp_tablet_tab == CspTabletTab::SubTool {
@@ -635,18 +799,28 @@ pub fn csp_tablet_left_dock(
                                         id: csp_tab_t_sub_on,
                                         label: tr! { "zh-Hans" => "子工具·属性", "zh-Hant" => "子工具·屬性", "en" => "Sub Tool", "ja" => "サブツール", "ko" => "보조도구" },
                                         height: 24,
-                                        prominence: plain,
                                         variant: bare_tab_active,
-                                    ) => draft.csp_tablet_tab.set(CspTabletTab::SubTool)
+                                    ) {
+                                        Text(
+                                            content: tr! { "zh-Hans" => "子工具·属性", "zh-Hant" => "子工具·屬性", "en" => "Sub Tool", "ja" => "サブツール", "ko" => "보조도구" },
+                                            font_size: 12,
+                                            lines: 1,
+                                        )
+                                    } => draft.csp_tablet_tab.set(CspTabletTab::SubTool)
                                     Stack(variant: active_accent_line, width: 38, height: 2) {}
                                 } else {
                                     Button(
                                         id: csp_tab_t_sub_off,
                                         label: tr! { "zh-Hans" => "子工具·属性", "zh-Hant" => "子工具·屬性", "en" => "Sub Tool", "ja" => "サブツール", "ko" => "보조도구" },
                                         height: 24,
-                                        prominence: plain,
                                         variant: bare_tab_idle,
-                                    ) => draft.csp_tablet_tab.set(CspTabletTab::SubTool)
+                                    ) {
+                                        Text(
+                                            content: tr! { "zh-Hans" => "子工具·属性", "zh-Hant" => "子工具·屬性", "en" => "Sub Tool", "ja" => "サブツール", "ko" => "보조도구" },
+                                            font_size: 12,
+                                            lines: 1,
+                                        )
+                                    } => draft.csp_tablet_tab.set(CspTabletTab::SubTool)
                                 }
                             }
                             Column(gap: 1, align: center) {
@@ -655,18 +829,28 @@ pub fn csp_tablet_left_dock(
                                         id: csp_tab_t_layers_on,
                                         label: tr! { "zh-Hans" => "图层", "zh-Hant" => "圖層", "en" => "Layers", "ja" => "レイヤー", "ko" => "레이어" },
                                         height: 24,
-                                        prominence: plain,
                                         variant: bare_tab_active,
-                                    ) => draft.csp_tablet_tab.set(CspTabletTab::Layers)
+                                    ) {
+                                        Text(
+                                            content: tr! { "zh-Hans" => "图层", "zh-Hant" => "圖層", "en" => "Layers", "ja" => "レイヤー", "ko" => "레이어" },
+                                            font_size: 12,
+                                            lines: 1,
+                                        )
+                                    } => draft.csp_tablet_tab.set(CspTabletTab::Layers)
                                     Stack(variant: active_accent_line, width: 28, height: 2) {}
                                 } else {
                                     Button(
                                         id: csp_tab_t_layers_off,
                                         label: tr! { "zh-Hans" => "图层", "zh-Hant" => "圖層", "en" => "Layers", "ja" => "レイヤー", "ko" => "레이어" },
                                         height: 24,
-                                        prominence: plain,
                                         variant: bare_tab_idle,
-                                    ) => draft.csp_tablet_tab.set(CspTabletTab::Layers)
+                                    ) {
+                                        Text(
+                                            content: tr! { "zh-Hans" => "图层", "zh-Hant" => "圖層", "en" => "Layers", "ja" => "レイヤー", "ko" => "레이어" },
+                                            font_size: 12,
+                                            lines: 1,
+                                        )
+                                    } => draft.csp_tablet_tab.set(CspTabletTab::Layers)
                                 }
                             }
                             Column(gap: 1, align: center) {
@@ -675,18 +859,28 @@ pub fn csp_tablet_left_dock(
                                         id: csp_tab_t_ref_on,
                                         label: tr! { "zh-Hans" => "参考", "zh-Hant" => "參考", "en" => "Ref", "ja" => "資料", "ko" => "참고" },
                                         height: 24,
-                                        prominence: plain,
                                         variant: bare_tab_active,
-                                    ) => draft.csp_tablet_tab.set(CspTabletTab::Reference3d)
+                                    ) {
+                                        Text(
+                                            content: tr! { "zh-Hans" => "参考", "zh-Hant" => "參考", "en" => "Ref", "ja" => "資料", "ko" => "참고" },
+                                            font_size: 12,
+                                            lines: 1,
+                                        )
+                                    } => draft.csp_tablet_tab.set(CspTabletTab::Reference3d)
                                     Stack(variant: active_accent_line, width: 28, height: 2) {}
                                 } else {
                                     Button(
                                         id: csp_tab_t_ref_off,
                                         label: tr! { "zh-Hans" => "参考", "zh-Hant" => "參考", "en" => "Ref", "ja" => "資料", "ko" => "참고" },
                                         height: 24,
-                                        prominence: plain,
                                         variant: bare_tab_idle,
-                                    ) => draft.csp_tablet_tab.set(CspTabletTab::Reference3d)
+                                    ) {
+                                        Text(
+                                            content: tr! { "zh-Hans" => "参考", "zh-Hant" => "參考", "en" => "Ref", "ja" => "資料", "ko" => "참고" },
+                                            font_size: 12,
+                                            lines: 1,
+                                        )
+                                    } => draft.csp_tablet_tab.set(CspTabletTab::Reference3d)
                                 }
                             }
                             Column(gap: 1, align: center) {
@@ -695,18 +889,28 @@ pub fn csp_tablet_left_dock(
                                         id: csp_tab_t_act_on,
                                         label: tr! { "zh-Hans" => "动作", "zh-Hant" => "動作", "en" => "Actions", "ja" => "アクション", "ko" => "액션" },
                                         height: 24,
-                                        prominence: plain,
                                         variant: bare_tab_active,
-                                    ) => draft.csp_tablet_tab.set(CspTabletTab::Actions)
+                                    ) {
+                                        Text(
+                                            content: tr! { "zh-Hans" => "动作", "zh-Hant" => "動作", "en" => "Actions", "ja" => "アクション", "ko" => "액션" },
+                                            font_size: 12,
+                                            lines: 1,
+                                        )
+                                    } => draft.csp_tablet_tab.set(CspTabletTab::Actions)
                                     Stack(variant: active_accent_line, width: 28, height: 2) {}
                                 } else {
                                     Button(
                                         id: csp_tab_t_act_off,
                                         label: tr! { "zh-Hans" => "动作", "zh-Hant" => "動作", "en" => "Actions", "ja" => "アクション", "ko" => "액션" },
                                         height: 24,
-                                        prominence: plain,
                                         variant: bare_tab_idle,
-                                    ) => draft.csp_tablet_tab.set(CspTabletTab::Actions)
+                                    ) {
+                                        Text(
+                                            content: tr! { "zh-Hans" => "动作", "zh-Hant" => "動作", "en" => "Actions", "ja" => "アクション", "ko" => "액션" },
+                                            font_size: 12,
+                                            lines: 1,
+                                        )
+                                    } => draft.csp_tablet_tab.set(CspTabletTab::Actions)
                                 }
                             }
                         }
@@ -776,10 +980,15 @@ pub fn navigator_section(app: misarin::Client) -> impl View {
                     Button(
                         id: nav_reset_zoom,
                         label: tr! { "zh-Hans" => "{z}×", "zh-Hant" => "{z}×", "en" => "{z}×", "ja" => "{z}×", "ko" => "{z}×"; z: app.view.zoom },
-                        height: 22,
-                        prominence: plain,
+                        height: 24,
                         variant: sharp_toggle_off,
-                    ) => app.reset_view()
+                    ) {
+                        Text(
+                            content: tr! { "zh-Hans" => "{z}×", "zh-Hant" => "{z}×", "en" => "{z}×", "ja" => "{z}×", "ko" => "{z}×"; z: app.view.zoom },
+                            font_size: 11,
+                            lines: 1,
+                        )
+                    } => app.reset_view()
                 }
             }
             Tooltip(
@@ -1013,6 +1222,7 @@ pub fn color_wheel_section(
                 Text(
                     content: app.color.primary_hex,
                     style: code,
+                    font_size: 11,
                     emphasis: secondary,
                     lines: 1,
                 )
@@ -1030,36 +1240,51 @@ pub fn color_wheel_section(
 
             // Compact micro action row (`滑块 / 管理 / 浮窗 / 交换`)
             Row(gap: 4, align: center) {
-                if draft.color_sliders_open {
-                    Button(
-                        id: cw_sliders_on,
-                        label: tr! { "zh-Hans" => "滑块", "zh-Hant" => "滑桿", "en" => "Sliders", "ja" => "スライダー", "ko" => "슬라이더" },
-                        icon: "assets/icons/sliders.svg",
-                        height: 24,
-                        prominence: plain,
-                        variant: sharp_toggle_on,
-                    ) => draft.color_sliders_open.toggle()
-                } else {
-                    Button(
-                        id: cw_sliders_off,
-                        label: tr! { "zh-Hans" => "滑块", "zh-Hant" => "滑桿", "en" => "Sliders", "ja" => "スライダー", "ko" => "슬라이더" },
-                        icon: "assets/icons/sliders.svg",
-                        height: 24,
-                        prominence: plain,
-                        variant: sharp_toggle_off,
-                    ) => draft.color_sliders_open.toggle()
+                ScrollView(axis: horizontal, indicators: hidden, wheel: cross, drag_scroll: true, clip: true) {
+                    Row(gap: 4, align: center) {
+                        if draft.color_sliders_open {
+                            Button(
+                                id: cw_sliders_on,
+                                label: tr! { "zh-Hans" => "滑块", "zh-Hant" => "滑桿", "en" => "Sliders", "ja" => "スライダー", "ko" => "슬라이더" },
+                                height: 24,
+                                variant: sharp_toggle_on,
+                            ) {
+                                Label(
+                                    title: tr! { "zh-Hans" => "滑块", "zh-Hant" => "滑桿", "en" => "Sliders", "ja" => "スライダー", "ko" => "슬라이더" },
+                                    icon: "assets/icons/sliders.svg",
+                                    font_size: 12,
+                                )
+                            } => draft.color_sliders_open.toggle()
+                        } else {
+                            Button(
+                                id: cw_sliders_off,
+                                label: tr! { "zh-Hans" => "滑块", "zh-Hant" => "滑桿", "en" => "Sliders", "ja" => "スライダー", "ko" => "슬라이더" },
+                                height: 24,
+                                variant: sharp_toggle_off,
+                            ) {
+                                Label(
+                                    title: tr! { "zh-Hans" => "滑块", "zh-Hant" => "滑桿", "en" => "Sliders", "ja" => "スライダー", "ko" => "슬라이더" },
+                                    icon: "assets/icons/sliders.svg",
+                                    font_size: 12,
+                                )
+                            } => draft.color_sliders_open.toggle()
+                        }
+                        if app.features.palette_area {
+                            Button(
+                                id: color_open_palette,
+                                label: tr! { "zh-Hans" => "管理", "zh-Hant" => "管理", "en" => "Manage", "ja" => "管理", "ko" => "관리" },
+                                height: 24,
+                                variant: sharp_toggle_off,
+                            ) {
+                                Label(
+                                    title: tr! { "zh-Hans" => "管理", "zh-Hant" => "管理", "en" => "Manage", "ja" => "管理", "ko" => "관리" },
+                                    icon: "assets/icons/palette.svg",
+                                    font_size: 12,
+                                )
+                            } => draft.palette_dialog_open.set(true)
+                        }
+                    }
                 }
-                if app.features.palette_area {
-                    Button(
-                        id: color_open_palette,
-                        label: tr! { "zh-Hans" => "管理", "zh-Hant" => "管理", "en" => "Manage", "ja" => "管理", "ko" => "관리" },
-                        icon: "assets/icons/palette.svg",
-                        height: 24,
-                        prominence: plain,
-                        variant: sharp_toggle_off,
-                    ) => draft.palette_dialog_open.set(true)
-                }
-                Spacer
                 if app.features.palette_area {
                     Tooltip(
                         content: tr! {
@@ -1271,64 +1496,90 @@ pub fn color_palettes_and_recent_section(app: misarin::Client) -> impl View {
         Column(gap: 4) {
             if app.color.picker_mode == ColorPickerMode::Swatches {
                 Row(gap: 4, align: center) {
-                    Button(
-                        id: sw_mode_extract,
-                        label: tr! { "zh-Hans" => "提色", "zh-Hant" => "提色", "en" => "Extract", "ja" => "抽出", "ko" => "추출" },
-                        height: 22,
-                        variant: sharp_micro,
-                    ) => app.extract_palette_from_canvas(8)
-                    Button(
-                        id: sw_mode_gradient,
-                        label: tr! { "zh-Hans" => "渐变", "zh-Hant" => "漸層", "en" => "Gradient", "ja" => "グラデ", "ko" => "그라데" },
-                        height: 22,
-                        variant: sharp_micro,
-                    ) => app.generate_gradient_palette()
-                    Button(
-                        id: sw_mode_new,
-                        label: tr! { "zh-Hans" => "新建", "zh-Hant" => "新建", "en" => "New", "ja" => "新規", "ko" => "신규" },
-                        height: 22,
-                        variant: sharp_micro,
-                    ) => app.create_palette_card("")
-                    Spacer
+                    ScrollView(axis: horizontal, indicators: hidden, wheel: cross, drag_scroll: true, clip: true) {
+                        Row(gap: 4, align: center) {
+                            Button(
+                                id: sw_mode_extract,
+                                label: tr! { "zh-Hans" => "提色", "zh-Hant" => "提色", "en" => "Extract", "ja" => "抽出", "ko" => "추출" },
+                                height: 24,
+                                variant: sharp_micro,
+                            ) {
+                                Text(
+                                    content: tr! { "zh-Hans" => "提色", "zh-Hant" => "提色", "en" => "Extract", "ja" => "抽出", "ko" => "추출" },
+                                    font_size: 11,
+                                    lines: 1,
+                                )
+                            } => app.extract_palette_from_canvas(8)
+                            Button(
+                                id: sw_mode_gradient,
+                                label: tr! { "zh-Hans" => "渐变", "zh-Hant" => "漸層", "en" => "Gradient", "ja" => "グラデ", "ko" => "그라데" },
+                                height: 24,
+                                variant: sharp_micro,
+                            ) {
+                                Text(
+                                    content: tr! { "zh-Hans" => "渐变", "zh-Hant" => "漸層", "en" => "Gradient", "ja" => "グラデ", "ko" => "그라데" },
+                                    font_size: 11,
+                                    lines: 1,
+                                )
+                            } => app.generate_gradient_palette()
+                            Button(
+                                id: sw_mode_new,
+                                label: tr! { "zh-Hans" => "新建", "zh-Hant" => "新建", "en" => "New", "ja" => "新規", "ko" => "신규" },
+                                height: 24,
+                                variant: sharp_micro,
+                            ) {
+                                Text(
+                                    content: tr! { "zh-Hans" => "新建", "zh-Hant" => "新建", "en" => "New", "ja" => "新規", "ko" => "신규" },
+                                    font_size: 11,
+                                    lines: 1,
+                                )
+                            } => app.create_palette_card("")
+                        }
+                    }
                     Button(
                         id: cw_back_wheel,
                         label: tr! { "zh-Hans" => "色轮", "zh-Hant" => "色輪", "en" => "Wheel", "ja" => "色環", "ko" => "색상환" },
-                        height: 22,
-                        prominence: plain,
+                        height: 24,
                         variant: sharp_toggle_off,
-                    ) => app.set_color_picker_mode(ColorPickerMode::Wheel)
+                    ) {
+                        Text(
+                            content: tr! { "zh-Hans" => "色轮", "zh-Hant" => "色輪", "en" => "Wheel", "ja" => "色環", "ko" => "색상환" },
+                            font_size: 11,
+                            lines: 1,
+                        )
+                    } => app.set_color_picker_mode(ColorPickerMode::Wheel)
                 }
             }
 
             // Active palette selector strip + real clickable dynamic swatch grid
             Column(gap: 4, padding_y: 2) {
                 if app.color.active_palette_id != "" {
-                    ScrollView(axis: horizontal, indicators: hidden, wheel: cross, drag_scroll: true) {
+                    ScrollView(axis: horizontal, indicators: hidden, wheel: cross, drag_scroll: true, clip: true) {
                         Row(gap: 2, align: center) {
                             ForEach(items: app.color.palette_cards, key: id) |card| {
                                 if card.id == app.color.active_palette_id {
-                                    Stack(variant: doc_tab_active, height: 22) {
+                                    Stack(variant: doc_tab_active, height: 24) {
                                         Button(
                                             id: pal_dock_tab_on,
                                             label: card.name,
-                                            height: 22,
+                                            height: 24,
                                             variant: bare_tab_active,
                                         ) {
-                                            Row(padding_x: 4, height: 22, align: center) {
-                                                Text(content: card.name, style: caption2, lines: 1)
+                                            Row(padding_x: 4, align: center) {
+                                                Text(content: card.name, font_size: 11, lines: 1)
                                             }
                                         } => app.select_palette_card(card.id)
                                     }
                                 } else {
-                                    Stack(variant: doc_tab_idle, height: 22) {
+                                    Stack(variant: doc_tab_idle, height: 24) {
                                         Button(
                                             id: pal_dock_tab_off,
                                             label: card.name,
-                                            height: 22,
+                                            height: 24,
                                             variant: bare_tab_idle,
                                         ) {
-                                            Row(padding_x: 4, height: 22, align: center) {
-                                                Text(content: card.name, style: caption2, emphasis: secondary, lines: 1)
+                                            Row(padding_x: 4, align: center) {
+                                                Text(content: card.name, font_size: 11, emphasis: secondary, lines: 1)
                                             }
                                         } => app.select_palette_card(card.id)
                                     }
@@ -1471,10 +1722,15 @@ pub fn brush_quick_panel(app: misarin::Client, #[session] draft: StudioDraft) ->
                     Button(
                         id: brush_open_lib,
                         label: tr! { "zh-Hans" => "管理", "zh-Hant" => "管理", "en" => "Library", "ja" => "管理", "ko" => "관리" },
-                        height: 22,
-                        prominence: plain,
+                        height: 24,
                         variant: sharp_toggle_off,
-                    ) => app.open_dialog(DialogKind::BrushLibrary)
+                    ) {
+                        Text(
+                            content: tr! { "zh-Hans" => "管理", "zh-Hant" => "管理", "en" => "Library", "ja" => "管理", "ko" => "관리" },
+                            font_size: 11,
+                            lines: 1,
+                        )
+                    } => app.open_dialog(DialogKind::BrushLibrary)
                 }
                 Tooltip(
                     content: tr! {
@@ -1495,10 +1751,15 @@ pub fn brush_quick_panel(app: misarin::Client, #[session] draft: StudioDraft) ->
                     Button(
                         id: brush_open_ed,
                         label: tr! { "zh-Hans" => "编辑", "zh-Hant" => "編輯", "en" => "Edit", "ja" => "編集", "ko" => "편집" },
-                        height: 22,
-                        prominence: plain,
+                        height: 24,
                         variant: sharp_toggle_off,
-                    ) => app.begin_edit_brush(app.selected_brush_id)
+                    ) {
+                        Text(
+                            content: tr! { "zh-Hans" => "编辑", "zh-Hant" => "編輯", "en" => "Edit", "ja" => "編集", "ko" => "편집" },
+                            font_size: 11,
+                            lines: 1,
+                        )
+                    } => app.begin_edit_brush(app.selected_brush_id)
                 }
             }
 
@@ -1508,76 +1769,136 @@ pub fn brush_quick_panel(app: misarin::Client, #[session] draft: StudioDraft) ->
                         Button(
                             id: brush_flt_all_on,
                             label: tr! { "zh-Hans" => "全部", "zh-Hant" => "全部", "en" => "All", "ja" => "すべて", "ko" => "전체" },
-                            height: 22,
+                            height: 24,
                             variant: sharp_primary,
-                        ) => draft.brush_list_filter.set("all")
+                        ) {
+                            Text(
+                                content: tr! { "zh-Hans" => "全部", "zh-Hant" => "全部", "en" => "All", "ja" => "すべて", "ko" => "전체" },
+                                font_size: 11,
+                                lines: 1,
+                            )
+                        } => draft.brush_list_filter.set("all")
                     } else {
                         Button(
                             id: brush_flt_all_off,
                             label: tr! { "zh-Hans" => "全部", "zh-Hant" => "全部", "en" => "All", "ja" => "すべて", "ko" => "전체" },
-                            height: 22,
+                            height: 24,
                             variant: sharp_micro,
-                        ) => draft.brush_list_filter.set("all")
+                        ) {
+                            Text(
+                                content: tr! { "zh-Hans" => "全部", "zh-Hant" => "全部", "en" => "All", "ja" => "すべて", "ko" => "전체" },
+                                font_size: 11,
+                                lines: 1,
+                            )
+                        } => draft.brush_list_filter.set("all")
                     }
                     if draft.brush_list_filter == "builtin" {
                         Button(
                             id: brush_flt_builtin_on,
                             label: tr! { "zh-Hans" => "内置", "zh-Hant" => "內建", "en" => "Built-in", "ja" => "内蔵", "ko" => "기본" },
-                            height: 22,
+                            height: 24,
                             variant: sharp_primary,
-                        ) => draft.brush_list_filter.set("builtin")
+                        ) {
+                            Text(
+                                content: tr! { "zh-Hans" => "内置", "zh-Hant" => "內建", "en" => "Built-in", "ja" => "内蔵", "ko" => "기본" },
+                                font_size: 11,
+                                lines: 1,
+                            )
+                        } => draft.brush_list_filter.set("builtin")
                     } else {
                         Button(
                             id: brush_flt_builtin_off,
                             label: tr! { "zh-Hans" => "内置", "zh-Hant" => "內建", "en" => "Built-in", "ja" => "内蔵", "ko" => "기본" },
-                            height: 22,
+                            height: 24,
                             variant: sharp_micro,
-                        ) => draft.brush_list_filter.set("builtin")
+                        ) {
+                            Text(
+                                content: tr! { "zh-Hans" => "内置", "zh-Hant" => "內建", "en" => "Built-in", "ja" => "内蔵", "ko" => "기본" },
+                                font_size: 11,
+                                lines: 1,
+                            )
+                        } => draft.brush_list_filter.set("builtin")
                     }
                     if draft.brush_list_filter == "pack" {
                         Button(
                             id: brush_flt_pack_on,
                             label: tr! { "zh-Hans" => "插件", "zh-Hant" => "外掛", "en" => "Packs", "ja" => "パック", "ko" => "팩" },
-                            height: 22,
+                            height: 24,
                             variant: sharp_primary,
-                        ) => draft.brush_list_filter.set("pack")
+                        ) {
+                            Text(
+                                content: tr! { "zh-Hans" => "插件", "zh-Hant" => "外掛", "en" => "Packs", "ja" => "パック", "ko" => "팩" },
+                                font_size: 11,
+                                lines: 1,
+                            )
+                        } => draft.brush_list_filter.set("pack")
                     } else {
                         Button(
                             id: brush_flt_pack_off,
                             label: tr! { "zh-Hans" => "插件", "zh-Hant" => "外掛", "en" => "Packs", "ja" => "パック", "ko" => "팩" },
-                            height: 22,
+                            height: 24,
                             variant: sharp_micro,
-                        ) => draft.brush_list_filter.set("pack")
+                        ) {
+                            Text(
+                                content: tr! { "zh-Hans" => "插件", "zh-Hant" => "外掛", "en" => "Packs", "ja" => "パック", "ko" => "팩" },
+                                font_size: 11,
+                                lines: 1,
+                            )
+                        } => draft.brush_list_filter.set("pack")
                     }
                     if draft.brush_list_filter == "eraser" {
                         Button(
                             id: brush_flt_eraser_on,
                             label: tr! { "zh-Hans" => "橡皮", "zh-Hant" => "橡皮", "en" => "Eraser", "ja" => "消しゴム", "ko" => "지우개" },
-                            height: 22,
+                            height: 24,
                             variant: sharp_primary,
-                        ) => draft.brush_list_filter.set("eraser")
+                        ) {
+                            Text(
+                                content: tr! { "zh-Hans" => "橡皮", "zh-Hant" => "橡皮", "en" => "Eraser", "ja" => "消しゴム", "ko" => "지우개" },
+                                font_size: 11,
+                                lines: 1,
+                            )
+                        } => draft.brush_list_filter.set("eraser")
                     } else {
                         Button(
                             id: brush_flt_eraser_off,
                             label: tr! { "zh-Hans" => "橡皮", "zh-Hant" => "橡皮", "en" => "Eraser", "ja" => "消しゴム", "ko" => "지우개" },
-                            height: 22,
+                            height: 24,
                             variant: sharp_micro,
-                        ) => draft.brush_list_filter.set("eraser")
+                        ) {
+                            Text(
+                                content: tr! { "zh-Hans" => "橡皮", "zh-Hant" => "橡皮", "en" => "Eraser", "ja" => "消しゴム", "ko" => "지우개" },
+                                font_size: 11,
+                                lines: 1,
+                            )
+                        } => draft.brush_list_filter.set("eraser")
                     }
                     if draft.brush_list_filter == "smudge" {
                         Button(
                             id: brush_flt_smudge_on,
                             label: tr! { "zh-Hans" => "混色", "zh-Hant" => "混色", "en" => "Smudge", "ja" => "ぼかし", "ko" => "스머지" },
-                            height: 22,
+                            height: 24,
                             variant: sharp_primary,
-                        ) => draft.brush_list_filter.set("smudge")
+                        ) {
+                            Text(
+                                content: tr! { "zh-Hans" => "混色", "zh-Hant" => "混色", "en" => "Smudge", "ja" => "ぼかし", "ko" => "스머지" },
+                                font_size: 11,
+                                lines: 1,
+                            )
+                        } => draft.brush_list_filter.set("smudge")
                     } else {
                         Button(
                             id: brush_flt_smudge_off,
                             label: tr! { "zh-Hans" => "混色", "zh-Hant" => "混色", "en" => "Smudge", "ja" => "ぼかし", "ko" => "스머지" },
-                            height: 22,
+                            height: 24,
                             variant: sharp_micro,
-                        ) => draft.brush_list_filter.set("smudge")
+                        ) {
+                            Text(
+                                content: tr! { "zh-Hans" => "混色", "zh-Hant" => "混色", "en" => "Smudge", "ja" => "ぼかし", "ko" => "스머지" },
+                                font_size: 11,
+                                lines: 1,
+                            )
+                        } => draft.brush_list_filter.set("smudge")
                     }
                 }
             }
@@ -2780,9 +3101,14 @@ pub fn reference_and_3d_panel(
                         id: ref_snap_btn,
                         label: tr! { "zh-Hans" => "快照", "zh-Hant" => "快照", "en" => "Snap", "ja" => "スナップ", "ko" => "스냅" },
                         height: 24,
-                        prominence: plain,
                         variant: sharp_toggle_off,
-                    ) => app.add_reference_from_canvas()
+                    ) {
+                        Text(
+                            content: tr! { "zh-Hans" => "快照", "zh-Hant" => "快照", "en" => "Snap", "ja" => "スナップ", "ko" => "스냅" },
+                            font_size: 11,
+                            lines: 1,
+                        )
+                    } => app.add_reference_from_canvas()
                 }
                 Tooltip(
                     content: tr! {
@@ -2800,9 +3126,14 @@ pub fn reference_and_3d_panel(
                         height: 24,
                         pick: draft.ref_image_file,
                         files: "picture",
-                        prominence: plain,
                         variant: sharp_toggle_off,
-                    ) => draft.ref_pick_trigger.add(1)
+                    ) {
+                        Text(
+                            content: tr! { "zh-Hans" => "导入", "zh-Hant" => "匯入", "en" => "Import", "ja" => "読込", "ko" => "가져오기" },
+                            font_size: 11,
+                            lines: 1,
+                        )
+                    } => draft.ref_pick_trigger.add(1)
                 }
                 Tooltip(
                     content: tr! {
@@ -2817,9 +3148,14 @@ pub fn reference_and_3d_panel(
                         id: ref_open_win_btn,
                         label: tr! { "zh-Hans" => "浮窗", "zh-Hant" => "浮窗", "en" => "Float", "ja" => "浮動", "ko" => "창" },
                         height: 24,
-                        prominence: plain,
                         variant: sharp_toggle_off,
-                    ) => windows.reference_window.open()
+                    ) {
+                        Text(
+                            content: tr! { "zh-Hans" => "浮窗", "zh-Hant" => "浮窗", "en" => "Float", "ja" => "浮動", "ko" => "창" },
+                            font_size: 11,
+                            lines: 1,
+                        )
+                    } => windows.reference_window.open()
                 }
             }
 
@@ -2831,10 +3167,15 @@ pub fn reference_and_3d_panel(
                                 Button(
                                     id: ref_card_sel_active,
                                     label: card.title,
-                                    height: 22,
-                                    prominence: plain,
+                                    height: 24,
                                     variant: layer_name_active,
-                                ) => app.select_reference_card(card.id)
+                                ) {
+                                    Text(
+                                        content: card.title,
+                                        font_size: 12,
+                                        lines: 1,
+                                    )
+                                } => app.select_reference_card(card.id)
                                 Spacer
                                 IconButton(
                                     id: ref_close_active,
@@ -2861,10 +3202,15 @@ pub fn reference_and_3d_panel(
                                 Button(
                                     id: ref_card_sel_idle,
                                     label: card.title,
-                                    height: 22,
-                                    prominence: plain,
+                                    height: 24,
                                     variant: layer_name_idle,
-                                ) => app.select_reference_card(card.id)
+                                ) {
+                                    Text(
+                                        content: card.title,
+                                        font_size: 12,
+                                        lines: 1,
+                                    )
+                                } => app.select_reference_card(card.id)
                                 Spacer
                                 IconButton(
                                     id: ref_close_idle,
@@ -2909,14 +3255,26 @@ pub fn reference_and_3d_panel(
                                     pick: draft.plugin_bedrock_import_file,
                                     files: ".json",
                                     variant: sharp_micro,
-                                ) => draft.plugin_bedrock_import_trigger.add(1)
+                                ) {
+                                    Text(
+                                        content: item.label,
+                                        font_size: 11,
+                                        lines: 1,
+                                    )
+                                } => draft.plugin_bedrock_import_trigger.add(1)
                             } else {
                                 Button(
                                     id: ref_plg_item,
                                     label: item.label,
                                     height: 24,
                                     variant: sharp_micro,
-                                ) => app.invoke_plugin_menu(item.plugin_id, item.action_id, "{}")
+                                ) {
+                                    Text(
+                                        content: item.label,
+                                        font_size: 11,
+                                        lines: 1,
+                                    )
+                                } => app.invoke_plugin_menu(item.plugin_id, item.action_id, "{}")
                             }
                         }
                     }
@@ -2976,10 +3334,15 @@ pub fn reference_and_3d_panel(
                     Button(
                         id: persp_rst,
                         label: tr! { "zh-Hans" => "复位", "zh-Hant" => "重設", "en" => "Reset", "ja" => "リセット", "ko" => "초기화" },
-                        height: 22,
-                        prominence: plain,
+                        height: 24,
                         variant: sharp_toggle_off,
-                    ) => app.reset_perspective()
+                    ) {
+                        Text(
+                            content: tr! { "zh-Hans" => "复位", "zh-Hant" => "重設", "en" => "Reset", "ja" => "リセット", "ko" => "초기화" },
+                            font_size: 11,
+                            lines: 1,
+                        )
+                    } => app.reset_perspective()
                 }
             }
             Tooltip(

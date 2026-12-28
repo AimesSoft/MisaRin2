@@ -12,7 +12,7 @@ use misa_rin_protocol::misarin;
 #[component]
 pub fn autosave_manager_modal(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
     ui! {
-        Modal(width: 680, height: 520, cover: compact) {
+        Modal(width: 680, height: 520) {
             Stack(variant: modal_surface) {
             Column(gap: 10, padding: 18) {
                 Row(gap: 8, align: center) {
@@ -198,7 +198,7 @@ pub fn autosave_manager_modal(app: misarin::Client, #[session] draft: StudioDraf
 #[component]
 pub fn recent_projects_modal(app: misarin::Client) -> impl View {
     ui! {
-        Modal(width: 620, height: 520, cover: compact) {
+        Modal(width: 620, height: 520) {
             Stack(variant: modal_surface) {
             Column(gap: 10, padding: 18) {
                 Row(gap: 8, align: center) {
@@ -229,7 +229,7 @@ pub fn recent_projects_modal(app: misarin::Client) -> impl View {
                 Divider
                 ScrollView {
                     Column(gap: 6) {
-                        ForEach(items: app.recent_projects, key: id) |proj| {
+                        ForEach(items: app.recent_projects, key: path) |proj| {
                             Stack(variant: layer_row) {
                             Row(gap: 8, padding_x: 8, padding_y: 6, align: center) {
                                 Stack(width: 42, height: 42) {
@@ -319,7 +319,7 @@ pub fn recent_projects_modal(app: misarin::Client) -> impl View {
 #[component]
 pub fn svg_raster_size_modal(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
     ui! {
-        Modal(width: 420, cover: compact) {
+        Modal(width: 420) {
             Stack(variant: modal_surface) {
             Column(gap: 12, padding: 18) {
                 Text(

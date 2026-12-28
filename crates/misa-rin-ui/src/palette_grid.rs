@@ -29,16 +29,28 @@ pub fn palette_card_grid(app: misarin::Client, card: PaletteCardInfo, size: f64)
                                 Button(
                                     id: palette_category_on,
                                     label: category.name,
-                                    height: 21,
+                                    height: 24,
                                     variant: view_toggle_active,
-                                ) => app.select_palette_category(card.id, category.id)
+                                ) {
+                                    Text(
+                                        content: category.name,
+                                        font_size: 11,
+                                        lines: 1,
+                                    )
+                                } => app.select_palette_category(card.id, category.id)
                             } else {
                                 Button(
                                     id: palette_category_off,
                                     label: category.name,
-                                    height: 21,
+                                    height: 24,
                                     variant: view_toggle_idle,
-                                ) => app.select_palette_category(card.id, category.id)
+                                ) {
+                                    Text(
+                                        content: category.name,
+                                        font_size: 11,
+                                        lines: 1,
+                                    )
+                                } => app.select_palette_category(card.id, category.id)
                             }
                         }
                     }

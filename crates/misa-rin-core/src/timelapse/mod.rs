@@ -17,6 +17,8 @@ pub mod web_host;
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
+#[cfg(not(target_family = "wasm"))]
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use bern::media::MediaSource;
 use misa_rin_creative::text_engine::TextEngine;
@@ -1503,13 +1505,34 @@ impl TimelapseRuntime {
         progress_changed || frame_rendered
     }
 
-    /// 将当前文档的作画过程导出为标准 H.264 MP4 视频（按配置叠加图层与操作 HUD）。
-    pub fn export_video(
+    #[cfg(not(target_family = "wasm"))]
+    fn make_staging_mp4_path(&self, doc_id: &str) -> Result<PathBuf, String> {
+        static EXPORT_SEQ: AtomicU64 = AtomicU64::new(0);
+        let dir = if std::fs::create_dir_all(&self.cache_root).is_ok() {
+            self.cache_root.clone()
+        } else {
+            let fallback = std::env::temp_dir().join("misarin2-timelapse");
+            std::fs::create_dir_all(&fallback)
+                .map_err(|e| format!("无法创建视频导出临时目录: {e}"))?;
+            fallback
+        };
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let seq = EXPORT_SEQ.fetch_add(1, Ordering::Relaxed);
+        Ok(dir.join(format!(
+            "export_tmp_{}_{stamp}_{seq}.mp4",
+            Self::safe_doc_key(doc_id)
+        )))
+    }
+
+    fn encode_video_to_path(
         &mut self,
         doc_id: &str,
-        raw_target_path: &str,
+        write_path: &Path,
         text_engine: &mut TextEngine,
-    ) -> Result<String, String> {
+    ) -> Result<(), String> {
         let Some((f_bytes, m_bytes)) = self.read_raw_streams(doc_id) else {
             return Err("当前画布暂无可导出的作画过程录像".to_string());
         };
@@ -1534,25 +1557,19 @@ impl TimelapseRuntime {
             None,
         );
 
-        let normalized_target = file_io::normalize_export_path_ext(raw_target_path, "mp4");
-        let use_url_bridge = file_io::is_url_target(&normalized_target);
-        let write_path: PathBuf = if cfg!(target_family = "wasm") {
-            PathBuf::from(&normalized_target)
-        } else if use_url_bridge {
-            #[cfg(not(target_family = "wasm"))]
-            let _ = std::fs::create_dir_all(&self.cache_root);
-            self.cache_root
-                .join(format!("export_tmp_{}.mp4", Self::safe_doc_key(doc_id)))
-        } else {
-            PathBuf::from(&normalized_target)
-        };
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(parent) = write_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent).map_err(|e| format!("无法创建视频输出目录: {e}"))?;
+        }
 
         self.exporting = true;
         self.export_progress = 0.0;
         self.export_status = "正在编码作画过程视频…".to_string();
         self.last_error.clear();
 
-        let mut writer = match PlatformMp4Writer::create(&write_path, out_w, out_h, EXPORT_FPS) {
+        let mut writer = match PlatformMp4Writer::create(write_path, out_w, out_h, EXPORT_FPS) {
             Ok(w) => w,
             Err(err) => {
                 self.exporting = false;
@@ -1590,7 +1607,12 @@ impl TimelapseRuntime {
                 };
                 if need_full_seek {
                     decoded_rgba = reconstruct_frame_rgba(&f_bytes, &hdr, &entries, entry_idx)
-                        .map_err(|e| format!("解码过程帧失败: {e}"))?;
+                        .map_err(|e| {
+                            self.exporting = false;
+                            let msg = format!("解码过程帧失败: {e}");
+                            self.last_error = msg.clone();
+                            msg
+                        })?;
                 } else {
                     let prev = decoded_cursor.unwrap();
                     for step in (prev + 1)..=entry_idx {
@@ -1604,7 +1626,12 @@ impl TimelapseRuntime {
                             hdr.frame_height,
                             &mut decoded_rgba,
                         )
-                        .map_err(|e| format!("增量解码过程帧失败: {e}"))?;
+                        .map_err(|e| {
+                            self.exporting = false;
+                            let msg = format!("增量解码过程帧失败: {e}");
+                            self.last_error = msg.clone();
+                            msg
+                        })?;
                     }
                 }
                 decoded_cursor = Some(entry_idx);
@@ -1631,6 +1658,9 @@ impl TimelapseRuntime {
             if let Err(err) = writer.push_rgba_frame(&out_rgba) {
                 self.exporting = false;
                 self.last_error = err.clone();
+                drop(writer);
+                #[cfg(not(target_family = "wasm"))]
+                let _ = std::fs::remove_file(write_path);
                 return Err(err);
             }
             self.export_progress = (out_idx + 1) as f64 / total_out as f64;
@@ -1639,23 +1669,85 @@ impl TimelapseRuntime {
         if let Err(err) = writer.finish() {
             self.exporting = false;
             self.last_error = err.clone();
+            #[cfg(not(target_family = "wasm"))]
+            let _ = std::fs::remove_file(write_path);
             return Err(err);
-        }
-
-        // 若目标为 Bern URL 句柄（如 iOS/Android SAF 句柄），将编好的临时 MP4 转写到目标句柄
-        #[cfg(not(target_family = "wasm"))]
-        if use_url_bridge {
-            let mp4_bytes =
-                std::fs::read(&write_path).map_err(|e| format!("读取临时 MP4 失败: {e}"))?;
-            let _ = std::fs::remove_file(&write_path);
-            file_io::write_bytes(&normalized_target, &mp4_bytes)
-                .map_err(|e| format!("写入导出视频目标失败: {e}"))?;
         }
 
         self.exporting = false;
         self.export_progress = 1.0;
-        self.export_status = "已导出作画过程 MP4".to_string();
-        Ok(normalized_target)
+        Ok(())
+    }
+
+    /// 将当前文档的作画过程编码到本地应用沙盒内的临时 MP4 文件（供相册保存等平台接口消费）。
+    #[cfg(not(target_family = "wasm"))]
+    pub fn export_video_to_staging_file(
+        &mut self,
+        doc_id: &str,
+        text_engine: &mut TextEngine,
+    ) -> Result<PathBuf, String> {
+        let staging_path = self.make_staging_mp4_path(doc_id)?;
+        if let Err(err) = self.encode_video_to_path(doc_id, &staging_path, text_engine) {
+            let _ = std::fs::remove_file(&staging_path);
+            return Err(err);
+        }
+        Ok(staging_path)
+    }
+
+    /// 将当前文档的作画过程导出为标准 H.264 MP4 视频（按配置叠加图层与操作 HUD）。
+    pub fn export_video(
+        &mut self,
+        doc_id: &str,
+        raw_target_path: &str,
+        text_engine: &mut TextEngine,
+    ) -> Result<String, String> {
+        #[cfg(target_family = "wasm")]
+        {
+            let normalized_target = file_io::normalize_export_path_ext(raw_target_path, "mp4");
+            self.encode_video_to_path(doc_id, Path::new(&normalized_target), text_engine)?;
+            self.export_status = "已导出作画过程 MP4".to_string();
+            Ok(normalized_target)
+        }
+
+        #[cfg(not(target_family = "wasm"))]
+        {
+            // iOS/iPadOS 的 `UIDocumentPicker` 已在用户选定位置创建占位文件并仅对该精确路径授予单文件安全作用域；
+            // 保持原路径不改写扩展名，避免偏离已授权目标。
+            let normalized_target = if cfg!(target_os = "ios") {
+                file_io::normalize_download_ext(raw_target_path, "mp4")
+            } else {
+                file_io::normalize_export_path_ext(raw_target_path, "mp4")
+            };
+
+            // 全原生端统一先在应用沙盒内完成 MP4 编码（避免 AVAssetWriter 在 iOS/macOS 外部 FileProvider、
+            // iCloud Drive 或单文件安全作用域目录中直接删建文件触发 NSURLErrorFileDoesNotExist -1100，
+            // 也防止编码中途失败污染目标文件），封包完成后再流式写入最终目标。
+            let staging_path = self.make_staging_mp4_path(doc_id)?;
+            if let Err(err) = self.encode_video_to_path(doc_id, &staging_path, text_engine) {
+                let _ = std::fs::remove_file(&staging_path);
+                return Err(err);
+            }
+
+            let deliver_res = if file_io::is_url_target(&normalized_target) {
+                std::fs::read(&staging_path)
+                    .map_err(|e| format!("读取临时 MP4 失败: {e}"))
+                    .and_then(|mp4_bytes| {
+                        file_io::write_bytes(&normalized_target, &mp4_bytes)
+                            .map(|_| ())
+                            .map_err(|e| format!("写入导出视频目标失败: {e}"))
+                    })
+            } else {
+                copy_file_in_place(&staging_path, Path::new(&normalized_target))
+            };
+            let _ = std::fs::remove_file(&staging_path);
+            if let Err(err) = deliver_res {
+                self.last_error = err.clone();
+                return Err(err);
+            }
+
+            self.export_status = "已导出作画过程 MP4".to_string();
+            Ok(normalized_target)
+        }
     }
 
     pub fn to_protocol_state(&self, doc_id: &str) -> TimelapseState {
@@ -2268,4 +2360,39 @@ pub fn make_simple_action_event(
         color_argb: None,
         merge_key: merge_key.into(),
     }
+}
+
+/// 将应用沙盒内编码好的临时 MP4 流式写入最终本地路径（原地截断覆写，不先删除目标文件，
+/// 以兼容 iOS/iPadOS `UIDocumentPicker` 单文件安全作用域与外部 FileProvider 占位项，
+/// 同时避免整文件读入内存导致移动端内存峰值过大）。
+#[cfg(not(target_family = "wasm"))]
+fn copy_file_in_place(src: &Path, dst: &Path) -> Result<(), String> {
+    use std::io::{ErrorKind, Write};
+
+    let mut reader = std::fs::File::open(src).map_err(|e| format!("打开临时 MP4 失败: {e}"))?;
+    let open_dst = || {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(dst)
+    };
+    let mut writer = match open_dst() {
+        Ok(f) => f,
+        Err(err) if err.kind() == ErrorKind::NotFound => {
+            if let Some(parent) = dst.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| format!("无法创建视频导出目录: {e}"))?;
+            }
+            open_dst().map_err(|e| format!("写入导出视频目标失败: {e}"))?
+        }
+        Err(err) => return Err(format!("写入导出视频目标失败: {err}")),
+    };
+    std::io::copy(&mut reader, &mut writer).map_err(|e| format!("写入导出视频内容失败: {e}"))?;
+    writer
+        .flush()
+        .map_err(|e| format!("刷新导出视频数据失败: {e}"))?;
+    Ok(())
 }

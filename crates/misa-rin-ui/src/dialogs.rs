@@ -71,7 +71,7 @@ pub fn dialog_host(app: misarin::Client) -> impl View {
 #[component]
 pub fn about_modal(app: misarin::Client) -> impl View {
     ui! {
-        Modal(width: 440, cover: compact) {
+        Modal(width: 440) {
             Stack(variant: modal_surface) {
             Column(gap: 12, padding: 20) {
                 Row(align: center) {
@@ -174,7 +174,7 @@ pub fn about_modal(app: misarin::Client) -> impl View {
 #[component]
 pub fn canvas_size_modal(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
     ui! {
-        Modal(width: 440, cover: compact) {
+        Modal(width: 440) {
             Stack(variant: modal_surface) {
             Column(gap: 12, padding: 18) {
                 Text(
@@ -462,7 +462,7 @@ pub fn canvas_size_modal(app: misarin::Client, #[session] draft: StudioDraft) ->
 #[component]
 pub fn image_size_modal(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
     ui! {
-        Modal(width: 440, cover: compact) {
+        Modal(width: 440) {
             Stack(variant: modal_surface) {
             Column(gap: 12, padding: 18) {
                 Text(
@@ -586,7 +586,7 @@ pub fn image_size_modal(app: misarin::Client, #[session] draft: StudioDraft) -> 
 #[component]
 pub fn export_modal(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
     ui! {
-        Modal(width: 560, height: 520, cover: compact) {
+        Modal(width: 560, height: 520) {
             Stack(variant: modal_surface) {
             Column(gap: 12, padding: 18) {
                 Row(gap: 8, align: center) {
@@ -1089,7 +1089,7 @@ pub fn export_modal(app: misarin::Client, #[session] draft: StudioDraft) -> impl
 #[component]
 pub fn brush_studio_modal(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
     ui! {
-        Modal(width: 860, height: 620, cover: compact) {
+        Modal(width: 860, height: 620) {
             Stack(variant: modal_surface) {
                 Column(gap: 10, padding: 16) {
                     Row(gap: 8, align: center) {
@@ -1164,76 +1164,136 @@ pub fn brush_studio_modal(app: misarin::Client, #[session] draft: StudioDraft) -
                                     Button(
                                         id: bs_flt_all_on,
                                         label: tr! { "zh-Hans" => "全部", "zh-Hant" => "全部", "en" => "All", "ja" => "すべて", "ko" => "전체" },
-                                        height: 22,
+                                        height: 24,
                                         variant: sharp_primary,
-                                    ) => draft.brush_list_filter.set("all")
+                                    ) {
+                                        Text(
+                                            content: tr! { "zh-Hans" => "全部", "zh-Hant" => "全部", "en" => "All", "ja" => "すべて", "ko" => "전체" },
+                                            font_size: 11,
+                                            lines: 1,
+                                        )
+                                    } => draft.brush_list_filter.set("all")
                                 } else {
                                     Button(
                                         id: bs_flt_all_off,
                                         label: tr! { "zh-Hans" => "全部", "zh-Hant" => "全部", "en" => "All", "ja" => "すべて", "ko" => "전체" },
-                                        height: 22,
+                                        height: 24,
                                         variant: sharp_micro,
-                                    ) => draft.brush_list_filter.set("all")
+                                    ) {
+                                        Text(
+                                            content: tr! { "zh-Hans" => "全部", "zh-Hant" => "全部", "en" => "All", "ja" => "すべて", "ko" => "전체" },
+                                            font_size: 11,
+                                            lines: 1,
+                                        )
+                                    } => draft.brush_list_filter.set("all")
                                 }
                                 if draft.brush_list_filter == "builtin" {
                                     Button(
                                         id: bs_flt_builtin_on,
                                         label: tr! { "zh-Hans" => "内置", "zh-Hant" => "內建", "en" => "Built-in", "ja" => "内蔵", "ko" => "기본" },
-                                        height: 22,
+                                        height: 24,
                                         variant: sharp_primary,
-                                    ) => draft.brush_list_filter.set("builtin")
+                                    ) {
+                                        Text(
+                                            content: tr! { "zh-Hans" => "内置", "zh-Hant" => "內建", "en" => "Built-in", "ja" => "内蔵", "ko" => "기본" },
+                                            font_size: 11,
+                                            lines: 1,
+                                        )
+                                    } => draft.brush_list_filter.set("builtin")
                                 } else {
                                     Button(
                                         id: bs_flt_builtin_off,
                                         label: tr! { "zh-Hans" => "内置", "zh-Hant" => "內建", "en" => "Built-in", "ja" => "内蔵", "ko" => "기본" },
-                                        height: 22,
+                                        height: 24,
                                         variant: sharp_micro,
-                                    ) => draft.brush_list_filter.set("builtin")
+                                    ) {
+                                        Text(
+                                            content: tr! { "zh-Hans" => "内置", "zh-Hant" => "內建", "en" => "Built-in", "ja" => "内蔵", "ko" => "기본" },
+                                            font_size: 11,
+                                            lines: 1,
+                                        )
+                                    } => draft.brush_list_filter.set("builtin")
                                 }
                                 if draft.brush_list_filter == "pack" {
                                     Button(
                                         id: bs_flt_pack_on,
                                         label: tr! { "zh-Hans" => "插件", "zh-Hant" => "外掛", "en" => "Packs", "ja" => "パック", "ko" => "팩" },
-                                        height: 22,
+                                        height: 24,
                                         variant: sharp_primary,
-                                    ) => draft.brush_list_filter.set("pack")
+                                    ) {
+                                        Text(
+                                            content: tr! { "zh-Hans" => "插件", "zh-Hant" => "外掛", "en" => "Packs", "ja" => "パック", "ko" => "팩" },
+                                            font_size: 11,
+                                            lines: 1,
+                                        )
+                                    } => draft.brush_list_filter.set("pack")
                                 } else {
                                     Button(
                                         id: bs_flt_pack_off,
                                         label: tr! { "zh-Hans" => "插件", "zh-Hant" => "外掛", "en" => "Packs", "ja" => "パック", "ko" => "팩" },
-                                        height: 22,
+                                        height: 24,
                                         variant: sharp_micro,
-                                    ) => draft.brush_list_filter.set("pack")
+                                    ) {
+                                        Text(
+                                            content: tr! { "zh-Hans" => "插件", "zh-Hant" => "外掛", "en" => "Packs", "ja" => "パック", "ko" => "팩" },
+                                            font_size: 11,
+                                            lines: 1,
+                                        )
+                                    } => draft.brush_list_filter.set("pack")
                                 }
                                 if draft.brush_list_filter == "eraser" {
                                     Button(
                                         id: bs_flt_eraser_on,
                                         label: tr! { "zh-Hans" => "橡皮", "zh-Hant" => "橡皮", "en" => "Eraser", "ja" => "消しゴム", "ko" => "지우개" },
-                                        height: 22,
+                                        height: 24,
                                         variant: sharp_primary,
-                                    ) => draft.brush_list_filter.set("eraser")
+                                    ) {
+                                        Text(
+                                            content: tr! { "zh-Hans" => "橡皮", "zh-Hant" => "橡皮", "en" => "Eraser", "ja" => "消しゴム", "ko" => "지우개" },
+                                            font_size: 11,
+                                            lines: 1,
+                                        )
+                                    } => draft.brush_list_filter.set("eraser")
                                 } else {
                                     Button(
                                         id: bs_flt_eraser_off,
                                         label: tr! { "zh-Hans" => "橡皮", "zh-Hant" => "橡皮", "en" => "Eraser", "ja" => "消しゴム", "ko" => "지우개" },
-                                        height: 22,
+                                        height: 24,
                                         variant: sharp_micro,
-                                    ) => draft.brush_list_filter.set("eraser")
+                                    ) {
+                                        Text(
+                                            content: tr! { "zh-Hans" => "橡皮", "zh-Hant" => "橡皮", "en" => "Eraser", "ja" => "消しゴム", "ko" => "지우개" },
+                                            font_size: 11,
+                                            lines: 1,
+                                        )
+                                    } => draft.brush_list_filter.set("eraser")
                                 }
                                 if draft.brush_list_filter == "smudge" {
                                     Button(
                                         id: bs_flt_smudge_on,
                                         label: tr! { "zh-Hans" => "混色", "zh-Hant" => "混色", "en" => "Smudge", "ja" => "ぼかし", "ko" => "스머지" },
-                                        height: 22,
+                                        height: 24,
                                         variant: sharp_primary,
-                                    ) => draft.brush_list_filter.set("smudge")
+                                    ) {
+                                        Text(
+                                            content: tr! { "zh-Hans" => "混色", "zh-Hant" => "混色", "en" => "Smudge", "ja" => "ぼかし", "ko" => "스머지" },
+                                            font_size: 11,
+                                            lines: 1,
+                                        )
+                                    } => draft.brush_list_filter.set("smudge")
                                 } else {
                                     Button(
                                         id: bs_flt_smudge_off,
                                         label: tr! { "zh-Hans" => "混色", "zh-Hant" => "混色", "en" => "Smudge", "ja" => "ぼかし", "ko" => "스머지" },
-                                        height: 22,
+                                        height: 24,
                                         variant: sharp_micro,
-                                    ) => draft.brush_list_filter.set("smudge")
+                                    ) {
+                                        Text(
+                                            content: tr! { "zh-Hans" => "混色", "zh-Hant" => "混色", "en" => "Smudge", "ja" => "ぼかし", "ko" => "스머지" },
+                                            font_size: 11,
+                                            lines: 1,
+                                        )
+                                    } => draft.brush_list_filter.set("smudge")
                                 }
                             }
                             ScrollView {
@@ -3373,7 +3433,7 @@ fn brush_curve_text_input(app: misarin::Client) -> impl View {
 #[component]
 pub fn font_picker_modal(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
     ui! {
-        Modal(width: 520, height: 480, cover: compact) {
+        Modal(width: 520, height: 480) {
             Stack(variant: modal_surface) {
             Column(gap: 10, padding: 18) {
                 Row(gap: 8, align: center) {
@@ -4027,7 +4087,7 @@ pub fn filter_params_controls(app: misarin::Client) -> impl View {
 #[component]
 pub fn filter_modal(app: misarin::Client) -> impl View {
     ui! {
-        Modal(width: 440, cover: compact) {
+        Modal(width: 440) {
             Stack(variant: modal_surface) {
             Column(gap: 12, padding: 18) {
                 Row(gap: 8, align: center) {
@@ -4092,7 +4152,7 @@ pub fn palette_manager_modal(
     #[session] draft: StudioDraft,
 ) -> impl View {
     ui! {
-        Modal(width: 600, height: 560, cover: compact) {
+        Modal(width: 600, height: 560) {
             Stack(variant: modal_surface) {
                 Column(gap: 10, padding: 18) {
                     Row(gap: 8, align: center) {
@@ -4183,10 +4243,11 @@ pub fn palette_manager_modal(
                                                 Button(
                                                     id: pm_sel_active,
                                                     label: card.name,
-                                                    height: 22,
-                                                    prominence: plain,
+                                                    height: 24,
                                                     variant: layer_name_active,
-                                                ) => app.select_palette_card(card.id)
+                                                ) {
+                                                    Text(content: card.name, font_size: 11, lines: 1)
+                                                } => app.select_palette_card(card.id)
                                                 Text(
                                                     content: tr! { "zh-Hans" => "{n} 色", "zh-Hant" => "{n} 色", "en" => "{n}", "ja" => "{n}色", "ko" => "{n}색"; n: card.color_count },
                                                     style: code,
@@ -4208,9 +4269,15 @@ pub fn palette_manager_modal(
                                                 Button(
                                                     id: pm_open_win_active,
                                                     label: tr! { "zh-Hans" => "浮窗", "zh-Hant" => "浮窗", "en" => "Float", "ja" => "浮動", "ko" => "플로팅" },
-                                                    height: 22,
+                                                    height: 24,
                                                     variant: sharp_micro,
-                                                ) => app.open_palette_card(card.id)
+                                                ) {
+                                                    Text(
+                                                        content: tr! { "zh-Hans" => "浮窗", "zh-Hant" => "浮窗", "en" => "Float", "ja" => "浮動", "ko" => "플로팅" },
+                                                        font_size: 11,
+                                                        lines: 1,
+                                                    )
+                                                } => app.open_palette_card(card.id)
                                                 Tooltip(content: tr! { "zh-Hans" => "重命名", "zh-Hant" => "重新命名", "en" => "Rename", "ja" => "名前変更", "ko" => "이름 변경" }) {
                                                     IconButton(
                                                         id: pm_rename_active,
@@ -4227,41 +4294,65 @@ pub fn palette_manager_modal(
                                                         Button(
                                                             id: pm_exp_gpl_a,
                                                             label: tr! { "zh-Hans" => "导出…", "zh-Hant" => "匯出…", "en" => "Export…", "ja" => "書出…", "ko" => "내보내기…" },
-                                                            height: 22,
+                                                            height: 24,
                                                             save: draft.export_palette_path,
                                                             suggested_name: tr! { "zh-Hans" => "palette.gpl", "zh-Hant" => "palette.gpl", "en" => "palette.gpl", "ja" => "palette.gpl", "ko" => "palette.gpl" },
                                                             variant: sharp_micro,
-                                                        ) => app.export_palette_file(card.id, draft.palette_export_format, draft.export_palette_path)
+                                                        ) {
+                                                            Text(
+                                                                content: tr! { "zh-Hans" => "导出…", "zh-Hant" => "匯出…", "en" => "Export…", "ja" => "書出…", "ko" => "내보내기…" },
+                                                                font_size: 11,
+                                                                lines: 1,
+                                                            )
+                                                        } => app.export_palette_file(card.id, draft.palette_export_format, draft.export_palette_path)
                                                     }
                                                     PaletteExportFormat::Ase => {
                                                         Button(
                                                             id: pm_exp_ase_a,
                                                             label: tr! { "zh-Hans" => "导出…", "zh-Hant" => "匯出…", "en" => "Export…", "ja" => "書出…", "ko" => "내보내기…" },
-                                                            height: 22,
+                                                            height: 24,
                                                             save: draft.export_palette_path,
                                                             suggested_name: tr! { "zh-Hans" => "palette.ase", "zh-Hant" => "palette.ase", "en" => "palette.ase", "ja" => "palette.ase", "ko" => "palette.ase" },
                                                             variant: sharp_micro,
-                                                        ) => app.export_palette_file(card.id, draft.palette_export_format, draft.export_palette_path)
+                                                        ) {
+                                                            Text(
+                                                                content: tr! { "zh-Hans" => "导出…", "zh-Hant" => "匯出…", "en" => "Export…", "ja" => "書出…", "ko" => "내보내기…" },
+                                                                font_size: 11,
+                                                                lines: 1,
+                                                            )
+                                                        } => app.export_palette_file(card.id, draft.palette_export_format, draft.export_palette_path)
                                                     }
                                                     PaletteExportFormat::Aseprite => {
                                                         Button(
                                                             id: pm_exp_aseprite_a,
                                                             label: tr! { "zh-Hans" => "导出…", "zh-Hant" => "匯出…", "en" => "Export…", "ja" => "書出…", "ko" => "내보내기…" },
-                                                            height: 22,
+                                                            height: 24,
                                                             save: draft.export_palette_path,
                                                             suggested_name: tr! { "zh-Hans" => "palette.aseprite", "zh-Hant" => "palette.aseprite", "en" => "palette.aseprite", "ja" => "palette.aseprite", "ko" => "palette.aseprite" },
                                                             variant: sharp_micro,
-                                                        ) => app.export_palette_file(card.id, draft.palette_export_format, draft.export_palette_path)
+                                                        ) {
+                                                            Text(
+                                                                content: tr! { "zh-Hans" => "导出…", "zh-Hant" => "匯出…", "en" => "Export…", "ja" => "書出…", "ko" => "내보내기…" },
+                                                                font_size: 11,
+                                                                lines: 1,
+                                                            )
+                                                        } => app.export_palette_file(card.id, draft.palette_export_format, draft.export_palette_path)
                                                     }
                                                     PaletteExportFormat::Json => {
                                                         Button(
                                                             id: pm_exp_json_a,
                                                             label: tr! { "zh-Hans" => "导出…", "zh-Hant" => "匯出…", "en" => "Export…", "ja" => "書出…", "ko" => "내보내기…" },
-                                                            height: 22,
+                                                            height: 24,
                                                             save: draft.export_palette_path,
                                                             suggested_name: tr! { "zh-Hans" => "palette.json", "zh-Hant" => "palette.json", "en" => "palette.json", "ja" => "palette.json", "ko" => "palette.json" },
                                                             variant: sharp_micro,
-                                                        ) => app.export_palette_file(card.id, draft.palette_export_format, draft.export_palette_path)
+                                                        ) {
+                                                            Text(
+                                                                content: tr! { "zh-Hans" => "导出…", "zh-Hant" => "匯出…", "en" => "Export…", "ja" => "書出…", "ko" => "내보내기…" },
+                                                                font_size: 11,
+                                                                lines: 1,
+                                                            )
+                                                        } => app.export_palette_file(card.id, draft.palette_export_format, draft.export_palette_path)
                                                     }
                                                 }
                                                 if !card.is_builtin {
@@ -4289,15 +4380,27 @@ pub fn palette_manager_modal(
                                                     Button(
                                                         id: pm_ren_ok_a,
                                                         label: tr! { "zh-Hans" => "确定", "zh-Hant" => "確定", "en" => "Apply", "ja" => "適用", "ko" => "적용" },
-                                                        height: 22,
+                                                        height: 24,
                                                         variant: sharp_primary,
-                                                    ) => app.rename_palette_card(card.id, draft.palette_rename_text)
+                                                    ) {
+                                                        Text(
+                                                            content: tr! { "zh-Hans" => "确定", "zh-Hant" => "確定", "en" => "Apply", "ja" => "適用", "ko" => "적용" },
+                                                            font_size: 11,
+                                                            lines: 1,
+                                                        )
+                                                    } => app.rename_palette_card(card.id, draft.palette_rename_text)
                                                     Button(
                                                         id: pm_ren_cancel_a,
                                                         label: tr! { "zh-Hans" => "取消", "zh-Hant" => "取消", "en" => "Cancel", "ja" => "キャンセル", "ko" => "취소" },
-                                                        height: 22,
+                                                        height: 24,
                                                         variant: sharp_micro,
-                                                    ) => draft.palette_rename_card_id.set("")
+                                                    ) {
+                                                        Text(
+                                                            content: tr! { "zh-Hans" => "取消", "zh-Hant" => "取消", "en" => "Cancel", "ja" => "キャンセル", "ko" => "취소" },
+                                                            font_size: 11,
+                                                            lines: 1,
+                                                        )
+                                                    } => draft.palette_rename_card_id.set("")
                                                 }
                                             }
 
@@ -4311,10 +4414,11 @@ pub fn palette_manager_modal(
                                                 Button(
                                                     id: pm_sel_idle,
                                                     label: card.name,
-                                                    height: 22,
-                                                    prominence: plain,
+                                                    height: 24,
                                                     variant: layer_name_idle,
-                                                ) => app.select_palette_card(card.id)
+                                                ) {
+                                                    Text(content: card.name, font_size: 11, lines: 1)
+                                                } => app.select_palette_card(card.id)
                                                 Text(
                                                     content: tr! { "zh-Hans" => "{n} 色", "zh-Hant" => "{n} 色", "en" => "{n}", "ja" => "{n}色", "ko" => "{n}색"; n: card.color_count },
                                                     style: code,
@@ -4336,9 +4440,15 @@ pub fn palette_manager_modal(
                                                 Button(
                                                     id: pm_open_win_idle,
                                                     label: tr! { "zh-Hans" => "浮窗", "zh-Hant" => "浮窗", "en" => "Float", "ja" => "浮動", "ko" => "플로팅" },
-                                                    height: 22,
+                                                    height: 24,
                                                     variant: sharp_micro,
-                                                ) => app.open_palette_card(card.id)
+                                                ) {
+                                                    Text(
+                                                        content: tr! { "zh-Hans" => "浮窗", "zh-Hant" => "浮窗", "en" => "Float", "ja" => "浮動", "ko" => "플로팅" },
+                                                        font_size: 11,
+                                                        lines: 1,
+                                                    )
+                                                } => app.open_palette_card(card.id)
                                                 Tooltip(content: tr! { "zh-Hans" => "重命名", "zh-Hant" => "重新命名", "en" => "Rename", "ja" => "名前変更", "ko" => "이름 변경" }) {
                                                     IconButton(
                                                         id: pm_rename_idle,
@@ -4355,41 +4465,65 @@ pub fn palette_manager_modal(
                                                         Button(
                                                             id: pm_exp_gpl_i,
                                                             label: tr! { "zh-Hans" => "导出…", "zh-Hant" => "匯出…", "en" => "Export…", "ja" => "書出…", "ko" => "내보내기…" },
-                                                            height: 22,
+                                                            height: 24,
                                                             save: draft.export_palette_path,
                                                             suggested_name: tr! { "zh-Hans" => "palette.gpl", "zh-Hant" => "palette.gpl", "en" => "palette.gpl", "ja" => "palette.gpl", "ko" => "palette.gpl" },
                                                             variant: sharp_micro,
-                                                        ) => app.export_palette_file(card.id, draft.palette_export_format, draft.export_palette_path)
+                                                        ) {
+                                                            Text(
+                                                                content: tr! { "zh-Hans" => "导出…", "zh-Hant" => "匯出…", "en" => "Export…", "ja" => "書出…", "ko" => "내보내기…" },
+                                                                font_size: 11,
+                                                                lines: 1,
+                                                            )
+                                                        } => app.export_palette_file(card.id, draft.palette_export_format, draft.export_palette_path)
                                                     }
                                                     PaletteExportFormat::Ase => {
                                                         Button(
                                                             id: pm_exp_ase_i,
                                                             label: tr! { "zh-Hans" => "导出…", "zh-Hant" => "匯出…", "en" => "Export…", "ja" => "書出…", "ko" => "내보내기…" },
-                                                            height: 22,
+                                                            height: 24,
                                                             save: draft.export_palette_path,
                                                             suggested_name: tr! { "zh-Hans" => "palette.ase", "zh-Hant" => "palette.ase", "en" => "palette.ase", "ja" => "palette.ase", "ko" => "palette.ase" },
                                                             variant: sharp_micro,
-                                                        ) => app.export_palette_file(card.id, draft.palette_export_format, draft.export_palette_path)
+                                                        ) {
+                                                            Text(
+                                                                content: tr! { "zh-Hans" => "导出…", "zh-Hant" => "匯出…", "en" => "Export…", "ja" => "書出…", "ko" => "내보내기…" },
+                                                                font_size: 11,
+                                                                lines: 1,
+                                                            )
+                                                        } => app.export_palette_file(card.id, draft.palette_export_format, draft.export_palette_path)
                                                     }
                                                     PaletteExportFormat::Aseprite => {
                                                         Button(
                                                             id: pm_exp_aseprite_i,
                                                             label: tr! { "zh-Hans" => "导出…", "zh-Hant" => "匯出…", "en" => "Export…", "ja" => "書出…", "ko" => "내보내기…" },
-                                                            height: 22,
+                                                            height: 24,
                                                             save: draft.export_palette_path,
                                                             suggested_name: tr! { "zh-Hans" => "palette.aseprite", "zh-Hant" => "palette.aseprite", "en" => "palette.aseprite", "ja" => "palette.aseprite", "ko" => "palette.aseprite" },
                                                             variant: sharp_micro,
-                                                        ) => app.export_palette_file(card.id, draft.palette_export_format, draft.export_palette_path)
+                                                        ) {
+                                                            Text(
+                                                                content: tr! { "zh-Hans" => "导出…", "zh-Hant" => "匯出…", "en" => "Export…", "ja" => "書出…", "ko" => "내보내기…" },
+                                                                font_size: 11,
+                                                                lines: 1,
+                                                            )
+                                                        } => app.export_palette_file(card.id, draft.palette_export_format, draft.export_palette_path)
                                                     }
                                                     PaletteExportFormat::Json => {
                                                         Button(
                                                             id: pm_exp_json_i,
                                                             label: tr! { "zh-Hans" => "导出…", "zh-Hant" => "匯出…", "en" => "Export…", "ja" => "書出…", "ko" => "내보내기…" },
-                                                            height: 22,
+                                                            height: 24,
                                                             save: draft.export_palette_path,
                                                             suggested_name: tr! { "zh-Hans" => "palette.json", "zh-Hant" => "palette.json", "en" => "palette.json", "ja" => "palette.json", "ko" => "palette.json" },
                                                             variant: sharp_micro,
-                                                        ) => app.export_palette_file(card.id, draft.palette_export_format, draft.export_palette_path)
+                                                        ) {
+                                                            Text(
+                                                                content: tr! { "zh-Hans" => "导出…", "zh-Hant" => "匯出…", "en" => "Export…", "ja" => "書出…", "ko" => "내보내기…" },
+                                                                font_size: 11,
+                                                                lines: 1,
+                                                            )
+                                                        } => app.export_palette_file(card.id, draft.palette_export_format, draft.export_palette_path)
                                                     }
                                                 }
                                                 if !card.is_builtin {
@@ -4417,15 +4551,27 @@ pub fn palette_manager_modal(
                                                     Button(
                                                         id: pm_ren_ok_i,
                                                         label: tr! { "zh-Hans" => "确定", "zh-Hant" => "確定", "en" => "Apply", "ja" => "適用", "ko" => "적용" },
-                                                        height: 22,
+                                                        height: 24,
                                                         variant: sharp_primary,
-                                                    ) => app.rename_palette_card(card.id, draft.palette_rename_text)
+                                                    ) {
+                                                        Text(
+                                                            content: tr! { "zh-Hans" => "确定", "zh-Hant" => "確定", "en" => "Apply", "ja" => "適用", "ko" => "적용" },
+                                                            font_size: 11,
+                                                            lines: 1,
+                                                        )
+                                                    } => app.rename_palette_card(card.id, draft.palette_rename_text)
                                                     Button(
                                                         id: pm_ren_cancel_i,
                                                         label: tr! { "zh-Hans" => "取消", "zh-Hant" => "取消", "en" => "Cancel", "ja" => "キャンセル", "ko" => "취소" },
-                                                        height: 22,
+                                                        height: 24,
                                                         variant: sharp_micro,
-                                                    ) => draft.palette_rename_card_id.set("")
+                                                    ) {
+                                                        Text(
+                                                            content: tr! { "zh-Hans" => "取消", "zh-Hant" => "取消", "en" => "Cancel", "ja" => "キャンセル", "ko" => "취소" },
+                                                            font_size: 11,
+                                                            lines: 1,
+                                                        )
+                                                    } => draft.palette_rename_card_id.set("")
                                                 }
                                             }
 

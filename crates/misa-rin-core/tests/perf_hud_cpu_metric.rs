@@ -12,7 +12,8 @@ use misa_rin_core::{
     core_state::{DEVICE_MOUSE, POINTER_DOWN, POINTER_MOVE, POINTER_UP},
     native_bridge::{
         is_cpu_sampling_enabled, live_cpu_percent, misarin_bridge_frame_tick,
-        misarin_bridge_pointer_event, misarin_bridge_reset_frame_clock,
+        misarin_bridge_pointer_event, misarin_bridge_reset_frame_clock, set_display_refresh_hz,
+        set_presented_fps,
     },
 };
 use misa_rin_protocol::misarin::{Commands, DialogKind, Engine};
@@ -92,7 +93,7 @@ fn steady_fps_wakes_engine_on_cpu_change_when_hud_enabled_and_stays_quiet_when_d
         "开启 HUD 后即使稳帧 60 FPS 且无笔触，CPU 变化也必须唤醒引擎刷新"
     );
     assert_eq!(engine.state().perf.fps, 60.0);
-    assert_eq!(engine.state().perf.render_fps_label, "60 FPS");
+    assert_eq!(engine.state().perf.render_fps_label, "60.0 FPS");
     assert_eq!(engine.state().perf.frame_interval_ms, 16.7);
     assert!(
         engine.state().perf.cpu_percent > 0.0,
@@ -288,6 +289,58 @@ fn drawing_frames_do_not_churn_perf_hud_snapshot_between_samples() {
         engine.state().perf.canvas_revision,
         engine.state().canvas_revision
     );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn display_refresh_and_presented_fps_wake_stationary_engine_and_reset_on_bind() {
+    let _guard = TEST_BRIDGE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = temp_dir("display_refresh_and_presented");
+    let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+
+    // Stationary document: display refresh rate change must set PERF_WAKE_PENDING
+    // so `engine.wake()` recomputes `state.perf` immediately.
+    engine.wake();
+    assert!(engine.quiet());
+    set_display_refresh_hz(Some(120.0));
+    engine.wake();
+    assert!(
+        !engine.quiet(),
+        "静止文档下屏幕刷新率变化必须触发 PerfMetrics 刷新"
+    );
+    assert_eq!(engine.state().perf.display_refresh_hz, 120.0);
+    assert_eq!(engine.state().perf.display_refresh_label, "120 Hz");
+
+    // Re-reporting identical refresh rate stays quiet.
+    set_display_refresh_hz(Some(120.0));
+    engine.wake();
+    assert!(engine.quiet());
+
+    // Prime steady 60 FPS window, then change presented_fps while render FPS stays steady.
+    for i in 0..=30 {
+        misarin_bridge_frame_tick(1000.0 * i as f64 / 60.0);
+    }
+    engine.wake();
+    assert_eq!(engine.state().perf.render_fps_label, "60.0 FPS");
+    assert_eq!(engine.state().perf.presented_fps, 0.0);
+
+    set_presented_fps(Some(59.6));
+    for i in 31..=60 {
+        misarin_bridge_frame_tick(1000.0 * i as f64 / 60.0);
+    }
+    engine.wake();
+    assert!(
+        !engine.quiet(),
+        "稳帧渲染下 presented_fps 变化必须纳入 2 Hz 脏检测并推送"
+    );
+    assert_eq!(engine.state().perf.presented_fps, 59.6);
+    assert_eq!(engine.state().perf.presented_fps_label, "59.6 FPS");
+
+    // Re-binding core clears presented_fps and display_refresh_hz cleanly.
+    engine.bind_native_bridge();
+    assert_eq!(misa_rin_core::native_bridge::live_presented_fps(), 0.0);
+    assert_eq!(misa_rin_core::native_bridge::live_display_refresh_hz(), 0.0);
 
     let _ = fs::remove_dir_all(&dir);
 }

@@ -49,7 +49,24 @@ void *misarin_apple_mp4_create(
             copy_err(err_buf, err_cap, @"Invalid UTF-8 output path");
             return NULL;
         }
-        [[NSFileManager defaultManager] removeItemAtPath:path error:nil];
+        NSString *parentDir = [path stringByDeletingLastPathComponent];
+        if (parentDir.length > 0) {
+            NSError *dirErr = nil;
+            if (![[NSFileManager defaultManager] createDirectoryAtPath:parentDir
+                                           withIntermediateDirectories:YES
+                                                            attributes:nil
+                                                                 error:&dirErr]) {
+                copy_err(err_buf, err_cap, dirErr.localizedDescription ?: @"Failed to create output directory");
+                return NULL;
+            }
+        }
+        if ([[NSFileManager defaultManager] fileExistsAtPath:path]) {
+            NSError *rmErr = nil;
+            if (![[NSFileManager defaultManager] removeItemAtPath:path error:&rmErr]) {
+                copy_err(err_buf, err_cap, rmErr.localizedDescription ?: @"Failed to remove existing output file");
+                return NULL;
+            }
+        }
         NSURL *url = [NSURL fileURLWithPath:path];
 
         NSError *error = nil;

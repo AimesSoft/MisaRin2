@@ -3026,11 +3026,31 @@ fn test_layer_adjust_repeated_drag_keeps_overflow_bounds_tight() {
 
     // First drag: 20x20 square (20..40, 20..40) -> (50..70, 45..65).
     assert_eq!(
-        misarin_bridge_pointer_event(POINTER_DOWN, 30.0, 30.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 10.0),
+        misarin_bridge_pointer_event(
+            POINTER_DOWN,
+            30.0,
+            30.0,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            10.0
+        ),
         1
     );
     assert_eq!(
-        misarin_bridge_pointer_event(POINTER_MOVE, 60.0, 55.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 20.0),
+        misarin_bridge_pointer_event(
+            POINTER_MOVE,
+            60.0,
+            55.0,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            20.0
+        ),
         1
     );
     assert_eq!(
@@ -3043,14 +3063,27 @@ fn test_layer_adjust_repeated_drag_keeps_overflow_bounds_tight() {
         let g = core.lock().unwrap();
         let doc = g.active_doc();
         let layer = doc.selected_layer().unwrap();
-        let ov = layer.overflow.as_ref().expect("first commit promotes canvas into overflow");
+        let ov = layer
+            .overflow
+            .as_ref()
+            .expect("first commit promotes canvas into overflow");
         assert_eq!((ov.width, ov.height), (512, 512));
     }
 
     // Second drag after the full-canvas overflow buffer exists: bounds must
     // come from the tight non-transparent square, not the whole overflow.
     assert_eq!(
-        misarin_bridge_pointer_event(POINTER_DOWN, 60.0, 55.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 40.0),
+        misarin_bridge_pointer_event(
+            POINTER_DOWN,
+            60.0,
+            55.0,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            40.0
+        ),
         1
     );
     {
@@ -3061,7 +3094,17 @@ fn test_layer_adjust_repeated_drag_keeps_overflow_bounds_tight() {
         assert_eq!(preview.last_dirty_rect, Some((50, 45, 70, 65)));
     }
     assert_eq!(
-        misarin_bridge_pointer_event(POINTER_MOVE, 65.0, 58.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 50.0),
+        misarin_bridge_pointer_event(
+            POINTER_MOVE,
+            65.0,
+            58.0,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            50.0
+        ),
         1
     );
     {
@@ -3071,7 +3114,10 @@ fn test_layer_adjust_repeated_drag_keeps_overflow_bounds_tight() {
         assert_eq!(preview.last_dirty_rect, Some((55, 48, 75, 68)));
         let dirty_area = (preview.last_dirty_rect.unwrap().2 - preview.last_dirty_rect.unwrap().0)
             * (preview.last_dirty_rect.unwrap().3 - preview.last_dirty_rect.unwrap().1);
-        assert!(dirty_area < 1000, "repeated drag must not mark the whole canvas dirty");
+        assert!(
+            dirty_area < 1000,
+            "repeated drag must not mark the whole canvas dirty"
+        );
     }
     assert_eq!(
         misarin_bridge_pointer_event(POINTER_UP, 65.0, 58.0, 0.0, 0.0, 0.0, DEVICE_MOUSE, 0, 60.0),

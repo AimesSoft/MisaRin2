@@ -3547,7 +3547,7 @@ pub fn font_picker_modal(app: misarin::Client, #[session] draft: StudioDraft) ->
     }
 }
 
-/// Shared real-time filter parameter controls (all 12 filters, 100% `continuous: true`).
+/// Shared real-time filter parameter controls.
 /// Reused by the non-modal floating HUD panel in `canvas_view::filter_floating_panel`
 /// and the fallback `filter_modal`.
 #[component]
@@ -3593,22 +3593,34 @@ pub fn filter_params_controls(app: misarin::Client) -> impl View {
                             "ko" => "선 가늘게 반경"
                         },
                         detail: tr! {
-                            "zh-Hans" => "对线稿图层执行形态学腐蚀收细（0–20 px），数值越大线条收窄越明显。",
-                            "zh-Hant" => "對線稿圖層執行形態學腐蝕收細（0–20 px），數值越大線條收窄越明顯。",
-                            "en" => "Erode line art thickness by 0–20 px; higher values thin strokes more aggressively.",
-                            "ja" => "線画レイヤーを収縮して細くします（0〜20 px）。値が大きいほど線が細くなります。",
-                            "ko" => "선화 레이어를 0~20 px 만큼 침식시켜 가늘게 만듭니다. 값이 클수록 선이 얇아집니다."
+                            "zh-Hans" => "向内收窄线条边缘（0–20 px）。用数值框按 0.01 px 微调。",
+                            "zh-Hant" => "向內收窄線條邊緣（0–20 px）。用數值欄以 0.01 px 微調。",
+                            "en" => "Thin strokes inward by 0–20 px. Use the number field to fine-tune in 0.01 px steps.",
+                            "ja" => "線の縁を内側に縮めます（0〜20 px）。数値欄で 0.01 px ずつ微調整できます。",
+                            "ko" => "선 가장자리를 안쪽으로 줄입니다(0~20 px). 숫자 필드에서 0.01 px 단위로 조절할 수 있습니다."
                         },
                     ) {
-                        Slider(
-                            id: flt_ln,
-                            label: tr! { "zh-Hans" => "收窄 (px)", "zh-Hant" => "收窄 (px)", "en" => "Narrow (px)", "ja" => "細くする (px)", "ko" => "가늘게 (px)" },
-                            current: app.filter_session.line_narrow_px,
-                            continuous: true,
-                            min: 0,
-                            max: 20,
-                            step: 1,
-                        ) => app.set_filter_params(0.0, 0.0, 0.0, app.filter_session.line_narrow_px)
+                        Column(gap: 4) {
+                            NumberInput(
+                                id: flt_ln_value,
+                                label: tr! { "zh-Hans" => "收窄 (px)", "zh-Hant" => "收窄 (px)", "en" => "Narrow (px)", "ja" => "細くする (px)", "ko" => "가늘게 (px)" },
+                                current: app.filter_session.line_narrow_px,
+                                min: 0,
+                                max: 20,
+                                step: 0.01,
+                                precision: 2,
+                            ) => app.set_filter_params(app.filter_session.line_narrow_px, 0.0, 0.0, 0)
+                            Slider(
+                                id: flt_ln,
+                                label: tr! { "zh-Hans" => "收窄 (px)", "zh-Hant" => "收窄 (px)", "en" => "Narrow (px)", "ja" => "細くする (px)", "ko" => "가늘게 (px)" },
+                                label_hidden: true,
+                                current: app.filter_session.line_narrow_px,
+                                continuous: true,
+                                min: 0,
+                                max: 20,
+                                step: 0.01,
+                            ) => app.set_filter_params(app.filter_session.line_narrow_px, 0.0, 0.0, 0)
+                        }
                     }
                 }
                 FilterKind::FillExpand => {
@@ -3621,22 +3633,34 @@ pub fn filter_params_controls(app: misarin::Client) -> impl View {
                             "ko" => "채색 확장 반경"
                         },
                         detail: tr! {
-                            "zh-Hans" => "向外扩张色块边缘像素（0–20 px），用于消除平涂色块与线稿间的白缝。",
-                            "zh-Hant" => "向外擴張色塊邊緣像素（0–20 px），用於消除平塗色塊與線稿間的白縫。",
-                            "en" => "Dilate color fill edges outward (0–20 px) to eliminate white gaps along line art.",
-                            "ja" => "塗りつぶし領域を外側へ拡張します（0〜20 px）。線画との隙間や白抜けを埋めます。",
-                            "ko" => "채색 영역을 바깥쪽으로 0~20 px 확장해 선화와 채색 사이의 흰 틈을 없앱니다."
+                            "zh-Hans" => "向外扩展色块边缘，填补线稿旁的白缝（0–20 px）。用数值框按 0.01 px 微调。",
+                            "zh-Hant" => "向外擴展色塊邊緣，填補線稿旁的白縫（0–20 px）。用數值欄以 0.01 px 微調。",
+                            "en" => "Expand fill edges by 0–20 px to close gaps along line art. Fine-tune in 0.01 px steps in the number field.",
+                            "ja" => "塗りを外側に広げて線画との隙間を埋めます（0〜20 px）。数値欄で 0.01 px ずつ微調整できます。",
+                            "ko" => "채색 영역을 바깥쪽으로 넓혀 선화와의 틈을 메웁니다(0~20 px). 숫자 필드에서 0.01 px 단위로 조절할 수 있습니다."
                         },
                     ) {
-                        Slider(
-                            id: flt_fe,
-                            label: tr! { "zh-Hans" => "扩展 (px)", "zh-Hant" => "擴展 (px)", "en" => "Expand (px)", "ja" => "拡張 (px)", "ko" => "확장 (px)" },
-                            current: app.filter_session.fill_expand_px,
-                            continuous: true,
-                            min: 0,
-                            max: 20,
-                            step: 1,
-                        ) => app.set_filter_params(0.0, 0.0, 0.0, app.filter_session.fill_expand_px)
+                        Column(gap: 4) {
+                            NumberInput(
+                                id: flt_fe_value,
+                                label: tr! { "zh-Hans" => "扩展 (px)", "zh-Hant" => "擴展 (px)", "en" => "Expand (px)", "ja" => "拡張 (px)", "ko" => "확장 (px)" },
+                                current: app.filter_session.fill_expand_px,
+                                min: 0,
+                                max: 20,
+                                step: 0.01,
+                                precision: 2,
+                            ) => app.set_filter_params(app.filter_session.fill_expand_px, 0.0, 0.0, 0)
+                            Slider(
+                                id: flt_fe,
+                                label: tr! { "zh-Hans" => "扩展 (px)", "zh-Hant" => "擴展 (px)", "en" => "Expand (px)", "ja" => "拡張 (px)", "ko" => "확장 (px)" },
+                                label_hidden: true,
+                                current: app.filter_session.fill_expand_px,
+                                continuous: true,
+                                min: 0,
+                                max: 20,
+                                step: 0.01,
+                            ) => app.set_filter_params(app.filter_session.fill_expand_px, 0.0, 0.0, 0)
+                        }
                     }
                 }
                 FilterKind::GaussianBlur => {

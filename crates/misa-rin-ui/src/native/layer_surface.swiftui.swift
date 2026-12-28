@@ -48,9 +48,8 @@ private final class LayerPointerView: NSView {
     }
 
     override func rightMouseDown(with event: NSEvent) {
-        if !isSelected() {
-            contextSelectRow()
-        }
+        // Do not collapse multi-selection on right-click; row context menu acts on
+        // the clicked row or existing multi-selection without wiping selection/anchor.
         super.rightMouseDown(with: event)
     }
 
@@ -120,6 +119,28 @@ import UIKit
 import UIKit.UIGestureRecognizerSubclass
 
 @MainActor
+private final class ModifierTapGestureRecognizer: UITapGestureRecognizer {
+    private(set) var lastModifierFlags: UIKeyModifierFlags = []
+
+    override func reset() {
+        super.reset()
+        lastModifierFlags = []
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        lastModifierFlags = event.modifierFlags
+        super.touchesBegan(touches, with: event)
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+        if !event.modifierFlags.isEmpty {
+            lastModifierFlags = event.modifierFlags
+        }
+        super.touchesEnded(touches, with: event)
+    }
+}
+
+@MainActor
 private final class LayerDirectDragGestureRecognizer: UIPanGestureRecognizer {
     var shouldAcceptTouchAt: ((CGPoint) -> Bool)?
     private(set) var startLocationInView: CGPoint = .zero
@@ -143,6 +164,12 @@ private final class LayerDirectDragGestureRecognizer: UIPanGestureRecognizer {
             state = .failed
             return
         }
+        // Modifier-held taps (Shift / Cmd / Ctrl on hardware keyboard) are for multi-selection, not drag.
+        let mods = event.modifierFlags
+        if mods.contains(.shift) || mods.contains(.command) || mods.contains(.control) {
+            state = .failed
+            return
+        }
         let localPoint = touch.location(in: host)
         guard shouldAcceptTouchAt?(localPoint) == true else {
             // Fail immediately in touchesBegan so UIScrollView.panGestureRecognizer
@@ -160,11 +187,11 @@ private final class LayerDirectDragGestureRecognizer: UIPanGestureRecognizer {
             let current = touch.location(in: nil)
             let dy = abs(current.y - startLocationInWindow.y)
             let dx = abs(current.x - startLocationInWindow.x)
-            if dx > 22.0 && dy < 3.0 {
+            if dx > 20.0 && dy < 4.0 {
                 state = .failed
                 return
             }
-            if dy >= 3.0 {
+            if dy >= 5.0 {
                 super.touchesMoved(touches, with: event)
                 if state == .possible {
                     state = .began
@@ -190,30 +217,13 @@ private final class LayerDirectDragGestureRecognizer: UIPanGestureRecognizer {
     }
 
     override func canPrevent(_ preventedGestureRecognizer: UIGestureRecognizer) -> Bool {
-        true
+        // Only prevent other recognizers (such as UIContextMenuInteraction / UIScrollView pan)
+        // once a vertical drag has actually begun; stationary long-presses stay free for ContextMenu.
+        state == .began || state == .changed
     }
 
     override func canBePrevented(by preventingGestureRecognizer: UIGestureRecognizer) -> Bool {
-        preventingGestureRecognizer is LayerReorderLongPressRecognizer
-    }
-}
-
-@MainActor
-private final class LayerReorderLongPressRecognizer: UILongPressGestureRecognizer {
-    var blocksScrollViewPan: Bool = false
-
-    override func canPrevent(_ preventedGestureRecognizer: UIGestureRecognizer) -> Bool {
-        true
-    }
-
-    override func canBePrevented(by preventingGestureRecognizer: UIGestureRecognizer) -> Bool {
-        if preventingGestureRecognizer is LayerDirectDragGestureRecognizer {
-            return true
-        }
-        if !blocksScrollViewPan, let otherView = preventingGestureRecognizer.view, otherView is UIScrollView {
-            return true
-        }
-        return false
+        false
     }
 }
 
@@ -932,13 +942,14 @@ private final class IOSLayerPointerView: UIView, UIGestureRecognizerDelegate {
     var isSelected: () -> Bool = { false }
     var isMultiSelected: () -> Bool = { false }
     var selectRow: () -> Void = {}
+    var toggleSelectRow: () -> Void = {}
+    var rangeSelectRow: () -> Void = {}
     var rename: () -> Void = {}
     var commitMove: (Int64) -> Void = { _ in }
 
     private let animator = IOSLayerDragAnimator()
     private weak var activeDragRecognizer: UIGestureRecognizer?
     private var directDragRecognizer: LayerDirectDragGestureRecognizer!
-    private var holdRecognizer: LayerReorderLongPressRecognizer!
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -951,16 +962,17 @@ private final class IOSLayerPointerView: UIView, UIGestureRecognizerDelegate {
             NSNumber(value: UITouch.TouchType.pencil.rawValue),
         ]
 
-        let singleTap = UITapGestureRecognizer(target: self, action: #selector(handleSingleTap))
+        let singleTap = ModifierTapGestureRecognizer(target: self, action: #selector(handleSingleTap(_:)))
         singleTap.numberOfTapsRequired = 1
         addGestureRecognizer(singleTap)
 
-        let doubleTap = UITapGestureRecognizer(target: self, action: #selector(handleDoubleTap))
+        let doubleTap = ModifierTapGestureRecognizer(target: self, action: #selector(handleDoubleTap(_:)))
         doubleTap.numberOfTapsRequired = 2
         addGestureRecognizer(doubleTap)
 
-        // Direct 0ms drag anywhere on the row when the list does not need scrolling,
-        // or on the currently selected row even inside a long scrollable list.
+        // Direct vertical drag on the selected row, on the left thumbnail drag zone (x <= 46pt),
+        // or anywhere when the list does not need scrolling. Stationary long-presses never start
+        // dragging so SwiftUI's native ContextMenu pops up cleanly on every row.
         let directDrag = LayerDirectDragGestureRecognizer(
             target: self,
             action: #selector(handleDragGesture(_:))
@@ -969,27 +981,11 @@ private final class IOSLayerPointerView: UIView, UIGestureRecognizerDelegate {
         directDrag.cancelsTouchesInView = true
         directDrag.allowedTouchTypes = touchTypes
         directDrag.delegate = self
-        directDrag.shouldAcceptTouchAt = { [weak self] _ in
-            self?.isEligibleForDirectDrag() ?? false
+        directDrag.shouldAcceptTouchAt = { [weak self] localPoint in
+            self?.isEligibleForDirectDrag(at: localPoint) ?? false
         }
         addGestureRecognizer(directDrag)
         self.directDragRecognizer = directDrag
-
-        // Short hold fallback (0.15s, generous 14pt jitter tolerance) lifts any unselected row
-        // inside a long scrollable list while keeping fast vertical swipes on unselected rows
-        // dedicated to scrolling the layer list.
-        let hold = LayerReorderLongPressRecognizer(
-            target: self,
-            action: #selector(handleDragGesture(_:))
-        )
-        hold.minimumPressDuration = 0.15
-        hold.allowableMovement = 14.0
-        hold.cancelsTouchesInView = true
-        hold.blocksScrollViewPan = false
-        hold.allowedTouchTypes = touchTypes
-        hold.delegate = self
-        addGestureRecognizer(hold)
-        self.holdRecognizer = hold
     }
 
     @available(*, unavailable)
@@ -1027,13 +1023,19 @@ private final class IOSLayerPointerView: UIView, UIGestureRecognizerDelegate {
         return effectiveContentHeight > visibleHeight + 2.0
     }
 
-    private func isEligibleForDirectDrag() -> Bool {
+    private func isEligibleForDirectDrag(at localPoint: CGPoint? = nil) -> Bool {
         guard rowCount > 1 else { return false }
         if isSelected() {
             return true
         }
+        // Left thumbnail area acts as an immediate reorder handle even on unselected rows
+        // inside a long scrollable list, keeping body swipes for scrolling and stationary
+        // long-presses free for the native ContextMenu.
+        if let pt = localPoint, pt.x <= 46.0 {
+            return true
+        }
         // When the layer list fits inside the viewport and does not need vertical scrolling,
-        // allow 0ms direct drag from anywhere on any row without rubber-band bounce.
+        // allow direct drag from anywhere on any row without rubber-band bounce.
         if let sv = findEnclosingScrollView(), !scrollViewNeedsVerticalScroll(sv) {
             return true
         }
@@ -1043,12 +1045,9 @@ private final class IOSLayerPointerView: UIView, UIGestureRecognizerDelegate {
     // MARK: UIGestureRecognizerDelegate
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-        if gestureRecognizer === directDragRecognizer || gestureRecognizer === holdRecognizer {
+        if gestureRecognizer === directDragRecognizer {
             guard touch.type == .direct || touch.type == .pencil else { return false }
             guard rowCount > 1 else { return false }
-            if gestureRecognizer === holdRecognizer {
-                return !isEligibleForDirectDrag()
-            }
             return true
         }
         return true
@@ -1056,7 +1055,7 @@ private final class IOSLayerPointerView: UIView, UIGestureRecognizerDelegate {
 
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         if gestureRecognizer === directDragRecognizer {
-            return isEligibleForDirectDrag()
+            return isEligibleForDirectDrag(at: directDragRecognizer.startLocationInView)
         }
         return super.gestureRecognizerShouldBegin(gestureRecognizer)
     }
@@ -1076,15 +1075,33 @@ private final class IOSLayerPointerView: UIView, UIGestureRecognizerDelegate {
 
     // MARK: Actions
 
-    @objc private func handleSingleTap() {
+    @objc private func handleSingleTap(_ recognizer: ModifierTapGestureRecognizer) {
         guard !animator.isActive, !animator.isSettling else { return }
+        let mods = recognizer.lastModifierFlags
+        if mods.contains(.shift) {
+            rangeSelectRow()
+            return
+        }
+        if mods.contains(.command) || mods.contains(.control) {
+            toggleSelectRow()
+            return
+        }
         if !isSelected() || isMultiSelected() {
             selectRow()
         }
     }
 
-    @objc private func handleDoubleTap() {
+    @objc private func handleDoubleTap(_ recognizer: ModifierTapGestureRecognizer) {
         guard !animator.isActive, !animator.isSettling else { return }
+        let mods = recognizer.lastModifierFlags
+        if mods.contains(.shift) {
+            rangeSelectRow()
+            return
+        }
+        if mods.contains(.command) || mods.contains(.control) {
+            toggleSelectRow()
+            return
+        }
         if !isSelected() {
             selectRow()
         }
@@ -1145,6 +1162,8 @@ private struct IOSLayerPointer: UIViewRepresentable {
     var isSelected: () -> Bool
     var isMultiSelected: () -> Bool
     var selectRow: () -> Void
+    var toggleSelectRow: () -> Void
+    var rangeSelectRow: () -> Void
     var rename: () -> Void
     var commitMove: (Int64) -> Void
 
@@ -1161,6 +1180,8 @@ private struct IOSLayerPointer: UIViewRepresentable {
         view.isSelected = isSelected
         view.isMultiSelected = isMultiSelected
         view.selectRow = selectRow
+        view.toggleSelectRow = toggleSelectRow
+        view.rangeSelectRow = rangeSelectRow
         view.rename = rename
         view.commitMove = commitMove
         view.notifyModelUpdated(newRowIndex: rowIndex)
@@ -1254,6 +1275,8 @@ struct LayerSurfaceNativeView: View {
             isSelected: { props.selected },
             isMultiSelected: { props.multiSelected },
             selectRow: { actions.selectRow() },
+            toggleSelectRow: { actions.toggleSelectRow() },
+            rangeSelectRow: { actions.rangeSelectRow() },
             rename: { editing = true },
             commitMove: { offset in move(offset, true) }
         )

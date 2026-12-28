@@ -147,19 +147,6 @@ pub fn build(props: Props, actions: Actions, _theme: Theme) -> impl IsA<gtk::Wid
     }
     area.add_controller(click);
 
-    let right_click = gtk::GestureClick::new();
-    right_click.set_button(3);
-    {
-        let props = props.clone();
-        let actions = actions.clone();
-        right_click.connect_pressed(move |_, _, _, _| {
-            if !(props.selected)() {
-                (actions.context_select_row)();
-            }
-        });
-    }
-    area.add_controller(right_click);
-
     let drag = gtk::GestureDrag::new();
     drag.set_button(1);
     {

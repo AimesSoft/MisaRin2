@@ -14,6 +14,7 @@ pub mod color_range_panel;
 pub mod dialogs;
 pub mod dialogs_3d;
 pub mod dialogs_project;
+pub mod enclose_fill;
 pub mod handref_ui;
 pub mod menu;
 pub mod new_canvas_dialog;
@@ -1480,6 +1481,22 @@ pub fn app(
                         shortcut: app.keymap.mb_add_layer,
                     ) => app.add_layer()
                     CommandItem(
+                        id: mb_add_layer_group,
+                        label: tr! { "zh-Hans" => "新建图层组", "zh-Hant" => "新建圖層群組", "en" => "New Layer Group", "ja" => "新規レイヤーグループ", "ko" => "새 레이어 그룹" },
+                    ) => app.add_layer_group()
+                    CommandItem(
+                        id: mb_group_layers,
+                        label: tr! { "zh-Hans" => "图层编组", "zh-Hant" => "圖層編組", "en" => "Group Layers", "ja" => "レイヤーをグループ化", "ko" => "레이어 그룹화" },
+                        shortcut: app.keymap.mb_group_layers,
+                        enabled: app.can_group_selected_layers,
+                    ) => app.group_selected_layers()
+                    CommandItem(
+                        id: mb_ungroup_layers,
+                        label: tr! { "zh-Hans" => "取消图层编组", "zh-Hant" => "取消圖層編組", "en" => "Ungroup Layers", "ja" => "グループを解除", "ko" => "레이어 그룹 해제" },
+                        shortcut: app.keymap.mb_ungroup_layers,
+                        enabled: app.can_ungroup_active_layer,
+                    ) => app.ungroup_selected_layers()
+                    CommandItem(
                         id: mb_dup_layer,
                         label: tr! { "zh-Hans" => "复制图层", "zh-Hant" => "複製圖層", "en" => "Duplicate Layer", "ja" => "レイヤー複製", "ko" => "레이어 복제" },
                         shortcut: app.keymap.mb_dup_layer,
@@ -1645,7 +1662,7 @@ pub fn app(
 
                 // 8. Tools & 3D Studios menu
                 CommandMenu(label: tr! { "zh-Hans" => "工具", "zh-Hant" => "工具", "en" => "Tools", "ja" => "ツール", "ko" => "도구" }) {
-                    CommandMenu(label: tr! { "zh-Hans" => "全部 20 种工具", "zh-Hant" => "全部 20 種工具", "en" => "All 20 Tools", "ja" => "全 20 ツール", "ko" => "전체 20개 도구" }) {
+                    CommandMenu(label: tr! { "zh-Hans" => "全部 21 种工具", "zh-Hant" => "全部 21 種工具", "en" => "All 21 Tools", "ja" => "全 21 ツール", "ko" => "전체 21개 도구" }) {
                         CommandItem(id: mb_t_v, label: tr! { "zh-Hans" => "图层移动 (V)", "zh-Hant" => "圖層移動 (V)", "en" => "Layer Adjust (V)", "ja" => "レイヤー移動 (V)", "ko" => "레이어 이동 (V)" }, checked: app.canvas_controls.active_tool == CanvasTool::LayerAdjust) => app.select_tool(CanvasTool::LayerAdjust)
                         CommandItem(id: mb_t_b, label: tr! { "zh-Hans" => "画笔 (B)", "zh-Hant" => "畫筆 (B)", "en" => "Pen (B)", "ja" => "ペン (B)", "ko" => "펜 (B)" }, checked: app.canvas_controls.active_tool == CanvasTool::Pen) => app.select_tool(CanvasTool::Pen)
                         CommandItem(id: mb_t_y, label: tr! { "zh-Hans" => "透视笔 (Y)", "zh-Hant" => "透視筆 (Y)", "en" => "Perspective Pen (Y)", "ja" => "パースペン (Y)", "ko" => "투시 펜 (Y)" }, checked: app.canvas_controls.active_tool == CanvasTool::PerspectivePen) => app.select_tool(CanvasTool::PerspectivePen)
@@ -1658,6 +1675,7 @@ pub fn app(
                         CommandItem(id: mb_t_e, label: tr! { "zh-Hans" => "橡皮擦 (E)", "zh-Hant" => "橡皮擦 (E)", "en" => "Eraser (E)", "ja" => "消しゴム (E)", "ko" => "지우개 (E)" }, checked: app.canvas_controls.active_tool == CanvasTool::Eraser) => app.select_tool(CanvasTool::Eraser)
                         CommandItem(id: mb_t_ie, label: tr! { "zh-Hans" => "交叉线橡皮 (Shift+E)", "zh-Hant" => "交叉線橡皮 (Shift+E)", "en" => "Intersect Eraser (Shift+E)", "ja" => "交差線消しゴム (Shift+E)", "ko" => "교차선 지우개 (Shift+E)" }, checked: app.canvas_controls.active_tool == CanvasTool::IntersectEraser) => app.select_tool(CanvasTool::IntersectEraser)
                         CommandItem(id: mb_t_g, label: tr! { "zh-Hans" => "油漆桶 (G)", "zh-Hant" => "油漆桶 (G)", "en" => "Bucket (G)", "ja" => "塗りつぶし (G)", "ko" => "채우기 (G)" }, checked: app.canvas_controls.active_tool == CanvasTool::Bucket) => app.select_tool(CanvasTool::Bucket)
+                        CommandItem(id: mb_t_ef, label: tr! { "zh-Hans" => "围住涂抹 (Shift+G)", "zh-Hant" => "圍住塗抹 (Shift+G)", "en" => "Enclose and Fill (Shift+G)", "ja" => "囲って塗る (Shift+G)", "ko" => "에워싸고 칠하기 (Shift+G)" }, checked: app.canvas_controls.active_tool == CanvasTool::EncloseFill) => app.select_tool(CanvasTool::EncloseFill)
                         CommandItem(id: mb_t_w, label: tr! { "zh-Hans" => "魔棒 (W)", "zh-Hant" => "魔棒 (W)", "en" => "Magic Wand (W)", "ja" => "自動選択 (W)", "ko" => "자동 선택 (W)" }, checked: app.canvas_controls.active_tool == CanvasTool::MagicWand) => app.select_tool(CanvasTool::MagicWand)
                         CommandItem(id: mb_t_i, label: tr! { "zh-Hans" => "吸管 (I)", "zh-Hant" => "吸管 (I)", "en" => "Eyedropper (I)", "ja" => "スポイト (I)", "ko" => "스포이드 (I)" }, checked: app.canvas_controls.active_tool == CanvasTool::Eyedropper) => app.select_tool(CanvasTool::Eyedropper)
                         CommandItem(id: mb_t_m, label: tr! { "zh-Hans" => "选区 (M)", "zh-Hant" => "選區 (M)", "en" => "Selection (M)", "ja" => "選択範囲 (M)", "ko" => "선택 영역 (M)" }, checked: app.canvas_controls.active_tool == CanvasTool::Selection) => app.select_tool(CanvasTool::Selection)

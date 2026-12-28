@@ -1,5 +1,5 @@
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -17,6 +17,7 @@ import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.isShiftPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.IntOffset
@@ -29,6 +30,7 @@ import kotlin.math.floor
 fun NativeContent(props: Props, actions: Actions, theme: Theme) {
     val current by rememberUpdatedState(props)
     val handlers by rememberUpdatedState(actions)
+    val dragHandlePx = with(LocalDensity.current) { 52.dp.toPx() }
     var editing by remember { mutableStateOf(false) }
     var height by remember { mutableIntStateOf(1) }
     var lastShift by remember { mutableStateOf(false) }
@@ -51,9 +53,7 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
                 while (true) {
                     val event = awaitPointerEvent(PointerEventPass.Initial)
                     if (event.type == PointerEventType.Press) {
-                        if (event.buttons.isSecondaryPressed) {
-                            if (!current.selected) handlers.contextSelectRow()
-                        } else {
+                        if (!event.buttons.isSecondaryPressed) {
                             val mods = event.keyboardModifiers
                             lastShift = mods.isShiftPressed
                             lastPrimary = mods.isCtrlPressed || mods.isMetaPressed
@@ -82,13 +82,20 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
             )
         }
         .pointerInput(Unit) {
+            // Vertical drag on selected rows or left thumbnail zone reorders without hijacking
+            // stationary long-presses, so BernContextMenu opens cleanly on touch hold.
             var dest = -1L
-            detectDragGesturesAfterLongPress(
-                onDragStart = {
-                    if (!lastShift && !lastPrimary) selectIfUnselected()
+            var armed = false
+            detectVerticalDragGestures(
+                onDragStart = { offset ->
+                    armed = !lastShift && !lastPrimary && (current.selected || offset.x <= dragHandlePx)
+                    if (armed) {
+                        selectIfUnselected()
+                    }
                     dest = -1L
                 },
-                onDrag = { change, _ ->
+                onVerticalDrag = { change, _ ->
+                    if (!armed) return@detectVerticalDragGestures
                     change.consume()
                     val row = current.rowIndex
                     val delta = floor(change.position.y / height).toLong()
@@ -97,10 +104,14 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
                     handlers.setMoveTo(dest)
                 },
                 onDragEnd = {
-                    if (dest >= 0) handlers.reorder()
+                    if (armed && dest >= 0) handlers.reorder()
+                    armed = false
                     handlers.setMoveTo(-1L)
                 },
-                onDragCancel = { handlers.setMoveTo(-1L) }
+                onDragCancel = {
+                    armed = false
+                    handlers.setMoveTo(-1L)
+                }
             )
         }) {
         if (editing) {

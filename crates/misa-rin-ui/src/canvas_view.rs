@@ -50,6 +50,12 @@ pub fn canvas_stage(app: misarin::Client, #[session] draft: StudioDraft) -> impl
                 NativeValue(name: show_tooltips, value: app.preferences.show_tooltips)
                 NativeValue(name: canvas_filter_mode, value: app.preferences.canvas_filter_mode_code)
                 NativeValue(
+                    name: filter_radius_active,
+                    value: app.filter_session.active && !draft.filter_panel_collapsed
+                        && (app.filter_session.kind == FilterKind::LineNarrow
+                            || app.filter_session.kind == FilterKind::FillExpand),
+                )
+                NativeValue(
                     name: modal_open,
                     value: app.active_dialog != DialogKind::None
                         || draft.command_palette_open

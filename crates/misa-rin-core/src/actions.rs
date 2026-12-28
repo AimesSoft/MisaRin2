@@ -164,6 +164,7 @@ pub fn parse_filter_kind(raw: &str) -> Option<FilterKind> {
 pub fn blend_mode_name(mode: &BlendMode) -> &'static str {
     match mode {
         BlendMode::Normal => "Normal",
+        BlendMode::PassThrough => "PassThrough",
         BlendMode::Multiply => "Multiply",
         BlendMode::Dissolve => "Dissolve",
         BlendMode::Darken => "Darken",
@@ -201,7 +202,8 @@ pub fn parse_blend_mode(raw: &str) -> Option<BlendMode> {
         .as_str()
     {
         "normal" => Some(BlendMode::Normal),
-        "multiply" => Some(BlendMode::Multiply),
+        "passthrough" | "pass" => Some(BlendMode::PassThrough),
+        "multiply" | "mul" => Some(BlendMode::Multiply),
         "dissolve" => Some(BlendMode::Dissolve),
         "darken" => Some(BlendMode::Darken),
         "colorburn" => Some(BlendMode::ColorBurn),
@@ -292,6 +294,7 @@ pub fn canvas_tool_name(tool: &CanvasTool) -> &'static str {
         CanvasTool::Eraser => "Eraser",
         CanvasTool::IntersectEraser => "IntersectEraser",
         CanvasTool::Bucket => "Bucket",
+        CanvasTool::EncloseFill => "EncloseFill",
         CanvasTool::MagicWand => "MagicWand",
         CanvasTool::Eyedropper => "Eyedropper",
         CanvasTool::Selection => "Selection",
@@ -322,6 +325,7 @@ pub fn parse_canvas_tool(raw: &str) -> Option<CanvasTool> {
         "eraser" => Some(CanvasTool::Eraser),
         "intersecteraser" | "vectoreraser" | "lineeraser" => Some(CanvasTool::IntersectEraser),
         "bucket" | "fill" => Some(CanvasTool::Bucket),
+        "enclosefill" | "enclose_fill" => Some(CanvasTool::EncloseFill),
         "magicwand" | "wand" => Some(CanvasTool::MagicWand),
         "eyedropper" | "picker" => Some(CanvasTool::Eyedropper),
         "selection" => Some(CanvasTool::Selection),
@@ -367,8 +371,17 @@ pub fn parse_text_orientation(raw: &str) -> TextOrientation {
     }
 }
 
-/// Apply scalar `(p1, p2, p3, int_param)` parameters to a `FilterSessionState`
-/// using the exact same clamping semantics as `misarin.set_filter_params`.
+// Older actions stored whole pixels in int_param and left p1 at zero.
+fn morphology_radius(p1: f64, int_param: i64) -> f64 {
+    let px = if p1 == 0.0 || !p1.is_finite() {
+        int_param as f64
+    } else {
+        p1
+    };
+    (px.clamp(0.0, 20.0) * 100.0).round() / 100.0
+}
+
+/// Apply scalar parameters shared by live adjustments and action playback.
 pub fn apply_scalar_filter_params(
     session: &mut FilterSessionState,
     p1: f64,
@@ -381,10 +394,10 @@ pub fn apply_scalar_filter_params(
             session.edge_softening_level = int_param.clamp(0, 9);
         }
         FilterKind::LineNarrow => {
-            session.line_narrow_px = int_param.clamp(0, 20);
+            session.line_narrow_px = morphology_radius(p1, int_param);
         }
         FilterKind::FillExpand => {
-            session.fill_expand_px = int_param.clamp(0, 20);
+            session.fill_expand_px = morphology_radius(p1, int_param);
         }
         FilterKind::GaussianBlur => {
             session.gaussian_blur_radius = p1.clamp(0.0, 1000.0);
@@ -422,8 +435,8 @@ pub fn apply_scalar_filter_params(
 pub fn extract_scalar_filter_params(session: &FilterSessionState) -> (f64, f64, f64, i64) {
     match session.kind {
         FilterKind::EdgeSoftening => (0.0, 0.0, 0.0, session.edge_softening_level),
-        FilterKind::LineNarrow => (0.0, 0.0, 0.0, session.line_narrow_px),
-        FilterKind::FillExpand => (0.0, 0.0, 0.0, session.fill_expand_px),
+        FilterKind::LineNarrow => (session.line_narrow_px, 0.0, 0.0, 0),
+        FilterKind::FillExpand => (session.fill_expand_px, 0.0, 0.0, 0),
         FilterKind::GaussianBlur => (session.gaussian_blur_radius, 0.0, 0.0, 0),
         FilterKind::LeakRemoval => (0.0, 0.0, 0.0, session.leak_removal_px),
         FilterKind::HueSaturation => (session.hue, session.saturation, session.lightness, 0),
@@ -469,12 +482,14 @@ pub fn describe_filter_step(
             format!("强度 {int_param}")
         }
         FilterKind::LineNarrow => {
-            details.push(format!("收窄像素: {int_param} px"));
-            format!("{int_param} px")
+            let px = morphology_radius(p1, int_param);
+            details.push(format!("收窄像素: {px:.2} px"));
+            format!("{px:.2} px")
         }
         FilterKind::FillExpand => {
-            details.push(format!("扩展像素: {int_param} px"));
-            format!("{int_param} px")
+            let px = morphology_radius(p1, int_param);
+            details.push(format!("扩展像素: {px:.2} px"));
+            format!("{px:.2} px")
         }
         FilterKind::LeakRemoval => {
             details.push(format!("去漏色像素: {int_param} px"));
@@ -3930,7 +3945,7 @@ fn extract_filter_params_from_json(kind: &FilterKind, params: &Value) -> (f64, f
                 p3 = params.get("lightness").and_then(Value::as_f64);
             }
         }
-        FilterKind::GaussianBlur => {
+        FilterKind::GaussianBlur | FilterKind::LineNarrow | FilterKind::FillExpand => {
             if p1.is_none() {
                 p1 = params.get("radius").and_then(Value::as_f64);
             }
@@ -4851,6 +4866,36 @@ pub fn execute_action_command(
         }
 
         // --- Track B Canvas Tools ---
+        "misarin.canvas_enclose_fill" => {
+            let points = match parse_polygon_points_json(
+                params
+                    .get("points_json")
+                    .and_then(Value::as_str)
+                    .unwrap_or("[]"),
+            ) {
+                Ok(points) => points,
+                Err(e) => return CommandExecOutcome::Failed(e),
+            };
+            let settings = match params.get("settings") {
+                Some(v) => match serde_json::from_value(v.clone()) {
+                    Ok(s) => s,
+                    Err(e) => return CommandExecOutcome::Failed(e.to_string()),
+                },
+                None => core.prefs.enclose,
+            };
+            let color = params
+                .get("color_argb")
+                .and_then(Value::as_u64)
+                .map(|c| c as u32)
+                .unwrap_or(core.prefs.primary_color);
+            if core
+                .active_doc_mut()
+                .apply_enclose_fill(&points, color, settings, limit)
+            {
+                core.schedule_thumbnail_refresh();
+            }
+            CommandExecOutcome::Completed
+        }
         "misarin.canvas_bucket_fill" => {
             let x = params.get("x").and_then(Value::as_i64).unwrap_or(0) as i32;
             let y = params.get("y").and_then(Value::as_i64).unwrap_or(0) as i32;

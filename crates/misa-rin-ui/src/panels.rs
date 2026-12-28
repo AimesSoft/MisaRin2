@@ -2546,7 +2546,7 @@ pub fn layers_panel_docked(app: misarin::Client, #[session] draft: StudioDraft) 
                                             Canvas(
                                                 width: 2,
                                                 height: 34,
-                                                opacity: if !app.has_multi_layer_selection || layer.id == app.selected_layer_id { 1.0 } else { 0.45 },
+                                                opacity: if !app.has_multi_layer_selection || layer.id == app.selected_layer_id { 1.0 } else { 0.65 },
                                             ) {
                                                 Shape(kind: rounded, corner: 1, fill: accent)
                                             }
@@ -2594,6 +2594,33 @@ pub fn layers_panel_docked(app: misarin::Client, #[session] draft: StudioDraft) 
                                 variant: sharp_tool,
                                 label: tr! { "zh-Hans" => "新建图层", "zh-Hant" => "新建圖層", "en" => "New Layer", "ja" => "新規レイヤー", "ko" => "새 레이어" },
                             ) => app.add_layer()
+                        }
+                        Tooltip(
+                            content: tr! {
+                                "zh-Hans" => "新建图层组",
+                                "zh-Hant" => "新建圖層群組",
+                                "en" => "New Layer Group",
+                                "ja" => "新規レイヤーグループ",
+                                "ko" => "새 레이어 그룹"
+                            },
+                            keys: app.keymap.mb_group_layers,
+                            detail: tr! {
+                                "zh-Hans" => "创建用于整理图层的文件夹分组；选中多个图层时按快捷键可直接编组。",
+                                "zh-Hant" => "建立用於整理圖層的資料夾群組；選取多個圖層時按快速鍵可直接編組。",
+                                "en" => "Create a folder group to organize layers, or press the shortcut to group selected layers.",
+                                "ja" => "レイヤーを整理するフォルダーグループを作成します。",
+                                "ko" => "레이어를 정리하는 폴더 그룹을 만듭니다."
+                            },
+                        ) {
+                            IconButton(
+                                id: layer_add_group_btn,
+                                icon: "assets/icons/folder.svg",
+                                font_size: 14,
+                                height: 24,
+                                prominence: plain,
+                                variant: sharp_tool,
+                                label: tr! { "zh-Hans" => "新建图层组", "zh-Hant" => "新建圖層群組", "en" => "New Group", "ja" => "新規グループ", "ko" => "새 그룹" },
+                            ) => app.add_layer_group()
                         }
                         Tooltip(
                             content: tr! {
@@ -2781,52 +2808,39 @@ pub fn layer_row_content(
     #[session] draft: StudioDraft,
 ) -> impl View {
     ui! {
-        if app.has_multi_layer_selection && layer.selected {
-            Stack(height: 44) {
-                layer_row_interactive(app: app, layer: layer)
-                ContextMenu {
-                    MenuItem(id: cm_dup_sel, label: tr! { "zh-Hans" => "复制所选图层", "zh-Hant" => "複製所選圖層", "en" => "Duplicate Selected Layers", "ja" => "選択レイヤーを複製", "ko" => "선택한 레이어 복제" }) => app.duplicate_selected_layers()
-                    MenuItem(id: cm_merge_sel, label: tr! { "zh-Hans" => "合并所选图层", "zh-Hant" => "合併所選圖層", "en" => "Merge Selected Layers", "ja" => "選択レイヤーを結合", "ko" => "선택한 레이어 병합" }, enabled: app.can_merge_selected_layers) => app.merge_selected_layers()
-                    Divider
-                    MenuItem(id: cm_show_sel, label: tr! { "zh-Hans" => "显示所选图层", "zh-Hant" => "顯示所選圖層", "en" => "Show Selected Layers", "ja" => "選択レイヤーを表示", "ko" => "선택한 레이어 표시" }) => app.set_selected_layers_visibility(true)
-                    MenuItem(id: cm_hide_sel, label: tr! { "zh-Hans" => "隐藏所选图层", "zh-Hant" => "隱藏所選圖層", "en" => "Hide Selected Layers", "ja" => "選択レイヤーを非表示", "ko" => "선택한 레이어 숨기기" }) => app.set_selected_layers_visibility(false)
-                    MenuItem(id: cm_lock_sel, label: tr! { "zh-Hans" => "锁定所选图层", "zh-Hant" => "鎖定所選圖層", "en" => "Lock Selected Layers", "ja" => "選択レイヤーをロック", "ko" => "선택한 레이어 잠금" }) => app.set_selected_layers_locked(true)
-                    MenuItem(id: cm_unlock_sel, label: tr! { "zh-Hans" => "解锁所选图层", "zh-Hant" => "解鎖所選圖層", "en" => "Unlock Selected Layers", "ja" => "選択レイヤーのロック解除", "ko" => "선택한 레이어 잠금 해제" }) => app.set_selected_layers_locked(false)
-                    MenuItem(id: cm_alpha_lock_sel, label: tr! { "zh-Hans" => "锁定透明像素", "zh-Hant" => "鎖定透明像素", "en" => "Alpha Lock Selected", "ja" => "透明ピクセルをロック", "ko" => "투명 픽셀 잠금" }, checked: app.active_layer_alpha_lock) => app.set_selected_layers_alpha_lock(!app.active_layer_alpha_lock)
-                    MenuItem(id: cm_clip_sel, label: tr! { "zh-Hans" => "剪贴蒙版", "zh-Hant" => "剪裁遮色片", "en" => "Clipping Mask Selected", "ja" => "クリッピング", "ko" => "클리핑 마스크" }, checked: app.active_layer_clipping_mask) => app.set_selected_layers_clipping_mask(!app.active_layer_clipping_mask)
-                    Divider
-                    MenuItem(id: cm_fill_sel, label: tr! { "zh-Hans" => "填充前景色", "zh-Hant" => "填滿前景色", "en" => "Fill Primary", "ja" => "描画色で塗る", "ko" => "전경색 채우기" }) => app.fill_selected_layers()
-                    MenuItem(id: cm_clear_sel, label: tr! { "zh-Hans" => "清空所选图层", "zh-Hant" => "清空所選圖層", "en" => "Clear Selected Layers", "ja" => "選択レイヤーを消去", "ko" => "선택한 레이어 지우기" }) => app.clear_selected_layers()
-                    Divider
-                    MenuItem(id: cm_sel_all_m, label: tr! { "zh-Hans" => "全选图层", "zh-Hant" => "全選圖層", "en" => "Select All Layers", "ja" => "すべてのレイヤーを選択", "ko" => "모든 레이어 선택" }, enabled: app.selected_layer_count < app.layer_count) => app.select_all_layers()
-                    MenuItem(id: cm_desel_m, label: tr! { "zh-Hans" => "取消多选", "zh-Hant" => "取消多選", "en" => "Deselect Multi-Selection", "ja" => "複数選択を解除", "ko" => "다중 선택 해제" }) => app.deselect_multi_layers()
-                    Divider
-                    MenuItem(id: cm_del_sel, label: tr! { "zh-Hans" => "删除所选图层", "zh-Hant" => "刪除所選圖層", "en" => "Delete Selected Layers", "ja" => "選択レイヤーを削除", "ko" => "선택한 레이어 삭제" }, enabled: app.can_delete_selected_layers, role: destructive) => app.delete_selected_layers()
-                }
-            }
-        } else {
-            Stack(height: 44) {
-                layer_row_interactive(app: app, layer: layer)
-                ContextMenu {
-                    MenuItem(id: cm_dup, label: tr! { "zh-Hans" => "复制图层", "zh-Hant" => "複製圖層", "en" => "Duplicate", "ja" => "複製", "ko" => "복제" }) => app.duplicate_layer(layer.id)
-                    MenuItem(id: cm_merge, label: tr! { "zh-Hans" => "向下合并", "zh-Hant" => "向下合併", "en" => "Merge Down", "ja" => "下に結合", "ko" => "아래로 병합" }) => app.merge_layer_down(layer.id)
-                    MenuItem(id: cm_edit_txt, label: tr! { "zh-Hans" => "编辑文本", "zh-Hant" => "編輯文字", "en" => "Edit Text", "ja" => "テキスト編集", "ko" => "텍스트 편집" }, enabled: layer.is_text) => app.edit_text_layer(layer.id)
-                    MenuItem(id: cm_rast, label: tr! { "zh-Hans" => "栅格化文本", "zh-Hant" => "柵格化文字", "en" => "Rasterize Text", "ja" => "ラスタライズ", "ko" => "래스터화" }, enabled: layer.is_text) => app.rasterize_text_layer(layer.id)
-                    MenuItem(id: cm_scene3d_persp, label: tr! { "zh-Hans" => "从 3D 生成透视尺", "zh-Hant" => "從 3D 產生透視尺", "en" => "Perspective Ruler from 3D", "ja" => "3Dからパース定規を作成", "ko" => "3D에서 투시 자 생성" }, enabled: layer.is_3d && !layer.scene3d_missing_asset) => app.scene3d_sync_perspective_guide()
-                    MenuItem(id: cm_scene3d_rast, label: tr! { "zh-Hans" => "栅格化 3D 图层", "zh-Hant" => "柵格化 3D 圖層", "en" => "Rasterize 3D Layer", "ja" => "3Dレイヤーをラスタライズ", "ko" => "3D 레이어 래스터화" }, enabled: layer.is_3d) => app.scene3d_rasterize_layer(layer.id)
-                    Divider
-                    MenuItem(id: cm_vis, label: tr! { "zh-Hans" => "显示图层", "zh-Hant" => "顯示圖層", "en" => "Visible", "ja" => "表示", "ko" => "표시" }, checked: layer.visible) => app.set_layer_visibility(layer.id, !layer.visible)
-                    MenuItem(id: cm_lock, label: tr! { "zh-Hans" => "锁定图层", "zh-Hant" => "鎖定圖層", "en" => "Lock Layer", "ja" => "レイヤーをロック", "ko" => "레이어 잠금" }, checked: layer.locked) => app.set_layer_locked(layer.id, !layer.locked)
-                    MenuItem(id: cm_alpha_lock, label: tr! { "zh-Hans" => "锁定透明像素", "zh-Hant" => "鎖定透明像素", "en" => "Alpha Lock", "ja" => "透明ピクセルをロック", "ko" => "투명 픽셀 잠금" }, checked: layer.alpha_lock) => app.set_layer_alpha_lock(layer.id, !layer.alpha_lock)
-                    MenuItem(id: cm_clip, label: tr! { "zh-Hans" => "剪贴蒙版", "zh-Hant" => "剪裁遮色片", "en" => "Clipping Mask", "ja" => "クリッピング", "ko" => "클리핑 마스크" }, checked: layer.clipping_mask) => app.set_layer_clipping_mask(layer.id, !layer.clipping_mask)
-                    Divider
-                    MenuItem(id: cm_fill, label: tr! { "zh-Hans" => "填充前景色", "zh-Hant" => "填滿前景色", "en" => "Fill Primary", "ja" => "描画色で塗る", "ko" => "전경색 채우기" }) => app.fill_layer(layer.id)
-                    MenuItem(id: cm_clear, label: tr! { "zh-Hans" => "清空图层", "zh-Hant" => "清空圖層", "en" => "Clear Layer", "ja" => "消去", "ko" => "지우기" }) => app.clear_layer(layer.id)
-                    Divider
-                    MenuItem(id: cm_sel_all, label: tr! { "zh-Hans" => "全选图层", "zh-Hant" => "全選圖層", "en" => "Select All Layers", "ja" => "すべてのレイヤーを選択", "ko" => "모든 레이어 선택" }, enabled: app.layer_count > 1) => app.select_all_layers()
-                    Divider
-                    MenuItem(id: cm_del, label: tr! { "zh-Hans" => "删除图层", "zh-Hant" => "刪除圖層", "en" => "Delete Layer", "ja" => "削除", "ko" => "삭제" }, role: destructive) => app.delete_layer(layer.id)
-                }
+        // Single stable Stack + unified ContextMenu so toggling multi-selection NEVER
+        // unmounts `NativeView(layer_surface)` or cancels an open gesture/context menu.
+        Stack(height: 44) {
+            layer_row_interactive(app: app, layer: layer)
+            ContextMenu {
+                MenuItem(id: cm_sel_add, label: tr! { "zh-Hans" => "选择", "zh-Hant" => "選擇", "en" => "Select", "ja" => "選択", "ko" => "선택" }, enabled: !layer.selected) => app.select_layer_add(layer.id)
+                MenuItem(id: cm_sel_first, label: tr! { "zh-Hans" => "选择为第一个", "zh-Hant" => "選擇為第一個", "en" => "Select as First", "ja" => "先頭として選択", "ko" => "첫 번째로 선택" }) => app.select_layer_as_first(layer.id)
+                MenuItem(id: cm_sel_last, label: tr! { "zh-Hans" => "选择为最后一个", "zh-Hant" => "選擇為最後一個", "en" => "Select as Last", "ja" => "末尾として選択", "ko" => "마지막으로 선택" }, enabled: app.layer_count > 1) => app.select_layer_as_last(layer.id)
+                MenuItem(id: cm_desel_one, label: tr! { "zh-Hans" => "取消选择", "zh-Hant" => "取消選擇", "en" => "Deselect", "ja" => "選択を解除", "ko" => "선택 해제" }, enabled: layer.selected && app.has_multi_layer_selection) => app.deselect_layer(layer.id)
+                MenuItem(id: cm_sel_all, label: tr! { "zh-Hans" => "全选图层", "zh-Hant" => "全選圖層", "en" => "Select All Layers", "ja" => "すべてのレイヤーを選択", "ko" => "모든 레이어 선택" }, enabled: app.selected_layer_count < app.layer_count) => app.select_all_layers()
+                MenuItem(id: cm_desel_all, label: tr! { "zh-Hans" => "取消多选", "zh-Hant" => "取消多選", "en" => "Clear Multi-Selection", "ja" => "複数選択を解除", "ko" => "다중 선택 해제" }, enabled: app.has_multi_layer_selection) => app.deselect_multi_layers()
+                Divider
+                MenuItem(id: cm_new_grp, label: tr! { "zh-Hans" => "新建图层组", "zh-Hant" => "新建圖層群組", "en" => "New Layer Group", "ja" => "新規レイヤーグループ", "ko" => "새 레이어 그룹" }) => app.add_layer_group()
+                MenuItem(id: cm_group, label: tr! { "zh-Hans" => "图层编组", "zh-Hant" => "圖層編組", "en" => "Group Layers", "ja" => "レイヤーをグループ化", "ko" => "레이어 그룹화" }) => app.context_group_layers(layer.id)
+                MenuItem(id: cm_ungroup, label: tr! { "zh-Hans" => "取消编组", "zh-Hant" => "取消編組", "en" => "Ungroup", "ja" => "グループを解除", "ko" => "그룹 해제" }, enabled: layer.is_group || layer.depth > 0 || app.can_ungroup_active_layer) => app.context_ungroup_layer(layer.id)
+                MenuItem(id: cm_move_out_grp, label: tr! { "zh-Hans" => "移出分组", "zh-Hant" => "移出群組", "en" => "Move Out of Group", "ja" => "グループから出す", "ko" => "그룹에서 꺼내기" }, enabled: layer.depth > 0) => app.move_layer_out_of_group(layer.id)
+                Divider
+                MenuItem(id: cm_dup, label: tr! { "zh-Hans" => "复制图层", "zh-Hant" => "複製圖層", "en" => "Duplicate", "ja" => "複製", "ko" => "복제" }) => app.context_duplicate_layer(layer.id)
+                MenuItem(id: cm_merge, label: tr! { "zh-Hans" => "合并图层", "zh-Hant" => "合併圖層", "en" => "Merge", "ja" => "結合", "ko" => "병합" }, enabled: app.can_merge_selected_layers || layer.is_group || app.layer_count > 1) => app.context_merge_layer(layer.id)
+                MenuItem(id: cm_edit_txt, label: tr! { "zh-Hans" => "编辑文本", "zh-Hant" => "編輯文字", "en" => "Edit Text", "ja" => "テキスト編集", "ko" => "텍스트 편집" }, enabled: layer.is_text) => app.edit_text_layer(layer.id)
+                MenuItem(id: cm_rast, label: tr! { "zh-Hans" => "栅格化文本", "zh-Hant" => "柵格化文字", "en" => "Rasterize Text", "ja" => "ラスタライズ", "ko" => "래스터화" }, enabled: layer.is_text) => app.rasterize_text_layer(layer.id)
+                MenuItem(id: cm_scene3d_persp, label: tr! { "zh-Hans" => "从 3D 生成透视尺", "zh-Hant" => "從 3D 產生透視尺", "en" => "Perspective Ruler from 3D", "ja" => "3Dからパース定規を作成", "ko" => "3D에서 투시 자 생성" }, enabled: layer.is_3d && !layer.scene3d_missing_asset) => app.scene3d_sync_perspective_guide()
+                MenuItem(id: cm_scene3d_rast, label: tr! { "zh-Hans" => "栅格化 3D 图层", "zh-Hant" => "柵格化 3D 圖層", "en" => "Rasterize 3D Layer", "ja" => "3Dレイヤーをラスタライズ", "ko" => "3D 레이어 래스터화" }, enabled: layer.is_3d) => app.scene3d_rasterize_layer(layer.id)
+                Divider
+                MenuItem(id: cm_vis, label: tr! { "zh-Hans" => "显示图层", "zh-Hant" => "顯示圖層", "en" => "Visible", "ja" => "表示", "ko" => "표시" }, checked: layer.visible) => app.context_set_layer_visibility(layer.id, !layer.visible)
+                MenuItem(id: cm_lock, label: tr! { "zh-Hans" => "锁定图层", "zh-Hant" => "鎖定圖層", "en" => "Lock Layer", "ja" => "レイヤーをロック", "ko" => "레이어 잠금" }, checked: layer.locked) => app.context_set_layer_locked(layer.id, !layer.locked)
+                MenuItem(id: cm_alpha_lock, label: tr! { "zh-Hans" => "锁定透明像素", "zh-Hant" => "鎖定透明像素", "en" => "Alpha Lock", "ja" => "透明ピクセルをロック", "ko" => "투명 픽셀 잠금" }, checked: layer.alpha_lock, enabled: !layer.is_group) => app.context_set_layer_alpha_lock(layer.id, !layer.alpha_lock)
+                MenuItem(id: cm_clip, label: tr! { "zh-Hans" => "剪贴蒙版", "zh-Hant" => "剪裁遮色片", "en" => "Clipping Mask", "ja" => "クリッピング", "ko" => "클리핑 마스크" }, checked: layer.clipping_mask) => app.context_set_layer_clipping_mask(layer.id, !layer.clipping_mask)
+                Divider
+                MenuItem(id: cm_fill, label: tr! { "zh-Hans" => "填充前景色", "zh-Hant" => "填滿前景色", "en" => "Fill Primary", "ja" => "描画色で塗る", "ko" => "전경색 채우기" }, enabled: !layer.is_group) => app.context_fill_layer(layer.id)
+                MenuItem(id: cm_clear, label: tr! { "zh-Hans" => "清空图层", "zh-Hant" => "清空圖層", "en" => "Clear Layer", "ja" => "消去", "ko" => "지우기" }, enabled: !layer.is_group) => app.context_clear_layer(layer.id)
+                Divider
+                MenuItem(id: cm_del, label: tr! { "zh-Hans" => "删除图层", "zh-Hant" => "刪除圖層", "en" => "Delete Layer", "ja" => "削除", "ko" => "삭제" }, enabled: app.can_delete_selected_layers || !layer.selected, role: destructive) => app.context_delete_layer(layer.id)
             }
         }
     }
@@ -2897,10 +2911,58 @@ pub fn layer_row_interactive(
                     }
                 }
             }
+            if layer.depth >= 1 {
+                Stack(width: 12, height: 44) {}
+            }
+            if layer.depth >= 2 {
+                Stack(width: 12, height: 44) {}
+            }
+            if layer.depth >= 3 {
+                Stack(width: 12, height: 44) {}
+            }
+            if layer.depth >= 4 {
+                Stack(width: 12, height: 44) {}
+            }
+            if layer.is_group {
+                Stack(width: 20, height: 44) {
+                    if layer.expanded {
+                        IconButton(
+                            id: layer_grp_collapse,
+                            icon: "chevron.down",
+                            font_size: 10,
+                            height: 22,
+                            prominence: plain,
+                            variant: sharp_tool,
+                            label: tr! { "zh-Hans" => "折叠组", "zh-Hant" => "收合群組", "en" => "Collapse Group", "ja" => "グループを折りたたむ", "ko" => "그룹 접기" },
+                        ) => app.toggle_layer_group_expanded(layer.id)
+                    } else {
+                        IconButton(
+                            id: layer_grp_expand,
+                            icon: "chevron.right",
+                            font_size: 10,
+                            height: 22,
+                            prominence: plain,
+                            variant: sharp_tool,
+                            label: tr! { "zh-Hans" => "展开组", "zh-Hant" => "展開群組", "en" => "Expand Group", "ja" => "グループを展開", "ko" => "그룹 펼치기" },
+                        ) => app.toggle_layer_group_expanded(layer.id)
+                    }
+                }
+            }
             Stack(height: 44) {
                 Row(gap: 6, padding_x: 4, height: 44, align: center) {
-                    Stack(width: 34, height: 26) {
-                        pixel_image_view(source: layer.thumbnail_url, checker: true, checker_cell: 4)
+                    if layer.is_group {
+                        Stack(width: 26, height: 26) {
+                            Label(
+                                title: layer.name,
+                                icon: "assets/icons/folder.svg",
+                                style: body,
+                                display: icon,
+                            )
+                        }
+                    } else {
+                        Stack(width: 34, height: 26) {
+                            pixel_image_view(source: layer.thumbnail_url, checker: true, checker_cell: 4)
+                        }
                     }
                     layer_row_body(layer: layer)
                 }

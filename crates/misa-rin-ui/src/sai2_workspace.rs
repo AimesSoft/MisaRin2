@@ -5,11 +5,12 @@
 //! - Left column 2 (`色轮 | 色板 | 参考 | 动作`) splits vertically via `sai2_studio_vsplit`:
 //!   - Upper scrollable pane: Color Wheel / Palettes -> Scheme B row (original overlapping
 //!     `fg_bg_transparent_swatch_cluster` paired with quick swatches & slider/palette controls) ->
-//!     unified 18-tool compact `tool_rail_cell` grid -> active tool options directly beneath tools.
+//!     unified compact `tool_rail_cell` grid -> active tool options directly beneath tools.
 //!   - Lower scrollable pane: original `brush_quick_panel` with independent vertical scrolling.
 
 use crate::AppWindows;
 use crate::actions_panel::*;
+use crate::enclose_fill::{enclose_options_docked, enclose_options_docked_props};
 use crate::panels::{
     brush_quick_panel, brush_quick_panel_props, color_palettes_and_recent_section,
     color_palettes_and_recent_section_props, color_quick_swatches_row,
@@ -436,7 +437,7 @@ pub fn sai2_tablet_left_dock(
 
 /// SAI2 studio column body:
 /// - Upper intrinsic-height stack: Color area (Wheel / bounded scrollable Palettes + Scheme B
-///   swatches/controls on left, FG/BG/Transparent cluster flush-right) -> unified 18-tool grid ->
+///   swatches/controls on left, FG/BG/Transparent cluster flush-right) -> unified grid ->
 ///   active tool options directly beneath tools (ZERO dead space below tool options).
 /// - Lower flexible pane: original `brush_quick_panel` in an independent `ScrollView` taking all
 ///   remaining vertical space (when `favorite_brushes_area` is enabled).
@@ -466,7 +467,7 @@ pub fn sai2_studio_body(
 /// 2. Scheme B row directly beneath: quick swatches + Sliders/Manage/Float aligned left in one column,
 ///    original `fg_bg_transparent_swatch_cluster` flush right
 /// 3. Optional expandable `color_sliders_panel`
-/// 4. Unified 18-tool compact `tool_rail_cell` grid
+/// 4. Unified compact `tool_rail_cell` grid
 /// 5. Active tool options directly beneath the tool grid
 #[component]
 pub fn sai2_studio_upper_content(
@@ -571,7 +572,7 @@ pub fn sai2_studio_upper_content(
 
             Divider
 
-            // Unified 18-tool compact grid reusing the original 32×32 `tool_rail_cell` controls
+            // Unified compact grid reusing the original 32×32 `tool_rail_cell` controls
             sai2_tool_grid(app: app)
 
             Divider
@@ -582,7 +583,7 @@ pub fn sai2_studio_upper_content(
     }
 }
 
-/// Unified 19-tool compact grid reusing `tool_rail_cell` in the exact same order as `left_tool_rail`.
+/// Unified compact grid reusing `tool_rail_cell` in the exact same order as `left_tool_rail`.
 #[component]
 pub fn sai2_tool_grid(app: misarin::Client) -> impl View {
     ui! {
@@ -601,6 +602,7 @@ pub fn sai2_tool_grid(app: misarin::Client) -> impl View {
                 tool_rail_cell(app: app, tool: CanvasTool::Eraser)
                 tool_rail_cell(app: app, tool: CanvasTool::IntersectEraser)
                 tool_rail_cell(app: app, tool: CanvasTool::Bucket)
+                tool_rail_cell(app: app, tool: CanvasTool::EncloseFill)
                 tool_rail_cell(app: app, tool: CanvasTool::Eyedropper)
                 tool_rail_cell(app: app, tool: CanvasTool::CurvePen)
                 tool_rail_cell(app: app, tool: CanvasTool::VectorPen)
@@ -666,6 +668,9 @@ pub fn docked_tool_options_panel(app: misarin::Client) -> impl View {
                 }
                 CanvasTool::Bucket => {
                     sai2_bucket_options_panel(app: app)
+                }
+                CanvasTool::EncloseFill => {
+                    enclose_options_docked(app: app)
                 }
                 CanvasTool::MagicWand => {
                     wand_options_inline(app: app)

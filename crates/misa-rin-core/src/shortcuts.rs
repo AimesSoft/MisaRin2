@@ -35,6 +35,7 @@ bindings! {
     tool_eraser, "e", ["橡皮擦", "橡皮擦", "Eraser", "消しゴム", "지우개"];
     tool_intersect_eraser, "shift+e", ["交叉线橡皮", "交叉線橡皮", "Intersect Eraser", "交差線消しゴム", "교차선 지우개"];
     tool_bucket, "g", ["油漆桶", "油漆桶", "Bucket", "塗りつぶし", "채우기"];
+    tool_enclose_fill, "shift+g", ["围住涂抹", "圍住塗抹", "Enclose and Fill", "囲って塗る", "에워싸고 칠하기"];
     tool_magic_wand, "w", ["魔棒", "魔棒", "Magic Wand", "自動選択", "자동 선택"];
     tool_eyedropper, "i", ["吸管", "吸管", "Eyedropper", "スポイト", "스포이드"];
     tool_selection, "m", ["选区", "選區", "Selection", "選択範囲", "선택 영역"];
@@ -65,6 +66,8 @@ bindings! {
     mb_dup_layer, "cmd+j", ["复制图层", "複製圖層", "Duplicate Layer", "レイヤー複製", "레이어 복제"];
     mb_merge_down, "cmd+e", ["合并图层", "合併圖層", "Merge Layers", "レイヤーを結合", "레이어 병합"];
     mb_del_layer, "cmd+delete", ["删除图层", "刪除圖層", "Delete Layer", "レイヤーを削除", "레이어 삭제"];
+    mb_group_layers, "cmd+g", ["图层编组", "圖層編組", "Group Layers", "レイヤーをグループ化", "레이어 그룹화"];
+    mb_ungroup_layers, "cmd+shift+g", ["取消图层编组", "取消圖層編組", "Ungroup Layers", "グループを解除", "레이어 그룹 해제"];
     mb_select_all_layers, "cmd+alt+a", ["全选图层", "全選圖層", "Select All Layers", "すべてのレイヤーを選択", "모든 레이어 선택"];
     mb_deselect_layers, "cmd+alt+shift+d", ["取消多选图层", "取消多選圖層", "Deselect Layers", "レイヤー複数選択を解除", "레이어 다중 선택 해제"];
     mb_layer_select_up, "alt+]", ["选择上一图层", "選取上一圖層", "Select Layer Above", "上のレイヤーを選択", "위 레이어 선택"];
@@ -506,7 +509,7 @@ mod tests {
 
     #[test]
     fn all_four_shortcut_presets_are_valid_conflict_free_and_respect_reserved_keys() {
-        assert_eq!(COMMANDS.len(), 55, "expected 55 shortcut commands");
+        assert_eq!(COMMANDS.len(), 58, "expected 58 shortcut commands");
 
         for preset in ALL_PRESETS {
             let profile = ShortcutProfile {

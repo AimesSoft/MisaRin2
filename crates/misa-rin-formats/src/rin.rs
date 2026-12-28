@@ -73,7 +73,7 @@ impl CanvasCreationLogic {
     }
 }
 
-/// 27 种图层混合模式（枚举索引 0..=26 与 `.rin` 字节序号完全一致）。
+/// 28 种图层混合模式（枚举索引 0..=26 为传统 27 种混合模式，27 为图层组默认「穿透」模式）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[repr(u8)]
 pub enum CanvasLayerBlendMode {
@@ -105,10 +105,11 @@ pub enum CanvasLayerBlendMode {
     Saturation = 24,
     Color = 25,
     Luminosity = 26,
+    PassThrough = 27,
 }
 
 impl CanvasLayerBlendMode {
-    pub const ALL: [Self; 27] = [
+    pub const ALL: [Self; 28] = [
         Self::Normal,
         Self::Multiply,
         Self::Dissolve,
@@ -136,6 +137,7 @@ impl CanvasLayerBlendMode {
         Self::Saturation,
         Self::Color,
         Self::Luminosity,
+        Self::PassThrough,
     ];
 
     pub fn from_u8(raw: u8) -> Self {
@@ -176,6 +178,7 @@ impl CanvasLayerBlendMode {
             Self::Saturation => "sat ",
             Self::Color => "colr",
             Self::Luminosity => "lum ",
+            Self::PassThrough => "pass",
         }
     }
 
@@ -243,6 +246,7 @@ impl CanvasLayerBlendMode {
             Self::Saturation => "Saturation",
             Self::Color => "Color",
             Self::Luminosity => "Luminosity",
+            Self::PassThrough => "PassThrough",
         }
     }
 
@@ -285,6 +289,7 @@ impl CanvasLayerBlendMode {
             }
             "color" | "colorhsy" | "colorhsv" | "colorhsl" => Some(Self::Color),
             "luminosity" | "luminize" | "value" | "lightness" => Some(Self::Luminosity),
+            "passthrough" | "pass" => Some(Self::PassThrough),
             _ => None,
         }
     }
@@ -555,7 +560,7 @@ pub struct CanvasScene3dData {
     pub embedded_attachments: Vec<(String, Vec<u8>)>,
 }
 
-/// 单图层持久化数据（RGBA8888 位图、纯色填充、文本层、3D 场景层、偏移量、混合属性）。
+/// 单图层持久化数据（RGBA8888 位图、纯色填充、文本层、3D 场景层、图层分组、偏移量、混合属性）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CanvasLayerData {
     pub id: String,
@@ -578,6 +583,12 @@ pub struct CanvasLayerData {
     pub text: Option<CanvasTextData>,
     #[serde(default)]
     pub scene_3d: Option<CanvasScene3dData>,
+    #[serde(default)]
+    pub is_group: bool,
+    #[serde(default)]
+    pub parent_id: Option<String>,
+    #[serde(default = "default_true")]
+    pub expanded: bool,
 }
 
 impl CanvasLayerData {
@@ -599,6 +610,33 @@ impl CanvasLayerData {
             bitmap_top: None,
             text: None,
             scene_3d: None,
+            is_group: false,
+            parent_id: None,
+            expanded: true,
+        }
+    }
+
+    pub fn new_group(id: impl Into<String>, name: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            visible: true,
+            opacity: 1.0,
+            locked: false,
+            alpha_lock: false,
+            clipping_mask: false,
+            blend_mode: CanvasLayerBlendMode::PassThrough,
+            fill_color: None,
+            bitmap: None,
+            bitmap_width: None,
+            bitmap_height: None,
+            bitmap_left: None,
+            bitmap_top: None,
+            text: None,
+            scene_3d: None,
+            is_group: true,
+            parent_id: None,
+            expanded: true,
         }
     }
 
@@ -741,6 +779,15 @@ pub fn encode(document: &ProjectDocument) -> Result<Vec<u8>> {
         write_scene_3d_chunk(&mut writer, &document.layers)?;
     }
 
+    // 通用尾部 TLV 扩展块：仅当存在图层分组或层级元数据时写出 `LGRP`
+    if document
+        .layers
+        .iter()
+        .any(|l| l.is_group || l.parent_id.is_some() || !l.expanded)
+    {
+        write_layer_groups_chunk(&mut writer, &document.layers)?;
+    }
+
     // 通用尾部 TLV 扩展块：仅当显式内嵌了作画过程录像时写出 `TLAP`
     if let Some(bundle) = &document.timelapse_bundle {
         let payload = bundle.encode_tlv_payload();
@@ -840,6 +887,9 @@ pub fn decode(bytes: &[u8], path: Option<String>) -> Result<ProjectDocument> {
             bitmap_top: if has_bmp { Some(bitmap_top) } else { None },
             text,
             scene_3d: None,
+            is_group: false,
+            parent_id: None,
+            expanded: true,
         });
     }
 
@@ -876,6 +926,9 @@ pub fn decode(bytes: &[u8], path: Option<String>) -> Result<ProjectDocument> {
         match tag {
             b"SC3D" => {
                 read_scene_3d_chunk(payload, &mut layers)?;
+            }
+            b"LGRP" => {
+                read_layer_groups_chunk(payload, &mut layers)?;
             }
             b"TLAP" => {
                 if let Ok(bundle) =
@@ -1497,6 +1550,69 @@ fn read_scene_3d_chunk(payload: &[u8], layers: &mut [CanvasLayerData]) -> Result
         let scene = read_scene_3d_data(&mut reader, sub_version)?;
         if let Some(layer) = layers.get_mut(layer_index) {
             layer.scene_3d = Some(scene);
+        }
+    }
+    Ok(())
+}
+
+const LAYER_GROUPS_CHUNK_TAG: &[u8; 4] = b"LGRP";
+const LAYER_GROUPS_CHUNK_VERSION: u16 = 1;
+
+fn write_layer_groups_chunk(writer: &mut BigEndianWriter, layers: &[CanvasLayerData]) -> Result<()> {
+    let count = u32::try_from(layers.len())
+        .map_err(|_| FormatError::InvalidData("图层数量超出 u32 范围".into()))?;
+    let mut payload_writer = BigEndianWriter::new();
+    payload_writer.write_u16(LAYER_GROUPS_CHUNK_VERSION);
+    payload_writer.write_u32(count);
+    for layer in layers {
+        let mut flags: u8 = 0;
+        if layer.is_group {
+            flags |= 0x01;
+        }
+        if layer.expanded {
+            flags |= 0x02;
+        }
+        if layer.parent_id.is_some() {
+            flags |= 0x04;
+        }
+        payload_writer.write_u8(flags);
+        if let Some(ref parent_id) = layer.parent_id {
+            payload_writer.write_string(parent_id)?;
+        }
+    }
+    let payload = payload_writer.into_bytes();
+    let payload_len = u32::try_from(payload.len())
+        .map_err(|_| FormatError::InvalidData("图层分组扩展块长度超出 u32 范围".into()))?;
+    writer.write_bytes(LAYER_GROUPS_CHUNK_TAG);
+    writer.write_u32(payload_len);
+    writer.write_bytes(&payload);
+    Ok(())
+}
+
+fn read_layer_groups_chunk(payload: &[u8], layers: &mut [CanvasLayerData]) -> Result<()> {
+    let mut reader = BigEndianReader::new(payload);
+    let sub_version = reader.read_u16()?;
+    if !(1..=LAYER_GROUPS_CHUNK_VERSION).contains(&sub_version) {
+        return Err(FormatError::Unsupported(format!(
+            "不支持的图层分组扩展块版本：{sub_version}"
+        )));
+    }
+    let count = reader.read_u32()? as usize;
+    for idx in 0..count {
+        let flags = reader.read_u8()?;
+        let is_group = (flags & 0x01) != 0;
+        let expanded = (flags & 0x02) != 0;
+        let has_parent = (flags & 0x04) != 0;
+        let parent_id = if has_parent {
+            let pid = reader.read_string()?;
+            if pid.is_empty() { None } else { Some(pid) }
+        } else {
+            None
+        };
+        if let Some(layer) = layers.get_mut(idx) {
+            layer.is_group = is_group;
+            layer.expanded = expanded;
+            layer.parent_id = parent_id;
         }
     }
     Ok(())

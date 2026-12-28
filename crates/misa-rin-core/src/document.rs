@@ -25,6 +25,7 @@ pub(crate) fn alloc_pixel_gen() -> u64 {
 use rayon::prelude::*;
 
 const COMPOSITE_PARALLEL_PIXEL_THRESHOLD: usize = 32_768;
+pub(crate) const DEFAULT_MORPHOLOGY_RADIUS_PX: f64 = 0.10;
 
 // A frame waits synchronously for these rows. A brush preview often crosses
 // 32K pixels mid-stroke, where waking Rayon workers can cost more than the
@@ -90,6 +91,7 @@ use crate::scene3d_layer::{
 use crate::vector_pen::VectorPenState;
 
 pub(crate) mod color_range;
+mod enclose_fill;
 mod selection_brush;
 mod selection_display;
 use selection_brush::{BrushSurface, SelectionBrush};
@@ -166,7 +168,13 @@ pub struct LiveLayer {
     pub alpha_lock: bool,
     pub clipping_mask: bool,
     pub blend_mode: BlendMode,
-    /// Copy-on-write full-canvas ARGB8888 (`0xAARRGGBB`), length = `width * height`.
+    /// True when this node is a layer group (folder) rather than a pixel layer.
+    pub is_group: bool,
+    /// Optional parent group layer ID (`None` means root level).
+    pub parent_id: Option<String>,
+    /// UI expand/collapse state for layer groups (always `true` for leaf layers).
+    pub expanded: bool,
+    /// Copy-on-write full-canvas ARGB8888 (`0xAARRGGBB`), length = `width * height` (empty for group layers).
     pub pixels: Arc<Vec<u32>>,
     /// Optional non-destructive pixel buffer retained across `LayerAdjust` moves when crop-outside is off.
     pub overflow: Option<LayerOverflowBuffer>,
@@ -201,6 +209,9 @@ impl LiveLayer {
             alpha_lock: false,
             clipping_mask: false,
             blend_mode: BlendMode::Normal,
+            is_group: false,
+            parent_id: None,
+            expanded: true,
             pixels: Arc::new(vec![0u32; (width as usize) * (height as usize)]),
             overflow: None,
             text: None,
@@ -209,6 +220,33 @@ impl LiveLayer {
             vector_strokes: None,
             thumbnail_url: mem_images::blank_placeholder(),
             thumb_dirty: true,
+            content_bbox: None,
+            content_bbox_dirty: false,
+            pixel_gen: alloc_pixel_gen(),
+        }
+    }
+
+    pub fn new_group(name: impl Into<String>) -> Self {
+        Self {
+            id: generate_layer_id(),
+            name: name.into(),
+            visible: true,
+            opacity: 1.0,
+            locked: false,
+            alpha_lock: false,
+            clipping_mask: false,
+            blend_mode: BlendMode::PassThrough,
+            is_group: true,
+            parent_id: None,
+            expanded: true,
+            pixels: Arc::new(Vec::new()),
+            overflow: None,
+            text: None,
+            text_box_size: None,
+            scene_3d: None,
+            vector_strokes: None,
+            thumbnail_url: mem_images::blank_placeholder(),
+            thumb_dirty: false,
             content_bbox: None,
             content_bbox_dirty: false,
             pixel_gen: alloc_pixel_gen(),
@@ -1109,6 +1147,9 @@ pub struct LayerHistoryData {
     pub alpha_lock: bool,
     pub clipping_mask: bool,
     pub blend_mode: BlendMode,
+    pub is_group: bool,
+    pub parent_id: Option<String>,
+    pub expanded: bool,
     pub pixels: Arc<Vec<u32>>,
     pub overflow: Option<LayerOverflowBuffer>,
     pub text: Option<RinTextData>,
@@ -1640,6 +1681,7 @@ impl LiveDocument {
         locale_tag: &str,
     ) -> Self {
         let mut doc = Self::blank_document(title, width, height, background_color, locale_tag);
+        doc.normalize_layer_hierarchy();
         doc.refresh_thumbnails();
         doc
     }
@@ -1802,6 +1844,9 @@ impl LiveDocument {
                 }
                 Box::new(s3d)
             });
+            let is_group = layer_data.is_group;
+            let parent_id = layer_data.parent_id;
+            let expanded = layer_data.expanded;
             layers.push(LiveLayer {
                 id: if layer_data.id.is_empty() {
                     generate_layer_id()
@@ -1815,16 +1860,23 @@ impl LiveDocument {
                 alpha_lock: layer_data.alpha_lock,
                 clipping_mask: layer_data.clipping_mask,
                 blend_mode: blend_from_rin(layer_data.blend_mode),
-                pixels: Arc::new(pixels),
+                is_group,
+                parent_id,
+                expanded,
+                pixels: if is_group {
+                    Arc::new(Vec::new())
+                } else {
+                    Arc::new(pixels)
+                },
                 overflow: None,
-                text: layer_data.text,
+                text: if is_group { None } else { layer_data.text },
                 text_box_size: None,
-                scene_3d,
+                scene_3d: if is_group { None } else { scene_3d },
                 vector_strokes: None,
                 thumbnail_url: mem_images::blank_placeholder(),
-                thumb_dirty: true,
-                content_bbox,
-                content_bbox_dirty,
+                thumb_dirty: !is_group,
+                content_bbox: if is_group { None } else { content_bbox },
+                content_bbox_dirty: if is_group { false } else { content_bbox_dirty },
                 pixel_gen: alloc_pixel_gen(),
             });
         }
@@ -1928,6 +1980,7 @@ impl LiveDocument {
             overlay_revision: 1,
             revision: 1,
         };
+        doc.normalize_layer_hierarchy();
         doc.refresh_thumbnails();
         doc
     }
@@ -1965,13 +2018,20 @@ impl LiveDocument {
                 clipping_mask: l.clipping_mask,
                 blend_mode: blend_to_rin(l.blend_mode.clone()),
                 fill_color: None,
-                bitmap: Some(argb_to_rgba(&l.pixels)),
-                bitmap_width: Some(self.width),
-                bitmap_height: Some(self.height),
-                bitmap_left: Some(0),
-                bitmap_top: Some(0),
+                bitmap: if l.is_group {
+                    None
+                } else {
+                    Some(argb_to_rgba(&l.pixels))
+                },
+                bitmap_width: if l.is_group { None } else { Some(self.width) },
+                bitmap_height: if l.is_group { None } else { Some(self.height) },
+                bitmap_left: if l.is_group { None } else { Some(0) },
+                bitmap_top: if l.is_group { None } else { Some(0) },
                 text: l.text.clone(),
                 scene_3d: l.scene_3d.as_ref().map(|s| s.to_rin_data()),
+                is_group: l.is_group,
+                parent_id: l.parent_id.clone(),
+                expanded: l.expanded,
             })
             .collect();
 
@@ -2301,6 +2361,9 @@ impl LiveDocument {
                     alpha_lock: l.alpha_lock,
                     clipping_mask: l.clipping_mask,
                     blend_mode: l.blend_mode.clone(),
+                    is_group: l.is_group,
+                    parent_id: l.parent_id.clone(),
+                    expanded: l.expanded,
                     pixels: match &self.shared_brush {
                         Some(s) if s.painted && s.layer_id == l.id => {
                             let mut pixels = s.source.to_vec();
@@ -4209,6 +4272,9 @@ impl LiveDocument {
                 alpha_lock: l.alpha_lock,
                 clipping_mask: l.clipping_mask,
                 blend_mode: l.blend_mode.clone(),
+                is_group: l.is_group,
+                parent_id: l.parent_id,
+                expanded: l.expanded,
                 pixels: l.pixels,
                 overflow: l.overflow,
                 text: l.text,
@@ -4216,15 +4282,16 @@ impl LiveDocument {
                 scene_3d: l.scene_3d,
                 vector_strokes: l.vector_strokes,
                 thumbnail_url: mem_images::blank_placeholder(),
-                thumb_dirty: true,
+                thumb_dirty: !l.is_group,
                 content_bbox: None,
-                content_bbox_dirty: true,
+                content_bbox_dirty: !l.is_group,
                 pixel_gen: alloc_pixel_gen(),
             })
             .collect();
         self.selected_layer_id = snap.selected_layer_id;
         self.selected_layer_ids = snap.selected_layer_ids;
         self.layer_selection_anchor_id = snap.layer_selection_anchor_id;
+        self.normalize_layer_hierarchy();
         self.normalize_layer_selection();
         self.selection_mask = snap.selection_mask;
         self.perspective = sanitize_perspective_guide(&snap.perspective);
@@ -4579,9 +4646,141 @@ impl LiveDocument {
         )
     }
 
+    fn prepared_visible_nodes_from<'a>(
+        layers: &'a [LiveLayer],
+        selected_layer_id: &str,
+        active_text_preview: &'a Option<ActiveTextPreview>,
+        layer_adjust_preview: &'a Option<LayerAdjustPreview>,
+        width: u32,
+        height: u32,
+        shared: Option<&'a SharedBrush>,
+    ) -> Vec<PreparedNode<'a>> {
+        let new_text_preview = active_text_preview
+            .as_ref()
+            .filter(|tp| tp.editing_layer_id.is_none());
+        let mut inserted_new_text = false;
+
+        fn build_children<'a>(
+            layers: &'a [LiveLayer],
+            parent_id: Option<&str>,
+            selected_layer_id: &str,
+            active_text_preview: &'a Option<ActiveTextPreview>,
+            new_text_preview: Option<&'a ActiveTextPreview>,
+            inserted_new_text: &mut bool,
+            layer_adjust_preview: &'a Option<LayerAdjustPreview>,
+            width: u32,
+            height: u32,
+            shared: Option<&'a SharedBrush>,
+        ) -> Vec<PreparedNode<'a>> {
+            let mut out = Vec::new();
+            for l in layers {
+                if l.parent_id.as_deref() != parent_id {
+                    continue;
+                }
+                if l.visible {
+                    if l.is_group {
+                        let children = build_children(
+                            layers,
+                            Some(l.id.as_str()),
+                            selected_layer_id,
+                            active_text_preview,
+                            new_text_preview,
+                            inserted_new_text,
+                            layer_adjust_preview,
+                            width,
+                            height,
+                            shared,
+                        );
+                        let blend_mode = blend_to_rin(l.blend_mode.clone());
+                        out.push(PreparedNode::Group {
+                            opacity_u8: (l.opacity.clamp(0.0, 1.0) * 255.0).round() as u32,
+                            clipping_mask: l.clipping_mask,
+                            pass_through: blend_mode == CanvasLayerBlendMode::PassThrough,
+                            blend_mode: if blend_mode == CanvasLayerBlendMode::PassThrough {
+                                CanvasLayerBlendMode::Normal
+                            } else {
+                                blend_mode
+                            },
+                            children,
+                        });
+                    } else {
+                        out.push(PreparedNode::Leaf(LiveDocument::build_prepared_layer(
+                            active_text_preview,
+                            layer_adjust_preview,
+                            width,
+                            height,
+                            l,
+                            shared,
+                        )));
+                    }
+                }
+                if !*inserted_new_text && l.id == selected_layer_id {
+                    if let Some(tp) = new_text_preview {
+                        out.push(PreparedNode::Leaf(PreparedLayer {
+                            opacity_u8: 255,
+                            clipping_mask: false,
+                            blend_mode: CanvasLayerBlendMode::Normal,
+                            source: LayerPixelSource::TextBitmap {
+                                bitmap: &tp.bitmap,
+                                left: tp.bitmap.left + tp.drag_dx,
+                                top: tp.bitmap.top + tp.drag_dy,
+                            },
+                        }));
+                        *inserted_new_text = true;
+                    }
+                }
+            }
+            out
+        }
+
+        let mut roots = build_children(
+            layers,
+            None,
+            selected_layer_id,
+            active_text_preview,
+            new_text_preview,
+            &mut inserted_new_text,
+            layer_adjust_preview,
+            width,
+            height,
+            shared,
+        );
+        if !inserted_new_text {
+            if let Some(tp) = new_text_preview {
+                roots.push(PreparedNode::Leaf(PreparedLayer {
+                    opacity_u8: 255,
+                    clipping_mask: false,
+                    blend_mode: CanvasLayerBlendMode::Normal,
+                    source: LayerPixelSource::TextBitmap {
+                        bitmap: &tp.bitmap,
+                        left: tp.bitmap.left + tp.drag_dx,
+                        top: tp.bitmap.top + tp.drag_dy,
+                    },
+                }));
+            }
+        }
+        roots
+    }
+
+    fn prepared_visible_nodes(&self) -> Vec<PreparedNode<'_>> {
+        Self::prepared_visible_nodes_from(
+            &self.layers,
+            &self.selected_layer_id,
+            &self.active_text_preview,
+            &self.layer_adjust_preview,
+            self.width,
+            self.height,
+            self.shared_brush.as_ref(),
+        )
+    }
+
     /// Ensure the `Below / Active / Above` three-tier composite cache is valid for `selected_layer_id`.
     /// Returns the index of `selected_layer_id` if the tier cache is ready to use.
     fn ensure_tier_cache(&mut self) -> Option<usize> {
+        if self.has_groups() {
+            self.tier_cache.valid = false;
+            return None;
+        }
         let active_idx = self.selected_layer_index()?;
         let w = self.width as usize;
         let h = self.height as usize;
@@ -4793,11 +4992,21 @@ impl LiveDocument {
 
     fn composite_argb_region(&self, x0: usize, y0: usize, x1: usize, y1: usize) -> Vec<u32> {
         let mut composite = Vec::with_capacity((x1 - x0) * (y1 - y0));
-        let prepared = self.prepared_visible_layers();
-        for y in y0..y1 {
-            for x in x0..x1 {
-                let idx = y * self.width as usize + x;
-                composite.push(composite_pixel_argb(&prepared, x as i32, y as i32, idx));
+        if self.has_groups() {
+            let nodes = self.prepared_visible_nodes();
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let idx = y * self.width as usize + x;
+                    composite.push(composite_nodes_pixel_argb(&nodes, x as i32, y as i32, idx));
+                }
+            }
+        } else {
+            let prepared = self.prepared_visible_layers();
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let idx = y * self.width as usize + x;
+                    composite.push(composite_pixel_argb(&prepared, x as i32, y as i32, idx));
+                }
             }
         }
         composite
@@ -5118,6 +5327,69 @@ impl LiveDocument {
                     {
                         run_row(y0 + ry, rr, br);
                     }
+                }
+            } else if self.has_groups() {
+                let nodes = Self::prepared_visible_nodes_from(
+                    &self.layers,
+                    &self.selected_layer_id,
+                    &self.active_text_preview,
+                    &self.layer_adjust_preview,
+                    self.width,
+                    self.height,
+                    self.shared_brush.as_ref(),
+                );
+                let rgba_slice = &mut self.composite_cache_rgba[y0 * row_stride..y1 * row_stride];
+                let bgra_slice =
+                    &mut self.composite_cache_bgra_premul[y0 * row_stride..y1 * row_stride];
+                let run_row = |y: usize, rgba_row: &mut [u8], bgra_row: &mut [u8]| {
+                    let row_start = y * w;
+                    let yi = y as i32;
+                    for x in x0..x1 {
+                        let idx = row_start + x;
+                        let px = composite_nodes_pixel_argb(&nodes, x as i32, yi, idx);
+                        let off = x * 4;
+                        write_rgba_and_bgra_premul(
+                            &mut rgba_row[off..off + 4],
+                            &mut bgra_row[off..off + 4],
+                            px,
+                        );
+                    }
+                };
+
+                #[cfg(not(target_family = "wasm"))]
+                if use_parallel {
+                    let stripe_rows = 16usize;
+                    let stripe_bytes = row_stride * stripe_rows;
+                    rgba_slice
+                        .par_chunks_mut(stripe_bytes)
+                        .zip(bgra_slice.par_chunks_mut(stripe_bytes))
+                        .enumerate()
+                        .for_each(|(si, (rc, bc))| {
+                            let y_start = y0 + si * stripe_rows;
+                            for (ry, (rr, br)) in rc
+                                .chunks_exact_mut(row_stride)
+                                .zip(bc.chunks_exact_mut(row_stride))
+                                .enumerate()
+                            {
+                                run_row(y_start + ry, rr, br);
+                            }
+                        });
+                } else {
+                    for (ry, (rr, br)) in rgba_slice
+                        .chunks_exact_mut(row_stride)
+                        .zip(bgra_slice.chunks_exact_mut(row_stride))
+                        .enumerate()
+                    {
+                        run_row(y0 + ry, rr, br);
+                    }
+                }
+                #[cfg(target_family = "wasm")]
+                for (ry, (rr, br)) in rgba_slice
+                    .chunks_exact_mut(row_stride)
+                    .zip(bgra_slice.chunks_exact_mut(row_stride))
+                    .enumerate()
+                {
+                    run_row(y0 + ry, rr, br);
                 }
             } else {
                 let prepared = Self::prepared_visible_layers_from(
@@ -5571,6 +5843,10 @@ impl LiveDocument {
         let Some(layer) = self.layers.get_mut(idx) else {
             return;
         };
+        if layer.is_group {
+            layer.thumb_dirty = false;
+            return;
+        }
         let (raw_w, raw_h, raw_rgba) =
             sample_argb_raw_nearest(&layer.pixels, self.width, self.height, LAYER_THUMB_MAX_SIDE);
         let (fb_w, fb_h, fb_rgba) = render_fallback_thumbnail_from_raw(
@@ -5597,6 +5873,10 @@ impl LiveDocument {
         let h = self.height;
         let doc_id = self.id.clone();
         for layer in &mut self.layers {
+            if layer.is_group {
+                layer.thumb_dirty = false;
+                continue;
+            }
             if layer.thumb_dirty {
                 let (raw_w, raw_h, raw_rgba) =
                     sample_argb_raw_nearest(&layer.pixels, w, h, LAYER_THUMB_MAX_SIDE);
@@ -5644,9 +5924,14 @@ impl LiveDocument {
         if x < 0 || y < 0 || x >= self.width as i32 || y >= self.height as i32 {
             return None;
         }
-        let prepared = self.prepared_visible_layers();
         let idx = (y as usize) * (self.width as usize) + (x as usize);
-        Some(composite_pixel_argb(&prepared, x, y, idx))
+        if self.has_groups() {
+            let nodes = self.prepared_visible_nodes();
+            Some(composite_nodes_pixel_argb(&nodes, x, y, idx))
+        } else {
+            let prepared = self.prepared_visible_layers();
+            Some(composite_pixel_argb(&prepared, x, y, idx))
+        }
     }
 
     /// Sample the raw, unblended pixel color (`0xFFRRGGBB`, or `0` if transparent / out of bounds)
@@ -5680,7 +5965,7 @@ impl LiveDocument {
         let selected_idx = self.selected_layer_index();
         if let Some(active_idx) = selected_idx {
             if let Some(layer) = self.layers.get(active_idx) {
-                if layer.visible {
+                if !layer.is_group && self.is_effective_visible(active_idx) {
                     let prepared = Self::build_prepared_layer(
                         &self.active_text_preview,
                         &self.layer_adjust_preview,
@@ -5697,7 +5982,7 @@ impl LiveDocument {
             }
         }
         for (i, layer) in self.layers.iter().enumerate().rev() {
-            if Some(i) == selected_idx || !layer.visible {
+            if Some(i) == selected_idx || layer.is_group || !self.is_effective_visible(i) {
                 continue;
             }
             let prepared = Self::build_prepared_layer(
@@ -8435,38 +8720,16 @@ impl LiveDocument {
         }
         let y0 = (min_y.floor() as i32).clamp(0, h as i32 - 1) as usize;
         let y1 = (max_y.ceil() as i32).clamp(0, h as i32 - 1) as usize;
-        let n = points.len();
-        let mut intersections = Vec::with_capacity(n);
         let mut any = false;
-
-        for y in y0..=y1 {
-            let sy = y as f64 + 0.5;
-            intersections.clear();
-            for i in 0..n {
-                let a = points[i];
-                let b = points[(i + 1) % n];
-                if (a.y <= sy && b.y > sy) || (b.y <= sy && a.y > sy) {
-                    let t = (sy - a.y) / (b.y - a.y);
-                    intersections.push(a.x + t * (b.x - a.x));
-                }
-            }
-            if intersections.len() < 2 {
-                continue;
-            }
-            intersections.sort_by(|a, b| a.total_cmp(b));
-            for pair in intersections.chunks_exact(2) {
-                let x_start = pair[0].floor().max(0.0) as i32;
-                let x_end = pair[1].ceil().min(w as f64 - 1.0) as i32;
-                if x_start > x_end {
-                    continue;
-                }
+        polygon_spans(points, y0..=y1, |y, a, b| {
+            let x_start = a.floor().max(0.0) as i32;
+            let x_end = b.ceil().min(w as f64 - 1.0) as i32;
+            if x_start <= x_end {
                 let row = y * w;
-                for x in (x_start as usize)..=(x_end as usize) {
-                    mask[row + x] = 255;
-                    any = true;
-                }
+                mask[row + x_start as usize..=row + x_end as usize].fill(255);
+                any = true;
             }
-        }
+        });
 
         if any || additive {
             self.set_selection_mask_owned(Some(mask));
@@ -8537,8 +8800,8 @@ impl LiveDocument {
             active: true,
             kind,
             edge_softening_level: 1,
-            line_narrow_px: 1,
-            fill_expand_px: 1,
+            line_narrow_px: DEFAULT_MORPHOLOGY_RADIUS_PX,
+            fill_expand_px: DEFAULT_MORPHOLOGY_RADIUS_PX,
             gaussian_blur_radius: 4.0,
             leak_removal_px: 2,
             hue: 0.0,
@@ -9095,6 +9358,9 @@ impl LiveDocument {
         let new_w = old_h;
         let new_h = old_w;
         for layer in &mut self.layers {
+            if layer.is_group {
+                continue;
+            }
             let mut next = vec![0u32; new_w * new_h];
             for y in 0..old_h {
                 for x in 0..old_w {
@@ -9132,6 +9398,9 @@ impl LiveDocument {
         }
         self.push_undo(history_limit);
         for layer in &mut self.layers {
+            if layer.is_group {
+                continue;
+            }
             layer.pixels_mut().reverse();
             layer.overflow = None;
             layer.thumb_dirty = true;
@@ -9158,6 +9427,9 @@ impl LiveDocument {
         let w = self.width as usize;
         let h = self.height as usize;
         for layer in &mut self.layers {
+            if layer.is_group {
+                continue;
+            }
             let pixels = layer.pixels_mut();
             for y in 0..h {
                 pixels[y * w..(y + 1) * w].reverse();
@@ -9190,6 +9462,9 @@ impl LiveDocument {
         let w = self.width as usize;
         let h = self.height as usize;
         for layer in &mut self.layers {
+            if layer.is_group {
+                continue;
+            }
             let mut next = vec![0u32; w * h];
             for y in 0..h {
                 let src_row = (h - 1 - y) * w;
@@ -9237,6 +9512,9 @@ impl LiveDocument {
             ResampleMode::Bilinear => ResampleFilter::Bilinear,
         };
         for layer in &mut self.layers {
+            if layer.is_group {
+                continue;
+            }
             let rgba = argb_to_rgba(&layer.pixels);
             let resized = resize_rgba(&rgba, self.width, self.height, nw, nh, filter)
                 .map_err(|e| e.to_string())?;
@@ -9296,6 +9574,9 @@ impl LiveDocument {
         };
 
         for layer in &mut self.layers {
+            if layer.is_group {
+                continue;
+            }
             let mut next = vec![0u32; (nw as usize) * (nh as usize)];
             for y in 0..oh {
                 let ny = y + dy;
@@ -9339,16 +9620,20 @@ impl LiveDocument {
         layer_ids: &[String],
         crop_outside: bool,
     ) -> bool {
+        let expanded_ids = self.expand_selection_to_leaf_layer_ids(layer_ids);
         let mut valid_ids = Vec::new();
         let mut union_bounds: Option<(i32, i32, i32, i32)> = None;
-        for id in layer_ids {
+        for id in &expanded_ids {
             if valid_ids.iter().any(|existing| existing == id) {
                 continue;
             }
             let Some(idx) = self.layer_index(id) else {
                 continue;
             };
-            if self.layers[idx].locked || self.layers[idx].scene_3d.is_some() {
+            if self.layers[idx].is_group
+                || self.is_effective_locked(idx)
+                || self.layers[idx].scene_3d.is_some()
+            {
                 continue;
             }
             let bounds = if !crop_outside {
@@ -10004,6 +10289,431 @@ impl LiveDocument {
         None
     }
 
+    // -------------------------------------------------------------------------
+    // Layer Grouping Hierarchy & Multi-Selection Helpers
+    // -------------------------------------------------------------------------
+
+    pub fn has_groups(&self) -> bool {
+        self.layers.iter().any(|l| l.is_group)
+    }
+
+    pub fn layer_depth(&self, idx: usize) -> usize {
+        let mut depth = 0usize;
+        let mut cur = self.layers.get(idx).and_then(|l| l.parent_id.as_deref());
+        let mut guard = 0usize;
+        while let Some(pid) = cur {
+            if guard > 64 {
+                break;
+            }
+            guard += 1;
+            let Some(pidx) = self.layer_index(pid) else {
+                break;
+            };
+            depth += 1;
+            cur = self.layers[pidx].parent_id.as_deref();
+        }
+        depth
+    }
+
+    pub fn is_effective_visible(&self, idx: usize) -> bool {
+        let Some(layer) = self.layers.get(idx) else {
+            return false;
+        };
+        if !layer.visible {
+            return false;
+        }
+        let mut cur = layer.parent_id.as_deref();
+        let mut guard = 0usize;
+        while let Some(pid) = cur {
+            if guard > 64 {
+                break;
+            }
+            guard += 1;
+            let Some(pidx) = self.layer_index(pid) else {
+                break;
+            };
+            if !self.layers[pidx].visible {
+                return false;
+            }
+            cur = self.layers[pidx].parent_id.as_deref();
+        }
+        true
+    }
+
+    pub fn is_effective_locked(&self, idx: usize) -> bool {
+        let Some(layer) = self.layers.get(idx) else {
+            return true;
+        };
+        if layer.locked {
+            return true;
+        }
+        let mut cur = layer.parent_id.as_deref();
+        let mut guard = 0usize;
+        while let Some(pid) = cur {
+            if guard > 64 {
+                break;
+            }
+            guard += 1;
+            let Some(pidx) = self.layer_index(pid) else {
+                break;
+            };
+            if self.layers[pidx].locked {
+                return true;
+            }
+            cur = self.layers[pidx].parent_id.as_deref();
+        }
+        false
+    }
+
+    pub fn is_hidden_by_collapsed_ancestor(&self, idx: usize) -> bool {
+        let mut cur = self.layers.get(idx).and_then(|l| l.parent_id.as_deref());
+        let mut guard = 0usize;
+        while let Some(pid) = cur {
+            if guard > 64 {
+                break;
+            }
+            guard += 1;
+            let Some(pidx) = self.layer_index(pid) else {
+                break;
+            };
+            if self.layers[pidx].is_group && !self.layers[pidx].expanded {
+                return true;
+            }
+            cur = self.layers[pidx].parent_id.as_deref();
+        }
+        false
+    }
+
+    pub fn is_descendant_of(&self, idx: usize, ancestor_id: &str) -> bool {
+        let mut cur = self.layers.get(idx).and_then(|l| l.parent_id.as_deref());
+        let mut guard = 0usize;
+        while let Some(pid) = cur {
+            if pid == ancestor_id {
+                return true;
+            }
+            if guard > 64 {
+                break;
+            }
+            guard += 1;
+            let Some(pidx) = self.layer_index(pid) else {
+                break;
+            };
+            cur = self.layers[pidx].parent_id.as_deref();
+        }
+        false
+    }
+
+    /// Indices in `self.layers` belonging to `idx`'s subtree (just `idx` for leaf layers,
+    /// or all descendants + `idx` in bottom-to-top document order for group layers).
+    pub fn subtree_indices(&self, idx: usize) -> Vec<usize> {
+        let Some(layer) = self.layers.get(idx) else {
+            return Vec::new();
+        };
+        if !layer.is_group {
+            return vec![idx];
+        }
+        let gid = layer.id.as_str();
+        let mut out = Vec::new();
+        for (i, _) in self.layers.iter().enumerate() {
+            if i == idx || self.is_descendant_of(i, gid) {
+                out.push(i);
+            }
+        }
+        out
+    }
+
+    /// Number of direct + nested non-group child layers inside a group.
+    pub fn group_child_count(&self, group_id: &str) -> usize {
+        self.layers
+            .iter()
+            .enumerate()
+            .filter(|&(i, l)| !l.is_group && self.is_descendant_of(i, group_id))
+            .count()
+    }
+
+    /// Expand a set of selected layer/group IDs into unique bottom-to-top non-group leaf IDs.
+    pub fn expand_selection_to_leaf_layer_ids(&self, ids: &[String]) -> Vec<String> {
+        let mut selected_set = std::collections::HashSet::<&str>::new();
+        for id in ids {
+            selected_set.insert(id.as_str());
+        }
+        let mut out = Vec::new();
+        for l in &self.layers {
+            if l.is_group {
+                continue;
+            }
+            let mut included = selected_set.contains(l.id.as_str());
+            if !included {
+                let mut cur = l.parent_id.as_deref();
+                let mut guard = 0usize;
+                while let Some(pid) = cur {
+                    if selected_set.contains(pid) {
+                        included = true;
+                        break;
+                    }
+                    if guard > 64 {
+                        break;
+                    }
+                    guard += 1;
+                    cur = self
+                        .layer_index(pid)
+                        .and_then(|pidx| self.layers[pidx].parent_id.as_deref());
+                }
+            }
+            if included {
+                out.push(l.id.clone());
+            }
+        }
+        out
+    }
+
+    /// Expand a set of layer/group IDs into all affected indices (including full subtrees of groups)
+    /// in bottom-to-top document order.
+    pub fn expand_selection_to_subtree_indices(&self, ids: &[String]) -> Vec<usize> {
+        let mut selected_set = std::collections::HashSet::<&str>::new();
+        for id in ids {
+            selected_set.insert(id.as_str());
+        }
+        let mut out = Vec::new();
+        for (i, l) in self.layers.iter().enumerate() {
+            let mut included = selected_set.contains(l.id.as_str());
+            if !included {
+                let mut cur = l.parent_id.as_deref();
+                let mut guard = 0usize;
+                while let Some(pid) = cur {
+                    if selected_set.contains(pid) {
+                        included = true;
+                        break;
+                    }
+                    if guard > 64 {
+                        break;
+                    }
+                    guard += 1;
+                    cur = self
+                        .layer_index(pid)
+                        .and_then(|pidx| self.layers[pidx].parent_id.as_deref());
+                }
+            }
+            if included {
+                out.push(i);
+            }
+        }
+        out
+    }
+
+    /// Filter selected IDs down to top-most roots (omitting any item whose ancestor is also selected).
+    pub fn top_level_selected_ids(&self, ids: &[String]) -> Vec<String> {
+        let set: std::collections::HashSet<&str> = ids.iter().map(String::as_str).collect();
+        let mut out = Vec::new();
+        for l in &self.layers {
+            if !set.contains(l.id.as_str()) {
+                continue;
+            }
+            let mut has_selected_ancestor = false;
+            let mut cur = l.parent_id.as_deref();
+            let mut guard = 0usize;
+            while let Some(pid) = cur {
+                if set.contains(pid) {
+                    has_selected_ancestor = true;
+                    break;
+                }
+                if guard > 64 {
+                    break;
+                }
+                guard += 1;
+                cur = self
+                    .layer_index(pid)
+                    .and_then(|pidx| self.layers[pidx].parent_id.as_deref());
+            }
+            if !has_selected_ancestor {
+                out.push(l.id.clone());
+            }
+        }
+        out
+    }
+
+    /// Visible layer indices in top-to-bottom UI order (skipping descendants of collapsed groups).
+    pub fn visible_panel_indices(&self) -> Vec<usize> {
+        let mut out = Vec::with_capacity(self.layers.len());
+        for i in (0..self.layers.len()).rev() {
+            if !self.is_hidden_by_collapsed_ancestor(i) {
+                out.push(i);
+            }
+        }
+        out
+    }
+
+    /// Enforce tree invariants:
+    /// 1. Every `parent_id` points to an existing `is_group == true` node with no cycles.
+    /// 2. Every group's descendants occupy a contiguous slice directly below the group header
+    ///    in bottom-to-top `self.layers` order.
+    pub fn normalize_layer_hierarchy(&mut self) {
+        if !self.has_groups() {
+            for l in &mut self.layers {
+                l.parent_id = None;
+                l.expanded = true;
+            }
+            return;
+        }
+
+        let group_ids: std::collections::HashSet<String> = self
+            .layers
+            .iter()
+            .filter(|l| l.is_group)
+            .map(|l| l.id.clone())
+            .collect();
+
+        // Clear invalid or self-referential parent_id references.
+        for l in &mut self.layers {
+            if !l.is_group {
+                l.expanded = true;
+            }
+            if let Some(ref pid) = l.parent_id {
+                if pid == &l.id || !group_ids.contains(pid) {
+                    l.parent_id = None;
+                }
+            }
+        }
+
+        // Break any cycles.
+        for i in 0..self.layers.len() {
+            let mut visited = std::collections::HashSet::<String>::new();
+            visited.insert(self.layers[i].id.clone());
+            let mut cur = self.layers[i].parent_id.clone();
+            let mut has_cycle = false;
+            while let Some(pid) = cur {
+                if !visited.insert(pid.clone()) {
+                    has_cycle = true;
+                    break;
+                }
+                cur = self
+                    .layer_index(&pid)
+                    .and_then(|pidx| self.layers[pidx].parent_id.clone());
+            }
+            if has_cycle {
+                self.layers[i].parent_id = None;
+            }
+        }
+
+        // Rebuild contiguous bottom-to-top order stably: for each parent level,
+        // emit children recursively immediately before their group header.
+        let mut old_layers = std::mem::take(&mut self.layers);
+        let mut by_parent: std::collections::HashMap<Option<String>, Vec<usize>> =
+            std::collections::HashMap::new();
+        for (i, l) in old_layers.iter().enumerate() {
+            by_parent.entry(l.parent_id.clone()).or_default().push(i);
+        }
+        let mut ordered_indices = Vec::with_capacity(old_layers.len());
+        fn emit(
+            parent: Option<&str>,
+            old_layers: &[LiveLayer],
+            by_parent: &std::collections::HashMap<Option<String>, Vec<usize>>,
+            out: &mut Vec<usize>,
+        ) {
+            let key = parent.map(str::to_string);
+            let Some(children) = by_parent.get(&key) else {
+                return;
+            };
+            for &idx in children {
+                if old_layers[idx].is_group {
+                    emit(Some(old_layers[idx].id.as_str()), old_layers, by_parent, out);
+                }
+                out.push(idx);
+            }
+        }
+        emit(None, &old_layers, &by_parent, &mut ordered_indices);
+
+        let mut slots: Vec<Option<LiveLayer>> = old_layers.drain(..).map(Some).collect();
+        let mut rebuilt = Vec::with_capacity(slots.len());
+        for idx in ordered_indices {
+            if let Some(layer) = slots[idx].take() {
+                rebuilt.push(layer);
+            }
+        }
+        // Append any unreachable safety stragglers at root.
+        for maybe in slots {
+            if let Some(mut layer) = maybe {
+                layer.parent_id = None;
+                rebuilt.push(layer);
+            }
+        }
+        self.layers = rebuilt;
+    }
+
+    /// Add `layer_id` to the current multi-selection without clearing previously selected layers.
+    pub fn select_layer_add(&mut self, layer_id: &str) -> bool {
+        if self.layer_index(layer_id).is_none() {
+            return false;
+        }
+        let mut eff = self.effective_selected_layer_ids();
+        let prev_primary = self.selected_layer_id.clone();
+        let already = eff.iter().any(|id| id == layer_id);
+        if !already {
+            eff.push(layer_id.to_string());
+        }
+        self.selected_layer_id = layer_id.to_string();
+        self.selected_layer_ids = eff;
+        self.normalize_layer_selection();
+        self.layer_selection_anchor_id = Some(layer_id.to_string());
+        if self.selected_layer_id != prev_primary {
+            self.invalidate_tier_cache();
+        }
+        !already || self.selected_layer_id != prev_primary
+    }
+
+    /// Mark `layer_id` as the first (start anchor) layer for range multi-selection.
+    pub fn select_layer_as_first(&mut self, layer_id: &str) -> bool {
+        if self.layer_index(layer_id).is_none() {
+            return false;
+        }
+        let prev_primary = self.selected_layer_id.clone();
+        let prev_ids = self.effective_selected_layer_ids();
+        let prev_anchor = self.layer_selection_anchor_id.clone();
+        self.selected_layer_id = layer_id.to_string();
+        self.selected_layer_ids = vec![layer_id.to_string()];
+        self.layer_selection_anchor_id = Some(layer_id.to_string());
+        if self.selected_layer_id != prev_primary {
+            self.invalidate_tier_cache();
+        }
+        prev_primary != layer_id
+            || prev_ids.len() != 1
+            || prev_ids[0] != layer_id
+            || prev_anchor.as_deref() != Some(layer_id)
+    }
+
+    /// Mark `layer_id` as the last layer for range multi-selection, selecting the contiguous
+    /// visible range between the current first (anchor) layer and `layer_id`.
+    pub fn select_layer_as_last(&mut self, layer_id: &str) -> bool {
+        self.range_select_layer(layer_id)
+    }
+
+    /// Remove `layer_id` from the current multi-selection (always keeps at least one selected layer).
+    pub fn deselect_layer(&mut self, layer_id: &str) -> bool {
+        if self.layer_index(layer_id).is_none() {
+            return false;
+        }
+        let mut eff = self.effective_selected_layer_ids();
+        if eff.len() <= 1 {
+            return false;
+        }
+        let Some(pos) = eff.iter().position(|id| id == layer_id) else {
+            return false;
+        };
+        let prev_primary = self.selected_layer_id.clone();
+        eff.remove(pos);
+        if self.selected_layer_id == layer_id {
+            self.selected_layer_id = eff.last().cloned().unwrap_or_default();
+        }
+        self.selected_layer_ids = eff;
+        if self.layer_selection_anchor_id.as_deref() == Some(layer_id) {
+            self.layer_selection_anchor_id = Some(self.selected_layer_id.clone());
+        }
+        if self.selected_layer_id != prev_primary {
+            self.invalidate_tier_cache();
+        }
+        true
+    }
+
     /// Effective selected layer IDs in bottom-to-top document order.
     /// Self-heals if `selected_layer_id` was reassigned directly by legacy code paths.
     pub fn effective_selected_layer_ids(&self) -> Vec<String> {
@@ -10118,7 +10828,7 @@ impl LiveDocument {
         true
     }
 
-    /// Shift+click: select the contiguous range between anchor and `layer_id`.
+    /// Shift+click / "Select as Last": select the contiguous visible range between anchor and `layer_id`.
     pub fn range_select_layer(&mut self, layer_id: &str) -> bool {
         let Some(target_idx) = self.layer_index(layer_id) else {
             return false;
@@ -10130,9 +10840,30 @@ impl LiveDocument {
             .filter(|id| self.layer_index(id).is_some())
             .unwrap_or_else(|| self.selected_layer_id.clone());
         let anchor_idx = self.layer_index(&anchor_id).unwrap_or(target_idx);
-        let lo = anchor_idx.min(target_idx);
-        let hi = anchor_idx.max(target_idx);
-        let next_ids: Vec<String> = self.layers[lo..=hi].iter().map(|l| l.id.clone()).collect();
+
+        // Prefer contiguous visible panel rows when both endpoints are visible so collapsed
+        // groups are selected cleanly as a single row without exposing hidden children.
+        let visible = self.visible_panel_indices();
+        let next_ids: Vec<String> = if let (Some(a_pos), Some(t_pos)) = (
+            visible.iter().position(|&idx| idx == anchor_idx),
+            visible.iter().position(|&idx| idx == target_idx),
+        ) {
+            let lo = a_pos.min(t_pos);
+            let hi = a_pos.max(t_pos);
+            let chosen: std::collections::HashSet<usize> =
+                visible[lo..=hi].iter().copied().collect();
+            self.layers
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| chosen.contains(i))
+                .map(|(_, l)| l.id.clone())
+                .collect()
+        } else {
+            let lo = anchor_idx.min(target_idx);
+            let hi = anchor_idx.max(target_idx);
+            self.layers[lo..=hi].iter().map(|l| l.id.clone()).collect()
+        };
+
         let changed = self.selected_layer_ids != next_ids || self.selected_layer_id != layer_id;
         let primary_changed = self.selected_layer_id != layer_id;
         self.selected_layer_ids = next_ids;
@@ -10144,17 +10875,34 @@ impl LiveDocument {
         changed
     }
 
-    /// Select all layers in the document.
+    /// Select all visible layers in the document.
     pub fn select_all_layers(&mut self) -> bool {
         if self.layers.is_empty() {
             return false;
         }
-        let all_ids: Vec<String> = self.layers.iter().map(|l| l.id.clone()).collect();
+        let visible_set: std::collections::HashSet<usize> =
+            self.visible_panel_indices().into_iter().collect();
+        let all_ids: Vec<String> = self
+            .layers
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| visible_set.contains(i))
+            .map(|(_, l)| l.id.clone())
+            .collect();
         let eff = self.effective_selected_layer_ids();
         let changed = eff != all_ids;
         self.selected_layer_ids = all_ids;
-        if self.layer_index(&self.selected_layer_id).is_none() {
-            self.selected_layer_id = self.layers.last().unwrap().id.clone();
+        if self.layer_index(&self.selected_layer_id).is_none()
+            || !self
+                .selected_layer_ids
+                .iter()
+                .any(|id| id == &self.selected_layer_id)
+        {
+            self.selected_layer_id = self
+                .selected_layer_ids
+                .last()
+                .cloned()
+                .unwrap_or_else(|| self.layers.last().unwrap().id.clone());
             self.invalidate_tier_cache();
         }
         if self.layer_selection_anchor_id.is_none() {
@@ -10175,18 +10923,27 @@ impl LiveDocument {
         true
     }
 
-    /// Move or extend selection vertically (`delta > 0` up in UI / higher index in `self.layers`,
-    /// `delta < 0` down in UI / lower index in `self.layers`).
+    /// Move or extend selection vertically along visible panel rows
+    /// (`delta > 0` up in UI, `delta < 0` down in UI).
     pub fn step_layer_selection(&mut self, delta: i64, extend: bool) -> bool {
         if self.layers.is_empty() || delta == 0 {
             return false;
         }
         self.normalize_layer_selection();
-        let cur_idx = self
+        let visible = self.visible_panel_indices();
+        if visible.is_empty() {
+            return false;
+        }
+        let cur_doc_idx = self
             .layer_index(&self.selected_layer_id)
-            .unwrap_or(self.layers.len() - 1) as i64;
-        let next_idx = (cur_idx + delta).clamp(0, (self.layers.len() - 1) as i64) as usize;
-        let target_id = self.layers[next_idx].id.clone();
+            .unwrap_or(self.layers.len() - 1);
+        let cur_vis_pos = visible
+            .iter()
+            .position(|&idx| idx == cur_doc_idx)
+            .unwrap_or(0) as i64;
+        // `visible` is top-to-bottom, so moving up (`delta > 0`) decrements visual index.
+        let next_vis_pos = (cur_vis_pos - delta).clamp(0, (visible.len() - 1) as i64) as usize;
+        let target_id = self.layers[visible[next_vis_pos]].id.clone();
         if extend {
             self.range_select_layer(&target_id)
         } else {
@@ -10194,37 +10951,53 @@ impl LiveDocument {
         }
     }
 
-    /// Export layer summaries in top-to-bottom UI order (topmost layer first),
+    /// Export visible layer summaries in top-to-bottom UI order (topmost layer first),
     /// matching standard layer-stack panels while keeping internal `self.layers`
     /// ordered bottom-to-top for compositing.
     pub fn layer_summaries(&self) -> Vec<LayerSummary> {
         let selected_ids = self.effective_selected_layer_ids();
-        self.layers
-            .iter()
-            .rev()
+        let anchor_id = self.layer_selection_anchor_id.as_deref();
+        let visible_indices = self.visible_panel_indices();
+        visible_indices
+            .into_iter()
             .enumerate()
-            .map(|(index, l)| LayerSummary {
-                stack_index: index as i64,
-                id: l.id.clone(),
-                name: l.name.clone(),
-                visible: l.visible,
-                opacity: l.opacity,
-                opacity_pct: (l.opacity.clamp(0.0, 1.0) * 100.0).round() as i64,
-                locked: l.locked,
-                alpha_lock: l.alpha_lock,
-                clipping_mask: l.clipping_mask,
-                blend_mode: l.blend_mode.clone(),
-                is_text: l.text.is_some(),
-                is_3d: l.scene_3d.is_some(),
-                is_vector: l.vector_strokes.is_some(),
-                vector_stroke_count: l
-                    .vector_strokes
-                    .as_ref()
-                    .map(|v| v.len() as i64)
-                    .unwrap_or(0),
-                scene3d_missing_asset: l.scene_3d.as_ref().is_some_and(|s| s.missing_asset),
-                selected: selected_ids.iter().any(|id| id == &l.id),
-                thumbnail_url: l.thumbnail_url.clone(),
+            .map(|(stack_index, doc_idx)| {
+                let l = &self.layers[doc_idx];
+                LayerSummary {
+                    stack_index: stack_index as i64,
+                    id: l.id.clone(),
+                    name: l.name.clone(),
+                    visible: l.visible,
+                    effective_visible: self.is_effective_visible(doc_idx),
+                    opacity: l.opacity,
+                    opacity_pct: (l.opacity.clamp(0.0, 1.0) * 100.0).round() as i64,
+                    locked: l.locked,
+                    effective_locked: self.is_effective_locked(doc_idx),
+                    alpha_lock: l.alpha_lock,
+                    clipping_mask: l.clipping_mask,
+                    blend_mode: l.blend_mode.clone(),
+                    is_group: l.is_group,
+                    expanded: l.expanded,
+                    depth: self.layer_depth(doc_idx) as i64,
+                    child_count: if l.is_group {
+                        self.group_child_count(&l.id) as i64
+                    } else {
+                        0
+                    },
+                    parent_id: l.parent_id.clone().unwrap_or_default(),
+                    is_text: l.text.is_some(),
+                    is_3d: l.scene_3d.is_some(),
+                    is_vector: l.vector_strokes.is_some(),
+                    vector_stroke_count: l
+                        .vector_strokes
+                        .as_ref()
+                        .map(|v| v.len() as i64)
+                        .unwrap_or(0),
+                    scene3d_missing_asset: l.scene_3d.as_ref().is_some_and(|s| s.missing_asset),
+                    selected: selected_ids.iter().any(|id| id == &l.id),
+                    is_selection_first: anchor_id == Some(l.id.as_str()),
+                    thumbnail_url: l.thumbnail_url.clone(),
+                }
             })
             .collect()
     }
@@ -10551,6 +11324,180 @@ fn composite_pixel_argb(layers: &[PreparedLayer<'_>], x: i32, y: i32, index: usi
     composite_layers_step(layers, x, y, index, 0, 0).0
 }
 
+enum PreparedNode<'a> {
+    Leaf(PreparedLayer<'a>),
+    Group {
+        opacity_u8: u32,
+        clipping_mask: bool,
+        blend_mode: CanvasLayerBlendMode,
+        pass_through: bool,
+        children: Vec<PreparedNode<'a>>,
+    },
+}
+
+#[inline(always)]
+fn lerp_premul_argb_u8(dst: u32, src: u32, factor_u8: u32) -> u32 {
+    if factor_u8 == 0 {
+        return dst;
+    }
+    if factor_u8 >= 255 {
+        return src;
+    }
+    let inv = 255 - factor_u8;
+    let da = (dst >> 24) & 0xff;
+    let sa = (src >> 24) & 0xff;
+    let out_a = div_255_round(da * inv + sa * factor_u8);
+    if out_a == 0 {
+        return 0;
+    }
+    let dr = (dst >> 16) & 0xff;
+    let dg = (dst >> 8) & 0xff;
+    let db = dst & 0xff;
+    let sr = (src >> 16) & 0xff;
+    let sg = (src >> 8) & 0xff;
+    let sb = src & 0xff;
+
+    let r_num = dr * da * inv + sr * sa * factor_u8;
+    let g_num = dg * da * inv + sg * sa * factor_u8;
+    let b_num = db * da * inv + sb * sa * factor_u8;
+    let denom = out_a * 255;
+    let half = denom >> 1;
+    let r = ((r_num + half) / denom).min(255);
+    let g = ((g_num + half) / denom).min(255);
+    let b = ((b_num + half) / denom).min(255);
+    (out_a.min(255) << 24) | (r << 16) | (g << 8) | b
+}
+
+#[inline(always)]
+fn composite_argb_pixel_onto(
+    src: u32,
+    opacity_u8: u32,
+    clipping_mask: bool,
+    blend_mode: CanvasLayerBlendMode,
+    index: usize,
+    color: u32,
+    mut clip_mask: u8,
+) -> (u32, u8) {
+    if opacity_u8 == 0 {
+        if !clipping_mask {
+            clip_mask = 0;
+        }
+        return (color, clip_mask);
+    }
+    let src_a = (src >> 24) & 0xff;
+    if !clipping_mask && src_a == 0 {
+        clip_mask = 0;
+    }
+    if src_a == 0 {
+        return (color, clip_mask);
+    }
+    let mut effective_a = if opacity_u8 == 255 {
+        src_a
+    } else {
+        div_255_round(src_a * opacity_u8)
+    };
+    if clipping_mask {
+        if clip_mask == 0 {
+            return (color, clip_mask);
+        }
+        effective_a = div_255_round(effective_a * clip_mask as u32);
+    }
+    if effective_a == 0 {
+        if !clipping_mask {
+            clip_mask = 0;
+        }
+        return (color, clip_mask);
+    }
+    if !clipping_mask {
+        clip_mask = effective_a as u8;
+    }
+    let effective_color = (effective_a << 24) | (src & 0x00FF_FFFF);
+    let out_color = if (color >> 24) == 0 {
+        effective_color
+    } else if blend_mode == CanvasLayerBlendMode::Normal
+        || blend_mode == CanvasLayerBlendMode::PassThrough
+    {
+        blend_normal_fast_argb(color, effective_color)
+    } else {
+        blend_argb(color, effective_color, blend_mode, index)
+    };
+    (out_color, clip_mask)
+}
+
+fn composite_nodes_step(
+    nodes: &[PreparedNode<'_>],
+    x: i32,
+    y: i32,
+    index: usize,
+    mut color: u32,
+    mut clip_mask: u8,
+) -> (u32, u8) {
+    for node in nodes {
+        match node {
+            PreparedNode::Leaf(layer) => {
+                (color, clip_mask) = composite_single_layer(layer, x, y, index, color, clip_mask);
+            }
+            PreparedNode::Group {
+                opacity_u8,
+                clipping_mask,
+                blend_mode,
+                pass_through,
+                children,
+            } => {
+                if *opacity_u8 == 0 || children.is_empty() {
+                    if !*clipping_mask {
+                        clip_mask = 0;
+                    }
+                    continue;
+                }
+                if *pass_through {
+                    if *opacity_u8 == 255 && !*clipping_mask {
+                        (color, clip_mask) =
+                            composite_nodes_step(children, x, y, index, color, clip_mask);
+                    } else {
+                        let mask_u8 = if *clipping_mask {
+                            if clip_mask == 0 {
+                                continue;
+                            }
+                            div_255_round(*opacity_u8 * clip_mask as u32)
+                        } else {
+                            *opacity_u8
+                        };
+                        let (g_color, _) =
+                            composite_nodes_step(children, x, y, index, color, clip_mask);
+                        color = lerp_premul_argb_u8(color, g_color, mask_u8);
+                        if !*clipping_mask {
+                            clip_mask = ((g_color >> 24) & 0xff) as u8;
+                        }
+                    }
+                } else {
+                    let (group_px, _) = composite_nodes_step(children, x, y, index, 0, 0);
+                    (color, clip_mask) = composite_argb_pixel_onto(
+                        group_px,
+                        *opacity_u8,
+                        *clipping_mask,
+                        *blend_mode,
+                        index,
+                        color,
+                        clip_mask,
+                    );
+                }
+            }
+        }
+    }
+    (color, clip_mask)
+}
+
+#[inline]
+fn composite_nodes_pixel_argb(
+    nodes: &[PreparedNode<'_>],
+    x: i32,
+    y: i32,
+    index: usize,
+) -> u32 {
+    composite_nodes_step(nodes, x, y, index, 0, 0).0
+}
+
 // =============================================================================
 // Filter Execution Helper (all 12 layer filters)
 // =============================================================================
@@ -10681,6 +11628,37 @@ fn filter_scan_paper_pixel(
     0
 }
 
+/// Intersect pixel-centre scanlines with a closed path, using even-odd winding.
+/// Selection and fill share the geometry but have different rounding rules.
+fn polygon_spans(
+    points: &[Point2],
+    rows: impl Iterator<Item = usize>,
+    mut emit: impl FnMut(usize, f64, f64),
+) {
+    let n = points.len();
+    let mut intersections = Vec::with_capacity(n);
+
+    for y in rows {
+        let sy = y as f64 + 0.5;
+        intersections.clear();
+        for i in 0..n {
+            let a = points[i];
+            let b = points[(i + 1) % n];
+            if (a.y <= sy && b.y > sy) || (b.y <= sy && a.y > sy) {
+                let t = (sy - a.y) / (b.y - a.y);
+                intersections.push(a.x + t * (b.x - a.x));
+            }
+        }
+        if intersections.len() < 2 {
+            continue;
+        }
+        intersections.sort_by(|a, b| a.total_cmp(b));
+        for pair in intersections.chunks_exact(2) {
+            emit(y, pair[0], pair[1]);
+        }
+    }
+}
+
 /// Region hint for per-pixel filters whose output is invariant on transparent (`alpha == 0`) pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FilterRegion {
@@ -10711,8 +11689,8 @@ pub fn filter_is_identity(session: &FilterSessionState) -> bool {
         }
         FilterKind::GaussianBlur => session.gaussian_blur_radius <= 1e-6,
         FilterKind::EdgeSoftening => session.edge_softening_level <= 0,
-        FilterKind::LineNarrow => session.line_narrow_px <= 0,
-        FilterKind::FillExpand => session.fill_expand_px <= 0,
+        FilterKind::LineNarrow => session.line_narrow_px <= 0.0,
+        FilterKind::FillExpand => session.fill_expand_px <= 0.0,
         FilterKind::LeakRemoval => session.leak_removal_px <= 0,
         FilterKind::BlackWhite
         | FilterKind::Binarize
@@ -10722,17 +11700,15 @@ pub fn filter_is_identity(session: &FilterSessionState) -> bool {
     }
 }
 
-// Pencil coverage at every strength depends on the original pixel grid.
-// A bilinear thumbnail would destroy the staircase before reconstruction.
-fn supports_downsampled_preview(kind: &FilterKind) -> bool {
-    matches!(
-        kind,
-        FilterKind::GaussianBlur
-            | FilterKind::LineNarrow
-            | FilterKind::FillExpand
-            | FilterKind::LeakRemoval
-            | FilterKind::ColorRange
-    )
+fn supports_downsampled_preview(session: &FilterSessionState) -> bool {
+    // Resampling alone can remove a thin stroke or overwhelm a subpixel adjustment.
+    // Keep the original grid for fine adjustments and all edge softening levels.
+    match session.kind {
+        FilterKind::LineNarrow => session.line_narrow_px > 1.0,
+        FilterKind::FillExpand => session.fill_expand_px > 1.0,
+        FilterKind::GaussianBlur | FilterKind::LeakRemoval | FilterKind::ColorRange => true,
+        _ => false,
+    }
 }
 
 /// Decide whether a heavy spatial/quantization filter should render a fast downsampled first-stage
@@ -10742,7 +11718,7 @@ pub fn filter_fast_preview_dimensions(
     height: u32,
     session: &FilterSessionState,
 ) -> Option<(u32, u32)> {
-    if !supports_downsampled_preview(&session.kind) || filter_is_identity(session) {
+    if !supports_downsampled_preview(session) || filter_is_identity(session) {
         return None;
     }
     if width < 64 || height < 64 {
@@ -10782,16 +11758,8 @@ fn scaled_filter_session(session: &FilterSessionState, scale: f64) -> FilterSess
                 s.gaussian_blur_radius = (s.gaussian_blur_radius * scale).max(0.5);
             }
         }
-        FilterKind::LineNarrow => {
-            if s.line_narrow_px > 0 {
-                s.line_narrow_px = ((s.line_narrow_px as f64) * scale).round().max(1.0) as i64;
-            }
-        }
-        FilterKind::FillExpand => {
-            if s.fill_expand_px > 0 {
-                s.fill_expand_px = ((s.fill_expand_px as f64) * scale).round().max(1.0) as i64;
-            }
-        }
+        FilterKind::LineNarrow => s.line_narrow_px *= scale,
+        FilterKind::FillExpand => s.fill_expand_px *= scale,
         FilterKind::LeakRemoval => {
             if s.leak_removal_px > 0 {
                 s.leak_removal_px = ((s.leak_removal_px as f64) * scale).round().max(1.0) as i64;
@@ -11300,14 +12268,14 @@ pub fn apply_filter_pixels_with_meta(
                 ),
                 FilterKind::LineNarrow => (
                     5u32,
-                    session.line_narrow_px.clamp(0, 20) as f32,
+                    session.line_narrow_px.clamp(0.0, 20.0) as f32,
                     0.0,
                     0.0,
                     0.0,
                 ),
                 FilterKind::FillExpand => (
                     6u32,
-                    session.fill_expand_px.clamp(0, 20) as f32,
+                    session.fill_expand_px.clamp(0.0, 20.0) as f32,
                     0.0,
                     0.0,
                     0.0,
@@ -11411,6 +12379,7 @@ pub fn apply_filter_pixels(
 pub fn blend_to_rin(mode: BlendMode) -> CanvasLayerBlendMode {
     match mode {
         BlendMode::Normal => CanvasLayerBlendMode::Normal,
+        BlendMode::PassThrough => CanvasLayerBlendMode::PassThrough,
         BlendMode::Multiply => CanvasLayerBlendMode::Multiply,
         BlendMode::Dissolve => CanvasLayerBlendMode::Dissolve,
         BlendMode::Darken => CanvasLayerBlendMode::Darken,
@@ -11443,6 +12412,7 @@ pub fn blend_to_rin(mode: BlendMode) -> CanvasLayerBlendMode {
 pub fn blend_from_rin(mode: CanvasLayerBlendMode) -> BlendMode {
     match mode {
         CanvasLayerBlendMode::Normal => BlendMode::Normal,
+        CanvasLayerBlendMode::PassThrough => BlendMode::PassThrough,
         CanvasLayerBlendMode::Multiply => BlendMode::Multiply,
         CanvasLayerBlendMode::Dissolve => BlendMode::Dissolve,
         CanvasLayerBlendMode::Darken => BlendMode::Darken,

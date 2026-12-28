@@ -111,8 +111,9 @@ pub fn touch_canvas_action_bar(app: misarin::Client, #[session] draft: StudioDra
                                 touch_perspective_pen_strip(app: app)
                             }
 
-                            // 6.5 Paint Bucket eyedropper
-                            if app.canvas_controls.active_tool == CanvasTool::Bucket
+                            // 6.5 Fill tools eyedropper
+                            if (app.canvas_controls.active_tool == CanvasTool::Bucket
+                                || app.canvas_controls.active_tool == CanvasTool::EncloseFill)
                                 && !app.free_transform.active
                                 && !app.filter_session.active
                                 && !app.active_scene3d.active

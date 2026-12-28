@@ -55,7 +55,7 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
     area.HorizontalAlignment(xaml::HorizontalAlignment::Stretch);
     area.VerticalAlignment(xaml::VerticalAlignment::Stretch);
     auto hint = controls::ToolTip();
-    ::B::SetToolTip(area, hint);
+    B::SetToolTip(area, hint);
     Reactive::Run([props, area, hint]() {
         xaml::Automation::AutomationProperties::SetName(area, props.layer_name());
         hint.Content(winrt::box_value(props.layer_name() + L"\n" + props.hint()));
@@ -63,10 +63,12 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
 
     struct Drag {
         bool active = false;
+        bool captured = false;
         bool dragged = false;
         bool pendingCollapse = false;
         bool doubleTapped = false;
         bool modifierDown = false;
+        bool isTouch = false;
         uint32_t id = 0;
         double startY = 0;
     };
@@ -76,16 +78,18 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
         auto pt = e.GetCurrentPoint(self);
         auto pprops = pt.Properties();
         if (pprops.IsRightButtonPressed()) {
-            if (!props.selected()) actions.context_select_row();
+            // Preserve current selection/anchor so context menu selection actions work cleanly.
             return;
         }
         if (!pprops.IsLeftButtonPressed()) return;
         bool shift = (::GetKeyState(VK_SHIFT) & 0x8000) != 0;
         bool ctrl = (::GetKeyState(VK_CONTROL) & 0x8000) != 0;
         drag->dragged = false;
+        drag->captured = false;
         drag->pendingCollapse = false;
         drag->doubleTapped = false;
         drag->modifierDown = shift || ctrl;
+        drag->isTouch = e.Pointer().PointerDeviceType() != xaml::Input::PointerDeviceType::Mouse;
         if (shift) {
             drag->active = false;
             actions.range_select_row();
@@ -96,11 +100,16 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
             actions.toggle_select_row();
             return;
         }
-        drag->active = self.CapturePointer(e.Pointer());
+        drag->active = true;
+        if (!drag->isTouch) {
+            drag->captured = self.CapturePointer(e.Pointer());
+        }
         drag->id = e.Pointer().PointerId();
         drag->startY = pt.Position().Y;
         if (!props.selected()) {
-            actions.select_row();
+            if (!drag->isTouch) {
+                actions.select_row();
+            }
         } else if (props.multi_selected()) {
             drag->pendingCollapse = true;
         }
@@ -112,6 +121,12 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
         if (!drag->dragged && std::abs(y - drag->startY) >= 4.0) {
             drag->dragged = true;
             drag->pendingCollapse = false;
+            if (!drag->captured) {
+                drag->captured = self.CapturePointer(e.Pointer());
+            }
+            if (!props.selected()) {
+                actions.select_row();
+            }
         }
         auto offset = static_cast<int64_t>(std::floor(y / std::max(1.0, self.ActualHeight())));
         auto row = props.row_index();
@@ -121,20 +136,26 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
     area.PointerReleased([drag, props, actions](auto const& sender, xaml::Input::PointerRoutedEventArgs const& e) {
         if (!drag->active || drag->id != e.Pointer().PointerId()) return;
         bool shouldCollapse = drag->pendingCollapse && !drag->dragged && !drag->doubleTapped;
+        bool shouldSelectTouch = drag->isTouch && !drag->dragged && !drag->doubleTapped && !props.selected();
+        bool wasCaptured = drag->captured;
         drag->active = false;
+        drag->captured = false;
         drag->dragged = false;
         drag->pendingCollapse = false;
-        sender.template as<controls::Grid>().ReleasePointerCapture(e.Pointer());
+        if (wasCaptured) {
+            sender.template as<controls::Grid>().ReleasePointerCapture(e.Pointer());
+        }
         if (props.move_to() >= 0) {
             actions.reorder();
             actions.set_move_to(-1);
-        } else if (shouldCollapse) {
+        } else if (shouldCollapse || shouldSelectTouch) {
             actions.select_row();
         }
     });
     auto clear = [drag, actions](auto&&, auto&&) {
         if (drag->active) actions.set_move_to(-1);
         drag->active = false;
+        drag->captured = false;
         drag->dragged = false;
         drag->pendingCollapse = false;
     };

@@ -30,6 +30,10 @@ pub struct PsdLayer {
     pub bitmap_height: i32,
     pub bitmap_left: i32,
     pub bitmap_top: i32,
+    pub is_group: bool,
+    pub group_id: Option<String>,
+    pub parent_group_id: Option<String>,
+    pub expanded: bool,
 }
 
 /// 内部全画布或局部矩形解码层表示（直通 RGBA8888）。
@@ -73,6 +77,10 @@ impl DecodedLayer {
             bitmap_height: self.bitmap_height,
             bitmap_left: self.bitmap_left,
             bitmap_top: self.bitmap_top,
+            is_group: false,
+            group_id: None,
+            parent_group_id: None,
+            expanded: true,
         }
     }
 
@@ -144,6 +152,10 @@ pub fn import_psd(bytes: Vec<u8>) -> Result<PsdDocument, String> {
                 bitmap_height: height,
                 bitmap_left: 0,
                 bitmap_top: 0,
+                is_group: false,
+                group_id: None,
+                parent_group_id: None,
+                expanded: true,
             }],
         });
     }
@@ -288,7 +300,8 @@ pub fn import_psd(bytes: Vec<u8>) -> Result<PsdDocument, String> {
     }
 
     // 常规高保真路径：尽量保留独立图层可编辑性；
-    // 普通 PassThrough 组无损展平，隔离组/Artboard/带组蒙版/带组透明度/被剪贴组精准离屏合成单个图层。
+    // 普通 PassThrough / 标准隔离组尽量保留为原生可编辑图层分组；
+    // Artboard/带组蒙版/带特效/特殊剪贴组合精确离屏合成单个图层。
     let mut out_bottom_up: Vec<PsdLayer> = Vec::new();
     emit_nodes_bottom_up(
         &psd,
@@ -297,6 +310,7 @@ pub fn import_psd(bytes: Vec<u8>) -> Result<PsdDocument, String> {
         icc.as_ref(),
         w_usize,
         h_usize,
+        None,
         &mut out_bottom_up,
     );
     // PsdDocument 约定为自顶向下（顶层在前）
@@ -681,6 +695,7 @@ fn emit_nodes_bottom_up(
     icc: Option<&PsdIccConverter>,
     width: usize,
     height: usize,
+    parent_group_id: Option<&str>,
     out: &mut Vec<PsdLayer>,
 ) {
     // 转为自底向上顺序，便于按 Photoshop 剪贴组（base + 后续 clipping 节点）分组
@@ -711,7 +726,9 @@ fn emit_nodes_bottom_up(
                     .any(|n| matches!(n, psd::PsdNode::Group { .. }));
                 if !has_clipped_group {
                     if let Some(Some(decoded)) = decoded_leaves.get(*idx) {
-                        out.push(clone_decoded_as_psd_layer(decoded));
+                        let mut l = clone_decoded_as_psd_layer(decoded);
+                        l.parent_group_id = parent_group_id.map(str::to_string);
+                        out.push(l);
                     } else {
                         // 基底层本身为空像素但有被剪贴层 -> 整个剪贴组不可见，跳过
                         continue;
@@ -719,13 +736,15 @@ fn emit_nodes_bottom_up(
                     for &cnode in &clipped_siblings {
                         if let psd::PsdNode::Layer(cidx) = cnode {
                             if let Some(Some(cdec)) = decoded_leaves.get(*cidx) {
-                                out.push(clone_decoded_as_psd_layer(cdec));
+                                let mut l = clone_decoded_as_psd_layer(cdec);
+                                l.parent_group_id = parent_group_id.map(str::to_string);
+                                out.push(l);
                             }
                         }
                     }
                 } else if node_is_visible(psd, base_node) {
                     // 罕见情况：有 Group 剪贴到一个可见 Layer 上 -> 离屏渲染剪贴组为单层
-                    if let Some(layer) = render_clip_unit_to_psd_layer(
+                    if let Some(mut layer) = render_clip_unit_to_psd_layer(
                         psd,
                         base_node,
                         &clipped_siblings,
@@ -734,17 +753,23 @@ fn emit_nodes_bottom_up(
                         width,
                         height,
                     ) {
+                        layer.parent_group_id = parent_group_id.map(str::to_string);
                         out.push(layer);
                     }
                 }
             }
             psd::PsdNode::Group { group_id, children } => {
-                if !node_is_visible(psd, base_node) {
-                    // 不可见的图层组直接隐藏/跳过全部子孙及剪贴到它上面的兄弟节点
-                    continue;
-                }
                 let Some(group) = psd.groups().get(group_id) else {
-                    emit_nodes_bottom_up(psd, children, decoded_leaves, icc, width, height, out);
+                    emit_nodes_bottom_up(
+                        psd,
+                        children,
+                        decoded_leaves,
+                        icc,
+                        width,
+                        height,
+                        parent_group_id,
+                        out,
+                    );
                     continue;
                 };
 
@@ -752,20 +777,49 @@ fn emit_nodes_bottom_up(
                     .iter()
                     .any(|n| node_has_visible_content(psd, n, decoded_leaves));
 
-                let is_plain_passthrough = group.blend_mode() == psd::BlendMode::PassThrough
-                    && group.artboard().is_none()
-                    && group.opacity() == 255
+                let can_preserve_native_group = group.artboard().is_none()
                     && group.fill_opacity() == 255
                     && !group_has_effective_mask(group)
+                    && !group_has_active_effects(group)
                     && !has_effective_clipped;
 
-                if is_plain_passthrough {
-                    // 普通无隔离需求的 PassThrough 组：无损展平，保留所有子图层独立编辑性
-                    emit_nodes_bottom_up(psd, children, decoded_leaves, icc, width, height, out);
-                } else {
-                    // 需要隔离的组（Artboard / 非 PassThrough / 组透明度 / 组蒙版 / 有兄弟节点剪贴到组）：
-                    // 离屏精准合成整个组（及其剪贴兄弟节点）为一个输出图层
-                    if let Some(layer) = render_clip_unit_to_psd_layer(
+                if can_preserve_native_group {
+                    // 保留为原生图层分组：先按自底向上输出子孙，最后输出组头记录
+                    let gid = format!("psd_group_{group_id}");
+                    emit_nodes_bottom_up(
+                        psd,
+                        children,
+                        decoded_leaves,
+                        icc,
+                        width,
+                        height,
+                        Some(gid.as_str()),
+                        out,
+                    );
+                    let blend_mode_key = if group.blend_mode() == psd::BlendMode::PassThrough {
+                        "pass".to_string()
+                    } else {
+                        String::from_utf8_lossy(&group.blend_mode_key()).to_string()
+                    };
+                    out.push(PsdLayer {
+                        name: group.name().to_string(),
+                        visible: group.visible(),
+                        opacity: group.opacity(),
+                        clipping_mask: group.is_clipping_mask(),
+                        blend_mode_key,
+                        bitmap: Vec::new(),
+                        bitmap_width: 0,
+                        bitmap_height: 0,
+                        bitmap_left: 0,
+                        bitmap_top: 0,
+                        is_group: true,
+                        group_id: Some(gid),
+                        parent_group_id: parent_group_id.map(str::to_string),
+                        expanded: true,
+                    });
+                } else if node_is_visible(psd, base_node) {
+                    // 需要特殊隔离/特效/蒙版的组：离屏精准合成整个组（及其剪贴兄弟节点）为一个输出图层
+                    if let Some(mut layer) = render_clip_unit_to_psd_layer(
                         psd,
                         base_node,
                         &clipped_siblings,
@@ -774,6 +828,7 @@ fn emit_nodes_bottom_up(
                         width,
                         height,
                     ) {
+                        layer.parent_group_id = parent_group_id.map(str::to_string);
                         out.push(layer);
                     }
                 }
@@ -800,6 +855,10 @@ fn clone_decoded_as_psd_layer(d: &DecodedLayer) -> PsdLayer {
         bitmap_height: d.bitmap_height,
         bitmap_left: d.bitmap_left,
         bitmap_top: d.bitmap_top,
+        is_group: false,
+        group_id: None,
+        parent_group_id: None,
+        expanded: true,
     }
 }
 
@@ -2508,6 +2567,10 @@ fn argb_buf_to_psd_layer(
         bitmap_height: out_h as i32,
         bitmap_left: min_x as i32,
         bitmap_top: min_y as i32,
+        is_group: false,
+        group_id: None,
+        parent_group_id: None,
+        expanded: true,
     })
 }
 

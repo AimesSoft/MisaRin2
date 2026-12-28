@@ -9,6 +9,7 @@ use misa_rin_core::{
 };
 use misa_rin_protocol::misarin::{
     BlendMode, CanvasTool, Commands, Engine, SelectionPenMode, SprayMode, StrokeSliderRange,
+    TouchModifierKind,
 };
 
 static TEST_LOCK: Mutex<()> = Mutex::new(());
@@ -580,6 +581,232 @@ fn layer_multiselect_operations_reorder_move_and_atomic_undo() {
     assert_eq!(engine.state().layers.len(), 2);
     engine.undo().unwrap();
     assert_eq!(engine.state().layers.len(), 4);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn touch_context_selection_menu_and_layer_groups_full_lifecycle() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut engine, dir) = make_engine("layer_groups_and_touch_multiselect", 32, 32);
+    // Starts with 2 default layers, add 2 more -> 4 layers
+    engine.add_layer().unwrap(); // L3
+    engine.add_layer().unwrap(); // L4
+
+    // UI order (top to bottom): [0]=L4, [1]=L3, [2]=L2, [3]=BG
+    let initial: Vec<String> = engine.state().layers.iter().map(|l| l.id.clone()).collect();
+    assert_eq!(initial.len(), 4);
+    let (id_top, id_mid1, id_mid2, id_bot) = (
+        initial[0].clone(),
+        initial[1].clone(),
+        initial[2].clone(),
+        initial[3].clone(),
+    );
+
+    // Paint distinct opaque pixels on L4 (red at 2,2) and L3 (green at 4,4) and BG (blue at 6,6)
+    {
+        let core = engine.shared_core();
+        let mut guard = core.lock().unwrap();
+        let doc = guard.active_doc_mut();
+        let i_top = doc.layer_index(&id_top).unwrap();
+        doc.layers[i_top].pixels_mut()[2 * 32 + 2] = 0xFFFF_0000;
+        let i_mid1 = doc.layer_index(&id_mid1).unwrap();
+        doc.layers[i_mid1].pixels_mut()[4 * 32 + 4] = 0xFF00_FF00;
+        let i_bot = doc.layer_index(&id_bot).unwrap();
+        doc.layers[i_bot].pixels_mut()[6 * 32 + 6] = 0xFF00_00FF;
+        doc.mark_changed(false);
+    }
+
+    // 1. Touch/context menu selection: "选择", "选择为第一个", "选择为最后一个", "取消选择"
+    engine.select_layer(id_top.clone()).unwrap();
+    engine.select_layer_add(id_mid2.clone()).unwrap();
+    assert_eq!(engine.state().selected_layer_count, 2);
+    assert!(engine.state().selected_layer_ids.contains(&id_top));
+    assert!(engine.state().selected_layer_ids.contains(&id_mid2));
+
+    // "取消选择" removes just that layer without clearing the rest
+    engine.deselect_layer(id_top.clone()).unwrap();
+    assert_eq!(engine.state().selected_layer_count, 1);
+    assert_eq!(engine.state().selected_layer_id, id_mid2);
+
+    // "选择为第一个" -> "选择为最后一个" selects contiguous range in either direction
+    engine.select_layer_as_first(id_mid2.clone()).unwrap();
+    assert_eq!(engine.state().selected_layer_count, 1);
+    engine.select_layer_as_last(id_top.clone()).unwrap();
+    assert_eq!(engine.state().selected_layer_count, 3);
+    assert!(engine.state().selected_layer_ids.contains(&id_top));
+    assert!(engine.state().selected_layer_ids.contains(&id_mid1));
+    assert!(engine.state().selected_layer_ids.contains(&id_mid2));
+
+    // Touch virtual modifiers (Ctrl & Shift) also drive multi-select on normal tap
+    engine.select_layer(id_bot.clone()).unwrap();
+    engine
+        .set_touch_modifier(TouchModifierKind::Ctrl, true)
+        .unwrap();
+    engine.select_layer(id_mid1.clone()).unwrap();
+    assert_eq!(engine.state().selected_layer_count, 2);
+    engine.clear_touch_modifiers().unwrap();
+
+    // 2. Group selected layers (L4 & L3) -> creates PassThrough folder with depth=1 children
+    engine.select_layer_as_first(id_top.clone()).unwrap();
+    engine.select_layer_as_last(id_mid1.clone()).unwrap();
+    engine.group_selected_layers().unwrap();
+    let state = engine.state();
+    assert!(state.has_layer_groups);
+    assert!(state.active_layer_is_group);
+    let group_id = state.selected_layer_id.clone();
+    assert_eq!(state.layers.len(), 5);
+    assert_eq!(state.layers[0].id, group_id);
+    assert!(state.layers[0].is_group);
+    assert_eq!(state.layers[0].depth, 0);
+    assert_eq!(state.layers[0].child_count, 2);
+    assert_eq!(state.layers[0].blend_mode, BlendMode::PassThrough);
+    assert_eq!(state.layers[1].id, id_top);
+    assert_eq!(state.layers[1].depth, 1);
+    assert_eq!(state.layers[2].id, id_mid1);
+    assert_eq!(state.layers[2].depth, 1);
+
+    // 3. Group compositing: visible renders children; hidden hides all children; opacity scales group
+    {
+        let core = engine.shared_core();
+        let guard = core.lock().unwrap();
+        let comp = guard.active_doc().composite_argb();
+        assert_eq!(comp[2 * 32 + 2], 0xFFFF_0000);
+        assert_eq!(comp[4 * 32 + 4], 0xFF00_FF00);
+        assert_eq!(comp[6 * 32 + 6], 0xFF00_00FF);
+    }
+    engine.set_layer_visibility(group_id.clone(), false).unwrap();
+    {
+        let core = engine.shared_core();
+        let guard = core.lock().unwrap();
+        let comp = guard.active_doc().composite_argb();
+        // Background white at (2,2) and (4,4) because group is hidden
+        assert_eq!(comp[2 * 32 + 2], 0xFFFF_FFFF);
+        assert_eq!(comp[4 * 32 + 4], 0xFFFF_FFFF);
+        assert_eq!(comp[6 * 32 + 6], 0xFF00_00FF);
+    }
+    engine.set_layer_visibility(group_id.clone(), true).unwrap();
+
+    // 4. Collapse/expand group hides descendants in UI summaries & folds selection to group
+    engine.select_layer(id_top.clone()).unwrap();
+    engine.toggle_layer_group_expanded(group_id.clone()).unwrap();
+    let collapsed = engine.state();
+    assert_eq!(collapsed.layers.len(), 3); // [Group, L2, BG]
+    assert_eq!(collapsed.selected_layer_id, group_id);
+    engine.toggle_layer_group_expanded(group_id.clone()).unwrap();
+    assert_eq!(engine.state().layers.len(), 5);
+
+    // 5. Drag L2 into group & drag L4 out of group via parent header
+    // Current top-to-bottom: [0]=Group, [1]=L4, [2]=L3, [3]=L2, [4]=BG
+    engine.reorder_layer(3, 0).unwrap(); // drag L2 onto Group -> moves into Group!
+    assert_eq!(engine.state().layers[0].child_count, 3);
+    assert!(
+        engine
+            .state()
+            .layers
+            .iter()
+            .find(|l| l.id == id_mid2)
+            .unwrap()
+            .depth
+            == 1
+    );
+    // Drag child at index 1 up onto its parent group header (index 0) -> pops out above group
+    let popped_id = engine.state().layers[1].id.clone();
+    engine.reorder_layer(1, 0).unwrap();
+    assert_eq!(engine.state().layers[0].id, popped_id);
+    assert_eq!(engine.state().layers[0].depth, 0);
+    engine.undo().unwrap();
+    engine.undo().unwrap();
+
+    // 6. Move tool on selected group moves all descendant leaf layers together
+    engine.select_layer(group_id.clone()).unwrap();
+    engine.select_tool(CanvasTool::LayerAdjust).unwrap();
+    dispatch_stroke(
+        DEVICE_MOUSE,
+        &[(10.0, 10.0, 1.0, 0.0), (13.0, 12.0, 1.0, 20.0)],
+    );
+    {
+        let core = engine.shared_core();
+        let guard = core.lock().unwrap();
+        let doc = guard.active_doc();
+        assert_eq!(
+            doc.layers[doc.layer_index(&id_top).unwrap()].pixels[4 * 32 + 5],
+            0xFFFF_0000
+        );
+        assert_eq!(
+            doc.layers[doc.layer_index(&id_mid1).unwrap()].pixels[6 * 32 + 7],
+            0xFF00_FF00
+        );
+    }
+    engine.undo().unwrap();
+
+    // 7. Duplicate group deep-clones subtree; Undo restores
+    engine.duplicate_layer(group_id.clone()).unwrap();
+    assert_eq!(engine.state().layers.len(), 8); // +1 group + 2 children
+    engine.undo().unwrap();
+    assert_eq!(engine.state().layers.len(), 5);
+
+    // 8. Merge group flattens into 1 raster layer containing both children's pixels; Undo restores
+    engine.merge_layer_down(group_id.clone()).unwrap();
+    assert_eq!(engine.state().layers.len(), 3);
+    assert!(!engine.state().layers[0].is_group);
+    {
+        let core = engine.shared_core();
+        let guard = core.lock().unwrap();
+        let comp = guard.active_doc().composite_argb();
+        assert_eq!(comp[2 * 32 + 2], 0xFFFF_0000);
+        assert_eq!(comp[4 * 32 + 4], 0xFF00_FF00);
+    }
+    engine.undo().unwrap();
+    assert_eq!(engine.state().layers.len(), 5);
+
+    // 9. .rin & .psd roundtrip preserve layer group hierarchy
+    let project_doc = {
+        let core = engine.shared_core();
+        let mut guard = core.lock().unwrap();
+        guard.active_doc_mut().to_project_document()
+    };
+    let rin_bytes = misa_rin_formats::rin::encode(&project_doc).expect("encode rin with groups");
+    let decoded_rin =
+        misa_rin_formats::rin::decode(&rin_bytes, None).expect("decode rin with groups");
+    assert_eq!(
+        decoded_rin.layers.iter().filter(|l| l.is_group).count(),
+        1
+    );
+    assert_eq!(
+        decoded_rin
+            .layers
+            .iter()
+            .filter(|l| l.parent_id.is_some())
+            .count(),
+        2
+    );
+
+    let psd_bytes =
+        misa_rin_formats::psd_export::export_psd_bytes(&project_doc).expect("export psd with groups");
+    let decoded_psd = misa_rin_formats::psd_export::import_psd_bytes(&psd_bytes, Some("psd"))
+        .expect("reimport psd with groups");
+    assert_eq!(
+        decoded_psd.layers.iter().filter(|l| l.is_group).count(),
+        1
+    );
+    assert_eq!(
+        decoded_psd
+            .layers
+            .iter()
+            .filter(|l| l.parent_id.is_some())
+            .count(),
+        2
+    );
+
+    // 10. Ungroup restores flat layers and Undo restores the group
+    engine.ungroup_layer(group_id.clone()).unwrap();
+    assert!(!engine.state().has_layer_groups);
+    assert_eq!(engine.state().layers.len(), 4);
+    assert_eq!(engine.state().selected_layer_count, 2);
+    engine.undo().unwrap();
+    assert!(engine.state().has_layer_groups);
+    assert_eq!(engine.state().layers.len(), 5);
 
     let _ = fs::remove_dir_all(&dir);
 }

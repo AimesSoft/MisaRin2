@@ -166,7 +166,7 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
     tipBody.Children().Append(tipDetail);
 
     tip.Content(tipBody);
-    ::B::SetToolTip(input, tip);
+    B::SetToolTip(input, tip);
 
     auto relayoutTip = [tip, tipBody, tipDetail] {
         tipDetail.InvalidateMeasure();
@@ -207,7 +207,7 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
     input.AddHandler(xaml::UIElement::PointerEnteredEvent(),
         winrt::box_value(PointerHandler([live, tip, tipDetail, hasTitleText, hasDetailText, inside, expanded, tipTimer, tipToken, stopAndHideTip, relayoutTip](
             winrt::Windows::Foundation::IInspectable const& sender, xaml::Input::PointerRoutedEventArgs const&) {
-            if (!::B::TooltipsEnabled()) {
+            if (!B::TooltipsEnabled()) {
                 stopAndHideTip();
                 return;
             }
@@ -230,7 +230,7 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
             t.Interval(std::chrono::milliseconds(kDetailDelayMs));
             *tipTimer = t;
             *tipToken = t.Tick([live, inside, expanded, hasDetailText, tipDetail, tipTimer, tipToken, stopAndHideTip, relayoutTip](auto&&, auto&&) {
-                if (!::B::TooltipsEnabled()) {
+                if (!B::TooltipsEnabled()) {
                     stopAndHideTip();
                     return;
                 }

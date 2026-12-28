@@ -23,7 +23,7 @@ pub mod misarin {
     // 1. Enums (all UI-visible enums declare 5-language strict labels)
     // =========================================================================
 
-    /// All 17 drawing and editing tools.
+    /// Drawing and editing tools.
     #[value]
     pub enum CanvasTool {
         #[label(tr! { "zh-Hans" => "图层移动", "zh-Hant" => "圖層移動", "en" => "Layer Adjust", "ja" => "レイヤー移動", "ko" => "레이어 이동" })]
@@ -50,6 +50,8 @@ pub mod misarin {
         IntersectEraser,
         #[label(tr! { "zh-Hans" => "油漆桶", "zh-Hant" => "油漆桶", "en" => "Bucket", "ja" => "塗りつぶし", "ko" => "채우기" })]
         Bucket,
+        #[label(tr! { "zh-Hans" => "围住涂抹", "zh-Hant" => "圍住塗抹", "en" => "Enclose and Fill", "ja" => "囲って塗る", "ko" => "에워싸고 칠하기" })]
+        EncloseFill,
         #[label(tr! { "zh-Hans" => "魔棒", "zh-Hant" => "魔棒", "en" => "Magic Wand", "ja" => "自動選択", "ko" => "자동 선택" })]
         MagicWand,
         #[label(tr! { "zh-Hans" => "吸管", "zh-Hant" => "吸管", "en" => "Eyedropper", "ja" => "スポイト", "ko" => "스포이드" })]
@@ -114,6 +116,17 @@ pub mod misarin {
         Line,
     }
 
+    /// Eligible substrate for enclosed regions, sampled before any paint is written.
+    #[value]
+    pub enum EncloseTarget {
+        #[label(tr! { "zh-Hans" => "白色和透明", "zh-Hant" => "白色和透明", "en" => "White & transparent", "ja" => "白と透明", "ko" => "흰색 및 투명" })]
+        WhiteOrTransparent,
+        #[label(tr! { "zh-Hans" => "仅透明", "zh-Hant" => "僅透明", "en" => "Transparent only", "ja" => "透明のみ", "ko" => "투명만" })]
+        Transparent,
+        #[label(tr! { "zh-Hans" => "仅白色", "zh-Hant" => "僅白色", "en" => "White only", "ja" => "白のみ", "ko" => "흰색만" })]
+        White,
+    }
+
     /// Bucket swallow color-line mode (4 modes).
     #[value]
     pub enum SwallowColorLineMode {
@@ -169,11 +182,13 @@ pub mod misarin {
         Star,
     }
 
-    /// All 27 layer blend modes.
+    /// All 28 layer blend modes (27 classic blend modes + PassThrough for layer groups).
     #[value]
     pub enum BlendMode {
         #[label(tr! { "zh-Hans" => "正常", "zh-Hant" => "正常", "en" => "Normal", "ja" => "通常", "ko" => "표준" })]
         Normal,
+        #[label(tr! { "zh-Hans" => "穿透", "zh-Hant" => "穿透", "en" => "Pass Through", "ja" => "通過", "ko" => "통과" })]
+        PassThrough,
         #[label(tr! { "zh-Hans" => "正片叠底", "zh-Hant" => "色彩增值", "en" => "Multiply", "ja" => "乗算", "ko" => "곱하기" })]
         Multiply,
         #[label(tr! { "zh-Hans" => "溶解", "zh-Hant" => "溶解", "en" => "Dissolve", "ja" => "ディザ合成", "ko" => "디졸브" })]
@@ -1436,6 +1451,16 @@ pub mod misarin {
         pub liquify_blend_pct: i64,
         pub shape_variant: ShapeVariant,
         pub shape_filled: bool,
+        pub enclose_target: EncloseTarget,
+        pub enclose_tolerance: i64,
+        pub enclose_tolerance_pos: f64,
+        pub enclose_gap: i64,
+        pub enclose_gap_pos: f64,
+        pub enclose_expand: i64,
+        pub enclose_expand_pos: f64,
+        pub enclose_antialias: i64,
+        pub enclose_all_layers: bool,
+        pub enclose_canvas_edge: bool,
         pub bucket_tolerance: i64,
         pub bucket_tolerance_pos: f64,
         pub bucket_fill_gap: i64,
@@ -1642,18 +1667,29 @@ pub mod misarin {
         #[content]
         pub name: String,
         pub visible: bool,
+        /// Effective visibility taking ancestor groups into account.
+        pub effective_visible: bool,
         pub opacity: f64,
         pub opacity_pct: i64,
         pub locked: bool,
+        /// Effective lock state taking ancestor groups into account.
+        pub effective_locked: bool,
         pub alpha_lock: bool,
         pub clipping_mask: bool,
         pub blend_mode: BlendMode,
+        pub is_group: bool,
+        pub expanded: bool,
+        pub depth: i64,
+        pub child_count: i64,
+        #[content]
+        pub parent_id: String,
         pub is_text: bool,
         pub is_3d: bool,
         pub is_vector: bool,
         pub vector_stroke_count: i64,
         pub scene3d_missing_asset: bool,
         pub selected: bool,
+        pub is_selection_first: bool,
         pub thumbnail_url: MediaSource,
     }
 
@@ -1966,8 +2002,8 @@ pub mod misarin {
         pub active: bool,
         pub kind: FilterKind,
         pub edge_softening_level: i64,
-        pub line_narrow_px: i64,
-        pub fill_expand_px: i64,
+        pub line_narrow_px: f64,
+        pub fill_expand_px: f64,
         pub gaussian_blur_radius: f64,
         pub leak_removal_px: i64,
         pub hue: f64,
@@ -2793,6 +2829,8 @@ pub mod misarin {
         #[content]
         pub tool_bucket: String,
         #[content]
+        pub tool_enclose_fill: String,
+        #[content]
         pub tool_magic_wand: String,
         #[content]
         pub tool_eyedropper: String,
@@ -2852,6 +2890,10 @@ pub mod misarin {
         pub mb_merge_down: String,
         #[content]
         pub mb_del_layer: String,
+        #[content]
+        pub mb_group_layers: String,
+        #[content]
+        pub mb_ungroup_layers: String,
         #[content]
         pub mb_select_all_layers: String,
         #[content]
@@ -3673,6 +3715,12 @@ pub mod misarin {
         pub can_merge_selected_layers: bool,
         /// True when the current selection can be deleted while keeping at least one layer.
         pub can_delete_selected_layers: bool,
+        /// True when the current selection can be grouped into a new folder.
+        pub can_group_selected_layers: bool,
+        /// True when the active/selected layers contain at least one group that can be ungrouped.
+        pub can_ungroup_active_layer: bool,
+        /// True when the document contains at least one layer group.
+        pub has_layer_groups: bool,
         /// Mirrored active layer properties for persistent declarative UI binding
         /// (avoids `ForEach + if` teardown/rebuild of top controls on layer selection change).
         pub has_active_layer: bool,
@@ -3686,6 +3734,7 @@ pub mod misarin {
         pub active_layer_clipping_mask: bool,
         pub active_layer_locked: bool,
         pub active_layer_alpha_lock: bool,
+        pub active_layer_is_group: bool,
         pub active_layer_is_text: bool,
         pub active_layer_is_3d: bool,
         /// Active 3D layer state mirrored for floating toolbar & inspector controls.
@@ -3877,7 +3926,7 @@ pub mod misarin {
         fn redo(&mut self) -> Result<(), CommandError>;
 
         // --- 17 Tools & Full Parameters ---
-        /// Select one of the 17 canvas tools.
+        /// Select the active canvas tool.
         #[idempotent]
         fn select_tool(&mut self, tool: CanvasTool) -> Result<(), CommandError>;
         /// Set pen diameter (1–5000 px).
@@ -4018,6 +4067,21 @@ pub mod misarin {
             variant: ShapeVariant,
             filled: bool,
         ) -> Result<(), CommandError>;
+        /// Independent enclose-and-fill tool settings.
+        #[idempotent]
+        fn set_enclose_target(&mut self, target: EncloseTarget) -> Result<(), CommandError>;
+        #[idempotent]
+        fn set_enclose_tolerance_pos(&mut self, pos: f64) -> Result<(), CommandError>;
+        #[idempotent]
+        fn set_enclose_gap_pos(&mut self, pos: f64) -> Result<(), CommandError>;
+        #[idempotent]
+        fn set_enclose_expand_pos(&mut self, pos: f64) -> Result<(), CommandError>;
+        #[idempotent]
+        fn set_enclose_antialias(&mut self, level: i64) -> Result<(), CommandError>;
+        #[idempotent]
+        fn set_enclose_all_layers(&mut self, enabled: bool) -> Result<(), CommandError>;
+        #[idempotent]
+        fn set_enclose_canvas_edge(&mut self, enabled: bool) -> Result<(), CommandError>;
         /// Set bucket fill full parameters.
         #[idempotent]
         fn set_bucket_params(
@@ -4332,6 +4396,18 @@ pub mod misarin {
         /// Prepare layer selection before opening a row context menu (keeps multi-selection if already selected).
         #[idempotent]
         fn select_layer_for_context(&mut self, layer_id: String) -> Result<(), CommandError>;
+        /// Add `layer_id` into the current multi-layer selection without clearing existing selection.
+        #[idempotent]
+        fn select_layer_add(&mut self, layer_id: String) -> Result<(), CommandError>;
+        /// Mark `layer_id` as the first (anchor) layer for range multi-selection.
+        #[idempotent]
+        fn select_layer_as_first(&mut self, layer_id: String) -> Result<(), CommandError>;
+        /// Select the contiguous visible range from the current first (anchor) layer to `layer_id`.
+        #[idempotent]
+        fn select_layer_as_last(&mut self, layer_id: String) -> Result<(), CommandError>;
+        /// Remove `layer_id` from the current multi-layer selection (keeping at least one layer selected).
+        #[idempotent]
+        fn deselect_layer(&mut self, layer_id: String) -> Result<(), CommandError>;
         /// Select all layers in the active document.
         #[idempotent]
         fn select_all_layers(&mut self) -> Result<(), CommandError>;
@@ -4341,6 +4417,61 @@ pub mod misarin {
         /// Move or extend layer selection vertically (`delta > 0` up, `delta < 0` down).
         #[idempotent]
         fn select_layer_step(&mut self, delta: i64, extend: bool) -> Result<(), CommandError>;
+        /// Create a new empty layer group (folder).
+        fn add_layer_group(&mut self) -> Result<(), CommandError>;
+        /// Wrap all currently selected layers into a new layer group.
+        fn group_selected_layers(&mut self) -> Result<(), CommandError>;
+        /// Dissolve a layer group while keeping all its children in place.
+        fn ungroup_layer(&mut self, layer_id: String) -> Result<(), CommandError>;
+        /// Dissolve all selected layer groups (or the active layer's parent group).
+        fn ungroup_selected_layers(&mut self) -> Result<(), CommandError>;
+        /// Expand or collapse a layer group in the layer panel.
+        #[idempotent]
+        fn toggle_layer_group_expanded(&mut self, layer_id: String) -> Result<(), CommandError>;
+        /// Move `layer_id` (or the current selection if `layer_id` is selected) out of its parent group.
+        fn move_layer_out_of_group(&mut self, layer_id: String) -> Result<(), CommandError>;
+        /// Context-menu duplicate: duplicates all selected layers if `layer_id` is part of a multi-selection, else `layer_id`.
+        fn context_duplicate_layer(&mut self, layer_id: String) -> Result<(), CommandError>;
+        /// Context-menu merge: merges selected layers if `layer_id` is part of a multi-selection, else merges `layer_id` (or flattens group).
+        fn context_merge_layer(&mut self, layer_id: String) -> Result<(), CommandError>;
+        /// Context-menu delete: deletes selected layers if `layer_id` is part of a multi-selection, else deletes `layer_id`.
+        fn context_delete_layer(&mut self, layer_id: String) -> Result<(), CommandError>;
+        /// Context-menu group: groups selected layers if `layer_id` is part of a multi-selection, else wraps `layer_id` in a new group.
+        fn context_group_layers(&mut self, layer_id: String) -> Result<(), CommandError>;
+        /// Context-menu ungroup: ungroups `layer_id` (or selected groups if `layer_id` is part of a multi-selection).
+        fn context_ungroup_layer(&mut self, layer_id: String) -> Result<(), CommandError>;
+        /// Context-menu visibility toggle.
+        #[idempotent]
+        fn context_set_layer_visibility(
+            &mut self,
+            layer_id: String,
+            visible: bool,
+        ) -> Result<(), CommandError>;
+        /// Context-menu lock toggle.
+        #[idempotent]
+        fn context_set_layer_locked(
+            &mut self,
+            layer_id: String,
+            locked: bool,
+        ) -> Result<(), CommandError>;
+        /// Context-menu alpha lock toggle.
+        #[idempotent]
+        fn context_set_layer_alpha_lock(
+            &mut self,
+            layer_id: String,
+            alpha_lock: bool,
+        ) -> Result<(), CommandError>;
+        /// Context-menu clipping mask toggle.
+        #[idempotent]
+        fn context_set_layer_clipping_mask(
+            &mut self,
+            layer_id: String,
+            clipping: bool,
+        ) -> Result<(), CommandError>;
+        /// Context-menu fill with primary color.
+        fn context_fill_layer(&mut self, layer_id: String) -> Result<(), CommandError>;
+        /// Context-menu clear layer pixels.
+        fn context_clear_layer(&mut self, layer_id: String) -> Result<(), CommandError>;
         /// Duplicate all currently selected layers.
         fn duplicate_selected_layers(&mut self) -> Result<(), CommandError>;
         /// Merge selected layers into one (or merge down when only one layer is selected).
@@ -4525,7 +4656,8 @@ pub mod misarin {
         #[idempotent]
         fn update_filter_params(&mut self, session: FilterSessionState)
         -> Result<(), CommandError>;
-        /// Set scalar filter parameters (`p1`, `p2`, `p3`, `int_param`) for the active filter kind and immediately re-render live preview.
+        /// Set scalar filter parameters and immediately re-render live preview.
+        /// LineNarrow and FillExpand use `p1` for the radius in px (legacy: `int_param`).
         #[idempotent]
         fn set_filter_params(
             &mut self,
@@ -5147,6 +5279,8 @@ pub mod misarin {
             ellipse: bool,
             additive: bool,
         ) -> Result<(), CommandError>;
+        /// Fill regions enclosed by a freehand loop in canvas coordinates.
+        fn canvas_enclose_fill(&mut self, points_json: String) -> Result<(), CommandError>;
         /// Create a polygon lasso selection from a JSON array of `[x, y]` points.
         fn canvas_select_polygon(
             &mut self,

@@ -60,9 +60,6 @@ protected:
             if (m_tooltip) {
                 HideBernTooltip(m_tooltip);
             }
-            if (!m_props.selected() && m_actions.context_select_row) {
-                m_actions.context_select_row();
-            }
             event->ignore();
             return;
         }

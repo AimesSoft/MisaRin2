@@ -22,7 +22,7 @@ use misa_rin_formats::palette::{
 };
 use misa_rin_formats::preferences::{
     AppPreferences, BucketSwallowColorLineMode, COLOR_LINE_PRESETS, LocaleOverride,
-    PREFERENCES_V45_BYTE_LEN, PREFERENCES_V51_BYTE_LEN, PREFERENCES_VERSION, PenStrokeSliderRange,
+    PREFERENCES_V45_BYTE_LEN, PREFERENCES_V52_BYTE_LEN, PREFERENCES_VERSION, PenStrokeSliderRange,
     SprayMode, StrokePressureProfile, ThemeMode, WorkspaceLayoutPreference,
 };
 use misa_rin_formats::project_store::{ProjectStore, RecentProjectsIndex};
@@ -1252,6 +1252,13 @@ fn preferences_v45_binary_roundtrip_and_file_persistence() {
     prefs.primary_color = 0xFF33_6699;
     prefs.shape_tool_fill_enabled = true;
     prefs.bucket_tolerance = 32;
+    prefs.enclose.gap = 17;
+    prefs.enclose.target = misa_rin_formats::preferences::EncloseTarget::Transparent;
+    prefs.enclose.tolerance = 89;
+    prefs.enclose.expand = -3;
+    prefs.enclose.antialias = 0;
+    prefs.enclose.all_layers = false;
+    prefs.enclose.canvas_edge = false;
     prefs.bucket_fill_gap = 12;
     prefs.magic_wand_tolerance = 18;
     prefs.brush_tools_eraser_mode = true;
@@ -1272,7 +1279,7 @@ fn preferences_v45_binary_roundtrip_and_file_persistence() {
     prefs.sai2_layer_panel_width_split = 0.62;
 
     let bytes = prefs.encode();
-    assert_eq!(bytes.len(), PREFERENCES_V51_BYTE_LEN);
+    assert_eq!(bytes.len(), PREFERENCES_V52_BYTE_LEN);
     assert_eq!(bytes[0], PREFERENCES_VERSION);
 
     let decoded = AppPreferences::decode(&bytes);
@@ -1280,6 +1287,7 @@ fn preferences_v45_binary_roundtrip_and_file_persistence() {
     assert_eq!(decoded.brush_cursor_follows_pressure, false);
     assert_eq!(decoded.eyedropper_ignore_layer_effects, true);
     assert_eq!(decoded.lasso_mask_enabled, false);
+    assert_eq!(decoded.enclose, prefs.enclose);
     assert_eq!(decoded.bucket_sample_all_layers, true);
     assert_eq!(decoded.bucket_contiguous, false);
     assert_eq!(decoded.history_limit, 128);

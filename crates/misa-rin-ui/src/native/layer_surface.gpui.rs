@@ -122,7 +122,6 @@ impl gpui::RenderOnce for LayerSurfaceView {
         let select_row = self.actions.select_row.clone();
         let toggle_select_row = self.actions.toggle_select_row.clone();
         let range_select_row = self.actions.range_select_row.clone();
-        let context_select_row = self.actions.context_select_row.clone();
         let reorder = self.actions.reorder.clone();
         let set_move_to = self.actions.set_move_to.clone();
         let set_rename_open = self.actions.set_rename_open.clone();
@@ -170,7 +169,6 @@ impl gpui::RenderOnce for LayerSurfaceView {
                 let select_row_down = select_row_for_down.clone();
                 let toggle_select_row = toggle_select_row.clone();
                 let range_select_row = range_select_row.clone();
-                let context_select_row = context_select_row.clone();
                 let layer_name_for_open = layer_name_for_open.clone();
                 let set_rename_open_down = set_rename_open_for_down.clone();
                 let set_move_to_down = set_move_to_for_down.clone();
@@ -181,9 +179,6 @@ impl gpui::RenderOnce for LayerSurfaceView {
                     }
 
                     if ev.button == gpui::MouseButton::Right {
-                        if !selected {
-                            (context_select_row)();
-                        }
                         return;
                     }
 
@@ -198,10 +193,12 @@ impl gpui::RenderOnce for LayerSurfaceView {
                     let primary = ev.modifiers.control;
 
                     if shift {
+                        cx.stop_propagation();
                         (range_select_row)();
                         return;
                     }
                     if primary {
+                        cx.stop_propagation();
                         (toggle_select_row)();
                         return;
                     }

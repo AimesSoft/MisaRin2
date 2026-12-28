@@ -169,6 +169,86 @@ fn async_filter_latest_wins_two_stage_non_modal_and_pixel_rev() {
 }
 
 #[test]
+fn morphology_preview_commit_and_recording_keep_hundredths_of_a_pixel() {
+    use misa_rin_protocol::misarin::ActionLabelColor;
+
+    let _guard = ASYNC_PREVIEW_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = temp_test_dir("fine_morphology");
+    let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+    engine
+        .new_canvas_with_options("细线".into(), 256, 256, 0)
+        .unwrap();
+    let shared = engine.shared_core();
+    let center = 128 * 256 + 128;
+    {
+        let mut core = shared.lock().unwrap();
+        let doc = core.active_doc_mut();
+        let idx = doc.selected_layer_index().unwrap();
+        doc.layers[idx].pixels_mut()[center] = 0xff19_83cb;
+        doc.mark_changed(true);
+    }
+    let pixels = || {
+        let core = shared.lock().unwrap();
+        core.active_doc().selected_layer().unwrap().pixels.clone()
+    };
+    let original = pixels();
+    engine.create_action_set("微调".into()).unwrap();
+    let set_id = engine.state().actions.sets.last().unwrap().id.clone();
+
+    for (kind, edge, alpha, whole_pixel) in [
+        (FilterKind::LineNarrow, center, 252, 0),
+        (FilterKind::FillExpand, center + 1, 3, 0xff19_83cb),
+    ] {
+        engine
+            .create_action(
+                set_id.clone(),
+                format!("{kind:?}"),
+                String::new(),
+                ActionLabelColor::None,
+                true,
+            )
+            .unwrap();
+        engine.begin_filter(kind.clone()).unwrap();
+        let session = &engine.state().filter_session;
+        assert_eq!(session.line_narrow_px, 0.10);
+        assert_eq!(session.fill_expand_px, 0.10);
+        assert_eq!(filter_fast_preview_dimensions(4096, 3072, session), None);
+
+        engine.set_filter_params(0.01, 0.0, 0.0, 0).unwrap();
+        assert!(wait_filter_idle(&mut engine, Duration::from_secs(5)));
+        let preview = pixels();
+        assert_eq!(preview[edge], (alpha << 24) | 0x19_83cb);
+        engine.set_filter_params(0.0, 0.0, 0.0, 0).unwrap();
+        assert_eq!(pixels(), original);
+
+        // Simulate a drag then apply before the worker completes.
+        engine.set_filter_params(2.75, 0.0, 0.0, 0).unwrap();
+        engine.set_filter_params(0.01, 0.0, 0.0, 0).unwrap();
+        engine.commit_filter().unwrap();
+        engine.stop_action_recording().unwrap();
+        assert_eq!(pixels(), preview);
+        let set = engine.state().actions.sets.last().unwrap();
+        let action = set.actions.last().unwrap();
+        assert_eq!(action.steps.len(), 1);
+        assert_eq!(action.steps[0].summary, "0.01 px");
+        let id = action.id.clone();
+        engine.undo().unwrap();
+        assert_eq!(pixels(), original);
+        engine.play_action(id).unwrap();
+        assert_eq!(pixels(), preview);
+        engine.undo().unwrap();
+
+        // Playback of pre-subpixel actions uses the old integer slot.
+        engine.apply_filter_direct(kind, 0.0, 0.0, 0.0, 1).unwrap();
+        assert_eq!(pixels()[edge], whole_pixel);
+        engine.undo().unwrap();
+        assert_eq!(pixels(), original);
+    }
+    drop(engine);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn async_filter_mid_drag_commit_is_full_res_exact_and_undo_lossless() {
     let _guard = ASYNC_PREVIEW_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let dir = temp_test_dir("mid_drag_commit");
@@ -347,8 +427,8 @@ fn per_pixel_filters_bbox_optimization_and_selection_mask_exact_parity() {
         active: true,
         kind,
         edge_softening_level: 2,
-        line_narrow_px: 1,
-        fill_expand_px: 1,
+        line_narrow_px: 1.0,
+        fill_expand_px: 1.0,
         gaussian_blur_radius: 4.0,
         leak_removal_px: 2,
         hue: 65.0,

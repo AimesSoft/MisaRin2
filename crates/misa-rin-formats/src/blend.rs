@@ -235,7 +235,9 @@ pub(crate) fn blend_rgb_mode(
     mode: CanvasLayerBlendMode,
 ) -> (f64, f64, f64) {
     match mode {
-        CanvasLayerBlendMode::Normal | CanvasLayerBlendMode::Dissolve => (sr, sg, sb),
+        CanvasLayerBlendMode::Normal
+        | CanvasLayerBlendMode::Dissolve
+        | CanvasLayerBlendMode::PassThrough => (sr, sg, sb),
         CanvasLayerBlendMode::Darken => (sr.min(dr), sg.min(dg), sb.min(db)),
         CanvasLayerBlendMode::Multiply => (sr * dr, sg * dg, sb * db),
         CanvasLayerBlendMode::ColorBurn => {
@@ -703,8 +705,218 @@ pub fn build_layer_rgba(layer: &CanvasLayerData, width: usize, height: usize) ->
     output
 }
 
-/// 合成所有可见图层（包含剪贴蒙版与 27 种混合模式），返回 ARGB (`u32`) 画布缓冲。
+/// 合成所有可见图层（包含图层分组、穿透/隔离组、剪贴蒙版与 28 种混合模式），返回 ARGB (`u32`) 画布缓冲。
 pub fn composite_layers_argb(width: usize, height: usize, layers: &[CanvasLayerData]) -> Vec<u32> {
+    let pixel_count = width.saturating_mul(height);
+    if pixel_count == 0 || layers.is_empty() {
+        return vec![0u32; pixel_count];
+    }
+
+    // 快速检查：若没有任何分组，走原有高效剪贴组路径；若有分组则递归构造图层树精确合成。
+    let has_groups = layers.iter().any(|l| l.is_group);
+    if !has_groups {
+        return composite_flat_layers_argb(width, height, layers);
+    }
+
+    enum TreeNode<'a> {
+        Leaf(&'a CanvasLayerData),
+        Group {
+            layer: &'a CanvasLayerData,
+            children: Vec<TreeNode<'a>>,
+        },
+    }
+
+    fn build_tree<'a>(
+        layers: &'a [CanvasLayerData],
+        parent_id: Option<&str>,
+    ) -> Vec<TreeNode<'a>> {
+        let mut nodes = Vec::new();
+        for layer in layers {
+            if layer.parent_id.as_deref() != parent_id {
+                continue;
+            }
+            if layer.is_group {
+                let children = build_tree(layers, Some(layer.id.as_str()));
+                nodes.push(TreeNode::Group { layer, children });
+            } else {
+                nodes.push(TreeNode::Leaf(layer));
+            }
+        }
+        nodes
+    }
+
+    fn render_node_isolated(
+        node: &TreeNode<'_>,
+        width: usize,
+        height: usize,
+    ) -> Vec<u32> {
+        let pixel_count = width * height;
+        match node {
+            TreeNode::Leaf(l) => build_layer_argb(l, width, height),
+            TreeNode::Group { children, .. } => {
+                let mut buf = vec![0u32; pixel_count];
+                render_siblings_into(children, width, height, &mut buf);
+                buf
+            }
+        }
+    }
+
+    fn node_meta<'a>(node: &'a TreeNode<'a>) -> &'a CanvasLayerData {
+        match node {
+            TreeNode::Leaf(l) => l,
+            TreeNode::Group { layer, .. } => layer,
+        }
+    }
+
+    fn lerp_premul_argb(dst: u32, src: u32, factor: f64) -> u32 {
+        let t = factor.clamp(0.0, 1.0);
+        if t <= 0.0 {
+            return dst;
+        }
+        if t >= 1.0 {
+            return src;
+        }
+        let da = ((dst >> 24) & 0xff) as f64 / 255.0;
+        let dr = ((dst >> 16) & 0xff) as f64 / 255.0 * da;
+        let dg = ((dst >> 8) & 0xff) as f64 / 255.0 * da;
+        let db = (dst & 0xff) as f64 / 255.0 * da;
+
+        let sa = ((src >> 24) & 0xff) as f64 / 255.0;
+        let sr = ((src >> 16) & 0xff) as f64 / 255.0 * sa;
+        let sg = ((src >> 8) & 0xff) as f64 / 255.0 * sa;
+        let sb = (src & 0xff) as f64 / 255.0 * sa;
+
+        let out_a = da + (sa - da) * t;
+        if out_a <= 1e-6 {
+            return 0;
+        }
+        let out_r = (dr + (sr - dr) * t) / out_a;
+        let out_g = (dg + (sg - dg) * t) / out_a;
+        let out_b = (db + (sb - db) * t) / out_a;
+        (to_byte(out_a) << 24) | (to_byte(out_r) << 16) | (to_byte(out_g) << 8) | to_byte(out_b)
+    }
+
+    fn render_siblings_into(
+        nodes: &[TreeNode<'_>],
+        width: usize,
+        height: usize,
+        dst: &mut [u32],
+    ) {
+        let pixel_count = width * height;
+        let mut i = 0usize;
+        while i < nodes.len() {
+            let base = &nodes[i];
+            let base_meta = node_meta(base);
+            i += 1;
+            if base_meta.clipping_mask {
+                continue;
+            }
+            let mut clipped: Vec<&TreeNode<'_>> = Vec::new();
+            while i < nodes.len() && node_meta(&nodes[i]).clipping_mask {
+                clipped.push(&nodes[i]);
+                i += 1;
+            }
+            if !base_meta.visible || base_meta.opacity <= 0.0 {
+                continue;
+            }
+
+            // PassThrough 组（无剪贴子兄弟）直接透传底层画布
+            if let TreeNode::Group { layer, children } = base {
+                if layer.blend_mode == CanvasLayerBlendMode::PassThrough && clipped.is_empty() {
+                    let opacity = (layer.opacity as f64).clamp(0.0, 1.0);
+                    if opacity >= 1.0 - 1e-6 {
+                        render_siblings_into(children, width, height, dst);
+                    } else {
+                        let mut scratch = dst.to_vec();
+                        render_siblings_into(children, width, height, &mut scratch);
+                        for idx in 0..pixel_count {
+                            dst[idx] = lerp_premul_argb(dst[idx], scratch[idx], opacity);
+                        }
+                    }
+                    continue;
+                }
+            }
+
+            let base_pixels = render_node_isolated(base, width, height);
+            let base_opacity = (base_meta.opacity as f64).clamp(0.0, 1.0);
+            let base_mode = if base_meta.blend_mode == CanvasLayerBlendMode::PassThrough {
+                CanvasLayerBlendMode::Normal
+            } else {
+                base_meta.blend_mode
+            };
+
+            if clipped.is_empty() {
+                for index in 0..pixel_count {
+                    let src = base_pixels[index];
+                    let src_a = (src >> 24) & 0xff;
+                    if src_a == 0 {
+                        continue;
+                    }
+                    let eff_a = (src_a as f64 * base_opacity).round().clamp(0.0, 255.0) as u32;
+                    if eff_a == 0 {
+                        continue;
+                    }
+                    let eff_color = (eff_a << 24) | (src & 0x00FF_FFFF);
+                    dst[index] = blend_argb(dst[index], eff_color, base_mode, index);
+                }
+            } else {
+                let mut prepared_clipped: Vec<(Vec<u32>, f64, CanvasLayerBlendMode)> = Vec::new();
+                for cnode in clipped {
+                    let cm = node_meta(cnode);
+                    if !cm.visible || cm.opacity <= 0.0 {
+                        continue;
+                    }
+                    let cmode = if cm.blend_mode == CanvasLayerBlendMode::PassThrough {
+                        CanvasLayerBlendMode::Normal
+                    } else {
+                        cm.blend_mode
+                    };
+                    prepared_clipped.push((
+                        render_node_isolated(cnode, width, height),
+                        (cm.opacity as f64).clamp(0.0, 1.0),
+                        cmode,
+                    ));
+                }
+                for index in 0..pixel_count {
+                    let base_src = base_pixels[index];
+                    let base_a = (base_src >> 24) & 0xff;
+                    if base_a == 0 {
+                        continue;
+                    }
+                    let base_eff_a =
+                        (base_a as f64 * base_opacity).round().clamp(0.0, 255.0) as u32;
+                    if base_eff_a == 0 {
+                        continue;
+                    }
+                    let mut acc_rgb = (
+                        ((base_src >> 16) & 0xff) as f64 / 255.0,
+                        ((base_src >> 8) & 0xff) as f64 / 255.0,
+                        (base_src & 0xff) as f64 / 255.0,
+                    );
+                    for (cpix, copa, cmode) in &prepared_clipped {
+                        let c_src = cpix[index];
+                        if (c_src >> 24) & 0xff == 0 {
+                            continue;
+                        }
+                        acc_rgb = blend_atop_rgb(acc_rgb, c_src, *copa, 1.0, *cmode, index);
+                    }
+                    let group_px = (base_eff_a << 24)
+                        | (to_byte(acc_rgb.0) << 16)
+                        | (to_byte(acc_rgb.1) << 8)
+                        | to_byte(acc_rgb.2);
+                    dst[index] = blend_argb(dst[index], group_px, base_mode, index);
+                }
+            }
+        }
+    }
+
+    let roots = build_tree(layers, None);
+    let mut composite = vec![0u32; pixel_count];
+    render_siblings_into(&roots, width, height, &mut composite);
+    composite
+}
+
+fn composite_flat_layers_argb(width: usize, height: usize, layers: &[CanvasLayerData]) -> Vec<u32> {
     struct PreparedLayer {
         pixels: Vec<u32>,
         opacity: f64,

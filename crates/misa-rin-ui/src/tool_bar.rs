@@ -1,10 +1,11 @@
 //! Top multi-document tab strip (lifted into macOS traffic-light bar; compact 28px on Windows/Linux),
-//! Direction-1 precision scale track & view inspection bar (34px, all 18 tools with scrubbable scale
+//! Direction-1 precision scale track & view inspection bar (34px, tools with scrubbable scale
 //! tracks, stroke switches, range/perspective popovers, and right-aligned view inspection bay),
 //! crisp single-column left tool rail (52px, 32×32 cells) with foreground/background color controls,
 //! plus homologous iPad (50px) and iPhone (46px) tool rails.
 
 use crate::AppWindows;
+use crate::enclose_fill::{enclose_options_inline, enclose_options_inline_props};
 use crate::panels::{brush_quick_panel, brush_quick_panel_props};
 use crate::state::StudioDraft;
 use bern::prelude::*;
@@ -625,7 +626,7 @@ pub fn tablet_document_tab_bar(app: misarin::Client) -> impl View {
 
 /// Direction-1 34px precision scale track & view inspection bar:
 /// - Left: active brush selector popover (Pen / PerspectivePen / CurvePen / SelectionPen) or tool title
-/// - Center: horizontal scrollable precision scale tracks & tool options for all 18 tools
+/// - Center: horizontal scrollable precision scale tracks & tool options for the active tool
 /// - Right: hard-bordered view inspection bay (`透视尺` | `水平镜像` | `像素网格` | `黑白校色`)
 #[component]
 pub fn tool_options_bar(app: misarin::Client) -> impl View {
@@ -725,7 +726,7 @@ pub fn tool_options_bar_inner(
 
                 Divider
 
-                // Center zone: tool-specific precision controls (all 18 tools)
+                // Center zone: tool-specific precision controls
                 ScrollView(axis: horizontal, indicators: mouse, wheel: cross, drag_scroll: true, clip: true) {
                     Row(gap: 8, height: 34, align: center) {
                         match app.canvas_controls.active_tool {
@@ -809,6 +810,9 @@ pub fn tool_options_bar_inner(
                             }
                             CanvasTool::Bucket => {
                                 bucket_options_inline(app: app)
+                            }
+                            CanvasTool::EncloseFill => {
+                                enclose_options_inline(app: app)
                             }
                             CanvasTool::MagicWand => {
                                 wand_options_inline(app: app)
@@ -5197,7 +5201,7 @@ pub fn text_size_popover(app: misarin::Client, #[session] draft: StudioDraft) ->
 }
 
 /// Compact single-column left tool rail for PC (`expanded`), 52px wide:
-/// - All 19 tools grouped vertically in crisp 32×32 cells (pure white `#F2F2F5` + black `#0D0D0F` active square)
+/// - Tools grouped vertically in crisp 32×32 cells (pure white `#F2F2F5` + black `#0D0D0F` active square)
 /// - Bottom-anchored overlapping FG/BG color pickers, swap arrow `⇅`, reset D, and checkerboard transparent bar
 #[component(cached)]
 pub fn left_tool_rail(app: misarin::Client) -> impl View {
@@ -5221,6 +5225,7 @@ pub fn left_tool_rail(app: misarin::Client) -> impl View {
                         tool_rail_cell(app: app, tool: CanvasTool::IntersectEraser)
                         Divider
                         tool_rail_cell(app: app, tool: CanvasTool::Bucket)
+                        tool_rail_cell(app: app, tool: CanvasTool::EncloseFill)
                         tool_rail_cell(app: app, tool: CanvasTool::Eyedropper)
                         Divider
                         tool_rail_cell(app: app, tool: CanvasTool::CurvePen)
@@ -5450,6 +5455,7 @@ pub fn tablet_tool_rail(app: misarin::Client) -> impl View {
                         tool_rail_cell(app: app, tool: CanvasTool::Eraser)
                         tool_rail_cell(app: app, tool: CanvasTool::IntersectEraser)
                         tool_rail_cell(app: app, tool: CanvasTool::Bucket)
+                        tool_rail_cell(app: app, tool: CanvasTool::EncloseFill)
                         tool_rail_cell(app: app, tool: CanvasTool::Eyedropper)
                         tool_rail_cell(app: app, tool: CanvasTool::Shape)
                         tool_rail_cell(app: app, tool: CanvasTool::SelectionPen)
@@ -5517,7 +5523,7 @@ pub fn tablet_tool_rail(app: misarin::Client) -> impl View {
     }
 }
 
-/// Compact 46px phone left rail with daily tools, expandable full 19-tool popover, and color swatch.
+/// Compact 46px phone left rail with daily tools, expandable full toolbox popover, and color swatch.
 #[component]
 pub fn compact_tool_rail(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
     ui! {
@@ -5529,16 +5535,17 @@ pub fn compact_tool_rail(app: misarin::Client, #[session] draft: StudioDraft) ->
                 tool_rail_cell(app: app, tool: CanvasTool::Smudge)
                 tool_rail_cell(app: app, tool: CanvasTool::Eraser)
                 tool_rail_cell(app: app, tool: CanvasTool::Bucket)
+                tool_rail_cell(app: app, tool: CanvasTool::EncloseFill)
                 tool_rail_cell(app: app, tool: CanvasTool::Eyedropper)
                 tool_rail_cell(app: app, tool: CanvasTool::Hand)
                 Divider
                 Tooltip(
                     content: tr! {
-                        "zh-Hans" => "展开全部 20 种工具",
-                        "zh-Hant" => "展開全部 20 種工具",
-                        "en" => "Show All 20 Tools",
-                        "ja" => "全 20 ツールを表示",
-                        "ko" => "전체 20개 도구 보기",
+                        "zh-Hans" => "展开全部 21 种工具",
+                        "zh-Hant" => "展開全部 21 種工具",
+                        "en" => "Show All 21 Tools",
+                        "ja" => "全 21 ツールを表示",
+                        "ko" => "전체 21개 도구 보기",
                     },
                     detail: tr! {
                         "zh-Hans" => "打开完整工具箱弹层，快速切换到任意绘画、选区与视图工具。",
@@ -5551,7 +5558,7 @@ pub fn compact_tool_rail(app: misarin::Client, #[session] draft: StudioDraft) ->
                     PopoverButton(
                         id: compact_more_tools,
                         icon: "ellipsis",
-                        label: tr! { "zh-Hans" => "全部 20 工具", "zh-Hant" => "全部 20 工具", "en" => "All 20 Tools", "ja" => "全 20 ツール", "ko" => "전체 20개 도구" },
+                        label: tr! { "zh-Hans" => "全部 21 工具", "zh-Hant" => "全部 21 工具", "en" => "All 21 Tools", "ja" => "全 21 ツール", "ko" => "전체 21개 도구" },
                         prominence: plain,
                         presented: draft.compact_all_tools_open,
                     ) {
@@ -5789,6 +5796,13 @@ pub fn compact_tool_rail(app: misarin::Client, #[session] draft: StudioDraft) ->
                                     },
                                 ) {
                                     Button(id: ct_g, label: tr! { "zh-Hans" => "油漆桶", "zh-Hant" => "油漆桶", "en" => "Bucket", "ja" => "バケツ", "ko" => "채우기" }, variant: sharp_btn) => app.select_tool(CanvasTool::Bucket)
+                                }
+                                Tooltip(
+                                    content: tr! { "zh-Hans" => "围住涂抹", "zh-Hant" => "圍住塗抹", "en" => "Enclose and Fill", "ja" => "囲って塗る", "ko" => "에워싸고 칠하기" },
+                                    keys: app.keymap.tool_enclose_fill,
+                                    detail: tr! { "zh-Hans" => "用一笔圈住线稿，抬笔后用前景色填满圈内的封闭区域。", "zh-Hant" => "用一筆圈住線稿，抬筆後用前景色填滿圈內的封閉區域。", "en" => "Draw around the line art and release to fill the enclosed areas with the foreground color.", "ja" => "線画を囲んでペンを離すと、内側の閉じた領域を描画色で塗りつぶします。", "ko" => "선화를 둘러싸고 펜을 떼면 안쪽의 닫힌 영역이 전경색으로 채워집니다." },
+                                ) {
+                                    Button(id: ct_ef, label: tr! { "zh-Hans" => "围住涂抹", "zh-Hant" => "圍住塗抹", "en" => "Enclose and Fill", "ja" => "囲って塗る", "ko" => "에워싸고 칠하기" }, variant: sharp_btn) => app.select_tool(CanvasTool::EncloseFill)
                                 }
                                 Tooltip(
                                     content: tr! {
@@ -6261,6 +6275,15 @@ pub fn tool_icon_button_active(app: misarin::Client, tool: CanvasTool) -> impl V
                     IconButton(id: ta_g, icon: "assets/icons/tool_bucket.svg", font_size: 19, height: 32, variant: sharp_tool_active, label: tr! { "zh-Hans" => "油漆桶", "zh-Hant" => "油漆桶", "en" => "Bucket", "ja" => "塗りつぶし", "ko" => "채우기" }) => app.select_tool(CanvasTool::Bucket)
                 }
             }
+            CanvasTool::EncloseFill => {
+                Tooltip(
+                    content: tr! { "zh-Hans" => "围住涂抹", "zh-Hant" => "圍住塗抹", "en" => "Enclose and Fill", "ja" => "囲って塗る", "ko" => "에워싸고 칠하기" },
+                    keys: app.keymap.tool_enclose_fill,
+                    detail: tr! { "zh-Hans" => "用一笔圈住线稿，抬笔后用前景色填满圈内的封闭区域。", "zh-Hant" => "用一筆圈住線稿，抬筆後用前景色填滿圈內的封閉區域。", "en" => "Draw around the line art and release to fill the enclosed areas with the foreground color.", "ja" => "線画を囲んでペンを離すと、内側の閉じた領域を描画色で塗りつぶします。", "ko" => "선화를 둘러싸고 펜을 떼면 안쪽의 닫힌 영역이 전경색으로 채워집니다." },
+                ) {
+                    IconButton(id: ta_ef, icon: "assets/icons/tool_enclose_fill.svg", font_size: 19, height: 32, variant: sharp_tool_active, label: tr! { "zh-Hans" => "围住涂抹", "zh-Hant" => "圍住塗抹", "en" => "Enclose and Fill", "ja" => "囲って塗る", "ko" => "에워싸고 칠하기" }) => app.select_tool(CanvasTool::EncloseFill)
+                }
+            }
             CanvasTool::MagicWand => {
                 Tooltip(
                     content: tr! {
@@ -6710,6 +6733,15 @@ pub fn tool_icon_button_idle(app: misarin::Client, tool: CanvasTool) -> impl Vie
                     },
                 ) {
                     IconButton(id: ti_g, icon: "assets/icons/tool_bucket.svg", font_size: 19, height: 32, prominence: plain, variant: sharp_tool, label: tr! { "zh-Hans" => "油漆桶", "zh-Hant" => "油漆桶", "en" => "Bucket", "ja" => "塗りつぶし", "ko" => "채우기" }) => app.select_tool(CanvasTool::Bucket)
+                }
+            }
+            CanvasTool::EncloseFill => {
+                Tooltip(
+                    content: tr! { "zh-Hans" => "围住涂抹", "zh-Hant" => "圍住塗抹", "en" => "Enclose and Fill", "ja" => "囲って塗る", "ko" => "에워싸고 칠하기" },
+                    keys: app.keymap.tool_enclose_fill,
+                    detail: tr! { "zh-Hans" => "用一笔圈住线稿，抬笔后用前景色填满圈内的封闭区域。", "zh-Hant" => "用一筆圈住線稿，抬筆後用前景色填滿圈內的封閉區域。", "en" => "Draw around the line art and release to fill the enclosed areas with the foreground color.", "ja" => "線画を囲んでペンを離すと、内側の閉じた領域を描画色で塗りつぶします。", "ko" => "선화를 둘러싸고 펜을 떼면 안쪽의 닫힌 영역이 전경색으로 채워집니다." },
+                ) {
+                    IconButton(id: ti_ef, icon: "assets/icons/tool_enclose_fill.svg", font_size: 19, height: 32, prominence: plain, variant: sharp_tool, label: tr! { "zh-Hans" => "围住涂抹", "zh-Hant" => "圍住塗抹", "en" => "Enclose and Fill", "ja" => "囲って塗る", "ko" => "에워싸고 칠하기" }) => app.select_tool(CanvasTool::EncloseFill)
                 }
             }
             CanvasTool::MagicWand => {

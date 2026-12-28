@@ -33,9 +33,6 @@ export function mount({ host, props, actions, effect, onCleanup }) {
     button.style.cursor = "pointer";
   }
 
-  button.addEventListener("contextmenu", () => {
-    if (!props.selected()) actions.contextSelectRow();
-  });
   button.addEventListener("pointerdown", (e) => {
     if (e.button !== 0 || !e.isPrimary) return;
     const shift = e.shiftKey;

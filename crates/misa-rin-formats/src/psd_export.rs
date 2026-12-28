@@ -92,8 +92,46 @@ pub fn import_psd_bytes(bytes: &[u8], display_name: Option<&str>) -> Result<Proj
     let mut doc = ProjectDocument::new_project(settings, resolved_name);
 
     let mut canvas_layers = Vec::with_capacity(psd_doc.layers.len());
+    let mut group_id_map: std::collections::HashMap<String, String> =
+        std::collections::HashMap::new();
+    for layer in &psd_doc.layers {
+        if layer.is_group {
+            if let Some(ref gid) = layer.group_id {
+                group_id_map
+                    .entry(gid.clone())
+                    .or_insert_with(generate_layer_id);
+            }
+        }
+    }
     // PSD 解析器返回的图层顺序是自上而下（顶层在前），项目内部 layers 为自下而上。
     for layer in psd_doc.layers.into_iter().rev() {
+        let mapped_parent = layer
+            .parent_group_id
+            .as_deref()
+            .and_then(|pid| group_id_map.get(pid).cloned());
+        if layer.is_group {
+            let new_id = layer
+                .group_id
+                .as_deref()
+                .and_then(|gid| group_id_map.get(gid).cloned())
+                .unwrap_or_else(generate_layer_id);
+            let mut g = CanvasLayerData::new_group(
+                new_id,
+                if layer.name.is_empty() {
+                    "组".to_string()
+                } else {
+                    layer.name
+                },
+            );
+            g.visible = layer.visible;
+            g.opacity = layer.opacity as f32 / 255.0;
+            g.clipping_mask = layer.clipping_mask;
+            g.blend_mode = CanvasLayerBlendMode::from_psd_key(&layer.blend_mode_key);
+            g.parent_id = mapped_parent;
+            g.expanded = layer.expanded;
+            canvas_layers.push(g);
+            continue;
+        }
         if layer.bitmap_width <= 0 || layer.bitmap_height <= 0 {
             continue;
         }
@@ -119,6 +157,7 @@ pub fn import_psd_bytes(bytes: &[u8], display_name: Option<&str>) -> Result<Proj
         l.bitmap_height = Some(bh);
         l.bitmap_left = Some(layer.bitmap_left);
         l.bitmap_top = Some(layer.bitmap_top);
+        l.parent_id = mapped_parent;
         canvas_layers.push(l);
     }
 
@@ -152,6 +191,31 @@ pub fn import_psd_file(
     import_psd_bytes(&bytes, display_name.or(stem))
 }
 
+enum PsdExportRecord<'a> {
+    Layer(&'a CanvasLayerData),
+    GroupDivider,
+    GroupHeader(&'a CanvasLayerData),
+}
+
+fn flatten_psd_export_records<'a>(
+    layers: &'a [CanvasLayerData],
+    parent_id: Option<&str>,
+    out: &mut Vec<PsdExportRecord<'a>>,
+) {
+    for layer in layers {
+        if layer.parent_id.as_deref() != parent_id {
+            continue;
+        }
+        if layer.is_group {
+            out.push(PsdExportRecord::GroupDivider);
+            flatten_psd_export_records(layers, Some(layer.id.as_str()), out);
+            out.push(PsdExportRecord::GroupHeader(layer));
+        } else {
+            out.push(PsdExportRecord::Layer(layer));
+        }
+    }
+}
+
 fn write_layer_mask_section(
     writer: &mut BeWriter,
     width: u32,
@@ -161,18 +225,47 @@ fn write_layer_mask_section(
     let mut section_writer = BeWriter::new();
     let mut layer_info = BeWriter::new();
 
-    let count = i16::try_from(layers.len())
+    let mut records = Vec::with_capacity(layers.len() + 8);
+    if layers.iter().any(|l| l.is_group) {
+        flatten_psd_export_records(layers, None, &mut records);
+    } else {
+        for layer in layers {
+            records.push(PsdExportRecord::Layer(layer));
+        }
+    }
+
+    let count = i16::try_from(records.len())
         .map_err(|_| FormatError::InvalidData("PSD 图层数量超出 i16 范围".into()))?;
     // Photoshop 负值层数表示存在透明通道
     layer_info.write_i16(-count);
 
     // 内部图层顺序为自下而上，与 PSD 文件内存储顺序一致
-    for layer in layers {
-        write_layer_record(&mut layer_info, width, height, layer);
+    for record in &records {
+        match record {
+            PsdExportRecord::Layer(layer) => {
+                write_layer_record(&mut layer_info, width, height, layer);
+            }
+            PsdExportRecord::GroupDivider => {
+                write_group_divider_record(&mut layer_info);
+            }
+            PsdExportRecord::GroupHeader(group) => {
+                write_group_header_record(&mut layer_info, group);
+            }
+        }
     }
 
-    for layer in layers {
-        write_layer_pixel_data(&mut layer_info, width as usize, height as usize, layer);
+    for record in &records {
+        match record {
+            PsdExportRecord::Layer(layer) => {
+                write_layer_pixel_data(&mut layer_info, width as usize, height as usize, layer);
+            }
+            PsdExportRecord::GroupDivider | PsdExportRecord::GroupHeader(_) => {
+                // 0×0 文件夹起止记录：4 个空通道（各 2 字节压缩标志 = 0）
+                for _ in 0..4 {
+                    layer_info.write_u16(0);
+                }
+            }
+        }
     }
 
     // Layer info section 需偶数长度对齐
@@ -189,6 +282,85 @@ fn write_layer_mask_section(
     writer.write_u32(section_bytes.len() as u32);
     writer.write_bytes(&section_bytes);
     Ok(())
+}
+
+fn write_lsct_block(writer: &mut BeWriter, section_type: u32, blend_key: Option<&str>) {
+    let mut lsct = BeWriter::new();
+    lsct.write_u32(section_type);
+    if let Some(key) = blend_key {
+        lsct.write_ascii("8BIM");
+        lsct.write_ascii(key);
+    }
+    let bytes = lsct.into_bytes();
+    writer.write_ascii("8BIM");
+    writer.write_ascii("lsct");
+    writer.write_u32(bytes.len() as u32);
+    writer.write_bytes(&bytes);
+}
+
+fn write_group_divider_record(writer: &mut BeWriter) {
+    writer.write_i32(0);
+    writer.write_i32(0);
+    writer.write_i32(0);
+    writer.write_i32(0);
+    writer.write_u16(4);
+    for channel_id in [-1i16, 0, 1, 2] {
+        writer.write_i16(channel_id);
+        writer.write_u32(2);
+    }
+    writer.write_ascii("8BIM");
+    writer.write_ascii("norm");
+    writer.write_u8(255);
+    writer.write_u8(0);
+    writer.write_u8(0x18); // obsolete/pixel-irrelevant marker
+    writer.write_u8(0);
+
+    let mut extra = BeWriter::new();
+    extra.write_u32(0);
+    extra.write_u32(0);
+    extra.write_pascal("</Layer group>", 4);
+    write_luni_block(&mut extra, "</Layer group>");
+    write_lsct_block(&mut extra, 3, None);
+
+    let extra_bytes = extra.into_bytes();
+    writer.write_u32(extra_bytes.len() as u32);
+    writer.write_bytes(&extra_bytes);
+}
+
+fn write_group_header_record(writer: &mut BeWriter, group: &CanvasLayerData) {
+    writer.write_i32(0);
+    writer.write_i32(0);
+    writer.write_i32(0);
+    writer.write_i32(0);
+    writer.write_u16(4);
+    for channel_id in [-1i16, 0, 1, 2] {
+        writer.write_i16(channel_id);
+        writer.write_u32(2);
+    }
+    writer.write_ascii("8BIM");
+    // PSD 规范：PassThrough 组在记录头写 "pass"，并在 lsct 内同步写 "pass"
+    writer.write_ascii(group.blend_mode.psd_key());
+    writer.write_u8((group.opacity.clamp(0.0, 1.0) * 255.0).round() as u8);
+    writer.write_u8(if group.clipping_mask { 1 } else { 0 });
+    let mut flags: u8 = 0x18;
+    if !group.visible {
+        flags |= 0x02;
+    }
+    writer.write_u8(flags);
+    writer.write_u8(0);
+
+    let mut extra = BeWriter::new();
+    extra.write_u32(0);
+    extra.write_u32(0);
+    let ascii_name = ascii_fallback(&group.name);
+    extra.write_pascal(&ascii_name, 4);
+    write_luni_block(&mut extra, &group.name);
+    let section_type = if group.expanded { 1 } else { 2 };
+    write_lsct_block(&mut extra, section_type, Some(group.blend_mode.psd_key()));
+
+    let extra_bytes = extra.into_bytes();
+    writer.write_u32(extra_bytes.len() as u32);
+    writer.write_bytes(&extra_bytes);
 }
 
 fn write_layer_record(writer: &mut BeWriter, width: u32, height: u32, layer: &CanvasLayerData) {

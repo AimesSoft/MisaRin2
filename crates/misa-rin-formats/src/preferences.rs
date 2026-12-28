@@ -1,4 +1,4 @@
-//! `app_preferences.rinconfig` v49 二进制偏好设置完整持久化（79 字节精确布局，向后兼容 v1–v49）。
+//! `app_preferences.rinconfig` v52 二进制偏好设置持久化（向后兼容 v1–v51）。
 //!
 //! 对照原 Dart `lib/app/preferences/{app_preferences.dart, app_preferences_defaults.dart,
 //! app_preferences_models.dart, app_preferences_codec.dart, app_preferences_loader.dart,
@@ -21,7 +21,7 @@ pub const PREFERENCES_FILE_NAME: &str = "app_preferences.rinconfig";
 /// 外观调优伴生 JSON 文件名（独立于 v45 75 字节二进制布局）。
 pub const APPEARANCE_TUNING_FILE_NAME: &str = "appearance_tuning.json";
 /// 当前偏好设置二进制格式版本。
-pub const PREFERENCES_VERSION: u8 = 51;
+pub const PREFERENCES_VERSION: u8 = 52;
 /// v45 编码后的固定字节长度（历史兼容常量）。
 pub const PREFERENCES_V45_BYTE_LEN: usize = 75;
 /// v46 编码后的固定字节长度（历史兼容常量）。
@@ -36,6 +36,8 @@ pub const PREFERENCES_V49_BYTE_LEN: usize = 79;
 pub const PREFERENCES_V50_BYTE_LEN: usize = 80;
 /// v51 编码后的固定字节长度。
 pub const PREFERENCES_V51_BYTE_LEN: usize = 81;
+/// v52 追加独立的围住涂抹参数。
+pub const PREFERENCES_V52_BYTE_LEN: usize = 88;
 
 /// 深色主题明度预设（100% 纯中性无彩色 R=G=B）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
@@ -562,9 +564,58 @@ fn default_lasso_mask_enabled() -> bool {
     true
 }
 
-/// MisaRin2 完整应用偏好设置（v49 全字段）。
+pub use misa_rin_engine::api::bucket_fill::EncloseTarget;
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "EncloseTarget")]
+enum TargetRepr {
+    WhiteOrTransparent,
+    Transparent,
+    White,
+}
+
+/// Separate from the point bucket. A new empty layer normally samples
+/// the visible linework above it, including pale antialiased pencil lines.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EncloseFillPreferences {
+    #[serde(with = "TargetRepr")]
+    pub target: EncloseTarget,
+    pub tolerance: u8,
+    pub gap: u8,
+    pub expand: i8,
+    pub antialias: u8,
+    pub all_layers: bool,
+    pub canvas_edge: bool,
+}
+
+impl Default for EncloseFillPreferences {
+    fn default() -> Self {
+        Self {
+            target: EncloseTarget::WhiteOrTransparent,
+            tolerance: 20,
+            gap: 20,
+            expand: 0,
+            antialias: 2,
+            all_layers: true,
+            canvas_edge: true,
+        }
+    }
+}
+
+impl EncloseFillPreferences {
+    fn sanitize(&mut self) {
+        self.gap = self.gap.min(64);
+        self.expand = self.expand.clamp(-16, 16);
+        self.antialias = self.antialias.min(9);
+    }
+}
+
+/// MisaRin2 完整应用偏好设置。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AppPreferences {
+    #[serde(default)]
+    pub enclose: EncloseFillPreferences,
     pub bucket_sample_all_layers: bool,
     pub bucket_contiguous: bool,
     pub history_limit: u16,
@@ -642,6 +693,7 @@ pub struct AppPreferences {
 impl Default for AppPreferences {
     fn default() -> Self {
         Self {
+            enclose: EncloseFillPreferences::default(),
             bucket_sample_all_layers: false,
             bucket_contiguous: true,
             history_limit: DEFAULT_HISTORY_LIMIT,
@@ -770,6 +822,7 @@ impl AppPreferences {
         self.hollow_stroke_ratio =
             round_ratio(clamp_finite(self.hollow_stroke_ratio, 0.7, 0.0, 1.0));
         self.pen_antialias_level = self.pen_antialias_level.min(9);
+        self.enclose.sanitize();
         self.bucket_antialias_level = self.bucket_antialias_level.min(9);
         self.bucket_fill_gap = self.bucket_fill_gap.min(64);
         self.new_canvas_width =
@@ -898,13 +951,20 @@ impl AppPreferences {
             u8::from(p.brush_cursor_follows_pressure), // 77
             u8::from(p.eyedropper_ignore_layer_effects), // 78
             u8::from(p.lasso_mask_enabled),       // 79
-            0,                                    // 80 (reserved; formerly eraser_erase_to_intersection)
+            0,                               // 80 (reserved; formerly eraser_erase_to_intersection)
+            p.enclose.target as u8,          // 81
+            p.enclose.tolerance,             // 82
+            p.enclose.gap,                   // 83
+            p.enclose.expand as u8,          // 84 (signed)
+            p.enclose.antialias,             // 85
+            u8::from(p.enclose.all_layers),  // 86
+            u8::from(p.enclose.canvas_edge), // 87
         ];
-        debug_assert_eq!(out.len(), PREFERENCES_V51_BYTE_LEN);
+        debug_assert_eq!(out.len(), PREFERENCES_V52_BYTE_LEN);
         out
     }
 
-    /// 解码 `.rinconfig`（兼容 v1–v49，损坏或空文件返回默认值）。
+    /// 解码 `.rinconfig`（兼容 v1–v52，损坏或空文件返回默认值）。
     pub fn decode(bytes: &[u8]) -> Self {
         if bytes.is_empty() {
             return Self::default();
@@ -916,6 +976,22 @@ impl AppPreferences {
             return prefs;
         }
 
+        if version >= 52 && bytes.len() >= PREFERENCES_V52_BYTE_LEN {
+            prefs.enclose = EncloseFillPreferences {
+                target: match bytes[81] {
+                    1 => EncloseTarget::Transparent,
+                    2 => EncloseTarget::White,
+                    _ => EncloseTarget::WhiteOrTransparent,
+                },
+                tolerance: bytes[82],
+                gap: bytes[83],
+                expand: bytes[84] as i8,
+                antialias: bytes[85],
+                all_layers: bytes[86] != 0,
+                canvas_edge: bytes[87] != 0,
+            };
+            prefs.enclose.sanitize();
+        }
         // 通用扩展块
         if version >= 15 && bytes.len() >= 20 {
             prefs.color_line_color = decode_color_line_color(bytes[18]);
@@ -1395,14 +1471,20 @@ mod appearance_tuning_tests {
         assert_eq!(loaded.dark_tone, DarkThemeTone::SoftNeutral);
         assert!((loaded.dark_brightness - 0.84).abs() < 1e-9);
 
-        // v51 binary layout remains strictly 81 bytes (byte 80 reserved).
+        // v52 preserves the v51 prefix including the reserved byte at index 80.
         let mut prefs = AppPreferences::default();
         assert!(prefs.selection_pen_pressure_enabled);
         assert!(prefs.brush_cursor_follows_pressure);
         assert!(!prefs.eyedropper_ignore_layer_effects);
         assert!(prefs.lasso_mask_enabled);
         let encoded_default = prefs.encode();
-        assert_eq!(encoded_default.len(), PREFERENCES_V51_BYTE_LEN);
+        assert_eq!(encoded_default.len(), PREFERENCES_V52_BYTE_LEN);
+        let mut legacy_v51 = encoded_default[..PREFERENCES_V51_BYTE_LEN].to_vec();
+        legacy_v51[0] = 51;
+        assert_eq!(
+            AppPreferences::decode(&legacy_v51).enclose,
+            EncloseFillPreferences::default()
+        );
         assert_eq!(encoded_default[80], 0);
         prefs.selection_pen_pressure_enabled = false;
         prefs.brush_cursor_follows_pressure = false;

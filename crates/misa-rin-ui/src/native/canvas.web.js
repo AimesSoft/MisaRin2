@@ -3470,6 +3470,7 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
       tool === "smudge" ||
       tool === "liquify" ||
       tool === "bucket" ||
+      tool === "enclose_fill" ||
       tool === "shape" ||
       tool === "layer_adjust"
     ) {

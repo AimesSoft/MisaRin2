@@ -1,5 +1,7 @@
 mod edge_coverage;
 pub use edge_coverage::EdgeSofteningPreview;
+#[cfg(not(target_family = "wasm"))]
+use rayon::prelude::*;
 
 fn clamp_u8(value: i32) -> u8 {
     if value <= 0 {
@@ -81,7 +83,7 @@ const FILTER_TYPE_INVERT: u32 = 9;
 const BLACK_WHITE_MIN_RANGE: f32 = 1.0;
 const GAUSSIAN_BLUR_MAX_RADIUS: f32 = 1000.0;
 const LEAK_REMOVAL_MAX_RADIUS: i32 = 20;
-const MORPHOLOGY_MAX_RADIUS: i32 = 20;
+const MORPHOLOGY_MAX_RADIUS: f32 = 20.0;
 const DEFAULT_BINARIZE_ALPHA_THRESHOLD: i32 = 128;
 const SCAN_PAPER_WHITE_MAX_THRESHOLD: i32 = 190;
 const SCAN_PAPER_WHITE_DELTA_THRESHOLD: i32 = 90;
@@ -478,87 +480,89 @@ fn build_luminance_mask_if_fully_opaque(
     Some(mask)
 }
 
-fn apply_morphology(pixels: &mut [u8], width: usize, height: usize, radius: i32, dilate: bool) {
-    if pixels.is_empty() || width == 0 || height == 0 {
-        return;
-    }
-    let clamped_radius = radius.clamp(1, MORPHOLOGY_MAX_RADIUS) as usize;
-    let luminance_mask = build_luminance_mask_if_fully_opaque(pixels, width, height);
-    let preserve_alpha = luminance_mask.is_some();
-    let scratch = vec![0u8; pixels.len()];
-    let mut src: Vec<u8> = pixels.to_vec();
-    let mut dest: Vec<u8> = scratch;
-
-    for _ in 0..clamped_radius {
-        for y in 0..height {
-            let row_offset = y * width;
-            for x in 0..width {
-                let pixel_index = row_offset + x;
-                let mut best_offset = pixel_index * 4;
-                let mut best_alpha = if let Some(mask) = &luminance_mask {
-                    mask[pixel_index]
-                } else {
-                    src[best_offset + 3]
-                };
-
-                for dy in -1..=1 {
-                    let ny = y as i32 + dy;
-                    if ny < 0 || ny >= height as i32 {
-                        continue;
-                    }
-                    let neighbor_row = ny as usize * width;
-                    for dx in -1..=1 {
-                        let nx = x as i32 + dx;
-                        if nx < 0 || nx >= width as i32 {
-                            continue;
-                        }
-                        let neighbor_index = neighbor_row + nx as usize;
-                        let neighbor_offset = neighbor_index * 4;
-                        let neighbor_alpha = if let Some(mask) = &luminance_mask {
-                            mask[neighbor_index]
-                        } else {
-                            src[neighbor_offset + 3]
-                        };
-                        if dilate {
-                            if neighbor_alpha > best_alpha {
-                                best_alpha = neighbor_alpha;
-                                best_offset = neighbor_offset;
-                            }
-                        } else if neighbor_alpha < best_alpha {
-                            best_alpha = neighbor_alpha;
-                            best_offset = neighbor_offset;
-                        }
-                    }
-                }
-
-                let out_offset = (row_offset + x) * 4;
-                if best_alpha == 0 {
-                    if preserve_alpha {
-                        dest[out_offset] = src[out_offset];
-                        dest[out_offset + 1] = src[out_offset + 1];
-                        dest[out_offset + 2] = src[out_offset + 2];
-                        dest[out_offset + 3] = src[out_offset + 3];
-                    } else {
-                        dest[out_offset] = 0;
-                        dest[out_offset + 1] = 0;
-                        dest[out_offset + 2] = 0;
-                        dest[out_offset + 3] = 0;
-                    }
-                } else {
-                    dest[out_offset] = src[best_offset];
-                    dest[out_offset + 1] = src[best_offset + 1];
-                    dest[out_offset + 2] = src[best_offset + 2];
-                    dest[out_offset + 3] = if preserve_alpha {
-                        src[out_offset + 3]
-                    } else {
-                        best_alpha
-                    };
-                }
-            }
+// RGBA is stored straight. Weight colors by coverage before interpolating so
+// transparent neighbors never darken a newly exposed edge or tint a thin line.
+fn mix_morphology_edge(from: [u8; 4], to: [u8; 4], fraction: f32) -> [u8; 4] {
+    let a = from[3] as f32 * (1.0 - fraction);
+    let b = to[3] as f32 * fraction;
+    let alpha = a + b;
+    let mut result = [0, 0, 0, round_channel(alpha)];
+    if result[3] > 0 {
+        for channel in 0..3 {
+            result[channel] =
+                round_channel((from[channel] as f32 * a + to[channel] as f32 * b) / alpha);
         }
+    }
+    result
+}
+
+fn apply_morphology(pixels: &mut [u8], width: usize, height: usize, radius: f32, dilate: bool) {
+    let radius = radius.min(MORPHOLOGY_MAX_RADIUS);
+    let steps = radius.ceil() as usize;
+    let fraction = radius.fract();
+    let luminance_mask = build_luminance_mask_if_fully_opaque(pixels, width, height);
+    let opaque = luminance_mask.is_some();
+    let (mut src, _) = pixels.as_chunks_mut::<4>();
+    if let Some(mask) = luminance_mask {
+        // On opaque paper, carry ink coverage with its RGB through every pass.
+        // Restore the original 255 alpha before mixing the final edge.
+        for (pixel, coverage) in src.iter_mut().zip(mask) {
+            pixel[3] = coverage;
+        }
+    }
+    let mut scratch = vec![[0u8; 4]; src.len()];
+    let mut dest = scratch.as_mut_slice();
+    let extreme = if dilate { 255 } else { 0 };
+
+    for step in 0..steps {
+        let last = step + 1 == steps;
+        let render = |(y, row): (usize, &mut [[u8; 4]])| {
+            let neighbors = y.saturating_sub(1)..=(y + 1).min(height - 1);
+            for (x, output) in row.iter_mut().enumerate() {
+                let mut from = src[y * width + x];
+                let mut best = from;
+                if best[3] != extreme {
+                    for ny in neighbors.clone() {
+                        let left = ny * width + x.saturating_sub(1);
+                        let right = ny * width + (x + 1).min(width - 1);
+                        for &neighbor in &src[left..=right] {
+                            if (dilate && neighbor[3] > best[3])
+                                || (!dilate && neighbor[3] < best[3])
+                            {
+                                best = neighbor;
+                            }
+                        }
+                    }
+                }
+
+                if last && opaque {
+                    from[3] = 255;
+                    best[3] = 255;
+                }
+                // Between radii n and n+1, interpolate only the final pass.
+                *output = if last && fraction > 0.0 && best != from {
+                    mix_morphology_edge(from, best, fraction)
+                } else if !opaque && best[3] == 0 {
+                    [0; 4]
+                } else {
+                    best
+                };
+            }
+        };
+        #[cfg(not(target_family = "wasm"))]
+        if src.len() >= 65_536 {
+            dest.par_chunks_mut(width).enumerate().for_each(render);
+        } else {
+            dest.chunks_mut(width).enumerate().for_each(render);
+        }
+        #[cfg(target_family = "wasm")]
+        dest.chunks_mut(width).enumerate().for_each(render);
         std::mem::swap(&mut src, &mut dest);
     }
-    pixels.copy_from_slice(&src);
+    // Odd pass counts leave the final image in scratch and the original in dest.
+    if steps % 2 == 1 {
+        dest.copy_from_slice(src);
+    }
 }
 
 fn mark_leak_background(hole_mask: &mut [u8], width: usize, height: usize) {
@@ -1167,37 +1171,17 @@ pub extern "C" fn cpu_filters_apply_filter_rgba(
             };
             apply_leak_removal(pixels_slice, w, h, steps);
         }
-        FILTER_TYPE_LINE_NARROW => {
-            let w = width as usize;
-            let h = height as usize;
-            if w == 0 || h == 0 {
+        FILTER_TYPE_LINE_NARROW | FILTER_TYPE_FILL_EXPAND => {
+            if width == 0 || height == 0 || !param0.is_finite() || param0 <= 0.0 {
                 return 0;
             }
-            let steps = if param0.is_finite() {
-                param0.round() as i32
-            } else {
-                0
-            };
-            if steps <= 0 {
-                return 0;
-            }
-            apply_morphology(pixels_slice, w, h, steps, false);
-        }
-        FILTER_TYPE_FILL_EXPAND => {
-            let w = width as usize;
-            let h = height as usize;
-            if w == 0 || h == 0 {
-                return 0;
-            }
-            let steps = if param0.is_finite() {
-                param0.round() as i32
-            } else {
-                0
-            };
-            if steps <= 0 {
-                return 0;
-            }
-            apply_morphology(pixels_slice, w, h, steps, true);
+            apply_morphology(
+                pixels_slice,
+                width as usize,
+                height as usize,
+                param0,
+                filter_type == FILTER_TYPE_FILL_EXPAND,
+            );
         }
         FILTER_TYPE_SCAN_PAPER_DRAWING => {
             apply_scan_paper_drawing(pixels_slice, param0, param1, param2);

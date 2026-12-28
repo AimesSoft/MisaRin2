@@ -15,8 +15,58 @@ pub(super) fn connected(mask: &mut [u8], width: usize, height: usize, seed: usiz
     if mask.iter().all(|&v| v != 0) {
         return;
     }
+    let mut parent = partition(mask, width, height, gap, false);
+    visit(mask, width, &mut parent, [seed]);
+    for (out, dir) in mask.iter_mut().zip(parent) {
+        *out = u8::from(dir & FILLED != 0);
+    }
+}
+
+/// The caller supplies all exits from the lasso, not a seed per colour island.
+/// A watershed is built just once, even for thousands of enclosed cells.
+pub(super) fn enclosed(
+    mask: &mut [u8],
+    width: usize,
+    height: usize,
+    gap: usize,
+    exits: impl IntoIterator<Item = usize>,
+) {
+    let mut parent = if gap == 0 {
+        vec![PEAK; mask.len()]
+    } else {
+        partition(mask, width, height, gap, true)
+    };
+    visit(mask, width, &mut parent, exits);
+    for (out, dir) in mask.iter_mut().zip(parent) {
+        *out = u8::from(*out != 0 && dir & FILLED == 0);
+    }
+}
+
+fn partition(mask: &mut [u8], width: usize, height: usize, gap: usize, open: bool) -> Vec<u8> {
     let limit = (gap + 1) as u8;
-    clearance(mask, width, height, limit);
+    if open {
+        // The canvas edge can seal a shape, but must not form a narrow
+        // channel with a stroke running parallel to it. Continue ink that
+        // actually reaches the edge into the clearance calculation.
+        let pad = limit.div_ceil(2) as usize;
+        let stride = width + 2 * pad;
+        let mut extended = vec![0; stride * (height + 2 * pad)];
+        for (y, row) in extended.chunks_exact_mut(stride).enumerate() {
+            let start = y.saturating_sub(pad).min(height - 1) * width;
+            row[..pad].fill(mask[start]);
+            row[pad..pad + width].copy_from_slice(&mask[start..start + width]);
+            row[pad + width..].fill(mask[start + width - 1]);
+        }
+        clearance(&mut extended, stride, height + 2 * pad, limit);
+        for (row, source) in mask
+            .chunks_exact_mut(width)
+            .zip(extended.chunks_exact(stride).skip(pad))
+        {
+            row.copy_from_slice(&source[pad..pad + width]);
+        }
+    } else {
+        clearance(mask, width, height, limit);
+    }
     let mut parent = vec![PEAK; mask.len()];
     remove_diagonal_spikes(mask, width, &mut parent);
 
@@ -34,7 +84,9 @@ pub(super) fn connected(mask: &mut [u8], width: usize, height: usize, seed: usiz
             }
         });
     }
-    protect_border(mask, width, height, &mut parent);
+    if !open {
+        protect_border(mask, width, height, &mut parent);
+    }
 
     // 只将等宽段的入口排队。两头同时向内推进，末端封闭的尖角
     // 则全部归还给唯一的入口。
@@ -60,19 +112,30 @@ pub(super) fn connected(mask: &mut [u8], width: usize, height: usize, seed: usiz
         });
     }
 
-    // 即使落笔在狭窄处，也从它归属的峰出发，只反向收集同一片区域。
-    let mut root = seed;
-    loop {
-        root = match parent[root] {
-            LEFT => root - 1,
-            RIGHT => root + 1,
-            UP => root - width,
-            DOWN => root + width,
-            _ => break,
-        };
+    parent
+}
+
+fn visit(mask: &[u8], width: usize, parent: &mut [u8], seeds: impl IntoIterator<Item = usize>) {
+    let mut queue = VecDeque::new();
+    for mut root in seeds {
+        if mask[root] == 0 {
+            continue;
+        }
+        // 从每个起点归属的峰出发，反向收集同一片区域。
+        loop {
+            root = match parent[root] {
+                LEFT => root - 1,
+                RIGHT => root + 1,
+                UP => root - width,
+                DOWN => root + width,
+                _ => break,
+            };
+        }
+        if parent[root] & FILLED == 0 {
+            parent[root] = FILLED;
+            queue.push_back(root);
+        }
     }
-    queue.push_back(root);
-    parent[root] = FILLED;
     while let Some(i) = queue.pop_front() {
         neighbors(i, width, mask.len(), |j, _, back| {
             if parent[j] == back {
@@ -83,9 +146,6 @@ pub(super) fn connected(mask: &mut [u8], width: usize, height: usize, seed: usiz
                 queue.push_back(j);
             }
         });
-    }
-    for (out, dir) in mask.iter_mut().zip(parent) {
-        *out = u8::from(dir & FILLED != 0);
     }
 }
 

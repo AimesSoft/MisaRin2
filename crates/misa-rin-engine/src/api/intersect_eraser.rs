@@ -10,7 +10,7 @@
 //! 4. **测地像素归属 & 碰撞判定**：在连通前景掩码（含抗锯齿外晕）内做多源测地距离扩张，
 //!    将全部像素归属到对应骨架边或交叉团簇；橡皮擦胶囊轨迹触碰到的边记为待擦除。
 //! 5. **交点保留线包络重建 & 抗锯齿自动还原**：对同时连接保留边与擦除边的活跃交点，
-//!    跳过交点膨胀区测算各保留边的纯净线宽与切线方向，为共线保留边构造平滑三次 Hermite 贯通桥，
+//!    按分支归属测算线宽与切线方向，为共线保留边构造平滑三次 Hermite 贯通桥，仅在与擦除分支重叠处
 //!    按原图是否含抗锯齿自动以硬边或匹配柔化宽度的 smoothstep 裁剪交点边界；
 //!    远离活跃交点的保留线 100% 保持原像素不动，被擦除边及其全部抗锯齿光晕彻底清零。
 
@@ -241,13 +241,12 @@ pub fn plan_intersecting_lines_erase(
         return IntersectErasePlan::default();
     }
 
-    // 构造局部 ROI（包含外扩 padding，保证骨架细化和 EDT 边界干净）
-    // 注意：ROI 内坐标系 `(lx, ly)` 对应画布坐标 `(rx0 + lx - pad_left, ...)`。
-    // 为保证画布边界外的像素在细化和 EDT 中也被当作背景 `0`，我们在 ROI 四周始终留出 `ROI_PADDING` 圈纯背景。
-    let rx0 = cc_min_x;
-    let ry0 = cc_min_y;
-    let inner_w = cc_max_x - cc_min_x + 1;
-    let inner_h = cc_max_y - cc_min_y + 1;
+    // 紧邻连通域的一圈低 Alpha 边缘也要进入可写区域，外侧再留出
+    // ROI_PADDING 圈纯背景供细化和 EDT 使用。
+    let rx0 = cc_min_x.saturating_sub(1);
+    let ry0 = cc_min_y.saturating_sub(1);
+    let inner_w = (cc_max_x + 2).min(w) - rx0;
+    let inner_h = (cc_max_y + 2).min(h) - ry0;
     let rw = inner_w + ROI_PADDING * 2;
     let rh = inner_h + ROI_PADDING * 2;
     let rlen = rw * rh;
@@ -263,41 +262,19 @@ pub fn plan_intersecting_lines_erase(
         in_cc[li] = 1;
         roi_alpha[li] = (pixels[cidx] >> 24) as u8;
     }
-    // 顺便将紧贴连通域外缘的极低 alpha（1..CONN_ALPHA_MIN-1）光晕像素纳入 `in_cc`，
-    // 防止抗锯齿最外缘 1–5 alpha 的幽灵残边漏擦。
-    {
-        let mut halo_add = Vec::new();
-        for &cidx in &cc_pixels {
-            let cx = cidx % w;
-            let cy = cidx / w;
-            let x0 = cx.saturating_sub(1);
-            let y0 = cy.saturating_sub(1);
-            let x1 = (cx + 1).min(w - 1);
-            let y1 = (cy + 1).min(h - 1);
-            for ny in y0..=y1 {
-                let nrow = ny * w;
-                for nx in x0..=x1 {
-                    let nidx = nrow + nx;
-                    let a = (pixels[nidx] >> 24) as u8;
-                    if a == 0 || a >= CONN_ALPHA_MIN {
-                        continue;
-                    }
-                    if nx + ROI_PADDING >= rx0 && ny + ROI_PADDING >= ry0 {
-                        let lx = (nx + ROI_PADDING) - rx0;
-                        let ly = (ny + ROI_PADDING) - ry0;
-                        if lx < rw && ly < rh {
-                            let li = ly * rw + lx;
-                            if in_cc[li] == 0 {
-                                in_cc[li] = 1;
-                                roi_alpha[li] = a;
-                                halo_add.push(li);
-                            }
-                        }
-                    }
+    for &cidx in &cc_pixels {
+        let cx = cidx % w;
+        let cy = cidx / w;
+        for ny in cy.saturating_sub(1)..=(cy + 1).min(h - 1) {
+            for nx in cx.saturating_sub(1)..=(cx + 1).min(w - 1) {
+                let a = (pixels[ny * w + nx] >> 24) as u8;
+                if (1..CONN_ALPHA_MIN).contains(&a) {
+                    let li = (ny - ry0 + ROI_PADDING) * rw + (nx - rx0 + ROI_PADDING);
+                    in_cc[li] = 1;
+                    roi_alpha[li] = a;
                 }
             }
         }
-        let _ = halo_add;
     }
 
     // 3. 自动检测抗锯齿特征与代表峰值不透明度
@@ -365,13 +342,7 @@ pub fn plan_intersecting_lines_erase(
     let (clusters, edge_endpoints) = build_junction_clusters(&nodes, &edges, &edt, rw);
 
     // 10. 多源测地距离扩张：将 ROI 内全部 `in_cc` 像素（含 AA 光晕）归属到骨架边或交叉团簇
-    let (owner_kind, owner_id, owner_dist_sq) = assign_pixel_owners(
-        &in_cc,
-        &edges,
-        &clusters,
-        rw,
-        rh,
-    );
+    let (owner_kind, owner_id) = assign_pixel_owners(&in_cc, &edges, &clusters, rw, rh);
 
     // 11. 判定哪些边被橡皮擦轨迹触碰
     let mut edge_erased = vec![false; edges.len()];
@@ -381,7 +352,7 @@ pub fn plan_intersecting_lines_erase(
         match owner_kind[li] {
             OWNER_EDGE => {
                 let eid = owner_id[li] as usize;
-                if eid < edges.len() && edges[eid].alive {
+                if eid < edges.len() && edges[eid].alive && !edge_erased[eid] {
                     // 防止橡皮擦在交叉点紧邻区域轻微擦边误伤主干线：
                     // 只有当像素离该边连接的任意交叉团簇核心有一定距离，或该边本身很短时才算命中该边。
                     let lx = (li % rw) as f32 + 0.5;
@@ -389,7 +360,6 @@ pub fn plan_intersecting_lines_erase(
                     if !is_inside_incident_cluster_core(
                         lx,
                         ly,
-                        eid,
                         &edges[eid],
                         &edge_endpoints[eid],
                         &clusters,
@@ -467,9 +437,17 @@ pub fn plan_intersecting_lines_erase(
 
     // 12. 识别活跃交点团簇（同时连接保留边与被擦除边），并为每个活跃交点重建保留线平滑包络胶囊
     let mut cluster_state = vec![CLUSTER_PURE_KEPT; clusters.len()];
-    let mut active_capsules_by_cluster: Vec<Vec<CapsuleSeg>> = vec![Vec::new(); clusters.len()];
-    let mut active_erased_reach: Vec<f32> = vec![0.0; clusters.len()];
-    let mut active_erased_pts: Vec<Vec<(f32, f32, f32)>> = vec![Vec::new(); clusters.len()];
+    let mut envelopes = vec![JunctionEnvelopes::default(); clusters.len()];
+    let raster = JunctionRaster {
+        alpha: &roi_alpha,
+        owner_kind: &owner_kind,
+        owner_id: &owner_id,
+        edt: &edt,
+        peak_alpha,
+        aa_half,
+        rw,
+        rh,
+    };
 
     for (cid, cluster) in clusters.iter().enumerate() {
         let mut has_kept = false;
@@ -486,22 +464,8 @@ pub fn plan_intersecting_lines_erase(
         }
         if has_kept && has_erased {
             cluster_state[cid] = CLUSTER_ACTIVE;
-            let (caps, max_e_r, e_pts) = build_active_junction_envelopes(
-                cid,
-                cluster,
-                &edges,
-                &edge_erased,
-                &edt,
-                &roi_alpha,
-                rw,
-                rh,
-                peak_alpha,
-                has_aa,
-                aa_half,
-            );
-            active_capsules_by_cluster[cid] = caps;
-            active_erased_reach[cid] = cluster.max_radius + max_e_r + aa_half + 3.0;
-            active_erased_pts[cid] = e_pts;
+            envelopes[cid] =
+                build_active_junction_envelopes(cluster, &edges, &edge_erased, &raster);
         } else if has_erased && !has_kept {
             cluster_state[cid] = CLUSTER_PURE_ERASED;
         } else {
@@ -529,7 +493,6 @@ pub fn plan_intersecting_lines_erase(
     let mut dirty_max_y = 0u32;
     let mut changes: Vec<(usize, u32)> = Vec::new();
 
-    let _ = owner_dist_sq;
     for ly in ROI_PADDING..(rh - ROI_PADDING) {
         let cy = ry0 + (ly - ROI_PADDING);
         let row_roi = ly * rw;
@@ -550,82 +513,19 @@ pub fn plan_intersecting_lines_erase(
             let target_a: u8 = match owner_kind[li] {
                 OWNER_EDGE => {
                     let eid = owner_id[li] as usize;
-                    if edge_erased[eid] {
-                        // 被擦除的边：若靠近某个活跃交点，检查是否落在保留线平滑包络内
-                        if edge_active_clusters[eid].is_empty() {
-                            0
-                        } else {
-                            let mut min_s = f32::INFINITY;
-                            let mut min_aa = aa_half;
-                            for &cid in &edge_active_clusters[eid] {
-                                let c = &clusters[cid];
-                                let d2 = (px - c.center_x).powi(2) + (py - c.center_y).powi(2);
-                                let reach = active_erased_reach[cid] + 4.0;
-                                if d2 <= reach * reach {
-                                    let (s, cap_aa) = min_signed_dist_to_capsules(
-                                        px,
-                                        py,
-                                        &active_capsules_by_cluster[cid],
-                                        aa_half,
-                                    );
-                                    if s < min_s {
-                                        min_s = s;
-                                        min_aa = cap_aa;
-                                    }
-                                }
-                            }
-                            if min_s.is_finite() {
-                                coverage_to_target_alpha(
-                                    orig_a,
-                                    peak_alpha,
-                                    min_s,
-                                    has_aa && min_aa > 0.05,
-                                    min_aa,
-                                )
-                            } else {
-                                0
-                            }
-                        }
-                    } else {
-                        // 保留边：远离活跃交点 100% 保持原像素不动！
-                        // 仅在活跃交点紧邻且同时位于被擦除边覆盖范围内的狭小夹缝处，
-                        // 用保留线贯通包络修剪多余的锐角粘连/交点黑茬。
-                        if edge_active_clusters[eid].is_empty() {
-                            orig_a
-                        } else {
-                            let mut out_a = orig_a;
-                            for &cid in &edge_active_clusters[eid] {
-                                let c = &clusters[cid];
-                                let d2 = (px - c.center_x).powi(2) + (py - c.center_y).powi(2);
-                                let reach = active_erased_reach[cid];
-                                if d2 > reach * reach {
-                                    continue;
-                                }
-                                // 双重保护：只有当该像素同时也落在被擦除边靠近交点的物理影响范围内，
-                                // 才执行夹缝修剪，绝不触碰保留线的另一侧！
-                                if !point_near_erased_branch(px, py, &active_erased_pts[cid], aa_half) {
-                                    continue;
-                                }
-                                let (s, cap_aa) = min_signed_dist_to_capsules(
-                                    px,
-                                    py,
-                                    &active_capsules_by_cluster[cid],
-                                    aa_half,
-                                );
-                                if s > -cap_aa {
-                                    let trimmed = coverage_to_target_alpha(
-                                        orig_a,
-                                        peak_alpha,
-                                        s,
-                                        has_aa && cap_aa > 0.05,
-                                        cap_aa,
-                                    );
-                                    out_a = out_a.min(trimmed);
-                                }
-                            }
-                            out_a
+                    let erased = edge_erased[eid];
+                    let mut out_a = if erased { 0 } else { orig_a };
+                    for &cid in &edge_active_clusters[eid] {
+                        let c = &clusters[cid];
+                        let d2 = (px - c.center_x).powi(2) + (py - c.center_y).powi(2);
+                        if d2 <= envelopes[cid].reach.powi(2) {
+                            let a = envelopes[cid].target_alpha(px, py, orig_a, peak_alpha, erased);
+                            // 一段线可能连接两个交点。擦除时须保留任一端的贯通线，
+                            // 保留时则只裁去两端确实与擦除分支重叠的部分。
+                            out_a = if erased { out_a.max(a) } else { out_a.min(a) };
                         }
                     }
+                    out_a
                 }
                 OWNER_CLUSTER => {
                     let cid = owner_id[li] as usize;
@@ -633,19 +533,7 @@ pub fn plan_intersecting_lines_erase(
                         CLUSTER_PURE_KEPT => orig_a,
                         CLUSTER_PURE_ERASED => 0,
                         CLUSTER_ACTIVE => {
-                            let (s, cap_aa) = min_signed_dist_to_capsules(
-                                px,
-                                py,
-                                &active_capsules_by_cluster[cid],
-                                aa_half,
-                            );
-                            coverage_to_target_alpha(
-                                orig_a,
-                                peak_alpha,
-                                s,
-                                has_aa && cap_aa > 0.05,
-                                cap_aa,
-                            )
+                            envelopes[cid].target_alpha(px, py, orig_a, peak_alpha, false)
                         }
                         _ => orig_a,
                     }
@@ -1315,6 +1203,14 @@ fn skeleton_neighbors(skel: &[u8], i: usize, rw: usize) -> [Option<usize>; 8] {
         let nx = (x + NEIGH8_DX[k]) as usize;
         let ny = (y + NEIGH8_DY[k]) as usize;
         let ni = ny * rw + nx;
+        // 斜线的阶梯拐角已经有横、竖相连的路径。再连对角会产生三角环，
+        // 使普通线段上的像素度数变成 3 或 4，整段被误并入交点。
+        if NEIGH8_DX[k] != 0
+            && NEIGH8_DY[k] != 0
+            && (skel[ny * rw + x as usize] != 0 || skel[y as usize * rw + nx] != 0)
+        {
+            continue;
+        }
         if skel[ni] != 0 {
             out[k] = Some(ni);
         }
@@ -1323,17 +1219,10 @@ fn skeleton_neighbors(skel: &[u8], i: usize, rw: usize) -> [Option<usize>; 8] {
 }
 
 fn skeleton_degree(skel: &[u8], i: usize, rw: usize) -> u8 {
-    let mut deg = 0u8;
-    let x = (i % rw) as isize;
-    let y = (i / rw) as isize;
-    for k in 0..8 {
-        let nx = (x + NEIGH8_DX[k]) as usize;
-        let ny = (y + NEIGH8_DY[k]) as usize;
-        if skel[ny * rw + nx] != 0 {
-            deg += 1;
-        }
-    }
-    deg
+    skeleton_neighbors(skel, i, rw)
+        .into_iter()
+        .flatten()
+        .count() as u8
 }
 
 /// 从单像素骨架构建拓扑图（`Node` + `Edge`，显式支持自环、多重平行边与纯闭环）。
@@ -1692,6 +1581,76 @@ fn edge_arc_length(pixels: &[usize], rw: usize) -> f32 {
     len
 }
 
+/// 粗细不同的线斜交时，骨架可能沿粗线分出两个 Y，桥身与粗线一样宽。
+/// 只有两侧的外伸线能配成两条贯通线时，才将这样的桥当作同一交点。
+fn forms_crossing(
+    ends: [usize; 2],
+    bridge: usize,
+    incident: &[Vec<usize>],
+    edges: &[GraphEdge],
+    rw: usize,
+    radius: f32,
+) -> bool {
+    let [a, b] = ends;
+    if incident[a].len() != 3 || incident[b].len() != 3 {
+        return false;
+    }
+    let skip = radius.ceil() as usize;
+    let direction = |node: usize, eid: usize| {
+        let e = &edges[eid];
+        let n = e.pixels.len();
+        if n < skip + 5 {
+            return None;
+        }
+        let at = |k: usize| {
+            let i = if e.start_node == Some(node) {
+                k
+            } else {
+                n - 1 - k
+            };
+            let p = e.pixels[i];
+            ((p % rw) as f32, (p / rw) as f32)
+        };
+        let (x, y) = at(skip);
+        let (u, v) = at((skip + 8).min(n - 1));
+        let len = (u - x).hypot(v - y).max(1.0);
+        Some((x, y, (u - x) / len, (v - y) / len))
+    };
+    let arms = |node: usize| {
+        let mut it = incident[node].iter().filter(|&&e| e != bridge);
+        Some([direction(node, *it.next()?)?, direction(node, *it.next()?)?])
+    };
+    let (Some(left), Some(right)) = (arms(a), arms(b)) else {
+        return false;
+    };
+    let aligned = |i: usize, j: usize| {
+        let (x, y, dx, dy) = left[i];
+        let (u, v, du, dv) = right[j];
+        let (vx, vy) = (u - x, v - y);
+        // 两端切线都应与连接两采样点的弦接近平行（误差不超过约 20°）。
+        let limit = 0.94 * vx.hypot(vy);
+        -vx * dx - vy * dy > limit && vx * du + vy * dv > limit
+    };
+    // 相邻的两个 T 形分叉不应吞掉中间线段，要求两条弦在各自内部相交。
+    let crosses = |i: usize, j: usize| {
+        if !aligned(0, i) || !aligned(1, j) {
+            return false;
+        }
+        let (x, y, ..) = left[0];
+        let (u, v, ..) = left[1];
+        let (ax, ay) = (right[i].0 - x, right[i].1 - y);
+        let (bx, by) = (right[j].0 - u, right[j].1 - v);
+        let det = ax * by - ay * bx;
+        if det == 0.0 {
+            return false;
+        }
+        let t = ((u - x) * by - (v - y) * bx) / det;
+        let s = ((u - x) * ay - (v - y) * ax) / det;
+        t > 0.0 && t < 1.0 && s > 0.0 && s < 1.0
+    };
+    crosses(0, 1) || crosses(1, 0)
+}
+
 /// 合并粗线斜交产生的「双 Y 桥」交叉团簇，并返回 `(clusters, edge_endpoints)`，
 /// 其中 `edge_endpoints[eid] = (Option<start_cluster_id>, Option<end_cluster_id>)`。
 fn build_junction_clusters(
@@ -1717,6 +1676,14 @@ fn build_junction_clusters(
         }
     }
 
+    let mut incident = vec![Vec::new(); nodes.len()];
+    for (eid, e) in edges.iter().enumerate() {
+        if e.alive {
+            for nid in [e.start_node, e.end_node].into_iter().flatten() {
+                incident[nid].push(eid);
+            }
+        }
+    }
     // 预计算每个分叉节点的外部支线典型半径中位数
     let mut node_out_radii: Vec<f32> = vec![1.0; nodes.len()];
     for (nid, node) in nodes.iter().enumerate() {
@@ -1724,14 +1691,9 @@ fn build_junction_clusters(
             continue;
         }
         let mut rs = Vec::new();
-        for e in edges {
-            if !e.alive {
-                continue;
-            }
-            if e.start_node == Some(nid) || e.end_node == Some(nid) {
-                for &p in &e.pixels {
-                    rs.push(radius_at(edt, p));
-                }
+        for &eid in &incident[nid] {
+            for &p in &edges[eid].pixels {
+                rs.push(radius_at(edt, p));
             }
         }
         if !rs.is_empty() {
@@ -1748,7 +1710,8 @@ fn build_junction_clusters(
         let (Some(sn), Some(en)) = (e.start_node, e.end_node) else {
             continue;
         };
-        if !nodes[sn].alive || !nodes[en].alive || !nodes[sn].is_junction || !nodes[en].is_junction {
+        if !nodes[sn].alive || !nodes[en].alive || !nodes[sn].is_junction || !nodes[en].is_junction
+        {
             continue;
         }
         if sn == en {
@@ -1772,8 +1735,9 @@ fn build_junction_clusters(
 
         // 粗线斜交内部桥特征：短于两个分叉半径之和，或整个桥身处于重叠膨胀区内（最小半径显著宽于单线）
         let is_short_bridge = arc_len <= (r_sum * 1.35).max(3.5);
-        let is_acute_overlap_bridge =
-            arc_len <= (r_sum * 3.5).max(6.0) && min_r_on_bridge > out_r * 1.18;
+        let is_acute_overlap_bridge = arc_len <= (r_sum * 3.5).max(6.0)
+            && (min_r_on_bridge > out_r * 1.18
+                || forms_crossing([sn, en], eid, &incident, edges, rw, r1.max(r2)));
 
         if is_short_bridge || is_acute_overlap_bridge {
             union(&mut parent, sn, en);
@@ -1877,7 +1841,7 @@ fn assign_pixel_owners(
     clusters: &[JunctionCluster],
     rw: usize,
     rh: usize,
-) -> (Vec<u8>, Vec<u32>, Vec<u32>) {
+) -> (Vec<u8>, Vec<u32>) {
     let n = rw * rh;
     let mut owner_kind = vec![OWNER_NONE; n];
     let mut owner_id = vec![u32::MAX; n];
@@ -1967,18 +1931,20 @@ fn assign_pixel_owners(
         }
     }
 
-    (owner_kind, owner_id, dist_cost)
+    (owner_kind, owner_id)
 }
 
 fn is_inside_incident_cluster_core(
     lx: f32,
     ly: f32,
-    _eid: usize,
     edge: &GraphEdge,
     endpoints: &(Option<usize>, Option<usize>),
     clusters: &[JunctionCluster],
     rw: usize,
 ) -> bool {
+    if *endpoints == (None, None) {
+        return false;
+    }
     // 若边本身非常短，允许近距离触发，防止极短出头点不到
     let edge_len = edge_arc_length(&edge.pixels, rw);
     if edge_len <= 4.0 {
@@ -1998,41 +1964,58 @@ fn is_inside_incident_cluster_core(
     false
 }
 
-/// 描述一条进入活跃交点的保留边的几何状态（用于共线贯通桥与单边延伸）。
+/// 交点外侧按分支测量的线宽、方向和截面中心。
 #[derive(Debug, Clone)]
-struct KeptBranchInfo {
+struct BranchInfo {
     /// 经法线亚像素质心校准后的锚点坐标
     anchor_x: f32,
     anchor_y: f32,
     /// 指向交点内部的单位切线方向
     in_dx: f32,
     in_dy: f32,
-    /// 经法线截面真实 Alpha 积分校准后的保留线精确半宽
+    /// 经法线截面 Alpha 积分校准后的半宽
     clean_radius: f32,
-    /// 该保留边实测的抗锯齿过渡半宽（硬边为 0）
+    /// 本分支实测的抗锯齿过渡半宽（硬边为 0）
     branch_aa_half: f32,
-    /// 从锚点向外一小段亚像素校准后的有序骨架点（含精确半径）
-    outer_pts: Vec<(f32, f32, f32)>,
+    /// 用于估计切线的外侧采样长度
+    sample_length: f32,
 }
 
-/// 为活跃交点重建保留线平滑包络胶囊列表，并返回被擦除分支的特征半径与近交点采样点。
-#[allow(clippy::too_many_arguments)]
+#[derive(Clone, Default)]
+struct JunctionEnvelopes {
+    kept: Vec<CapsuleSeg>,
+    erased: Vec<CapsuleSeg>,
+    reach: f32,
+}
+
+impl JunctionEnvelopes {
+    // 归属交点或保留边的像素只在擦除分支实际覆盖处修边。
+    // 交点另一侧的原线（包括抗锯齿边缘）不能按拟合线条重绘。
+    fn target_alpha(&self, px: f32, py: f32, alpha: u8, peak: u8, erased: bool) -> u8 {
+        let (erased_dist, erased_aa) = min_signed_dist_to_capsules(px, py, &self.erased);
+        let outside_erased = erased_dist > erased_aa.max(0.15);
+        if !erased && outside_erased {
+            return alpha;
+        }
+        // 粗线边缘有时更靠近细线骨架。此处根据两支线的实际宽度纠正归属。
+        let (dist, aa) = min_signed_dist_to_capsules(px, py, &self.kept);
+        if outside_erased && dist <= aa.max(0.15) {
+            return alpha;
+        }
+        coverage_to_target_alpha(alpha, peak, dist, aa)
+    }
+}
+
+/// 为活跃交点计算保留线和擦除分支在交点附近的包络。
 fn build_active_junction_envelopes(
-    _cid: usize,
     cluster: &JunctionCluster,
     edges: &[GraphEdge],
     edge_erased: &[bool],
-    edt: &[f32],
-    roi_alpha: &[u8],
-    rw: usize,
-    rh: usize,
-    peak_alpha: u8,
-    has_aa: bool,
-    global_aa_half: f32,
-) -> (Vec<CapsuleSeg>, f32, Vec<(f32, f32, f32)>) {
-    let mut kept_branches: Vec<KeptBranchInfo> = Vec::new();
-    let mut max_erased_radius = 1.0f32;
-    let mut erased_near_pts: Vec<(f32, f32, f32)> = Vec::new();
+    raster: &JunctionRaster<'_>,
+) -> JunctionEnvelopes {
+    let mut kept_branches = Vec::new();
+    let mut erased_branches = Vec::new();
+    let mut reach = 0.0f32;
 
     for &(eid, starts_at_cluster) in &cluster.incident_edges {
         let e = &edges[eid];
@@ -2046,75 +2029,32 @@ fn build_active_junction_envelopes(
             e.pixels.iter().rev().copied().collect()
         };
 
+        let branch = extract_branch_info(&ordered, cluster, raster, eid);
         if edge_erased[eid] {
-            let skip = ((cluster.max_radius * 1.1).ceil() as usize).min(ordered.len().saturating_sub(1));
-            let take_end = (skip + ((cluster.max_radius * 2.5).ceil() as usize).max(6)).min(ordered.len());
-            let mut rs: Vec<f32> = ordered[skip..take_end]
-                .iter()
-                .map(|&p| radius_at(edt, p))
-                .collect();
-            if rs.is_empty() {
-                rs.push(radius_at(edt, ordered[0]));
-            }
-            rs.sort_by(|a, b| a.total_cmp(b));
-            let r_erased = rs[rs.len() / 2];
-            max_erased_radius = max_erased_radius.max(r_erased);
-
-            let near_limit = (skip + ((cluster.max_radius * 2.0 + r_erased * 2.0).ceil() as usize).max(8))
-                .min(ordered.len());
-            for &p in &ordered[..near_limit] {
-                let x = (p % rw) as f32 + 0.5;
-                let y = (p / rw) as f32 + 0.5;
-                erased_near_pts.push((x, y, r_erased));
-            }
-            continue;
+            let dx = cluster.center_x - branch.anchor_x;
+            let dy = cluster.center_y - branch.anchor_y;
+            reach = reach.max(dx.hypot(dy) + branch.clean_radius + branch.branch_aa_half.max(0.15));
+            erased_branches.push(branch);
+        } else {
+            kept_branches.push(branch);
         }
-
-        // 保留边：测算交点外侧的亚像素中心、精确截面半径、实测 AA 半宽与进入切线方向
-        let branch = extract_kept_branch_info(
-            &ordered,
-            cluster,
-            edt,
-            roi_alpha,
-            rw,
-            rh,
-            peak_alpha,
-            has_aa,
-            global_aa_half,
-        );
-        kept_branches.push(branch);
     }
 
     let mut capsules: Vec<CapsuleSeg> = Vec::new();
     let mut bridge_segments: Vec<((f32, f32), (f32, f32))> = Vec::new();
 
-    // 1. 先加入每条保留边在锚点外侧一小段的亚像素校准骨架胶囊，确保与外部原像素 100% 平滑衔接
+    // 1. 沿截面拟合出的切线连接外侧采样区，避免把骨架台阶当作实际的轮廓。
     for b in &kept_branches {
-        for win in b.outer_pts.windows(2) {
-            capsules.push(CapsuleSeg {
-                ax: win[0].0,
-                ay: win[0].1,
-                ar: win[0].2,
-                bx: win[1].0,
-                by: win[1].1,
-                br: win[1].2,
-                flat_cap_b: false,
-                aa_half: b.branch_aa_half,
-            });
-        }
-        if b.outer_pts.len() == 1 {
-            let p = b.outer_pts[0];
-            capsules.push(CapsuleSeg {
-                ax: p.0,
-                ay: p.1,
-                ar: p.2,
-                bx: p.0,
-                by: p.1,
-                br: p.2,
-                flat_cap_b: false,
-                aa_half: b.branch_aa_half,
-            });
-        }
+        capsules.push(CapsuleSeg {
+            ax: b.anchor_x,
+            ay: b.anchor_y,
+            ar: b.clean_radius,
+            bx: b.anchor_x - b.in_dx * b.sample_length,
+            by: b.anchor_y - b.in_dy * b.sample_length,
+            br: b.clean_radius,
+            flat_cap_b: false,
+            aa_half: b.branch_aa_half,
+        });
     }
 
     // 2. 共线保留边贪心配对 -> 用三次 Hermite 样条构造平滑贯通桥
@@ -2178,10 +2118,7 @@ fn build_active_junction_envelopes(
     //    在交点中心线处干净截断，避免斜交圆帽从贯通桥对侧凸出 1px 台阶；
     //    若无贯通桥（例如纯 L 拐角），则平滑延伸至交点团簇中心并以圆帽闭合。
     let has_bridge = !bridge_segments.is_empty();
-    for (i, bi) in kept_branches.iter().enumerate() {
-        if paired[i] {
-            continue;
-        }
+    let extend = |bi: &BranchInfo| {
         let end_pt = if has_bridge {
             ray_intersect_polyline(
                 (bi.anchor_x, bi.anchor_y),
@@ -2208,7 +2145,7 @@ fn build_active_junction_envelopes(
                 (cluster.center_x, cluster.center_y)
             }
         };
-        capsules.push(CapsuleSeg {
+        CapsuleSeg {
             ax: bi.anchor_x,
             ay: bi.anchor_y,
             ar: bi.clean_radius,
@@ -2217,10 +2154,28 @@ fn build_active_junction_envelopes(
             br: bi.clean_radius,
             flat_cap_b: has_bridge,
             aa_half: bi.branch_aa_half,
-        });
+        }
+    };
+    for (i, bi) in kept_branches.iter().enumerate() {
+        if !paired[i] {
+            capsules.push(extend(bi));
+        }
     }
 
-    (capsules, max_erased_radius, erased_near_pts)
+    JunctionEnvelopes {
+        kept: capsules,
+        erased: erased_branches
+            .iter()
+            .map(|bi| {
+                let mut seg = extend(bi);
+                // 在整个交点分析范围内沿拟合切线判定覆盖，避免锚点圆帽漏掉外侧。
+                seg.ax -= bi.in_dx * reach;
+                seg.ay -= bi.in_dy * reach;
+                seg
+            })
+            .collect(),
+        reach,
+    }
 }
 
 /// 求射线 `(origin + t * dir, t >= 0)` 与折线段的最近正向交点。
@@ -2250,46 +2205,64 @@ fn ray_intersect_polyline(
     best_pt
 }
 
-/// 在 ROI Alpha 场中双线性采样 `(fx, fy)`（坐标单位：像素，像素中心位于 `x + 0.5, y + 0.5`）。
-#[inline]
-fn sample_roi_alpha_bilinear(roi_alpha: &[u8], rw: usize, rh: usize, fx: f32, fy: f32) -> f32 {
-    let u = fx - 0.5;
-    let v = fy - 0.5;
-    if u < 0.0 || v < 0.0 || u > (rw as f32 - 1.0) || v > (rh as f32 - 1.0) {
-        return 0.0;
+struct JunctionRaster<'a> {
+    alpha: &'a [u8],
+    owner_kind: &'a [u8],
+    owner_id: &'a [u32],
+    edt: &'a [f32],
+    peak_alpha: u8,
+    aa_half: f32,
+    rw: usize,
+    rh: usize,
+}
+
+impl JunctionRaster<'_> {
+    // 线宽和中心只从本支线的像素估计，避免在锐角处把邻线也积进截面。
+    fn sample_edge_alpha(&self, eid: usize, fx: f32, fy: f32) -> f32 {
+        let (rw, rh) = (self.rw, self.rh);
+        let alpha = |i: usize| {
+            if self.owner_kind[i] == OWNER_EDGE && self.owner_id[i] as usize == eid {
+                self.alpha[i] as f32
+            } else {
+                0.0
+            }
+        };
+        let u = fx - 0.5;
+        let v = fy - 0.5;
+        if u < 0.0 || v < 0.0 || u > (rw as f32 - 1.0) || v > (rh as f32 - 1.0) {
+            return 0.0;
+        }
+        let x0 = u.floor() as usize;
+        let y0 = v.floor() as usize;
+        let x1 = (x0 + 1).min(rw - 1);
+        let y1 = (y0 + 1).min(rh - 1);
+        let tx = u - x0 as f32;
+        let ty = v - y0 as f32;
+        let a00 = alpha(y0 * rw + x0);
+        let a10 = alpha(y0 * rw + x1);
+        let a01 = alpha(y1 * rw + x0);
+        let a11 = alpha(y1 * rw + x1);
+        let top = a00 + (a10 - a00) * tx;
+        let bot = a01 + (a11 - a01) * tx;
+        top + (bot - top) * ty
     }
-    let x0 = u.floor() as usize;
-    let y0 = v.floor() as usize;
-    let x1 = (x0 + 1).min(rw - 1);
-    let y1 = (y0 + 1).min(rh - 1);
-    let tx = u - x0 as f32;
-    let ty = v - y0 as f32;
-    let a00 = roi_alpha[y0 * rw + x0] as f32;
-    let a10 = roi_alpha[y0 * rw + x1] as f32;
-    let a01 = roi_alpha[y1 * rw + x0] as f32;
-    let a11 = roi_alpha[y1 * rw + x1] as f32;
-    let top = a00 + (a10 - a00) * tx;
-    let bot = a01 + (a11 - a01) * tx;
-    top + (bot - top) * ty
 }
 
 /// 沿局部法线方向采样真实 Alpha 截面，返回 `(subpixel_center_offset, exact_half_width, measured_aa_half)`。
 /// 直接测量真实线稿的精确亚像素中心与真实积分半宽，彻底消除偶数宽线 0.5px 骨架偏置与 AA 接缝断层。
 fn measure_cross_section(
-    roi_alpha: &[u8],
-    rw: usize,
-    rh: usize,
+    raster: &JunctionRaster<'_>,
+    eid: usize,
     cx: f32,
     cy: f32,
     nx: f32,
     ny: f32,
     approx_r: f32,
-    peak_alpha: u8,
 ) -> Option<(f32, f32, f32)> {
     let step = 0.25f32;
     let max_reach = (approx_r + 4.5).clamp(4.0, 96.0);
     let max_steps = (max_reach / step).ceil() as i32;
-    let peak_f = (peak_alpha as f32).max(32.0);
+    let peak_f = raster.peak_alpha as f32;
 
     // 分别向 +n 和 -n 两侧扫描直到离开线条（连续 3 步 <= 1.0）
     let mut samples: Vec<(f32, f32)> = Vec::with_capacity((max_steps as usize) * 2 + 1);
@@ -2298,7 +2271,7 @@ fn measure_cross_section(
         let start = if sign > 0.0 { 0 } else { 1 };
         for k in start..=max_steps {
             let s = sign * (k as f32) * step;
-            let a = sample_roi_alpha_bilinear(roi_alpha, rw, rh, cx + nx * s, cy + ny * s);
+            let a = raster.sample_edge_alpha(eid, cx + nx * s, cy + ny * s);
             if a <= 1.0 {
                 zero_run += 1;
                 if zero_run >= 3 {
@@ -2342,21 +2315,17 @@ fn measure_cross_section(
     Some((center_offset, exact_half_width, measured_aa_half))
 }
 
-#[allow(clippy::too_many_arguments)]
-fn extract_kept_branch_info(
+fn extract_branch_info(
     ordered: &[usize],
     cluster: &JunctionCluster,
-    edt: &[f32],
-    roi_alpha: &[u8],
-    rw: usize,
-    rh: usize,
-    peak_alpha: u8,
-    has_aa: bool,
-    global_aa_half: f32,
-) -> KeptBranchInfo {
+    raster: &JunctionRaster<'_>,
+    eid: usize,
+) -> BranchInfo {
+    let rw = raster.rw;
+    let edt = raster.edt;
     let len = ordered.len();
-    // 跳过交点膨胀区域，找到第一个已脱离重叠膨胀的锚点索引
-    let skip_dist = (cluster.max_radius * 1.25).max(2.0);
+    // 从分叉向外走一个局部线宽，避开两条线混在一起的截面。
+    let skip_dist = (cluster.max_radius * 2.0).max(2.0);
     let mut anchor_idx = 0usize;
     let mut accum = 0.0f32;
     for i in 1..len {
@@ -2376,8 +2345,8 @@ fn extract_kept_branch_info(
         anchor_idx = len / 2;
     }
 
-    // 先用 EDT 估计粗略半径作为截面扫描窗口参考
-    let win_len = ((cluster.max_radius * 2.5).ceil() as usize).clamp(5, 16);
+    // 多取几个相邻截面，避免一两级像素台阶左右切线方向。
+    let win_len = ((cluster.max_radius * 2.5).ceil() as usize).clamp(8, 12);
     let sample_end = (anchor_idx + win_len).min(len);
     let mut rs: Vec<f32> = ordered[anchor_idx..sample_end]
         .iter()
@@ -2393,105 +2362,86 @@ fn extract_kept_branch_info(
     let raw_anchor_x = (raw_anchor_px % rw) as f32 + 0.5;
     let raw_anchor_y = (raw_anchor_px / rw) as f32 + 0.5;
 
-    // 计算进入交点的单位切线方向（从外侧窗口指向锚点 / 交点）
-    let fit_end = (anchor_idx + win_len.min(10)).min(len);
-    let mut dir_x = 0.0f32;
-    let mut dir_y = 0.0f32;
-    if fit_end > anchor_idx + 1 {
-        for (k, &p) in ordered[(anchor_idx + 1)..fit_end].iter().enumerate() {
-            let px = (p % rw) as f32 + 0.5;
-            let py = (p / rw) as f32 + 0.5;
-            let dx = raw_anchor_x - px;
-            let dy = raw_anchor_y - py;
-            let d = dx.hypot(dy);
-            if d > 1e-4 {
-                let w = 1.0 / ((k + 1) as f32).sqrt();
-                dir_x += (dx / d) * w;
-                dir_y += (dy / d) * w;
-            }
-        }
+    // 取整个窗口的弦向作为初值。单步方向受像素阶梯影响，不能直接当作切线。
+    let last = ordered[sample_end - 1];
+    let mut dx = raw_anchor_x - ((last % rw) as f32 + 0.5);
+    let mut dy = raw_anchor_y - ((last / rw) as f32 + 0.5);
+    if dx == 0.0 && dy == 0.0 {
+        dx = cluster.center_x - raw_anchor_x;
+        dy = cluster.center_y - raw_anchor_y;
     }
-    let dir_len = dir_x.hypot(dir_y);
-    let (in_dx, in_dy) = if dir_len > 1e-4 {
-        (dir_x / dir_len, dir_y / dir_len)
-    } else {
-        let vx = cluster.center_x - raw_anchor_x;
-        let vy = cluster.center_y - raw_anchor_y;
-        let vl = vx.hypot(vy).max(1e-4);
-        (vx / vl, vy / vl)
-    };
+    let len_dir = dx.hypot(dy).max(1e-4);
+    let (in_dx, in_dy) = (dx / len_dir, dy / len_dir);
 
     // 法线单位向量 `(-in_dy, in_dx)`：在锚点外侧多点做亚像素截面精准校准
     let nx = -in_dy;
     let ny = in_dx;
-    let mut offsets = Vec::new();
+    let mut centers = Vec::new();
     let mut radii = Vec::new();
     let mut aas = Vec::new();
-    let probe_end = (anchor_idx + win_len.min(12)).min(len);
-    for &p in &ordered[anchor_idx..probe_end] {
+    for &p in &ordered[anchor_idx..sample_end] {
         let px = (p % rw) as f32 + 0.5;
         let py = (p / rw) as f32 + 0.5;
         if let Some((off, exact_r, meas_aa)) =
-            measure_cross_section(roi_alpha, rw, rh, px, py, nx, ny, approx_radius, peak_alpha)
+            measure_cross_section(raster, eid, px, py, nx, ny, approx_radius)
         {
             // 排除仍受交点膨胀影响的异常宽截面
             if exact_r <= approx_radius + 1.75 {
-                offsets.push(off);
+                let (x, y) = (px - raw_anchor_x, py - raw_anchor_y);
+                centers.push((x * in_dx + y * in_dy, x * nx + y * ny + off));
                 radii.push(exact_r);
                 aas.push(meas_aa);
             }
         }
     }
 
-    let (center_shift, clean_radius, branch_aa_half) = if !radii.is_empty() {
-        offsets.sort_by(|a, b| a.total_cmp(b));
+    // 对截面质心做直线拟合，同时校正锚点偏移和切线。不同台阶的法向偏移
+    // 参照各自的骨架像素，先统一到锚点坐标系才能一起使用。
+    let count = centers.len().max(1) as f32;
+    let mean_t = centers.iter().map(|p| p.0).sum::<f32>() / count;
+    let mean_s = centers.iter().map(|p| p.1).sum::<f32>() / count;
+    let mut variance = 0.0;
+    let mut covariance = 0.0;
+    for (t, s) in centers {
+        variance += (t - mean_t).powi(2);
+        covariance += (t - mean_t) * (s - mean_s);
+    }
+    let slope = if variance > 1.0 {
+        covariance / variance
+    } else {
+        0.0
+    };
+    let center_shift = (mean_s - slope * mean_t).clamp(-1.25, 1.25);
+    let scale = slope.hypot(1.0);
+    let in_dx = (in_dx + nx * slope) / scale;
+    let in_dy = (in_dy + ny * slope) / scale;
+    let (clean_radius, branch_aa_half) = if !radii.is_empty() {
         radii.sort_by(|a, b| a.total_cmp(b));
         aas.sort_by(|a, b| a.total_cmp(b));
-        let med_off = offsets[offsets.len() / 2];
         let med_r = radii[radii.len() / 2];
-        let med_aa = if has_aa {
-            let measured = aas[aas.len() / 2];
-            if measured > 0.05 {
-                measured
-            } else {
-                global_aa_half
-            }
+        // 双线性采样本身会拓宽边缘，避免将这部分额外模糊再施加到交点。
+        let measured = aas[aas.len() / 2];
+        let med_aa = if measured > 0.0 {
+            measured.min(raster.aa_half)
         } else {
-            0.0
+            raster.aa_half
         };
-        (med_off, med_r, med_aa)
+        (med_r / scale, med_aa)
     } else {
-        (
-            0.0,
-            approx_radius,
-            if has_aa { global_aa_half } else { 0.0 },
-        )
+        (approx_radius, raster.aa_half)
     };
 
     let anchor_x = raw_anchor_x + nx * center_shift;
     let anchor_y = raw_anchor_y + ny * center_shift;
 
-    // 保留从锚点向外一小段亚像素校准后的骨架，保证贯通桥与保留线本体之间绝对无断层
-    let outer_end = (anchor_idx + ((cluster.max_radius * 2.0).ceil() as usize).max(6)).min(len);
-    let outer_pts: Vec<(f32, f32, f32)> = ordered[anchor_idx..outer_end]
-        .iter()
-        .map(|&p| {
-            (
-                (p % rw) as f32 + 0.5 + nx * center_shift,
-                (p / rw) as f32 + 0.5 + ny * center_shift,
-                clean_radius,
-            )
-        })
-        .collect();
-
-    KeptBranchInfo {
+    BranchInfo {
         anchor_x,
         anchor_y,
         in_dx,
         in_dy,
         clean_radius,
         branch_aa_half,
-        outer_pts,
+        sample_length: len_dir,
     }
 }
 
@@ -2558,14 +2508,9 @@ fn append_hermite_capsules(
 }
 
 #[inline]
-fn min_signed_dist_to_capsules(
-    px: f32,
-    py: f32,
-    capsules: &[CapsuleSeg],
-    fallback_aa: f32,
-) -> (f32, f32) {
+fn min_signed_dist_to_capsules(px: f32, py: f32, capsules: &[CapsuleSeg]) -> (f32, f32) {
     let mut best = f32::INFINITY;
-    let mut best_aa = fallback_aa;
+    let mut best_aa = 0.0;
     for c in capsules {
         let abx = c.bx - c.ax;
         let aby = c.by - c.ay;
@@ -2604,34 +2549,10 @@ fn min_signed_dist_to_capsules(
 }
 
 #[inline]
-fn point_near_erased_branch(
-    px: f32,
-    py: f32,
-    erased_pts: &[(f32, f32, f32)],
-    aa_half: f32,
-) -> bool {
-    for &(ex, ey, er) in erased_pts {
-        let lim = er + aa_half + 2.0;
-        let dx = px - ex;
-        let dy = py - ey;
-        if dx * dx + dy * dy <= lim * lim {
-            return true;
-        }
-    }
-    false
-}
-
-#[inline]
-fn coverage_to_target_alpha(
-    orig_a: u8,
-    peak_alpha: u8,
-    signed_dist: f32,
-    has_aa: bool,
-    aa_half: f32,
-) -> u8 {
-    if !has_aa {
-        // 硬边模式：不引入任何半透明过渡，精准按边界硬切
-        if signed_dist <= 0.15 {
+fn coverage_to_target_alpha(orig_a: u8, peak_alpha: u8, signed_dist: f32, aa_half: f32) -> u8 {
+    if aa_half == 0.0 {
+        // 硬边线的像素中心沿台阶跳动，给保留线留下小于半像素的取整余量。
+        if signed_dist <= 0.30 {
             orig_a
         } else {
             0
@@ -2745,6 +2666,175 @@ mod tests {
 
     fn alpha_at(buf: &[u32], w: u32, x: u32, y: u32) -> u8 {
         (buf[(y * w + x) as usize] >> 24) as u8
+    }
+
+    #[test]
+    fn stair_steps_and_diagonals_form_one_unbranched_edge() {
+        let w = 32;
+        let mut skel = vec![0; w * w];
+        for i in 3..=26 {
+            skel[i * w + i] = 1;
+            if i < 18 {
+                skel[i * w + i + 1] = 1;
+            }
+        }
+        let (nodes, edges) = build_skeleton_graph(&skel, w, w);
+        assert_eq!(nodes.len(), 2);
+        assert!(nodes.iter().all(|n| !n.is_junction));
+        assert_eq!(edges.len(), 1);
+        assert_eq!(edges[0].pixels.len(), 37);
+    }
+
+    #[test]
+    fn large_eraser_on_slanted_tip_preserves_neighboring_hairline() {
+        // 画布旋转后看到的横线在像素网格中呈长阶梯。68px 的橡皮只碰到斜线末端。
+        let w = 192u32;
+        let mut buf = vec![0; (w * w) as usize];
+        draw_line(
+            &mut buf, w, w, 56.0, 156.0, 136.0, 36.0, 0.7, 0x132431, true,
+        );
+        draw_line(
+            &mut buf, w, w, 84.0, 21.0, 108.0, 171.0, 1.1, 0x132431, true,
+        );
+        let before = buf.clone();
+        let hit = IntersectErasePoint {
+            x: 70.91,
+            y: 39.3,
+            radius: 34.0,
+        };
+        let res = erase_intersecting_lines_in_place(&mut buf, w, w, &[hit], None, false);
+
+        assert_eq!(res.erased_edges, 1);
+        for y in 0..w {
+            for x in 0..w {
+                let i = (y * w + x) as usize;
+                if y <= 90 && x < 96 {
+                    assert_eq!(buf[i], 0, "目标分支 ({x},{y}) 残留");
+                }
+                if x >= 98 || y >= 99 {
+                    assert_eq!(buf[i], before[i], "保留分支 ({x},{y}) 被修改");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn oblique_crossings_only_modify_the_hit_arm_and_its_overlap() {
+        let w = 116u32;
+        let (cx, cy) = (58.2, 58.15);
+        // 包含细线穿过粗线、粗线穿过细线、硬边像素线和极细抗锯齿线。
+        for (r, arm_r, aa) in [
+            (1.0, 3.0, true),
+            (3.5, 1.2, true),
+            (0.6, 0.6, false),
+            (0.55, 0.55, true),
+        ] {
+            for angle in [-176.0_f32, -92.0, -56.0, 12.0, 44.0, 52.0, 72.0, 124.0] {
+                let (dy, dx) = angle.to_radians().sin_cos();
+                let mut bar = vec![0; (w * w) as usize];
+                draw_line(
+                    &mut bar,
+                    w,
+                    w,
+                    cx - dx * 48.0,
+                    cy - dy * 48.0,
+                    cx + dx * 48.0,
+                    cy + dy * 48.0,
+                    r,
+                    0x123456,
+                    aa,
+                );
+                for cross in [30.0_f32, 43.0, 90.0, 135.0] {
+                    let (ay, ax) = (angle - cross).to_radians().sin_cos();
+                    let mut buf = bar.clone();
+                    draw_line(
+                        &mut buf,
+                        w,
+                        w,
+                        cx - ax * 48.0,
+                        cy - ay * 48.0,
+                        cx + ax * 48.0,
+                        cy + ay * 48.0,
+                        arm_r,
+                        0x123456,
+                        aa,
+                    );
+                    let hit = IntersectErasePoint {
+                        x: cx + ax * 35.0,
+                        y: cy + ay * 35.0,
+                        radius: 3.5,
+                    };
+                    let before = buf.clone();
+                    let res =
+                        erase_intersecting_lines_in_place(&mut buf, w, w, &[hit], None, false);
+                    assert_eq!(res.erased_edges, 1);
+                    // 两线半宽与两侧 AA 边缘沿交角投影，界外不应有任何混合像素。
+                    let overlap = (r + arm_r + 1.5) / cross.to_radians().sin();
+                    for (i, &px) in before.iter().enumerate() {
+                        if px == 0 {
+                            continue;
+                        }
+                        let x = (i as u32 % w) as f32 + 0.5 - cx;
+                        let y = (i as u32 / w) as f32 + 0.5 - cy;
+                        if x.hypot(y) > overlap {
+                            let erased = bar[i] == 0 && x * ax + y * ay > 0.0;
+                            assert_eq!(
+                                buf[i],
+                                if erased { 0 } else { px },
+                                "r={r}/{arm_r}, {angle}° 交 {cross}°，相对位置 ({x},{y})"
+                            );
+                        }
+                        // 即使在重叠区，保留线的实心部分也不能被切断。
+                        if bar[i] >> 24 == 255 {
+                            assert!(
+                                buf[i] >> 24 >= 180,
+                                "主干变淡 r={r}/{arm_r}, {angle}° 交 {cross}°，相对位置 ({x},{y})"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn erase_includes_faint_tip_at_canvas_boundary_but_keeps_unconnected_ink() {
+        let w = 32u32;
+        let mut buf = vec![0; (w * w) as usize];
+        for y in 1..30 {
+            buf[(y * w + 16) as usize] = 0xff00_0000;
+        }
+        buf[16] = 0x0300_0000;
+        buf[19] = 0x0300_0000;
+        let hit = IntersectErasePoint {
+            x: 16.5,
+            y: 10.5,
+            radius: 2.0,
+        };
+        let res = erase_intersecting_lines_in_place(&mut buf, w, w, &[hit], None, false);
+        assert_eq!(buf[16], 0);
+        assert_eq!(buf[19], 0x0300_0000);
+        assert_eq!(res.dirty_rect, Some((16, 0, 17, 30)));
+    }
+
+    #[test]
+    fn neighboring_t_junctions_keep_an_independent_middle_segment() {
+        let w = 80u32;
+        let mut buf = vec![0; (w * w) as usize];
+        draw_line(&mut buf, w, w, 8.0, 40.0, 72.0, 40.0, 1.5, 0, true);
+        draw_line(&mut buf, w, w, 35.0, 8.0, 35.0, 40.0, 1.5, 0, true);
+        draw_line(&mut buf, w, w, 45.0, 40.0, 45.0, 72.0, 1.5, 0, true);
+        let hit = IntersectErasePoint {
+            x: 40.0,
+            y: 40.0,
+            radius: 1.0,
+        };
+        let res = erase_intersecting_lines_in_place(&mut buf, w, w, &[hit], None, false);
+        assert_eq!(res.erased_edges, 1);
+        assert_eq!(alpha_at(&buf, w, 40, 40), 0);
+        for (x, y) in [(35, 20), (45, 60), (25, 40), (55, 40)] {
+            assert_eq!(alpha_at(&buf, w, x, y), 255);
+        }
     }
 
     #[test]

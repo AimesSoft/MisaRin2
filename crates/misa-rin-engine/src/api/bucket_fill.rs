@@ -1,5 +1,7 @@
 mod antialias;
 mod edge;
+mod enclose;
+pub use enclose::{enclose_fill_patch, EncloseOptions, EncloseTarget};
 mod gap;
 mod swallow;
 

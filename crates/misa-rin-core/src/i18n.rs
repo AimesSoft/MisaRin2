@@ -116,6 +116,16 @@ pub fn default_layer_name(locale_tag: &str, index: usize) -> String {
     }
 }
 
+pub fn default_layer_group_name(locale_tag: &str, index: usize) -> String {
+    match Locale::from_tag(locale_tag) {
+        Locale::ZhHans => format!("组 {index}"),
+        Locale::ZhHant => format!("群組 {index}"),
+        Locale::En => format!("Group {index}"),
+        Locale::Ja => format!("グループ {index}"),
+        Locale::Ko => format!("그룹 {index}"),
+    }
+}
+
 pub fn layer_copy_name(locale_tag: &str, base: &str) -> String {
     match Locale::from_tag(locale_tag) {
         Locale::ZhHans => format!("{base} 副本"),

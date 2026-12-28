@@ -53,10 +53,10 @@ use misa_rin_formats::{
     preferences::{
         AppPreferences, AppearanceTuning, BucketSwallowColorLineMode,
         CanvasFilterMode as PrefCanvasFilterMode, DarkThemeTone as PrefDarkThemeTone,
-        ExitConfirmMode as PrefExitConfirmMode, LocaleOverride, PenStrokeSliderRange,
-        SprayMode as PrefSprayMode, ThemeMode as PrefThemeMode,
-        TouchActionBarMode as PrefTouchActionBarMode, WorkspaceLayoutPreference,
-        round_ratio, round_stroke_width, round_stroke_width_clamped,
+        EncloseTarget as TargetPref, ExitConfirmMode as PrefExitConfirmMode, LocaleOverride,
+        PenStrokeSliderRange, SprayMode as PrefSprayMode, ThemeMode as PrefThemeMode,
+        TouchActionBarMode as PrefTouchActionBarMode, WorkspaceLayoutPreference, round_ratio,
+        round_stroke_width, round_stroke_width_clamped,
     },
     project_store::ProjectStore,
     rin::{CanvasTextData as RinTextData, generate_layer_id, generate_project_id},
@@ -67,16 +67,15 @@ use misa_rin_protocol::misarin::{
     BakeResolution, BedrockActionsModalState, BedrockBakeState, BedrockModelKind, BedrockState,
     BedrockViewMode, BitmapExportFormat, BrushPatternInfo, BrushPresetInfo, BrushShapeInfo,
     BrushShapeKind, CanvasFilterMode, CanvasTool, ColorPickerMode, ColorRangeEyedropperMode,
-    ColorState, Cube3dTextState,
-    CubeExportFormat, CubeMaterialFace, DarkThemeTone, DialogKind, ExitConfirmMode,
-    ExportDialogState, ExportModeKind, FilterKind, FilterSessionState, FloatingCardActionState,
-    FloatingCardState, HandRefState, NamedOption, NewCanvasCategory, NewCanvasPresetItem,
-    NewCanvasState, OptionalFeaturesState, PaletteCardInfo, PaletteSwatchInfo, PencilAction,
-    PerfMetrics, PluginModalFieldKind, PluginModalFieldState, PluginModalState, PreferenceItemId,
-    PreferencesState, PreferencesTab, ProjectRecordInfo, ReferenceCardInfo, RenderDiag,
-    ResampleMode, SelectionPenMode, SelectionShape, ShapeVariant, SprayMode, State,
-    StrokeSliderRange, StylusTelemetry, SwallowColorLineMode, SymmetryMode, SymmetryState,
-    TextAlign, TextLayerGuardState, TextOrientation, TextToolState, ToolSettings,
+    ColorState, Cube3dTextState, CubeExportFormat, CubeMaterialFace, DarkThemeTone, DialogKind,
+    EncloseTarget, ExitConfirmMode, ExportDialogState, ExportModeKind, FilterKind,
+    FilterSessionState, FloatingCardActionState, FloatingCardState, HandRefState, NamedOption,
+    NewCanvasCategory, NewCanvasPresetItem, NewCanvasState, OptionalFeaturesState, PaletteCardInfo,
+    PaletteSwatchInfo, PencilAction, PerfMetrics, PluginModalFieldKind, PluginModalFieldState,
+    PluginModalState, PreferenceItemId, PreferencesState, PreferencesTab, ProjectRecordInfo,
+    ReferenceCardInfo, RenderDiag, ResampleMode, SelectionPenMode, SelectionShape, ShapeVariant,
+    SprayMode, State, StrokeSliderRange, StylusTelemetry, SwallowColorLineMode, SymmetryMode,
+    SymmetryState, TextAlign, TextLayerGuardState, TextOrientation, TextToolState, ToolSettings,
     TouchActionBarMode, TouchAssistState, TouchModifierKind, VectorPenMode, ViewTransformState,
     WorkspaceLayout, WorkspacePanelsState, WorkspaceTabSummary,
 };
@@ -4337,6 +4336,13 @@ impl CoreState {
                 Some(color_argb),
                 "tool:perspective_pen",
             ),
+            CanvasTool::EncloseFill => crate::timelapse::make_tool_action_event(
+                "围住涂抹",
+                None,
+                None,
+                Some(color_argb),
+                "tool:enclose_fill",
+            ),
             CanvasTool::Bucket => crate::timelapse::make_tool_action_event(
                 "油漆桶填充",
                 None,
@@ -5006,6 +5012,7 @@ impl CoreState {
             CanvasTool::Eraser => "eraser",
             CanvasTool::IntersectEraser => "intersect_eraser",
             CanvasTool::Bucket => "bucket",
+            CanvasTool::EncloseFill => "enclose_fill",
             CanvasTool::MagicWand => "magic_wand",
             CanvasTool::Eyedropper => "eyedropper",
             CanvasTool::Selection => "selection",
@@ -5061,6 +5068,7 @@ impl CoreState {
             CanvasTool::Text => "text",
             CanvasTool::Selection
             | CanvasTool::Lasso
+            | CanvasTool::EncloseFill
             | CanvasTool::Shape
             | CanvasTool::PerspectivePen
             | CanvasTool::CurvePen
@@ -9489,6 +9497,15 @@ impl CoreState {
             && matches!(kind, POINTER_MOVE | POINTER_UP | POINTER_CANCEL)
         {
             CanvasTool::SelectionPen
+        } else if self.active_tool == CanvasTool::EncloseFill
+            && matches!(kind, POINTER_MOVE | POINTER_UP | POINTER_CANCEL)
+            && self
+                .active_doc()
+                .selection_preview
+                .as_ref()
+                .is_some_and(|p| p.shape == SelectionPreviewKind::Lasso)
+        {
+            CanvasTool::EncloseFill
         } else if (modifiers & MOD_SPACE) != 0 && !vector_pen_dragging {
             CanvasTool::Hand
         } else if (modifiers & MOD_ALT) != 0 && !alt_reserved_by_tool {
@@ -9616,6 +9633,7 @@ impl CoreState {
             effective_tool,
             CanvasTool::Selection
                 | CanvasTool::Lasso
+                | CanvasTool::EncloseFill
                 | CanvasTool::SelectionPen
                 | CanvasTool::Shape
                 | CanvasTool::PerspectivePen
@@ -10544,6 +10562,38 @@ impl CoreState {
         session
     }
 
+    pub(crate) fn execute_enclose_fill(&mut self, points: &[Point2], color: u32) -> bool {
+        let settings = self.prefs.enclose;
+        let limit = usize::from(self.prefs.history_limit);
+        if !self
+            .active_doc_mut()
+            .apply_enclose_fill(points, color, settings, limit)
+        {
+            return false;
+        }
+        self.schedule_thumbnail_refresh();
+        if self.actions.is_recording_active() {
+            let coords: Vec<_> = points.iter().map(|p| [p.x, p.y]).collect();
+            self.actions.record_command(
+                "misarin.canvas_enclose_fill",
+                json!({
+                    "points_json": serde_json::to_string(&coords).unwrap_or_default(),
+                    "settings": settings,
+                    "color_argb": color,
+                }),
+                Some(misa_rin_formats::actions::LayerTargetRef::Active),
+                "围住涂抹",
+                format!("{} 个采样点", points.len()),
+                vec![format!(
+                    "间隙 {} px，容差 {}，扩缩 {} px",
+                    settings.gap, settings.tolerance, settings.expand
+                )],
+                false,
+            );
+        }
+        true
+    }
+
     fn execute_bucket_fill_at(
         &mut self,
         pos: Point2,
@@ -10552,8 +10602,12 @@ impl CoreState {
     ) -> bool {
         let Some((locked, is_text)) = self
             .active_doc()
-            .selected_layer()
-            .map(|l| (l.locked, l.text.is_some()))
+            .selected_layer_index()
+            .map(|idx| {
+                let doc = self.active_doc();
+                let l = &doc.layers[idx];
+                (l.is_group || doc.is_effective_locked(idx), l.text.is_some())
+            })
         else {
             return false;
         };
@@ -10681,8 +10735,16 @@ impl CoreState {
         }
         let Some((layer_id, locked, is_text)) = self
             .active_doc()
-            .selected_layer()
-            .map(|l| (l.id.clone(), l.locked, l.text.is_some()))
+            .selected_layer_index()
+            .map(|idx| {
+                let doc = self.active_doc();
+                let l = &doc.layers[idx];
+                (
+                    l.id.clone(),
+                    l.is_group || doc.is_effective_locked(idx),
+                    l.text.is_some(),
+                )
+            })
         else {
             return false;
         };
@@ -10927,8 +10989,16 @@ impl CoreState {
     ) -> bool {
         let Some((layer_id, locked, is_text)) = self
             .active_doc()
-            .selected_layer()
-            .map(|l| (l.id.clone(), l.locked, l.text.is_some()))
+            .selected_layer_index()
+            .map(|idx| {
+                let doc = self.active_doc();
+                let l = &doc.layers[idx];
+                (
+                    l.id.clone(),
+                    l.is_group || doc.is_effective_locked(idx),
+                    l.text.is_some(),
+                )
+            })
         else {
             return false;
         };
@@ -12056,8 +12126,16 @@ impl CoreState {
                 }
                 let Some((layer_id, locked, is_text)) = self
                     .active_doc()
-                    .selected_layer()
-                    .map(|l| (l.id.clone(), l.locked, l.text.is_some()))
+                    .selected_layer_index()
+                    .map(|idx| {
+                        let doc = self.active_doc();
+                        let l = &doc.layers[idx];
+                        (
+                            l.id.clone(),
+                            l.is_group || doc.is_effective_locked(idx),
+                            l.text.is_some(),
+                        )
+                    })
                 else {
                     return false;
                 };
@@ -12227,11 +12305,31 @@ impl CoreState {
                 self.active_doc_mut().active_stroke = Some(session);
                 true
             }),
-            CanvasTool::Lasso => run_tool_handler(|| {
-                // Freehand Lasso: live marching-ants stroke with optional translucent mask preview.
-                let additive = (self.selection_additive || (hardware_modifiers & MOD_SHIFT) != 0)
+            CanvasTool::Lasso | CanvasTool::EncloseFill => run_tool_handler(|| {
+                let painting = tool == CanvasTool::EncloseFill;
+                if painting {
+                    let Some(idx) = self.active_doc().selected_layer_index() else {
+                        return false;
+                    };
+                    let doc = self.active_doc();
+                    let layer = &doc.layers[idx];
+                    if layer.is_group || doc.is_effective_locked(idx) {
+                        return false;
+                    }
+                    if layer.text.is_some() {
+                        self.trigger_text_layer_guard(Some(pos));
+                        return true;
+                    }
+                    if self.guard_active_scene3d_missing()
+                        || self.guard_active_scene3d_sublayer_locked()
+                    {
+                        return true;
+                    }
+                }
+                let additive = !painting
+                    && (self.selection_additive || (hardware_modifiers & MOD_SHIFT) != 0)
                     && self.active_doc().selection_mask.is_some();
-                let fill = self.prefs.lasso_mask_enabled;
+                let fill = !painting && self.prefs.lasso_mask_enabled;
                 {
                     let doc = self.active_doc_mut();
                     doc.selection_preview = Some(SelectionPreviewOverlay {
@@ -12247,7 +12345,11 @@ impl CoreState {
                     doc.mark_overlay_changed();
                 }
                 let mut session = self.build_new_stroke_session(
-                    String::new(),
+                    if painting {
+                        self.active_doc().selected_layer_id.clone()
+                    } else {
+                        String::new()
+                    },
                     false,
                     pos,
                     1.0,
@@ -12550,11 +12652,14 @@ impl CoreState {
             CanvasTool::LayerAdjust => run_tool_handler(|| {
                 let movable_ids: Vec<String> = {
                     let doc = self.active_doc();
-                    doc.effective_selected_layer_ids()
+                    let sel = doc.effective_selected_layer_ids();
+                    doc.expand_selection_to_leaf_layer_ids(&sel)
                         .into_iter()
                         .filter(|id| {
                             doc.layer_index(id).is_some_and(|idx| {
-                                !doc.layers[idx].locked && doc.layers[idx].scene_3d.is_none()
+                                !doc.layers[idx].is_group
+                                    && !doc.is_effective_locked(idx)
+                                    && doc.layers[idx].scene_3d.is_none()
                             })
                         })
                         .collect()
@@ -12596,8 +12701,16 @@ impl CoreState {
             CanvasTool::Shape => run_tool_handler(|| {
                 let Some((layer_id, locked, is_text)) = self
                     .active_doc()
-                    .selected_layer()
-                    .map(|l| (l.id.clone(), l.locked, l.text.is_some()))
+                    .selected_layer_index()
+                    .map(|idx| {
+                        let doc = self.active_doc();
+                        let l = &doc.layers[idx];
+                        (
+                            l.id.clone(),
+                            l.is_group || doc.is_effective_locked(idx),
+                            l.text.is_some(),
+                        )
+                    })
                 else {
                     return false;
                 };
@@ -12677,8 +12790,16 @@ impl CoreState {
                 } else {
                     let Some((layer_id, locked, is_text)) = self
                         .active_doc()
-                        .selected_layer()
-                        .map(|l| (l.id.clone(), l.locked, l.text.is_some()))
+                        .selected_layer_index()
+                        .map(|idx| {
+                            let doc = self.active_doc();
+                            let l = &doc.layers[idx];
+                            (
+                                l.id.clone(),
+                                l.is_group || doc.is_effective_locked(idx),
+                                l.text.is_some(),
+                            )
+                        })
                     else {
                         return false;
                     };
@@ -14200,11 +14321,11 @@ impl CoreState {
                 session.last_point = end;
                 true
             }
-            CanvasTool::Lasso => {
+            CanvasTool::Lasso | CanvasTool::EncloseFill => {
                 let zoom = self.active_doc().view_zoom.max(0.05);
                 let min_step = (1.5 / zoom).clamp(0.5, 2.5);
                 let min_step_sq = min_step * min_step;
-                let fill = self.prefs.lasso_mask_enabled;
+                let fill = tool == CanvasTool::Lasso && self.prefs.lasso_mask_enabled;
                 let doc = self.active_doc_mut();
                 let mut changed = false;
                 if let Some(ref mut sp) = doc.selection_preview
@@ -14871,7 +14992,7 @@ impl CoreState {
                 doc.mark_overlay_changed();
                 return true;
             }
-            if tool == CanvasTool::Lasso {
+            if matches!(tool, CanvasTool::Lasso | CanvasTool::EncloseFill) {
                 let doc = self.active_doc_mut();
                 doc.selection_preview = None;
                 doc.mark_overlay_changed();
@@ -15718,6 +15839,23 @@ impl CoreState {
                         false,
                     );
                 }
+                true
+            }
+            CanvasTool::EncloseFill => {
+                let doc = self.active_doc_mut();
+                let Some(mut preview) = doc.selection_preview.take() else {
+                    return false;
+                };
+                doc.mark_overlay_changed();
+                if session.layer_id != doc.selected_layer_id
+                    || preview.shape != SelectionPreviewKind::Lasso
+                {
+                    return true;
+                }
+                if preview.points.last().is_none_or(|p| p.distance(pos) > 0.5) {
+                    preview.points.push(pos);
+                }
+                self.execute_enclose_fill(&preview.points, session.stroke_color_argb);
                 true
             }
             CanvasTool::Lasso => {
@@ -19497,6 +19635,20 @@ impl CoreState {
             liquify_blend_pct: ratio_to_pct(liquify_mix),
             shape_variant: self.shape_variant.clone(),
             shape_filled: self.prefs.shape_tool_fill_enabled,
+            enclose_target: match self.prefs.enclose.target {
+                TargetPref::WhiteOrTransparent => EncloseTarget::WhiteOrTransparent,
+                TargetPref::Transparent => EncloseTarget::Transparent,
+                TargetPref::White => EncloseTarget::White,
+            },
+            enclose_tolerance: self.prefs.enclose.tolerance.into(),
+            enclose_tolerance_pos: int_to_linear_pos(self.prefs.enclose.tolerance, 255),
+            enclose_gap: self.prefs.enclose.gap.into(),
+            enclose_gap_pos: int_to_linear_pos(self.prefs.enclose.gap, 64),
+            enclose_expand: self.prefs.enclose.expand.into(),
+            enclose_expand_pos: int_to_linear_pos((self.prefs.enclose.expand + 16) as u8, 32),
+            enclose_antialias: self.prefs.enclose.antialias.into(),
+            enclose_all_layers: self.prefs.enclose.all_layers,
+            enclose_canvas_edge: self.prefs.enclose.canvas_edge,
             bucket_tolerance: self.prefs.bucket_tolerance as i64,
             bucket_tolerance_pos: int_to_linear_pos(self.prefs.bucket_tolerance, 255),
             bucket_fill_gap: self.prefs.bucket_fill_gap as i64,
@@ -19822,8 +19974,8 @@ impl CoreState {
                 active: false,
                 kind: FilterKind::EdgeSoftening,
                 edge_softening_level: 1,
-                line_narrow_px: 1,
-                fill_expand_px: 1,
+                line_narrow_px: crate::document::DEFAULT_MORPHOLOGY_RADIUS_PX,
+                fill_expand_px: crate::document::DEFAULT_MORPHOLOGY_RADIUS_PX,
                 gaussian_blur_radius: 4.0,
                 leak_removal_px: 2,
                 hue: 0.0,
@@ -20076,20 +20228,27 @@ impl CoreState {
             .or_else(|| localized_cards.first());
 
         let layers = doc.layer_summaries();
-        let active_layer = layers.iter().find(|l| l.id == doc.selected_layer_id);
-        let has_active_layer = active_layer.is_some();
-        let active_layer_id = active_layer.map(|l| l.id.clone()).unwrap_or_default();
-        let active_layer_name = active_layer.map(|l| l.name.clone()).unwrap_or_default();
-        let active_layer_blend_mode = active_layer
+        let active_layer_doc = doc.selected_layer();
+        let has_active_layer = active_layer_doc.is_some();
+        let active_layer_id = active_layer_doc.map(|l| l.id.clone()).unwrap_or_default();
+        let active_layer_name = active_layer_doc.map(|l| l.name.clone()).unwrap_or_default();
+        let active_layer_blend_mode = active_layer_doc
             .map(|l| l.blend_mode.clone())
             .unwrap_or(misa_rin_protocol::misarin::BlendMode::Normal);
-        let active_layer_opacity = active_layer.map(|l| l.opacity).unwrap_or(1.0);
-        let active_layer_opacity_pct = active_layer.map(|l| l.opacity_pct).unwrap_or(100);
-        let active_layer_clipping_mask = active_layer.map(|l| l.clipping_mask).unwrap_or(false);
-        let active_layer_locked = active_layer.map(|l| l.locked).unwrap_or(false);
-        let active_layer_alpha_lock = active_layer.map(|l| l.alpha_lock).unwrap_or(false);
-        let active_layer_is_text = active_layer.map(|l| l.is_text).unwrap_or(false);
-        let active_layer_is_3d = active_layer.map(|l| l.is_3d).unwrap_or(false);
+        let active_layer_opacity = active_layer_doc.map(|l| l.opacity).unwrap_or(1.0);
+        let active_layer_opacity_pct = active_layer_doc
+            .map(|l| (l.opacity.clamp(0.0, 1.0) * 100.0).round() as i64)
+            .unwrap_or(100);
+        let active_layer_clipping_mask = active_layer_doc.map(|l| l.clipping_mask).unwrap_or(false);
+        let active_layer_locked = active_layer_doc.map(|l| l.locked).unwrap_or(false);
+        let active_layer_alpha_lock = active_layer_doc.map(|l| l.alpha_lock).unwrap_or(false);
+        let active_layer_is_group = active_layer_doc.map(|l| l.is_group).unwrap_or(false);
+        let active_layer_is_text = active_layer_doc
+            .map(|l| l.text.is_some())
+            .unwrap_or(false);
+        let active_layer_is_3d = active_layer_doc
+            .map(|l| l.scene_3d.is_some())
+            .unwrap_or(false);
         let is_zh = self.last_ui_language.starts_with("zh") || self.last_ui_language.is_empty();
         let plugin_locale = if self.last_ui_language.is_empty() {
             self.plugins.locale()
@@ -20249,23 +20408,54 @@ impl CoreState {
             can_merge_selected_layers: {
                 let sel_ids = doc.effective_selected_layer_ids();
                 if sel_ids.len() > 1 {
-                    sel_ids
-                        .iter()
-                        .all(|id| doc.layer_index(id).is_some_and(|i| !doc.layers[i].locked))
+                    let expanded = doc.expand_selection_to_subtree_indices(&sel_ids);
+                    !expanded.is_empty()
+                        && expanded.iter().all(|&i| !doc.is_effective_locked(i))
                 } else {
                     doc.selected_layer_index().is_some_and(|idx| {
-                        idx > 0 && !doc.layers[idx].locked && !doc.layers[idx - 1].locked
+                        let l = &doc.layers[idx];
+                        if doc.is_effective_locked(idx) {
+                            return false;
+                        }
+                        if l.is_group {
+                            let sub = doc.subtree_indices(idx);
+                            sub.iter().all(|&i| !doc.is_effective_locked(i))
+                        } else {
+                            idx > 0
+                                && !doc.layers[idx - 1].is_group
+                                && !doc.is_effective_locked(idx - 1)
+                        }
                     })
                 }
             },
             can_delete_selected_layers: {
                 let sel_ids = doc.effective_selected_layer_ids();
-                let deletable = sel_ids
-                    .iter()
-                    .filter(|id| doc.layer_index(id).is_some_and(|i| !doc.layers[i].locked))
-                    .count();
-                deletable > 0 && doc.layers.len() > deletable
+                let deletable_roots: Vec<String> = doc
+                    .top_level_selected_ids(&sel_ids)
+                    .into_iter()
+                    .filter(|id| {
+                        doc.layer_index(id).is_some_and(|i| {
+                            doc.subtree_indices(i)
+                                .iter()
+                                .all(|&si| !doc.is_effective_locked(si))
+                        })
+                    })
+                    .collect();
+                let removed = doc.expand_selection_to_subtree_indices(&deletable_roots);
+                let removed_leaves = removed.iter().filter(|&&i| !doc.layers[i].is_group).count();
+                let total_leaves = doc.layers.iter().filter(|l| !l.is_group).count();
+                !removed.is_empty() && total_leaves > removed_leaves
             },
+            can_group_selected_layers: !doc.layers.is_empty(),
+            can_ungroup_active_layer: {
+                let sel_ids = doc.effective_selected_layer_ids();
+                sel_ids.iter().any(|id| {
+                    doc.layer_index(id).is_some_and(|i| {
+                        doc.layers[i].is_group || doc.layers[i].parent_id.is_some()
+                    })
+                })
+            },
+            has_layer_groups: doc.has_groups(),
             has_active_layer,
             active_layer_id,
             active_layer_name,
@@ -20275,6 +20465,7 @@ impl CoreState {
             active_layer_clipping_mask,
             active_layer_locked,
             active_layer_alpha_lock,
+            active_layer_is_group,
             active_layer_is_text,
             active_layer_is_3d,
             active_scene3d,

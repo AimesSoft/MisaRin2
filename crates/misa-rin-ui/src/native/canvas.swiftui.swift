@@ -5479,6 +5479,7 @@ private final class MacCanvasSurfaceView: NSView {
     private nonisolated(unsafe) var appResignActiveObserver: NSObjectProtocol?
     private nonisolated(unsafe) var localKeyMonitor: Any?
     private var isModalOccluded: Bool = false
+    var filterRadiusActive = false
     private nonisolated(unsafe) var isHidingOSCursor: Bool = false
     private var frameClockPaused: Bool = false
     private var metalLayer: CanvasMetalLayer?
@@ -6315,10 +6316,26 @@ private final class MacCanvasSurfaceView: NSView {
 
     private func attachKeyMonitor() {
         detachKeyMonitor()
-        localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [weak self] event in
+        localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp, .leftMouseDown]) { [weak self] event in
             guard let self, let win = self.window, event.window === win else {
                 return event
             }
+            // A macOS slider doesn't take keyboard focus. End editing in the
+            // filter HUD before its slider can replace the typed radius.
+            if self.filterRadiusActive, !self.isModalOccluded,
+               let editor = win.firstResponder as? NSTextView, editor.isFieldEditor,
+               self.bounds.intersects(self.convert(editor.visibleRect, from: editor)) {
+                if event.type == .leftMouseDown,
+                   !editor.visibleRect.contains(editor.convert(event.locationInWindow, from: nil)) {
+                    win.makeFirstResponder(nil)
+                } else if event.type == .keyDown,
+                          event.modifierFlags.intersection([.command, .control, .option, .shift]) == .command,
+                          event.charactersIgnoringModifiers == "a" {
+                    editor.selectAll(nil)
+                    return nil
+                }
+            }
+            guard event.type != .leftMouseDown else { return event }
             guard event.keyCode == 49 else { return event } // Spacebar
             if self.isModalOccluded || !self.isWindowActiveForCursor {
                 if self.spacePressed || self.middlePanning || self.isHidingOSCursor || self.renderer.hoverViewPoint != nil {
@@ -7645,6 +7662,7 @@ private struct MacCanvasSurfaceRepresentable: NSViewRepresentable {
         view.onUndo = actions.undo
         view.onRedo = actions.redo
         view.onResetView = actions.resetView
+        view.filterRadiusActive = props.filterRadiusActive
         view.setModalOccluded(props.modalOpen)
         _ = view.renderer.applyProps(props, dark: dark, chrome: chrome)
         _ = view.renderer.pollAndSyncDetailed(force: true)
@@ -7662,6 +7680,7 @@ private struct MacCanvasSurfaceRepresentable: NSViewRepresentable {
         view.onUndo = actions.undo
         view.onRedo = actions.redo
         view.onResetView = actions.resetView
+        view.filterRadiusActive = props.filterRadiusActive
         view.setModalOccluded(props.modalOpen)
         let change = view.renderer.applyProps(props, dark: dark, chrome: chrome)
         // NEVER perform synchronous pixel pulls or Metal/CG rendering inside SwiftUI's updateNSView
@@ -9165,7 +9184,7 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
         switch tool {
         case "selection_pen", "magic_wand":
             return endOverlayRev != startOverlayRev
-        case "pen", "eraser", "intersect_eraser", "spray", "smudge", "liquify", "bucket", "shape", "layer_adjust":
+        case "pen", "eraser", "intersect_eraser", "spray", "smudge", "liquify", "bucket", "enclose_fill", "shape", "layer_adjust":
             return endPixelRev != startPixelRev
         default:
             return false

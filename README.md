@@ -81,11 +81,12 @@
 - **广泛笔刷格式兼容**：内置 11 支 `.mrb` 笔刷；原生读写 `.mrb`，并支持直接导入 **Photoshop `.abr`**、**Krita `.kpp` / `.bundle`**（含 `.gbr` / `.gih` / `.pat`）与 **MyPaint `.myb`**，商店另提供 275 支免费 CC-0 官方笔刷包。
 
 #### 专业绘图工具箱、可绘制 3D 图层与工作流
-- **全套 18 种内置绘画与辅助工具**：
-  - 选区（矩形/椭圆/套索 `M`）、魔棒 (`W`)、独立**选区笔 (`S`)**、图层移动 (`V`)；
-  - 画笔 (`B`)、**透视笔 (`Y`)**、喷枪 (`J`，柔和/飞溅粒子)、涂抹 (`U`)、**液化 (`L`)**、橡皮擦 (`E` 及全局透明画笔切换)、油漆桶 (`G`，含闭合间隙/跨层采样/吞并色线/3D 图层 UV 填色)、吸管 (`I`)；
-  - **曲线笔 (`C`)**、**PS 风格贝塞尔钢笔 (`P`)**（尖角/平滑锚点、手柄调节、Path/Shape 模式与路径转选区/描边/填充）、形状 (`R`)；
-  - 漫画横竖排可编辑**文字图层 (`T`)**（带光标旁原地定格防误触提示）、抓手 (`H`) 与视图旋转 (`O`)。
+- **全套 21 种内置绘画与辅助工具**：
+  - 选区（`M`）、套索（`L`）、魔棒 (`W`)、独立**选区笔 (`S`)**、图层移动 (`V`)；
+  - 画笔 (`B`)、**透视笔 (`Y`)**、喷枪 (`A`，柔和/飞溅粒子)、涂抹 (`J`)、**液化 (`Ctrl/Cmd+Shift+X`)**、橡皮擦 (`E` 及全局透明画笔切换)、交叉线橡皮 (`Shift+E`)、油漆桶 (`G`，含闭合间隙/跨层采样/吞并色线/3D 图层 UV 填色)、吸管 (`I`)；
+  - **围住涂抹（`Shift+G`）** 位于油漆桶旁。在线稿下方选中空白层，用一笔圈住人物，抬笔填充圈内的封闭区域。默认参照所有可见图层，沿画布边缘闭合。局部漏色可以再圈一次。已有选区限制落色范围，每一笔可单独撤销。
+  - **曲线笔 (`C`)**、**PS 风格贝塞尔钢笔 (`P`)**（尖角/平滑锚点、手柄调节、Path/Shape 模式与路径转选区/描边/填充）、形状 (`U`)；
+  - 漫画横竖排可编辑**文字图层 (`T`)**（带光标旁原地定格防误触提示）、抓手 (`H`) 与视图旋转 (`R`)。
 - **图层、可绘制 3D 图层与增量历史**：
   - **`64×64` 分块增量零拷贝 Undo/Redo** 与 `rayon` 多核并行图层合成；
   - **27 种图层混合模式**、**剪贴蒙版**、**锁定透明像素（Alpha Lock）**、图层锁定、整行拖拽排序、双击重命名与实时缩略图；
@@ -157,7 +158,7 @@
 
 | Crate / 子目录 | 路径 | 职责说明 |
 | :--- | :--- | :--- |
-| `misa-rin-protocol` | `crates/misa-rin-protocol` | Bern 强类型状态与命令协议定义（18 工具、27 混合模式、滤镜、偏好、3D 图层与 5 语契约） |
+| `misa-rin-protocol` | `crates/misa-rin-protocol` | Bern 强类型状态与命令协议定义（21 工具、27 混合模式、滤镜、偏好、3D 图层与 5 语契约） |
 | `misa-rin-engine` | `crates/misa-rin-engine` | 纯 Rust CPU 光栅绘图引擎、Clean-room 笔刷数学与双笔尖/混色内核、滤镜、油漆桶与选区轮廓 |
 | `misa-rin-formats` | `crates/misa-rin-formats` | `.rin` (v4–v10) / `.psd` / `.sai2` / `.mrb` / `.abr` / `.kpp` / `.bundle` / `.myb` / 调色盘 / `.atn` / PNG / WebP / SVG 编解码与偏好存储 |
 | `misa-rin-creative` | `crates/misa-rin-creative` | 虚拟压感与笔触动力学、曲线/透视/自由变换几何、漫画横竖排文本、可绘制 3D 图层、九风格 3D 人头与 LT 线稿/网点管线、3D 艺术字、Bedrock 与二次元人偶渲染及多端原生 GPU 路径追踪桥接 |
@@ -303,11 +304,12 @@ MisaRin2 also embraces a **lean core + sandboxed plugin ecosystem** architecture
 - **Broad Brush Ecosystem**: Ships with 11 built-in `.mrb` presets, native `.mrb` read/write, and direct import for **Photoshop `.abr`**, **Krita `.kpp` / `.bundle`** (including `.gbr` / `.gih` / `.pat`), and **MyPaint `.myb`**, plus 275 free CC-0 brushes in the official plugin store.
 
 #### Complete Illustration Toolset, Paintable 3D Layers & Workflow
-- **18 Built-In Painting & Utility Tools**:
-  - Selection (Rectangle / Ellipse / Lasso, `M`), Magic Wand (`W`), dedicated **Selection Pen (`S`)**, Layer Move (`V`);
-  - Brush (`B`), **Perspective Pen (`Y`)**, Spray / Airbrush (`J`, soft & splatter), Smudge (`U`), **Liquify (`L`)**, Eraser (`E`, plus global transparent-brush toggle), Bucket Fill (`G`, gap closing, cross-layer sampling, color-line engulfing, and 3D layer UV fill), Eyedropper (`I`);
-  - **Curve Pen (`C`)**, **Photoshop-style Bézier Vector Pen (`P`)** (corner/smooth anchors, handle editing, Path/Shape modes, path-to-selection/stroke/fill), Shape (`R`);
-  - Editable horizontal/vertical manga **Text Layers (`T`)** with inline cursor lock hints, Hand (`H`), and Rotate View (`O`).
+- **21 Built-In Painting & Utility Tools**:
+  - Selection (`M`), Lasso (`L`), Magic Wand (`W`), dedicated **Selection Pen (`S`)**, Layer Move (`V`);
+  - Brush (`B`), **Perspective Pen (`Y`)**, Spray / Airbrush (`A`, soft & splatter), Smudge (`J`), **Liquify (`Ctrl/Cmd+Shift+X`)**, Eraser (`E`, plus global transparent-brush toggle), Intersect Eraser (`Shift+E`), Bucket Fill (`G`, gap closing, cross-layer sampling, color-line engulfing, and 3D layer UV fill), Eyedropper (`I`);
+  - **Enclose and Fill (`Shift+G`)** sits next to Bucket Fill. Select a blank layer below the line art, draw around the subject, and release to fill the enclosed areas. It uses all visible layers and treats the canvas edges as boundaries by default. Circle missed details again. An existing selection limits the paint, and each stroke can be undone separately.
+  - **Curve Pen (`C`)**, **Photoshop-style Bézier Vector Pen (`P`)** (corner/smooth anchors, handle editing, Path/Shape modes, path-to-selection/stroke/fill), Shape (`U`);
+  - Editable horizontal/vertical manga **Text Layers (`T`)** with inline cursor lock hints, Hand (`H`), and Rotate View (`R`).
 - **Layers, Paintable 3D Layers & Incremental History**:
   - **`64×64` tile-incremental zero-copy Undo/Redo** with multi-core `rayon` parallel layer compositing;
   - **27 layer blend modes**, **Clipping Masks**, **Alpha Lock**, layer locking, full-row drag reorder, double-click rename, and live thumbnails;
@@ -379,7 +381,7 @@ To keep the core distribution fast and modular, MisaRin2 ships with a built-in *
 
 | Crate / Directory | Path | Responsibility |
 | :--- | :--- | :--- |
-| `misa-rin-protocol` | `crates/misa-rin-protocol` | Strongly-typed Bern state & command protocol definitions (18 tools, 27 blend modes, filters, preferences, 3D layers & 5-language contracts) |
+| `misa-rin-protocol` | `crates/misa-rin-protocol` | Strongly-typed Bern state & command protocol definitions (21 tools, 27 blend modes, filters, preferences, 3D layers & 5-language contracts) |
 | `misa-rin-engine` | `crates/misa-rin-engine` | Pure-Rust CPU raster painting engine, clean-room brush math & dual-tip/smudge kernels, filters, flood fill & selection paths |
 | `misa-rin-formats` | `crates/misa-rin-formats` | Codecs & persistence for `.rin` (v4–v10), `.psd`, `.sai2`, `.mrb`, `.abr`, `.kpp`, `.bundle`, `.myb`, palettes, `.atn`, PNG, WebP, SVG & preferences |
 | `misa-rin-creative` | `crates/misa-rin-creative` | Virtual pressure & stroke dynamics, curve/perspective/transform geometry, manga typography, paintable 3D layers, 9-style 3D head & LT pipeline, 3D text, Bedrock & Anime Pose renderers, and native GPU path-tracing bridges |

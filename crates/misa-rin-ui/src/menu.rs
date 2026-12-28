@@ -38,6 +38,16 @@ fn iamb_tools_menu(
                 id: iamb_font_pick,
                 label: tr! { "zh-Hans" => "系统字体选择…", "zh-Hant" => "系統字體選擇…", "en" => "Font Picker…", "ja" => "フォント選択…", "ko" => "글꼴 선택…" },
             ) => app.open_dialog(DialogKind::FontPicker)
+            if app.plugins.has_menu_text {
+                ForEach(items: app.plugins.enabled_menus, key: id) |item| {
+                    if item.target_menu == "text" {
+                        MenuItem(
+                            id: iamb_plg_text_item,
+                            label: item.label,
+                        ) => app.invoke_plugin_menu(item.plugin_id, item.action_id, "{}")
+                    }
+                }
+            }
             Divider
             MenuItem(
                 id: iamb_actions_panel,
@@ -67,6 +77,25 @@ fn iamb_tools_menu(
                 pick: draft.ref_image_file,
                 files: "picture",
             ) => draft.ref_pick_trigger.add(1)
+            if app.plugins.has_menu_reference {
+                ForEach(items: app.plugins.enabled_menus, key: id) |item| {
+                    if item.target_menu == "reference" {
+                        if item.plugin_id == "minecraft-bedrock-3d" && item.action_id == "import_model" {
+                            MenuItem(
+                                id: iamb_plg_ref_import_bedrock,
+                                label: item.label,
+                                pick: draft.plugin_bedrock_import_file,
+                                files: ".json",
+                            ) => draft.plugin_bedrock_import_trigger.add(1)
+                        } else {
+                            MenuItem(
+                                id: iamb_plg_ref_item,
+                                label: item.label,
+                            ) => app.invoke_plugin_menu(item.plugin_id, item.action_id, "{}")
+                        }
+                    }
+                }
+            }
             Divider
             MenuItem(
                 id: iamb_pal_win,
@@ -99,12 +128,33 @@ fn iamb_tools_menu(
                 label: tr! { "zh-Hans" => "调色盘管理…", "zh-Hant" => "調色盤管理…", "en" => "Palette Manager…", "ja" => "パレット管理…", "ko" => "팔레트 관리…" },
                 enabled: app.features.palette_area,
             ) => draft.palette_dialog_open.set(true)
+            if app.plugins.has_menu_palette {
+                ForEach(items: app.plugins.enabled_menus, key: id) |item| {
+                    if item.target_menu == "palette" {
+                        MenuItem(
+                            id: iamb_plg_palette_item,
+                            label: item.label,
+                        ) => app.invoke_plugin_menu(item.plugin_id, item.action_id, "{}")
+                    }
+                }
+            }
             Divider
             MenuItem(
                 id: iamb_cmd_pal,
                 label: tr! { "zh-Hans" => "命令搜索…", "zh-Hant" => "命令搜尋…", "en" => "Command Search…", "ja" => "コマンド検索…", "ko" => "명령 검색…" },
                 icon: "assets/icons/search.svg",
             ) => draft.command_palette_open.set(true)
+            if app.plugins.has_menu_tools {
+                Divider
+                ForEach(items: app.plugins.enabled_menus, key: id) |item| {
+                    if item.target_menu == "tools" {
+                        MenuItem(
+                            id: iamb_plg_tools_item,
+                            label: item.label,
+                        ) => app.invoke_plugin_menu(item.plugin_id, item.action_id, "{}")
+                    }
+                }
+            }
         }
     }
 }
@@ -276,6 +326,24 @@ pub fn compact_main_menu_body(
                 label: tr! { "zh-Hans" => "笔刷库管理…", "zh-Hant" => "筆刷庫管理…", "en" => "Brush Library…", "ja" => "ブラシライブラリ…", "ko" => "브러시 라이브러리…" },
                 icon: "assets/icons/tool_pen.svg",
             ) => app.open_dialog(DialogKind::BrushLibrary)
+            if app.plugins.has_menu_file || app.plugins.has_menu_edit || app.plugins.has_menu_image || app.plugins.has_menu_layer || app.plugins.has_menu_select || app.plugins.has_menu_filter || app.plugins.has_menu_text || app.plugins.has_menu_palette || app.plugins.has_menu_reference || app.plugins.has_menu_tools || app.plugins.has_menu_view || app.plugins.has_menu_workspace || app.plugins.has_menu_window {
+                Divider
+                ForEach(items: app.plugins.enabled_menus, key: id) |item| {
+                    if item.plugin_id == "minecraft-bedrock-3d" && item.action_id == "import_model" {
+                        MenuItem(
+                            id: tm_plg_import_bedrock,
+                            label: item.label,
+                            pick: draft.plugin_bedrock_import_file,
+                            files: ".json",
+                        ) => draft.plugin_bedrock_import_trigger.add(1)
+                    } else {
+                        MenuItem(
+                            id: tm_plg_menu_item,
+                            label: item.label,
+                        ) => app.invoke_plugin_menu(item.plugin_id, item.action_id, "{}")
+                    }
+                }
+            }
             Divider
             MenuItem(
                 id: tm_pal_win,
@@ -447,6 +515,17 @@ pub fn in_app_menu_bar(
                                 id: iamb_close_tab,
                                 label: tr! { "zh-Hans" => "关闭当前标签", "zh-Hant" => "關閉目前分頁", "en" => "Close Tab", "ja" => "タブを閉じる", "ko" => "탭 닫기" },
                             ) => app.close_tab(app.active_tab_id)
+                            if app.plugins.has_menu_file {
+                                Divider
+                                ForEach(items: app.plugins.enabled_menus, key: id) |item| {
+                                    if item.target_menu == "file" {
+                                        MenuItem(
+                                            id: iamb_plg_file_item,
+                                            label: item.label,
+                                        ) => app.invoke_plugin_menu(item.plugin_id, item.action_id, "{}")
+                                    }
+                                }
+                            }
                         }
                     }
 
@@ -511,6 +590,17 @@ pub fn in_app_menu_bar(
                                 label: tr! { "zh-Hans" => "偏好设置…", "zh-Hant" => "偏好設定…", "en" => "Preferences…", "ja" => "環境設定…", "ko" => "환경설정…" },
                                 icon: "assets/icons/settings.svg",
                             ) => app.open_dialog(DialogKind::Preferences)
+                            if app.plugins.has_menu_edit {
+                                Divider
+                                ForEach(items: app.plugins.enabled_menus, key: id) |item| {
+                                    if item.target_menu == "edit" {
+                                        MenuItem(
+                                            id: iamb_plg_edit_item,
+                                            label: item.label,
+                                        ) => app.invoke_plugin_menu(item.plugin_id, item.action_id, "{}")
+                                    }
+                                }
+                            }
                         }
                     }
 
@@ -558,6 +648,17 @@ pub fn in_app_menu_bar(
                                 id: iamb_flip_v,
                                 label: tr! { "zh-Hans" => "垂直翻转画布", "zh-Hant" => "垂直翻轉畫布", "en" => "Flip Canvas Vertical", "ja" => "キャンバスを上下反転", "ko" => "캔버스 세로 뒤집기" },
                             ) => app.flip_canvas_vertical()
+                            if app.plugins.has_menu_image {
+                                Divider
+                                ForEach(items: app.plugins.enabled_menus, key: id) |item| {
+                                    if item.target_menu == "image" {
+                                        MenuItem(
+                                            id: iamb_plg_image_item,
+                                            label: item.label,
+                                        ) => app.invoke_plugin_menu(item.plugin_id, item.action_id, "{}")
+                                    }
+                                }
+                            }
                         }
                     }
 
@@ -659,6 +760,17 @@ pub fn in_app_menu_bar(
                                 checked: app.active_layer_locked,
                                 enabled: app.has_active_layer,
                             ) => app.set_layer_locked(app.active_layer_id, !app.active_layer_locked)
+                            if app.plugins.has_menu_layer {
+                                Divider
+                                ForEach(items: app.plugins.enabled_menus, key: id) |item| {
+                                    if item.target_menu == "layer" {
+                                        MenuItem(
+                                            id: iamb_plg_layer_item,
+                                            label: item.label,
+                                        ) => app.invoke_plugin_menu(item.plugin_id, item.action_id, "{}")
+                                    }
+                                }
+                            }
                         }
                     }
 
@@ -702,6 +814,17 @@ pub fn in_app_menu_bar(
                                 label: tr! { "zh-Hans" => "删除选区像素", "zh-Hant" => "刪除選區像素", "en" => "Delete Selection Pixels", "ja" => "選択範囲を削除", "ko" => "선택 영역 삭제" },
                                 enabled: app.selection.has_selection && !app.text_tool.session_active,
                             ) => app.delete_selection_pixels()
+                            if app.plugins.has_menu_select {
+                                Divider
+                                ForEach(items: app.plugins.enabled_menus, key: id) |item| {
+                                    if item.target_menu == "select" {
+                                        MenuItem(
+                                            id: iamb_plg_select_item,
+                                            label: item.label,
+                                        ) => app.invoke_plugin_menu(item.plugin_id, item.action_id, "{}")
+                                    }
+                                }
+                            }
                         }
                     }
 
@@ -732,6 +855,17 @@ pub fn in_app_menu_bar(
                             MenuItem(id: iamb_f_bin, label: tr! { "zh-Hans" => "二值化…", "zh-Hant" => "二值化…", "en" => "Binarize…", "ja" => "二値化…", "ko" => "이진화…" }) => app.begin_filter(FilterKind::Binarize)
                             MenuItem(id: iamb_f_scan, label: tr! { "zh-Hans" => "提取线稿（扫描纸绘）…", "zh-Hant" => "擷取線稿（掃描紙繪）…", "en" => "Extract Line Art (Scan Paper)…", "ja" => "線画抽出（紙スキャン）…", "ko" => "선화 추출 (스캔 종이)…" }) => app.begin_filter(FilterKind::ScanPaperDrawing)
                             MenuItem(id: iamb_f_inv, label: tr! { "zh-Hans" => "颜色反相", "zh-Hant" => "顏色反相", "en" => "Invert Colors", "ja" => "階調の反転", "ko" => "색상 반전" }) => app.apply_invert_immediately()
+                            if app.plugins.has_menu_filter {
+                                Divider
+                                ForEach(items: app.plugins.enabled_menus, key: id) |item| {
+                                    if item.target_menu == "filter" {
+                                        MenuItem(
+                                            id: iamb_plg_filter_item,
+                                            label: item.label,
+                                        ) => app.invoke_plugin_menu(item.plugin_id, item.action_id, "{}")
+                                    }
+                                }
+                            }
                         }
                     }
 
@@ -868,6 +1002,17 @@ pub fn in_app_menu_bar(
                                 label: tr! { "zh-Hans" => "性能与延迟浮层", "zh-Hant" => "效能與延遲浮層", "en" => "Performance HUD", "ja" => "パフォーマンス表示", "ko" => "성능 오버레이" },
                                 checked: app.canvas_controls.perf_overlay_enabled,
                             ) => app.set_perf_overlay(!app.canvas_controls.perf_overlay_enabled)
+                            if app.plugins.has_menu_view {
+                                Divider
+                                ForEach(items: app.plugins.enabled_menus, key: id) |item| {
+                                    if item.target_menu == "view" {
+                                        MenuItem(
+                                            id: iamb_plg_view_item,
+                                            label: item.label,
+                                        ) => app.invoke_plugin_menu(item.plugin_id, item.action_id, "{}")
+                                    }
+                                }
+                            }
                         }
                     }
 
@@ -916,6 +1061,17 @@ pub fn in_app_menu_bar(
                                 label: tr! { "zh-Hans" => "导航器", "zh-Hant" => "導覽器", "en" => "Navigator", "ja" => "ナビゲーター", "ko" => "내비게이터" },
                                 checked: app.panels.navigator_open,
                             ) => app.toggle_panel("navigator")
+                            if app.plugins.has_menu_workspace || app.plugins.has_menu_window {
+                                Divider
+                                ForEach(items: app.plugins.enabled_menus, key: id) |item| {
+                                    if item.target_menu == "workspace" || item.target_menu == "window" {
+                                        MenuItem(
+                                            id: iamb_plg_workspace_item,
+                                            label: item.label,
+                                        ) => app.invoke_plugin_menu(item.plugin_id, item.action_id, "{}")
+                                    }
+                                }
+                            }
                         }
                     }
 

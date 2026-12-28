@@ -5102,14 +5102,16 @@ pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widg
                             let entering_multi = !st.touch_multitouch_active;
                             st.touch_multitouch_active = true;
                             if entering_multi {
-                                if (now_ms - st.touch_gesture_start_ms) > MULTI_FINGER_TAP_MAX_STAGGER_MS
+                                if (now_ms - st.touch_gesture_start_ms)
+                                    > MULTI_FINGER_TAP_MAX_STAGGER_MS
                                     || st.touch_max_travel > MULTI_FINGER_TAP_MAX_TRAVEL_PX
                                 {
                                     st.touch_gesture_cancelled = true;
                                 }
                                 st.touch_multi_initial = st.current_touch_pair_metrics();
                             } else if st.touch_multitouch_ever_released
-                                || (now_ms - st.touch_gesture_start_ms) > MULTI_FINGER_TAP_MAX_STAGGER_MS
+                                || (now_ms - st.touch_gesture_start_ms)
+                                    > MULTI_FINGER_TAP_MAX_STAGGER_MS
                             {
                                 st.touch_gesture_cancelled = true;
                             }
@@ -5132,10 +5134,11 @@ pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widg
                             }
                             widgets_c.apply_dirty(&mut st);
                         } else if was_empty && !st.touch_multitouch_active {
-                            let in_post_transform_cooldown =
-                                (now_ms - st.last_multitouch_transform_end_ms)
-                                    < POST_MULTITOUCH_TRANSFORM_COOLDOWN_MS;
-                            if !in_post_transform_cooldown && st.is_single_tap_undo_allowed_at(x, y) {
+                            let in_post_transform_cooldown = (now_ms
+                                - st.last_multitouch_transform_end_ms)
+                                < POST_MULTITOUCH_TRANSFORM_COOLDOWN_MS;
+                            if !in_post_transform_cooldown && st.is_single_tap_undo_allowed_at(x, y)
+                            {
                                 let (paired_tap1, tap1_committed_undo) =
                                     if let Some(prev) = st.prev_single_tap.as_ref() {
                                         let gap_ms = now_ms - prev.up_ms;
@@ -5184,16 +5187,19 @@ pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widg
                                 if st.touch_max_travel > MULTI_FINGER_TAP_MAX_TRAVEL_PX {
                                     st.touch_gesture_cancelled = true;
                                 }
-                                if let (Some((init_cx, init_cy, init_span, init_angle)), Some((cx, cy, span, angle))) =
-                                    (st.touch_multi_initial, st.current_touch_pair_metrics())
+                                if let (
+                                    Some((init_cx, init_cy, init_span, init_angle)),
+                                    Some((cx, cy, span, angle)),
+                                ) = (st.touch_multi_initial, st.current_touch_pair_metrics())
                                 {
                                     let centroid_dist = (cx - init_cx).hypot(cy - init_cy);
                                     let span_delta = (span - init_span).abs();
-                                    let scale_ratio = if init_span >= MULTI_FINGER_TAP_MIN_SCALE_SPAN_PX {
-                                        (span / init_span).max(init_span / span.max(1.0))
-                                    } else {
-                                        1.0
-                                    };
+                                    let scale_ratio =
+                                        if init_span >= MULTI_FINGER_TAP_MIN_SCALE_SPAN_PX {
+                                            (span / init_span).max(init_span / span.max(1.0))
+                                        } else {
+                                            1.0
+                                        };
                                     let rot_delta = wrap_angle_rad(angle - init_angle).abs();
                                     if centroid_dist > MULTI_FINGER_TAP_MAX_CENTROID_PX
                                         || span_delta > MULTI_FINGER_TAP_MAX_SPAN_DELTA_PX

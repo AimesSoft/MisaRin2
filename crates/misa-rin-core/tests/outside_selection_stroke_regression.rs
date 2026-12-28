@@ -15,15 +15,12 @@ use std::sync::Mutex;
 
 use misa_rin_core::{
     MisaRinEngine,
-    core_state::{
-        DEVICE_MOUSE, DEVICE_STYLUS, MOD_SHIFT, POINTER_DOWN, POINTER_MOVE, POINTER_UP,
-    },
+    core_state::{DEVICE_MOUSE, DEVICE_STYLUS, MOD_SHIFT, POINTER_DOWN, POINTER_MOVE, POINTER_UP},
     misarin_bridge_pointer_event,
     native_bridge::misarin_bridge_spray_tick,
 };
 use misa_rin_protocol::misarin::{
-    CanvasTool, Commands, PerspectiveMode, ShapeVariant, SprayMode, StrokeSliderRange,
-    SymmetryMode,
+    CanvasTool, Commands, PerspectiveMode, ShapeVariant, SprayMode, StrokeSliderRange, SymmetryMode,
 };
 
 static TEST_LOCK: Mutex<()> = Mutex::new(());
@@ -54,7 +51,12 @@ fn setup_engine_with_selection(tag: &str, bg_argb: u32) -> (MisaRinEngine, PathB
     let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
     engine.bind_native_bridge();
     engine
-        .new_canvas_with_options("OutsideSelectionTest".into(), W as i64, H as i64, bg_argb as i64)
+        .new_canvas_with_options(
+            "OutsideSelectionTest".into(),
+            W as i64,
+            H as i64,
+            bg_argb as i64,
+        )
         .unwrap();
     engine.set_streamline_enabled(false).unwrap();
     engine
@@ -167,7 +169,10 @@ fn spray_outside_selection_paints_inside_via_radius_drag_and_ticks() {
         inside > 20,
         "soft airbrush pressed near outside edge must paint overlapping pixels inside selection, got {inside}"
     );
-    assert_eq!(outside, 0, "airbrush must not modify pixels outside selection");
+    assert_eq!(
+        outside, 0,
+        "airbrush must not modify pixels outside selection"
+    );
     assert!(
         doc_counters(&engine).0 > hist_before,
         "airbrush painting into selection must commit history"
@@ -184,7 +189,10 @@ fn spray_outside_selection_paints_inside_via_radius_drag_and_ticks() {
         inside > 200,
         "dragging airbrush from outside into selection must paint inside selection, got {inside}"
     );
-    assert_eq!(outside, 0, "dragged airbrush must stay clipped to selection");
+    assert_eq!(
+        outside, 0,
+        "dragged airbrush must stay clipped to selection"
+    );
     engine.undo().unwrap();
     assert_eq!(selected_pixels(&engine), before_drag);
 
@@ -204,7 +212,10 @@ fn spray_outside_selection_paints_inside_via_radius_drag_and_ticks() {
         inside > 5,
         "splatter airbrush held near outside edge must emit particles into selection, got {inside}"
     );
-    assert_eq!(outside, 0, "splatter particles must be clipped to selection");
+    assert_eq!(
+        outside, 0,
+        "splatter particles must be clipped to selection"
+    );
     engine.undo().unwrap();
     assert_eq!(selected_pixels(&engine), before_splatter);
 
@@ -265,8 +276,7 @@ fn pen_and_eraser_outside_selection_cross_radius_symmetry_and_shift_line() {
     engine.set_eraser_size(24.0).unwrap();
     drag_stylus(20.0, 120.0, 220.0, 120.0, 24, 800.0);
     let after_erase = selected_pixels(&engine);
-    let (erased_inside, erased_outside) =
-        count_diff_inside_and_outside(&after_cross, &after_erase);
+    let (erased_inside, erased_outside) = count_diff_inside_and_outside(&after_cross, &after_erase);
     assert!(
         erased_inside > 500,
         "eraser dragged from outside through selection must erase inside selection, got {erased_inside}"
@@ -359,7 +369,10 @@ fn smudge_and_liquify_outside_selection_cross_into_selection_and_noop_far_outsid
         inside > 50,
         "smudge dragged from outside into selection must modify pixels inside selection, got {inside}"
     );
-    assert_eq!(outside, 0, "smudge must not modify pixels outside selection");
+    assert_eq!(
+        outside, 0,
+        "smudge must not modify pixels outside selection"
+    );
     engine.undo().unwrap();
     assert_eq!(selected_pixels(&engine), base);
 
@@ -379,7 +392,10 @@ fn smudge_and_liquify_outside_selection_cross_into_selection_and_noop_far_outsid
         inside > 50,
         "liquify dragged from outside into selection must modify pixels inside selection, got {inside}"
     );
-    assert_eq!(outside, 0, "liquify must not modify pixels outside selection");
+    assert_eq!(
+        outside, 0,
+        "liquify must not modify pixels outside selection"
+    );
     engine.undo().unwrap();
     assert_eq!(selected_pixels(&engine), base);
 
@@ -400,7 +416,9 @@ fn shape_curve_pen_perspective_pen_and_bucket_with_outside_selection_starts() {
 
     // 1. Shape (filled rectangle framing the selection from outside to outside).
     engine.select_tool(CanvasTool::Shape).unwrap();
-    engine.set_shape_params(ShapeVariant::Rectangle, true).unwrap();
+    engine
+        .set_shape_params(ShapeVariant::Rectangle, true)
+        .unwrap();
     send_mouse(POINTER_DOWN, 40.0, 40.0, 0, 100.0);
     send_mouse(POINTER_MOVE, 200.0, 200.0, 0, 120.0);
     send_mouse(POINTER_UP, 200.0, 200.0, 0, 140.0);
@@ -411,7 +429,10 @@ fn shape_curve_pen_perspective_pen_and_bucket_with_outside_selection_starts() {
         (SEL_X1 - SEL_X0) * (SEL_Y1 - SEL_Y0),
         "filled rectangle framing selection must fill every selected pixel"
     );
-    assert_eq!(outside, 0, "filled rectangle must not paint outside selection");
+    assert_eq!(
+        outside, 0,
+        "filled rectangle must not paint outside selection"
+    );
     engine.undo().unwrap();
     assert_eq!(selected_pixels(&engine), base);
 
@@ -435,7 +456,10 @@ fn shape_curve_pen_perspective_pen_and_bucket_with_outside_selection_starts() {
     send_mouse(POINTER_UP, 220.0, 120.0, 0, 340.0);
     let after_line = selected_pixels(&engine);
     let (inside, outside) = count_diff_inside_and_outside(&base, &after_line);
-    assert!(inside > 200, "stroked line crossing selection must paint inside, got {inside}");
+    assert!(
+        inside > 200,
+        "stroked line crossing selection must paint inside, got {inside}"
+    );
     assert_eq!(outside, 0);
     engine.undo().unwrap();
     assert_eq!(selected_pixels(&engine), base);
@@ -458,7 +482,9 @@ fn shape_curve_pen_perspective_pen_and_bucket_with_outside_selection_starts() {
     assert_eq!(selected_pixels(&engine), base);
 
     // 3. PerspectivePen with both clicks outside selection along a horizontal ray through selection.
-    engine.set_perspective_mode(PerspectiveMode::OnePoint).unwrap();
+    engine
+        .set_perspective_mode(PerspectiveMode::OnePoint)
+        .unwrap();
     {
         let core = engine.shared_core();
         let mut guard = core.lock().unwrap();

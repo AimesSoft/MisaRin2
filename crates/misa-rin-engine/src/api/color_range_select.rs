@@ -163,7 +163,11 @@ fn sample_color_weight(
         let db = px_lab.2 - sample.b;
         let d = (dl * dl + da * da + db * db).sqrt();
         let color_w = if fuzziness <= 0.0 {
-            if d < 0.6 { 1.0 } else { 0.0 }
+            if d < 0.6 {
+                1.0
+            } else {
+                0.0
+            }
         } else if d <= r_inner {
             1.0
         } else if d >= r_outer {
@@ -497,9 +501,7 @@ pub fn compute_color_range_mask(
                     } else {
                         1.0
                     };
-                    (w_chroma * w_luma * alpha as f32)
-                        .round()
-                        .clamp(0.0, 255.0) as u8
+                    (w_chroma * w_luma * alpha as f32).round().clamp(0.0, 255.0) as u8
                 };
                 if params.invert {
                     cov = 255 - cov;
@@ -835,9 +837,7 @@ pub fn select_similar_color_with_fringe(
             targets.push(primary);
         }
     }
-    if transparent_count > 0
-        && (targets.is_empty() || transparent_count * 20 >= total_count)
-    {
+    if transparent_count > 0 && (targets.is_empty() || transparent_count * 20 >= total_count) {
         targets.push((transparent_count, 0x0000_0000));
     }
     if targets.is_empty() {
@@ -1327,7 +1327,11 @@ mod tests {
                 ..Default::default()
             },
         );
-        assert!(skin[5] > 180, "expected skin pixel selected, got {}", skin[5]);
+        assert!(
+            skin[5] > 180,
+            "expected skin pixel selected, got {}",
+            skin[5]
+        );
         assert_eq!(skin[2], 0, "pure blue should not be selected as skin");
     }
 
@@ -1388,8 +1392,16 @@ mod tests {
             result[3 * w + 8]
         );
         // Solid black lineart stays untouched!
-        assert_eq!(result[3 * w + 6], 0, "solid black lineart must not be selected");
-        assert_eq!(result[3 * w + 7], 0, "solid black lineart must not be selected");
+        assert_eq!(
+            result[3 * w + 6],
+            0,
+            "solid black lineart must not be selected"
+        );
+        assert_eq!(
+            result[3 * w + 7],
+            0,
+            "solid black lineart must not be selected"
+        );
         // Unrelated solid red stays untouched!
         assert_eq!(result[3 * w + 14], 0, "unrelated red must not be selected");
     }
@@ -1420,8 +1432,20 @@ mod tests {
 
         assert_eq!(result[1 * w + 1], 255);
         assert_eq!(result[1 * w + 6], 255);
-        assert_eq!(result[1 * w + 3], 255, "semi-transparent fringe should be included");
-        assert_eq!(result[1 * w + 5], 255, "island 2 semi-transparent fringe should be included");
-        assert_eq!(result[1 * w + 4], 0, "pure transparent gap must stay unselected");
+        assert_eq!(
+            result[1 * w + 3],
+            255,
+            "semi-transparent fringe should be included"
+        );
+        assert_eq!(
+            result[1 * w + 5],
+            255,
+            "island 2 semi-transparent fringe should be included"
+        );
+        assert_eq!(
+            result[1 * w + 4],
+            0,
+            "pure transparent gap must stay unselected"
+        );
     }
 }

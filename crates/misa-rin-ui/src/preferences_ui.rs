@@ -6412,10 +6412,7 @@ fn pref_seg_runtime_log_level(app: misarin::Client) -> impl View {
 }
 
 #[component]
-fn pref_runtime_logs_compact(
-    app: misarin::Client,
-    #[session] draft: StudioDraft,
-) -> impl View {
+fn pref_runtime_logs_compact(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
     ui! {
         Column(gap: 10, padding_x: 0, padding_y: 0) {
             // Row 1: Horizontally scrollable 5-level segmented bar
@@ -6724,10 +6721,7 @@ fn pref_runtime_logs_compact(
 }
 
 #[component]
-fn pref_runtime_logs_wide(
-    app: misarin::Client,
-    #[session] draft: StudioDraft,
-) -> impl View {
+fn pref_runtime_logs_wide(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
     ui! {
         Column(gap: 10, padding_x: 24, padding_y: 16) {
             // Row 1: Level segmented bar + Copy / Export / Clear actions

@@ -1561,8 +1561,7 @@ impl TimelapseRuntime {
         if let Some(parent) = write_path.parent()
             && !parent.as_os_str().is_empty()
         {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| format!("无法创建视频输出目录: {e}"))?;
+            std::fs::create_dir_all(parent).map_err(|e| format!("无法创建视频输出目录: {e}"))?;
         }
 
         self.exporting = true;

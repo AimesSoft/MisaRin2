@@ -91,7 +91,9 @@ pub(crate) fn ant_polygons_from_soft_mask(mask: &[u8], width: u32) -> Vec<Vec<[u
     }
     let has_half = mask.iter().any(|&v| v >= 128);
     let thresholded: Vec<u8> = if has_half {
-        mask.iter().map(|&v| if v >= 128 { 255 } else { 0 }).collect()
+        mask.iter()
+            .map(|&v| if v >= 128 { 255 } else { 0 })
+            .collect()
     } else {
         mask.to_vec()
     };
@@ -382,8 +384,7 @@ impl LiveDocument {
                 rt.exclusions.clear();
             }
             ColorRangeEyedropperMode::Add => {
-                rt.exclusions
-                    .retain(|e| argb_max_diff(e.argb, argb) > 10);
+                rt.exclusions.retain(|e| argb_max_diff(e.argb, argb) > 10);
                 let duplicate = !rt.localized_clusters
                     && rt.samples.iter().any(|s| argb_max_diff(s.argb, argb) <= 4);
                 if !duplicate {
@@ -566,10 +567,8 @@ impl LiveDocument {
                             }
                         } else {
                             let dst_argb = u32::from_be_bytes([px[3], px[0], px[1], px[2]]);
-                            let out = super::blend_normal_fast_argb(
-                                dst_argb,
-                                (a << 24) | 0x00E6_2828,
-                            );
+                            let out =
+                                super::blend_normal_fast_argb(dst_argb, (a << 24) | 0x00E6_2828);
                             px.copy_from_slice(&out.rotate_left(8).to_be_bytes());
                         }
                     }
@@ -584,8 +583,8 @@ mod tests {
     use crate::MisaRinEngine;
     use crate::core_state::{MOD_ALT, MOD_SHIFT, POINTER_DOWN, POINTER_UP};
     use misa_rin_protocol::misarin::{
-        ColorRangeEyedropperMode, ColorRangePreviewMode, ColorRangeSelectMode,
-        ColorRangeThumbView, Commands,
+        ColorRangeEyedropperMode, ColorRangePreviewMode, ColorRangeSelectMode, ColorRangeThumbView,
+        Commands,
     };
 
     fn argb(r: u8, g: u8, b: u8, a: u8) -> u32 {
@@ -594,10 +593,8 @@ mod tests {
 
     #[test]
     fn color_range_session_canvas_sampling_preview_and_commit_undo() {
-        let dir = std::env::temp_dir().join(format!(
-            "misarin-color-range-test-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("misarin-color-range-test-{}", std::process::id()));
         let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
         engine
             .new_canvas_with_options("cr".into(), 12, 8, 0)
@@ -648,28 +645,8 @@ mod tests {
         // Shift+click blue at (5, 1) to add to sample
         {
             let mut core = shared.lock().unwrap();
-            core.handle_pointer_event(
-                POINTER_DOWN,
-                5.0,
-                1.0,
-                1.0,
-                0.0,
-                0.0,
-                0,
-                MOD_SHIFT,
-                20.0,
-            );
-            core.handle_pointer_event(
-                POINTER_UP,
-                5.0,
-                1.0,
-                0.0,
-                0.0,
-                0.0,
-                0,
-                MOD_SHIFT,
-                30.0,
-            );
+            core.handle_pointer_event(POINTER_DOWN, 5.0, 1.0, 1.0, 0.0, 0.0, 0, MOD_SHIFT, 20.0);
+            core.handle_pointer_event(POINTER_UP, 5.0, 1.0, 0.0, 0.0, 0.0, 0, MOD_SHIFT, 30.0);
             let cr = core.active_doc().color_range.as_ref().unwrap();
             assert_eq!(cr.preview_mask[1 * 12 + 1], 255);
             assert_eq!(cr.preview_mask[1 * 12 + 5], 255);
@@ -679,28 +656,8 @@ mod tests {
         // Alt+click blue at (5, 1) to subtract from sample
         {
             let mut core = shared.lock().unwrap();
-            core.handle_pointer_event(
-                POINTER_DOWN,
-                5.0,
-                1.0,
-                1.0,
-                0.0,
-                0.0,
-                0,
-                MOD_ALT,
-                40.0,
-            );
-            core.handle_pointer_event(
-                POINTER_UP,
-                5.0,
-                1.0,
-                0.0,
-                0.0,
-                0.0,
-                0,
-                MOD_ALT,
-                50.0,
-            );
+            core.handle_pointer_event(POINTER_DOWN, 5.0, 1.0, 1.0, 0.0, 0.0, 0, MOD_ALT, 40.0);
+            core.handle_pointer_event(POINTER_UP, 5.0, 1.0, 0.0, 0.0, 0.0, 0, MOD_ALT, 50.0);
             let cr = core.active_doc().color_range.as_ref().unwrap();
             assert_eq!(cr.preview_mask[1 * 12 + 1], 255);
             assert_eq!(cr.preview_mask[1 * 12 + 5], 0);
@@ -755,10 +712,8 @@ mod tests {
 
     #[test]
     fn magic_wand_select_similar_color_with_fringe_command_end_to_end() {
-        let dir = std::env::temp_dir().join(format!(
-            "misarin-wand-similar-test-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("misarin-wand-similar-test-{}", std::process::id()));
         let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
         engine
             .new_canvas_with_options("wand".into(), 16, 8, 0)

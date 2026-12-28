@@ -504,7 +504,12 @@ fn test_pen_streamline_virtual_pressure_shift_line_and_guards() {
         let core = engine.shared_core();
         let guard = core.lock().unwrap();
         assert_eq!(
-            guard.active_doc().selected_layer().unwrap().pixels.as_slice(),
+            guard
+                .active_doc()
+                .selected_layer()
+                .unwrap()
+                .pixels
+                .as_slice(),
             pixels_before_outside.as_slice(),
             "全程在选区外的笔触不得修改任何像素"
         );

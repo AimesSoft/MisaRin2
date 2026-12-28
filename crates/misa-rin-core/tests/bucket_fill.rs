@@ -249,7 +249,7 @@ fn check_swallowed_guides(pressure: f64) {
 
 #[test]
 fn bucket_click_at_pixel_center_hits_enclosed_gap_without_leaking_onto_adjacent_black_line_or_blue_guide()
-{
+ {
     const W: usize = 32;
     const H: usize = 32;
     const BG: u32 = 0xff2f_3136;
@@ -315,8 +315,16 @@ fn bucket_click_at_pixel_center_hits_enclosed_gap_without_leaking_onto_adjacent_
 
     let assert_only_gap_filled = |engine: &MisaRinEngine, label: &str| {
         let px = pixels(engine);
-        assert_eq!(px[16 * W + 6], FILL, "{label}: gap pixel (6, 16) must be filled");
-        assert_eq!(px[16 * W + 7], 0, "{label}: adjacent black line pixel must not be filled");
+        assert_eq!(
+            px[16 * W + 6],
+            FILL,
+            "{label}: gap pixel (6, 16) must be filled"
+        );
+        assert_eq!(
+            px[16 * W + 7],
+            0,
+            "{label}: adjacent black line pixel must not be filled"
+        );
         for y in 10..=22 {
             assert_eq!(
                 px[y * W + 23],
@@ -330,8 +338,28 @@ fn bucket_click_at_pixel_center_hits_enclosed_gap_without_leaking_onto_adjacent_
     {
         let shared = engine.shared_core();
         let mut core = shared.lock().unwrap();
-        core.handle_pointer_event(POINTER_DOWN, 6.5, 16.5, 1.0, 0.0, 0.0, DEVICE_STYLUS, 0, 100.0);
-        core.handle_pointer_event(POINTER_UP, 6.5, 16.5, 0.0, 0.0, 0.0, DEVICE_STYLUS, 0, 110.0);
+        core.handle_pointer_event(
+            POINTER_DOWN,
+            6.5,
+            16.5,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_STYLUS,
+            0,
+            100.0,
+        );
+        core.handle_pointer_event(
+            POINTER_UP,
+            6.5,
+            16.5,
+            0.0,
+            0.0,
+            0.0,
+            DEVICE_STYLUS,
+            0,
+            110.0,
+        );
     }
     assert_only_gap_filled(&engine, "stylus center (6.5, 16.5)");
     engine.undo().unwrap();
@@ -340,8 +368,28 @@ fn bucket_click_at_pixel_center_hits_enclosed_gap_without_leaking_onto_adjacent_
     {
         let shared = engine.shared_core();
         let mut core = shared.lock().unwrap();
-        core.handle_pointer_event(POINTER_DOWN, 6.9, 16.9, 1.0, 0.0, 0.0, DEVICE_STYLUS, 0, 200.0);
-        core.handle_pointer_event(POINTER_UP, 6.9, 16.9, 0.0, 0.0, 0.0, DEVICE_STYLUS, 0, 210.0);
+        core.handle_pointer_event(
+            POINTER_DOWN,
+            6.9,
+            16.9,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_STYLUS,
+            0,
+            200.0,
+        );
+        core.handle_pointer_event(
+            POINTER_UP,
+            6.9,
+            16.9,
+            0.0,
+            0.0,
+            0.0,
+            DEVICE_STYLUS,
+            0,
+            210.0,
+        );
     }
     assert_only_gap_filled(&engine, "stylus corner (6.9, 16.9)");
     engine.undo().unwrap();
@@ -351,8 +399,28 @@ fn bucket_click_at_pixel_center_hits_enclosed_gap_without_leaking_onto_adjacent_
     {
         let shared = engine.shared_core();
         let mut core = shared.lock().unwrap();
-        core.handle_pointer_event(POINTER_DOWN, 6.5, 16.5, 1.0, 0.0, 0.0, DEVICE_TOUCH, 0, 300.0);
-        core.handle_pointer_event(POINTER_MOVE, 7.2, 16.7, 1.0, 0.0, 0.0, DEVICE_TOUCH, 0, 310.0);
+        core.handle_pointer_event(
+            POINTER_DOWN,
+            6.5,
+            16.5,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_TOUCH,
+            0,
+            300.0,
+        );
+        core.handle_pointer_event(
+            POINTER_MOVE,
+            7.2,
+            16.7,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_TOUCH,
+            0,
+            310.0,
+        );
         core.handle_pointer_event(POINTER_UP, 7.8, 16.9, 0.0, 0.0, 0.0, DEVICE_TOUCH, 0, 320.0);
     }
     assert_only_gap_filled(&engine, "touch tap with lift drift");
@@ -376,7 +444,11 @@ fn point_sampling_tools_align_to_floor_pixel_cells_and_boundaries() {
     {
         let shared = engine.shared_core();
         let mut core = shared.lock().unwrap();
-        let px = core.active_doc_mut().selected_layer_mut().unwrap().pixels_mut();
+        let px = core
+            .active_doc_mut()
+            .selected_layer_mut()
+            .unwrap()
+            .pixels_mut();
         px[0] = RED;
         px[3 * W + 2] = GREEN;
         px[(H - 1) * W + (W - 1)] = BLUE;
@@ -388,12 +460,45 @@ fn point_sampling_tools_align_to_floor_pixel_cells_and_boundaries() {
     {
         let shared = engine.shared_core();
         let mut core = shared.lock().unwrap();
-        core.handle_pointer_event(POINTER_DOWN, 2.8, 3.9, 1.0, 0.0, 0.0, DEVICE_STYLUS, 0, 10.0);
+        core.handle_pointer_event(
+            POINTER_DOWN,
+            2.8,
+            3.9,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_STYLUS,
+            0,
+            10.0,
+        );
         assert_eq!(core.prefs.primary_color, GREEN);
-        core.handle_pointer_event(POINTER_DOWN, 7.9, 7.9, 1.0, 0.0, 0.0, DEVICE_STYLUS, 0, 20.0);
+        core.handle_pointer_event(
+            POINTER_DOWN,
+            7.9,
+            7.9,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_STYLUS,
+            0,
+            20.0,
+        );
         assert_eq!(core.prefs.primary_color, BLUE);
-        core.handle_pointer_event(POINTER_DOWN, -0.2, 0.2, 1.0, 0.0, 0.0, DEVICE_STYLUS, 0, 30.0);
-        assert_eq!(core.prefs.primary_color, BLUE, "negative coord must stay out of bounds");
+        core.handle_pointer_event(
+            POINTER_DOWN,
+            -0.2,
+            0.2,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_STYLUS,
+            0,
+            30.0,
+        );
+        assert_eq!(
+            core.prefs.primary_color, BLUE,
+            "negative coord must stay out of bounds"
+        );
     }
 
     // MagicWand: touch tap down at (2.8, 3.9) (GREEN) lifting at (3.6, 3.9) (WHITE) must select only (2, 3).
@@ -423,13 +528,33 @@ fn point_sampling_tools_align_to_floor_pixel_cells_and_boundaries() {
     {
         let shared = engine.shared_core();
         let mut core = shared.lock().unwrap();
-        core.handle_pointer_event(POINTER_DOWN, -0.2, 0.2, 1.0, 0.0, 0.0, DEVICE_STYLUS, 0, 60.0);
+        core.handle_pointer_event(
+            POINTER_DOWN,
+            -0.2,
+            0.2,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_STYLUS,
+            0,
+            60.0,
+        );
         assert_eq!(
             core.active_doc().selected_layer().unwrap().pixels[0],
             RED,
             "negative coord must not fill pixel (0, 0)"
         );
-        core.handle_pointer_event(POINTER_DOWN, 7.9, 7.9, 1.0, 0.0, 0.0, DEVICE_STYLUS, 0, 70.0);
+        core.handle_pointer_event(
+            POINTER_DOWN,
+            7.9,
+            7.9,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_STYLUS,
+            0,
+            70.0,
+        );
         assert_eq!(
             core.active_doc().selected_layer().unwrap().pixels[(H - 1) * W + (W - 1)],
             GREEN

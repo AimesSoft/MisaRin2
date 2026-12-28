@@ -1686,6 +1686,13 @@ pub struct LiveDocument {
     pub present_full_dirty: bool,
     /// Monotonic counter incremented ONLY when composited pixel appearance changes (not pan/zoom/rotate/hover).
     pub pixel_revision: u64,
+    /// Monotonic counter incremented whenever composited pixel/layer content actually changes
+    /// (excludes presenter-only redraws such as tab switches or view-proof toggles).
+    pub(crate) thumb_content_revision: u64,
+    /// Last `thumb_content_revision` reflected into `navigator_thumbnail_url`.
+    pub(crate) thumb_synced_revision: u64,
+    /// Last stale thumbnail signature scheduled into `ThumbDebouncer`.
+    pub(crate) thumb_scheduled_signature: u64,
     /// Monotonic counter incremented when document-owned canvas overlay data changes
     /// (selection, free transform, perspective guide, curve pen, shape/text previews).
     pub overlay_revision: u64,
@@ -1824,6 +1831,9 @@ impl LiveDocument {
             present_dirty_rect: Some((0, 0, width, height)),
             present_full_dirty: true,
             pixel_revision: 1,
+            thumb_content_revision: 1,
+            thumb_synced_revision: 0,
+            thumb_scheduled_signature: 0,
             overlay_revision: 1,
             revision: 1,
         }
@@ -2002,6 +2012,9 @@ impl LiveDocument {
             present_dirty_rect: Some((0, 0, width, height)),
             present_full_dirty: true,
             pixel_revision: 1,
+            thumb_content_revision: 1,
+            thumb_synced_revision: 0,
+            thumb_scheduled_signature: 0,
             overlay_revision: 1,
             revision: 1,
         };
@@ -2109,7 +2122,31 @@ impl LiveDocument {
         self.present_dirty_rect = Some((0, 0, self.width, self.height));
         self.present_full_dirty = true;
         self.pixel_revision = self.pixel_revision.saturating_add(1);
+        self.thumb_content_revision = self.thumb_content_revision.saturating_add(1);
         crate::native_bridge::bump_pixel_revision();
+    }
+
+    /// Returns `true` when either the composited navigator thumbnail or any non-group layer
+    /// thumbnail is stale relative to the document's latest pixel/layer content.
+    #[inline]
+    pub fn has_pending_thumbnail_update(&self) -> bool {
+        self.thumb_content_revision != self.thumb_synced_revision
+            || self.layers.iter().any(|l| !l.is_group && l.thumb_dirty)
+    }
+
+    /// Lightweight fingerprint of the current stale thumbnail state so repeated hover/idle
+    /// checks do not reset the debounce timer while still coalescing new pixel edits.
+    #[inline]
+    pub(crate) fn thumb_dirty_signature(&self) -> u64 {
+        let mut sig = self
+            .thumb_content_revision
+            .wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        for layer in &self.layers {
+            if !layer.is_group && layer.thumb_dirty {
+                sig = sig.rotate_left(7) ^ layer.pixel_gen.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            }
+        }
+        sig
     }
 
     /// Invalidate the three-tier (`Below / Active / Above`) composite cache.
@@ -2181,6 +2218,7 @@ impl LiveDocument {
         }
         self.recording_dirty_rect = union(self.recording_dirty_rect);
         self.pixel_revision = self.pixel_revision.saturating_add(1);
+        self.thumb_content_revision = self.thumb_content_revision.saturating_add(1);
         crate::native_bridge::bump_pixel_revision();
     }
 
@@ -3493,6 +3531,7 @@ impl LiveDocument {
                 if need_gbuffer || s3d.gbuffer.is_none() {
                     if let Some((rendered, bbox)) = s3d.render_full(doc_w, doc_h) {
                         layer.pixels = Arc::new(rendered);
+                        layer.pixel_gen = alloc_pixel_gen();
                         layer.content_bbox = if bbox.2 > 0 && bbox.3 > 0 {
                             Some((bbox.0, bbox.1, bbox.0 + bbox.2, bbox.1 + bbox.3))
                         } else {
@@ -3605,6 +3644,7 @@ impl LiveDocument {
                     s3d.recomposite_from_gbuffer(pixels, None)
                 } else if let Some((rendered, bbox)) = s3d.render_full(doc_w, doc_h) {
                     layer.pixels = Arc::new(rendered);
+                    layer.pixel_gen = alloc_pixel_gen();
                     layer.content_bbox = if bbox.2 > 0 && bbox.3 > 0 {
                         Some((bbox.0, bbox.1, bbox.0 + bbox.2, bbox.1 + bbox.3))
                     } else {
@@ -3659,6 +3699,7 @@ impl LiveDocument {
             if was_missing && s3d.try_resolve_asset(resolve_plugin_file) {
                 if let Some((rendered, bbox)) = s3d.render_full(doc_w, doc_h) {
                     layer.pixels = Arc::new(rendered);
+                    layer.pixel_gen = alloc_pixel_gen();
                     layer.content_bbox = if bbox.2 > 0 && bbox.3 > 0 {
                         Some((bbox.0, bbox.1, bbox.0 + bbox.2, bbox.1 + bbox.3))
                     } else {
@@ -3977,6 +4018,7 @@ impl LiveDocument {
             if let Some(s3d) = layer.scene_3d.as_deref_mut() {
                 if let Some(proxy) = s3d.active_proxy.take() {
                     layer.pixels = proxy.saved_rendered_pixels;
+                    layer.pixel_gen = alloc_pixel_gen();
                 }
             }
             layer.scene_3d = None;
@@ -4256,6 +4298,8 @@ impl LiveDocument {
                 return false;
             };
             layer.pixels = proxy.saved_rendered_pixels;
+            layer.pixel_gen = alloc_pixel_gen();
+            layer.thumb_dirty = true;
             s3d.gbuffer.as_ref().map(|g| g.bbox)
         };
         if let Some((x, y, w, h)) = refresh_rect {
@@ -5943,6 +5987,8 @@ impl LiveDocument {
             fb_w,
             fb_h,
         );
+        self.thumb_synced_revision = self.thumb_content_revision;
+        self.thumb_scheduled_signature = self.thumb_dirty_signature();
     }
 
     pub fn sample_composite_argb(&self, x: i32, y: i32) -> Option<u32> {

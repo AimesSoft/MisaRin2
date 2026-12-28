@@ -562,6 +562,7 @@ impl MisaRinEngine {
                     doc_switched || OverlayFingerprint::capture(&guard) != overlay_before;
                 viewport_changed =
                     doc_switched || ViewportFingerprint::capture(&guard) != viewport_before;
+                guard.sync_thumbnail_refresh_if_needed();
                 #[cfg(target_family = "wasm")]
                 guard.flush_pending_thumbnails_sync();
                 guard.sync_cpu_sampling_enabled();
@@ -700,6 +701,9 @@ impl MisaRinEngine {
                     core.ensure_active_doc_timelapse();
                 }
                 core.resolve_scene3d_assets_in_active_doc();
+                if core.active_doc().has_pending_thumbnail_update() {
+                    core.active_doc_mut().refresh_thumbnails();
+                }
                 core.dismiss_text_layer_guard();
                 core.refresh_project_lists();
                 core.status_notice = format!("已打开工程: {display_name}");
@@ -1048,16 +1052,35 @@ impl misarin::Engine for MisaRinEngine {
                 }
             }
 
+            #[cfg(target_family = "wasm")]
+            let mut async_non_pointer_mutated = opened_any || actions_pixels_changed;
             if guard.poll_handref_background_tasks() {
                 changed = true;
+                #[cfg(target_family = "wasm")]
+                {
+                    async_non_pointer_mutated = true;
+                }
             }
             if guard.poll_anime_pose_background_tasks() {
                 changed = true;
+                #[cfg(target_family = "wasm")]
+                {
+                    async_non_pointer_mutated = true;
+                }
             }
 
+            guard.sync_thumbnail_refresh_if_needed();
             // On WASM, defer stroke-end thumbnail PNG encoding to `canvas.web.js`'s 120ms idle
             // debounce (`bridge.flushThumbnails()`) so rapid continuous sketching never stalls on
-            // pointerup; non-stroke UI commands still flush immediately inside `mutate()`.
+            // pointerup; non-stroke UI commands still flush immediately inside `mutate()`, and
+            // async non-pointer wakes (actions/opened files/3D background renders) flush here.
+            #[cfg(target_family = "wasm")]
+            if async_non_pointer_mutated
+                && !guard.is_thumbnail_refresh_deferred()
+                && guard.flush_pending_thumbnails_sync()
+            {
+                changed = true;
+            }
             if changed {
                 let prev_perf = self.state.perf.clone();
                 guard.sync_cpu_sampling_enabled();
@@ -15851,6 +15874,7 @@ fn dispatch_plugin_cli_on_core(
             }),
         other => Err(format!("unsupported in-process test CLI target: {other}")),
     };
+    core.sync_thumbnail_refresh_if_needed();
     core.bridge_mutated = true;
     out.map_err(|msg| bern::script::CliError::new("command_failed", msg))
 }

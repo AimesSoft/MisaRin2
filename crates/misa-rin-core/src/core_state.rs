@@ -460,6 +460,7 @@ pub(crate) struct ThumbDebouncer {
     state: Mutex<ThumbScheduleState>,
     cv: Condvar,
     stroke_active: Arc<AtomicBool>,
+    armed: AtomicBool,
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -473,6 +474,7 @@ impl ThumbDebouncer {
             }),
             cv: Condvar::new(),
             stroke_active: Arc::new(AtomicBool::new(false)),
+            armed: AtomicBool::new(false),
         });
         let worker = Arc::clone(&debouncer);
         let _ = std::thread::Builder::new()
@@ -491,6 +493,7 @@ impl ThumbDebouncer {
                                 return;
                             }
                             let Some(deadline) = guard.deadline else {
+                                worker.armed.store(false, Ordering::Release);
                                 guard = worker
                                     .cv
                                     .wait(guard)
@@ -512,64 +515,92 @@ impl ThumbDebouncer {
                             if worker.stroke_active.load(Ordering::Acquire) {
                                 guard.deadline =
                                     Some(MonotonicInstant::now() + Duration::from_millis(250));
+                                worker.armed.store(true, Ordering::Release);
                                 continue;
                             }
                             guard.deadline = None;
+                            worker.armed.store(false, Ordering::Release);
                             break guard.core.upgrade();
                         }
                     };
                     let Some(core_arc) = core_arc else {
                         continue;
                     };
-                    // Hold CoreState lock strictly < 0.1ms:
+                    // Hold CoreState lock strictly < 0.1ms on the fast path:
                     // - Abort & defer 250ms immediately if an active stroke/drag is in progress
                     //   so `layer.pixels` Arc::strong_count NEVER gets bumped to 2 mid-stroke!
-                    // - Navigator thumbnail: NEVER call `ensure_composite_cache_rgba()` or clone
-                    //   the 8–32MB full buffer under lock!
+                    // - Navigator thumbnail: prefer sampling the presenter-updated
+                    //   `composite_cache_rgba` without compositing under lock; only fall back to
+                    //   `ensure_composite_cache_rgba()` after 2 idle retries (~680ms) if no
+                    //   presenter pulled the dirty rect (e.g. occluded window or headless test)
+                    //   so the navigator never stays permanently stale.
                     let snapshot = {
-                        let guard = core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
-                        let doc = guard.active_doc();
-                        if worker.stroke_active.load(Ordering::Acquire)
-                            || doc.active_stroke.is_some()
-                            || doc.layer_adjust_preview.is_some()
-                            || doc
-                                .filter_backup
-                                .as_ref()
-                                .is_some_and(|b| b.session.is_preview_pending)
-                        {
+                        let mut guard = core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
+                        let blocked = worker.stroke_active.load(Ordering::Acquire)
+                            || guard.is_thumbnail_worker_blocked();
+                        if blocked {
                             None
                         } else {
+                            let doc = guard.active_doc_mut();
                             let doc_id = doc.id.clone();
                             let w = doc.width;
                             let h = doc.height;
-                            let pix_rev = doc.pixel_revision;
+                            let content_rev = doc.thumb_content_revision;
                             let dirty_layers: Vec<(String, u64, Arc<Vec<u32>>)> = doc
                                 .layers
                                 .iter()
-                                .filter(|l| l.thumb_dirty)
+                                .filter(|l| !l.is_group && l.thumb_dirty)
                                 .map(|l| (l.id.clone(), l.pixel_gen, l.pixels.clone()))
                                 .collect();
                             let required =
                                 (w as usize).saturating_mul(h as usize).saturating_mul(4);
-                            let nav_sample = if !doc.composite_dirty
+                            let nav_needed = content_rev != doc.thumb_synced_revision
+                                || doc.navigator_thumbnail_url.url.is_empty();
+                            let (nav_sample, nav_deferred) = if !nav_needed || w == 0 || h == 0 {
+                                (None, false)
+                            } else if !doc.composite_dirty
                                 && doc.dirty_rect.is_none()
-                                && !doc.composite_cache_rgba.is_empty()
                                 && doc.composite_cache_rgba.len() >= required
                             {
-                                Some(sample_rgba_raw_nearest(
-                                    &doc.composite_cache_rgba,
-                                    w,
-                                    h,
-                                    NAV_THUMB_MAX_SIDE,
-                                ))
+                                (
+                                    Some(sample_rgba_raw_nearest(
+                                        &doc.composite_cache_rgba,
+                                        w,
+                                        h,
+                                        NAV_THUMB_MAX_SIDE,
+                                    )),
+                                    false,
+                                )
+                            } else if content_rev == last_deferred_rev && defer_retries >= 2 {
+                                doc.ensure_composite_cache_rgba();
+                                if doc.composite_cache_rgba.len() >= required {
+                                    (
+                                        Some(sample_rgba_raw_nearest(
+                                            &doc.composite_cache_rgba,
+                                            w,
+                                            h,
+                                            NAV_THUMB_MAX_SIDE,
+                                        )),
+                                        false,
+                                    )
+                                } else {
+                                    (None, false)
+                                }
                             } else {
-                                None
+                                (None, true)
                             };
-                            let nav_dirty = nav_sample.is_none();
-                            Some((doc_id, w, h, pix_rev, dirty_layers, nav_sample, nav_dirty))
+                            Some((
+                                doc_id,
+                                w,
+                                h,
+                                content_rev,
+                                dirty_layers,
+                                nav_sample,
+                                nav_deferred,
+                            ))
                         }
                     };
-                    let Some((doc_id, w, h, pix_rev, dirty_layers, nav_sample, nav_dirty)) =
+                    let Some((doc_id, w, h, content_rev, dirty_layers, nav_sample, nav_deferred)) =
                         snapshot
                     else {
                         let mut guard = worker
@@ -579,6 +610,7 @@ impl ThumbDebouncer {
                         if guard.deadline.is_none() {
                             guard.deadline =
                                 Some(MonotonicInstant::now() + Duration::from_millis(250));
+                            worker.armed.store(true, Ordering::Release);
                         }
                         continue;
                     };
@@ -630,6 +662,7 @@ impl ThumbDebouncer {
 
                     let mut should_wake = false;
                     let mut deferred_for_stroke = false;
+                    let mut still_pending_newer_edit = false;
                     if !rendered_layers.is_empty() || nav_url.is_some() {
                         let mut guard =
                             core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
@@ -648,6 +681,12 @@ impl ThumbDebouncer {
                             }
                             if let Some(url) = nav_url {
                                 doc.navigator_thumbnail_url = url;
+                                if doc.thumb_content_revision == content_rev {
+                                    doc.thumb_synced_revision = content_rev;
+                                }
+                            }
+                            if !nav_deferred && doc.has_pending_thumbnail_update() {
+                                still_pending_newer_edit = true;
                             }
                             if stroke_busy {
                                 deferred_for_stroke = true;
@@ -680,27 +719,38 @@ impl ThumbDebouncer {
                         if guard.deadline.is_none() {
                             guard.deadline =
                                 Some(MonotonicInstant::now() + Duration::from_millis(250));
+                            worker.armed.store(true, Ordering::Release);
                         }
                     }
 
-                    if nav_dirty {
-                        if pix_rev != last_deferred_rev {
-                            last_deferred_rev = pix_rev;
+                    if nav_deferred {
+                        if content_rev != last_deferred_rev {
+                            last_deferred_rev = content_rev;
                             defer_retries = 0;
                         }
-                        if defer_retries < 4 {
-                            defer_retries += 1;
+                        defer_retries = defer_retries.saturating_add(1);
+                        let mut guard = worker
+                            .state
+                            .lock()
+                            .unwrap_or_else(|poison| poison.into_inner());
+                        if guard.deadline.is_none() {
+                            guard.deadline =
+                                Some(MonotonicInstant::now() + Duration::from_millis(250));
+                            worker.armed.store(true, Ordering::Release);
+                        }
+                    } else {
+                        defer_retries = 0;
+                        if still_pending_newer_edit {
                             let mut guard = worker
                                 .state
                                 .lock()
                                 .unwrap_or_else(|poison| poison.into_inner());
                             if guard.deadline.is_none() {
                                 guard.deadline =
-                                    Some(MonotonicInstant::now() + Duration::from_millis(250));
+                                    Some(MonotonicInstant::now() + Duration::from_millis(180));
+                                worker.armed.store(true, Ordering::Release);
                             }
                         }
-                    } else {
-                        defer_retries = 0;
                     }
                 }
             });
@@ -730,8 +780,32 @@ impl ThumbDebouncer {
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner());
             guard.deadline = Some(MonotonicInstant::now() + Duration::from_millis(180));
+            self.armed.store(true, Ordering::Release);
         }
         self.cv.notify_one();
+    }
+
+    /// Arm the 180ms timer only if it is currently idle, so high-frequency hover/idle
+    /// checks never push back an already-pending deadline.
+    pub(crate) fn ensure_scheduled(&self) {
+        if self.armed.load(Ordering::Acquire) {
+            return;
+        }
+        let mut notify = false;
+        {
+            let mut guard = self
+                .state
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            if guard.deadline.is_none() {
+                guard.deadline = Some(MonotonicInstant::now() + Duration::from_millis(180));
+                self.armed.store(true, Ordering::Release);
+                notify = true;
+            }
+        }
+        if notify {
+            self.cv.notify_one();
+        }
     }
 
     fn shutdown(&self) {
@@ -772,6 +846,10 @@ impl ThumbDebouncer {
     fn attach_core(&self, _core: Weak<Mutex<CoreState>>) {}
 
     fn schedule(&self) {
+        self.pending.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn ensure_scheduled(&self) {
         self.pending.store(true, Ordering::Release);
     }
 
@@ -5148,6 +5226,37 @@ impl CoreState {
         true
     }
 
+    /// True when the background thumbnail worker must yield to avoid mid-stroke `Arc` cloning
+    /// or interfering with in-flight interactive drags/computations.
+    #[inline]
+    pub(crate) fn is_thumbnail_worker_blocked(&self) -> bool {
+        let doc = self.active_doc();
+        self.thumb_debouncer.is_stroke_active()
+            || doc.active_stroke.is_some()
+            || doc.layer_adjust_preview.is_some()
+            || doc
+                .filter_backup
+                .as_ref()
+                .is_some_and(|b| b.session.is_preview_pending)
+    }
+
+    /// True when automatic thumbnail scheduling should stay deferred until the active
+    /// interactive preview, stroke, drag, or action macro completes.
+    #[inline]
+    pub(crate) fn is_thumbnail_refresh_deferred(&self) -> bool {
+        let doc = self.active_doc();
+        self.actions.is_replaying
+            || self.thumb_debouncer.is_stroke_active()
+            || doc.active_stroke.is_some()
+            || doc.layer_adjust_preview.is_some()
+            || doc.filter_backup.is_some()
+            || doc.free_transform.is_some()
+            || doc.active_text_preview.is_some()
+            || self.scene3d_camera_drag.is_some()
+            || self.scene3d_gizmo_drag.is_some()
+            || self.pending_opacity_undo.is_some()
+    }
+
     /// Schedule an asynchronous 180ms debounced layer & navigator thumbnail refresh.
     pub fn schedule_thumbnail_refresh(&self) {
         if self.actions.is_replaying {
@@ -5156,21 +5265,37 @@ impl CoreState {
         self.thumb_debouncer.schedule();
     }
 
+    /// Unified root-cause safeguard: automatically schedule layer & navigator thumbnail
+    /// refreshes whenever the active document has stale pixels/composition and no interactive
+    /// stroke/preview/replay is active.
+    pub(crate) fn sync_thumbnail_refresh_if_needed(&mut self) {
+        if self.is_thumbnail_refresh_deferred() {
+            return;
+        }
+        let (changed_sig, sig) = {
+            let doc = self.active_doc();
+            if !doc.has_pending_thumbnail_update() {
+                return;
+            }
+            let sig = doc.thumb_dirty_signature();
+            (sig != doc.thumb_scheduled_signature, sig)
+        };
+        if changed_sig {
+            self.active_doc_mut().thumb_scheduled_signature = sig;
+            self.thumb_debouncer.schedule();
+        } else {
+            self.thumb_debouncer.ensure_scheduled();
+        }
+    }
+
     /// Synchronously flush pending layer & navigator thumbnails on single-threaded WASM.
     #[cfg(target_family = "wasm")]
     pub(crate) fn flush_pending_thumbnails_sync(&mut self) -> bool {
-        if !self.thumb_debouncer.take_pending() {
+        let was_pending = self.thumb_debouncer.take_pending();
+        if !was_pending && !self.active_doc().has_pending_thumbnail_update() {
             return false;
         }
-        if self.thumb_debouncer.is_stroke_active()
-            || self.active_doc().active_stroke.is_some()
-            || self.active_doc().layer_adjust_preview.is_some()
-            || self
-                .active_doc()
-                .filter_backup
-                .as_ref()
-                .is_some_and(|b| b.session.is_preview_pending)
-        {
+        if self.is_thumbnail_worker_blocked() {
             self.thumb_debouncer.mark_pending();
             return false;
         }
@@ -5180,6 +5305,10 @@ impl CoreState {
         let h = doc.height;
         let mut updated = false;
         for layer in &mut doc.layers {
+            if layer.is_group {
+                layer.thumb_dirty = false;
+                continue;
+            }
             if layer.thumb_dirty {
                 let (raw_w, raw_h, raw_rgba) =
                     sample_argb_raw_nearest(&layer.pixels, w, h, LAYER_THUMB_MAX_SIDE);
@@ -5203,34 +5332,40 @@ impl CoreState {
                 updated = true;
             }
         }
-        let required = (w as usize).saturating_mul(h as usize).saturating_mul(4);
-        if doc.composite_dirty
-            || doc.dirty_rect.is_some()
-            || doc.composite_cache_rgba.len() < required
-        {
-            doc.ensure_composite_cache_rgba();
+        let nav_needed = doc.thumb_content_revision != doc.thumb_synced_revision
+            || doc.navigator_thumbnail_url.url.is_empty();
+        if nav_needed && w > 0 && h > 0 {
+            let required = (w as usize).saturating_mul(h as usize).saturating_mul(4);
+            if doc.composite_dirty
+                || doc.dirty_rect.is_some()
+                || doc.composite_cache_rgba.len() < required
+            {
+                doc.ensure_composite_cache_rgba();
+            }
+            if doc.composite_cache_rgba.len() >= required {
+                let (raw_w, raw_h, raw_rgba) =
+                    sample_rgba_raw_nearest(&doc.composite_cache_rgba, w, h, NAV_THUMB_MAX_SIDE);
+                let (fb_w, fb_h, fb_rgba) = render_fallback_thumbnail_from_raw(
+                    &raw_rgba,
+                    raw_w,
+                    raw_h,
+                    NAV_THUMB_MAX_SIDE,
+                    NAV_THUMB_CHECKER_CELL,
+                );
+                doc.navigator_thumbnail_url = mem_images::put_pixel_thumbnail(
+                    &format!("navigator/{doc_id}"),
+                    &raw_rgba,
+                    raw_w,
+                    raw_h,
+                    &fb_rgba,
+                    fb_w,
+                    fb_h,
+                );
+                doc.thumb_synced_revision = doc.thumb_content_revision;
+                updated = true;
+            }
         }
-        if doc.composite_cache_rgba.len() >= required && w > 0 && h > 0 {
-            let (raw_w, raw_h, raw_rgba) =
-                sample_rgba_raw_nearest(&doc.composite_cache_rgba, w, h, NAV_THUMB_MAX_SIDE);
-            let (fb_w, fb_h, fb_rgba) = render_fallback_thumbnail_from_raw(
-                &raw_rgba,
-                raw_w,
-                raw_h,
-                NAV_THUMB_MAX_SIDE,
-                NAV_THUMB_CHECKER_CELL,
-            );
-            doc.navigator_thumbnail_url = mem_images::put_pixel_thumbnail(
-                &format!("navigator/{doc_id}"),
-                &raw_rgba,
-                raw_w,
-                raw_h,
-                &fb_rgba,
-                fb_w,
-                fb_h,
-            );
-            updated = true;
-        }
+        doc.thumb_scheduled_signature = doc.thumb_dirty_signature();
         updated
     }
 
@@ -9920,6 +10055,7 @@ impl CoreState {
                 || self.scene3d_gizmo_drag.is_some();
             self.thumb_debouncer.set_stroke_active(active_now);
         }
+        self.sync_thumbnail_refresh_if_needed();
 
         if is_pure_paint_tool && changed && matches!(kind, POINTER_DOWN | POINTER_MOVE | POINTER_UP)
         {

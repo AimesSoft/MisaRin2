@@ -993,6 +993,7 @@ pub fn dispatch_pencil_interaction(
                 barrel_rotation_deg,
             )
         });
+        guard.sync_thumbnail_refresh_if_needed();
         let vp_after = capture_viewport_fingerprint(&guard);
         let ov_after = guard.active_doc().overlay_revision;
         (ok, vp_before != vp_after, ov_before != ov_after)
@@ -1286,6 +1287,7 @@ pub fn dispatch_gesture_at(
         let ok = guard.with_selection_display_update(|core| {
             core.handle_gesture_at(kind, scale, rotation_rad, dx, dy, focal_dx, focal_dy)
         });
+        guard.sync_thumbnail_refresh_if_needed();
         let vp_after = capture_viewport_fingerprint(&guard);
         let ov_after = guard.active_doc().overlay_revision;
         (ok, vp_before != vp_after, ov_before != ov_after)
@@ -1543,6 +1545,7 @@ pub fn dispatch_text_insert(text: &str) -> bool {
         let pix_before = guard.active_doc().pixel_revision;
         let ov_before = guard.active_doc().overlay_revision;
         let ok = guard.text_insert(text);
+        guard.sync_thumbnail_refresh_if_needed();
         sync_text_editing_flag_value(guard.is_text_editing_active());
         let vp_after = capture_viewport_fingerprint(&guard);
         let pix_after = guard.active_doc().pixel_revision;
@@ -1605,6 +1608,7 @@ pub fn dispatch_text_clear_preedit() -> bool {
         let pix_before = guard.active_doc().pixel_revision;
         let ov_before = guard.active_doc().overlay_revision;
         let ok = guard.text_clear_preedit();
+        guard.sync_thumbnail_refresh_if_needed();
         sync_text_editing_flag_value(guard.is_text_editing_active());
         let vp_after = capture_viewport_fingerprint(&guard);
         let pix_after = guard.active_doc().pixel_revision;
@@ -1636,6 +1640,7 @@ pub fn dispatch_text_key_action(action_code: u32, modifiers: u32) -> bool {
         let pix_before = guard.active_doc().pixel_revision;
         let ov_before = guard.active_doc().overlay_revision;
         let (ok, should_wake) = guard.text_key_action(action_code, modifiers);
+        guard.sync_thumbnail_refresh_if_needed();
         sync_text_editing_flag_value(guard.is_text_editing_active());
         let vp_after = capture_viewport_fingerprint(&guard);
         let pix_after = guard.active_doc().pixel_revision;
@@ -1674,6 +1679,7 @@ pub fn dispatch_text_pointer_click(
         let ov_before = guard.active_doc().overlay_revision;
         let (ok, should_wake) =
             guard.text_pointer_click(canvas_x, canvas_y, click_count, modifiers);
+        guard.sync_thumbnail_refresh_if_needed();
         sync_text_editing_flag_value(guard.is_text_editing_active());
         let vp_after = capture_viewport_fingerprint(&guard);
         let pix_after = guard.active_doc().pixel_revision;
@@ -1704,6 +1710,7 @@ pub fn dispatch_text_copy_selection(cut: bool) -> Option<String> {
         let pix_before = guard.active_doc().pixel_revision;
         let ov_before = guard.active_doc().overlay_revision;
         let (sel, mutated) = guard.text_copy_selection(cut);
+        guard.sync_thumbnail_refresh_if_needed();
         sync_text_editing_flag_value(guard.is_text_editing_active());
         let vp_after = capture_viewport_fingerprint(&guard);
         let pix_after = guard.active_doc().pixel_revision;

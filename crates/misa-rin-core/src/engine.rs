@@ -40,7 +40,8 @@ use misa_rin_protocol::misarin::{
     BlendMode, BrushPresetInfo, BrushShapeKind, BucketTexture, CanvasAnchor, CanvasFilterMode,
     CanvasTool,
     ColorPickerMode, ColorRangeEyedropperMode, ColorRangePreviewMode, ColorRangeSelectMode,
-    ColorRangeThumbView, CubeExportFormat, CubeMaterialFace, CubeMaterialMode,
+    ColorRangeThumbView, CommandPaletteEntry, CubeExportFormat, CubeMaterialFace,
+    CubeMaterialMode,
     CubeMaterialSlotState, CubeOverlayKind, CubeTextObjectState, DarkThemeTone, DialogKind,
     EncloseMode, EncloseTarget, ExitConfirmMode, ExportDialogState, ExportModeKind, FilterKind,
     FilterSessionState, FloatingCardState, HandRefBakeResolution, HandRefGarmentKind,
@@ -1345,11 +1346,58 @@ impl MisaRinEngine {
             count,
         }
     }
+
+    pub(crate) fn search_command_palette(&self, query: &str) -> Vec<CommandPaletteEntry> {
+        let core = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        crate::command_palette_search::search_commands(&core, query)
+    }
+
+    pub(crate) fn active_ids_for_command_palette(&self) -> (String, String) {
+        let core = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let doc = core.active_doc();
+        let selected_layer_id = doc
+            .selected_layer()
+            .map(|l| l.id.clone())
+            .unwrap_or_default();
+        let selected_brush_id = core.brush_library.selected_id().to_string();
+        (selected_layer_id, selected_brush_id)
+    }
+
+    pub(crate) fn bump_command_palette_close_revision(&mut self) {
+        let _ = self.with_core(false, |core| {
+            core.panels.command_palette_close_revision = core
+                .panels
+                .command_palette_close_revision
+                .saturating_add(1);
+            Ok(())
+        });
+    }
+
+    pub(crate) fn open_palette_window_from_command_palette(&mut self) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.bump_palette_open_revision();
+            Ok(())
+        })
+    }
+
+    pub(crate) fn open_reference_window_from_command_palette(
+        &mut self,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.panels.reference_open_revision =
+                core.panels.reference_open_revision.saturating_add(1);
+            Ok(())
+        })
+    }
 }
 
 impl misarin::Queries for MisaRinEngine {
     fn search_fonts(&self, query: String, answer: Answer<Vec<NamedOption>>) {
         answer.ok(self.filter_fonts(&query));
+    }
+
+    fn search_commands(&self, query: String, answer: Answer<Vec<CommandPaletteEntry>>) {
+        answer.ok(self.search_command_palette(&query));
     }
 
     fn runtime_logs(
@@ -14416,6 +14464,10 @@ impl misarin::Commands for MisaRinEngine {
             core.save_preferences_best_effort();
             Ok(())
         })
+    }
+
+    fn execute_command_palette_item(&mut self, command_id: String) -> Result<(), CommandError> {
+        crate::command_palette_search::execute_command_palette_item(self, &command_id)
     }
 }
 

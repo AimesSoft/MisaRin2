@@ -550,7 +550,99 @@ pub fn exit_fullscreen_button(windows: AppWindows) -> impl View {
     }
 }
 
+/// Touch-friendly top-right command search & right-inspector fold actions shown on
+/// expanded/landscape touch workspaces (matching the portrait tablet top bar).
+#[component]
+pub fn desktop_touch_top_actions(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
+    ui! {
+        Row(gap: 6, padding_x: 8, padding_y: 0, height: 42, align: center) {
+            Tooltip(
+                content: tr! {
+                    "zh-Hans" => "命令搜索面板",
+                    "zh-Hant" => "命令搜尋面板",
+                    "en" => "Command Palette",
+                    "ja" => "コマンド検索パネル",
+                    "ko" => "명령 검색 패널"
+                },
+                keys: app.keymap.mb_cmd_pal,
+                detail: tr! {
+                    "zh-Hans" => "快速检索并执行绘图工具、滤镜、图层与视图等各项命令。",
+                    "zh-Hant" => "快速檢索並執行繪圖工具、濾鏡、圖層與檢視等各項命令。",
+                    "en" => "Quickly search and run tools, filters, layer actions, and view commands.",
+                    "ja" => "ツール・フィルター・レイヤー操作・表示コマンドを素早く検索して実行します。",
+                    "ko" => "그리기 도구, 필터, 레이어 작업 및 보기 명령을 빠르게 검색해 실행합니다."
+                },
+            ) {
+                IconButton(
+                    id: desktop_touch_cmd_search,
+                    icon: "assets/icons/search.svg",
+                    font_size: 18,
+                    height: 38,
+                    prominence: plain,
+                    variant: touch_top_tool,
+                    label: tr! { "zh-Hans" => "命令搜索", "zh-Hant" => "命令搜尋", "en" => "Commands", "ja" => "コマンド", "ko" => "명령 검색" },
+                ) => draft.command_palette_open.set(true)
+            }
+            if app.panels.right_panel_open {
+                Tooltip(
+                    content: tr! {
+                        "zh-Hans" => "隐藏右侧检查器",
+                        "zh-Hant" => "隱藏右側檢查器",
+                        "en" => "Hide Right Inspector",
+                        "ja" => "右インスペクタを隠す",
+                        "ko" => "오른쪽 패널 숨기기"
+                    },
+                    detail: tr! {
+                        "zh-Hans" => "收起右侧停靠的图层、色轮与参考面板，扩大画布绘画区域。",
+                        "zh-Hant" => "收合右側停靠的圖層、色輪與參考面板，擴大畫布繪畫區域。",
+                        "en" => "Collapse the docked layers, color, and reference panel to maximize canvas space.",
+                        "ja" => "右側のレイヤー・カラー・資料ドックを折りたたんでキャンバス領域を広げます。",
+                        "ko" => "오른쪽 레이어·색상·레퍼런스 패널을 접어 캔버스 작업 공간을 넓힙니다."
+                    },
+                ) {
+                    IconButton(
+                        id: desktop_touch_toggle_inspector_on,
+                        icon: "assets/icons/sidebar_right.svg",
+                        font_size: 18,
+                        height: 38,
+                        variant: touch_top_tool_active,
+                        label: tr! { "zh-Hans" => "隐藏侧栏", "zh-Hant" => "隱藏側欄", "en" => "Hide Inspector", "ja" => "インスペクタを隠す", "ko" => "패널 숨기기" },
+                    ) => app.toggle_panel("right")
+                }
+            } else {
+                Tooltip(
+                    content: tr! {
+                        "zh-Hans" => "显示右侧检查器",
+                        "zh-Hant" => "顯示右側檢查器",
+                        "en" => "Show Right Inspector",
+                        "ja" => "右インスペクタを表示",
+                        "ko" => "오른쪽 패널 표시"
+                    },
+                    detail: tr! {
+                        "zh-Hans" => "展开右侧停靠的图层、色轮、常用笔刷与 3D 参考面板。",
+                        "zh-Hant" => "展開右側停靠的圖層、色輪、常用筆刷與 3D 參考面板。",
+                        "en" => "Expand the docked layers, color wheel, quick brushes, and 3D reference panel.",
+                        "ja" => "右側のレイヤー・色輪・ブラシ・3D 資料パネルを展開します。",
+                        "ko" => "오른쪽 레이어, 색상환, 브러시 및 3D 레퍼런스 패널을 펼칩니다."
+                    },
+                ) {
+                    IconButton(
+                        id: desktop_touch_toggle_inspector_off,
+                        icon: "assets/icons/sidebar_right.svg",
+                        font_size: 18,
+                        height: 38,
+                        prominence: plain,
+                        variant: touch_top_tool,
+                        label: tr! { "zh-Hans" => "显示侧栏", "zh-Hant" => "顯示側欄", "en" => "Show Inspector", "ja" => "インスペクタを表示", "ko" => "패널 표시" },
+                    ) => app.toggle_panel("right")
+                }
+            }
+        }
+    }
+}
+
 /// Desktop document tab & global action strip:
+/// - Touch landscape (`window.touch`): 42px strip with enlarged search & right-dock fold buttons
 /// - macOS: lifted into the system traffic-light bar (`WindowButtons(edge: leading)` inset)
 /// - Windows / Linux: compact 30px strip directly beneath the native horizontal `MenuBar`
 /// - Left: flush flat document tabs (`{name}  {z}%` + dirty dot + `×`) and trailing `+`
@@ -559,7 +651,9 @@ pub fn exit_fullscreen_button(windows: AppWindows) -> impl View {
 #[component]
 pub fn document_tab_bar(app: misarin::Client, windows: AppWindows) -> impl View {
     ui! {
-        if app.is_macos {
+        if window.touch {
+            document_tab_bar_row(app: app, windows: windows, bar_height: 42.0)
+        } else if app.is_macos {
             document_tab_bar_row(app: app, windows: windows, bar_height: 32.0)
         } else {
             document_tab_bar_row(app: app, windows: windows, bar_height: 30.0)
@@ -595,6 +689,11 @@ pub fn document_tab_bar_row(
                 Divider
 
                 document_global_actions(app: app, bar_height: bar_height)
+
+                if window.touch {
+                    Divider
+                    desktop_touch_top_actions(app: app)
+                }
             }
         }
     }
@@ -603,13 +702,13 @@ pub fn document_tab_bar_row(
 /// Tablet (`medium`) inline document tab strip (sits inside `tablet_workspace`'s top row,
 /// which already renders its own `!window.menu_bar` compact menu and right utility buttons).
 #[component(cached)]
-pub fn tablet_document_tab_bar(app: misarin::Client) -> impl View {
+pub fn tablet_document_tab_bar(app: misarin::Client, bar_height: f64) -> impl View {
     ui! {
-        Stack(variant: tab_strip, height: 32) {
-            Row(gap: 0, padding_x: 0, padding_y: 0, height: 32, align: center) {
+        Stack(variant: tab_strip, height: bar_height) {
+            Row(gap: 0, padding_x: 0, padding_y: 0, height: bar_height, align: center) {
                 ScrollView(axis: horizontal, indicators: hidden, wheel: cross, drag_scroll: true, clip: true) {
-                    Row(gap: 6, height: 32, align: center) {
-                        document_tab_items(app: app, tab_height: 32.0)
+                    Row(gap: 6, height: bar_height, align: center) {
+                        document_tab_items(app: app, tab_height: bar_height)
                         if app.panels.layout != WorkspaceLayout::Floating {
                             view_inspection_bay_compact(app: app)
                         }
@@ -618,7 +717,7 @@ pub fn tablet_document_tab_bar(app: misarin::Client) -> impl View {
 
                 Divider
 
-                document_global_actions(app: app, bar_height: 32.0)
+                document_global_actions(app: app, bar_height: bar_height)
             }
         }
     }

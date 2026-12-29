@@ -3870,6 +3870,7 @@ impl CoreState {
             reference_panel_open: false,
             reference_open_revision: 0,
             palette_open_revision: 0,
+            command_palette_close_revision: 0,
             bedrock_panel_open: false,
             sai2_tool_panel_split: prefs.sai2_tool_panel_split,
             sai2_layer_panel_width_split: prefs.sai2_layer_panel_width_split,

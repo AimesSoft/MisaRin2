@@ -1279,6 +1279,7 @@ pub mod misarin {
         pub reference_panel_open: bool,
         pub reference_open_revision: i64,
         pub palette_open_revision: i64,
+        pub command_palette_close_revision: i64,
         pub bedrock_panel_open: bool,
         pub sai2_tool_panel_split: f64,
         pub sai2_layer_panel_width_split: f64,
@@ -2225,6 +2226,22 @@ pub mod misarin {
     pub struct NamedOption {
         #[content]
         pub name: String,
+    }
+
+    /// Single searchable item returned by the Command Palette query.
+    #[value]
+    pub struct CommandPaletteEntry {
+        #[content]
+        pub id: String,
+        #[content]
+        pub title: String,
+        #[content]
+        pub category: String,
+        #[content]
+        pub shortcut: String,
+        pub enabled: bool,
+        #[content]
+        pub special_kind: String,
     }
 
     /// Horizontal & vertical manga text tool state.
@@ -6768,6 +6785,8 @@ pub mod misarin {
         /// Global preference: embed timelapse bundle into `.rin` on save by default.
         #[idempotent]
         fn set_pref_timelapse_embed_in_rin(&mut self, enabled: bool) -> Result<(), CommandError>;
+        /// Execute a command palette entry by its stable command id and signal the modal to close.
+        fn execute_command_palette_item(&mut self, command_id: String) -> Result<(), CommandError>;
     }
 
     #[queries]
@@ -6776,6 +6795,19 @@ pub mod misarin {
         /// (always including the active font when the query is empty) so FontPicker stays instant.
         #[reads(text_tool)]
         fn search_fonts(&self, query: String, answer: Answer<Vec<NamedOption>>);
+        /// Search all built-in studio commands, tools, filters, and enabled plugin menu actions.
+        #[reads(
+            preferences,
+            features,
+            plugins,
+            active_layer_is_3d,
+            active_scene3d,
+            keymap,
+            can_undo,
+            can_redo,
+            selection
+        )]
+        fn search_commands(&self, query: String, answer: Answer<Vec<CommandPaletteEntry>>);
         /// Query the in-memory `bern::logs` ring buffer by level, keyword, and tail limit.
         #[reads(runtime_log_revision, runtime_log_level)]
         fn runtime_logs(

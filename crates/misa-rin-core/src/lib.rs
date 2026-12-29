@@ -7,6 +7,7 @@ pub mod anime_pose_host;
 pub mod bedrock_host;
 pub mod brush_preview;
 pub mod clock;
+pub(crate) mod command_palette_search;
 pub mod core_state;
 pub mod cube3d_host;
 pub mod document;

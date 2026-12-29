@@ -445,6 +445,23 @@ style! {
         pressed: background(accent) + foreground(on_accent) + opacity(0.76),
         disabled: background(disabled.surface) + foreground(disabled.foreground),
     }
+    IconButton.touch_top_tool {
+        foreground: icon.primary,
+        corner: 4,
+        padding: 6,
+        hover: background(fill.strong) + foreground(icon.primary),
+        pressed: background(selection.background) + foreground(selection.foreground),
+        disabled: foreground(disabled.foreground),
+    }
+    IconButton.touch_top_tool_active {
+        background: accent,
+        foreground: on_accent,
+        corner: 4,
+        padding: 6,
+        hover: background(accent) + foreground(on_accent) + opacity(0.88),
+        pressed: background(accent) + foreground(on_accent) + opacity(0.76),
+        disabled: background(disabled.surface) + foreground(disabled.foreground),
+    }
     IconButton.layer_vis_off {
         foreground: disabled.foreground,
         corner: 2,

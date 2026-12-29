@@ -22557,8 +22557,9 @@ impl CoreState {
         bust_cleavage: f64,
     ) {
         self.anime_pose_state.bust_preset = "custom".to_string();
+        let max_size = f64::from(misa_rin_creative::AnimeBodyShapeParams::MAX_BUST_SIZE);
         self.anime_pose_state.bust_size =
-            crate::anime_pose_host::round_slider_2dp(bust_size.clamp(-1.0, 1.0));
+            crate::anime_pose_host::round_slider_2dp(bust_size.clamp(-1.0, max_size));
         self.anime_pose_state.bust_gravity =
             crate::anime_pose_host::round_slider_2dp(bust_gravity.clamp(0.0, 1.0));
         self.anime_pose_state.bust_cleavage =

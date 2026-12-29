@@ -978,14 +978,46 @@ fn anime_pose_3d_plugin_preview_lighting_poses_and_bake_to_canvas() {
     let frame_initial = native_bridge::read_viewport3d_frame("anime_pose:studio").unwrap();
     let rev_initial = frame_initial.revision;
 
+    // 旧插件没有臀宽形态键。工作台应提供独立滑块，并以收窄的比例打开。
+    let morph_value = |eng: &MisaRinEngine, id: &str| {
+        eng.state()
+            .anime_pose
+            .body_morphs
+            .iter()
+            .find(|m| m.id == id)
+            .unwrap()
+            .value
+    };
+    let default_hip = morph_value(&engine, "hip_width");
+    assert_eq!(default_hip, -0.6);
+    engine
+        .host3d_anime_pose_set_body_morph("hip_width".into(), 0.4)
+        .unwrap();
+    let frame_hip = wait_studio_frame_after(&mut engine, rev_initial);
+    assert!(
+        frame_initial.rgba != frame_hip.rgba,
+        "臀宽变化应触发预览更新"
+    );
+    assert_eq!(morph_value(&engine, "waist_size"), 0.0);
+
+    // 两段腿围可单独修改，切换姿势后仍保留各自数值。
+    let mut last_frame = frame_hip;
+    for (id, value) in [("thigh_thickness", 0.8), ("calf_thickness", -0.2)] {
+        assert_eq!(morph_value(&engine, id), 0.0);
+        engine
+            .host3d_anime_pose_set_body_morph(id.into(), value)
+            .unwrap();
+        let next = wait_studio_frame_after(&mut engine, last_frame.revision);
+        assert!(next.rgba != last_frame.rgba, "{id} 没有更新人偶预览");
+        last_frame = next;
+    }
+
     // 3. Switch pose, hand presets, per-finger flexible controls, camera preset, lighting preset, orbit, and render mode
     assert!(
         engine.state().anime_pose.hand_presets.len() >= 10,
         "应包含 10 套常用手势预设"
     );
-    let rev_before_pose = native_bridge::read_viewport3d_frame("anime_pose:studio")
-        .unwrap()
-        .revision;
+    let rev_before_pose = last_frame.revision;
     engine
         .host3d_anime_pose_set_pose("reach_camera".into())
         .unwrap();
@@ -1015,28 +1047,42 @@ fn anime_pose_3d_plugin_preview_lighting_poses_and_bake_to_canvas() {
     assert_eq!(engine.state().anime_pose.left_hand.preset_id, "custom");
     assert_eq!(engine.state().anime_pose.right_hand.preset_id, "custom");
     assert!((engine.state().anime_pose.left_hand.index_curl - 0.95).abs() < 1e-6);
+    let rev_fingers = wait_studio_frame_after(&mut engine, frame_peace_hand.revision).revision;
 
-    // 3.5 Verify 10 poses (including bend_over & stretch_back), 5 bust presets, gravity/cleavage sliders, and reset
+    // 3.5 Verify 10 poses (including bend_over & stretch_back), 6 bust presets, gravity/cleavage sliders, and reset
     assert!(
         engine.state().anime_pose.poses.len() >= 10,
         "应包含 10 套固定姿势（含俯身前倾与后仰伸懒腰）"
     );
-    assert!(
-        engine.state().anime_pose.bust_presets.len() >= 5,
-        "应包含 5 档胸围预设"
+    assert_eq!(
+        engine
+            .state()
+            .anime_pose
+            .bust_presets
+            .iter()
+            .map(|p| p.id.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "flat",
+            "petite",
+            "standard",
+            "full",
+            "voluptuous",
+            "exaggerated"
+        ]
     );
     engine
         .host3d_anime_pose_set_pose("bend_over".into())
         .unwrap();
     assert_eq!(engine.state().anime_pose.pose_id, "bend_over");
+    let rev_bend = wait_studio_frame_after(&mut engine, rev_fingers).revision;
     engine
         .host3d_anime_pose_set_bust_preset("voluptuous".into())
         .unwrap();
     assert_eq!(engine.state().anime_pose.bust_preset, "voluptuous");
+    assert_eq!(engine.state().anime_pose.bust_size, 1.0);
     assert_eq!(engine.state().anime_pose.bust_gravity, 0.85);
-    let rev_before_firm = native_bridge::read_viewport3d_frame("anime_pose:studio")
-        .unwrap()
-        .revision;
+    let rev_before_firm = wait_studio_frame_after(&mut engine, rev_bend).revision;
     engine
         .host3d_anime_pose_set_bust_params(1.0, 0.0, 0.0)
         .unwrap();
@@ -1050,6 +1096,28 @@ fn anime_pose_3d_plugin_preview_lighting_poses_and_bake_to_canvas() {
         *frame_bend_firm.rgba, *frame_bend_grav.rgba,
         "俯身前倾姿态下调整重力水球滑块后，3D 预览像素应实时变化"
     );
+
+    // 固定重力和聚拢，确认胸围超过旧上限后仍能连续调节。
+    let mut previous = frame_bend_grav;
+    for (input, expected) in [(1.5, 1.5), (2.5, 2.0)] {
+        engine
+            .host3d_anime_pose_set_bust_params(input, 1.0, 0.2)
+            .unwrap();
+        assert_eq!(engine.state().anime_pose.bust_size, expected);
+        let next = wait_studio_frame_after(&mut engine, previous.revision);
+        assert!(next.rgba != previous.rgba, "胸围调至 {expected} 应更新预览");
+        previous = next;
+    }
+    engine
+        .host3d_anime_pose_set_bust_params(-2.0, 1.0, 0.2)
+        .unwrap();
+    assert_eq!(engine.state().anime_pose.bust_size, -1.0);
+    engine
+        .host3d_anime_pose_set_bust_preset("exaggerated".into())
+        .unwrap();
+    assert_eq!(engine.state().anime_pose.bust_preset, "exaggerated");
+    assert_eq!(engine.state().anime_pose.bust_size, 2.0);
+
     engine
         .host3d_anime_pose_set_pose("stretch_back".into())
         .unwrap();
@@ -1093,35 +1161,27 @@ fn anime_pose_3d_plugin_preview_lighting_poses_and_bake_to_canvas() {
         drag_elapsed < Duration::from_millis(250),
         "50 次连续滑块提交不应阻塞引擎命令线程，实际耗时: {drag_elapsed:?}"
     );
-    let waist_now = engine
-        .state()
-        .anime_pose
-        .body_morphs
-        .iter()
-        .find(|m| m.id == "waist_size")
-        .unwrap()
-        .value;
-    assert_eq!(waist_now, 1.0);
-    let frame_waist_wide = wait_studio_frame_after(&mut engine, frame_waist_slim.revision);
-    assert_ne!(
-        *frame_waist_slim.rgba, *frame_waist_wide.rgba,
+    assert_eq!(morph_value(&engine, "waist_size"), 1.0);
+    assert_eq!(morph_value(&engine, "hip_width"), 0.4);
+    assert_eq!(morph_value(&engine, "thigh_thickness"), 0.8);
+    assert_eq!(morph_value(&engine, "calf_thickness"), -0.2);
+    // 拖拽第一笔仍是 -1，异步渲染可能先送来同一宽度的新帧。
+    assert!(
+        wait_until(&mut engine, Duration::from_secs(10), |_| {
+            native_bridge::read_viewport3d_frame("anime_pose:studio").is_some_and(|frame| {
+                frame.revision > frame_waist_slim.revision && frame.rgba != frame_waist_slim.rgba
+            })
+        }),
         "调节腰围滑块（-1.0 -> +1.0）后，3D 预览像素应实时变化"
     );
 
     engine.host3d_anime_pose_reset_body_shape().unwrap();
     assert_eq!(engine.state().anime_pose.bust_preset, "standard");
-    let waist_after_reset = engine
-        .state()
-        .anime_pose
-        .body_morphs
-        .iter()
-        .find(|m| m.id == "waist_size")
-        .expect("waist_size should remain in body_morphs after reset")
-        .value;
-    assert!(
-        waist_after_reset.abs() < 1e-6,
-        "重置体型后腰围应归零，实际: {waist_after_reset}"
-    );
+    assert_eq!(engine.state().anime_pose.bust_size, 0.0);
+    assert_eq!(morph_value(&engine, "waist_size"), 0.0);
+    assert_eq!(morph_value(&engine, "hip_width"), default_hip);
+    assert_eq!(morph_value(&engine, "thigh_thickness"), 0.0);
+    assert_eq!(morph_value(&engine, "calf_thickness"), 0.0);
 
     engine
         .host3d_anime_pose_set_pose("look_back".into())

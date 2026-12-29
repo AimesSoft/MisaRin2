@@ -800,6 +800,7 @@ pub fn anime_bust_preset_name(preset_id: &str, locale_tag: &str) -> Option<&'sta
         "standard" => loc.pick("标准", "標準", "Standard", "標準", "표준"),
         "full" => loc.pick("丰满", "豐滿", "Full", "豊満", "풍만"),
         "voluptuous" => loc.pick("夸张巨乳", "誇張巨乳", "Voluptuous", "グラマー", "글래머"),
+        "exaggerated" => loc.pick("超乳", "超乳", "Exaggerated", "超乳", "초거유"),
         _ => return None,
     };
     Some(label)
@@ -809,6 +810,21 @@ pub fn anime_body_morph_name(morph_id: &str, locale_tag: &str) -> Option<&'stati
     let loc = Locale::from_tag(locale_tag);
     let label = match morph_id.trim() {
         "waist_size" => loc.pick("腰围", "腰圍", "Waist Size", "ウエスト", "허리 둘레"),
+        "hip_width" => loc.pick("臀宽", "臀寬", "Hip Width", "ヒップ幅", "골반 너비"),
+        "thigh_thickness" => loc.pick(
+            "大腿粗细",
+            "大腿粗細",
+            "Thigh Thickness",
+            "太ももの太さ",
+            "허벅지 굵기",
+        ),
+        "calf_thickness" => loc.pick(
+            "小腿粗细",
+            "小腿粗細",
+            "Calf Thickness",
+            "ふくらはぎの太さ",
+            "종아리 굵기",
+        ),
         _ => return None,
     };
     Some(label)

@@ -6086,13 +6086,13 @@ pub mod misarin {
             spread: f64,
             thumb_oppose: f64,
         ) -> Result<(), CommandError>;
-        /// Apply a built-in bust preset (`flat`, `petite`, `standard`, `full`, `voluptuous`).
+        /// Apply a built-in bust preset (`flat`, `petite`, `standard`, `full`, `voluptuous`, `exaggerated`).
         #[idempotent]
         fn host3d_anime_pose_set_bust_preset(
             &mut self,
             preset_id: String,
         ) -> Result<(), CommandError>;
-        /// Adjust bust size (-1..1), gravity/support feel (0..1), and cleavage gather/spread (-1..1).
+        /// Adjust bust size (-1..2), gravity/support feel (0..1), and cleavage gather/spread (-1..1).
         #[idempotent]
         fn host3d_anime_pose_set_bust_params(
             &mut self,

@@ -1575,6 +1575,13 @@ fn anime_pose_body_panel(app: misarin::Client) -> impl View {
                         Button(id: ap_bp_vol_off, label: tr! { "zh-Hans" => "夸张巨乳", "zh-Hant" => "誇張巨乳", "en" => "Voluptuous", "ja" => "グラマー", "ko" => "글래머" }, width: fill, variant: sharp_toggle_off) { Text(content: tr! { "zh-Hans" => "夸张巨乳", "zh-Hant" => "誇張巨乳", "en" => "Voluptuous", "ja" => "グラマー", "ko" => "글래머" }, font_size: 12, lines: 1) }
                             => app.host3d_anime_pose_set_bust_preset("voluptuous")
                     }
+                    if app.anime_pose.bust_preset == "exaggerated" {
+                        Button(id: ap_bp_exaggerated_on, label: tr! { "zh-Hans" => "超乳", "zh-Hant" => "超乳", "en" => "Exaggerated", "ja" => "超乳", "ko" => "초거유" }, width: fill, variant: sharp_toggle_on) { Text(content: tr! { "zh-Hans" => "超乳", "zh-Hant" => "超乳", "en" => "Exaggerated", "ja" => "超乳", "ko" => "초거유" }, font_size: 12, lines: 1) }
+                            => app.host3d_anime_pose_set_bust_preset("exaggerated")
+                    } else {
+                        Button(id: ap_bp_exaggerated_off, label: tr! { "zh-Hans" => "超乳", "zh-Hant" => "超乳", "en" => "Exaggerated", "ja" => "超乳", "ko" => "초거유" }, width: fill, variant: sharp_toggle_off) { Text(content: tr! { "zh-Hans" => "超乳", "zh-Hant" => "超乳", "en" => "Exaggerated", "ja" => "超乳", "ko" => "초거유" }, font_size: 12, lines: 1) }
+                            => app.host3d_anime_pose_set_bust_preset("exaggerated")
+                    }
                 }
             }
 
@@ -1587,7 +1594,7 @@ fn anime_pose_body_panel(app: misarin::Client) -> impl View {
                 Spacer
                 Text(content: tr! { "zh-Hans" => "{v}", "zh-Hant" => "{v}", "en" => "{v}", "ja" => "{v}", "ko" => "{v}"; v: app.anime_pose.bust_size }, style: code, emphasis: secondary)
             }
-            Slider(id: ap_body_bust_size, label: tr! { "zh-Hans" => "胸围", "zh-Hant" => "胸圍", "en" => "Bust Size", "ja" => "バストサイズ", "ko" => "가슴 크기" }, label_hidden: true, current: app.anime_pose.bust_size, continuous: true, min: -1.0, max: 1.0, step: 0.02)
+            Slider(id: ap_body_bust_size, label: tr! { "zh-Hans" => "胸围", "zh-Hant" => "胸圍", "en" => "Bust Size", "ja" => "バストサイズ", "ko" => "가슴 크기" }, label_hidden: true, current: app.anime_pose.bust_size, continuous: true, min: -1.0, max: 2.0, step: 0.02)
                 => app.host3d_anime_pose_set_bust_params(app.anime_pose.bust_size, app.anime_pose.bust_gravity, app.anime_pose.bust_cleavage)
 
             Row(align: center) {

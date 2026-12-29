@@ -916,13 +916,13 @@ impl AnimeCustomPose {
     }
 }
 
-/// 预置胸围档位（平胸到夸张二次元巨乳），自动带入协调的重力与聚拢初值
+/// 预置胸围档位，自动带入协调的重力与聚拢初值
 #[derive(Debug, Clone, Copy)]
 pub struct AnimeBuiltinBustPreset {
     pub id: &'static str,
     pub label_zh: &'static str,
     pub label_en: &'static str,
-    /// 胸围尺寸（-1.0=平胸 .. 0.0=标准 .. +1.0=夸张二次元巨乳）
+    /// 胸围尺寸（-1.0=平胸，0.0=标准，+1.0=夸张巨乳，+2.0=超乳）
     pub bust_size: f32,
     /// 重力/托举感（0.0=紧身塑形 .. 0.65=日常承托 .. 1.0=自然水球垂坠）
     pub bust_gravity: f32,
@@ -971,6 +971,14 @@ pub const BUILTIN_ANIME_BUST_PRESETS: &[AnimeBuiltinBustPreset] = &[
         bust_gravity: 0.85,
         bust_cleavage: 0.05,
     },
+    AnimeBuiltinBustPreset {
+        id: "exaggerated",
+        label_zh: "超乳",
+        label_en: "Exaggerated",
+        bust_size: AnimeBodyShapeParams::MAX_BUST_SIZE,
+        bust_gravity: 0.90,
+        bust_cleavage: 0.10,
+    },
 ];
 
 pub fn find_builtin_bust_preset(id: &str) -> &'static AnimeBuiltinBustPreset {
@@ -1013,7 +1021,7 @@ fn default_morph_max() -> f32 {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AnimeBodyShapeParams {
-    /// 胸围尺寸（-1.0..=1.0）
+    /// 胸围尺寸（-1.0..=2.0）
     pub bust_size: f32,
     /// 重力/柔软度（0.0=紧身塑形 .. 1.0=自然水球垂坠）
     pub bust_gravity: f32,
@@ -1035,9 +1043,11 @@ impl Default for AnimeBodyShapeParams {
 }
 
 impl AnimeBodyShapeParams {
+    pub const MAX_BUST_SIZE: f32 = 2.0;
+
     pub fn clamped(&self) -> Self {
         Self {
-            bust_size: self.bust_size.clamp(-1.0, 1.0),
+            bust_size: self.bust_size.clamp(-1.0, Self::MAX_BUST_SIZE),
             bust_gravity: self.bust_gravity.clamp(0.0, 1.0),
             bust_cleavage: self.bust_cleavage.clamp(-1.0, 1.0),
             morph_overrides: self.morph_overrides.clone(),
@@ -1201,6 +1211,62 @@ pub(crate) struct MorphTargetData {
 
 fn is_body_morph(name: &str) -> bool {
     name.starts_with("body_") || name.starts_with("morph_body_")
+}
+
+mod lower_body;
+
+/// 以原大体型为基准生成第二段形变。直接外推原始位移会让内侧顶点穿过中线。
+/// 从原形态键的有效区域估算缩放中心，向胸壁平滑衰减，保留原来的重力校正键。
+fn add_extended_bust(prim: &mut AnimePrimitive) {
+    if prim.morphs.contains_key("body_bust_extended") {
+        return;
+    }
+    let Some(large) = prim.morphs.get("body_bust_large") else {
+        return;
+    };
+    let peak = large
+        .positions
+        .iter()
+        .map(|d| d.length_squared())
+        .fold(0., f32::max)
+        .sqrt();
+    if peak < 1e-5 || large.positions.len() != prim.positions.len() {
+        return;
+    }
+    let samples = prim
+        .positions
+        .iter()
+        .zip(&large.positions)
+        .map(|(&p, &d)| (p + d, d.length() / peak));
+    let mut lo = Vec3::splat(f32::INFINITY);
+    let mut hi = Vec3::splat(f32::NEG_INFINITY);
+    for (p, weight) in samples.clone() {
+        if weight > 0.12 {
+            lo = lo.min(p);
+            hi = hi.max(p);
+        }
+    }
+    // 横向以胸骨为中心，限制前伸幅度，避免侧面被拉长。
+    let pivot = lo + (hi - lo) * Vec3::new(0.5, 0.52, 0.16);
+    let height = (hi.y - lo.y).max(1e-5);
+    let depth = (hi.z - pivot.z).max(1e-5);
+    let positions = samples
+        .map(|(p, weight)| {
+            let rel = p - pivot;
+            let mut delta = rel * Vec3::new(0.45, 0.43, 0.29);
+            // 上半部逐渐收回到胸廓，前缘只少量下移，保留下缘圆弧。
+            let upper = smoothstep(-0.10, 0.48, rel.y / height);
+            delta.y -= 0.10 * rel.z.max(0.).powi(2) / depth;
+            delta * (1.0 - 0.40 * upper) * smoothstep(0.025, 0.62, weight)
+        })
+        .collect();
+    prim.morphs.insert(
+        "body_bust_extended".into(),
+        MorphTargetData {
+            positions,
+            normals: vec![Vec3::ZERO; prim.positions.len()],
+        },
+    );
 }
 
 /// 只缓存体型键覆盖的三角形。UV 拆点在同一位置累加，保持光照连续。
@@ -1820,7 +1886,7 @@ impl AnimePoseAsset {
         let doc: serde_json::Value = serde_json::from_slice(json_slice)
             .map_err(|e| AnimePoseError::JsonParse(e.to_string()))?;
 
-        let meta = meta_json
+        let mut meta = meta_json
             .and_then(|b| serde_json::from_slice::<AnimeModelMeta>(b).ok())
             .unwrap_or_default();
 
@@ -2171,13 +2237,8 @@ impl AnimePoseAsset {
                     }
                 }
 
-                let body_surface = if is_head {
-                    BodySurface::default()
-                } else {
-                    BodySurface::new(&positions, &indices, &morphs)
-                };
                 primitives.push(AnimePrimitive {
-                    body_surface,
+                    body_surface: BodySurface::default(),
                     is_head,
                     texture_index,
                     positions,
@@ -2195,6 +2256,18 @@ impl AnimePoseAsset {
 
         if primitives.is_empty() {
             return Err(AnimePoseError::NoMeshFound);
+        }
+
+        lower_body::add_morphs(
+            &mut primitives,
+            &nodes,
+            &skin_joints,
+            &mut meta.body_morph_specs,
+        );
+        for prim in primitives.iter_mut().filter(|p| !p.is_head) {
+            prim.body_surface = BodySurface::new(&prim.positions, &prim.indices, &prim.morphs);
+            // 扩展键完全落在 large 覆盖区内，沿用原有法线平滑权重，旧档位的打光保持不变。
+            add_extended_bust(prim);
         }
 
         // 汇总通用体型 Morph 规格：先采纳 meta.json 中声明的非专用扩展项，再自动发现 GLB 里未声明的自定义 body_* / morph_body_* 键
@@ -4985,14 +5058,17 @@ pub(crate) fn populate_body_shape_morph_weights(
     let s = shape.clamped();
     let lift = arm_lift.clamp(0.0, 1.0);
 
-    // 1. 胸围基础尺寸（双端非对称形态键：负半区收平，正半区水滴饱满扩张）
+    // 1. 旧档位仍使用原形态键，超过 1 时在原最大档上连续叠加扩展键。
     if s.bust_size < -1e-4 {
         out.insert(
             "body_bust_small".to_string(),
             (-s.bust_size).clamp(0.0, 1.0),
         );
     } else if s.bust_size > 1e-4 {
-        out.insert("body_bust_large".to_string(), s.bust_size.clamp(0.0, 1.0));
+        out.insert("body_bust_large".to_string(), s.bust_size.min(1.0));
+        if s.bust_size > 1.0 {
+            out.insert("body_bust_extended".to_string(), s.bust_size - 1.0);
+        }
     }
 
     // 2. 水球重力响应（体积质量非线性因子 × 用户重力/柔软度滑块）
@@ -5253,6 +5329,34 @@ mod tests {
     }
 
     #[test]
+    fn bust_extension_starts_at_the_old_limit_and_caps_at_the_new_preset() {
+        let max = find_builtin_bust_preset("exaggerated");
+        assert_eq!(max.bust_size, 2.0);
+        for (size, large, extra) in [
+            (0.55, 0.55, 0.),
+            (1., 1., 0.),
+            (1.5, 1., 0.5),
+            (2., 1., 1.),
+            (3., 1., 1.),
+        ] {
+            let shape = AnimeBodyShapeParams {
+                bust_size: size,
+                bust_gravity: 1.,
+                bust_cleavage: 1.,
+                ..Default::default()
+            };
+            let mut w = HashMap::new();
+            populate_body_shape_morph_weights(&shape, &[], Quat::IDENTITY, 0., &mut w);
+            assert_eq!(w["body_bust_large"], large);
+            assert_eq!(w.get("body_bust_extended").copied().unwrap_or(0.), extra);
+            if size >= 1. {
+                assert_eq!(w["body_bust_gravity_down"], 1.);
+                assert_eq!(w["body_bust_gather"], 1.);
+            }
+        }
+    }
+
+    #[test]
     fn bust_gravity_morphs_follow_chest_world_orientation() {
         // 1. 夸张巨乳直立站姿：垂直重力下垂生效，前后侧向为 0
         let big = AnimeBodyShapeParams {
@@ -5354,7 +5458,7 @@ mod tests {
             45
         );
         assert_eq!(BUILTIN_ANIME_POSES.len(), 10);
-        assert_eq!(BUILTIN_ANIME_BUST_PRESETS.len(), 5);
+        assert_eq!(BUILTIN_ANIME_BUST_PRESETS.len(), 6);
 
         assert_eq!(find_builtin_bust_preset("full").bust_size, 0.55);
         let body = asset
@@ -5368,7 +5472,7 @@ mod tests {
                 .keys()
                 .filter(|k| k.starts_with("body_bust_"))
                 .count(),
-            9
+            10
         );
         // 满档聚拢与下垂同时启用时，中线两侧的顶点必须仍在各自一侧。
         for &(i, _, _) in &body.body_surface.vertices {
@@ -5376,9 +5480,55 @@ mod tests {
             if x.abs() > 1e-5 {
                 let end = x
                     + body.morphs["body_bust_large"].positions[i].x
+                    + body.morphs["body_bust_extended"].positions[i].x
                     + body.morphs["body_bust_gravity_down"].positions[i].x
                     + body.morphs["body_bust_gather"].positions[i].x;
                 assert!(end * x > 0.0, "crossed midline at vertex {i}");
+            }
+        }
+    }
+
+    #[test]
+    fn extended_bust_grows_in_width_and_depth_without_flipping_faces() {
+        let Some(asset) = fixture_asset() else {
+            return;
+        };
+        let body = asset.primitives.iter().find(|p| !p.is_head).unwrap();
+        let extra = &body.morphs["body_bust_extended"].positions;
+        let large = &body.morphs["body_bust_large"].positions;
+        // 比较同一组顶点在 0、1、2 档的实际轮廓，而非单个顶点的位移峰值。
+        let mut standard = Vec3::ZERO;
+        let mut full = Vec3::ZERO;
+        let mut extended = Vec3::ZERO;
+        for ((&p, &base), &d) in body.positions.iter().zip(large).zip(extra) {
+            if base.length_squared() <= 1e-12 {
+                assert_eq!(d, Vec3::ZERO);
+                continue;
+            }
+            standard = standard.max(p);
+            full = full.max(p + base);
+            extended = extended.max(p + base + d);
+        }
+        let growth = extended - full;
+        assert!(growth.x > 0.04 && growth.z > 0.02);
+        assert!(growth.z < growth.x && growth.z <= full.z - standard.z);
+
+        // 检查所有重力方向和两端校正组合，扩展前后同一三角面朝向应一致。
+        for direction in ["down", "forward", "back", "side_l", "side_r"] {
+            let gravity = &body.morphs[&format!("body_bust_gravity_{direction}")].positions;
+            for key in ["body_bust_gather", "body_bust_spread"] {
+                let adjust = &body.morphs[key].positions;
+                let base = |i: usize| body.positions[i] + large[i] + gravity[i] + adjust[i];
+                for &[a, b, c] in &body.body_surface.triangles {
+                    if [a, b, c].iter().all(|&i| extra[i] == Vec3::ZERO) {
+                        continue;
+                    }
+                    let ab = base(b) - base(a);
+                    let ac = base(c) - base(a);
+                    let before = ab.cross(ac);
+                    let after = (ab + extra[b] - extra[a]).cross(ac + extra[c] - extra[a]);
+                    assert!(before.dot(after) > 0., "{direction} + {key} at {a}");
+                }
             }
         }
     }
@@ -5452,6 +5602,121 @@ mod tests {
             populate_body_shape_morph_weights(&shape, specs, Quat::IDENTITY, 0., &mut weights);
             assert_eq!(weights.get(slim).copied().unwrap_or(0.), (-value).max(0.));
             assert_eq!(weights.get(wide).copied().unwrap_or(0.), value.max(0.));
+        }
+    }
+
+    #[test]
+    fn hip_width_changes_only_lateral_positions_and_preserves_waist_mesh_orientation() {
+        let Some(asset) = fixture_asset() else {
+            return;
+        };
+        let specs = asset.extra_body_morph_specs();
+        let hip = specs.iter().find(|s| s.id == "hip_width").unwrap();
+        assert_eq!((hip.min, hip.default_value, hip.max), (-1., -0.6, 1.));
+        let narrow = hip.negative_morph.as_deref().unwrap();
+        let wide = hip.positive_morph.as_deref().unwrap();
+        assert!(!specs.iter().any(|s| s.id == narrow || s.id == wide));
+        let body = asset.primitives.iter().find(|p| !p.is_head).unwrap();
+        let mut covered = vec![false; body.positions.len()];
+        for &(i, _, _) in &body.body_surface.vertices {
+            covered[i] = true;
+        }
+        for (key, scale) in [(narrow, -0.20), (wide, 0.12)] {
+            let delta = &body.morphs[key].positions;
+            let mut peak = 0.0_f32;
+            for (i, (&p, &d)) in body.positions.iter().zip(delta).enumerate() {
+                if d.length_squared() <= 1e-12 {
+                    continue;
+                }
+                assert!(covered[i], "missing normal update for vertex {i}");
+                assert_eq!((d.y, d.z), (0., 0.));
+                assert!(d.x * scale * p.x > 0.);
+                assert!((0.45..1.05).contains(&p.y) && p.x.abs() < 0.19);
+                peak = peak.max(d.x.abs());
+            }
+            assert!((peak - 0.176 * scale.abs()).abs() < 0.001);
+
+            // 腰围和臀宽同时拉到端点，交界处的三角形也不能翻面。
+            for waist in ["body_waist_slim", "body_waist_wide"] {
+                let base = |i| body.positions[i] + body.morphs[waist].positions[i];
+                for &[a, b, c] in &body.body_surface.triangles {
+                    if [a, b, c].iter().all(|&i| delta[i] == Vec3::ZERO) {
+                        continue;
+                    }
+                    let ab = base(b) - base(a);
+                    let ac = base(c) - base(a);
+                    let deformed = (ab + delta[b] - delta[a]).cross(ac + delta[c] - delta[a]);
+                    assert!(ab.cross(ac).dot(deformed) > 0., "{waist} + {key} at {a}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn thigh_and_calf_thickness_are_independent_and_preserve_leg_geometry() {
+        let Some(asset) = fixture_asset() else {
+            return;
+        };
+        let body = asset.primitives.iter().find(|p| !p.is_head).unwrap();
+        let joint_y = |name| {
+            let i = asset.find_node_index(name).unwrap();
+            asset.node_neutral_world_pos(i).y
+        };
+        let knee = joint_y("lowerLegL");
+        let ankle = joint_y("footL");
+        let specs = asset.extra_body_morph_specs();
+        let spec = |id: &str| specs.iter().find(|s| s.id == id).unwrap();
+        let targets = |id: &str| {
+            let s = spec(id);
+            [
+                s.negative_morph.as_deref().unwrap(),
+                s.positive_morph.as_deref().unwrap(),
+            ]
+        };
+        for (id, range) in [
+            ("thigh_thickness", knee..0.89),
+            ("calf_thickness", ankle..knee),
+        ] {
+            let s = spec(id);
+            assert_eq!((s.min, s.default_value, s.max), (-1., 0., 1.));
+            for key in targets(id) {
+                let mut peak = Vec3::ZERO;
+                for (&p, &d) in body.positions.iter().zip(&body.morphs[key].positions) {
+                    if d != Vec3::ZERO {
+                        assert!(range.contains(&p.y), "{key} outside leg segment at {p:?}");
+                        assert_eq!(d.y, 0.);
+                        peak = peak.max(d.abs());
+                    }
+                }
+                assert!(peak.x > 0.005 && peak.z > 0.005, "{key}: {peak:?}");
+            }
+        }
+
+        // 三个滑块的所有端点组合都须保留腿间隙和三角面朝向。
+        for hip in targets("hip_width") {
+            for thigh in targets("thigh_thickness") {
+                for calf in targets("calf_thickness") {
+                    let mut posed = body.positions.clone();
+                    for key in [hip, thigh, calf] {
+                        for (p, &d) in posed.iter_mut().zip(&body.morphs[key].positions) {
+                            *p += d;
+                        }
+                    }
+                    for (p, q) in body.positions.iter().zip(&posed) {
+                        if p.x.abs() > 1e-5 {
+                            assert!(p.x * q.x > 0., "{hip}/{thigh}/{calf} at {p:?}");
+                        }
+                    }
+                    for &[a, b, c] in &body.body_surface.triangles {
+                        let p = body.positions[a];
+                        let normal = (body.positions[b] - p).cross(body.positions[c] - p);
+                        let after = (posed[b] - posed[a]).cross(posed[c] - posed[a]);
+                        if normal.length_squared() > 1e-18 {
+                            assert!(normal.dot(after) > 0., "{hip}/{thigh}/{calf} at {a}: {p:?}");
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -5560,10 +5825,11 @@ mod tests {
         let out_dir = std::env::var("ANIME_POSE_SHEET_DIR").unwrap_or_else(|_| "/tmp".to_string());
         std::fs::create_dir_all(&out_dir).expect("mkdir");
 
-        // 图 1：5 档胸围对比（第 1 行正面、第 2 行 45° 侧前方、第 3 行聚拢/外扩对比）
+        // 图 1：各档胸围对比（第 1 行正面、第 2 行侧前方、第 3 行聚拢/外扩对比）
         let cw = 320u32;
         let ch = 360u32;
-        let mut sheet1 = image::RgbaImage::new(cw * 5, ch * 3);
+        let mut sheet1 =
+            image::RgbaImage::new(cw * BUILTIN_ANIME_BUST_PRESETS.len() as u32, ch * 3);
         let row_cfgs: Vec<(f32, f32, Option<f32>)> = vec![
             (0.0, 2.0, None),  // 行0：正面
             (52.0, 2.0, None), // 行1：侧面 3/4（最直观展示前凸与水滴轮廓）
@@ -5596,13 +5862,14 @@ mod tests {
                 }
             }
         }
-        // 行2：夸张巨乳在不同重力/聚拢组合对比（左到右：外扩-1 / 居中0 / 聚拢+1 / 塑形重力0.0 / 满格水球重力1.0）
-        let row2_variants: [(f32, f32, f32, f32); 5] = [
+        // 行2：原最大档的外扩、居中、聚拢、两端重力与新最大档。
+        let row2_variants: [(f32, f32, f32, f32); 6] = [
             (1.0, 0.80, -1.0, 0.0), // 外扩正面
             (1.0, 0.80, 0.0, 0.0),  // 中性正面
             (1.0, 0.80, 1.0, 0.0),  // 聚拢正面
             (1.0, 0.0, 0.0, 56.0),  // 塑形无下垂侧面
             (1.0, 1.0, 0.0, 56.0),  // 自然水球垂坠侧面
+            (2.0, 1.0, 0.0, 56.0),  // 扩展上限
         ];
         for (col_idx, (bs, bg, bc, yaw)) in row2_variants.iter().enumerate() {
             let mut params = AnimePoseRenderParams::default();

@@ -696,7 +696,12 @@ impl MisaRinEngine {
                 if let Some(ref p_str) = resolved_path_str {
                     let _ = core.project_store.recent_index().touch(p_str);
                 }
-                let doc = LiveDocument::from_project_document(project);
+                // 首次建图时就解析附加人偶，避免内嵌人头先生成不含身体的渲染缓存。
+                let doc = LiveDocument::from_project_document_with_resolver(
+                    project,
+                    core.effective_locale_tag(),
+                    &mut |id, path| core.plugins.read_plugin_asset_bytes(id, path),
+                );
                 let opened_doc_id = doc.id.clone();
                 core.documents.push(doc);
                 core.active_doc_index = core.documents.len() - 1;
@@ -714,7 +719,6 @@ impl MisaRinEngine {
                 } else {
                     core.ensure_active_doc_timelapse();
                 }
-                core.resolve_scene3d_assets_in_active_doc();
                 if core.active_doc().has_pending_thumbnail_update() {
                     core.active_doc_mut().refresh_thumbnails();
                 }

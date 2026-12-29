@@ -1771,6 +1771,22 @@ fn scene3d_v2_scene_graph_body_figure_attachments_and_rin_roundtrip() {
     let px_with_body_hidden_head = active_layer_pixels_clone(&engine);
     assert_ne!(px_head_only, px_with_body_hidden_head);
 
+    // 将超过旧上限的胸围、非默认臀宽和腿形同步到场景，重开后应保留。
+    engine
+        .host3d_anime_pose_set_bust_params(1.5, 0.6, 0.0)
+        .unwrap();
+    let shape = [
+        ("hip_width", -0.84),
+        ("thigh_thickness", 0.8),
+        ("calf_thickness", 0.16),
+    ];
+    for (id, value) in shape {
+        engine
+            .host3d_anime_pose_set_body_morph(id.into(), value)
+            .unwrap();
+    }
+    engine.host3d_anime_pose_apply_to_scene3d().unwrap();
+
     // 切换显示原人偶头部
     engine.scene3d_set_show_parent_figure_head(true).unwrap();
     assert!(engine.state().active_scene3d.show_parent_figure_head);
@@ -1827,6 +1843,26 @@ fn scene3d_v2_scene_graph_body_figure_attachments_and_rin_roundtrip() {
     assert_eq!(st_reloaded.mix_manga_soft, 1.0);
     assert!(st_reloaded.attached_to_body_figure);
     assert!(st_reloaded.show_parent_figure_head);
+    {
+        let core = engine2.shared_core();
+        let guard = core.lock().unwrap();
+        let layer = guard.active_doc().selected_layer().unwrap();
+        let body = layer
+            .scene_3d
+            .as_ref()
+            .unwrap()
+            .extra_nodes
+            .iter()
+            .find(|n| n.record.kind == misa_rin_core::scene3d_layer::Scene3dNodeKind::BodyFigure)
+            .unwrap();
+        assert!(body.asset.is_some());
+        let saved: serde_json::Value =
+            serde_json::from_str(body.record.body_pose_json.as_deref().unwrap()).unwrap();
+        assert_eq!(saved["body_shape"]["bust_size"], 1.5);
+        for (id, value) in shape {
+            assert_eq!(saved["body_shape"]["morph_overrides"][id], value);
+        }
+    }
     let att_reloaded = st_reloaded
         .nodes
         .iter()

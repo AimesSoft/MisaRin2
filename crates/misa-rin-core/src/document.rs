@@ -12667,20 +12667,6 @@ fn blend_argb_over(dst: u32, src: u32) -> u32 {
     (oa << 24) | (or << 16) | (og << 8) | ob
 }
 
-fn lerp_argb(a: u32, b: u32, t: f64) -> u32 {
-    let t = t.clamp(0.0, 1.0);
-    let mix = |ca: u32, cb: u32| -> u32 {
-        ((ca as f64) * (1.0 - t) + (cb as f64) * t)
-            .round()
-            .clamp(0.0, 255.0) as u32
-    };
-    let aa = mix((a >> 24) & 0xff, (b >> 24) & 0xff);
-    let rr = mix((a >> 16) & 0xff, (b >> 16) & 0xff);
-    let gg = mix((a >> 8) & 0xff, (b >> 8) & 0xff);
-    let bb = mix(a & 0xff, b & 0xff);
-    (aa << 24) | (rr << 16) | (gg << 8) | bb
-}
-
 fn union_u32_bbox(
     a: Option<(u32, u32, u32, u32)>,
     b: Option<(u32, u32, u32, u32)>,
@@ -12720,22 +12706,6 @@ fn text_bitmap_dirty_rect(
     let right = bitmap.left + drag_dx + bitmap.width as i32 + 2;
     let bottom = bitmap.top + drag_dy + bitmap.height as i32 + 2;
     Some((left, top, right, bottom))
-}
-
-fn sample_bilinear_argb(src: &[u32], w: usize, h: usize, sx: f64, sy: f64) -> u32 {
-    let x0 = (sx.floor() as usize).min(w.saturating_sub(1));
-    let y0 = (sy.floor() as usize).min(h.saturating_sub(1));
-    let x1 = (x0 + 1).min(w.saturating_sub(1));
-    let y1 = (y0 + 1).min(h.saturating_sub(1));
-    let fx = sx - x0 as f64;
-    let fy = sy - y0 as f64;
-    let c00 = src[y0 * w + x0];
-    let c10 = src[y0 * w + x1];
-    let c01 = src[y1 * w + x0];
-    let c11 = src[y1 * w + x1];
-    let top = lerp_argb(c00, c10, fx);
-    let bot = lerp_argb(c01, c11, fx);
-    lerp_argb(top, bot, fy)
 }
 
 fn flip_rgba_horizontal_in_place(rgba: &mut [u8], w: usize, h: usize) {

@@ -343,7 +343,9 @@ pub fn orbit_camera(
     let max_elev = 88.0 * DEG_TO_RAD;
     let new_elev = (cur_elev + delta_pitch_rad).clamp(-max_elev, max_elev);
     let applied_pitch = new_elev - cur_elev;
-    let pitch_q = glam::Quat::from_axis_angle(right_after_yaw, applied_pitch);
+    // Right-hand rule around `right_after_yaw`: negative angle rotates `back` toward `+up_axis`
+    // (increases elevation), matching `trackball_orbit_camera` and `new_elev = cur_elev + delta`.
+    let pitch_q = glam::Quat::from_axis_angle(right_after_yaw, -applied_pitch);
     dir = (pitch_q * dir).normalize();
 
     let new_eye = target + dir * dist;
@@ -2943,6 +2945,54 @@ mod tests {
         let orb = orbit_camera(&cam, 0.4, 0.2);
         let do_dist = (Vec3::from_array(orb.eye) - Vec3::from_array(orb.target)).length();
         assert!((do_dist - d0).abs() < 1e-4);
+
+        // Positive delta_pitch_rad (drag down) must raise camera elevation, matching
+        // `trackball_orbit_camera` and clamping cleanly at ±88° without pole flip.
+        let flat_cam = HandRefCamera {
+            eye: [0.0, 0.0, 1.0],
+            target: [0.0, 0.0, 0.0],
+            up: [0.0, 1.0, 0.0],
+            fov_deg: 35.0,
+        };
+        let orb_down = orbit_camera(&flat_cam, 0.0, 0.3);
+        let tb_down = trackball_orbit_camera(&flat_cam, 0.0, 0.3);
+        assert!(
+            orb_down.eye[1] > 0.25 && (orb_down.eye[1] - tb_down.eye[1]).abs() < 1e-5,
+            "orbit_camera positive pitch must raise eye identically to trackball_orbit_camera: orb={:?} tb={:?}",
+            orb_down.eye,
+            tb_down.eye
+        );
+        let orb_up = orbit_camera(&flat_cam, 0.0, -0.3);
+        let tb_up = trackball_orbit_camera(&flat_cam, 0.0, -0.3);
+        assert!(
+            orb_up.eye[1] < -0.25 && (orb_up.eye[1] - tb_up.eye[1]).abs() < 1e-5,
+            "orbit_camera negative pitch must lower eye identically to trackball_orbit_camera: orb={:?} tb={:?}",
+            orb_up.eye,
+            tb_up.eye
+        );
+
+        let mut high = flat_cam;
+        let mut low = flat_cam;
+        for _ in 0..20 {
+            high = orbit_camera(&high, 0.1, 0.4);
+            low = orbit_camera(&low, -0.1, -0.4);
+        }
+        let max_sin = (88.0 * DEG_TO_RAD).sin();
+        assert!(
+            (high.eye[1] - max_sin).abs() < 1e-3,
+            "upper pole clamp failed: eye={:?}",
+            high.eye
+        );
+        assert!(
+            (low.eye[1] + max_sin).abs() < 1e-3,
+            "lower pole clamp failed: eye={:?}",
+            low.eye
+        );
+        // Pulling back away from clamped poles must move smoothly in the opposite direction.
+        let backed_off_high = orbit_camera(&high, 0.0, -0.3);
+        let backed_off_low = orbit_camera(&low, 0.0, 0.3);
+        assert!(backed_off_high.eye[1] < high.eye[1] - 0.01);
+        assert!(backed_off_low.eye[1] > low.eye[1] + 0.01);
 
         // Verify `fit_camera_to_points` encloses full upper/lower mannequin + floor disc without clipping
         let mut points = Vec::new();

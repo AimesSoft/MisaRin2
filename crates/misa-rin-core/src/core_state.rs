@@ -4330,6 +4330,38 @@ impl CoreState {
         self.build_project_document_for_save_at(self.active_doc_index)
     }
 
+    /// Compute the canonical suggested filename stem (without extension) for the document at `index`.
+    pub fn suggested_document_stem_at(&self, index: usize) -> String {
+        let doc = &self.documents[index];
+        let existing_stem = doc
+            .path
+            .as_deref()
+            .and_then(crate::file_io::readable_file_stem);
+        let ts = if doc.created_at_micros > 0 {
+            doc.created_at_micros
+        } else {
+            doc.updated_at_micros
+        };
+        misa_rin_formats::project_store::suggest_document_stem(
+            &doc.title,
+            existing_stem.as_deref(),
+            ts,
+        )
+    }
+
+    /// Active export artwork extension (`"png"`, `"webp"`, or `"svg"`).
+    pub fn active_export_artwork_extension(&self) -> &'static str {
+        match self.export_options.mode {
+            misa_rin_protocol::misarin::ExportModeKind::Vector => "svg",
+            misa_rin_protocol::misarin::ExportModeKind::Bitmap => {
+                match self.export_options.bitmap_format {
+                    misa_rin_protocol::misarin::BitmapExportFormat::Png => "png",
+                    misa_rin_protocol::misarin::BitmapExportFormat::Webp => "webp",
+                }
+            }
+        }
+    }
+
     /// Whether closing or quitting the application should ask the user about unsaved content.
     pub fn should_confirm_exit(&self) -> bool {
         match self.appearance_tuning.exit_confirm_mode {
@@ -21197,8 +21229,14 @@ impl CoreState {
         };
 
         let tools = self.tool_settings();
+        let suggested_stem = self.suggested_document_stem_at(self.active_doc_index);
+        let export_artwork_ext = self.active_export_artwork_extension();
         State {
             document_title: doc.title.clone(),
+            suggested_save_rin_name: format!("{suggested_stem}.rin"),
+            suggested_export_artwork_name: format!("{suggested_stem}.{export_artwork_ext}"),
+            suggested_export_psd_name: format!("{suggested_stem}.psd"),
+            suggested_export_sai2_name: format!("{suggested_stem}.sai2"),
             canvas_width: doc.width as i64,
             canvas_height: doc.height as i64,
             engine_ready: true,

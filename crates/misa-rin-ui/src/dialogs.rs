@@ -1027,7 +1027,7 @@ pub fn export_modal(app: misarin::Client, #[session] draft: StudioDraft) -> impl
                                     id: exp_psd_btn,
                                     label: tr! { "zh-Hans" => "导出 .psd…", "zh-Hant" => "匯出 .psd…", "en" => "Export .psd…", "ja" => ".psd 書き出し…", "ko" => ".psd 내보내기…" },
                                     save: draft.export_psd_path,
-                                    suggested_name: tr! { "zh-Hans" => "artwork.psd", "zh-Hant" => "artwork.psd", "en" => "artwork.psd", "ja" => "artwork.psd", "ko" => "artwork.psd" },
+                                    suggested_name: app.suggested_export_psd_name,
                                     variant: sharp_btn,
                                 ) => app.export_psd(draft.export_psd_path)
                             }
@@ -1051,7 +1051,7 @@ pub fn export_modal(app: misarin::Client, #[session] draft: StudioDraft) -> impl
                                     id: exp_sai2_btn,
                                     label: tr! { "zh-Hans" => "导出 .sai2…", "zh-Hant" => "匯出 .sai2…", "en" => "Export .sai2…", "ja" => ".sai2 書き出し…", "ko" => ".sai2 내보내기…" },
                                     save: draft.export_sai2_path,
-                                    suggested_name: tr! { "zh-Hans" => "artwork.sai2", "zh-Hant" => "artwork.sai2", "en" => "artwork.sai2", "ja" => "artwork.sai2", "ko" => "artwork.sai2" },
+                                    suggested_name: app.suggested_export_sai2_name,
                                     variant: sharp_btn,
                                 ) => app.export_sai2(draft.export_sai2_path)
                             }
@@ -1075,7 +1075,7 @@ pub fn export_modal(app: misarin::Client, #[session] draft: StudioDraft) -> impl
                         label: tr! { "zh-Hans" => "导出文件…", "zh-Hant" => "匯出檔案…", "en" => "Export File…", "ja" => "ファイルを書き出し…", "ko" => "파일 내보내기…" },
                         prominence: prominent,
                         save: draft.export_artwork_path,
-                        suggested_name: tr! { "zh-Hans" => "artwork.png", "zh-Hant" => "artwork.png", "en" => "artwork.png", "ja" => "artwork.png", "ko" => "artwork.png" },
+                        suggested_name: app.suggested_export_artwork_name,
                         variant: sharp_primary,
                     ) => app.export_artwork(draft.export_artwork_path)
                 }

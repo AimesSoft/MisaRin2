@@ -491,7 +491,7 @@ pub fn in_app_menu_bar(
                                 id: iamb_save_as,
                                 label: tr! { "zh-Hans" => "另存为 (.rin)…", "zh-Hant" => "另存新檔 (.rin)…", "en" => "Save As (.rin)…", "ja" => "別名で保存 (.rin)…", "ko" => "다른 이름으로 저장 (.rin)…" },
                                 save: draft.save_project_path,
-                                suggested_name: tr! { "zh-Hans" => "project.rin", "zh-Hant" => "project.rin", "en" => "project.rin", "ja" => "project.rin", "ko" => "project.rin" },
+                                suggested_name: app.suggested_save_rin_name,
                             ) => app.save_project_as(draft.save_project_path)
                             MenuItem(
                                 id: iamb_export,
@@ -507,13 +507,13 @@ pub fn in_app_menu_bar(
                                 id: iamb_export_psd,
                                 label: tr! { "zh-Hans" => "导出 PSD…", "zh-Hant" => "匯出 PSD…", "en" => "Export PSD…", "ja" => "PSD 書き出し…", "ko" => "PSD 내보내기…" },
                                 save: draft.export_psd_path,
-                                suggested_name: tr! { "zh-Hans" => "artwork.psd", "zh-Hant" => "artwork.psd", "en" => "artwork.psd", "ja" => "artwork.psd", "ko" => "artwork.psd" },
+                                suggested_name: app.suggested_export_psd_name,
                             ) => app.export_psd(draft.export_psd_path)
                             MenuItem(
                                 id: iamb_export_sai2,
                                 label: tr! { "zh-Hans" => "导出 SAI2…", "zh-Hant" => "匯出 SAI2…", "en" => "Export SAI2…", "ja" => "SAI2 書き出し…", "ko" => "SAI2 내보내기…" },
                                 save: draft.export_sai2_path,
-                                suggested_name: tr! { "zh-Hans" => "artwork.sai2", "zh-Hant" => "artwork.sai2", "en" => "artwork.sai2", "ja" => "artwork.sai2", "ko" => "artwork.sai2" },
+                                suggested_name: app.suggested_export_sai2_name,
                             ) => app.export_sai2(draft.export_sai2_path)
                             Divider
                             MenuItem(

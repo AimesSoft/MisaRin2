@@ -48,6 +48,35 @@ pub fn display_name(raw: &str) -> String {
     raw.to_string()
 }
 
+/// 从本地路径或可读文件 URL 中提取文件名主干（不含扩展名）。
+/// 对于没有可读文件名的不透明平台句柄（如无 `files::name` 的 `save:` / `content:` URL）返回 `None`。
+pub fn readable_file_stem(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let file_name = if let Some(local) = bern::files::file_path(trimmed) {
+        local.file_name().and_then(|n| n.to_str())?.to_string()
+    } else if let Some(name) = bern::files::name(trimmed) {
+        name
+    } else if let Some(rest) = strip_download_scheme(trimmed) {
+        percent_decode_utf8(rest)
+    } else if !is_url_target(trimmed) {
+        Path::new(trimmed)
+            .file_name()
+            .and_then(|n| n.to_str())?
+            .to_string()
+    } else {
+        return None;
+    };
+    let stem = Path::new(file_name.trim())
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    Some(stem.to_string())
+}
+
 /// 基于 `display_name(raw)` 提取小写扩展名（不含 `.`）。
 pub fn extension_lower(raw: &str) -> String {
     let name = display_name(raw);

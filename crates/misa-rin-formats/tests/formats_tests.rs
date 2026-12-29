@@ -492,6 +492,129 @@ fn project_store_migrates_legacy_ios_root_preserving_timestamps() {
     let _ = fs::remove_dir_all(&base);
 }
 
+#[test]
+fn project_store_structured_rin_naming_and_collision_numbering() {
+    use misa_rin_formats::project_store::{
+        format_timestamp_yyyymmdd_hhmm, is_default_untitled_title, is_legacy_gibberish_rin_stem,
+        sanitize_file_stem, suggest_document_file_name,
+    };
+
+    let root = temp_test_dir("project_store_structured_naming");
+    let store = ProjectStore::new(&root).expect("init ProjectStore");
+
+    // 1. 用户自定义中文标题：保留中文原文，不再加十六进制 ID 前缀，也不再被折成下划线
+    let mut custom1 = ProjectDocument::new_project(CanvasSettings::default(), "角色草稿");
+    let saved1 = store.save_document(&custom1).expect("save custom1");
+    let p1 = PathBuf::from(saved1.path.as_ref().unwrap());
+    assert_eq!(p1.file_name().unwrap().to_string_lossy(), "角色草稿.rin");
+
+    // 2. 同一文档再次以 path=None 自动保存：命中相同 doc.id，原位更新，不会无休止生成 _2/_3
+    custom1.path = None;
+    let saved1_again = store.save_document(&custom1).expect("autosave custom1 again");
+    assert_eq!(
+        PathBuf::from(saved1_again.path.as_ref().unwrap()),
+        p1,
+        "repeated autosave of the same document id should update in place"
+    );
+
+    // 3. 另一个不同 doc.id 但同名画布：自动递增序号 _2、_3
+    let custom2 = ProjectDocument::new_project(CanvasSettings::default(), "角色草稿");
+    let custom3 = ProjectDocument::new_project(CanvasSettings::default(), "角色草稿");
+    let saved2 = store.save_document(&custom2).expect("save custom2");
+    let saved3 = store.save_document(&custom3).expect("save custom3");
+    assert_eq!(
+        PathBuf::from(saved2.path.as_ref().unwrap())
+            .file_name()
+            .unwrap()
+            .to_string_lossy(),
+        "角色草稿_2.rin"
+    );
+    assert_eq!(
+        PathBuf::from(saved3.path.as_ref().unwrap())
+            .file_name()
+            .unwrap()
+            .to_string_lossy(),
+        "角色草稿_3.rin"
+    );
+
+    // 4. 默认未命名画布：紧凑标题 + 本地时间戳 YYYYMMDD_HHMM，重名同样自动递增序号
+    let mut untitled1 = ProjectDocument::new_project(CanvasSettings::default(), "未命名画布 1");
+    untitled1.created_at_micros = 1_798_502_640_000_000;
+    let expected_stamp = format_timestamp_yyyymmdd_hhmm(untitled1.created_at_micros);
+    let saved_u1 = store.save_document(&untitled1).expect("save untitled1");
+    assert_eq!(
+        PathBuf::from(saved_u1.path.as_ref().unwrap())
+            .file_name()
+            .unwrap()
+            .to_string_lossy(),
+        format!("未命名画布1_{expected_stamp}.rin")
+    );
+    let mut untitled2 = ProjectDocument::new_project(CanvasSettings::default(), "未命名画布 1");
+    untitled2.created_at_micros = untitled1.created_at_micros;
+    let saved_u2 = store.save_document(&untitled2).expect("save untitled2");
+    assert_eq!(
+        PathBuf::from(saved_u2.path.as_ref().unwrap())
+            .file_name()
+            .unwrap()
+            .to_string_lossy(),
+        format!("未命名画布1_{expected_stamp}_2.rin")
+    );
+
+    // 5. 非法文件系统字符过滤与旧乱码检测
+    assert_eq!(sanitize_file_stem("角色:草稿/v1?*最终"), "角色_草稿_v1_最终");
+    assert_eq!(sanitize_file_stem("CON"), "CON_file");
+    assert!(is_default_untitled_title("未命名画布 1"));
+    assert!(is_default_untitled_title("Untitled Canvas 2"));
+    assert!(is_default_untitled_title("名称未設定キャンバス 1"));
+    assert!(!is_default_untitled_title("未命名画布 角色设计"));
+
+    assert!(is_legacy_gibberish_rin_stem("648b7c12a9e04-71f3a2c9__1"));
+    assert!(is_legacy_gibberish_rin_stem("648b7c12a9e04-71f3a2c9__"));
+    assert!(is_legacy_gibberish_rin_stem("648b7c12a9e04-71f3a2c9_project"));
+    assert!(!is_legacy_gibberish_rin_stem("未命名画布1_20261229_0804"));
+    assert!(!is_legacy_gibberish_rin_stem("20261229-0804_草稿"));
+
+    // 6. 旧版乱码命名与旧版硬编码 project.rin 在「另存为」与导出时自动重算为规范建议名
+    assert_eq!(
+        suggest_document_file_name(
+            "角色草稿",
+            Some("648b7c12a9e04-71f3a2c9__"),
+            untitled1.created_at_micros,
+            "rin",
+        ),
+        "角色草稿.rin"
+    );
+    assert_eq!(
+        suggest_document_file_name(
+            "未命名画布 1",
+            Some("648b7c12a9e04-71f3a2c9__1"),
+            untitled1.created_at_micros,
+            "rin",
+        ),
+        format!("未命名画布1_{expected_stamp}.rin")
+    );
+    assert_eq!(
+        suggest_document_file_name(
+            "角色草稿",
+            Some("project"),
+            untitled1.created_at_micros,
+            "psd",
+        ),
+        "角色草稿.psd"
+    );
+    assert_eq!(
+        suggest_document_file_name(
+            "未命名画布 1",
+            Some("小樱立绘_v2"),
+            untitled1.created_at_micros,
+            "webp",
+        ),
+        "小樱立绘_v2.webp"
+    );
+
+    let _ = fs::remove_dir_all(&root);
+}
+
 // =========================================================================
 // 3. .sai2 完整导入与导出往返
 // =========================================================================

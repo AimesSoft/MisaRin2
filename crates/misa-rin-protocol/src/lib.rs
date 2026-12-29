@@ -3661,6 +3661,18 @@ pub mod misarin {
         /// Active document display name.
         #[content]
         pub document_title: String,
+        /// Suggested default filename when saving/saving-as a `.rin` project.
+        #[content]
+        pub suggested_save_rin_name: String,
+        /// Suggested default filename when exporting raster/vector artwork (`.png` / `.webp` / `.svg`).
+        #[content]
+        pub suggested_export_artwork_name: String,
+        /// Suggested default filename when exporting a Photoshop `.psd` document.
+        #[content]
+        pub suggested_export_psd_name: String,
+        /// Suggested default filename when exporting a PaintTool SAI2 `.sai2` document.
+        #[content]
+        pub suggested_export_sai2_name: String,
         /// Active canvas width in pixels.
         pub canvas_width: i64,
         /// Active canvas height in pixels.

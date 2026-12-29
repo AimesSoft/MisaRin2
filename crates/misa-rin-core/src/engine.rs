@@ -611,7 +611,10 @@ impl MisaRinEngine {
                 .map_err(|e| CommandError::new("save_failed", e.to_string()))?;
             let target = match core.documents[index].path.as_deref() {
                 Some(p) if p.starts_with("save:") => p.to_string(),
-                _ => file_io::download_target(&core.documents[index].title, "rin"),
+                _ => {
+                    let stem = core.suggested_document_stem_at(index);
+                    file_io::download_target(&stem, "rin")
+                }
             };
             let display = file_io::write_bytes(&target, &bytes)?;
             let doc = &mut core.documents[index];
@@ -9560,6 +9563,11 @@ impl misarin::Commands for MisaRinEngine {
                 let mut project = core.build_project_document_for_save();
                 project.updated_at_micros = now_micros();
                 let target = file_io::normalize_download_ext(&path, "rin");
+                let new_title = file_io::readable_file_stem(&target)
+                    .or_else(|| file_io::readable_file_stem(&path));
+                if let Some(ref title) = new_title {
+                    project.name = title.clone();
+                }
                 if target.starts_with("save:") {
                     project.path = Some(target.clone());
                 }
@@ -9567,6 +9575,9 @@ impl misarin::Commands for MisaRinEngine {
                     .map_err(|e| CommandError::new("save_failed", e.to_string()))?;
                 let display = file_io::write_bytes(&target, &bytes)?;
                 let doc = core.active_doc_mut();
+                if let Some(title) = new_title {
+                    doc.title = title;
+                }
                 if target.starts_with("save:") {
                     doc.path = Some(target);
                 }
@@ -9579,12 +9590,26 @@ impl misarin::Commands for MisaRinEngine {
             {
                 let local_target =
                     bern::files::file_path(&path).unwrap_or_else(|| PathBuf::from(&path));
-                let project = core.build_project_document_for_save();
+                let new_title = file_io::readable_file_stem(&path).or_else(|| {
+                    local_target
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToString::to_string)
+                });
+                let mut project = core.build_project_document_for_save();
+                if let Some(ref title) = new_title {
+                    project.name = title.clone();
+                }
                 let saved = core
                     .project_store
                     .save_document_as(&project, &local_target)
                     .map_err(|e| CommandError::new("save_failed", e.to_string()))?;
                 let doc = core.active_doc_mut();
+                if let Some(title) = new_title {
+                    doc.title = title;
+                }
                 doc.path = saved.path.clone();
                 doc.mark_saved();
                 core.refresh_project_lists();
@@ -9860,7 +9885,8 @@ impl misarin::Commands for MisaRinEngine {
             {
                 let bytes = misa_rin_formats::rin::encode(&project)
                     .map_err(|e| CommandError::new("autosave_failed", e.to_string()))?;
-                let target = file_io::download_target(&format!("{}-backup", project.name), "rin");
+                let stem = core.suggested_document_stem_at(core.active_doc_index);
+                let target = file_io::download_target(&format!("{stem}-backup"), "rin");
                 let display = file_io::write_bytes(&target, &bytes)?;
                 core.status_notice = format!("已下载工程备份: {display}");
                 return Ok(());

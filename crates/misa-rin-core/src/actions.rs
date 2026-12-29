@@ -3493,7 +3493,8 @@ fn save_batch_current_doc(core: &mut CoreState, source_url: Option<&str>) -> Res
     #[cfg(target_family = "wasm")]
     {
         let bytes = rin::encode(&project).map_err(|e| e.to_string())?;
-        let dl = file_io::download_target(&project.name, "rin");
+        let stem = core.suggested_document_stem_at(core.active_doc_index);
+        let dl = file_io::download_target(&stem, "rin");
         file_io::write_bytes(&dl, &bytes).map_err(|e| e.message)?;
         core.active_doc_mut().mark_saved();
         Ok(())

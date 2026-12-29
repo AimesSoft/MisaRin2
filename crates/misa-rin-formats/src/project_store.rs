@@ -394,16 +394,52 @@ impl ProjectStore {
     /// 保存文档到自动保存目录（更新 `path`、`updated_at_micros` 与最近项目索引）。
     pub fn save_document(&self, document: &ProjectDocument) -> Result<ProjectDocument> {
         fs::create_dir_all(&self.autosave_dir)?;
-        let file_name = match document.path.as_deref() {
-            Some(p) => Path::new(p)
-                .file_name()
-                .and_then(|n| n.to_str())
-                .map(ToString::to_string)
-                .unwrap_or_else(|| build_rin_file_name(document)),
-            None => build_rin_file_name(document),
-        };
-        let target_path = self.autosave_dir.join(file_name);
+        let target_path = self.resolve_autosave_target_path(document);
         self.save_document_as(document, &target_path)
+    }
+
+    fn resolve_autosave_target_path(&self, document: &ProjectDocument) -> PathBuf {
+        if let Some(existing_raw) = document.path.as_deref() {
+            let existing = Path::new(existing_raw);
+            if let Some(file_name) = existing.file_name().and_then(|n| n.to_str()) {
+                let candidate = self.autosave_dir.join(file_name);
+                // 若文档本身就位于 `autosaves/` 内，直接原位更新避免产生重复副本。
+                if paths_equivalent(&candidate, existing) {
+                    return candidate;
+                }
+                let raw_stem = Path::new(file_name)
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("");
+                let base_stem = suggest_document_stem(
+                    &document.name,
+                    Some(raw_stem),
+                    effective_doc_timestamp_micros(document),
+                );
+                return self.unique_autosave_path(&document.id, &base_stem);
+            }
+        }
+        let base_stem = build_rin_stem(document);
+        self.unique_autosave_path(&document.id, &base_stem)
+    }
+
+    fn unique_autosave_path(&self, doc_id: &str, base_stem: &str) -> PathBuf {
+        let mut seq: usize = 1;
+        loop {
+            let file_name = if seq == 1 {
+                format!("{base_stem}.rin")
+            } else {
+                format!("{base_stem}_{seq}.rin")
+            };
+            let candidate = self.autosave_dir.join(&file_name);
+            if !candidate.exists() {
+                return candidate;
+            }
+            if existing_rin_belongs_to_doc(&candidate, doc_id) {
+                return candidate;
+            }
+            seq += 1;
+        }
     }
 
     /// 另存文档到指定绝对路径，并更新最近项目索引。
@@ -792,30 +828,255 @@ fn extract_subpath_after_segment(raw: &str, segment: &str) -> Option<PathBuf> {
     }
 }
 
-fn build_rin_file_name(document: &ProjectDocument) -> String {
-    let mut sanitized = String::new();
-    let mut prev_underscore = false;
-    for ch in document.name.chars() {
-        if ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' {
-            if ch == '_' {
-                if !prev_underscore {
-                    sanitized.push('_');
-                    prev_underscore = true;
-                }
-            } else {
-                sanitized.push(ch);
-                prev_underscore = false;
+const MAX_FILE_STEM_CHARS: usize = 80;
+
+const DEFAULT_UNTITLED_PREFIXES: &[&str] = &[
+    "未命名画布",
+    "未命名畫布",
+    "未命名",
+    "untitled canvas",
+    "untitled",
+    "名称未設定キャンバス",
+    "名称未設定",
+    "제목 없는 캔버스",
+    "제목 없음",
+    "剪贴板画布",
+    "剪貼簿畫布",
+    "clipboard canvas",
+    "クリップボードキャンバス",
+    "클립보드 캔버스",
+    "导入图像",
+    "匯入影像",
+    "imported image",
+    "読み込み画像",
+    "가져온 이미지",
+    "psd 项目",
+    "sai2 项目",
+    "svg 图像",
+];
+
+const WINDOWS_RESERVED_STEMS: &[&str] = &[
+    "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8",
+    "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
+];
+
+/// 清理文件名主干（不含扩展名）：保留中/日/韩等 UTF-8 原文字符，仅过滤系统非法字符、控制字符、
+/// 首尾空白与点号，并规避 Windows 保留设备名及过长路径。
+pub fn sanitize_file_stem(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut prev_space = false;
+    let mut prev_replaced_underscore = false;
+
+    for ch in raw.chars() {
+        if ch.is_control() || matches!(ch, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
+            if !prev_replaced_underscore && !out.ends_with('_') {
+                out.push('_');
             }
-        } else if !prev_underscore {
-            sanitized.push('_');
-            prev_underscore = true;
+            prev_replaced_underscore = true;
+            prev_space = false;
+        } else if ch.is_whitespace() {
+            if !prev_space {
+                out.push(' ');
+                prev_space = true;
+            }
+            prev_replaced_underscore = false;
+        } else {
+            out.push(ch);
+            prev_space = false;
+            prev_replaced_underscore = false;
         }
     }
-    let trimmed = sanitized.trim();
-    let name_part = if trimmed.is_empty() {
-        "project"
+
+    let mut trimmed = out.trim().trim_matches('.').trim().to_string();
+    if trimmed.chars().count() > MAX_FILE_STEM_CHARS {
+        trimmed = trimmed
+            .chars()
+            .take(MAX_FILE_STEM_CHARS)
+            .collect::<String>()
+            .trim()
+            .trim_end_matches(['.', '_'])
+            .trim()
+            .to_string();
+    }
+    if trimmed.is_empty() || trimmed.chars().all(|c| c == '_') {
+        return String::new();
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if WINDOWS_RESERVED_STEMS.contains(&lower.as_str()) {
+        trimmed.push_str("_file");
+    }
+    trimmed
+}
+
+/// 去除尾部 `.rin` 扩展名（不区分大小写，UTF-8 安全）。
+fn strip_rin_extension(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    let bytes = trimmed.as_bytes();
+    if bytes.len() > 4 && bytes[bytes.len() - 4..].eq_ignore_ascii_case(b".rin") {
+        &trimmed[..bytes.len() - 4]
     } else {
         trimmed
+    }
+}
+
+/// 判断文档标题是否为系统自动生成的默认未改名标题（覆盖 5 语未命名画布、剪贴板画布与通用导入占位名）。
+pub fn is_default_untitled_title(title: &str) -> bool {
+    let trimmed = title.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("project") {
+        return true;
+    }
+    let lower = trimmed.to_lowercase();
+    for prefix in DEFAULT_UNTITLED_PREFIXES {
+        if let Some(rest) = lower.strip_prefix(prefix) {
+            let tail = rest.trim();
+            if tail.is_empty()
+                || tail
+                    .chars()
+                    .all(|c| c.is_ascii_digit() || matches!(c, ' ' | '_' | '-' | '#'))
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// 判断文件名主干是否为旧版 `build_rin_file_name` 生成的十六进制 ID 乱码名
+/// （形如 `648b7c12a9e04-71f3a2c9__1`、`648b7c12a9e04-71f3a2c9__`、`648b7c12a9e04-71f3a2c9_project`）。
+pub fn is_legacy_gibberish_rin_stem(stem: &str) -> bool {
+    let trimmed = strip_rin_extension(stem).trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let id_part = trimmed.split('_').next().unwrap_or(trimmed);
+    let mut dash_parts = id_part.split('-');
+    let Some(hex_ts) = dash_parts.next() else {
+        return false;
     };
-    format!("{}_{}.rin", document.id, name_part)
+    let Some(hex_mix) = dash_parts.next() else {
+        return false;
+    };
+    if dash_parts.next().is_some() {
+        return false;
+    }
+    (10..=20).contains(&hex_ts.len())
+        && hex_ts.chars().all(|c| c.is_ascii_hexdigit())
+        && (1..=8).contains(&hex_mix.len())
+        && hex_mix.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+/// 紧凑化默认未命名标题中 CJK 文字与末尾序号之间的多余空格（例如 `未命名画布 1` -> `未命名画布1`），
+/// 同时保留英文词间空格（如 `Untitled Canvas 1`）。
+fn compact_default_untitled_stem(sanitized: &str) -> String {
+    let chars: Vec<char> = sanitized.chars().collect();
+    let mut out = String::with_capacity(sanitized.len());
+    for (idx, &ch) in chars.iter().enumerate() {
+        if ch == ' '
+            && idx > 0
+            && idx + 1 < chars.len()
+            && !chars[idx - 1].is_ascii()
+            && chars[idx + 1].is_ascii_digit()
+        {
+            continue;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// 将微秒时间戳格式化为本地时间的 `YYYYMMDD_HHMM`（WASM 端使用 UTC）。
+pub fn format_timestamp_yyyymmdd_hhmm(timestamp_micros: i64) -> String {
+    let utc = if timestamp_micros > 0 {
+        DateTime::<Utc>::from_timestamp_micros(timestamp_micros).unwrap_or_else(Utc::now)
+    } else {
+        Utc::now()
+    };
+    #[cfg(not(target_family = "wasm"))]
+    {
+        utc.with_timezone(&chrono::Local)
+            .format("%Y%m%d_%H%M")
+            .to_string()
+    }
+    #[cfg(target_family = "wasm")]
+    {
+        utc.format("%Y%m%d_%H%M").to_string()
+    }
+}
+
+fn effective_doc_timestamp_micros(document: &ProjectDocument) -> i64 {
+    if document.created_at_micros > 0 {
+        document.created_at_micros
+    } else if document.updated_at_micros > 0 {
+        document.updated_at_micros
+    } else {
+        rin::now_micros()
+    }
+}
+
+/// 计算文档的统一建议文件名主干（不含扩展名）：
+/// 1. 若已有可读路径文件名且不是旧版十六进制乱码或硬编码 `project`，优先沿用该文件名主干；
+/// 2. 否则若用户已自定义文档标题（或源自导入文件），直接保留清理后的原语言标题；
+/// 3. 否则（默认未命名画布 / 空标题 / 旧乱码工程）生成 `{紧凑标题}_{YYYYMMDD_HHMM}`。
+pub fn suggest_document_stem(
+    title: &str,
+    existing_file_stem: Option<&str>,
+    created_at_micros: i64,
+) -> String {
+    if let Some(raw_existing) = existing_file_stem {
+        let stripped = strip_rin_extension(raw_existing);
+        let cleaned = sanitize_file_stem(stripped);
+        if !cleaned.is_empty()
+            && !is_legacy_gibberish_rin_stem(&cleaned)
+            && !cleaned.eq_ignore_ascii_case("project")
+        {
+            return cleaned;
+        }
+    }
+
+    let cleaned_title = sanitize_file_stem(strip_rin_extension(title));
+    if !cleaned_title.is_empty() && !is_default_untitled_title(&cleaned_title) {
+        return cleaned_title;
+    }
+
+    let base = if cleaned_title.is_empty() || cleaned_title.eq_ignore_ascii_case("project") {
+        "MisaRin".to_string()
+    } else {
+        compact_default_untitled_stem(&cleaned_title)
+    };
+    let stamp = format_timestamp_yyyymmdd_hhmm(created_at_micros);
+    format!("{base}_{stamp}")
+}
+
+/// 生成带指定扩展名的文档建议文件名（例如 `角色草稿.rin` / `未命名画布1_20261229_0804.png`）。
+pub fn suggest_document_file_name(
+    title: &str,
+    existing_file_stem: Option<&str>,
+    created_at_micros: i64,
+    ext: &str,
+) -> String {
+    let stem = suggest_document_stem(title, existing_file_stem, created_at_micros);
+    let clean_ext = ext.trim().trim_start_matches('.').to_ascii_lowercase();
+    if clean_ext.is_empty() {
+        stem
+    } else {
+        format!("{stem}.{clean_ext}")
+    }
+}
+
+fn build_rin_stem(document: &ProjectDocument) -> String {
+    suggest_document_stem(
+        &document.name,
+        None,
+        effective_doc_timestamp_micros(document),
+    )
+}
+
+fn existing_rin_belongs_to_doc(path: &Path, doc_id: &str) -> bool {
+    let Ok(bytes) = fs::read(path) else {
+        return false;
+    };
+    let path_str = path.to_string_lossy().into_owned();
+    rin::decode_summary(&bytes, path_str, None)
+        .map(|s| s.id == doc_id)
+        .unwrap_or(false)
 }

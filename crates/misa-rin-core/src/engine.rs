@@ -1062,7 +1062,18 @@ impl misarin::Engine for MisaRinEngine {
                     doc_switched || ViewportFingerprint::capture(&guard) != viewport_before;
             }
 
-            if guard.timelapse.preview_playing && guard.active_dialog == DialogKind::Timelapse {
+            let tl_poll = guard.timelapse.poll_export_job();
+            if tl_poll.changed {
+                changed = true;
+            }
+            if let Some(notice) = tl_poll.notice {
+                guard.status_notice = notice;
+            }
+
+            if guard.timelapse.preview_playing
+                && !guard.timelapse.exporting
+                && guard.active_dialog == DialogKind::Timelapse
+            {
                 let doc_id = guard.active_doc().id.clone();
                 let now_ms = crate::clock::now_monotonic_ms();
                 let core = &mut *guard;
@@ -2116,6 +2127,9 @@ impl misarin::Commands for MisaRinEngine {
 
     fn close_dialog(&mut self) -> Result<(), CommandError> {
         self.with_core(false, |core| {
+            if core.active_dialog == DialogKind::Timelapse && core.timelapse.exporting {
+                return Ok(());
+            }
             if core.active_dialog == DialogKind::Filter && core.active_doc().filter_backup.is_some()
             {
                 core.cancel_active_filter();
@@ -9956,6 +9970,12 @@ impl misarin::Commands for MisaRinEngine {
 
     fn save_before_exit(&mut self) -> Result<(), CommandError> {
         self.with_core(false, |core| {
+            if core.timelapse.exporting {
+                return Err(CommandError::new(
+                    "timelapse_export_in_progress",
+                    "正在导出作画过程视频，请等待导出完成",
+                ));
+            }
             let _ = core.commit_text_session();
             core.flush_preferences_sync();
             let targets: Vec<usize> = match core.appearance_tuning.exit_confirm_mode {
@@ -14513,6 +14533,9 @@ impl misarin::Commands for MisaRinEngine {
 
     fn set_timelapse_recording(&mut self, enabled: bool) -> Result<(), CommandError> {
         self.with_core(false, |core| {
+            if core.timelapse.exporting {
+                return Ok(());
+            }
             core.ensure_active_doc_timelapse();
             let doc_id = core.active_doc().id.clone();
             if let Some(m) = core.timelapse.docs.get_mut(&doc_id) {
@@ -14533,6 +14556,9 @@ impl misarin::Commands for MisaRinEngine {
         resolution: misa_rin_protocol::misarin::TimelapseResolution,
     ) -> Result<(), CommandError> {
         self.with_core(false, |core| {
+            if core.timelapse.exporting {
+                return Ok(());
+            }
             core.ensure_active_doc_timelapse();
             let doc_id = core.active_doc().id.clone();
             if let Some(m) = core.timelapse.docs.get_mut(&doc_id) {
@@ -14545,6 +14571,9 @@ impl misarin::Commands for MisaRinEngine {
 
     fn set_timelapse_embed_in_rin(&mut self, enabled: bool) -> Result<(), CommandError> {
         self.with_core(false, |core| {
+            if core.timelapse.exporting {
+                return Ok(());
+            }
             core.ensure_active_doc_timelapse();
             let doc_id = core.active_doc().id.clone();
             if let Some(m) = core.timelapse.docs.get_mut(&doc_id) {
@@ -14557,6 +14586,9 @@ impl misarin::Commands for MisaRinEngine {
     fn clear_timelapse(&mut self) -> Result<(), CommandError> {
         self.with_core(false, |core| {
             let doc_id = core.active_doc().id.clone();
+            if core.timelapse.exporting {
+                return Ok(());
+            }
             core.timelapse.clear_doc(&doc_id);
             core.status_notice = "已清除当前画布的作画过程录像".to_string();
             Ok(())
@@ -14565,6 +14597,10 @@ impl misarin::Commands for MisaRinEngine {
 
     fn open_timelapse_dialog(&mut self) -> Result<(), CommandError> {
         self.with_core(false, |core| {
+            if core.timelapse.exporting {
+                core.active_dialog = DialogKind::Timelapse;
+                return Ok(());
+            }
             core.ensure_active_doc_timelapse();
             let doc_id = core.active_doc().id.clone();
             core.timelapse.preview_playing = false;
@@ -14583,6 +14619,9 @@ impl misarin::Commands for MisaRinEngine {
         preset: misa_rin_protocol::misarin::TimelapseDurationPreset,
     ) -> Result<(), CommandError> {
         self.with_core(false, |core| {
+            if core.timelapse.exporting {
+                return Ok(());
+            }
             core.timelapse.duration_preset = preset;
             Ok(())
         })
@@ -14593,6 +14632,9 @@ impl misarin::Commands for MisaRinEngine {
         resolution: misa_rin_protocol::misarin::TimelapseResolution,
     ) -> Result<(), CommandError> {
         self.with_core(false, |core| {
+            if core.timelapse.exporting {
+                return Ok(());
+            }
             core.timelapse.export_resolution = resolution;
             let doc_id = core.active_doc().id.clone();
             core.timelapse
@@ -14606,6 +14648,9 @@ impl misarin::Commands for MisaRinEngine {
         ratio: misa_rin_protocol::misarin::TimelapseAspectRatio,
     ) -> Result<(), CommandError> {
         self.with_core(false, |core| {
+            if core.timelapse.exporting {
+                return Ok(());
+            }
             core.timelapse.aspect_ratio = ratio;
             let doc_id = core.active_doc().id.clone();
             core.timelapse
@@ -14616,6 +14661,9 @@ impl misarin::Commands for MisaRinEngine {
 
     fn set_timelapse_filter_undo(&mut self, enabled: bool) -> Result<(), CommandError> {
         self.with_core(false, |core| {
+            if core.timelapse.exporting {
+                return Ok(());
+            }
             core.timelapse.filter_undo = enabled;
             let doc_id = core.active_doc().id.clone();
             core.timelapse
@@ -14635,6 +14683,9 @@ impl misarin::Commands for MisaRinEngine {
             .inner
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
+        if guard.timelapse.exporting {
+            return Ok(());
+        }
         guard.timelapse.layer_hud_position = position;
         guard.timelapse.layer_hud_layout = layout;
         guard.timelapse.layer_hud_scope = scope;
@@ -14660,6 +14711,9 @@ impl misarin::Commands for MisaRinEngine {
             .inner
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
+        if guard.timelapse.exporting {
+            return Ok(());
+        }
         guard.timelapse.action_hud_position = position;
         let doc_id = guard.active_doc().id.clone();
         let core = &mut *guard;
@@ -14675,6 +14729,9 @@ impl misarin::Commands for MisaRinEngine {
             .inner
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
+        if guard.timelapse.exporting {
+            return Ok(());
+        }
         guard.timelapse.preview_playing = false;
         guard.timelapse.preview_progress = if progress.is_finite() {
             progress.clamp(0.0, 1.0)
@@ -14695,6 +14752,9 @@ impl misarin::Commands for MisaRinEngine {
             .inner
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
+        if guard.timelapse.exporting {
+            return Ok(());
+        }
         let doc_id = guard.active_doc().id.clone();
         let core = &mut *guard;
         core.timelapse
@@ -14709,6 +14769,9 @@ impl misarin::Commands for MisaRinEngine {
             .inner
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
+        if guard.timelapse.exporting {
+            return Ok(());
+        }
         guard.timelapse.preview_playing = !guard.timelapse.preview_playing;
         if guard.timelapse.preview_playing {
             guard.timelapse.last_preview_tick_ms = crate::clock::now_monotonic_ms();
@@ -14730,7 +14793,10 @@ impl misarin::Commands for MisaRinEngine {
             .inner
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
-        if !guard.timelapse.preview_playing || guard.active_dialog != DialogKind::Timelapse {
+        if guard.timelapse.exporting
+            || !guard.timelapse.preview_playing
+            || guard.active_dialog != DialogKind::Timelapse
+        {
             let was_playing = guard.timelapse.preview_playing;
             guard.timelapse.preview_playing = false;
             if was_playing {
@@ -14762,6 +14828,9 @@ impl misarin::Commands for MisaRinEngine {
             .inner
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
+        if guard.timelapse.exporting {
+            return Ok(());
+        }
         guard.timelapse.cycle_preview_speed();
         let doc_id = guard.active_doc().id.clone();
         self.state.timelapse = guard.timelapse.to_protocol_state(&doc_id);
@@ -14770,24 +14839,45 @@ impl misarin::Commands for MisaRinEngine {
     }
 
     fn export_timelapse_video(&mut self, path: String) -> Result<(), CommandError> {
-        self.with_core(false, |core| {
-            let doc_id = core.active_doc().id.clone();
-            core.timelapse.preview_playing = false;
-            match core
-                .timelapse
-                .export_video(&doc_id, &path, &mut core.text_engine)
-            {
-                Ok(out_path) => {
-                    let display = file_io::display_name(&out_path);
-                    core.status_notice = format!("已导出作画过程视频: {display}");
-                    Ok(())
+        #[cfg(target_family = "wasm")]
+        {
+            self.with_core(false, |core| {
+                let doc_id = core.active_doc().id.clone();
+                core.timelapse.preview_playing = false;
+                match core
+                    .timelapse
+                    .export_video(&doc_id, &path, &mut core.text_engine)
+                {
+                    Ok(out_path) => {
+                        let display = file_io::display_name(&out_path);
+                        core.timelapse.export_status = format!("已导出 {display}");
+                        core.status_notice = format!("已导出作画过程视频: {display}");
+                        Ok(())
+                    }
+                    Err(err) => {
+                        core.status_notice = err.clone();
+                        Err(CommandError::new("timelapse_export_failed", err))
+                    }
                 }
-                Err(err) => {
-                    core.status_notice = err.clone();
-                    Err(CommandError::new("timelapse_export_failed", err))
-                }
-            }
-        })
+            })
+        }
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let wake = bern::wake::waker();
+            self.with_core(false, |core| {
+                let doc_id = core.active_doc().id.clone();
+                core.timelapse
+                    .start_async_export(
+                        &doc_id,
+                        crate::timelapse::TimelapseExportTarget::File(path),
+                        wake,
+                    )
+                    .map_err(|err| {
+                        core.status_notice = err.clone();
+                        CommandError::new("timelapse_export_failed", err)
+                    })
+            })
+        }
     }
 
     fn export_timelapse_to_photos(&mut self) -> Result<(), CommandError> {
@@ -14799,35 +14889,22 @@ impl misarin::Commands for MisaRinEngine {
             ));
         }
         #[cfg(not(target_family = "wasm"))]
-        self.with_core(false, |core| {
-            let doc_id = core.active_doc().id.clone();
-            core.timelapse.preview_playing = false;
-            let staging_path = core
-                .timelapse
-                .export_video_to_staging_file(&doc_id, &mut core.text_engine)
-                .map_err(|err| {
-                    core.status_notice = err.clone();
-                    CommandError::new("timelapse_export_failed", err)
-                })?;
-            let save_res = bern::platform::save_video(&staging_path);
-            let _ = std::fs::remove_file(&staging_path);
-            if let Err(err) = save_res {
-                let user_err = if err.code == "refused" {
-                    CommandError::new(
-                        "refused",
-                        "未获得相册写入权限，请在系统设置中允许 MisaRin2 添加照片与视频",
+        {
+            let wake = bern::wake::waker();
+            self.with_core(false, |core| {
+                let doc_id = core.active_doc().id.clone();
+                core.timelapse
+                    .start_async_export(
+                        &doc_id,
+                        crate::timelapse::TimelapseExportTarget::Photos,
+                        wake,
                     )
-                } else {
-                    err
-                };
-                core.timelapse.last_error = user_err.message.clone();
-                core.status_notice = user_err.message.clone();
-                return Err(user_err);
-            }
-            core.timelapse.export_status = "已保存作画过程视频到相册".to_string();
-            core.status_notice = "已保存作画过程视频到相册".to_string();
-            Ok(())
-        })
+                    .map_err(|err| {
+                        core.status_notice = err.clone();
+                        CommandError::new("timelapse_export_failed", err)
+                    })
+            })
+        }
     }
 
     fn set_pref_timelapse_auto_record(&mut self, enabled: bool) -> Result<(), CommandError> {
@@ -19340,6 +19417,61 @@ mod platform_service_tests {
             assert_eq!(alpha_at(&core, 80, 80), 255, "Redo 后交叉点横线保持完整");
         }
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn timelapse_export_blocks_modal_close_and_window_exit() {
+        let dir = std::env::temp_dir().join(format!(
+            "misarin_tl_lock_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = fs::create_dir_all(&dir);
+        let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+        {
+            let mut guard = engine.inner.lock().unwrap();
+            guard.appearance_tuning.exit_confirm_mode =
+                misa_rin_formats::preferences::ExitConfirmMode::Never;
+            guard.active_doc_mut().dirty = false;
+            guard.active_dialog = DialogKind::Timelapse;
+            guard.timelapse.exporting = true;
+            guard.timelapse.export_stage =
+                misa_rin_protocol::misarin::TimelapseExportStage::Encoding;
+            guard.timelapse.export_progress = 0.64;
+            guard.timelapse.export_current_frame = 576;
+            guard.timelapse.export_total_frames = 900;
+            assert!(guard.should_confirm_exit());
+            assert!(!guard.exit_confirm_message().is_empty());
+        }
+
+        // 导出中：close_dialog 不得关闭弹窗
+        engine.close_dialog().expect("close_dialog should be no-op");
+        {
+            let guard = engine.inner.lock().unwrap();
+            assert_eq!(guard.active_dialog, DialogKind::Timelapse);
+        }
+
+        // 导出中：save_before_exit 必须拒绝退出
+        let exit_err = engine
+            .save_before_exit()
+            .expect_err("save_before_exit should block exit during export");
+        assert_eq!(exit_err.code, "timelapse_export_in_progress");
+
+        // 导出完成后恢复正常关闭
+        {
+            let mut guard = engine.inner.lock().unwrap();
+            guard.timelapse.exporting = false;
+            guard.timelapse.export_stage = misa_rin_protocol::misarin::TimelapseExportStage::Idle;
+            assert!(!guard.should_confirm_exit());
+        }
+        engine.close_dialog().expect("close_dialog after export");
+        {
+            let guard = engine.inner.lock().unwrap();
+            assert_eq!(guard.active_dialog, DialogKind::None);
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 }

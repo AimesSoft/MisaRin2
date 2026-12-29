@@ -4,7 +4,7 @@
 
 use crate::state::StudioDraft;
 use bern::prelude::*;
-use misa_rin_protocol::misarin::{self, DialogKind, TimelapseLayerHudPosition};
+use misa_rin_protocol::misarin::{self, DialogKind, TimelapseExportStage, TimelapseLayerHudPosition};
 
 /// Two-column timelapse preview & export modal:
 /// - Left: large darkroom preview stage + integrated scrubber & icon-only transport deck + recording controls
@@ -21,6 +21,13 @@ pub fn timelapse_modal(app: misarin::Client, #[session] draft: StudioDraft) -> i
                 ) => app.timelapse_preview_tick()
 
                 Column(gap: 0, width: 960, height: 636) {
+                    // Header + Body: dimmed and locked while video export is in progress
+                    Stack(
+                        width: 960,
+                        enabled: !app.timelapse.exporting,
+                        opacity: if app.timelapse.exporting { 0.44 } else { 1.0 },
+                    ) {
+                        Column(gap: 0, width: 960) {
                     // Header
                     Row(gap: 8, padding_x: 16, padding_y: 12, align: center) {
                         Label(
@@ -263,22 +270,6 @@ pub fn timelapse_modal(app: misarin::Client, #[session] draft: StudioDraft) -> i
                                         ) => app.timelapse_preview_cycle_speed()
                                     }
                                 }
-                            }
-
-                            // Status / Error feedback line (only when non-empty)
-                            if app.timelapse.last_error != "" {
-                                Text(
-                                    content: app.timelapse.last_error,
-                                    style: caption,
-                                    lines: 2,
-                                )
-                            } else if app.timelapse.export_status != "" {
-                                Text(
-                                    content: app.timelapse.export_status,
-                                    style: caption,
-                                    emphasis: secondary,
-                                    lines: 2,
-                                )
                             }
 
                             Spacer
@@ -559,59 +550,188 @@ pub fn timelapse_modal(app: misarin::Client, #[session] draft: StudioDraft) -> i
                             }
                         }
                     }
-
-                    Divider
-
-                    // Footer
-                    Row(gap: 8, padding_x: 16, padding_y: 10, align: center) {
-                        Spacer
-                        Button(
-                            id: tl_close,
-                            label: tr! {
-                                "zh-Hans" => "关闭",
-                                "zh-Hant" => "關閉",
-                                "en" => "Close",
-                                "ja" => "閉じる",
-                                "ko" => "닫기"
-                            },
-                            role: cancel,
-                            variant: sharp_btn,
-                        ) => app.close_dialog()
-                        if app.features.photos_export {
-                            Button(
-                                id: tl_export_photos,
-                                label: tr! {
-                                    "zh-Hans" => "保存到相册",
-                                    "zh-Hant" => "儲存至相簿",
-                                    "en" => "Save to Photos",
-                                    "ja" => "写真に保存",
-                                    "ko" => "사진에 저장"
-                                },
-                                variant: sharp_btn,
-                                enabled: app.timelapse.filtered_frames > 0 && !app.timelapse.exporting,
-                            ) => app.export_timelapse_to_photos()
                         }
-                        Button(
-                            id: tl_export_mp4,
-                            label: tr! {
-                                "zh-Hans" => "导出视频 (.mp4)…",
-                                "zh-Hant" => "匯出影片 (.mp4)…",
-                                "en" => "Export Video (.mp4)…",
-                                "ja" => "動画を書き出し (.mp4)…",
-                                "ko" => "비디오 내보내기 (.mp4)…"
-                            },
-                            prominence: prominent,
-                            save: draft.export_timelapse_path,
-                            suggested_name: tr! {
-                                "zh-Hans" => "timelapse.mp4",
-                                "zh-Hant" => "timelapse.mp4",
-                                "en" => "timelapse.mp4",
-                                "ja" => "timelapse.mp4",
-                                "ko" => "timelapse.mp4"
-                            },
-                            variant: sharp_primary,
-                            enabled: app.timelapse.filtered_frames > 0 && !app.timelapse.exporting,
-                        ) => app.export_timelapse_video(draft.export_timelapse_path)
+                    }
+
+                    // Footer: inline razor progress rail + phase/frames/percent during export;
+                    // standard Close & Export buttons when idle.
+                    if app.timelapse.exporting {
+                        Stack(width: 960, height: 3) {
+                            Positioned(x: 0, y: 0, width: 960, height: 3) {
+                                Stack(variant: tl_export_rail_track, width: 960, height: 3) {}
+                            }
+                            if app.timelapse.export_rail_width > 0.0 {
+                                Positioned(
+                                    x: 0,
+                                    y: 0,
+                                    width: app.timelapse.export_rail_width,
+                                    height: 3,
+                                ) {
+                                    Stack(
+                                        variant: tl_export_rail_fill,
+                                        width: app.timelapse.export_rail_width,
+                                        height: 3,
+                                    ) {}
+                                }
+                            }
+                        }
+                        Stack(variant: tl_export_footer, width: 960, height: 47) {
+                            Row(gap: 12, padding_x: 16, width: 960, height: 47, align: center) {
+                                if app.timelapse.export_stage == TimelapseExportStage::Preparing {
+                                    Text(
+                                        content: tr! {
+                                            "zh-Hans" => "读取帧流",
+                                            "zh-Hant" => "讀取影格串流",
+                                            "en" => "Preparing frames",
+                                            "ja" => "フレーム読み込み中",
+                                            "ko" => "프레임 읽는 중"
+                                        },
+                                        style: callout,
+                                        lines: 1,
+                                    )
+                                } else if app.timelapse.export_stage == TimelapseExportStage::Muxing
+                                {
+                                    Text(
+                                        content: tr! {
+                                            "zh-Hans" => "封装 MP4",
+                                            "zh-Hant" => "封裝 MP4",
+                                            "en" => "Finalizing MP4",
+                                            "ja" => "MP4 を書き出し中",
+                                            "ko" => "MP4 마무리 중"
+                                        },
+                                        style: callout,
+                                        lines: 1,
+                                    )
+                                } else if app.timelapse.export_stage
+                                    == TimelapseExportStage::SavingPhotos
+                                {
+                                    Text(
+                                        content: tr! {
+                                            "zh-Hans" => "保存到相册",
+                                            "zh-Hant" => "儲存至相簿",
+                                            "en" => "Saving to Photos",
+                                            "ja" => "写真に保存中",
+                                            "ko" => "사진에 저장 중"
+                                        },
+                                        style: callout,
+                                        lines: 1,
+                                    )
+                                } else {
+                                    Text(
+                                        content: tr! {
+                                            "zh-Hans" => "编码视频",
+                                            "zh-Hant" => "編碼影片",
+                                            "en" => "Encoding video",
+                                            "ja" => "動画をエンコード中",
+                                            "ko" => "비디오 인코딩 중"
+                                        },
+                                        style: callout,
+                                        lines: 1,
+                                    )
+                                }
+
+                                if app.timelapse.export_total_frames > 0 {
+                                    Text(
+                                        content: tr! {
+                                            "zh-Hans" => "{cur} / {tot} 帧",
+                                            "zh-Hant" => "{cur} / {tot} 幀",
+                                            "en" => "{cur} / {tot} frames",
+                                            "ja" => "{cur} / {tot} 枚",
+                                            "ko" => "{cur} / {tot} 프레임";
+                                            cur: app.timelapse.export_current_frame,
+                                            tot: app.timelapse.export_total_frames
+                                        },
+                                        style: code,
+                                        emphasis: secondary,
+                                        lines: 1,
+                                    )
+                                }
+
+                                Spacer
+
+                                Text(
+                                    content: tr! {
+                                        "zh-Hans" => "{p}%",
+                                        "zh-Hant" => "{p}%",
+                                        "en" => "{p}%",
+                                        "ja" => "{p}%",
+                                        "ko" => "{p}%";
+                                        p: app.timelapse.export_percent
+                                    },
+                                    style: code,
+                                    bold: true,
+                                    lines: 1,
+                                )
+                            }
+                        }
+                    } else {
+                        Divider
+
+                        // Footer
+                        Row(gap: 8, padding_x: 16, padding_y: 10, align: center) {
+                            if app.timelapse.last_error != "" {
+                                Text(
+                                    content: app.timelapse.last_error,
+                                    style: caption,
+                                    lines: 1,
+                                )
+                            } else if app.timelapse.export_status != "" {
+                                Text(
+                                    content: app.timelapse.export_status,
+                                    style: caption,
+                                    emphasis: secondary,
+                                    lines: 1,
+                                )
+                            }
+                            Spacer
+                            Button(
+                                id: tl_close,
+                                label: tr! {
+                                    "zh-Hans" => "关闭",
+                                    "zh-Hant" => "關閉",
+                                    "en" => "Close",
+                                    "ja" => "閉じる",
+                                    "ko" => "닫기"
+                                },
+                                role: cancel,
+                                variant: sharp_btn,
+                            ) => app.close_dialog()
+                            if app.features.photos_export {
+                                Button(
+                                    id: tl_export_photos,
+                                    label: tr! {
+                                        "zh-Hans" => "保存到相册",
+                                        "zh-Hant" => "儲存至相簿",
+                                        "en" => "Save to Photos",
+                                        "ja" => "写真に保存",
+                                        "ko" => "사진에 저장"
+                                    },
+                                    variant: sharp_btn,
+                                    enabled: app.timelapse.filtered_frames > 0,
+                                ) => app.export_timelapse_to_photos()
+                            }
+                            Button(
+                                id: tl_export_mp4,
+                                label: tr! {
+                                    "zh-Hans" => "导出视频 (.mp4)…",
+                                    "zh-Hant" => "匯出影片 (.mp4)…",
+                                    "en" => "Export Video (.mp4)…",
+                                    "ja" => "動画を書き出し (.mp4)…",
+                                    "ko" => "비디오 내보내기 (.mp4)…"
+                                },
+                                prominence: prominent,
+                                save: draft.export_timelapse_path,
+                                suggested_name: tr! {
+                                    "zh-Hans" => "timelapse.mp4",
+                                    "zh-Hant" => "timelapse.mp4",
+                                    "en" => "timelapse.mp4",
+                                    "ja" => "timelapse.mp4",
+                                    "ko" => "timelapse.mp4"
+                                },
+                                variant: sharp_primary,
+                                enabled: app.timelapse.filtered_frames > 0,
+                            ) => app.export_timelapse_video(draft.export_timelapse_path)
+                        }
                     }
                 }
             }

@@ -227,6 +227,18 @@ style! {
         border: control.border,
         corner: 2,
     }
+    Stack.tl_export_footer {
+        background: surface.panel,
+        corner: 0,
+    }
+    Stack.tl_export_rail_track {
+        background: surface.canvas,
+        corner: 0,
+    }
+    Stack.tl_export_rail_fill {
+        background: accent,
+        corner: 0,
+    }
     IconButton.tl_play_btn {
         background: accent,
         foreground: on_accent,

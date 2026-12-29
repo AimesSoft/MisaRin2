@@ -914,6 +914,21 @@ pub mod misarin {
         K2,
     }
 
+    /// Current phase of an in-flight timelapse video export.
+    #[value]
+    pub enum TimelapseExportStage {
+        #[label(tr! { "zh-Hans" => "", "zh-Hant" => "", "en" => "", "ja" => "", "ko" => "" })]
+        Idle,
+        #[label(tr! { "zh-Hans" => "读取帧流", "zh-Hant" => "讀取影格串流", "en" => "Preparing frames", "ja" => "フレーム読み込み中", "ko" => "프레임 읽는 중" })]
+        Preparing,
+        #[label(tr! { "zh-Hans" => "编码视频", "zh-Hant" => "編碼影片", "en" => "Encoding video", "ja" => "動画をエンコード中", "ko" => "비디오 인코딩 중" })]
+        Encoding,
+        #[label(tr! { "zh-Hans" => "封装 MP4", "zh-Hant" => "封裝 MP4", "en" => "Finalizing MP4", "ja" => "MP4 を書き出し中", "ko" => "MP4 마무리 중" })]
+        Muxing,
+        #[label(tr! { "zh-Hans" => "保存到相册", "zh-Hant" => "儲存至相簿", "en" => "Saving to Photos", "ja" => "写真に保存中", "ko" => "사진에 저장 중" })]
+        SavingPhotos,
+    }
+
     /// Target duration preset when exporting timelapse video.
     #[value]
     pub enum TimelapseDurationPreset {
@@ -3256,7 +3271,12 @@ pub mod misarin {
         pub preview_url: MediaSource,
         pub preview_revision: i64,
         pub exporting: bool,
+        pub export_stage: TimelapseExportStage,
         pub export_progress: f64,
+        pub export_rail_width: f64,
+        pub export_current_frame: i64,
+        pub export_total_frames: i64,
+        pub export_percent: i64,
         #[content]
         pub export_status: String,
         #[content]

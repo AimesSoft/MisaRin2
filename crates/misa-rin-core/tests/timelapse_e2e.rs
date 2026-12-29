@@ -732,7 +732,8 @@ fn timelapse_real_macos_videotoolbox_mp4_export() {
 
     engine
         .export_timelapse_video(mp4_path.to_string_lossy().into_owned())
-        .expect("macOS AVAssetWriter + VideoToolbox H.264 MP4 export should succeed");
+        .expect("macOS AVAssetWriter + VideoToolbox H.264 MP4 export should start");
+    wait_for_timelapse_export(&mut engine);
 
     let bytes = fs::read(&mp4_path).expect("exported mp4 must exist on disk");
     assert!(
@@ -787,7 +788,8 @@ fn timelapse_export_overwrites_existing_placeholder_in_place_without_leaving_sta
 
     engine
         .export_timelapse_video(mp4_path.to_string_lossy().into_owned())
-        .expect("staged VideoToolbox export + in-place overwrite should succeed");
+        .expect("staged VideoToolbox export + in-place overwrite should start");
+    wait_for_timelapse_export(&mut engine);
 
     let meta_after = fs::metadata(&mp4_path).expect("exported mp4 must still exist");
     assert_eq!(
@@ -1233,9 +1235,38 @@ fn generate_demo_timelapse_mp4() {
     engine
         .export_timelapse_video(out_path.clone())
         .expect("demo MP4 export failed");
+    wait_for_timelapse_export(&mut engine);
 
     let meta = fs::metadata(&out_path).expect("demo MP4 missing");
     println!("DEMO_MP4 path={} bytes={}", out_path, meta.len());
 
     let _ = fs::remove_dir_all(&dir);
+}
+
+fn wait_for_timelapse_export(engine: &mut MisaRinEngine) {
+    assert!(
+        engine.state().timelapse.exporting,
+        "export_timelapse_video should enter async exporting state immediately"
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while engine.state().timelapse.exporting {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "async timelapse export timed out"
+        );
+        engine.wake();
+        let tl = &engine.state().timelapse;
+        assert!(
+            tl.export_rail_width >= 0.0 && tl.export_rail_width <= 960.0,
+            "export_rail_width out of bounds: {}",
+            tl.export_rail_width
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let tl = &engine.state().timelapse;
+    assert!(
+        tl.last_error.is_empty(),
+        "async timelapse export failed: {}",
+        tl.last_error
+    );
 }

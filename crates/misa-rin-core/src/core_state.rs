@@ -4432,8 +4432,12 @@ impl CoreState {
         }
     }
 
-    /// Whether closing or quitting the application should ask the user about unsaved content.
+    /// Whether closing or quitting the application should ask the user about unsaved content
+    /// or block accidental exit while a timelapse video export is in progress.
     pub fn should_confirm_exit(&self) -> bool {
+        if self.timelapse.exporting {
+            return true;
+        }
         match self.appearance_tuning.exit_confirm_mode {
             PrefExitConfirmMode::Never => false,
             PrefExitConfirmMode::CurrentCanvas => self.active_doc().dirty,
@@ -4444,6 +4448,20 @@ impl CoreState {
     /// Localized heading displayed by the native close/quit confirmation dialog.
     pub fn exit_confirm_message(&self) -> String {
         let locale = self.effective_locale_tag();
+        if self.timelapse.exporting {
+            return match locale {
+                "zh-Hant" => "正在匯出作畫過程影片，請等待匯出完成後再關閉視窗。".to_string(),
+                "en" => {
+                    "Timelapse video export is in progress. Wait for it to finish before closing."
+                        .to_string()
+                }
+                "ja" => "タイムラプス動画を書き出し中です。完了してからウィンドウを閉じてください。"
+                    .to_string(),
+                "ko" => "타임랩스 비디오를 내보내는 중입니다. 완료된 후 창을 닫아 주세요."
+                    .to_string(),
+                _ => "正在导出作画过程视频，请等待导出完成后再关闭窗口。".to_string(),
+            };
+        }
         let (dirty_count, single_title) = match self.appearance_tuning.exit_confirm_mode {
             PrefExitConfirmMode::Never => (0, self.active_doc().title.as_str()),
             PrefExitConfirmMode::CurrentCanvas => {

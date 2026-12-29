@@ -19,6 +19,10 @@ use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 #[cfg(not(target_family = "wasm"))]
 use std::sync::atomic::{AtomicU64, Ordering};
+#[cfg(not(target_family = "wasm"))]
+use std::sync::{Arc, Mutex};
+#[cfg(not(target_family = "wasm"))]
+use std::time::{Duration, Instant};
 
 use bern::media::MediaSource;
 use misa_rin_creative::text_engine::TextEngine;
@@ -33,8 +37,8 @@ use misa_rin_formats::timelapse::{
 };
 use misa_rin_protocol::misarin::{
     TimelapseActionHudPosition, TimelapseAspectRatio, TimelapseDurationPreset,
-    TimelapseLayerHudLayout, TimelapseLayerHudPosition, TimelapseLayerHudScope,
-    TimelapseResolution, TimelapseState,
+    TimelapseExportStage, TimelapseLayerHudLayout, TimelapseLayerHudPosition,
+    TimelapseLayerHudScope, TimelapseResolution, TimelapseState,
 };
 
 use crate::document::LiveDocument;
@@ -49,6 +53,7 @@ use self::hud::{
 const KEYFRAME_INTERVAL: u32 = 60;
 const MAX_TIMELAPSE_FRAMES: usize = 4800;
 const EXPORT_FPS: u32 = 30;
+const EXPORT_MODAL_WIDTH_PX: f64 = 960.0;
 const MINI_THUMB_SIZE: u16 = 32;
 const PREVIEW_MAX_EDGE: u32 = 720;
 const MAX_CACHED_KEYFRAMES: usize = 6;
@@ -386,13 +391,47 @@ pub struct TimelapseRuntime {
     pub preview_url: MediaSource,
     pub preview_revision: i64,
     pub exporting: bool,
+    pub export_stage: TimelapseExportStage,
     pub export_progress: f64,
+    pub export_current_frame: i64,
+    pub export_total_frames: i64,
     pub export_status: String,
     pub last_error: String,
     /// 记录最后一次预览帧时间戳用于定时步进播放。
     pub last_preview_tick_ms: f64,
     /// 实时预览会话缓存（弹窗关闭时释放）。
     preview_cache: Option<PreviewSessionCache>,
+    /// 原生端后台视频导出任务句柄（在独立工作线程编码并节流唤醒 UI）。
+    #[cfg(not(target_family = "wasm"))]
+    active_export: Option<Arc<Mutex<ExportJobShared>>>,
+}
+
+#[derive(Clone, Debug)]
+pub enum TimelapseExportTarget {
+    File(String),
+    #[cfg(not(target_family = "wasm"))]
+    Photos,
+}
+
+#[derive(Default)]
+pub struct TimelapseExportPoll {
+    pub changed: bool,
+    pub notice: Option<String>,
+}
+
+#[cfg(not(target_family = "wasm"))]
+struct ExportJobDone {
+    export_status: String,
+    status_notice: String,
+}
+
+#[cfg(not(target_family = "wasm"))]
+struct ExportJobShared {
+    stage: TimelapseExportStage,
+    current_frame: u32,
+    total_frames: u32,
+    progress: f64,
+    finished: Option<Result<ExportJobDone, String>>,
 }
 
 impl TimelapseRuntime {
@@ -422,11 +461,16 @@ impl TimelapseRuntime {
             preview_url: MediaSource::new(""),
             preview_revision: 0,
             exporting: false,
+            export_stage: TimelapseExportStage::Idle,
             export_progress: 0.0,
+            export_current_frame: 0,
+            export_total_frames: 0,
             export_status: String::new(),
             last_error: String::new(),
             last_preview_tick_ms: 0.0,
             preview_cache: None,
+            #[cfg(not(target_family = "wasm"))]
+            active_export: None,
         }
     }
 
@@ -1536,147 +1580,294 @@ impl TimelapseRuntime {
         let Some((f_bytes, m_bytes)) = self.read_raw_streams(doc_id) else {
             return Err("当前画布暂无可导出的作画过程录像".to_string());
         };
-        let (hdr, entries) =
-            scan_frame_stream(&f_bytes).map_err(|e| format!("读取过程录像流失败: {e}"))?;
-        if entries.is_empty() {
-            return Err("过程录像帧数为空".to_string());
-        }
-        let active_indices = filter_active_frame_indices(&entries, self.filter_undo);
-        if active_indices.is_empty() {
-            return Err("过滤撤回后无可导出帧".to_string());
-        }
-
-        let target_frame_indices =
-            select_output_frame_schedule(&active_indices, &self.duration_preset);
         let config = self.render_config();
-        let (out_w, out_h) = compute_output_dimensions(
-            hdr.frame_width,
-            hdr.frame_height,
-            config.export_resolution.clone(),
-            config.aspect_ratio.clone(),
-            None,
-        );
-
-        #[cfg(not(target_family = "wasm"))]
-        if let Some(parent) = write_path.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            std::fs::create_dir_all(parent).map_err(|e| format!("无法创建视频输出目录: {e}"))?;
-        }
+        let duration_preset = self.duration_preset.clone();
+        let filter_undo = self.filter_undo;
 
         self.exporting = true;
+        self.export_stage = TimelapseExportStage::Preparing;
         self.export_progress = 0.0;
-        self.export_status = "正在编码作画过程视频…".to_string();
+        self.export_current_frame = 0;
+        self.export_total_frames = 0;
+        self.export_status.clear();
         self.last_error.clear();
 
-        let mut writer = match PlatformMp4Writer::create(write_path, out_w, out_h, EXPORT_FPS) {
-            Ok(w) => w,
-            Err(err) => {
-                self.exporting = false;
-                self.last_error = err.clone();
-                return Err(err);
-            }
-        };
-
-        let meta_entries = parse_meta_jsonl(&m_bytes);
-        let mut meta_map: HashMap<u32, Vec<&TimelapseMetaEntry>> = HashMap::new();
-        for m in &meta_entries {
-            meta_map.entry(m.frame_index).or_default().push(m);
-        }
-
-        // 增量顺序解码器状态（线性一遍扫完，绝不每帧从头回溯！）
-        let px_len = (hdr.frame_width as usize) * (hdr.frame_height as usize) * 4;
-        let mut decoded_rgba = vec![0u8; px_len];
-        let mut decoded_cursor: Option<usize> = None;
-        let mut hud_state = TimelapseHudFrameState::default();
-        let mut meta_cursor_active_pos: usize = 0;
-        let mut text_cache = HudTextCache::default();
-
-        let total_out = target_frame_indices.len().max(1);
-        for (out_idx, &active_pos) in target_frame_indices.iter().enumerate() {
-            let entry_idx = active_indices[active_pos];
-            // 推进源像素帧
-            if decoded_cursor != Some(entry_idx) {
-                let need_full_seek = match decoded_cursor {
-                    Some(prev)
-                        if entry_idx > prev && entry_idx - prev <= KEYFRAME_INTERVAL as usize =>
-                    {
-                        false
-                    }
-                    _ => true,
-                };
-                if need_full_seek {
-                    decoded_rgba = reconstruct_frame_rgba(&f_bytes, &hdr, &entries, entry_idx)
-                        .map_err(|e| {
-                            self.exporting = false;
-                            let msg = format!("解码过程帧失败: {e}");
-                            self.last_error = msg.clone();
-                            msg
-                        })?;
-                } else {
-                    let prev = decoded_cursor.unwrap();
-                    for step in (prev + 1)..=entry_idx {
-                        let e = &entries[step];
-                        let s = e.payload_offset as usize;
-                        let end = s + e.payload_len as usize;
-                        decode_frame_into(
-                            e.encoding,
-                            &f_bytes[s..end],
-                            hdr.frame_width,
-                            hdr.frame_height,
-                            &mut decoded_rgba,
-                        )
-                        .map_err(|e| {
-                            self.exporting = false;
-                            let msg = format!("增量解码过程帧失败: {e}");
-                            self.last_error = msg.clone();
-                            msg
-                        })?;
-                    }
-                }
-                decoded_cursor = Some(entry_idx);
-            }
-
-            // 推进 HUD 元数据状态到 active_pos
-            while meta_cursor_active_pos <= active_pos {
-                let fidx = entries[active_indices[meta_cursor_active_pos]].frame_index;
-                apply_meta_for_frame(&mut hud_state, fidx, &meta_map);
-                meta_cursor_active_pos += 1;
-            }
-
-            let out_rgba = compose_timelapse_output_frame(
-                &decoded_rgba,
-                hdr.frame_width,
-                hdr.frame_height,
-                out_w,
-                out_h,
-                &config,
-                &hud_state,
-                text_engine,
-                &mut text_cache,
-            );
-            if let Err(err) = writer.push_rgba_frame(&out_rgba) {
-                self.exporting = false;
-                self.last_error = err.clone();
-                drop(writer);
-                #[cfg(not(target_family = "wasm"))]
-                let _ = std::fs::remove_file(write_path);
-                return Err(err);
-            }
-            self.export_progress = (out_idx + 1) as f64 / total_out as f64;
-        }
-
-        if let Err(err) = writer.finish() {
-            self.exporting = false;
-            self.last_error = err.clone();
-            #[cfg(not(target_family = "wasm"))]
-            let _ = std::fs::remove_file(write_path);
-            return Err(err);
-        }
+        let result = encode_streams_to_mp4(
+            &f_bytes,
+            &m_bytes,
+            write_path,
+            &config,
+            &duration_preset,
+            filter_undo,
+            text_engine,
+            |stage, cur, total, progress| {
+                self.export_stage = stage;
+                self.export_current_frame = cur as i64;
+                self.export_total_frames = total as i64;
+                self.export_progress = progress;
+            },
+        );
 
         self.exporting = false;
-        self.export_progress = 1.0;
+        self.export_stage = TimelapseExportStage::Idle;
+        match result {
+            Ok(_) => {
+                self.export_progress = 1.0;
+                Ok(())
+            }
+            Err(err) => {
+                self.export_progress = 0.0;
+                self.last_error = err.clone();
+                Err(err)
+            }
+        }
+    }
+
+    /// 原生端在独立后台工作线程中启动作画过程视频导出，逐帧节流更新进度并通过 `waker` 唤醒 UI 刷新。
+    #[cfg(not(target_family = "wasm"))]
+    pub fn start_async_export(
+        &mut self,
+        doc_id: &str,
+        target: TimelapseExportTarget,
+        wake: Option<bern::wake::Waker>,
+    ) -> Result<(), String> {
+        if self.exporting || self.active_export.is_some() {
+            return Err("正在导出作画过程视频，请等待完成".to_string());
+        }
+        if self
+            .active_buf
+            .as_ref()
+            .is_some_and(|buf| buf.doc_id == doc_id)
+            && let Some(writer) = &self.recorder
+        {
+            let _ = writer.wait();
+        }
+        let doc_dir = self.doc_dir(doc_id);
+        let frames_path = self.frames_path(doc_id);
+        let meta_path = self.meta_path(doc_id);
+        let staging_path = self.make_staging_mp4_path(doc_id)?;
+        let config = self.render_config();
+        let duration_preset = self.duration_preset.clone();
+        let filter_undo = self.filter_undo;
+
+        self.preview_playing = false;
+        self.exporting = true;
+        self.export_stage = TimelapseExportStage::Preparing;
+        self.export_progress = 0.02;
+        self.export_current_frame = 0;
+        self.export_total_frames = 0;
+        self.export_status.clear();
+        self.last_error.clear();
+
+        let shared = Arc::new(Mutex::new(ExportJobShared {
+            stage: TimelapseExportStage::Preparing,
+            current_frame: 0,
+            total_frames: 0,
+            progress: 0.02,
+            finished: None,
+        }));
+        self.active_export = Some(Arc::clone(&shared));
+
+        let worker_shared = Arc::clone(&shared);
+        let spawn_res = std::thread::Builder::new()
+            .name("misarin-timelapse-export".to_string())
+            .spawn(move || {
+                let notify_ui = || {
+                    if let Some(ref w) = wake {
+                        w.wake();
+                    }
+                    crate::native_bridge::wake_ui();
+                };
+
+                let mut last_notify = Instant::now() - Duration::from_secs(1);
+                let mut last_stage = TimelapseExportStage::Preparing;
+
+                let run = || -> Result<ExportJobDone, String> {
+                    compact::recover(&doc_dir)
+                        .map_err(|e| format!("读取过程录像流失败: {e}"))?;
+                    let f_bytes = match std::fs::read(&frames_path) {
+                        Ok(bytes) => bytes,
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+                        Err(e) => return Err(format!("读取过程录像流失败: {e}")),
+                    };
+                    if f_bytes.is_empty() {
+                        return Err("当前画布暂无可导出的作画过程录像".to_string());
+                    }
+                    let m_bytes = match std::fs::read(&meta_path) {
+                        Ok(bytes) => bytes,
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+                        Err(e) => return Err(format!("读取过程元数据流失败: {e}")),
+                    };
+
+                    let mut text_engine = TextEngine::new_with_system_fonts();
+                    let encode_res = encode_streams_to_mp4(
+                        &f_bytes,
+                        &m_bytes,
+                        &staging_path,
+                        &config,
+                        &duration_preset,
+                        filter_undo,
+                        &mut text_engine,
+                        |stage, cur, total, progress| {
+                            let stage_changed = stage != last_stage;
+                            let should_flush = stage_changed
+                                || cur == total
+                                || last_notify.elapsed() >= Duration::from_millis(33);
+                            if should_flush {
+                                last_stage = stage.clone();
+                                last_notify = Instant::now();
+                                let mut s = worker_shared
+                                    .lock()
+                                    .unwrap_or_else(|poison| poison.into_inner());
+                                s.stage = stage;
+                                s.current_frame = cur;
+                                s.total_frames = total;
+                                s.progress = progress;
+                                drop(s);
+                                notify_ui();
+                            }
+                        },
+                    );
+                    if let Err(err) = encode_res {
+                        let _ = std::fs::remove_file(&staging_path);
+                        return Err(err);
+                    }
+
+                    match target {
+                        TimelapseExportTarget::File(raw_target_path) => {
+                            let normalized_target = if cfg!(target_os = "ios") {
+                                file_io::normalize_download_ext(&raw_target_path, "mp4")
+                            } else {
+                                file_io::normalize_export_path_ext(&raw_target_path, "mp4")
+                            };
+                            let deliver_res = if file_io::is_url_target(&normalized_target) {
+                                std::fs::read(&staging_path)
+                                    .map_err(|e| format!("读取临时 MP4 失败: {e}"))
+                                    .and_then(|mp4_bytes| {
+                                        file_io::write_bytes(&normalized_target, &mp4_bytes)
+                                            .map(|_| ())
+                                            .map_err(|e| format!("写入导出视频目标失败: {e}"))
+                                    })
+                            } else {
+                                copy_file_in_place(&staging_path, Path::new(&normalized_target))
+                            };
+                            let _ = std::fs::remove_file(&staging_path);
+                            deliver_res?;
+                            let display = file_io::display_name(&normalized_target);
+                            Ok(ExportJobDone {
+                                export_status: format!("已导出 {display}"),
+                                status_notice: format!("已导出作画过程视频: {display}"),
+                            })
+                        }
+                        TimelapseExportTarget::Photos => {
+                            {
+                                let mut s = worker_shared
+                                    .lock()
+                                    .unwrap_or_else(|poison| poison.into_inner());
+                                s.stage = TimelapseExportStage::SavingPhotos;
+                                s.progress = 0.98;
+                            }
+                            notify_ui();
+                            let save_res = bern::platform::save_video(&staging_path);
+                            let _ = std::fs::remove_file(&staging_path);
+                            if let Err(err) = save_res {
+                                if err.code == "refused" {
+                                    return Err(
+                                        "未获得相册写入权限，请在系统设置中允许 MisaRin2 添加照片与视频"
+                                            .to_string(),
+                                    );
+                                }
+                                return Err(err.message);
+                            }
+                            Ok(ExportJobDone {
+                                export_status: "已保存到相册".to_string(),
+                                status_notice: "已保存作画过程视频到相册".to_string(),
+                            })
+                        }
+                    }
+                };
+
+                let outcome = run();
+                {
+                    let mut s = worker_shared
+                        .lock()
+                        .unwrap_or_else(|poison| poison.into_inner());
+                    s.finished = Some(outcome);
+                }
+                notify_ui();
+            });
+
+        if let Err(err) = spawn_res {
+            self.active_export = None;
+            self.exporting = false;
+            self.export_stage = TimelapseExportStage::Idle;
+            self.export_progress = 0.0;
+            let msg = format!("无法启动视频导出线程: {err}");
+            self.last_error = msg.clone();
+            return Err(msg);
+        }
         Ok(())
+    }
+
+    /// 在主引擎 `wake()` 周期内同步后台视频导出进度与终态。
+    pub fn poll_export_job(&mut self) -> TimelapseExportPoll {
+        #[cfg(target_family = "wasm")]
+        {
+            TimelapseExportPoll::default()
+        }
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let Some(shared) = &self.active_export else {
+                return TimelapseExportPoll::default();
+            };
+            let (stage, cur, total, progress, finished) = {
+                let mut s = shared
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner());
+                (
+                    s.stage.clone(),
+                    s.current_frame as i64,
+                    s.total_frames as i64,
+                    s.progress,
+                    s.finished.take(),
+                )
+            };
+
+            let mut poll = TimelapseExportPoll::default();
+            if self.export_stage != stage
+                || self.export_current_frame != cur
+                || self.export_total_frames != total
+                || (self.export_progress - progress).abs() > 1e-4
+            {
+                self.export_stage = stage;
+                self.export_current_frame = cur;
+                self.export_total_frames = total;
+                self.export_progress = progress;
+                poll.changed = true;
+            }
+
+            if let Some(outcome) = finished {
+                self.active_export = None;
+                self.exporting = false;
+                self.export_stage = TimelapseExportStage::Idle;
+                poll.changed = true;
+                match outcome {
+                    Ok(done) => {
+                        self.export_progress = 1.0;
+                        self.export_status = done.export_status;
+                        self.last_error.clear();
+                        poll.notice = Some(done.status_notice);
+                    }
+                    Err(err) => {
+                        self.export_progress = 0.0;
+                        self.export_status.clear();
+                        self.last_error = err.clone();
+                        poll.notice = Some(err);
+                    }
+                }
+            }
+            poll
+        }
     }
 
     /// 将当前文档的作画过程编码到本地应用沙盒内的临时 MP4 文件（供相册保存等平台接口消费）。
@@ -1823,11 +2014,167 @@ impl TimelapseRuntime {
             preview_url: self.preview_url.clone(),
             preview_revision: self.preview_revision,
             exporting: self.exporting,
+            export_stage: self.export_stage.clone(),
             export_progress: self.export_progress,
+            export_rail_width: if self.exporting {
+                (self.export_progress.clamp(0.0, 1.0) * EXPORT_MODAL_WIDTH_PX)
+                    .round()
+                    .clamp(0.0, EXPORT_MODAL_WIDTH_PX)
+            } else {
+                0.0
+            },
+            export_current_frame: self.export_current_frame,
+            export_total_frames: self.export_total_frames,
+            export_percent: if self.exporting {
+                (self.export_progress.clamp(0.0, 1.0) * 100.0).round() as i64
+            } else {
+                0
+            },
             export_status: self.export_status.clone(),
             last_error: self.last_error.clone(),
         }
     }
+}
+
+/// 纯函数：将双轨录像字节流解码、合成 HUD 并编码为 H.264 MP4，逐帧回调进度与阶段。
+#[allow(clippy::too_many_arguments)]
+fn encode_streams_to_mp4<F>(
+    f_bytes: &[u8],
+    m_bytes: &[u8],
+    write_path: &Path,
+    config: &TimelapseRenderConfig,
+    duration_preset: &TimelapseDurationPreset,
+    filter_undo: bool,
+    text_engine: &mut TextEngine,
+    mut on_progress: F,
+) -> Result<u32, String>
+where
+    F: FnMut(TimelapseExportStage, u32, u32, f64),
+{
+    let (hdr, entries) =
+        scan_frame_stream(f_bytes).map_err(|e| format!("读取过程录像流失败: {e}"))?;
+    if entries.is_empty() {
+        return Err("过程录像帧数为空".to_string());
+    }
+    let active_indices = filter_active_frame_indices(&entries, filter_undo);
+    if active_indices.is_empty() {
+        return Err("过滤撤回后无可导出帧".to_string());
+    }
+
+    let target_frame_indices = select_output_frame_schedule(&active_indices, duration_preset);
+    let (out_w, out_h) = compute_output_dimensions(
+        hdr.frame_width,
+        hdr.frame_height,
+        config.export_resolution.clone(),
+        config.aspect_ratio.clone(),
+        None,
+    );
+
+    #[cfg(not(target_family = "wasm"))]
+    if let Some(parent) = write_path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent).map_err(|e| format!("无法创建视频输出目录: {e}"))?;
+    }
+
+    let total_out = target_frame_indices.len().max(1);
+    on_progress(TimelapseExportStage::Encoding, 0, total_out as u32, 0.02);
+
+    let mut writer = PlatformMp4Writer::create(write_path, out_w, out_h, EXPORT_FPS)?;
+
+    let meta_entries = parse_meta_jsonl(m_bytes);
+    let mut meta_map: HashMap<u32, Vec<&TimelapseMetaEntry>> = HashMap::new();
+    for m in &meta_entries {
+        meta_map.entry(m.frame_index).or_default().push(m);
+    }
+
+    // 增量顺序解码器状态（线性一遍扫完，绝不每帧从头回溯！）
+    let px_len = (hdr.frame_width as usize) * (hdr.frame_height as usize) * 4;
+    let mut decoded_rgba = vec![0u8; px_len];
+    let mut decoded_cursor: Option<usize> = None;
+    let mut hud_state = TimelapseHudFrameState::default();
+    let mut meta_cursor_active_pos: usize = 0;
+    let mut text_cache = HudTextCache::default();
+
+    for (out_idx, &active_pos) in target_frame_indices.iter().enumerate() {
+        let entry_idx = active_indices[active_pos];
+        if decoded_cursor != Some(entry_idx) {
+            let need_full_seek = match decoded_cursor {
+                Some(prev)
+                    if entry_idx > prev && entry_idx - prev <= KEYFRAME_INTERVAL as usize =>
+                {
+                    false
+                }
+                _ => true,
+            };
+            if need_full_seek {
+                decoded_rgba = reconstruct_frame_rgba(f_bytes, &hdr, &entries, entry_idx)
+                    .map_err(|e| format!("解码过程帧失败: {e}"))?;
+            } else {
+                let prev = decoded_cursor.unwrap();
+                for step in (prev + 1)..=entry_idx {
+                    let e = &entries[step];
+                    let s = e.payload_offset as usize;
+                    let end = s + e.payload_len as usize;
+                    decode_frame_into(
+                        e.encoding,
+                        &f_bytes[s..end],
+                        hdr.frame_width,
+                        hdr.frame_height,
+                        &mut decoded_rgba,
+                    )
+                    .map_err(|e| format!("增量解码过程帧失败: {e}"))?;
+                }
+            }
+            decoded_cursor = Some(entry_idx);
+        }
+
+        while meta_cursor_active_pos <= active_pos {
+            let fidx = entries[active_indices[meta_cursor_active_pos]].frame_index;
+            apply_meta_for_frame(&mut hud_state, fidx, &meta_map);
+            meta_cursor_active_pos += 1;
+        }
+
+        let out_rgba = compose_timelapse_output_frame(
+            &decoded_rgba,
+            hdr.frame_width,
+            hdr.frame_height,
+            out_w,
+            out_h,
+            config,
+            &hud_state,
+            text_engine,
+            &mut text_cache,
+        );
+        if let Err(err) = writer.push_rgba_frame(&out_rgba) {
+            drop(writer);
+            #[cfg(not(target_family = "wasm"))]
+            let _ = std::fs::remove_file(write_path);
+            return Err(err);
+        }
+        let encoded = (out_idx + 1) as u32;
+        let progress = 0.02 + (encoded as f64 / total_out as f64) * 0.94;
+        on_progress(
+            TimelapseExportStage::Encoding,
+            encoded,
+            total_out as u32,
+            progress,
+        );
+    }
+
+    on_progress(
+        TimelapseExportStage::Muxing,
+        total_out as u32,
+        total_out as u32,
+        0.97,
+    );
+    if let Err(err) = writer.finish() {
+        #[cfg(not(target_family = "wasm"))]
+        let _ = std::fs::remove_file(write_path);
+        return Err(err);
+    }
+
+    Ok(total_out as u32)
 }
 
 /// 根据目标时长预设对有效帧序列做均匀重采样（并在末尾定格 1 秒展示成画）。
@@ -2395,4 +2742,102 @@ fn copy_file_in_place(src: &Path, dst: &Path) -> Result<(), String> {
         .flush()
         .map_err(|e| format!("刷新导出视频数据失败: {e}"))?;
     Ok(())
+}
+
+#[cfg(all(test, not(target_family = "wasm")))]
+mod tests {
+    use super::*;
+
+    static TEST_SEQ: AtomicU64 = AtomicU64::new(1);
+
+    #[test]
+    fn async_export_reports_progress_and_writes_mp4() {
+        let base = std::env::temp_dir().join(format!(
+            "misarin_tl_async_test_{}_{}",
+            std::process::id(),
+            TEST_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::create_dir_all(&base);
+        let mut rt = TimelapseRuntime::new(&base, TimelapseResolution::P720);
+        let doc_id = "doc_async_test";
+        rt.ensure_doc_registered(doc_id, true, TimelapseResolution::P720, false);
+
+        // 写入 4 帧真实 64×64 压缩流
+        let mut f_bytes = Vec::new();
+        let hdr = TimelapseStreamHeader {
+            version: TIMELAPSE_FORMAT_VERSION,
+            frame_width: 64,
+            frame_height: 64,
+            canvas_width: 64,
+            canvas_height: 64,
+        };
+        f_bytes.extend_from_slice(&hdr.encode());
+        for i in 0u32..4 {
+            let mut rgba = vec![0u8; 64 * 64 * 4];
+            for px in rgba.chunks_exact_mut(4) {
+                px[0] = (40 + i * 50) as u8;
+                px[1] = 120;
+                px[2] = 200;
+                px[3] = 255;
+            }
+            let payload = encode_full_frame_zlib(&rgba).expect("encode frame");
+            append_encoded_frame(
+                &mut f_bytes,
+                i,
+                (i as u64) * 100,
+                i as u64,
+                TL_FLAG_KEYFRAME,
+                TimelapseFrameEncoding::FullZlibRgba,
+                &payload,
+            )
+            .expect("append frame");
+        }
+        rt.replace_raw_streams(doc_id, &f_bytes, &[]);
+
+        let out_mp4 = base.join("out.mp4");
+        rt.start_async_export(
+            doc_id,
+            TimelapseExportTarget::File(out_mp4.to_string_lossy().to_string()),
+            None,
+        )
+        .expect("start async export");
+        assert!(rt.exporting);
+        let init_state = rt.to_protocol_state(doc_id);
+        assert!(init_state.exporting);
+        assert!(init_state.export_rail_width > 0.0);
+
+        let mut saw_progress = false;
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while rt.exporting {
+            assert!(Instant::now() < deadline, "async export timed out");
+            let poll = rt.poll_export_job();
+            if poll.changed {
+                let st = rt.to_protocol_state(doc_id);
+                if st.export_total_frames > 0 {
+                    saw_progress = true;
+                }
+                assert!(
+                    st.export_rail_width >= 0.0 && st.export_rail_width <= EXPORT_MODAL_WIDTH_PX
+                );
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        assert!(saw_progress, "expected intermediate frame progress");
+        assert!(
+            rt.last_error.is_empty(),
+            "unexpected error: {}",
+            rt.last_error
+        );
+        assert!(
+            rt.export_status.contains("out.mp4"),
+            "status={}",
+            rt.export_status
+        );
+        assert!(
+            std::fs::metadata(&out_mp4).map(|m| m.len()).unwrap_or(0) > 100,
+            "exported mp4 should be non-empty"
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }

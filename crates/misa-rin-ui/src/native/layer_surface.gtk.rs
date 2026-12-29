@@ -154,58 +154,62 @@ pub fn build(props: Props, actions: Actions, _theme: Theme) -> impl IsA<gtk::Wid
         let actions = actions.clone();
         let state = state.clone();
         drag.connect_drag_update(move |gesture, _, dy| {
-            {
-                let mut st = state.borrow_mut();
-                if st.modifier_down {
-                    return;
-                }
-                if !st.dragged {
-                    if dy.abs() < 4.0 {
-                        return;
-                    }
-                    st.dragged = true;
-                    st.pending_collapse = false;
-                }
-            }
-            let Some((_, y)) = gesture.start_point() else {
-                return;
-            };
             let Some(widget) = gesture.widget() else {
                 return;
             };
-            let offset = ((y + dy) / widget.height().max(1) as f64).floor() as i64;
+            let starting = {
+                let mut st = state.borrow_mut();
+                if st.modifier_down || (!st.dragged && dy.abs() < 4.0) {
+                    return;
+                }
+                st.pending_collapse = false;
+                !std::mem::replace(&mut st.dragged, true)
+            };
             let row = (props.row_index)();
-            let target = (row + offset).clamp(0, ((props.row_count)() - 1).max(0));
-            (actions.set_move_to)(if target == row { -1 } else { target });
+            let position = (row as f64 + dy / widget.height().max(1) as f64)
+                .clamp(0.0, ((props.row_count)() - 1).max(0) as f64);
+            let target = (position + 0.5).floor() as i64;
+            let next = if target == row { -1 } else { target };
+            (actions.set_move_position)(position * (props.row_height)());
+            if starting {
+                (actions.set_move_from)(row);
+            }
+            if next != (props.move_to)() {
+                (actions.set_move_to)(next);
+            }
         });
     }
-    {
+    let finish_drag = {
         let props = props.clone();
-        let actions = actions.clone();
-        let state = state.clone();
-        drag.connect_drag_end(move |_, _, _| {
-            if state.borrow().modifier_down {
-                return;
-            }
-            if (props.move_to)() >= 0 {
-                (actions.reorder)();
-                (actions.set_move_to)(-1);
-            }
-        });
-    }
-    {
-        let actions = actions.clone();
-        let state = state.clone();
-        drag.connect_cancel(move |_, _| {
+        move |commit: bool| {
             {
                 let mut st = state.borrow_mut();
-                st.pending_collapse = false;
-                st.dragged = false;
-                st.modifier_down = false;
+                if !commit {
+                    st.pending_collapse = false;
+                    st.modifier_down = false;
+                }
+                if !std::mem::take(&mut st.dragged) {
+                    return;
+                }
             }
+            let row = (props.row_index)();
+            let target = (props.move_to)();
+            if commit
+                && (props.move_from)() == row
+                && (0..(props.row_count)()).contains(&target)
+                && target != row
+            {
+                (actions.reorder)();
+            }
+            (actions.set_move_from)(-1);
             (actions.set_move_to)(-1);
-        });
-    }
+        }
+    };
+    let end = finish_drag.clone();
+    let cancel = finish_drag.clone();
+    drag.connect_drag_end(move |_, _, _| end(true));
+    drag.connect_cancel(move |_, _| cancel(false));
+    area.connect_unmap(move |_| finish_drag(false));
     area.add_controller(drag);
     let target = area.clone();
     bern_gtk::reactive::effect(move || {

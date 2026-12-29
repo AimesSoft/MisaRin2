@@ -11,9 +11,9 @@ use std::rc::Rc;
 const DRAG_THRESHOLD_PX: f64 = 3.0;
 
 struct DragState {
+    window_id: gpui::WindowId,
     row_index: i64,
     start_win_y: f64,
-    local_start_y: f64,
     row_height: f64,
     moved: bool,
     pending_collapse: bool,
@@ -38,6 +38,20 @@ struct LayerSurfaceManager {
 
 thread_local! {
     static MANAGER: RefCell<LayerSurfaceManager> = RefCell::new(LayerSurfaceManager::default());
+}
+
+fn clear_preview(actions: &Actions, window: &mut gpui::Window) {
+    (actions.set_move_from)(-1);
+    (actions.set_move_to)(-1);
+    window.refresh();
+}
+
+fn cancel_drag(actions: &Actions, window: &mut gpui::Window) {
+    let window_id = window.window_handle().window_id();
+    let finished = MANAGER.with(|m| m.borrow_mut().drag.take_if(|d| d.window_id == window_id));
+    if finished.is_some_and(|d| d.moved) {
+        clear_preview(actions, window);
+    }
 }
 
 struct LayerTooltipView {
@@ -111,7 +125,8 @@ impl gpui::RenderOnce for LayerSurfaceView {
         let row_count = self.props.row_count;
         let selected = self.props.selected;
         let multi_selected = self.props.multi_selected;
-        let move_to = self.props.move_to;
+        let logical_row_height = self.props.row_height;
+        let window_id = window.window_handle().window_id();
         let layer_name = self.props.layer_name.clone();
         let layer_name_label = self.props.layer_name_label.clone();
         let hint = self.props.hint.clone();
@@ -122,8 +137,6 @@ impl gpui::RenderOnce for LayerSurfaceView {
         let select_row = self.actions.select_row.clone();
         let toggle_select_row = self.actions.toggle_select_row.clone();
         let range_select_row = self.actions.range_select_row.clone();
-        let reorder = self.actions.reorder.clone();
-        let set_move_to = self.actions.set_move_to.clone();
         let set_rename_open = self.actions.set_rename_open.clone();
         let set_layer_name = self.actions.set_layer_name.clone();
 
@@ -157,10 +170,10 @@ impl gpui::RenderOnce for LayerSurfaceView {
         let select_row_for_down = select_row.clone();
         let select_row_for_up = select_row.clone();
         let set_rename_open_for_down = set_rename_open.clone();
-        let set_move_to_for_down = set_move_to.clone();
-        let set_move_to_for_move = set_move_to.clone();
-        let set_move_to_for_up = set_move_to.clone();
-        let reorder_for_up = reorder.clone();
+        let actions = Rc::new(self.actions);
+        if !window.is_window_active() {
+            cancel_drag(&actions, window);
+        }
 
         let interaction_layer = gpui::canvas(
             move |bounds, window, _| window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal),
@@ -171,7 +184,7 @@ impl gpui::RenderOnce for LayerSurfaceView {
                 let range_select_row = range_select_row.clone();
                 let layer_name_for_open = layer_name_for_open.clone();
                 let set_rename_open_down = set_rename_open_for_down.clone();
-                let set_move_to_down = set_move_to_for_down.clone();
+                let actions_down = actions.clone();
 
                 window.on_mouse_event(move |ev: &gpui::MouseDownEvent, phase, window, cx| {
                     if phase != gpui::DispatchPhase::Bubble || !hb_down.is_hovered(window) {
@@ -186,6 +199,7 @@ impl gpui::RenderOnce for LayerSurfaceView {
                         return;
                     }
 
+                    cancel_drag(&actions_down, window);
                     let shift = ev.modifiers.shift;
                     #[cfg(target_os = "macos")]
                     let primary = ev.modifiers.platform;
@@ -208,9 +222,8 @@ impl gpui::RenderOnce for LayerSurfaceView {
                             (select_row_down)();
                         }
                         cx.stop_propagation();
-                        let had_move = MANAGER.with(|m| {
+                        MANAGER.with(|m| {
                             let mut mgr = m.borrow_mut();
-                            let had = mgr.drag.take().is_some_and(|d| d.last_move_to >= 0);
                             let handle = cx.focus_handle();
                             mgr.rename = Some(RenameState {
                                 row_index,
@@ -222,11 +235,7 @@ impl gpui::RenderOnce for LayerSurfaceView {
                                 anchor_bounds: bounds,
                             });
                             window.focus(&handle, cx);
-                            had
                         });
-                        if had_move || move_to >= 0 {
-                            (set_move_to_down)(-1);
-                        }
                         (set_rename_open_down)(true);
                         window.refresh();
                         return;
@@ -241,14 +250,13 @@ impl gpui::RenderOnce for LayerSurfaceView {
 
                     // Single left press: arm vertical reorder drag
                     let start_win_y = f32::from(ev.position.y) as f64;
-                    let row_top = f32::from(bounds.origin.y) as f64;
                     let row_height = (f32::from(bounds.size.height) as f64).max(1.0);
                     MANAGER.with(|m| {
                         let mut mgr = m.borrow_mut();
                         mgr.drag = Some(DragState {
+                            window_id,
                             row_index,
                             start_win_y,
-                            local_start_y: start_win_y - row_top,
                             row_height,
                             moved: false,
                             pending_collapse,
@@ -257,14 +265,18 @@ impl gpui::RenderOnce for LayerSurfaceView {
                     });
                 });
 
-                let set_move_to_move = set_move_to_for_move.clone();
+                let actions_move = actions.clone();
                 window.on_mouse_event(move |ev: &gpui::MouseMoveEvent, phase, window, _| {
                     if phase != gpui::DispatchPhase::Capture {
                         return;
                     }
                     enum MoveAction {
                         None,
-                        Update(i64),
+                        Update {
+                            position: f64,
+                            starting: bool,
+                            target: Option<i64>,
+                        },
                         Cancel,
                     }
                     let action = MANAGER.with(|m| {
@@ -272,11 +284,11 @@ impl gpui::RenderOnce for LayerSurfaceView {
                         let Some(drag) = mgr.drag.as_mut() else {
                             return MoveAction::None;
                         };
-                        if drag.row_index != row_index {
+                        if drag.window_id != window_id || drag.row_index != row_index {
                             return MoveAction::None;
                         }
                         if ev.pressed_button != Some(gpui::MouseButton::Left) {
-                            let had = drag.last_move_to >= 0;
+                            let had = drag.moved;
                             mgr.drag.take();
                             return if had {
                                 MoveAction::Cancel
@@ -289,33 +301,51 @@ impl gpui::RenderOnce for LayerSurfaceView {
                         if !drag.moved && dy.abs() < DRAG_THRESHOLD_PX {
                             return MoveAction::None;
                         }
+                        let starting = !drag.moved;
                         drag.moved = true;
                         drag.pending_collapse = false;
-                        let offset = ((drag.local_start_y + dy) / drag.row_height).floor() as i64;
-                        let target = (row_index + offset).clamp(0, (row_count - 1).max(0));
+                        let position = (row_index as f64 + dy / drag.row_height)
+                            .clamp(0.0, (row_count - 1).max(0) as f64);
+                        let target = (position + 0.5).floor() as i64;
                         let next_move_to = if target == row_index { -1 } else { target };
-                        if next_move_to != drag.last_move_to {
-                            drag.last_move_to = next_move_to;
-                            MoveAction::Update(next_move_to)
-                        } else {
-                            MoveAction::None
+                        let changed = next_move_to != drag.last_move_to;
+                        drag.last_move_to = next_move_to;
+                        MoveAction::Update {
+                            position,
+                            starting,
+                            target: changed.then_some(next_move_to),
                         }
                     });
                     match action {
                         MoveAction::None => {}
-                        MoveAction::Update(target) => {
-                            (set_move_to_move)(target);
+                        MoveAction::Update {
+                            position,
+                            starting,
+                            target,
+                        } => {
+                            (actions_move.set_move_position)(position * logical_row_height);
+                            if starting {
+                                (actions_move.set_move_from)(row_index);
+                            }
+                            if let Some(target) = target {
+                                (actions_move.set_move_to)(target);
+                            }
                             window.refresh();
                         }
-                        MoveAction::Cancel => {
-                            (set_move_to_move)(-1);
-                            window.refresh();
-                        }
+                        MoveAction::Cancel => clear_preview(&actions_move, window),
                     }
                 });
 
-                let set_move_to_up = set_move_to_for_up.clone();
-                let reorder_up = reorder_for_up.clone();
+                let actions_exit = actions.clone();
+                window.on_mouse_event(move |ev: &gpui::MouseExitEvent, phase, window, _| {
+                    if phase == gpui::DispatchPhase::Capture
+                        && ev.pressed_button != Some(gpui::MouseButton::Left)
+                    {
+                        cancel_drag(&actions_exit, window);
+                    }
+                });
+
+                let actions_up = actions.clone();
                 let select_row_up = select_row_for_up.clone();
                 window.on_mouse_event(move |ev: &gpui::MouseUpEvent, phase, window, _| {
                     if phase != gpui::DispatchPhase::Capture || ev.button != gpui::MouseButton::Left
@@ -324,20 +354,16 @@ impl gpui::RenderOnce for LayerSurfaceView {
                     }
                     let finished = MANAGER.with(|m| {
                         let mut mgr = m.borrow_mut();
-                        if mgr.drag.as_ref().is_some_and(|d| d.row_index == row_index) {
-                            mgr.drag.take()
-                        } else {
-                            None
-                        }
+                        mgr.drag
+                            .take_if(|d| d.window_id == window_id && d.row_index == row_index)
                     });
                     if let Some(drag) = finished {
-                        if drag.last_move_to >= 0 || move_to >= 0 {
-                            if drag.last_move_to >= 0 {
-                                (reorder_up)();
+                        if drag.moved {
+                            if (0..row_count).contains(&drag.last_move_to) {
+                                (actions_up.reorder)();
                             }
-                            (set_move_to_up)(-1);
-                            window.refresh();
-                        } else if drag.pending_collapse && !drag.moved {
+                            clear_preview(&actions_up, window);
+                        } else if drag.pending_collapse {
                             (select_row_up)();
                             window.refresh();
                         }

@@ -2530,36 +2530,43 @@ pub fn layers_panel_docked(app: misarin::Client, #[session] draft: StudioDraft) 
 
                 Divider
 
-                // The row owns both hit testing and reordering. No extra grip, inset or gap.
-                ScrollView(indicators: hidden) {
-                    Column(gap: 0) {
-                        ForEach(items: app.layers, key: id) |layer| {
-                            // Keep a single stable outer Stack and hover overlay wrapping
-                            // `layer_row_content` so toggling `layer.selected` never unmounts
-                            // `NativeView(layer_surface)` or `ContextMenu` mid-drag/right-click.
-                            Stack(variant: layer_tree_row, height: 44) {
-                                Canvas(opacity: if layer.selected { 1.0 } else { 0.0 }) {
-                                    Shape(kind: rounded, corner: 2, fill: selection.container)
-                                }
-                                Stack(variant: layer_tree_row_hover, height: 44) {
-                                    Row(gap: 0, height: 44, align: center) {
-                                        if layer.selected {
-                                            Canvas(
-                                                width: 2,
-                                                height: 34,
-                                                opacity: if !app.has_multi_layer_selection || layer.id == app.selected_layer_id { 1.0 } else { 0.65 },
-                                            ) {
-                                                Shape(kind: rounded, corner: 1, fill: accent)
+                // One top-aligned scroll layout owns both the rows and their drag preview.
+                // Expanding a group must resize the list in the same pass as its children.
+                ScrollView(indicators: hidden, clip: true) {
+                    Stack(align: top_leading) {
+                        Column(gap: 0) {
+                            ForEach(items: app.layers, key: id) |layer| {
+                                // Keep a single stable outer Stack and hover overlay wrapping
+                                // `layer_row_content` so toggling `layer.selected` never unmounts
+                                // `NativeView(layer_surface)` or `ContextMenu` mid-drag/right-click.
+                                Stack(
+                                    variant: layer_tree_row,
+                                    height: 44,
+                                    opacity: if draft.layer_move_from == layer.stack_index { 0.22 } else { 1.0 },
+                                ) {
+                                    Canvas(opacity: if layer.selected { 1.0 } else { 0.0 }) {
+                                        Shape(kind: rounded, corner: 2, fill: selection.container)
+                                    }
+                                    Stack(variant: layer_tree_row_hover, height: 44) {
+                                        Row(gap: 0, height: 44, align: center) {
+                                            if layer.selected {
+                                                Canvas(
+                                                    width: 2,
+                                                    height: 34,
+                                                    opacity: if !app.has_multi_layer_selection || layer.id == app.selected_layer_id { 1.0 } else { 0.65 },
+                                                ) {
+                                                    Shape(kind: rounded, corner: 1, fill: accent)
+                                                }
                                             }
+                                            Spacer
                                         }
-                                        Spacer
+                                        layer_row_content(app: app, layer: layer)
                                     }
-                                    Canvas(opacity: if draft.layer_move_to == layer.stack_index { 1.0 } else { 0.0 }) {
-                                        Shape(kind: rounded, corner: 2, stroke: accent, stroke_width: 2)
-                                    }
-                                    layer_row_content(app: app, layer: layer)
                                 }
                             }
+                        }
+                        if draft.layer_move_from >= 0 && draft.layer_move_from < app.layer_count {
+                            layer_drag_preview(app: app)
                         }
                     }
                 }
@@ -2950,23 +2957,7 @@ pub fn layer_row_interactive(
                 }
             }
             Stack(height: 44) {
-                Row(gap: 6, padding_x: 4, height: 44, align: center) {
-                    if layer.is_group {
-                        Stack(width: 26, height: 26) {
-                            Label(
-                                title: layer.name,
-                                icon: "assets/icons/folder.svg",
-                                style: body,
-                                display: icon,
-                            )
-                        }
-                    } else {
-                        Stack(width: 34, height: 26) {
-                            pixel_image_view(source: layer.thumbnail_url, checker: true, checker_cell: 4)
-                        }
-                    }
-                    layer_row_body(layer: layer)
-                }
+                layer_row_face(layer: layer)
                 NativeView(
                     id: layer_surface,
                     label: layer.name,
@@ -2980,8 +2971,11 @@ pub fn layer_row_interactive(
                 ) {
                     NativeValue(name: row_index, value: layer.stack_index)
                     NativeValue(name: row_count, value: app.layer_count)
+                    NativeValue(name: row_height, value: 44.0)
                     NativeValue(name: selected, value: layer.selected)
                     NativeValue(name: multi_selected, value: app.has_multi_layer_selection)
+                    NativeDraft(name: move_from, value: draft.layer_move_from)
+                    NativeDraft(name: move_position, value: draft.layer_move_position)
                     NativeDraft(name: move_to, value: draft.layer_move_to)
                     NativeDraft(name: rename_open, value: draft.layer_rename_open)
                     NativeText(name: hint, content: tr! {
@@ -3005,6 +2999,122 @@ pub fn layer_row_interactive(
                     ) => app.rename_layer(layer.id, layer.name)
                 }
             }
+        }
+    }
+}
+
+#[component]
+fn layer_row_face(layer: LayerSummary) -> impl View {
+    ui! {
+        Row(gap: 6, padding_x: 4, height: 44, align: center) {
+            if layer.is_group {
+                Stack(width: 26, height: 26) {
+                    Label(
+                        title: layer.name,
+                        icon: "assets/icons/folder.svg",
+                        style: body,
+                        display: icon,
+                    )
+                }
+            } else {
+                Stack(width: 34, height: 26) {
+                    pixel_image_view(source: layer.thumbnail_url, checker: true, checker_cell: 4)
+                }
+            }
+            layer_row_body(layer: layer)
+        }
+    }
+}
+
+/// Keep every pointer target fixed. Only paint the neighbors that give way,
+/// with an empty slot at the destination and the picked row above them.
+#[component]
+fn layer_drag_preview(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
+    ui! {
+        Stack(align: top_leading) {
+            if draft.layer_move_to >= 0 && draft.layer_move_to < app.layer_count {
+                Column(gap: 0) {
+                    ForEach(items: app.layers, key: id) |layer| {
+                        if layer.stack_index < draft.layer_move_from && layer.stack_index < draft.layer_move_to {
+                            Stack(width: 1, height: 44) {}
+                        }
+                        if layer.stack_index == draft.layer_move_to && draft.layer_move_to < draft.layer_move_from {
+                            layer_drop_slot()
+                        }
+                        if (layer.stack_index > draft.layer_move_from && layer.stack_index <= draft.layer_move_to)
+                            || (layer.stack_index < draft.layer_move_from && layer.stack_index >= draft.layer_move_to) {
+                            Stack(variant: layer_tree_row, height: 44) {
+                                layer_drag_row(layer: layer)
+                            }
+                        }
+                        if layer.stack_index == draft.layer_move_to && draft.layer_move_to > draft.layer_move_from {
+                            layer_drop_slot()
+                        }
+                    }
+                }
+            }
+            Column(gap: 0, padding_x: 4) {
+                Stack(width: 1, height: draft.layer_move_position) {}
+                Stack(variant: layer_drag_card, height: 44) {
+                    ForEach(items: app.layers, key: id) |layer| {
+                        if layer.stack_index == draft.layer_move_from {
+                            layer_drag_row(layer: layer)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn layer_drop_slot() -> impl View {
+    ui! {
+        Stack(variant: dock_panel, height: 44) {
+            Column(gap: 0, padding_x: 4) {
+                Canvas(height: 44) {
+                    Shape(kind: rounded, corner: 8, fill: accent, opacity: 0.12)
+                    Shape(kind: rounded, corner: 8, stroke: accent, stroke_width: 1, opacity: 0.55)
+                }
+            }
+        }
+    }
+}
+
+/// A read-only copy of the row, without a second gesture surface or menu.
+#[component]
+fn layer_drag_row(layer: LayerSummary) -> impl View {
+    ui! {
+        Row(gap: 0, height: 44, align: center) {
+            Stack(width: 32, height: 44) {
+                if layer.visible {
+                    Label(title: layer.name, icon: "assets/icons/eye.svg", font_size: 14, color: icon.secondary, display: icon)
+                } else {
+                    Label(title: layer.name, icon: "assets/icons/eye_off.svg", font_size: 14, color: icon.secondary, display: icon)
+                }
+            }
+            if layer.depth >= 1 {
+                Stack(width: 12, height: 44) {}
+            }
+            if layer.depth >= 2 {
+                Stack(width: 12, height: 44) {}
+            }
+            if layer.depth >= 3 {
+                Stack(width: 12, height: 44) {}
+            }
+            if layer.depth >= 4 {
+                Stack(width: 12, height: 44) {}
+            }
+            if layer.is_group {
+                Stack(width: 20, height: 44) {
+                    if layer.expanded {
+                        Label(title: layer.name, icon: "chevron.down", font_size: 10, color: icon.secondary, display: icon)
+                    } else {
+                        Label(title: layer.name, icon: "chevron.right", font_size: 10, color: icon.secondary, display: icon)
+                    }
+                }
+            }
+            layer_row_face(layer: layer)
         }
     }
 }

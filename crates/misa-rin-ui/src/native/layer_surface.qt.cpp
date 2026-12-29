@@ -7,8 +7,7 @@
 // - Modifier-aware selection: Shift (`actions.range_select_row`), Cmd/Ctrl
 //   (`actions.toggle_select_row`), and plain click (`actions.select_row`, deferring
 //   multi-selection collapse until release so selected groups can be dragged together).
-// - Vertical drag computes target row index (`actions.set_move_to`) and commits on release
-//   (`actions.reorder` + reset `move_to` to -1).
+// - Vertical drag previews the fractional row position and commits once on release.
 // - Unmodified double-click opens a native `QInputDialog` to rename the layer, syncing
 //   `actions.set_rename_open(true/false)` and committing trimmed non-empty names via
 //   `actions.set_layer_name`.
@@ -74,9 +73,7 @@ protected:
         bool shift = mods.testFlag(Qt::ShiftModifier);
         // Qt maps Command on macOS and Control on Windows/Linux to Qt::ControlModifier.
         bool primary = mods.testFlag(Qt::ControlModifier);
-        m_dragging = false;
-        m_dragMoved = false;
-        m_pendingCollapse = false;
+        finishDrag(false);
         m_doubleClicked = false;
         if (shift) {
             if (m_actions.range_select_row) {
@@ -93,7 +90,6 @@ protected:
             return;
         }
         m_dragging = true;
-        m_startLocalY = event->position().y();
         m_startSceneY = event->scenePosition().y();
         if (!m_props.selected()) {
             if (m_actions.select_row) {
@@ -110,41 +106,35 @@ protected:
             QQuickItem::mouseMoveEvent(event);
             return;
         }
-        double dy = event->scenePosition().y() - m_startSceneY;
-        if (!m_dragMoved && std::fabs(dy) >= 4.0) {
+        const double dy = event->scenePosition().y() - m_startSceneY;
+        const bool starting = !m_dragMoved;
+        if (starting) {
+            if (std::fabs(dy) < 4.0) {
+                event->accept();
+                return;
+            }
             m_dragMoved = true;
             m_pendingCollapse = false;
         }
-        double h = std::max(1.0, height());
-        double relY = m_startLocalY + dy;
-        int64_t offset = static_cast<int64_t>(std::floor(relY / h));
-        int64_t row = m_props.row_index();
-        int64_t maxIdx = std::max<int64_t>(0, m_props.row_count() - 1);
-        int64_t target = std::clamp<int64_t>(row + offset, 0, maxIdx);
-        int64_t nextMoveTo = (!m_dragMoved || target == row) ? -1 : target;
-        if (m_actions.set_move_to) {
-            m_actions.set_move_to(nextMoveTo);
-        }
+        const auto row = m_props.row_index();
+        const double position = std::clamp(row + dy / std::max(1.0, height()),
+                                           0.0, std::max(0.0, m_props.row_count() - 1.0));
+        const auto target = static_cast<int64_t>(std::floor(position + 0.5));
+        const auto next = target == row ? -1 : target;
+        m_actions.set_move_position(position * m_props.row_height());
+        if (starting) m_actions.set_move_from(row);
+        if (next != m_props.move_to()) m_actions.set_move_to(next);
         event->accept();
     }
 
     void mouseReleaseEvent(QMouseEvent* event) override {
-        if (!event || !m_dragging) {
+        if (!event || event->button() != Qt::LeftButton || !m_dragging) {
             QQuickItem::mouseReleaseEvent(event);
             return;
         }
         bool shouldCollapse = m_pendingCollapse && !m_dragMoved && !m_doubleClicked;
-        m_dragging = false;
-        m_dragMoved = false;
-        m_pendingCollapse = false;
-        if (m_props.move_to() >= 0) {
-            if (m_actions.reorder) {
-                m_actions.reorder();
-            }
-            if (m_actions.set_move_to) {
-                m_actions.set_move_to(-1);
-            }
-        } else if (shouldCollapse) {
+        finishDrag(true);
+        if (shouldCollapse) {
             if (m_actions.select_row) {
                 m_actions.select_row();
             }
@@ -153,14 +143,7 @@ protected:
     }
 
     void mouseUngrabEvent() override {
-        if (m_dragging) {
-            m_dragging = false;
-            m_dragMoved = false;
-            m_pendingCollapse = false;
-            if (m_actions.set_move_to) {
-                m_actions.set_move_to(-1);
-            }
-        }
+        finishDrag(false);
         QQuickItem::mouseUngrabEvent();
     }
 
@@ -172,9 +155,7 @@ protected:
         Qt::KeyboardModifiers mods = event->modifiers();
         bool shift = mods.testFlag(Qt::ShiftModifier);
         bool primary = mods.testFlag(Qt::ControlModifier);
-        m_dragging = false;
-        m_dragMoved = false;
-        m_pendingCollapse = false;
+        finishDrag(false);
         if (shift) {
             if (m_actions.range_select_row) {
                 m_actions.range_select_row();
@@ -190,9 +171,6 @@ protected:
             return;
         }
         m_doubleClicked = true;
-        if (m_props.move_to() >= 0 && m_actions.set_move_to) {
-            m_actions.set_move_to(-1);
-        }
         event->accept();
 
         // Defer modal dialog opening by one tick so Qt Quick finishes unwinding the mouse grab cleanly.
@@ -204,6 +182,21 @@ protected:
     }
 
 private:
+    void finishDrag(bool commit) {
+        m_dragging = false;
+        m_pendingCollapse = false;
+        if (!m_dragMoved) return;
+        m_dragMoved = false;
+        const auto actions = m_actions;
+        const auto target = m_props.move_to();
+        if (commit && m_props.move_from() == m_props.row_index()
+            && target >= 0 && target < m_props.row_count() && target != m_props.row_index()) {
+            actions.reorder();
+        }
+        actions.set_move_from(-1);
+        actions.set_move_to(-1);
+    }
+
     void OpenRenameDialog() {
         QString const label = m_props.layer_name_label();
         QString const current = m_props.layer_name();
@@ -240,7 +233,6 @@ private:
     bool m_dragMoved = false;
     bool m_pendingCollapse = false;
     bool m_doubleClicked = false;
-    double m_startLocalY = 0.0;
     double m_startSceneY = 0.0;
     QString m_tooltipTitle;
     QString m_tooltipDetail;

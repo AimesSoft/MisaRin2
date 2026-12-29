@@ -138,6 +138,12 @@ style! {
     Stack.layer_tree_row_selected_fg {
         foreground: selection.on_container,
     }
+    Stack.layer_drag_card {
+        background: surface.panel,
+        border: accent,
+        corner: 8,
+        shadow: shadow(10, y: 4, opacity: 0.35),
+    }
     Stack.layer_row_active {
         background: fill.strong,
         corner: 2,

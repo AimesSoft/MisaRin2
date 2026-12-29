@@ -12,8 +12,9 @@ private final class LayerPointerView: NSView {
     var rangeSelectRow: () -> Void = {}
     var contextSelectRow: () -> Void = {}
     var rename: () -> Void = {}
-    var move: (Int64?, Bool) -> Void = { _, _ in }
+    var move: (Double?, Bool) -> Void = { _, _ in }
     private var start: NSPoint?
+    private var grabY: CGFloat = 0
     private var dragging = false
     private var doubleClick = false
     private var pendingCollapse = false
@@ -39,6 +40,7 @@ private final class LayerPointerView: NSView {
             return
         }
         start = event.locationInWindow
+        grabY = convert(event.locationInWindow, from: nil).y
         doubleClick = event.clickCount == 2
         if !isSelected() {
             selectRow()
@@ -53,8 +55,8 @@ private final class LayerPointerView: NSView {
         super.rightMouseDown(with: event)
     }
 
-    private func offset(_ event: NSEvent) -> Int64 {
-        Int64(floor(convert(event.locationInWindow, from: nil).y / max(1, bounds.height)))
+    private func offset(_ event: NSEvent) -> Double {
+        (convert(event.locationInWindow, from: nil).y - grabY) / max(1, bounds.height)
     }
 
     override func mouseDragged(with event: NSEvent) {
@@ -100,7 +102,7 @@ private struct LayerPointer: NSViewRepresentable {
     var rangeSelectRow: () -> Void
     var contextSelectRow: () -> Void
     var rename: () -> Void
-    var move: (Int64?, Bool) -> Void
+    var move: (Double?, Bool) -> Void
 
     func makeNSView(context: Context) -> LayerPointerView { LayerPointerView() }
     func updateNSView(_ view: LayerPointerView, context: Context) {
@@ -1237,15 +1239,28 @@ struct LayerSurfaceNativeView: View {
         if !props.selected || props.multiSelected { actions.selectRow() }
     }
 
-    private func move(_ offset: Int64?, _ ended: Bool) {
+    private func move(_ offset: Double?, _ ended: Bool) {
         let index = props.rowIndex
-        let dest = offset.map { min(max(0, index + $0), props.rowCount - 1) } ?? index
-        moving = !ended
+        let position = min(max(0, Double(index) + (offset ?? 0)), Double(max(0, props.rowCount - 1)))
+        let dest = Int64(position.rounded())
         let preview = dest == index ? -1 : dest
-        if props.moveTo != preview { actions.setMoveTo(preview) }
-        if ended && preview >= 0 {
-            actions.reorder()
-            actions.setMoveTo(-1)
+        if !ended {
+            actions.setMovePosition(position * props.rowHeight)
+            if !moving {
+                moving = true
+                actions.setMoveFrom(index)
+            }
+        }
+        if ended || props.moveTo != preview { actions.setMoveTo(preview) }
+        if ended {
+            if preview >= 0 {
+                actions.reorder()
+                actions.setMoveTo(-1)
+            }
+            if moving {
+                moving = false
+                actions.setMoveFrom(-1)
+            }
         }
     }
 
@@ -1261,7 +1276,8 @@ struct LayerSurfaceNativeView: View {
             rename: { editing = true },
             move: move
         )
-            .bernTooltip(props.layerName, detail: props.hint)
+            .bernTooltip(props.moveFrom < 0 ? props.layerName : "",
+                         detail: props.moveFrom < 0 ? props.hint : "")
         #elseif os(iOS)
         IOSLayerPointer(
             rowIndex: Int(props.rowIndex),
@@ -1278,7 +1294,7 @@ struct LayerSurfaceNativeView: View {
             toggleSelectRow: { actions.toggleSelectRow() },
             rangeSelectRow: { actions.rangeSelectRow() },
             rename: { editing = true },
-            commitMove: { offset in move(offset, true) }
+            commitMove: { offset in move(Double(offset), true) }
         )
         #else
         GeometryReader { proxy in
@@ -1290,12 +1306,12 @@ struct LayerSurfaceNativeView: View {
                         .onChanged { phase in
                             if case .second(true, let drag?) = phase {
                                 if !moving { select() }
-                                move(Int64(floor(drag.location.y / max(proxy.size.height, 1))), false)
+                                move(drag.translation.height / max(proxy.size.height, 1), false)
                             }
                         }
                         .onEnded { phase in
                             if case .second(true, let drag?) = phase {
-                                move(Int64(floor(drag.location.y / max(proxy.size.height, 1))), true)
+                                move(drag.translation.height / max(proxy.size.height, 1), true)
                             } else { move(nil, true) }
                         }
                 )
@@ -1322,7 +1338,7 @@ struct LayerSurfaceNativeView: View {
             .onChange(of: editing) { _, open in actions.setRenameOpen(open) }
             .onChange(of: props.selected) { _, selected in if !selected { editing = false } }
             .onDisappear {
-                if moving { actions.setMoveTo(-1) }
+                if moving { move(nil, true) }
                 if editing { actions.setRenameOpen(false) }
             }
     }

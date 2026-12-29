@@ -35,6 +35,7 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
     var height by remember { mutableIntStateOf(1) }
     var lastShift by remember { mutableStateOf(false) }
     var lastPrimary by remember { mutableStateOf(false) }
+    var pressY by remember { mutableFloatStateOf(0f) }
     fun selectIfUnselected() { if (!current.selected) handlers.selectRow() }
     fun selectSingle() { if (!current.selected || current.multiSelected) handlers.selectRow() }
 
@@ -52,8 +53,9 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
             awaitPointerEventScope {
                 while (true) {
                     val event = awaitPointerEvent(PointerEventPass.Initial)
-                    if (event.type == PointerEventType.Press) {
+                    if (event.type == PointerEventType.Press && event.changes.size == 1) {
                         if (!event.buttons.isSecondaryPressed) {
+                            pressY = event.changes.first().position.y
                             val mods = event.keyboardModifiers
                             lastShift = mods.isShiftPressed
                             lastPrimary = mods.isCtrlPressed || mods.isMetaPressed
@@ -81,38 +83,53 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
                 }
             )
         }
-        .pointerInput(Unit) {
+        .pointerInput(props.rowIndex, props.rowCount) {
             // Vertical drag on selected rows or left thumbnail zone reorders without hijacking
             // stationary long-presses, so BernContextMenu opens cleanly on touch hold.
+            val row = props.rowIndex
+            val last = (props.rowCount - 1L).coerceAtLeast(0L).toDouble()
             var dest = -1L
             var armed = false
-            detectVerticalDragGestures(
-                onDragStart = { offset ->
-                    armed = !lastShift && !lastPrimary && (current.selected || offset.x <= dragHandlePx)
-                    if (armed) {
-                        selectIfUnselected()
-                    }
-                    dest = -1L
-                },
-                onVerticalDrag = { change, _ ->
-                    if (!armed) return@detectVerticalDragGestures
-                    change.consume()
-                    val row = current.rowIndex
-                    val delta = floor(change.position.y / height).toLong()
-                    val target = (row + delta).coerceIn(0L, (current.rowCount - 1L).coerceAtLeast(0L))
-                    dest = if (target == row) -1L else target
-                    handlers.setMoveTo(dest)
-                },
-                onDragEnd = {
-                    if (armed && dest >= 0) handlers.reorder()
-                    armed = false
-                    handlers.setMoveTo(-1L)
-                },
-                onDragCancel = {
-                    armed = false
-                    handlers.setMoveTo(-1L)
-                }
-            )
+            fun position(y: Float) = (row + (y - pressY).toDouble() / height).coerceIn(0.0, last)
+            fun clearDrag() {
+                if (!armed) return
+                armed = false
+                dest = -1L
+                handlers.setMoveFrom(-1L)
+                handlers.setMoveTo(-1L)
+            }
+            try {
+                detectVerticalDragGestures(
+                    onDragStart = { offset ->
+                        armed = !lastShift && !lastPrimary && (current.selected || offset.x <= dragHandlePx)
+                        if (armed) {
+                            selectIfUnselected()
+                            handlers.setMovePosition(position(offset.y) * current.rowHeight)
+                            handlers.setMoveFrom(row)
+                        }
+                    },
+                    onVerticalDrag = { change, _ ->
+                        if (!armed) return@detectVerticalDragGestures
+                        change.consume()
+                        val pos = position(change.position.y)
+                        handlers.setMovePosition(pos * current.rowHeight)
+                        val target = floor(pos + 0.5).toLong()
+                        val next = if (target == row) -1L else target
+                        if (dest != next) {
+                            dest = next
+                            handlers.setMoveTo(dest)
+                        }
+                    },
+                    onDragEnd = {
+                        if (armed && dest >= 0) handlers.reorder()
+                        clearDrag()
+                    },
+                    onDragCancel = { clearDrag() }
+                )
+            } finally {
+                // A collapsed group can unmount a row before the gesture ends.
+                clearDrag()
+            }
         }) {
         if (editing) {
             var name by remember { mutableStateOf(props.layerName) }

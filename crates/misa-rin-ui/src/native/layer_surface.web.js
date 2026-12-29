@@ -12,11 +12,6 @@ export function mount({ host, props, actions, effect, onCleanup }) {
   let suppressClick = false;
   let editor = null;
   const select = () => { if (!props.selected()) actions.selectRow(); };
-  function destination(y) {
-    const rect = button.getBoundingClientRect();
-    const step = Math.floor((y - rect.top) / Math.max(rect.height, 1));
-    return Math.max(0, Math.min(props.rowCount() - 1, props.rowIndex() + step));
-  }
   function moveTo(row, commit) {
     const target = row === props.rowIndex() ? -1 : row;
     if (props.moveTo() !== target) actions.setMoveTo(target);
@@ -25,16 +20,25 @@ export function mount({ host, props, actions, effect, onCleanup }) {
       actions.setMoveTo(-1);
     }
   }
-  function cancelDrag() {
-    if (!press) return;
+  function dragPosition(y) {
+    // Measure from the original grab point even when the list scrolls.
+    const rect = button.getBoundingClientRect();
+    const dy = y - rect.top - press.localY;
+    return Math.max(0, Math.min(props.rowCount() - 1, press.row + dy / Math.max(1, rect.height)));
+  }
+  function cancelDrag(event) {
+    if (!press || (event && press.id !== event.pointerId)) return;
     press = null;
     pendingCollapse = false;
-    if (dragged) actions.setMoveTo(-1);
+    if (dragged) {
+      actions.setMoveFrom(-1);
+      actions.setMoveTo(-1);
+    }
     button.style.cursor = "pointer";
   }
 
   button.addEventListener("pointerdown", (e) => {
-    if (e.button !== 0 || !e.isPrimary) return;
+    if (press || e.button !== 0 || !e.isPrimary) return;
     const shift = e.shiftKey;
     const primary = e.metaKey || e.ctrlKey;
     dragged = false;
@@ -62,7 +66,11 @@ export function mount({ host, props, actions, effect, onCleanup }) {
     } else if (props.selected() && props.multiSelected()) {
       pendingCollapse = true;
     }
-    press = { id: e.pointerId, y: e.clientY, dragAfter: isTouch ? e.timeStamp + 280 : 0 };
+    press = {
+      id: e.pointerId, y: e.clientY, row: props.rowIndex(),
+      localY: e.clientY - button.getBoundingClientRect().top,
+      dragAfter: isTouch ? e.timeStamp + 280 : 0
+    };
     button.setPointerCapture(e.pointerId);
   });
   // Let a normal swipe scroll the stack. Only a held touch takes over from
@@ -74,26 +82,35 @@ export function mount({ host, props, actions, effect, onCleanup }) {
   }, { passive: false });
   button.addEventListener("pointermove", (e) => {
     if (press?.id !== e.pointerId) return;
+    if (press.row !== props.rowIndex()) return cancelDrag();
     if (!dragged) {
       if (Math.abs(e.clientY - press.y) < 4) return;
       if (e.timeStamp < press.dragAfter) {
         press.dragAfter = Infinity;
         return;
       }
-      dragged = true;
       pendingCollapse = false;
       select();
       button.style.cursor = "grabbing";
     }
-    moveTo(destination(e.clientY), false);
+    const position = dragPosition(e.clientY);
+    actions.setMovePosition(position * props.rowHeight());
+    if (!dragged) {
+      dragged = true;
+      actions.setMoveFrom(press.row);
+    }
+    moveTo(Math.round(position), false);
   });
   button.addEventListener("pointerup", (e) => {
     if (press?.id !== e.pointerId) return;
+    if (press.row !== props.rowIndex()) return cancelDrag();
+    const target = dragged ? Math.round(dragPosition(e.clientY)) : -1;
     press = null;
     button.style.cursor = "pointer";
     if (dragged) {
       pendingCollapse = false;
-      moveTo(destination(e.clientY), true);
+      actions.setMoveFrom(-1);
+      moveTo(target, true);
     }
   });
   button.addEventListener("pointercancel", cancelDrag);

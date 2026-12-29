@@ -395,7 +395,10 @@ pub struct StudioDraft {
     pub tablet_diag_open: bool,
     pub layer_rename_open: bool,
 
-    // A row is highlighted only while a drag has a valid destination.
+    // Visible row indices; the floating card's top is in logical points.
+    #[initial(-1)]
+    pub layer_move_from: i64,
+    pub layer_move_position: f64,
     #[initial(-1)]
     pub layer_move_to: i64,
     pub tab_move_from: i64,

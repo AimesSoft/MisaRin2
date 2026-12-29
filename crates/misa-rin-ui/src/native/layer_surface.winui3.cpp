@@ -73,6 +73,20 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
         double startY = 0;
     };
     auto drag = std::make_shared<Drag>();
+    auto finishDrag = [drag, props, actions](bool commit) {
+        drag->active = false;
+        drag->captured = false;
+        drag->pendingCollapse = false;
+        if (!drag->dragged) return;
+        drag->dragged = false;
+        const auto target = props.move_to();
+        if (commit && props.move_from() == props.row_index()
+            && target >= 0 && target < props.row_count() && target != props.row_index()) {
+            actions.reorder();
+        }
+        actions.set_move_from(-1);
+        actions.set_move_to(-1);
+    };
     area.PointerPressed([drag, props, actions](auto const& sender, xaml::Input::PointerRoutedEventArgs const& e) {
         auto self = sender.template as<controls::Grid>();
         auto pt = e.GetCurrentPoint(self);
@@ -81,7 +95,7 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
             // Preserve current selection/anchor so context menu selection actions work cleanly.
             return;
         }
-        if (!pprops.IsLeftButtonPressed()) return;
+        if (drag->active || !pprops.IsLeftButtonPressed()) return;
         bool shift = (::GetKeyState(VK_SHIFT) & 0x8000) != 0;
         bool ctrl = (::GetKeyState(VK_CONTROL) & 0x8000) != 0;
         drag->dragged = false;
@@ -101,11 +115,11 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
             actions.toggle_select_row();
             return;
         }
+        drag->id = e.Pointer().PointerId();
         drag->active = true;
         if (!drag->isTouch) {
             drag->captured = self.CapturePointer(e.Pointer());
         }
-        drag->id = e.Pointer().PointerId();
         drag->startY = pt.Position().Y;
         if (!props.selected()) {
             if (!drag->isTouch) {
@@ -115,53 +129,52 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
             drag->pendingCollapse = true;
         }
     });
-    area.PointerMoved([drag, props, actions](auto const& sender, xaml::Input::PointerRoutedEventArgs const& e) {
+    area.PointerMoved([drag, props, actions, finishDrag](auto const& sender, xaml::Input::PointerRoutedEventArgs const& e) {
         if (!drag->active || drag->id != e.Pointer().PointerId()) return;
         auto self = sender.template as<controls::Grid>();
-        double y = e.GetCurrentPoint(self).Position().Y;
-        if (!drag->dragged && std::abs(y - drag->startY) >= 4.0) {
+        const double dy = e.GetCurrentPoint(self).Position().Y - drag->startY;
+        const bool starting = !drag->dragged;
+        if (starting) {
+            if (std::abs(dy) < 4.0) return;
+            if (!drag->captured && !self.CapturePointer(e.Pointer())) {
+                finishDrag(false);
+                return;
+            }
+            drag->captured = true;
             drag->dragged = true;
             drag->pendingCollapse = false;
-            if (!drag->captured) {
-                drag->captured = self.CapturePointer(e.Pointer());
-            }
             if (!props.selected()) {
                 actions.select_row();
             }
         }
-        auto offset = static_cast<int64_t>(std::floor(y / std::max(1.0, self.ActualHeight())));
-        auto row = props.row_index();
-        auto target = std::clamp<int64_t>(row + offset, 0, std::max<int64_t>(0, props.row_count() - 1));
-        actions.set_move_to(!drag->dragged || target == row ? -1 : target);
+        const auto row = props.row_index();
+        const double position = std::clamp(row + dy / std::max(1.0, self.ActualHeight()),
+                                           0.0, std::max(0.0, props.row_count() - 1.0));
+        const auto target = static_cast<int64_t>(std::floor(position + 0.5));
+        const auto next = target == row ? -1 : target;
+        actions.set_move_position(position * props.row_height());
+        if (starting) actions.set_move_from(row);
+        if (next != props.move_to()) actions.set_move_to(next);
     });
-    area.PointerReleased([drag, props, actions](auto const& sender, xaml::Input::PointerRoutedEventArgs const& e) {
+    area.PointerReleased([drag, props, actions, finishDrag](auto const& sender, xaml::Input::PointerRoutedEventArgs const& e) {
         if (!drag->active || drag->id != e.Pointer().PointerId()) return;
         bool shouldCollapse = drag->pendingCollapse && !drag->dragged && !drag->doubleTapped;
         bool shouldSelectTouch = drag->isTouch && !drag->dragged && !drag->doubleTapped && !props.selected();
         bool wasCaptured = drag->captured;
-        drag->active = false;
-        drag->captured = false;
-        drag->dragged = false;
-        drag->pendingCollapse = false;
+        finishDrag(true);
         if (wasCaptured) {
             sender.template as<controls::Grid>().ReleasePointerCapture(e.Pointer());
         }
-        if (props.move_to() >= 0) {
-            actions.reorder();
-            actions.set_move_to(-1);
-        } else if (shouldCollapse || shouldSelectTouch) {
+        if (shouldCollapse || shouldSelectTouch) {
             actions.select_row();
         }
     });
-    auto clear = [drag, actions](auto&&, auto&&) {
-        if (drag->active) actions.set_move_to(-1);
-        drag->active = false;
-        drag->captured = false;
-        drag->dragged = false;
-        drag->pendingCollapse = false;
+    auto clear = [drag, finishDrag](auto const&, xaml::Input::PointerRoutedEventArgs const& e) {
+        if (drag->active && drag->id == e.Pointer().PointerId()) finishDrag(false);
     };
     area.PointerCanceled(clear);
     area.PointerCaptureLost(clear);
+    area.Unloaded([finishDrag](auto&&, auto&&) { finishDrag(false); });
     area.DoubleTapped([drag, props, actions](auto const& sender, xaml::Input::DoubleTappedRoutedEventArgs const& e) {
         bool shift = (::GetKeyState(VK_SHIFT) & 0x8000) != 0;
         bool ctrl = (::GetKeyState(VK_CONTROL) & 0x8000) != 0;

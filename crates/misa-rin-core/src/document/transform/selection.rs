@@ -8,12 +8,18 @@ use std::sync::Weak;
 
 type Bounds = (u32, u32, u32, u32);
 
+fn integer_translation(m: Affine2D) -> Option<(i64, i64)> {
+    (m == Affine2D::translation(m.tx.round(), m.ty.round())).then_some((m.tx as i64, m.ty as i64))
+}
+
 /// Persistent, tightly cropped image and coverage in the document grid at
 /// the time of the cut. The image already includes the mask's alpha.
 pub(super) struct Fragment {
     pub image: Raster,
     pub mask: Arc<Vec<u8>>,
     pub snap: Vec<u8>,
+    /// The original cut has already been baked into the backdrop.
+    pub floating: bool,
     soft: bool,
 }
 
@@ -40,12 +46,336 @@ pub(super) struct ActiveSelection {
     mask: Weak<Vec<u8>>,
     lift: Arc<Lift>,
     pose: Affine2D,
+    sampling_pose: Affine2D,
 }
 
 #[derive(Clone)]
 pub(super) struct SelectionEdit {
     pub original: Arc<Vec<u8>>,
     lift: Arc<Lift>,
+    projection: Projection,
+}
+
+/// Keep rasterization tied to the grid on which the selection was last
+/// rotated or scaled. Re-evaluating a floating point inverse at x + dx
+/// can change the winner of an exact pixel tie. Integer moves only copy
+/// the projected foreground and its coverage, never the backdrop.
+#[derive(Clone)]
+struct Projection {
+    pose: Affine2D,
+    windows: Vec<((i64, i64), Arc<Fragment>)>,
+}
+
+impl Projection {
+    fn new(pose: Affine2D) -> Self {
+        Self {
+            pose,
+            windows: Vec::new(),
+        }
+    }
+
+    fn offset(&mut self, pose: Affine2D) -> (i64, i64) {
+        let (dx, dy) = (pose.tx - self.pose.tx, pose.ty - self.pose.ty);
+        if (self.pose.a, self.pose.b, self.pose.c, self.pose.d) == (pose.a, pose.b, pose.c, pose.d)
+            && (dx - dx.round()).abs() < 1e-9
+            && (dy - dy.round()).abs() < 1e-9
+        {
+            (dx.round() as i64, dy.round() as i64)
+        } else {
+            *self = Self::new(pose);
+            (0, 0)
+        }
+    }
+
+    fn draw(
+        &mut self,
+        lift: &Lift,
+        target: &mut Target<'_>,
+        mut mask: Option<&mut [u8]>,
+        offset: (i64, i64),
+        size: (u32, u32),
+        analysis: &Analysis,
+    ) {
+        // A 64x selection can be much bigger than the page. Anchor the
+        // windows to the projection, clipping only the final row copies.
+        // At most two windows per axis intersect a canvas-sized viewport.
+        let (x0, y0, x1, y1) = projection_bounds(self.pose, lift.fragment.bounds());
+        let (w, h) = (size.0 as i64, size.1 as i64);
+        let (dx, dy) = offset;
+        let (l, t, r, b) = target.rect;
+        let left = x0.max(l as i64 - dx);
+        let top = y0.max(t as i64 - dy);
+        let right = x1.min(r as i64 - dx);
+        let bottom = y1.min(b as i64 - dy);
+        if left >= right || top >= bottom {
+            return;
+        }
+        self.windows
+            .retain(|&((x, y), _)| x < right && x + w > left && y < bottom && y + h > top);
+        let x_start = x0 + (left - x0) / w * w;
+        let y_start = y0 + (top - y0) / h * h;
+        for y in (y_start..bottom).step_by(h as usize) {
+            for x in (x_start..right).step_by(w as usize) {
+                let window = if let Some((_, window)) =
+                    self.windows.iter().find(|(origin, _)| *origin == (x, y))
+                {
+                    window
+                } else {
+                    let local =
+                        normalized(Affine2D::translation(-x as f64, -y as f64).mul(self.pose));
+                    let width = (x1 - x).min(w) as usize;
+                    let height = (y1 - y).min(h) as usize;
+                    let image = lift.projected_window(width, height, local, analysis);
+                    self.windows.push(((x, y), Arc::new(image)));
+                    &self.windows.last().unwrap().1
+                };
+                window.translate(target, (x + dx, y + dy), mask.as_deref_mut());
+            }
+        }
+    }
+}
+
+impl Lift {
+    fn projected_window(
+        &self,
+        w: usize,
+        h: usize,
+        local: Affine2D,
+        analysis: &Analysis,
+    ) -> Fragment {
+        let mut pixels = vec![0; w * h];
+        let mut mask = vec![0; w * h];
+        let mut target = Target {
+            pixels: &mut pixels,
+            w,
+            h,
+            rect: (0, 0, w as u32, h as u32),
+            page: None,
+        };
+        if let Some(scene) = &self.scene {
+            let ink = self.native.then_some((scene, local));
+            self.fragment
+                .render_foreground(&mut target, local, analysis, ink, Some(&mut mask));
+        } else {
+            // Fully selected art can still use the layer's exact source.
+            self.original.render(
+                &mut target,
+                normalized(local.mul(self.original.pose)),
+                analysis,
+            );
+            self.fragment
+                .apply_coverage(&mut target, local, false, Some(&mut mask));
+        }
+        Fragment::new(
+            Raster::canvas(Arc::new(pixels), w as u32, h as u32),
+            Arc::new(mask),
+        )
+    }
+}
+
+/// Translation uses the same lifted fragment as free transform, but the
+/// compositor reads a private preview until the pointer is released.
+#[derive(Clone)]
+pub(in crate::document) struct SelectionMove {
+    edit: SelectionEdit,
+    start: Affine2D,
+    pose: Affine2D,
+    original_pixels: Arc<Vec<u32>>,
+    preview: Arc<Vec<u32>>,
+    analysis: Analysis,
+    region: Option<Bounds>,
+}
+
+impl std::fmt::Debug for SelectionMove {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SelectionMove")
+            .field("region", &self.region)
+            .finish_non_exhaustive()
+    }
+}
+
+impl SelectionMove {
+    pub fn begin(doc: &LiveDocument, layer: &LiveLayer) -> Option<Self> {
+        let (edit, source) = SelectionEdit::begin(doc, layer, doc.selection_mask.as_ref()?).ok()?;
+        Some(Self {
+            edit,
+            start: source.pose,
+            pose: source.pose,
+            original_pixels: layer.pixels.clone(),
+            preview: layer.pixels.clone(),
+            analysis: Analysis::default(),
+            region: source.footprint(source.pose, doc.width, doc.height),
+        })
+    }
+
+    pub fn pixels(&self) -> &[u32] {
+        &self.preview
+    }
+
+    pub fn is_current(&self, layer: &LiveLayer) -> bool {
+        Arc::ptr_eq(&self.original_pixels, &layer.pixels)
+    }
+
+    pub fn original_mask(&self) -> Arc<Vec<u8>> {
+        self.edit.original.clone()
+    }
+
+    pub fn region(&self) -> Option<Bounds> {
+        self.region
+    }
+
+    pub fn dirty_rect(&self) -> Option<(i32, i32, i32, i32)> {
+        self.region
+            .map(|(l, t, r, b)| (l as _, t as _, r as _, b as _))
+    }
+
+    pub fn update(
+        &mut self,
+        mask: &mut Option<Arc<Vec<u8>>>,
+        (w, h): (u32, u32),
+        dx: i32,
+        dy: i32,
+    ) {
+        let pose = normalized(Affine2D::translation(dx as f64, dy as f64).mul(self.start));
+        let next = footprint(pose, self.edit.lift.fragment.bounds(), w, h);
+        if dx == 0 && dy == 0 {
+            self.preview = self.original_pixels.clone();
+            *mask = Some(self.original_mask());
+        } else {
+            self.edit.preview(
+                &mut self.preview,
+                mask,
+                (w, h),
+                pose,
+                self.region,
+                next,
+                &self.analysis,
+            );
+        }
+        self.pose = pose;
+        self.region = next;
+    }
+
+    pub fn commit(
+        self,
+        layer: &mut LiveLayer,
+        size: (u32, u32),
+        crop: Option<SelectionState>,
+        mask: &Arc<Vec<u8>>,
+    ) {
+        let bounds = map_rect(self.pose, self.edit.lift.fragment.bounds());
+        if let Some(area) = crop.filter(|_| outside(bounds, size.0, size.1)) {
+            self.crop(layer, size, mask, area);
+        } else {
+            layer.set_pixels_arc(self.preview);
+            self.edit.place(layer, mask, size, self.pose);
+        }
+        layer.thumb_dirty = true;
+    }
+
+    /// Crop only on release. Keep the cut page and the surviving foreground
+    /// separate, even if opaque paint sits underneath the remaining pixels.
+    fn crop(
+        mut self,
+        layer: &mut LiveLayer,
+        (w, h): (u32, u32),
+        mask: &Arc<Vec<u8>>,
+        area: SelectionState,
+    ) {
+        let lift = &self.edit.lift;
+        let piece = &lift.fragment;
+        layer.overflow = None;
+        layer.set_pixels_arc(lift.before.clone());
+        let original = if piece.floating {
+            lift.original.clone()
+        } else {
+            let mut cut = vec![0; w as usize * h as usize];
+            let im = &piece.image;
+            for row in 0..im.h {
+                let i = (im.y as usize + row) * w as usize + im.x as usize;
+                cut[i..i + im.w].copy_from_slice(&piece.mask[row * im.w..(row + 1) * im.w]);
+            }
+            piece.cut(
+                &mut Target {
+                    page: None,
+                    pixels: layer.pixels_mut(),
+                    w: w as usize,
+                    h: h as usize,
+                    rect: (0, 0, w, h),
+                },
+                Affine2D::IDENTITY,
+            );
+            layer.retain_masked_edit(&lift.original, &cut, w, h);
+            layer.transform_source.take().unwrap().as_ref().clone()
+        };
+        let before = layer.pixels.clone();
+        layer.set_pixels_arc(self.preview);
+        let vectors = lift
+            .vectors
+            .as_ref()
+            .map(|paths| piece.move_paths(paths, self.pose));
+        if !area.has_selection {
+            layer.transform_source = Some(Arc::new(original));
+            layer.vector_strokes = vectors;
+            return;
+        }
+
+        let (x, y) = (area.bounds_x as usize, area.bounds_y as usize);
+        let (width, height) = (area.bounds_w as usize, area.bounds_h as usize);
+        let mut pixels = vec![0; width * height];
+        let mut coverage = Vec::with_capacity(pixels.len());
+        for row in 0..height {
+            let i = (y + row) * w as usize + x;
+            coverage.extend_from_slice(&mask[i..i + width]);
+            if lift.scene.is_none() {
+                pixels[row * width..(row + 1) * width].copy_from_slice(&layer.pixels[i..i + width]);
+            }
+        }
+        if lift.scene.is_some() {
+            let mut target = Target {
+                page: None,
+                pixels: &mut pixels,
+                w: width,
+                h: height,
+                rect: (0, 0, width as _, height as _),
+            };
+            if let Some((dx, dy)) = integer_translation(self.pose) {
+                piece.translate(&mut target, (dx - x as i64, dy - y as i64), None);
+            } else {
+                let (dx, dy) = self.edit.projection.offset(self.pose);
+                self.edit.projection.draw(
+                    lift,
+                    &mut target,
+                    None,
+                    (dx - x as i64, dy - y as i64),
+                    (w, h),
+                    &self.analysis,
+                );
+            }
+        }
+        let image = Raster {
+            x: x as _,
+            y: y as _,
+            w: width,
+            h: height,
+            pixels: Arc::new(pixels),
+        };
+        let mut fragment = Fragment::new(image, Arc::new(coverage));
+        fragment.floating = true;
+        let rebased = SelectionEdit {
+            original: mask.clone(),
+            projection: Projection::new(Affine2D::IDENTITY),
+            lift: Arc::new(Lift {
+                before,
+                scene: Some(Painting::from_source(&original, w, h)),
+                original,
+                native: false,
+                fragment: Arc::new(fragment),
+                vectors,
+            }),
+        };
+        rebased.place(layer, mask, (w, h), Affine2D::IDENTITY);
+    }
 }
 
 impl SelectionEdit {
@@ -65,6 +395,7 @@ impl SelectionEdit {
             .as_ref()
             .and_then(|s| s.active_selection.as_ref())
             .filter(|s| s.mask.as_ptr() == Arc::as_ptr(mask));
+        let anchor = active.map_or(Affine2D::IDENTITY, |prev| prev.sampling_pose);
         let (lift, pose) = if let Some(prev) = active {
             (prev.lift.clone(), prev.pose)
         } else {
@@ -147,6 +478,7 @@ impl SelectionEdit {
             Self {
                 original: mask.clone(),
                 lift,
+                projection: Projection::new(anchor),
             },
             source,
         ))
@@ -156,8 +488,8 @@ impl SelectionEdit {
     /// previous projection from the unmodified original, then reapply its
     /// cut before drawing the next projection.
     pub fn preview(
-        &self,
-        layer: &mut LiveLayer,
+        &mut self,
+        pixels: &mut Arc<Vec<u32>>,
         mask: &mut Option<Arc<Vec<u8>>>,
         size: (u32, u32),
         pose: Affine2D,
@@ -173,12 +505,11 @@ impl SelectionEdit {
         let first = Arc::ptr_eq(selection, &self.original);
         if first {
             *selection = Arc::new(vec![0; width * height]);
-            layer.set_pixels_arc(lift.before.clone());
+            *pixels = lift.before.clone();
         }
         let coverage = Arc::make_mut(selection);
-        let original_pose = normalized(pose.mul(lift.original.pose));
         let mut page = Target {
-            pixels: layer.pixels_mut(),
+            pixels: Arc::make_mut(pixels).as_mut_slice(),
             w: width,
             h: height,
             rect: (0, 0, w, h),
@@ -197,7 +528,7 @@ impl SelectionEdit {
         }
         if let Some(rect) = next {
             page.rect = rect;
-            if pose == Affine2D::IDENTITY {
+            if pose == Affine2D::IDENTITY && !piece.floating {
                 // Restores exact pre-cut bytes, including a feathered edge
                 // that source-over compositing cannot otherwise reverse.
                 let im = &piece.image;
@@ -207,47 +538,60 @@ impl SelectionEdit {
                     coverage[i..i + im.w]
                         .copy_from_slice(&piece.mask[row * im.w..(row + 1) * im.w]);
                 }
-            } else if let Some(scene) = &lift.scene {
-                let ink = lift.native.then_some((scene, pose));
-                piece.project(&mut page, pose, analysis, ink, Some(coverage));
+            } else if let Some(offset) = integer_translation(pose) {
+                piece.translate(&mut page, offset, Some(coverage));
             } else {
-                // Compose directly with the source pose. Fully selected art
-                // keeps its exact source, including when re-opened and turned
-                // back with no selection and no undo history.
-                lift.original.render(&mut page, original_pose, analysis);
-                piece.project_outline(&page, pose, coverage);
+                let offset = self.projection.offset(pose);
+                self.projection
+                    .draw(lift, &mut page, Some(coverage), offset, size, analysis);
             }
         }
+    }
 
-        let mut result =
-            if let Some(mut scene) = lift.scene.clone().filter(|_| pose != Affine2D::IDENTITY) {
-                let bounds = map_rect(pose, piece.bounds());
-                if outside(bounds, w, h) {
-                    scene.hidden = Some(scene.hidden.map_or(bounds, |b| union(b, bounds)));
-                }
-                scene.push(
-                    Mark::Selection(Placement {
-                        fragment: piece.clone(),
-                        matrix: pose,
-                    }),
-                    w,
-                    h,
-                );
-                TransformSource {
-                    pose: Affine2D::IDENTITY,
-                    frame: None,
-                    painting: Some(Arc::new(scene)),
-                    active_selection: None,
-                }
-            } else {
-                TransformSource {
-                    pose: original_pose,
-                    ..lift.original.clone()
-                }
-            };
+    // Move previews need only pixels and the outline. Rebuild retained
+    // paint and vector paths once on release, regardless of drag length.
+    pub fn place(
+        &self,
+        layer: &mut LiveLayer,
+        selection: &Arc<Vec<u8>>,
+        (w, h): (u32, u32),
+        pose: Affine2D,
+    ) {
+        let lift = &self.lift;
+        let piece = &lift.fragment;
+        let mut result = if let Some(mut scene) = lift
+            .scene
+            .clone()
+            .filter(|_| pose != Affine2D::IDENTITY || piece.floating)
+        {
+            let bounds = map_rect(pose, piece.bounds());
+            if outside(bounds, w, h) {
+                scene.hidden = Some(scene.hidden.map_or(bounds, |b| union(b, bounds)));
+            }
+            scene.push(
+                Mark::Selection(Placement {
+                    fragment: piece.clone(),
+                    matrix: pose,
+                }),
+                w,
+                h,
+            );
+            TransformSource {
+                pose: Affine2D::IDENTITY,
+                frame: None,
+                painting: Some(Arc::new(scene)),
+                active_selection: None,
+            }
+        } else {
+            TransformSource {
+                pose: normalized(pose.mul(lift.original.pose)),
+                ..lift.original.clone()
+            }
+        };
         result.active_selection = Some(Arc::new(ActiveSelection {
             lift: self.lift.clone(),
             pose,
+            sampling_pose: self.projection.pose,
             mask: Arc::downgrade(selection),
         }));
         layer.overflow = None;
@@ -266,6 +610,7 @@ impl Fragment {
             image,
             mask,
             soft,
+            floating: false,
             snap: Vec::new(),
         }
     }
@@ -358,7 +703,49 @@ impl Fragment {
         (sample(v) * (1. - fy) + sample(v + 1) * fy).round() as u8
     }
 
+    // Integer drags are exact row operations. Avoid a temporary raster,
+    // inverse mapping and two coverage lookups for every selected pixel.
+    fn translated_rows(
+        &self,
+        target: &mut Target<'_>,
+        (dx, dy): (i64, i64),
+        mut row: impl FnMut(&mut [u32], usize, usize),
+    ) {
+        let im = &self.image;
+        let (x, y) = (im.x as i64 + dx, im.y as i64 + dy);
+        let (l, t, r, b) = target.rect;
+        let left = x.max(l as i64);
+        let right = (x + im.w as i64).min(r as i64);
+        if left < right {
+            for j in y.max(t as i64)..(y + im.h as i64).min(b as i64) {
+                let src = (j - y) as usize * im.w + (left - x) as usize;
+                let dst = j as usize * target.w + left as usize;
+                row(
+                    &mut target.pixels[dst..dst + (right - left) as usize],
+                    src,
+                    dst,
+                );
+            }
+        }
+    }
+
     fn cut(&self, page: &mut Target<'_>, matrix: Affine2D) {
+        if self.floating {
+            return;
+        }
+        if let Some(offset) = integer_translation(matrix) {
+            self.translated_rows(page, offset, |row, src, _| {
+                let mask = &self.mask[src..src + row.len()];
+                if mask.iter().all(|&a| a == 255) {
+                    row.fill(0);
+                } else {
+                    for (p, &a) in row.iter_mut().zip(mask) {
+                        *p = mix_selected_argb(*p, 0, a);
+                    }
+                }
+            });
+            return;
+        }
         let Some(inv) = matrix.try_invert() else {
             return;
         };
@@ -384,7 +771,16 @@ impl Fragment {
         (l < a.2 && t < a.3).then_some((l.max(a.0), t.max(a.1), a.2, a.3))
     }
 
-    fn project_outline(&self, page: &Target<'_>, pose: Affine2D, mask: &mut [u8]) {
+    fn apply_coverage(
+        &self,
+        page: &mut Target<'_>,
+        pose: Affine2D,
+        clip_brushes: bool,
+        mut selection: Option<&mut [u8]>,
+    ) {
+        if !clip_brushes && selection.is_none() {
+            return;
+        }
         let Some(inv) = grid_map(pose).unwrap_or(pose).try_invert() else {
             return;
         };
@@ -393,13 +789,56 @@ impl Fragment {
             for x in l..r {
                 let i = y as usize * page.w + x as usize;
                 let p = inv.transform_point(Point2::new(x as f64 + 0.5, y as f64 + 0.5));
-                mask[i] = if !self.soft && page.pixels[i] >> 24 != 0 {
-                    255
-                } else {
-                    self.coverage(p)
-                };
+                let coverage = self.coverage(p);
+                if clip_brushes && !self.owns_sample(p) {
+                    page.pixels[i] = mix_selected_argb(0, page.pixels[i], coverage);
+                }
+                if let Some(mask) = selection.as_deref_mut() {
+                    // Keep reconstructed one-pixel contours inside the outline.
+                    mask[i] = if !self.soft && page.pixels[i] >> 24 != 0 {
+                        255
+                    } else {
+                        coverage
+                    };
+                }
             }
         }
+    }
+
+    /// Render into a transparent window, without allocating a second
+    /// copy of the projected foreground or sampling the destination.
+    fn render_foreground(
+        &self,
+        target: &mut Target<'_>,
+        matrix: Affine2D,
+        analysis: &Analysis,
+        ink: Option<(&Painting, Affine2D)>,
+        selection: Option<&mut [u8]>,
+    ) {
+        let native = ink.filter(|_| grid_map(matrix).is_none());
+        if let Some((scene, transform)) = native {
+            scene.render_brushes(target, transform, analysis);
+        } else {
+            self.image.draw(target, matrix, analysis);
+        }
+        self.apply_coverage(target, matrix, native.is_some(), selection);
+    }
+
+    fn translate(
+        &self,
+        target: &mut Target<'_>,
+        offset: (i64, i64),
+        mut selection: Option<&mut [u8]>,
+    ) {
+        self.translated_rows(target, offset, |row, src, dst| {
+            let end = src + row.len();
+            if let Some(mask) = selection.as_deref_mut() {
+                mask[dst..dst + row.len()].copy_from_slice(&self.mask[src..end]);
+            }
+            for (out, &pixel) in row.iter_mut().zip(&self.image.pixels[src..end]) {
+                *out = blend_normal_fast_argb(*out, pixel);
+            }
+        });
     }
 
     fn project(
@@ -408,13 +847,11 @@ impl Fragment {
         matrix: Affine2D,
         analysis: &Analysis,
         ink: Option<(&Painting, Affine2D)>,
-        mut selection: Option<&mut [u8]>,
     ) {
-        let exact = grid_map(matrix);
-        let matrix = exact.unwrap_or(matrix);
-        let Some(inv) = matrix.try_invert() else {
-            return;
-        };
+        let matrix = grid_map(matrix).unwrap_or(matrix);
+        if let Some(offset) = integer_translation(matrix) {
+            return self.translate(target, offset, None);
+        }
         let Some((l, t, r, b)) = self.intersect(target.rect, matrix) else {
             return;
         };
@@ -429,34 +866,17 @@ impl Fragment {
             rect: (0, 0, width, height),
             page: None,
         };
-        let native = ink.filter(|_| exact.is_none());
-        if let Some((scene, transform)) = native {
-            scene.render_brushes(&mut patch, normalized(origin.mul(transform)), analysis);
-        } else {
-            self.image
-                .draw(&mut patch, normalized(origin.mul(matrix)), analysis);
-        }
+        self.render_foreground(
+            &mut patch,
+            normalized(origin.mul(matrix)),
+            analysis,
+            ink.map(|(scene, transform)| (scene, normalized(origin.mul(transform)))),
+            None,
+        );
         for (y, row) in (t..b).zip(pixels.chunks_exact(width as usize)) {
-            for (x, &pixel) in (l..r).zip(row) {
-                let idx = (y as usize) * target.w + x as usize;
-                let mut color = pixel;
-                if native.is_some() || selection.is_some() {
-                    let p = inv.transform_point(Point2::new(x as f64 + 0.5, y as f64 + 0.5));
-                    let coverage = self.coverage(p);
-                    if native.is_some() && !self.owns_sample(p) {
-                        color = mix_selected_argb(0, pixel, coverage);
-                    }
-                    if let Some(mask) = selection.as_deref_mut() {
-                        // A reconstructed one-pixel contour may snap to the
-                        // neighbouring cell. Keep it inside the moving outline.
-                        mask[idx] = if !self.soft && color >> 24 != 0 {
-                            255
-                        } else {
-                            coverage
-                        };
-                    }
-                }
-                target.pixels[idx] = blend_normal_fast_argb(target.pixels[idx], color);
+            let start = y as usize * target.w + l as usize;
+            for (out, &color) in target.pixels[start..start + row.len()].iter_mut().zip(row) {
+                *out = blend_normal_fast_argb(*out, color);
             }
         }
     }
@@ -498,7 +918,7 @@ impl Placement {
         analysis: &Analysis,
         prior: Option<(&Painting, Affine2D)>,
     ) {
-        if self.matrix == Affine2D::IDENTITY {
+        if self.matrix == Affine2D::IDENTITY && !self.fragment.floating {
             return;
         }
         self.fragment.cut(page, matrix);
@@ -506,8 +926,7 @@ impl Placement {
             page,
             normalized(matrix.mul(self.matrix)),
             analysis,
-            prior,
-            None,
+            prior.filter(|_| !self.fragment.floating),
         );
     }
 }

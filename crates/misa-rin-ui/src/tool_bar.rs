@@ -897,11 +897,11 @@ pub fn tool_options_bar_inner(
                                             "ko" => "캔버스 밖 자르기",
                                         },
                                         detail: tr! {
-                                            "zh-Hans" => "移动图层时裁掉超出画布边界的像素，关闭则保留完整内容。",
-                                            "zh-Hant" => "移動圖層時裁掉超出畫布邊界的像素，關閉則保留完整內容。",
-                                            "en" => "Trim pixels moved past the canvas border; disable to preserve out-of-bounds content.",
-                                            "ja" => "レイヤー移動時にキャンバス外のピクセルを削除します。オフで全体を保持します。",
-                                            "ko" => "레이어 이동 시 캔버스 경계를 벗어난 픽셀을 잘라냅니다. 끄면 모두 유지합니다.",
+                                            "zh-Hans" => "松手时裁掉移出画布的部分。有选区时只裁选中的内容，关闭则保留画外内容。",
+                                            "zh-Hant" => "放開時裁掉移出畫布的部分。有選區時只裁選取的內容，關閉則保留畫布外的內容。",
+                                            "en" => "On release, crop pixels moved outside the canvas. An active selection limits cropping to the selected content. Turn off to keep off-canvas pixels.",
+                                            "ja" => "ドラッグ終了時にキャンバス外に移動した部分を切り取ります。選択範囲がある場合は選択内容だけが対象です。オフにすると範囲外の内容も保持します。",
+                                            "ko" => "드래그를 마치면 캔버스 밖으로 옮긴 부분을 잘라냅니다. 선택 영역이 있으면 선택한 내용만 자릅니다. 끄면 캔버스 밖의 내용도 유지합니다.",
                                         },
                                     ) {
                                         Switch(
@@ -6399,11 +6399,11 @@ pub fn compact_tool_rail(app: misarin::Client, #[session] draft: StudioDraft) ->
                                     },
                                     keys: app.keymap.tool_layer_adjust,
                                     detail: tr! {
-                                        "zh-Hans" => "拖拽移动当前图层内容，可开启裁剪超界或进入自由变换。",
-                                        "zh-Hant" => "拖曳移動目前圖層內容，可開啟裁剪超界或進入自由變形。",
-                                        "en" => "Drag to reposition the active layer, with options to crop outside or free transform.",
-                                        "ja" => "現在のレイヤーをドラッグ移動し、キャンバス外切抜や自由変形を行います。",
-                                        "ko" => "현재 레이어를 드래그해 이동하며 밖 자르기나 자유 변형을 사용할 수 있습니다.",
+                                        "zh-Hans" => "有选区时，拖动当前图层的选中内容和选框。无选区时，移动所选图层。",
+                                        "zh-Hant" => "有選區時，拖曳目前圖層的選取內容和選框。無選區時，移動所選圖層。",
+                                        "en" => "Drag to move the selected pixels and outline on the active layer. With no selection, drag to move the selected layers.",
+                                        "ja" => "選択範囲があるときは、現在のレイヤーの選択部分を枠ごとドラッグして移動します。選択範囲がないときは、選択中のレイヤーを移動します。",
+                                        "ko" => "선택 영역이 있으면 현재 레이어의 선택한 픽셀과 테두리를 함께 드래그해 이동합니다. 선택 영역이 없으면 선택한 레이어를 이동합니다.",
                                     },
                                 ) {
                                     Button(id: ct_v, label: tr! { "zh-Hans" => "图层移动", "zh-Hant" => "圖層移動", "en" => "Move", "ja" => "移動", "ko" => "이동" }, variant: sharp_btn) => app.select_tool(CanvasTool::LayerAdjust)
@@ -6859,11 +6859,11 @@ pub fn tool_icon_button_active(app: misarin::Client, tool: CanvasTool) -> impl V
                     },
                     keys: app.keymap.tool_layer_adjust,
                     detail: tr! {
-                        "zh-Hans" => "拖拽移动当前图层内容，可开启裁剪超界或进入自由变换。",
-                        "zh-Hant" => "拖曳移動目前圖層內容，可開啟裁剪超界或進入自由變形。",
-                        "en" => "Drag to reposition the active layer, with options to crop outside or free transform.",
-                        "ja" => "現在のレイヤーをドラッグ移動し、キャンバス外切抜や自由変形を行います。",
-                        "ko" => "현재 레이어를 드래그해 이동하며 밖 자르기나 자유 변형을 사용할 수 있습니다.",
+                        "zh-Hans" => "有选区时，拖动当前图层的选中内容和选框。无选区时，移动所选图层。",
+                        "zh-Hant" => "有選區時，拖曳目前圖層的選取內容和選框。無選區時，移動所選圖層。",
+                        "en" => "Drag to move the selected pixels and outline on the active layer. With no selection, drag to move the selected layers.",
+                        "ja" => "選択範囲があるときは、現在のレイヤーの選択部分を枠ごとドラッグして移動します。選択範囲がないときは、選択中のレイヤーを移動します。",
+                        "ko" => "선택 영역이 있으면 현재 레이어의 선택한 픽셀과 테두리를 함께 드래그해 이동합니다. 선택 영역이 없으면 선택한 레이어를 이동합니다.",
                     },
                 ) {
                     IconButton(id: ta_v, icon: "assets/icons/tool_move.svg", font_size: 19, height: 32, variant: sharp_tool_active, label: tr! { "zh-Hans" => "图层移动", "zh-Hant" => "圖層移動", "en" => "Layer Adjust", "ja" => "レイヤー移動", "ko" => "레이어 이동" }) => app.select_tool(CanvasTool::LayerAdjust)
@@ -7340,11 +7340,11 @@ pub fn tool_icon_button_idle(app: misarin::Client, tool: CanvasTool) -> impl Vie
                     },
                     keys: app.keymap.tool_layer_adjust,
                     detail: tr! {
-                        "zh-Hans" => "拖拽移动当前图层内容，可开启裁剪超界或进入自由变换。",
-                        "zh-Hant" => "拖曳移動目前圖層內容，可開啟裁剪超界或進入自由變形。",
-                        "en" => "Drag to reposition the active layer, with options to crop outside or free transform.",
-                        "ja" => "現在のレイヤーをドラッグ移動し、キャンバス外切抜や自由変形を行います。",
-                        "ko" => "현재 레이어를 드래그해 이동하며 밖 자르기나 자유 변형을 사용할 수 있습니다.",
+                        "zh-Hans" => "有选区时，拖动当前图层的选中内容和选框。无选区时，移动所选图层。",
+                        "zh-Hant" => "有選區時，拖曳目前圖層的選取內容和選框。無選區時，移動所選圖層。",
+                        "en" => "Drag to move the selected pixels and outline on the active layer. With no selection, drag to move the selected layers.",
+                        "ja" => "選択範囲があるときは、現在のレイヤーの選択部分を枠ごとドラッグして移動します。選択範囲がないときは、選択中のレイヤーを移動します。",
+                        "ko" => "선택 영역이 있으면 현재 레이어의 선택한 픽셀과 테두리를 함께 드래그해 이동합니다. 선택 영역이 없으면 선택한 레이어를 이동합니다.",
                     },
                 ) {
                     IconButton(id: ti_v, icon: "assets/icons/tool_move.svg", font_size: 19, height: 32, prominence: plain, variant: sharp_tool, label: tr! { "zh-Hans" => "图层移动", "zh-Hant" => "圖層移動", "en" => "Layer Adjust", "ja" => "レイヤー移動", "ko" => "레이어 이동" }) => app.select_tool(CanvasTool::LayerAdjust)

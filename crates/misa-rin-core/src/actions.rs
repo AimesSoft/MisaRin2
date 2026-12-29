@@ -4085,6 +4085,8 @@ pub fn execute_action_command(
             | "misarin.clear_layer"
             | "misarin.fill_layer"
             | "misarin.fill_selection"
+            | "misarin.canvas_translate_layer"
+            | "misarin.canvas_translate_selection"
     ) && let Err(e) = core.require_committed_selection()
     {
         return CommandExecOutcome::Failed(e.message);
@@ -5098,7 +5100,7 @@ pub fn execute_action_command(
             }
             CommandExecOutcome::Completed
         }
-        "misarin.canvas_translate_layer" => {
+        "misarin.canvas_translate_layer" | "misarin.canvas_translate_selection" => {
             let dx = params.get("dx").and_then(Value::as_i64).unwrap_or(0) as i32;
             let dy = params.get("dy").and_then(Value::as_i64).unwrap_or(0) as i32;
             let crop_outside = params
@@ -5118,14 +5120,21 @@ pub fn execute_action_command(
             {
                 return CommandExecOutcome::Failed("当前图层已锁定，无法移动".to_string());
             }
-            if core
-                .active_doc_mut()
-                .begin_layer_adjust_preview(&lid, crop_outside)
-            {
-                core.active_doc_mut().update_layer_adjust_preview(dx, dy);
-                if core.active_doc_mut().commit_layer_adjust_preview(limit) {
-                    core.schedule_thumbnail_refresh();
+            // Preserve the scope of a recording even when the current
+            // document has a different selection (or none at all).
+            let doc = core.active_doc_mut();
+            if target == "misarin.canvas_translate_selection" {
+                if doc.selection_mask.is_none()
+                    || !doc.begin_layer_adjust_preview(&lid, crop_outside)
+                {
+                    return CommandExecOutcome::Failed("当前图层没有可移动的选区内容".into());
                 }
+            } else if !doc.begin_whole_layers_adjust_preview(&[lid], crop_outside) {
+                return CommandExecOutcome::Failed("目标图层无法移动".into());
+            }
+            doc.update_layer_adjust_preview(dx, dy);
+            if doc.commit_layer_adjust_preview(limit) {
+                core.schedule_thumbnail_refresh();
             }
             CommandExecOutcome::Completed
         }
@@ -5680,6 +5689,8 @@ impl CoreState {
                 "transform_active",
                 "请先确认或取消当前的自由变换",
             ))
+        } else if self.active_doc().layer_adjust_preview.is_some() {
+            Err(CommandError::new("move_active", "请先结束当前的移动"))
         } else {
             Ok(())
         }

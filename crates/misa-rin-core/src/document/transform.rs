@@ -14,6 +14,7 @@ mod storage;
 use ink::Painting;
 pub(super) use ink::{Capture, finish_edit};
 use raster::{Analysis, Raster, Target};
+pub(super) use selection::SelectionMove;
 use selection::{ActiveSelection, SelectionEdit};
 
 /// Active 10-handle free transform backup & state.
@@ -87,8 +88,10 @@ fn grid_map(mut m: Affine2D) -> Option<Affine2D> {
     if !(m.tx.fract() == 0. || half(m.tx)) || !(m.ty.fract() == 0. || half(m.ty)) {
         return None;
     }
-    m.tx = (m.tx + 0.5).floor();
-    m.ty = (m.ty + 0.5).floor();
+    // Half-cell pivots always choose the upper neighbour. Adding an
+    // integer offset must not flip the tie through floating-point drift.
+    m.tx = m.tx.ceil();
+    m.ty = m.ty.ceil();
     Some(m)
 }
 
@@ -117,16 +120,26 @@ fn outside(rect: Rect2D, w: u32, h: u32) -> bool {
     rect.left < 0. || rect.top < 0. || rect.right > w as f64 || rect.bottom > h as f64
 }
 
-fn footprint(m: Affine2D, bounds: Rect2D, w: u32, h: u32) -> Option<(u32, u32, u32, u32)> {
+fn projection_bounds(m: Affine2D, bounds: Rect2D) -> (i64, i64, i64, i64) {
     let rect = map_rect(m, bounds);
     // The interpolation fringe is half a source pixel, even after
     // magnification. Do not truncate it to two screen pixels.
     let dx = 2. + (m.a.abs() + m.c.abs()) * 0.5;
     let dy = 2. + (m.b.abs() + m.d.abs()) * 0.5;
-    let x0 = ((rect.left - dx).floor() as u32).min(w);
-    let y0 = ((rect.top - dy).floor() as u32).min(h);
-    let x1 = ((rect.right + dx).ceil() as u32).min(w);
-    let y1 = ((rect.bottom + dy).ceil() as u32).min(h);
+    (
+        (rect.left - dx).floor() as i64,
+        (rect.top - dy).floor() as i64,
+        (rect.right + dx).ceil() as i64,
+        (rect.bottom + dy).ceil() as i64,
+    )
+}
+
+fn footprint(m: Affine2D, bounds: Rect2D, w: u32, h: u32) -> Option<(u32, u32, u32, u32)> {
+    let (l, t, r, b) = projection_bounds(m, bounds);
+    let x0 = l.clamp(0, w as i64) as u32;
+    let y0 = t.clamp(0, h as i64) as u32;
+    let x1 = r.clamp(0, w as i64) as u32;
+    let y1 = b.clamp(0, h as i64) as u32;
     (x0 < x1 && y0 < y1).then_some((x0, y0, x1, y1))
 }
 
@@ -269,7 +282,23 @@ impl LiveTransformBackup {
 }
 
 impl LiveDocument {
+    // Capture the immutable source only after pending brush pixels and
+    // their undo tiles have been committed, for both tools.
+    pub(super) fn finish_paint_before_transform(&mut self) {
+        if self.brush_preview.is_some() {
+            self.end_brush_preview();
+        }
+        if let Some(rec) = self.tile_undo_recorder.as_ref()
+            && !rec.layer_id.is_empty()
+        {
+            self.commit_tile_undo(rec.history_limit);
+        }
+    }
+
     pub fn begin_free_transform(&mut self) -> Result<FreeTransformViewState, String> {
+        if self.layer_adjust_preview.is_some() {
+            return Err("请先结束当前的移动".to_string());
+        }
         if self.free_transform.is_some() {
             self.cancel_free_transform();
         }
@@ -283,16 +312,7 @@ impl LiveDocument {
         if layer.is_group {
             return Err("请选择组内的绘画图层进行自由变换".to_string());
         }
-        // Finish pending paint before taking the immutable source. Waiting
-        // until Enter would mix the preview pixels into the brush history.
-        if self.brush_preview.is_some() {
-            self.end_brush_preview();
-        }
-        if let Some(rec) = self.tile_undo_recorder.as_ref()
-            && !rec.layer_id.is_empty()
-        {
-            self.commit_tile_undo(rec.history_limit);
-        }
+        self.finish_paint_before_transform();
         let layer = &self.layers[idx];
         let (selection, source) = if let Some(mask) = &self.selection_mask {
             let (edit, source) = SelectionEdit::begin(self, layer, mask)?;
@@ -391,15 +411,21 @@ impl LiveDocument {
             if let Some(edit) = &ft.selection {
                 self.selection_mask = Some(edit.original.clone());
             }
-        } else if let Some(edit) = &ft.selection {
+        } else if let Some(edit) = &mut ft.selection {
             edit.preview(
-                layer,
+                layer.pixels_arc_mut(),
                 &mut self.selection_mask,
                 (self.width, self.height),
                 pose,
                 ft.last_dirty_bounds,
                 next,
                 &ft.analysis,
+            );
+            edit.place(
+                layer,
+                self.selection_mask.as_ref().unwrap(),
+                (self.width, self.height),
+                pose,
             );
         } else {
             let original = &ft.source.frame.as_ref().unwrap().raster;

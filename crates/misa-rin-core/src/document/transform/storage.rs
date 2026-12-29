@@ -247,6 +247,9 @@ const REPLACE: u8 = 2;
 const FILL: u8 = 3;
 const PAGE: u8 = 4;
 const SELECTION: u8 = 5;
+// A cropped piece is already separate from its backdrop. Its source cut
+// is stored independently and must not be repeated at its new position.
+const FLOATING: u8 = 6;
 
 impl Writer {
     fn word(&mut self, v: u32) {
@@ -327,7 +330,11 @@ impl Writer {
                 }
             }
             Mark::Selection(op) => {
-                self.0.push(SELECTION);
+                self.0.push(if op.fragment.floating {
+                    FLOATING
+                } else {
+                    SELECTION
+                });
                 self.matrix(op.matrix);
                 self.raster(&op.fragment.image);
                 self.0.extend_from_slice(&op.fragment.mask);
@@ -444,11 +451,12 @@ impl Reader<'_> {
                 };
                 Some(Mark::Brush(Stroke::new(style, tips, curves, mask)))
             }
-            SELECTION => {
+            tag @ (SELECTION | FLOATING) => {
                 let matrix = self.matrix()?;
                 let image = self.raster()?;
                 let mask = self.take(image.w.checked_mul(image.h)?)?.to_vec();
                 let mut fragment = selection::Fragment::new(image, Arc::new(mask));
+                fragment.floating = tag == FLOATING;
                 if self.flag()? {
                     fragment.snap = self.take(fragment.snap_len())?.to_vec();
                 }

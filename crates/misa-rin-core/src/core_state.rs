@@ -6251,9 +6251,26 @@ impl CoreState {
         }
     }
 
+    // An unfinished selection drag owns a temporary mask. Undo or redo
+    // cancels that gesture without consuming an earlier edit or its redo.
+    fn cancel_selection_move(&mut self) -> bool {
+        let doc = self.active_doc_mut();
+        if !doc
+            .layer_adjust_preview
+            .as_ref()
+            .is_some_and(|p| p.moves_selection())
+        {
+            return false;
+        }
+        doc.cancel_layer_adjust_preview();
+        doc.active_stroke = None;
+        self.thumb_debouncer.set_stroke_active(false);
+        true
+    }
+
     /// Unified Undo coordinator used by `MisaRinEngine::undo`, multi-touch gestures, and `TEXT_ACTION_UNDO`.
     pub fn perform_undo(&mut self) -> bool {
-        if self.cancel_active_grab() {
+        if self.cancel_active_grab() || self.cancel_selection_move() {
             return true;
         }
         self.flush_pending_property_transactions();
@@ -6338,7 +6355,7 @@ impl CoreState {
 
     /// Unified Redo coordinator used by `MisaRinEngine::redo`, multi-touch gestures, and `TEXT_ACTION_REDO`.
     pub fn perform_redo(&mut self) -> bool {
-        if self.cancel_active_grab() {
+        if self.cancel_active_grab() || self.cancel_selection_move() {
             return true;
         }
         self.flush_pending_property_transactions();
@@ -9850,6 +9867,11 @@ impl CoreState {
                 .is_some_and(|s| s.grab_device.is_some())
         {
             CanvasTool::Grab
+        } else if matches!(kind, POINTER_MOVE | POINTER_UP | POINTER_CANCEL)
+            && self.active_doc().layer_adjust_preview.is_some()
+        {
+            // A modifier change during a drag must not strand its preview.
+            CanvasTool::LayerAdjust
         } else if self.active_doc().painting_selection()
             && matches!(kind, POINTER_MOVE | POINTER_UP | POINTER_CANCEL)
         {
@@ -10125,6 +10147,12 @@ impl CoreState {
 
         let active_stroke = self.active_doc().active_stroke.as_ref();
         let had_active_stroke_before_up = kind == POINTER_UP && active_stroke.is_some();
+        let moved_selection = kind == POINTER_UP
+            && self
+                .active_doc()
+                .layer_adjust_preview
+                .as_ref()
+                .is_some_and(|p| p.moves_selection());
         let fill_mode = active_stroke
             .and_then(|s| s.enclose_settings)
             .unwrap_or(self.prefs.enclose)
@@ -10304,11 +10332,20 @@ impl CoreState {
             {
                 // The display may have already consumed the final move.
                 let dirty_hint = self.active_doc().recording_dirty_rect;
-                let evt = self.build_active_tool_timelapse_event(
-                    &effective_tool,
-                    primary_color,
-                    fill_mode,
-                );
+                let evt = if moved_selection {
+                    crate::timelapse::make_simple_action_event(
+                        misa_rin_formats::timelapse::TimelapseActionCategory::Selection,
+                        "移动选区内容",
+                        "",
+                        "tool:layer_adjust_selection",
+                    )
+                } else {
+                    self.build_active_tool_timelapse_event(
+                        &effective_tool,
+                        primary_color,
+                        fill_mode,
+                    )
+                };
                 self.capture_active_timelapse_commit(0, dirty_hint, Some(evt), true);
             }
         }
@@ -13782,36 +13819,38 @@ impl CoreState {
                 ok
             }),
             CanvasTool::LayerAdjust => run_tool_handler(|| {
-                let movable_ids: Vec<String> = {
-                    let doc = self.active_doc();
-                    let sel = doc.effective_selected_layer_ids();
-                    doc.expand_selection_to_leaf_layer_ids(&sel)
-                        .into_iter()
-                        .filter(|id| {
-                            doc.layer_index(id).is_some_and(|idx| {
-                                !doc.layers[idx].is_group
-                                    && !doc.is_effective_locked(idx)
-                                    && doc.layers[idx].scene_3d.is_none()
-                            })
-                        })
-                        .collect()
-                };
-                if movable_ids.is_empty() {
-                    return false;
-                }
-                let primary_id = movable_ids
-                    .iter()
-                    .find(|id| id.as_str() == self.active_doc().selected_layer_id.as_str())
-                    .cloned()
-                    .unwrap_or_else(|| movable_ids[0].clone());
-                let crop_outside = self.prefs.layer_adjust_crop_outside;
-                if !self
-                    .active_doc_mut()
-                    .begin_layers_adjust_preview(&movable_ids, crop_outside)
+                let doc = self.active_doc();
+                if doc.selection_mask.is_some()
+                    && doc.selected_layer_index().is_some_and(|i| {
+                        doc.layers[i].text.is_some() && !doc.is_effective_locked(i)
+                    })
                 {
+                    if device_type == DEVICE_TOUCH {
+                        let session = self.build_pending_touch_session(
+                            pos,
+                            timestamp_ms,
+                            PressureSource::Constant,
+                            primary_color,
+                            PendingTouchAction::TextLayerGuard { down_pos: pos },
+                        );
+                        self.active_doc_mut().active_stroke = Some(session);
+                        return false;
+                    }
+                    self.trigger_text_layer_guard(Some(pos));
+                    return true;
+                }
+                let ids = doc.effective_selected_layer_ids();
+                let crop_outside = self.prefs.layer_adjust_crop_outside;
+                let doc = self.active_doc_mut();
+                if !doc.begin_layers_adjust_preview(&ids, crop_outside) {
                     return false;
                 }
-                // Zero-copy live preview: do NOT clone pixels or push undo until pointer-up!
+                let preview = doc.layer_adjust_preview.as_ref().unwrap();
+                let primary_id = if preview.contains_layer(&doc.selected_layer_id) {
+                    doc.selected_layer_id.clone()
+                } else {
+                    preview.layer_id.clone()
+                };
                 let session = self.build_new_stroke_session(
                     primary_id,
                     false,
@@ -17003,38 +17042,44 @@ impl CoreState {
                 true
             }
             CanvasTool::LayerAdjust => {
-                let adjust_info = self
-                    .active_doc()
-                    .layer_adjust_preview
-                    .as_ref()
-                    .map(|p| (p.dx, p.dy, p.crop_outside));
-                let committed = self
-                    .active_doc_mut()
-                    .commit_layer_adjust_preview(history_limit);
+                // Touch/stylus hosts may coalesce the last move into UP.
+                let dx = (pos.x - session.drag_origin.x).round() as i32;
+                let dy = (pos.y - session.drag_origin.y).round() as i32;
+                let doc = self.active_doc_mut();
+                let updated = doc.update_layer_adjust_preview(dx, dy);
+                let Some(preview) = &doc.layer_adjust_preview else {
+                    return false;
+                };
+                let crop_outside = preview.crop_outside;
+                let selected = preview.moves_selection();
+                let committed = doc.commit_layer_adjust_preview(history_limit);
                 if committed {
                     self.schedule_thumbnail_refresh();
-                    if let Some((dx, dy, crop_outside)) = adjust_info {
-                        if self.actions.is_recording_active() {
-                            self.actions.record_command(
-                                "misarin.canvas_translate_layer",
-                                json!({
-                                    "dx": dx,
-                                    "dy": dy,
-                                    "crop_outside": crop_outside,
-                                }),
-                                Some(misa_rin_formats::actions::LayerTargetRef::Active),
-                                "移动图层",
-                                format!("偏移 ({dx}, {dy}) px"),
-                                vec![
-                                    format!("位移: dx={dx}, dy={dy}"),
-                                    format!("裁切画布外: {crop_outside}"),
-                                ],
-                                false,
-                            );
-                        }
+                    if self.actions.is_recording_active() {
+                        let (target, label) = if selected {
+                            ("misarin.canvas_translate_selection", "移动选区内容")
+                        } else {
+                            ("misarin.canvas_translate_layer", "移动图层")
+                        };
+                        self.actions.record_command(
+                            target,
+                            json!({
+                                "dx": dx,
+                                "dy": dy,
+                                "crop_outside": crop_outside,
+                            }),
+                            Some(misa_rin_formats::actions::LayerTargetRef::Active),
+                            label,
+                            format!("偏移 ({dx}, {dy}) px"),
+                            vec![
+                                format!("位移: dx={dx}, dy={dy}"),
+                                format!("裁切画布外: {crop_outside}"),
+                            ],
+                            false,
+                        );
                     }
                 }
-                committed
+                committed || updated
             }
             CanvasTool::Text => {
                 let mode = std::mem::take(&mut self.text_editor.pointer_mode);

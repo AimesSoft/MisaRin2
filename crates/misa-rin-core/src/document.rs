@@ -288,10 +288,14 @@ impl LiveLayer {
 
     #[inline]
     pub fn pixels_mut(&mut self) -> &mut Vec<u32> {
+        Arc::make_mut(self.pixels_arc_mut())
+    }
+
+    fn pixels_arc_mut(&mut self) -> &mut Arc<Vec<u32>> {
         self.content_bbox_dirty = true;
         self.transform_source = None;
         self.pixel_gen = alloc_pixel_gen();
-        Arc::make_mut(&mut self.pixels)
+        &mut self.pixels
     }
 
     /// Mutable access to pixels without invalidating `content_bbox`.
@@ -1181,7 +1185,7 @@ pub struct LayerHistoryData {
     pub transform_source: Option<Arc<TransformSource>>,
 }
 
-/// Zero-copy live preview state while dragging one or more layers with `CanvasTool::LayerAdjust`.
+/// Drag preview. Whole layers use offsets. A selection has its own projected pixels.
 #[derive(Clone, Debug)]
 pub struct LayerAdjustPreview {
     /// Primary layer id (also used for single-layer tier-cache fast path).
@@ -1190,15 +1194,30 @@ pub struct LayerAdjustPreview {
     pub layer_ids: Vec<String>,
     pub dx: i32,
     pub dy: i32,
-    /// Tight non-transparent pixel bounding box union at `(dx = 0, dy = 0)` as half-open `(x0, y0, x1, y1)`.
+    /// Original layer bounds or selection footprint, half-open `(x0, y0, x1, y1)`.
     pub content_bounds: Option<(i32, i32, i32, i32)>,
     /// Previously dirtied canvas rectangle as half-open `(x0, y0, x1, y1)`.
     pub last_dirty_rect: Option<(i32, i32, i32, i32)>,
     pub crop_outside: bool,
     windows: Vec<transform::MoveWindow>,
+    selection: Option<Box<transform::SelectionMove>>,
 }
 
 impl LayerAdjustPreview {
+    pub(crate) fn moves_selection(&self) -> bool {
+        self.selection.is_some()
+    }
+
+    fn projected_pixels(&self, layer_id: &str) -> Option<&[u32]> {
+        if let Some(selection) = &self.selection {
+            return (self.layer_id == layer_id).then(|| selection.pixels());
+        }
+        self.windows
+            .iter()
+            .find(|v| v.layer_id == layer_id)
+            .map(|v| v.pixels.as_slice())
+    }
+
     #[inline]
     pub fn contains_layer(&self, layer_id: &str) -> bool {
         self.layer_ids.iter().any(|id| id == layer_id)
@@ -4711,11 +4730,11 @@ impl LiveDocument {
             }
         } else if let Some(proxy) = l.scene_3d.as_ref().and_then(|s| s.active_proxy.as_deref()) {
             LayerPixelSource::Direct(proxy.preview_argb.as_slice())
-        } else if let Some(window) = layer_adjust_preview
+        } else if let Some(pixels) = layer_adjust_preview
             .as_ref()
-            .and_then(|adj| adj.windows.iter().find(|v| v.layer_id == l.id))
+            .and_then(|adj| adj.projected_pixels(&l.id))
         {
-            LayerPixelSource::Direct(&window.pixels)
+            LayerPixelSource::Direct(pixels)
         } else if let Some(tp) = active_text_preview.as_ref() {
             if tp.editing_layer_id.as_deref() == Some(l.id.as_str()) {
                 LayerPixelSource::TextBitmap {
@@ -8766,6 +8785,16 @@ impl LiveDocument {
         })
     }
 
+    fn selection_preview_region(&self) -> Option<(u32, u32, u32, u32)> {
+        self.free_transform
+            .as_ref()
+            .and_then(LiveTransformBackup::selection_region)
+            .or_else(|| {
+                let selection = self.layer_adjust_preview.as_ref()?.selection.as_ref()?;
+                Some(selection.region().unwrap_or_default())
+            })
+    }
+
     pub fn selection_state(&self) -> SelectionState {
         let mut cache = self
             .selection_cache
@@ -8783,11 +8812,9 @@ impl LiveDocument {
             let mut max_x = 0usize;
             let mut max_y = 0usize;
             let mut any = false;
-            let (l, t, r, b) = self
-                .free_transform
-                .as_ref()
-                .and_then(LiveTransformBackup::selection_region)
-                .unwrap_or((0, 0, self.width, self.height));
+            let (l, t, r, b) =
+                self.selection_preview_region()
+                    .unwrap_or((0, 0, self.width, self.height));
             for y in t as usize..b as usize {
                 let start = y * w + l as usize;
                 let end = (y * w + r as usize).min(mask.len());
@@ -8850,11 +8877,7 @@ impl LiveDocument {
                 .selection_mask
                 .as_deref()
                 .map_or_else(Arc::default, |mask| {
-                    if let Some(rect) = self
-                        .free_transform
-                        .as_ref()
-                        .and_then(LiveTransformBackup::selection_region)
-                    {
+                    if let Some(rect) = self.selection_preview_region() {
                         color_range::ant_polygons_in_rect(mask, self.width, rect)
                     } else {
                         color_range::ant_polygons_from_soft_mask(mask, self.width)
@@ -9713,16 +9736,60 @@ impl LiveDocument {
     }
 
     // -------------------------------------------------------------------------
-    // Zero-Copy Layer Adjust Preview & Commit
+    // Layer and selection move previews
     // -------------------------------------------------------------------------
 
-    /// Start zero-copy `LayerAdjust` drag preview on a single `layer_id` without allocating or moving pixels.
+    /// Start a move on the active selection or on a single layer.
     pub fn begin_layer_adjust_preview(&mut self, layer_id: &str, crop_outside: bool) -> bool {
         self.begin_layers_adjust_preview(&[layer_id.to_string()], crop_outside)
     }
 
-    /// Start zero-copy `LayerAdjust` drag preview on one or more layers simultaneously.
+    /// A pixel selection always targets the current paint layer, even when
+    /// several layers are highlighted. An empty lift must never move a layer.
     pub fn begin_layers_adjust_preview(
+        &mut self,
+        layer_ids: &[String],
+        crop_outside: bool,
+    ) -> bool {
+        if self.layer_adjust_preview.is_some() || self.free_transform.is_some() {
+            return false;
+        }
+        if self.selection_mask.is_none() {
+            return self.begin_whole_layers_adjust_preview(layer_ids, crop_outside);
+        }
+        let Some(idx) = self.selected_layer_index() else {
+            return false;
+        };
+        let layer = &self.layers[idx];
+        if !layer_ids.contains(&layer.id)
+            || layer.is_group
+            || self.is_effective_locked(idx)
+            || layer.scene_3d.is_some()
+            || layer.text.is_some()
+        {
+            return false;
+        }
+        self.finish_paint_before_transform();
+        let layer = &self.layers[idx];
+        let Some(selection) = transform::SelectionMove::begin(self, layer) else {
+            return false;
+        };
+        let bounds = selection.dirty_rect();
+        self.layer_adjust_preview = Some(LayerAdjustPreview {
+            layer_id: layer.id.clone(),
+            layer_ids: vec![layer.id.clone()],
+            dx: 0,
+            dy: 0,
+            content_bounds: bounds,
+            last_dirty_rect: bounds,
+            crop_outside,
+            windows: Vec::new(),
+            selection: Some(Box::new(selection)),
+        });
+        true
+    }
+
+    pub(crate) fn begin_whole_layers_adjust_preview(
         &mut self,
         layer_ids: &[String],
         crop_outside: bool,
@@ -9808,11 +9875,12 @@ impl LiveDocument {
             last_dirty_rect: union_bounds,
             crop_outside,
             windows,
+            selection: None,
         });
         true
     }
 
-    /// Update zero-copy `LayerAdjust` offset `(dx, dy)` and mark only `old_bbox ∪ new_bbox` dirty.
+    /// Update the move and mark only the union of its old and new footprints dirty.
     pub fn update_layer_adjust_preview(&mut self, dx: i32, dy: i32) -> bool {
         let Some(prev) = self.layer_adjust_preview.as_mut() else {
             return false;
@@ -9820,23 +9888,32 @@ impl LiveDocument {
         if prev.dx == dx && prev.dy == dy {
             return false;
         }
-        prev.dx = dx;
-        prev.dy = dy;
-        for window in &mut prev.windows {
-            window.update(dx, dy, self.width, self.height);
-        }
         let multi = prev.layer_ids.len() > 1;
         let layer_id = prev.layer_id.clone();
         let old_rect = prev.last_dirty_rect;
-        let new_rect = prev.content_bounds.map(|(x0, y0, x1, y1)| {
-            (
-                x0.saturating_add(dx),
-                y0.saturating_add(dy),
-                x1.saturating_add(dx),
-                y1.saturating_add(dy),
-            )
-        });
+        let new_rect = if let Some(selection) = &mut prev.selection {
+            selection.update(&mut self.selection_mask, (self.width, self.height), dx, dy);
+            selection.dirty_rect()
+        } else {
+            for window in &mut prev.windows {
+                window.update(dx, dy, self.width, self.height);
+            }
+            prev.content_bounds.map(|(x0, y0, x1, y1)| {
+                (
+                    x0.saturating_add(dx),
+                    y0.saturating_add(dy),
+                    x1.saturating_add(dx),
+                    y1.saturating_add(dy),
+                )
+            })
+        };
+        prev.dx = dx;
+        prev.dy = dy;
         prev.last_dirty_rect = new_rect;
+        if prev.moves_selection() {
+            self.invalidate_selection_cache();
+            self.mark_overlay_changed();
+        }
 
         match union_i32_rect(old_rect, new_rect) {
             Some((ux0, uy0, ux1, uy1)) => {
@@ -9853,12 +9930,15 @@ impl LiveDocument {
         true
     }
 
-    /// Cancel zero-copy `LayerAdjust` preview and restore the layers' original appearance.
+    /// Cancel the move, restoring the original outline as well as the canvas.
     pub fn cancel_layer_adjust_preview(&mut self) -> bool {
         let Some(prev) = self.layer_adjust_preview.take() else {
             return false;
         };
         if prev.dx != 0 || prev.dy != 0 {
+            if let Some(selection) = &prev.selection {
+                self.set_selection_mask_arc(Some(selection.original_mask()));
+            }
             if let Some((ux0, uy0, ux1, uy1)) =
                 union_i32_rect(prev.last_dirty_rect, prev.content_bounds)
             {
@@ -9883,6 +9963,32 @@ impl LiveDocument {
         };
         if prev.dx == 0 && prev.dy == 0 {
             return false;
+        }
+        if let Some(selection) = prev.selection {
+            let target = self
+                .layer_index(&prev.layer_id)
+                .filter(|&i| !self.is_effective_locked(i) && selection.is_current(&self.layers[i]));
+            let (Some(idx), Some(mask)) = (target, self.selection_mask.clone()) else {
+                self.set_selection_mask_arc(Some(selection.original_mask()));
+                self.mark_changed(false);
+                return false;
+            };
+            let mut before = self.capture_snapshot();
+            before.selection_mask = Some(selection.original_mask());
+            self.push_history_entry(HistoryEntry::Full(before), history_limit);
+            let crop = prev.crop_outside.then(|| self.selection_state());
+            selection.commit(
+                &mut self.layers[idx],
+                (self.width, self.height),
+                crop,
+                &mask,
+            );
+            self.prune_empty_selection_mask();
+            if let Some((l, t, r, b)) = union_i32_rect(prev.content_bounds, prev.last_dirty_rect) {
+                self.mark_layer_changed_rect(&prev.layer_id, l, t, r, b, true);
+            }
+            self.mark_overlay_changed();
+            return true;
         }
         let target_indices: Vec<usize> = prev
             .layer_ids

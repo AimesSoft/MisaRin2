@@ -1,6 +1,16 @@
-//! Regression tests for the selection-aware free transform transaction.
-use misa_rin_core::document::LiveDocument;
+//! Selection transactions shared by free transform and the layer move tool.
+use misa_rin_core::{
+    MisaRinEngine,
+    actions::{CommandExecOutcome, execute_action_command},
+    core_state::{
+        DEVICE_MOUSE, DEVICE_STYLUS, DEVICE_TOUCH, MOD_ALT, POINTER_CANCEL, POINTER_DOWN,
+        POINTER_MOVE, POINTER_UP,
+    },
+    document::LiveDocument,
+};
+use misa_rin_formats::actions::ActionStepKind;
 use misa_rin_formats::rin::{decode, encode};
+use misa_rin_protocol::misarin::{ActionLabelColor, CanvasTool, Commands, Engine};
 use std::sync::Arc;
 
 const W: usize = 63;
@@ -435,4 +445,444 @@ fn scaling_a_selection_back_uses_the_original_and_keeps_its_holes() {
     change(&mut d, 0.5, 2.);
     assert_eq!(pixels(&d), before);
     assert_eq!(mask(&d), old);
+}
+
+#[test]
+fn move_tool_drags_only_the_lifted_pixels_and_outline_in_one_undo_step() {
+    let mut d = sample();
+    let id = d.selected_layer_id.clone();
+    let old_pixels = d.selected_layer().unwrap().pixels.clone();
+    let old_mask = d.selection_mask.clone().unwrap();
+    let history = d.undo_stack.len();
+    let mut expected = sample();
+    transform(&mut expected, 20., 10., 0.);
+
+    assert!(d.begin_layer_adjust_preview(&id, false));
+    assert!(d.update_layer_adjust_preview(3, 2));
+    assert!(d.update_layer_adjust_preview(20, 10));
+    assert!(!d.free_transform_view().active);
+    assert_eq!(d.selection_state().bounds_x, 23);
+    assert_eq!(
+        d.selection_ant_polygons(),
+        expected.selection_ant_polygons()
+    );
+    assert!(Arc::ptr_eq(
+        &old_pixels,
+        &d.selected_layer().unwrap().pixels
+    ));
+    assert_eq!(d.undo_stack.len(), history);
+    assert!(d.commit_layer_adjust_preview(16));
+    assert_eq!(pixels(&d), pixels(&expected));
+    assert_eq!(mask(&d), mask(&expected));
+    assert_eq!(d.undo_stack.len(), history + 1);
+    assert!(d.undo(16));
+    assert_eq!(pixels(&d), old_pixels.as_slice());
+    assert_eq!(mask(&d), old_mask.as_slice());
+    assert!(d.redo(16));
+    assert_eq!(pixels(&d), pixels(&expected));
+    assert_eq!(mask(&d), mask(&expected));
+}
+
+fn drag(d: &mut LiveDocument, dx: i32, dy: i32, crop: bool) {
+    let id = d.selected_layer_id.clone();
+    assert!(d.begin_layer_adjust_preview(&id, crop));
+    assert!(d.update_layer_adjust_preview(dx, dy));
+    let preview = d.composite_argb();
+    assert!(d.commit_layer_adjust_preview(16));
+    assert_eq!(d.composite_argb(), preview);
+}
+
+#[test]
+fn move_tool_reuses_the_lift_across_overlaps_and_free_transform() {
+    let mut d = sample();
+    draw(&mut d, 24, 16, BLUE);
+    draw(&mut d, 27, 18, GREEN);
+    let original = pixels(&d).to_vec();
+    let outline = mask(&d).to_vec();
+    drag(&mut d, 20, 10, false);
+    assert_eq!(pixels(&d)[at(24, 16)], RED);
+    drag(&mut d, 8, 0, false);
+    assert_eq!(pixels(&d)[at(24, 16)], BLUE);
+    assert_eq!(pixels(&d)[at(27, 18)], GREEN);
+    assert_eq!(pixels(&d)[at(35, 18)], 0);
+    transform(&mut d, 0., 0., 31.);
+    drag(&mut d, -28, -10, false);
+    transform(&mut d, 0., 0., -31.);
+    assert_eq!(pixels(&d), original);
+    assert_eq!(mask(&d), outline);
+}
+
+#[test]
+fn selection_move_cancel_tap_and_return_to_origin_preserve_history_and_preview() {
+    let mut d = sample();
+    transform(&mut d, 12., 5., 30.);
+    assert!(d.undo(16));
+    let id = d.selected_layer_id.clone();
+    let original = d.selected_layer().unwrap().pixels.clone();
+    let outline = d.selection_mask.clone().unwrap();
+    let history = (d.undo_stack.len(), d.redo_stack.len(), d.dirty);
+    d.ensure_composite_cache_rgba();
+    let before = d.composite_cache_rgba.clone();
+    for steps in [
+        &[][..],
+        &[(5, 1), (10, 20), (0, 0)],
+        &[(1, 0), (-73, 5), (11, 8)],
+    ] {
+        assert!(d.begin_layer_adjust_preview(&id, false));
+        for &(x, y) in steps {
+            assert!(d.update_layer_adjust_preview(x, y));
+            d.ensure_composite_cache_rgba();
+            let rgba = d
+                .composite_argb()
+                .into_iter()
+                .flat_map(|v| v.rotate_left(8).to_be_bytes())
+                .collect::<Vec<_>>();
+            assert_eq!(d.composite_cache_rgba, rgba);
+        }
+        if steps.last().is_some_and(|&p| p != (0, 0)) {
+            assert!(d.cancel_layer_adjust_preview());
+        } else {
+            assert!(!d.commit_layer_adjust_preview(16));
+        }
+        d.ensure_composite_cache_rgba();
+        assert_eq!(d.composite_cache_rgba, before);
+        assert!(Arc::ptr_eq(&original, &d.selected_layer().unwrap().pixels));
+        assert!(Arc::ptr_eq(&outline, d.selection_mask.as_ref().unwrap()));
+        assert_eq!((d.undo_stack.len(), d.redo_stack.len(), d.dirty), history);
+    }
+}
+
+#[test]
+fn selected_content_stays_recoverable_off_page_and_after_save() {
+    let mut d = sample();
+    let raw = pixels(&d).to_vec();
+    let old_mask = mask(&d).to_vec();
+    drag(&mut d, -11, 0, false);
+    assert_eq!(d.selection_state().bounds_w, 1);
+    assert!(!pixels(&d).contains(&RED));
+    drag(&mut d, 11, 0, false);
+    assert_eq!(pixels(&d), raw);
+    assert_eq!(mask(&d), old_mask);
+    drag(&mut d, -22, 0, false);
+    assert!(!d.selection_state().has_selection);
+    assert!(d.selection_mask.is_none());
+    assert!(d.undo(16));
+    assert_eq!(mask(&d), old_mask);
+    assert!(d.redo(16));
+    let mut restored = reopen(&mut d);
+    drag(&mut restored, 22, 0, false);
+    assert_eq!(pixels(&restored)[at(4, 6)], RED);
+    assert_eq!(pixels(&restored)[at(10, 10)], BLUE);
+    assert_eq!(pixels(&restored)[at(28, 7)], GREEN);
+}
+
+#[test]
+fn selection_protects_other_layers_even_if_current_layer_is_locked_or_empty() {
+    let mut d = sample();
+    d.layers[0].pixels_mut()[at(4, 6)] = BLUE;
+    let other = d.layers[0].pixels.clone();
+    let ids = d.layers.iter().map(|l| l.id.clone()).collect::<Vec<_>>();
+    d.selected_layer_ids = ids.clone();
+    d.selected_layer_mut().unwrap().locked = true;
+    assert!(!d.begin_layers_adjust_preview(&ids, false));
+    d.selected_layer_mut().unwrap().locked = false;
+    let original = d.selection_mask.clone();
+    for m in [rect(30, 20, 7, 6), vec![0; W * H], vec![255; 12]] {
+        d.set_selection_mask_owned(Some(m));
+        assert!(!d.begin_layers_adjust_preview(&ids, false));
+    }
+    assert!(d.layer_adjust_preview.is_none());
+    d.set_selection_mask_arc(original);
+    assert!(d.begin_layers_adjust_preview(&ids, false));
+    assert!(d.update_layer_adjust_preview(20, 10));
+    assert_eq!(d.composite_argb()[at(4, 6)], BLUE);
+    assert!(d.commit_layer_adjust_preview(16));
+    assert!(Arc::ptr_eq(&d.layers[0].pixels, &other));
+    assert_eq!(pixels(&d)[at(24, 16)], RED);
+    assert_eq!(d.effective_selected_layer_ids(), ids);
+}
+
+#[test]
+fn move_tool_pointer_preview_cancel_release_and_action_replay_keep_their_target() {
+    let dir = std::env::temp_dir().join(format!("misarin-move-selection-{}", std::process::id()));
+    let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+    engine
+        .new_canvas_with_options("移动选区".into(), W as i64, H as i64, 0)
+        .unwrap();
+    engine.select_tool(CanvasTool::LayerAdjust).unwrap();
+    let shared = engine.shared_core();
+    let mut expected = sample();
+    {
+        let mut c = shared.lock().unwrap();
+        c.prefs.touch_drawing_enabled = true;
+        let d = c.active_doc_mut();
+        d.selected_layer_mut()
+            .unwrap()
+            .set_pixels_arc(expected.selected_layer().unwrap().pixels.clone());
+        d.set_selection_mask_arc(expected.selection_mask.clone());
+        d.mark_changed(true);
+    }
+    let set_id = engine.state().actions.sets[0].id.clone();
+    engine
+        .create_action(
+            set_id,
+            "移动选区".into(),
+            String::new(),
+            ActionLabelColor::Blue,
+            true,
+        )
+        .unwrap();
+    let action_id = engine.state().actions.selected_action_id.clone();
+    let mut time = 10.;
+    let mut pointer = |device, phase, x, y, mods| {
+        time += 12.;
+        shared
+            .lock()
+            .unwrap()
+            .handle_pointer_event_detailed(phase, x, y, 1., 0., 0., device, mods, time)
+    };
+    for device in [DEVICE_STYLUS, DEVICE_TOUCH, DEVICE_MOUSE] {
+        assert!(pointer(device, POINTER_DOWN, 4., 6., 0).0);
+        let (changed, _, overlay) = pointer(device, POINTER_MOVE, 24., 16., 0);
+        assert!(changed && overlay);
+        {
+            let c = shared.lock().unwrap();
+            let d = c.active_doc();
+            assert_eq!(d.composite_argb()[at(24, 16)], RED);
+            assert_eq!(d.composite_argb()[at(6, 7)], GREEN);
+            assert_eq!(pixels(d), pixels(&expected));
+            assert_eq!(d.selection_state().bounds_x, 23);
+            assert!(!d.free_transform_view().active);
+        }
+        assert!(pointer(device, POINTER_CANCEL, 25., 17., MOD_ALT).0);
+        let c = shared.lock().unwrap();
+        assert!(c.active_doc().layer_adjust_preview.is_none());
+        assert_eq!(mask(c.active_doc()), mask(&expected));
+        assert_eq!(pixels(c.active_doc()), pixels(&expected));
+    }
+    assert!(pointer(DEVICE_STYLUS, POINTER_DOWN, 4., 6., 0).0);
+    assert!(pointer(DEVICE_STYLUS, POINTER_MOVE, 14., 16., 0).0);
+    assert!(pointer(DEVICE_STYLUS, POINTER_UP, 4., 6., 0).2);
+    assert_eq!(mask(shared.lock().unwrap().active_doc()), mask(&expected));
+
+    // Starting outside the outline still targets the active selection.
+    // The final position only arrives in UP.
+    assert!(pointer(DEVICE_TOUCH, POINTER_DOWN, 30., 20., 0).0);
+    assert!(pointer(DEVICE_TOUCH, POINTER_MOVE, 35., 25., 0).0);
+    assert!(pointer(DEVICE_TOUCH, POINTER_UP, 49.8, 30.3, 0).0);
+    transform(&mut expected, 20., 10., 0.);
+    engine.stop_action_recording().unwrap();
+    let recorded = {
+        let c = shared.lock().unwrap();
+        assert_eq!(pixels(c.active_doc()), pixels(&expected));
+        assert_eq!(mask(c.active_doc()), mask(&expected));
+        assert!(c.active_doc().layer_adjust_preview.is_none());
+        let steps = &c.actions.find_action(&action_id).unwrap().steps;
+        assert_eq!(steps.len(), 1);
+        steps[0].kind.clone()
+    };
+    let ActionStepKind::Command {
+        target,
+        params,
+        layer_target,
+    } = recorded
+    else {
+        panic!("expected a move command")
+    };
+    assert_eq!(target, "misarin.canvas_translate_selection");
+    engine.undo().unwrap();
+    for redo in [false, true] {
+        assert!(pointer(DEVICE_MOUSE, POINTER_DOWN, 4., 6., 0).0);
+        assert!(pointer(DEVICE_MOUSE, POINTER_MOVE, 14., 16., 0).0);
+        assert!(engine.begin_free_transform().is_err());
+        assert!(engine.deselect().is_err());
+        if redo {
+            engine.redo().unwrap();
+        } else {
+            engine.undo().unwrap();
+        }
+        pointer(DEVICE_MOUSE, POINTER_UP, 14., 16., 0);
+        let c = shared.lock().unwrap();
+        let d = c.active_doc();
+        assert_eq!(d.selection_state().bounds_x, 3);
+        assert!(d.layer_adjust_preview.is_none() && d.active_stroke.is_none());
+        assert_eq!(d.redo_stack.len(), 1);
+    }
+    {
+        let mut c = shared.lock().unwrap();
+        assert_eq!(c.active_doc().selection_state().bounds_x, 3);
+        assert!(matches!(
+            execute_action_command(&mut c, &target, &params, layer_target.as_ref()),
+            CommandExecOutcome::Completed
+        ));
+        assert_eq!(pixels(c.active_doc()), pixels(&expected));
+        assert_eq!(mask(c.active_doc()), mask(&expected));
+        c.active_doc_mut().set_selection_mask_owned(None);
+        assert!(matches!(
+            execute_action_command(&mut c, &target, &params, layer_target.as_ref()),
+            CommandExecOutcome::Failed(_)
+        ));
+        assert_eq!(pixels(c.active_doc()), pixels(&expected));
+        c.active_doc_mut()
+            .set_selection_mask_arc(expected.selection_mask.clone());
+        assert!(matches!(
+            execute_action_command(&mut c, "misarin.canvas_translate_layer", &params, None),
+            CommandExecOutcome::Completed
+        ));
+        assert_eq!(mask(c.active_doc()), mask(&expected));
+        assert_eq!(pixels(c.active_doc())[at(26, 17)], GREEN);
+    }
+    drop(shared);
+    drop(engine);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn explicit_crop_only_discards_the_translated_fragment_outside_the_page() {
+    let mut d = page();
+    draw(&mut d, 3, 7, RED);
+    draw(&mut d, 18, 8, GREEN);
+    draw(&mut d, 27, 9, BLUE);
+    // Leave a piece of unrelated ink outside the canvas before the selection.
+    transform(&mut d, -10., 0., 0.);
+    d.set_selection_mask_owned(Some(rect(6, 5, 15, 8)));
+    drag(&mut d, -12, 0, true);
+    assert!(!pixels(&d).contains(&GREEN));
+    assert_eq!(pixels(&d)[at(5, 9)], BLUE);
+    let mut saved = reopen(&mut d);
+    drag(&mut saved, 10, 0, false);
+    assert_eq!(pixels(&saved)[at(3, 7)], RED);
+    assert!(!pixels(&saved).contains(&GREEN));
+    assert_eq!(pixels(&saved)[at(15, 9)], BLUE);
+    assert!(d.undo(16));
+    assert_eq!(pixels(&d)[at(8, 8)], GREEN);
+    assert_eq!(pixels(&d)[at(17, 9)], BLUE);
+}
+
+#[test]
+fn cropped_selection_never_lifts_the_destination_on_a_second_drag() {
+    let mut d = page();
+    draw(&mut d, 12, 7, RED);
+    draw(&mut d, 18, 8, BLUE);
+    draw(&mut d, 3, 8, GREEN);
+    draw(&mut d, 4, 7, GREEN);
+    d.set_selection_mask_owned(Some(rect(10, 6, 11, 4)));
+    drag(&mut d, -15, 0, true);
+    assert_eq!(pixels(&d)[at(3, 8)], BLUE);
+    drag(&mut d, 15, 0, true);
+    assert_eq!(pixels(&d)[at(3, 8)], GREEN);
+    assert_eq!(pixels(&d)[at(4, 7)], GREEN);
+    assert_eq!(pixels(&d)[at(18, 8)], BLUE);
+    assert_eq!(pixels(&d)[at(19, 7)], 0);
+    assert!(!pixels(&d).contains(&RED));
+}
+
+#[test]
+fn clipped_feathered_fragment_keeps_its_own_alpha_across_save_and_later_moves() {
+    let mut d = page();
+    draw(&mut d, 8, 8, RED);
+    draw(&mut d, 17, 8, RED);
+    draw(&mut d, 2, 8, BLUE);
+    let mut m = rect(6, 6, 15, 6);
+    m[at(17, 8)] = 128;
+    d.set_selection_mask_owned(Some(m));
+    drag(&mut d, -15, 0, true);
+    assert_eq!(mask(&d)[at(2, 8)], 128);
+    assert_eq!(pixels(&d)[at(2, 8)], 0xff6c426d);
+    assert_eq!(pixels(&d)[at(17, 8)], 0x7fd84020);
+    let mut saved = reopen(&mut d);
+    drag(&mut saved, -8, 0, false);
+    saved = reopen(&mut saved);
+    drag(&mut saved, 8, 0, false);
+    assert_eq!(pixels(&saved), pixels(&d));
+    transform(&mut d, 20., 0., 0.);
+    assert_eq!(pixels(&d)[at(2, 8)], BLUE);
+    assert_eq!(pixels(&d)[at(22, 8)], 0x80d84020);
+    assert_eq!(pixels(&d)[at(8, 8)], 0);
+    assert!(d.undo(16));
+    assert!(d.redo(16));
+    drag(&mut d, -20, 0, true);
+    assert_eq!(pixels(&d)[at(2, 8)], 0xff6c426d);
+}
+
+#[test]
+fn clipped_rotation_can_be_dragged_without_changing_its_raster_or_outline() {
+    let mut d = sample();
+    transform(&mut d, 0., 0., 21.);
+    drag(&mut d, -6, 2, true);
+    let before = pixels(&d).to_vec();
+    let outline = mask(&d).to_vec();
+    drag(&mut d, 22, 0, false);
+    for y in 0..H {
+        for x in 0..18 {
+            assert_eq!(mask(&d)[at(x + 22, y)], outline[at(x, y)]);
+            let px = before[at(x, y)];
+            if px == RED || px == BLUE {
+                assert_eq!(pixels(&d)[at(x + 22, y)], px);
+            }
+        }
+    }
+    drag(&mut d, -22, 0, false);
+    assert_eq!(pixels(&d), before);
+    assert_eq!(mask(&d), outline);
+}
+
+#[test]
+fn dragging_a_rotated_selection_preserves_every_landing_and_mask_cell() {
+    // A half-cell pivot and exact angular ties must not round differently
+    // because the cursor crossed into another part of the canvas.
+    for (angle, w, h, partial) in [
+        (90., 21, 22, false),
+        (45., 23, 25, false),
+        (60., 24, 25, true),
+        (120., 21, 25, false),
+        (135., 24, 22, true),
+        (150., 23, 25, false),
+        (315., 23, 22, false),
+    ] {
+        const N: usize = 101;
+        let mut d = LiveDocument::new("旋转后移动", N as u32, N as u32, 0);
+        let mut selection = vec![0; N * N];
+        let layer = d.selected_layer_mut().unwrap().pixels_mut();
+        if partial {
+            layer[0] = BLUE;
+        }
+        for y in 0..h {
+            for x in 0..w {
+                let i = (34 + y) * N + 30 + x;
+                if (x, y) != (4, 2) {
+                    selection[i] = 255;
+                }
+                if x + y == 19
+                    || (y == 9 && x <= 11)
+                    || (y == 15 && x == 4)
+                    || ((8..=11).contains(&x) && (4..=6).contains(&y))
+                {
+                    layer[i] = RED;
+                }
+            }
+        }
+        d.set_selection_mask_owned(Some(selection));
+        transform(&mut d, 0., 0., angle);
+        let ink = pixels(&d).to_vec();
+        let outline = mask(&d).to_vec();
+        let mut previous = (0, 0);
+        for (x, y) in [(-13, -12), (27, 9), (15, 10), (-32, 0), (0, 0)] {
+            drag(&mut d, x - previous.0, y - previous.1, false);
+            previous = (x, y);
+            for (i, (&p, &a)) in pixels(&d).iter().zip(mask(&d)).enumerate() {
+                let u = (i % N) as i32 - x;
+                let v = (i / N) as i32 - y;
+                let (expected, coverage) = if i == 0 && partial {
+                    (BLUE, 0)
+                } else if (0..N as i32).contains(&u) && (0..N as i32).contains(&v) {
+                    let j = v as usize * N + u as usize;
+                    (if j == 0 { 0 } else { ink[j] }, outline[j])
+                } else {
+                    (0, 0)
+                };
+                assert_eq!((p, a), (expected, coverage), "{angle}° ({x},{y}) pixel {i}");
+            }
+        }
+    }
 }

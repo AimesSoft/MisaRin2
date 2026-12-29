@@ -24,10 +24,10 @@ use crate::tool_bar::{
     brush_size_background, brush_size_background_props, brush_size_readout,
     brush_size_readout_props, bucket_aa_popover, bucket_aa_popover_props,
     bucket_pattern_density_control, bucket_pattern_density_control_props,
-    bucket_pattern_size_control, bucket_pattern_size_control_props,
-    bucket_texture_picker_trigger, bucket_texture_picker_trigger_props, eraser_size_control,
-    eraser_size_control_props, fg_bg_transparent_swatch_cluster,
-    fg_bg_transparent_swatch_cluster_props, lasso_mask_switch, lasso_mask_switch_props,
+    bucket_pattern_size_control, bucket_pattern_size_control_props, bucket_texture_picker_trigger,
+    bucket_texture_picker_trigger_props, eraser_size_control, eraser_size_control_props,
+    fg_bg_transparent_swatch_cluster, fg_bg_transparent_swatch_cluster_props, lasso_mask_switch,
+    lasso_mask_switch_props, liquify_options_docked, liquify_options_docked_props,
     pen_size_popover, pen_size_popover_props, rotate_options_inline, rotate_options_inline_props,
     scrub_tick_track, scrub_tick_track_int, scrub_tick_track_int_props, scrub_tick_track_props,
     selection_pen_pressure_switch, selection_pen_pressure_switch_props, spray_size_popover,
@@ -647,7 +647,7 @@ pub fn docked_tool_options_panel(app: misarin::Client) -> impl View {
                     sai2_smudge_options_panel(app: app)
                 }
                 CanvasTool::Liquify => {
-                    sai2_liquify_options_panel(app: app)
+                    liquify_options_docked(app: app)
                 }
                 CanvasTool::VectorPen => {
                     sai2_vector_pen_options_panel(app: app)
@@ -1447,158 +1447,6 @@ pub fn sai2_smudge_options_panel(app: misarin::Client, #[session] draft: StudioD
                                     scrub_tick_track_int(pos: app.brush_options.smudge_softness_pct)
                                 }
                             } => app.set_smudge_params(app.tools.smudge_size, app.brush_options.smudge_strength, draft.scrub_smudge_soft)
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// Liquify precision scale tracks (106×28 Size / Strength / Softness / Mix) in a crisp 2×2 grid.
-#[component]
-pub fn sai2_liquify_options_panel(
-    app: misarin::Client,
-    #[session] draft: StudioDraft,
-) -> impl View {
-    ui! {
-        Stack {
-            if !draft.scrub_liquify_str_active {
-                Watch(value: app.brush_options.liquify_strength) => draft.scrub_liquify_str.set(app.brush_options.liquify_strength)
-            }
-            if !draft.scrub_liquify_soft_active {
-                Watch(value: app.brush_options.liquify_softness) => draft.scrub_liquify_soft.set(app.brush_options.liquify_softness)
-            }
-            if !draft.scrub_liquify_blend_active {
-                Watch(value: app.brush_options.liquify_mix) => draft.scrub_liquify_blend.set(app.brush_options.liquify_mix)
-            }
-
-            Column(gap: 6) {
-                bucket_texture_picker_trigger(app: app)
-
-                if app.tools.bucket_texture != BucketTexture::Solid {
-                    Flow(gap: 6) {
-                        bucket_pattern_size_control(app: app)
-                        bucket_pattern_density_control(app: app)
-                    }
-                }
-
-                Flow(gap: 6) {
-                    Stack(width: 106, height: 28) {
-                        brush_size_background(app: app, tool: CanvasTool::Liquify)
-                        Tooltip(
-                            content: tr! { "zh-Hans" => "液化尺寸", "zh-Hant" => "液化尺寸", "en" => "Liquify Size", "ja" => "ゆがみサイズ", "ko" => "유동화 크기" },
-                        ) {
-                            Swipe(
-                                id: sai2_scrub_lq_sz,
-                                label: tr! { "zh-Hans" => "尺寸", "zh-Hant" => "尺寸", "en" => "Size", "ja" => "サイズ", "ko" => "크기" },
-                                value: draft.scrub_liquify_size,
-                                min: 0,
-                                max: 100,
-                                axis: horizontal,
-                                track: true,
-                                continuous: true,
-                                active: draft.scrub_liquify_size_active,
-                            ) {
-                                OnCommit => app.set_liquify_size_pos(draft.scrub_liquify_size)
-                                brush_size_readout(app: app)
-                            } => app.preview_brush_size_pos(CanvasTool::Liquify, draft.scrub_liquify_size)
-                        }
-                    }
-
-                    Stack(width: 106, height: 28) {
-                        if draft.scrub_liquify_str_active {
-                            Stack(variant: scrub_box_active, width: 106, height: 28) {}
-                        } else {
-                            Stack(variant: scrub_box, width: 106, height: 28) {}
-                        }
-                        Tooltip(
-                            content: tr! { "zh-Hans" => "液化强度", "zh-Hant" => "液化強度", "en" => "Liquify Strength", "ja" => "ゆがみの強さ", "ko" => "유동화 강도" },
-                        ) {
-                            Swipe(
-                                id: sai2_scrub_lq_str,
-                                label: tr! { "zh-Hans" => "强度", "zh-Hant" => "強度", "en" => "Strength", "ja" => "強さ", "ko" => "강도" },
-                                value: draft.scrub_liquify_str,
-                                min: 0,
-                                max: 1,
-                                axis: horizontal,
-                                track: true,
-                                continuous: true,
-                                active: draft.scrub_liquify_str_active,
-                            ) {
-                                Column(gap: 0, width: 106, height: 26, align: center) {
-                                    Row(gap: 4, padding_x: 6, padding_y: 0, width: 106, height: 20, align: center) {
-                                        Text(content: tr! { "zh-Hans" => "强度", "zh-Hant" => "強度", "en" => "Strength", "ja" => "強さ", "ko" => "강도" }, style: caption, emphasis: secondary, lines: 1)
-                                        Spacer
-                                        Text(content: tr! { "zh-Hans" => "{v}%", "zh-Hant" => "{v}%", "en" => "{v}%", "ja" => "{v}%", "ko" => "{v}%"; v: app.brush_options.liquify_strength_pct }, style: code, lines: 1)
-                                    }
-                                    scrub_tick_track_int(pos: app.brush_options.liquify_strength_pct)
-                                }
-                            } => app.set_liquify_params(app.tools.liquify_size, draft.scrub_liquify_str, app.brush_options.liquify_softness, app.brush_options.liquify_mix)
-                        }
-                    }
-
-                    Stack(width: 106, height: 28) {
-                        if draft.scrub_liquify_soft_active {
-                            Stack(variant: scrub_box_active, width: 106, height: 28) {}
-                        } else {
-                            Stack(variant: scrub_box, width: 106, height: 28) {}
-                        }
-                        Tooltip(
-                            content: tr! { "zh-Hans" => "液化柔边", "zh-Hant" => "液化柔邊", "en" => "Liquify Softness", "ja" => "ゆがみのぼかし", "ko" => "유동화 부드러움" },
-                        ) {
-                            Swipe(
-                                id: sai2_scrub_lq_soft,
-                                label: tr! { "zh-Hans" => "柔边", "zh-Hant" => "柔邊", "en" => "Soft", "ja" => "ぼかし", "ko" => "부드러움" },
-                                value: draft.scrub_liquify_soft,
-                                min: 0,
-                                max: 1,
-                                axis: horizontal,
-                                track: true,
-                                continuous: true,
-                                active: draft.scrub_liquify_soft_active,
-                            ) {
-                                Column(gap: 0, width: 106, height: 26, align: center) {
-                                    Row(gap: 4, padding_x: 6, padding_y: 0, width: 106, height: 20, align: center) {
-                                        Text(content: tr! { "zh-Hans" => "柔边", "zh-Hant" => "柔邊", "en" => "Soft", "ja" => "ぼかし", "ko" => "부드러움" }, style: caption, emphasis: secondary, lines: 1)
-                                        Spacer
-                                        Text(content: tr! { "zh-Hans" => "{v}%", "zh-Hant" => "{v}%", "en" => "{v}%", "ja" => "{v}%", "ko" => "{v}%"; v: app.brush_options.liquify_softness_pct }, style: code, lines: 1)
-                                    }
-                                    scrub_tick_track_int(pos: app.brush_options.liquify_softness_pct)
-                                }
-                            } => app.set_liquify_params(app.tools.liquify_size, app.brush_options.liquify_strength, draft.scrub_liquify_soft, app.brush_options.liquify_mix)
-                        }
-                    }
-
-                    Stack(width: 106, height: 28) {
-                        if draft.scrub_liquify_blend_active {
-                            Stack(variant: scrub_box_active, width: 106, height: 28) {}
-                        } else {
-                            Stack(variant: scrub_box, width: 106, height: 28) {}
-                        }
-                        Tooltip(
-                            content: tr! { "zh-Hans" => "液化融色", "zh-Hant" => "液化融色", "en" => "Liquify Color Mix", "ja" => "ゆがみ混色", "ko" => "유동화 혼색" },
-                        ) {
-                            Swipe(
-                                id: sai2_scrub_lq_mix,
-                                label: tr! { "zh-Hans" => "融色", "zh-Hant" => "融色", "en" => "Mix", "ja" => "混色", "ko" => "혼색" },
-                                value: draft.scrub_liquify_blend,
-                                min: 0,
-                                max: 1,
-                                axis: horizontal,
-                                track: true,
-                                continuous: true,
-                                active: draft.scrub_liquify_blend_active,
-                            ) {
-                                Column(gap: 0, width: 106, height: 26, align: center) {
-                                    Row(gap: 4, padding_x: 6, padding_y: 0, width: 106, height: 20, align: center) {
-                                        Text(content: tr! { "zh-Hans" => "融色", "zh-Hant" => "融色", "en" => "Mix", "ja" => "混色", "ko" => "혼색" }, style: caption, emphasis: secondary, lines: 1)
-                                        Spacer
-                                        Text(content: tr! { "zh-Hans" => "{v}%", "zh-Hant" => "{v}%", "en" => "{v}%", "ja" => "{v}%", "ko" => "{v}%"; v: app.brush_options.liquify_blend_pct }, style: code, lines: 1)
-                                    }
-                                    scrub_tick_track_int(pos: app.brush_options.liquify_blend_pct)
-                                }
-                            } => app.set_liquify_params(app.tools.liquify_size, app.brush_options.liquify_strength, app.brush_options.liquify_softness, draft.scrub_liquify_blend)
                         }
                     }
                 }

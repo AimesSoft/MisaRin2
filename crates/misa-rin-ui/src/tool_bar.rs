@@ -3180,11 +3180,11 @@ pub fn smudge_options_inline(app: misarin::Client, #[session] draft: StudioDraft
                             "ko" => "문지르기 강도",
                         },
                         detail: tr! {
-                            "zh-Hans" => "控制颜色沿笔触拖动的推延力度，左右拖拽刻度条调节百分比。",
-                            "zh-Hant" => "控制顏色沿筆觸拖動的推延力度，左右拖曳刻度條調節百分比。",
-                            "en" => "Control how strongly colors smear along the stroke. Drag horizontally to adjust.",
-                            "ja" => "描線に沿って色を伸ばす強さを調整します。左右ドラッグで設定できます。",
-                            "ko" => "획을 따라 색이 밀려 번지는 세기를 설정합니다. 좌우 드래그로 조절하세요.",
+                            "zh-Hans" => "控制马克笔笔尖吃色与混色晕染的力度，左右拖拽刻度条调节百分比。",
+                            "zh-Hant" => "控制馬克筆筆尖吃色與混色暈染的力度，左右拖曳刻度條調節百分比。",
+                            "en" => "Control how strongly the wet nib picks up and blends colors. Drag horizontally to adjust.",
+                            "ja" => "ペン先の色拾いと混色の強さを左右ドラッグで調整します。",
+                            "ko" => "펜촉이 색을 머금고 섞는 세기를 좌우 드래그로 조절합니다.",
                         },
                     ) {
                         Swipe(
@@ -3259,191 +3259,220 @@ pub fn smudge_options_inline(app: misarin::Client, #[session] draft: StudioDraft
     }
 }
 
-/// Liquify inline precision scale tracks (Size / Strength / Softness / Blend).
+/// Floating and docked workspaces share the same native mode and pressure controls.
 #[component]
-pub fn liquify_options_inline(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
+pub fn liquify_options_inline(app: misarin::Client) -> impl View {
     ui! {
-        Stack {
+        Row(gap: 6, align: center) {
+            liquify_mode_picker(app: app)
+            liquify_size_control(app: app)
+            liquify_strength_control(app: app)
+            liquify_hardness_control(app: app)
+            liquify_pressure_controls(app: app)
+        }
+    }
+}
+
+#[component]
+pub fn liquify_options_docked(app: misarin::Client) -> impl View {
+    ui! {
+        Column(gap: 6) {
+            Flow(gap: 6) {
+                liquify_mode_picker(app: app)
+                liquify_size_control(app: app)
+                liquify_strength_control(app: app)
+                liquify_hardness_control(app: app)
+            }
+            liquify_pressure_controls(app: app)
+        }
+    }
+}
+
+#[component]
+fn liquify_mode_picker(app: misarin::Client) -> impl View {
+    ui! {
+        Tooltip(
+            content: tr! { "zh-Hans" => "液化模式", "zh-Hant" => "液化模式", "en" => "Liquify Mode", "ja" => "ゆがみモード", "ko" => "유동화 모드" },
+            detail: tr! {
+                "zh-Hans" => "拖动推移轮廓，点按或拖动可缩放和旋转。切换工具前，可用局部恢复刷回原来的形状。",
+                "zh-Hant" => "拖曳推移輪廓，點按或拖曳可縮放和旋轉。切換工具前，可用局部恢復刷回原來的形狀。",
+                "en" => "Drag to push. Tap or drag to scale or twirl. Before switching tools, brush with Restore to bring back the original shape.",
+                "ja" => "ドラッグで移動、タップまたはドラッグで拡縮・回転します。ツールを切り替える前なら、部分復元で元の形に戻せます。",
+                "ko" => "드래그하여 밀고, 탭하거나 드래그하여 크기를 바꾸거나 회전합니다. 도구를 전환하기 전에 부분 복원으로 원래 모양을 되찾을 수 있습니다.",
+            },
+        ) {
+            Picker(
+                id: liquify_mode,
+                label: tr! { "zh-Hans" => "液化模式", "zh-Hant" => "液化模式", "en" => "Liquify Mode", "ja" => "ゆがみモード", "ko" => "유동화 모드" },
+                selected: app.brush_options.liquify_mode,
+                style: menu,
+                label_hidden: true,
+            ) => app.set_liquify_mode(app.brush_options.liquify_mode)
+        }
+    }
+}
+
+#[component]
+fn liquify_pressure_controls(app: misarin::Client) -> impl View {
+    ui! {
+        Flow(gap: 8) {
+            Switch(
+                id: liquify_size_pressure,
+                label: tr! { "zh-Hans" => "尺寸压感", "zh-Hant" => "尺寸筆壓", "en" => "Size Pressure", "ja" => "サイズ筆圧", "ko" => "크기 필압" },
+                checked: app.brush_options.liquify_size_pressure,
+                style: checkbox,
+            ) => app.set_liquify_pressure(app.brush_options.liquify_size_pressure, app.brush_options.liquify_strength_pressure)
+            Switch(
+                id: liquify_strength_pressure,
+                label: tr! { "zh-Hans" => "强度压感", "zh-Hant" => "強度筆壓", "en" => "Strength Pressure", "ja" => "強さ筆圧", "ko" => "강도 필압" },
+                checked: app.brush_options.liquify_strength_pressure,
+                style: checkbox,
+            ) => app.set_liquify_pressure(app.brush_options.liquify_size_pressure, app.brush_options.liquify_strength_pressure)
+        }
+    }
+}
+
+#[component]
+fn liquify_size_control(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
+    ui! {
+        Stack(width: 106, height: 28) {
+            brush_size_background(app: app, tool: CanvasTool::Liquify)
+            Tooltip(
+                content: tr! {
+                    "zh-Hans" => "液化尺寸",
+                    "zh-Hant" => "液化尺寸",
+                    "en" => "Liquify Size",
+                    "ja" => "ゆがみサイズ",
+                    "ko" => "유동화 크기",
+                },
+                detail: tr! {
+                    "zh-Hans" => "设置液化变形作用区域的像素直径，左右拖拽刻度条精细调节。",
+                    "zh-Hant" => "設定液化變形作用區域的像素直徑，左右拖曳刻度條精細調節。",
+                    "en" => "Set the pixel diameter of the liquify warp area. Drag horizontally to adjust.",
+                    "ja" => "ゆがみで変形させる範囲のピクセル径を左右ドラッグで調整します。",
+                    "ko" => "유동화로 변형할 영역의 픽셀 지름을 좌우 드래그로 조절합니다.",
+                },
+            ) {
+                Swipe(
+                    id: scrub_lq_sz,
+                    label: tr! { "zh-Hans" => "尺寸", "zh-Hant" => "尺寸", "en" => "Size", "ja" => "サイズ", "ko" => "크기" },
+                    value: draft.scrub_liquify_size,
+                    min: 0,
+                    max: 100,
+                    axis: horizontal,
+                    track: true,
+                    continuous: true,
+                    active: draft.scrub_liquify_size_active,
+                ) {
+                    OnCommit => app.set_liquify_size_pos(draft.scrub_liquify_size)
+                    brush_size_readout(app: app)
+                } => app.preview_brush_size_pos(CanvasTool::Liquify, draft.scrub_liquify_size)
+            }
+        }
+    }
+}
+
+#[component]
+fn liquify_strength_control(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
+    ui! {
+        Stack(width: 106, height: 28) {
             if !draft.scrub_liquify_str_active {
                 Watch(value: app.brush_options.liquify_strength) => draft.scrub_liquify_str.set(app.brush_options.liquify_strength)
             }
-            if !draft.scrub_liquify_soft_active {
-                Watch(value: app.brush_options.liquify_softness) => draft.scrub_liquify_soft.set(app.brush_options.liquify_softness)
+            if draft.scrub_liquify_str_active {
+                Stack(variant: scrub_box_active, width: 106, height: 28) {}
+            } else {
+                Stack(variant: scrub_box, width: 106, height: 28) {}
             }
-            if !draft.scrub_liquify_blend_active {
-                Watch(value: app.brush_options.liquify_mix) => draft.scrub_liquify_blend.set(app.brush_options.liquify_mix)
+            Tooltip(
+                content: tr! {
+                    "zh-Hans" => "液化强度",
+                    "zh-Hant" => "液化強度",
+                    "en" => "Liquify Strength",
+                    "ja" => "ゆがみの強さ",
+                    "ko" => "유동화 강도",
+                },
+                detail: tr! {
+                    "zh-Hans" => "控制液化变形的局部幅度与速率，左右拖拽刻度条调节百分比。",
+                    "zh-Hant" => "控制液化變形的局部幅度與速率，左右拖曳刻度條調節百分比。",
+                    "en" => "Control the intensity of pixel deformation. Drag horizontally to adjust.",
+                    "ja" => "ゆがみによる変形量と効きの強さを左右ドラッグで調整します。",
+                    "ko" => "유동화로 픽셀이 변형되는 세기를 좌우 드래그로 조절합니다.",
+                },
+            ) {
+                Swipe(
+                    id: scrub_lq_str,
+                    label: tr! { "zh-Hans" => "强度", "zh-Hant" => "強度", "en" => "Strength", "ja" => "強さ", "ko" => "강도" },
+                    value: draft.scrub_liquify_str,
+                    min: 0,
+                    max: 1,
+                    axis: horizontal,
+                    track: true,
+                    continuous: true,
+                    active: draft.scrub_liquify_str_active,
+                ) {
+                    Column(gap: 0, width: 106, height: 26, align: center) {
+                        Row(gap: 4, padding_x: 6, padding_y: 0, width: 106, height: 20, align: center) {
+                            Text(content: tr! { "zh-Hans" => "强度", "zh-Hant" => "強度", "en" => "Strength", "ja" => "強さ", "ko" => "강도" }, style: caption, emphasis: secondary, lines: 1)
+                            Spacer
+                            Text(content: tr! { "zh-Hans" => "{v}%", "zh-Hant" => "{v}%", "en" => "{v}%", "ja" => "{v}%", "ko" => "{v}%"; v: app.brush_options.liquify_strength_pct }, style: code, lines: 1)
+                        }
+                        scrub_tick_track_int(pos: app.brush_options.liquify_strength_pct)
+                    }
+                } => app.set_liquify_params(app.tools.liquify_size, draft.scrub_liquify_str, app.brush_options.liquify_softness, 0.0)
             }
+        }
+    }
+}
 
-            Row(gap: 6, align: center) {
-                Stack(width: 106, height: 28) {
-                    brush_size_background(app: app, tool: CanvasTool::Liquify)
-                    Tooltip(
-                        content: tr! {
-                            "zh-Hans" => "液化尺寸",
-                            "zh-Hant" => "液化尺寸",
-                            "en" => "Liquify Size",
-                            "ja" => "ゆがみサイズ",
-                            "ko" => "유동화 크기",
-                        },
-                        detail: tr! {
-                            "zh-Hans" => "设置液化推拉作用区域的像素直径，左右拖拽刻度条精细调节。",
-                            "zh-Hant" => "設定液化推拉作用區域的像素直徑，左右拖曳刻度條精細調節。",
-                            "en" => "Set the pixel diameter of the liquify warp area. Drag horizontally to adjust.",
-                            "ja" => "ゆがみで変形させる範囲のピクセル径を左右ドラッグで調整します。",
-                            "ko" => "유동화로 픽셀을 밀고 당길 범위의 지름을 좌우 드래그로 조절합니다.",
-                        },
-                    ) {
-                        Swipe(
-                            id: scrub_lq_sz,
-                            label: tr! { "zh-Hans" => "尺寸", "zh-Hant" => "尺寸", "en" => "Size", "ja" => "サイズ", "ko" => "크기" },
-                            value: draft.scrub_liquify_size,
-                            min: 0,
-                            max: 100,
-                            axis: horizontal,
-                            track: true,
-                            continuous: true,
-                            active: draft.scrub_liquify_size_active,
-                        ) {
-                            OnCommit => app.set_liquify_size_pos(draft.scrub_liquify_size)
-                            brush_size_readout(app: app)
-                        } => app.preview_brush_size_pos(CanvasTool::Liquify, draft.scrub_liquify_size)
+#[component]
+fn liquify_hardness_control(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
+    ui! {
+        Stack(width: 106, height: 28) {
+            if !draft.scrub_liquify_hard_active {
+                Watch(value: app.brush_options.liquify_hardness) => draft.scrub_liquify_hard.set(app.brush_options.liquify_hardness)
+            }
+            if draft.scrub_liquify_hard_active {
+                Stack(variant: scrub_box_active, width: 106, height: 28) {}
+            } else {
+                Stack(variant: scrub_box, width: 106, height: 28) {}
+            }
+            Tooltip(
+                content: tr! {
+                    "zh-Hans" => "液化硬度",
+                    "zh-Hant" => "液化硬度",
+                    "en" => "Liquify Hardness",
+                    "ja" => "ゆがみの硬さ",
+                    "ko" => "유동화 경도",
+                },
+                detail: tr! {
+                    "zh-Hans" => "硬度越高，靠近笔尖边缘的像素跟随变形的幅度越大。",
+                    "zh-Hant" => "硬度越高，靠近筆尖邊緣的像素跟隨變形的幅度越大。",
+                    "en" => "Higher hardness carries the deformation farther toward the edge of the brush.",
+                    "ja" => "硬さを上げると、ブラシの端まで強く変形します。",
+                    "ko" => "경도가 높을수록 브러시 가장자리까지 더 강하게 변형됩니다.",
+                },
+            ) {
+                Swipe(
+                    id: scrub_lq_hard,
+                    label: tr! { "zh-Hans" => "硬度", "zh-Hant" => "硬度", "en" => "Hardness", "ja" => "硬さ", "ko" => "경도" },
+                    value: draft.scrub_liquify_hard,
+                    min: 0,
+                    max: 1,
+                    axis: horizontal,
+                    track: true,
+                    continuous: true,
+                    active: draft.scrub_liquify_hard_active,
+                ) {
+                    Column(gap: 0, width: 106, height: 26, align: center) {
+                        Row(gap: 4, padding_x: 6, padding_y: 0, width: 106, height: 20, align: center) {
+                            Text(content: tr! { "zh-Hans" => "硬度", "zh-Hant" => "硬度", "en" => "Hardness", "ja" => "硬さ", "ko" => "경도" }, style: caption, emphasis: secondary, lines: 1)
+                            Spacer
+                            Text(content: tr! { "zh-Hans" => "{v}%", "zh-Hant" => "{v}%", "en" => "{v}%", "ja" => "{v}%", "ko" => "{v}%"; v: app.brush_options.liquify_hardness_pct }, style: code, lines: 1)
+                        }
+                        scrub_tick_track_int(pos: app.brush_options.liquify_hardness_pct)
                     }
-                }
-
-                Stack(width: 106, height: 28) {
-                    if draft.scrub_liquify_str_active {
-                        Stack(variant: scrub_box_active, width: 106, height: 28) {}
-                    } else {
-                        Stack(variant: scrub_box, width: 106, height: 28) {}
-                    }
-                    Tooltip(
-                        content: tr! {
-                            "zh-Hans" => "液化强度",
-                            "zh-Hant" => "液化強度",
-                            "en" => "Liquify Strength",
-                            "ja" => "ゆがみの強さ",
-                            "ko" => "유동화 강도",
-                        },
-                        detail: tr! {
-                            "zh-Hans" => "控制推拉像素的局部形变幅度，左右拖拽刻度条调节百分比。",
-                            "zh-Hant" => "控制推拉像素的局部形變幅度，左右拖曳刻度條調節百分比。",
-                            "en" => "Control the displacement intensity of pixel warping. Drag horizontally to adjust.",
-                            "ja" => "ピクセルを押し動かす変形量を左右ドラッグで調整します。",
-                            "ko" => "픽셀을 밀고 당길 때 변형되는 세기를 좌우 드래그로 조절합니다.",
-                        },
-                    ) {
-                        Swipe(
-                            id: scrub_lq_str,
-                            label: tr! { "zh-Hans" => "强度", "zh-Hant" => "強度", "en" => "Strength", "ja" => "強さ", "ko" => "강도" },
-                            value: draft.scrub_liquify_str,
-                            min: 0,
-                            max: 1,
-                            axis: horizontal,
-                            track: true,
-                            continuous: true,
-                            active: draft.scrub_liquify_str_active,
-                        ) {
-                            Column(gap: 0, width: 106, height: 26, align: center) {
-                                Row(gap: 4, padding_x: 6, padding_y: 0, width: 106, height: 20, align: center) {
-                                    Text(content: tr! { "zh-Hans" => "强度", "zh-Hant" => "強度", "en" => "Strength", "ja" => "強さ", "ko" => "강도" }, style: caption, emphasis: secondary, lines: 1)
-                                    Spacer
-                                    Text(content: tr! { "zh-Hans" => "{v}%", "zh-Hant" => "{v}%", "en" => "{v}%", "ja" => "{v}%", "ko" => "{v}%"; v: app.brush_options.liquify_strength_pct }, style: code, lines: 1)
-                                }
-                                scrub_tick_track_int(pos: app.brush_options.liquify_strength_pct)
-                            }
-                        } => app.set_liquify_params(app.tools.liquify_size, draft.scrub_liquify_str, app.brush_options.liquify_softness, app.brush_options.liquify_mix)
-                    }
-                }
-
-                Stack(width: 106, height: 28) {
-                    if draft.scrub_liquify_soft_active {
-                        Stack(variant: scrub_box_active, width: 106, height: 28) {}
-                    } else {
-                        Stack(variant: scrub_box, width: 106, height: 28) {}
-                    }
-                    Tooltip(
-                        content: tr! {
-                            "zh-Hans" => "液化柔边",
-                            "zh-Hant" => "液化柔邊",
-                            "en" => "Liquify Softness",
-                            "ja" => "ゆがみのぼかし",
-                            "ko" => "유동화 부드러움",
-                        },
-                        detail: tr! {
-                            "zh-Hans" => "控制液化作用边缘的衰减过渡柔度，左右拖拽刻度条精细调节。",
-                            "zh-Hant" => "控制液化作用邊緣的衰減過渡柔度，左右拖曳刻度條精細調節。",
-                            "en" => "Control edge falloff smoothness around the warp zone. Drag horizontally to adjust.",
-                            "ja" => "変形範囲の境界が自然に減衰する柔らかさを左右ドラッグで調整します。",
-                            "ko" => "유동화 영역 가장자리의 감쇠 부드러움을 좌우 드래그로 조절합니다.",
-                        },
-                    ) {
-                        Swipe(
-                            id: scrub_lq_soft,
-                            label: tr! { "zh-Hans" => "柔边", "zh-Hant" => "柔邊", "en" => "Soft", "ja" => "ぼかし", "ko" => "부드러움" },
-                            value: draft.scrub_liquify_soft,
-                            min: 0,
-                            max: 1,
-                            axis: horizontal,
-                            track: true,
-                            continuous: true,
-                            active: draft.scrub_liquify_soft_active,
-                        ) {
-                            Column(gap: 0, width: 106, height: 26, align: center) {
-                                Row(gap: 4, padding_x: 6, padding_y: 0, width: 106, height: 20, align: center) {
-                                    Text(content: tr! { "zh-Hans" => "柔边", "zh-Hant" => "柔邊", "en" => "Soft", "ja" => "ぼかし", "ko" => "부드러움" }, style: caption, emphasis: secondary, lines: 1)
-                                    Spacer
-                                    Text(content: tr! { "zh-Hans" => "{v}%", "zh-Hant" => "{v}%", "en" => "{v}%", "ja" => "{v}%", "ko" => "{v}%"; v: app.brush_options.liquify_softness_pct }, style: code, lines: 1)
-                                }
-                                scrub_tick_track_int(pos: app.brush_options.liquify_softness_pct)
-                            }
-                        } => app.set_liquify_params(app.tools.liquify_size, app.brush_options.liquify_strength, draft.scrub_liquify_soft, app.brush_options.liquify_mix)
-                    }
-                }
-
-                Stack(width: 106, height: 28) {
-                    if draft.scrub_liquify_blend_active {
-                        Stack(variant: scrub_box_active, width: 106, height: 28) {}
-                    } else {
-                        Stack(variant: scrub_box, width: 106, height: 28) {}
-                    }
-                    Tooltip(
-                        content: tr! {
-                            "zh-Hans" => "液化融色",
-                            "zh-Hant" => "液化融色",
-                            "en" => "Liquify Color Mix",
-                            "ja" => "ゆがみ混色",
-                            "ko" => "유동화 혼색",
-                        },
-                        detail: tr! {
-                            "zh-Hans" => "控制推拉像素时同步混色过渡的比例，左右拖拽刻度条调节百分比。",
-                            "zh-Hant" => "控制推拉像素時同步混色過渡的比例，左右拖曳刻度條調節百分比。",
-                            "en" => "Control how much neighboring colors blend while warping pixels. Drag horizontally to adjust.",
-                            "ja" => "ピクセルを押し動かす際に周囲の色と混ぜ合わせる比率を左右ドラッグで調整します。",
-                            "ko" => "픽셀을 변형할 때 주변 색상과 섞이는 비율을 좌우 드래그로 조절합니다.",
-                        },
-                    ) {
-                        Swipe(
-                            id: scrub_lq_mix,
-                            label: tr! { "zh-Hans" => "融色", "zh-Hant" => "融色", "en" => "Mix", "ja" => "混色", "ko" => "혼색" },
-                            value: draft.scrub_liquify_blend,
-                            min: 0,
-                            max: 1,
-                            axis: horizontal,
-                            track: true,
-                            continuous: true,
-                            active: draft.scrub_liquify_blend_active,
-                        ) {
-                            Column(gap: 0, width: 106, height: 26, align: center) {
-                                Row(gap: 4, padding_x: 6, padding_y: 0, width: 106, height: 20, align: center) {
-                                    Text(content: tr! { "zh-Hans" => "融色", "zh-Hant" => "融色", "en" => "Mix", "ja" => "混色", "ko" => "혼색" }, style: caption, emphasis: secondary, lines: 1)
-                                    Spacer
-                                    Text(content: tr! { "zh-Hans" => "{v}%", "zh-Hant" => "{v}%", "en" => "{v}%", "ja" => "{v}%", "ko" => "{v}%"; v: app.brush_options.liquify_blend_pct }, style: code, lines: 1)
-                                }
-                                scrub_tick_track_int(pos: app.brush_options.liquify_blend_pct)
-                            }
-                        } => app.set_liquify_params(app.tools.liquify_size, app.brush_options.liquify_strength, app.brush_options.liquify_softness, draft.scrub_liquify_blend)
-                    }
-                }
+                } => app.set_liquify_hardness(draft.scrub_liquify_hard)
             }
         }
     }
@@ -6389,11 +6418,11 @@ pub fn compact_tool_rail(app: misarin::Client, #[session] draft: StudioDraft) ->
                                     },
                                     keys: app.keymap.tool_smudge,
                                     detail: tr! {
-                                        "zh-Hans" => "沿笔触拖拽并柔化颜色，适合处理明暗交界与硬边自然过渡。",
-                                        "zh-Hant" => "沿筆觸拖曳並柔化顏色，適合處理明暗交界與硬邊自然過渡。",
-                                        "en" => "Drag and soften existing colors along the stroke for smooth shading transitions.",
-                                        "ja" => "描線に沿って色を伸ばして馴染ませ、明暗の境界や硬い輪郭を柔らかくします。",
-                                        "ko" => "획을 따라 색을 밀어 부드럽게 섞어 명암 경계와 거친 가장자리를 완화합니다.",
+                                        "zh-Hans" => "模拟湿润马克笔实时混色：沿色块交界拖动即可混合两侧颜色，横穿时笔尖短暂带色，反复涂抹可拓宽柔和过渡。",
+                                        "zh-Hant" => "模擬濕潤馬克筆即時混色：沿色塊交界拖曳即可混合兩側顏色，橫穿時筆尖短暫帶色，反覆塗抹可拓寬柔和過渡。",
+                                        "en" => "Live wet-marker blending: drag along color edges to mix both sides, carry a touch of ink across boundaries, and widen soft transitions with repeated strokes.",
+                                        "ja" => "湿ったマーカーのようにリアルタイム混色。色面の境界に沿ってなぞると両側が馴染み、横切るとペン先が一時的に色を運び、重ね塗りで柔らかな移行幅を広げられます。",
+                                        "ko" => "젖은 마커처럼 실시간 혼색합니다. 색 경계를 따라 문지르면 양쪽 색이 섞이고, 가로지르면 펜촉이 잠시 색을 끌고 가며 반복할수록 부드러운 전환 폭이 넓어집니다.",
                                     },
                                 ) {
                                     Button(id: ct_u, label: tr! { "zh-Hans" => "涂抹", "zh-Hant" => "塗抹", "en" => "Smudge", "ja" => "指先", "ko" => "문지르기" }, variant: sharp_btn) => app.select_tool(CanvasTool::Smudge)
@@ -6408,11 +6437,11 @@ pub fn compact_tool_rail(app: misarin::Client, #[session] draft: StudioDraft) ->
                                     },
                                     keys: app.keymap.tool_liquify,
                                     detail: tr! {
-                                        "zh-Hans" => "推拉并融合局部彩色像素，适合微调轮廓形变与色彩过渡。",
-                                        "zh-Hant" => "推拉並融合局部彩色像素，適合微調輪廓形變與色彩過渡。",
-                                        "en" => "Push, pull, and blend pixels locally to fine-tune proportions and smooth transitions.",
-                                        "ja" => "ピクセルを押し動かして変形・混色し、輪郭の微調整や自然な馴染みを作ります。",
-                                        "ko" => "픽셀을 밀고 당겨 형태를 미세 조정하고 주변 색상을 자연스럽게 섞습니다.",
+                                        "zh-Hans" => "支持推移、膨胀、收缩、旋转与局部恢复；连续液化全程从原图采样，切换工具前可随时刷回原状并逐笔撤销。",
+                                        "zh-Hant" => "支援推移、膨脹、收縮、旋轉與局部恢復；連續液化全程從原圖取樣，切換工具前可隨時刷回原狀並逐筆復原。",
+                                        "en" => "Push, expand, pinch, twirl, or locally restore pixels. Consecutive strokes sample from the original layer, undo stroke by stroke, and can be brushed back before switching tools.",
+                                        "ja" => "移動・膨張・収縮・回転・部分復元に対応。連続変形時も元画像から直接サンプリングし、ツールを切り替える前なら部分復元や一筆ごとの取り消しができます。",
+                                        "ko" => "밀기·팽창·수축·회전·부분 복원을 지원합니다. 연속 변형 시에도 원본 레이어에서 직접 샘플링하며, 도구를 바꾸기 전까지 부분 복원과 획별 실행 취소가 가능합니다.",
                                     },
                                 ) {
                                     Button(id: ct_l, label: tr! { "zh-Hans" => "液化", "zh-Hant" => "液化", "en" => "Liquify", "ja" => "ゆがみ", "ko" => "유동화" }, variant: sharp_btn) => app.select_tool(CanvasTool::Liquify)
@@ -6839,11 +6868,11 @@ pub fn tool_icon_button_active(app: misarin::Client, tool: CanvasTool) -> impl V
                     },
                     keys: app.keymap.tool_smudge,
                     detail: tr! {
-                        "zh-Hans" => "沿笔触拖拽并柔化颜色，适合处理明暗交界与硬边自然过渡。",
-                        "zh-Hant" => "沿筆觸拖曳並柔化顏色，適合處理明暗交界與硬邊自然過渡。",
-                        "en" => "Drag and soften existing colors along the stroke for smooth shading transitions.",
-                        "ja" => "描線に沿って色を伸ばして馴染ませ、明暗の境界や硬い輪郭を柔らかくします。",
-                        "ko" => "획을 따라 색을 밀어 부드럽게 섞어 명암 경계와 거친 가장자리를 완화합니다.",
+                        "zh-Hans" => "模拟湿润马克笔实时混色：沿色块交界拖动即可混合两侧颜色，横穿时笔尖短暂带色，反复涂抹可拓宽柔和过渡。",
+                        "zh-Hant" => "模擬濕潤馬克筆即時混色：沿色塊交界拖曳即可混合兩側顏色，橫穿時筆尖短暫帶色，反覆塗抹可拓寬柔和過渡。",
+                        "en" => "Live wet-marker blending: drag along color edges to mix both sides, carry a touch of ink across boundaries, and widen soft transitions with repeated strokes.",
+                        "ja" => "湿ったマーカーのようにリアルタイム混色。色面の境界に沿ってなぞると両側が馴染み、横切るとペン先が一時的に色を運び、重ね塗りで柔らかな移行幅を広げられます。",
+                        "ko" => "젖은 마커처럼 실시간 혼색합니다. 색 경계를 따라 문지르면 양쪽 색이 섞이고, 가로지르면 펜촉이 잠시 색을 끌고 가며 반복할수록 부드러운 전환 폭이 넓어집니다.",
                     },
                 ) {
                     IconButton(id: ta_u, icon: "assets/icons/tool_smudge.svg", font_size: 19, height: 32, variant: sharp_tool_active, label: tr! { "zh-Hans" => "涂抹", "zh-Hant" => "塗抹", "en" => "Smudge", "ja" => "指先", "ko" => "문지르기" }) => app.select_tool(CanvasTool::Smudge)
@@ -6860,11 +6889,11 @@ pub fn tool_icon_button_active(app: misarin::Client, tool: CanvasTool) -> impl V
                     },
                     keys: app.keymap.tool_liquify,
                     detail: tr! {
-                        "zh-Hans" => "推拉并融合局部彩色像素，适合微调轮廓形变与色彩过渡。",
-                        "zh-Hant" => "推拉並融合局部彩色像素，適合微調輪廓形變與色彩過渡。",
-                        "en" => "Push, pull, and blend pixels locally to fine-tune proportions and smooth transitions.",
-                        "ja" => "ピクセルを押し動かして変形・混色し、輪郭の微調整や自然な馴染みを作ります。",
-                        "ko" => "픽셀을 밀고 당겨 형태를 미세 조정하고 주변 색상을 자연스럽게 섞습니다.",
+                        "zh-Hans" => "支持推移、膨胀、收缩、旋转与局部恢复；连续液化全程从原图采样，切换工具前可随时刷回原状并逐笔撤销。",
+                        "zh-Hant" => "支援推移、膨脹、收縮、旋轉與局部恢復；連續液化全程從原圖取樣，切換工具前可隨時刷回原狀並逐筆復原。",
+                        "en" => "Push, expand, pinch, twirl, or locally restore pixels. Consecutive strokes sample from the original layer, undo stroke by stroke, and can be brushed back before switching tools.",
+                        "ja" => "移動・膨張・収縮・回転・部分復元に対応。連続変形時も元画像から直接サンプリングし、ツールを切り替える前なら部分復元や一筆ごとの取り消しができます。",
+                        "ko" => "밀기·팽창·수축·회전·부분 복원을 지원합니다. 연속 변형 시에도 원본 레이어에서 직접 샘플링하며, 도구를 바꾸기 전까지 부분 복원과 획별 실행 취소가 가능합니다.",
                     },
                 ) {
                     IconButton(id: ta_l, icon: "assets/icons/tool_liquify.svg", font_size: 19, height: 32, variant: sharp_tool_active, label: tr! { "zh-Hans" => "液化", "zh-Hant" => "液化", "en" => "Liquify", "ja" => "ゆがみ", "ko" => "유동화" }) => app.select_tool(CanvasTool::Liquify)
@@ -7299,11 +7328,11 @@ pub fn tool_icon_button_idle(app: misarin::Client, tool: CanvasTool) -> impl Vie
                     },
                     keys: app.keymap.tool_smudge,
                     detail: tr! {
-                        "zh-Hans" => "沿笔触拖拽并柔化颜色，适合处理明暗交界与硬边自然过渡。",
-                        "zh-Hant" => "沿筆觸拖曳並柔化顏色，適合處理明暗交界與硬邊自然過渡。",
-                        "en" => "Drag and soften existing colors along the stroke for smooth shading transitions.",
-                        "ja" => "描線に沿って色を伸ばして馴染ませ、明暗の境界や硬い輪郭を柔らかくします。",
-                        "ko" => "획을 따라 색을 밀어 부드럽게 섞어 명암 경계와 거친 가장자리를 완화합니다.",
+                        "zh-Hans" => "模拟湿润马克笔实时混色：沿色块交界拖动即可混合两侧颜色，横穿时笔尖短暂带色，反复涂抹可拓宽柔和过渡。",
+                        "zh-Hant" => "模擬濕潤馬克筆即時混色：沿色塊交界拖曳即可混合兩側顏色，橫穿時筆尖短暫帶色，反覆塗抹可拓寬柔和過渡。",
+                        "en" => "Live wet-marker blending: drag along color edges to mix both sides, carry a touch of ink across boundaries, and widen soft transitions with repeated strokes.",
+                        "ja" => "湿ったマーカーのようにリアルタイム混色。色面の境界に沿ってなぞると両側が馴染み、横切るとペン先が一時的に色を運び、重ね塗りで柔らかな移行幅を広げられます。",
+                        "ko" => "젖은 마커처럼 실시간 혼색합니다. 색 경계를 따라 문지르면 양쪽 색이 섞이고, 가로지르면 펜촉이 잠시 색을 끌고 가며 반복할수록 부드러운 전환 폭이 넓어집니다.",
                     },
                 ) {
                     IconButton(id: ti_u, icon: "assets/icons/tool_smudge.svg", font_size: 19, height: 32, prominence: plain, variant: sharp_tool, label: tr! { "zh-Hans" => "涂抹", "zh-Hant" => "塗抹", "en" => "Smudge", "ja" => "指先", "ko" => "문지르기" }) => app.select_tool(CanvasTool::Smudge)
@@ -7320,11 +7349,11 @@ pub fn tool_icon_button_idle(app: misarin::Client, tool: CanvasTool) -> impl Vie
                     },
                     keys: app.keymap.tool_liquify,
                     detail: tr! {
-                        "zh-Hans" => "推拉并融合局部彩色像素，适合微调轮廓形变与色彩过渡。",
-                        "zh-Hant" => "推拉並融合局部彩色像素，適合微調輪廓形變與色彩過渡。",
-                        "en" => "Push, pull, and blend pixels locally to fine-tune proportions and smooth transitions.",
-                        "ja" => "ピクセルを押し動かして変形・混色し、輪郭の微調整や自然な馴染みを作ります。",
-                        "ko" => "픽셀을 밀고 당겨 형태를 미세 조정하고 주변 색상을 자연스럽게 섞습니다.",
+                        "zh-Hans" => "支持推移、膨胀、收缩、旋转与局部恢复；连续液化全程从原图采样，切换工具前可随时刷回原状并逐笔撤销。",
+                        "zh-Hant" => "支援推移、膨脹、收縮、旋轉與局部恢復；連續液化全程從原圖取樣，切換工具前可隨時刷回原狀並逐筆復原。",
+                        "en" => "Push, expand, pinch, twirl, or locally restore pixels. Consecutive strokes sample from the original layer, undo stroke by stroke, and can be brushed back before switching tools.",
+                        "ja" => "移動・膨張・収縮・回転・部分復元に対応。連続変形時も元画像から直接サンプリングし、ツールを切り替える前なら部分復元や一筆ごとの取り消しができます。",
+                        "ko" => "밀기·팽창·수축·회전·부분 복원을 지원합니다. 연속 변형 시에도 원본 레이어에서 직접 샘플링하며, 도구를 바꾸기 전까지 부분 복원과 획별 실행 취소가 가능합니다.",
                     },
                 ) {
                     IconButton(id: ti_l, icon: "assets/icons/tool_liquify.svg", font_size: 19, height: 32, prominence: plain, variant: sharp_tool, label: tr! { "zh-Hans" => "液化", "zh-Hant" => "液化", "en" => "Liquify", "ja" => "ゆがみ", "ko" => "유동화" }) => app.select_tool(CanvasTool::Liquify)

@@ -535,12 +535,9 @@ pub struct StudioDraft {
     #[initial(0.5)]
     pub scrub_liquify_str: f64,
     pub scrub_liquify_str_active: bool,
-    #[initial(0.5)]
-    pub scrub_liquify_soft: f64,
-    pub scrub_liquify_soft_active: bool,
-    #[initial(0.5)]
-    pub scrub_liquify_blend: f64,
-    pub scrub_liquify_blend_active: bool,
+    #[initial(0.35)]
+    pub scrub_liquify_hard: f64,
+    pub scrub_liquify_hard_active: bool,
     #[initial(40.0)]
     pub scrub_sel_pen_size: f64,
     pub scrub_sel_pen_size_active: bool,

@@ -92,6 +92,8 @@ use crate::vector_pen::VectorPenState;
 
 pub(crate) mod color_range;
 mod enclose_fill;
+mod liquify;
+pub(crate) use liquify::Dab as LiquifyDab;
 mod marker_smudge;
 mod selection_brush;
 mod selection_display;
@@ -953,6 +955,7 @@ pub struct StrokeTileRecorder {
     pub height: u32,
     pub tiles_x: u32,
     pub tiles: Vec<SavedTile>,
+    liquify: liquify::Patch,
     recorded_bits: Vec<u64>,
     /// Flat lookup `[ty * tiles_x + tx] -> index in `tiles` / `wash_coverage``, or `u32::MAX`.
     tile_indices: Vec<u32>,
@@ -986,6 +989,7 @@ impl StrokeTileRecorder {
             height,
             tiles_x,
             tiles: Vec::with_capacity(16),
+            liquify: Default::default(),
             recorded_bits: vec![0u64; words],
             tile_indices: vec![u32::MAX; total_tiles],
             wash_coverage: Vec::new(),
@@ -1523,6 +1527,7 @@ pub struct ActiveStrokeSession {
     pub pattern_raster: Option<(u32, u32, Vec<u8>)>,
     pub smudge_state: SmudgeStrokeState,
     pub(crate) marker: Option<Box<marker_smudge::MarkerStroke>>,
+    pub(crate) liquify: Option<misa_rin_formats::preferences::LiquifyOptions>,
     pub stroke_color_argb: u32,
     pub base_radius: f64,
     pub anchor_point: Point2,
@@ -1578,6 +1583,12 @@ pub struct ActiveStrokeSession {
 }
 
 impl ActiveStrokeSession {
+    /// These tools consume live contacts and render their own tips. They
+    /// never use the pen preset to predict the virtual pressure window.
+    pub(crate) fn uses_direct_input(&self) -> bool {
+        self.marker.is_some() || self.liquify.is_some() || self.spray_active
+    }
+
     /// Hollow rendering restores and repaints the whole stroke. Between two
     /// observable frames, only the last pair of outer/inner passes survives.
     /// A nested span leaves the flush to the preview or release that owns it.
@@ -1653,6 +1664,7 @@ pub struct LiveDocument {
     pub redo_stack: Vec<HistoryEntry>,
     pub tile_undo_recorder: Option<StrokeTileRecorder>,
     brush_preview: Option<BrushPreview>,
+    liquify: Option<Box<liquify::Field>>,
     selection_brush: Option<SelectionBrush>,
     pub(crate) cross_fill_cache: misa_rin_engine::api::bucket_fill::CrossFillCache,
     shared_brush: Option<SharedBrush>,
@@ -1810,6 +1822,7 @@ impl LiveDocument {
             redo_stack: Vec::new(),
             tile_undo_recorder: None,
             brush_preview: None,
+            liquify: None,
             selection_brush: None,
             cross_fill_cache: Default::default(),
             shared_brush: None,
@@ -1992,6 +2005,7 @@ impl LiveDocument {
             redo_stack: Vec::new(),
             tile_undo_recorder: None,
             brush_preview: None,
+            liquify: None,
             selection_brush: None,
             cross_fill_cache: Default::default(),
             shared_brush: None,
@@ -2881,6 +2895,12 @@ impl LiveDocument {
             }
         }
         let preview = self.brush_preview.take().unwrap();
+        if let Some(rec) = self.tile_undo_recorder.as_mut()
+            && !rec.liquify.is_empty()
+            && let Some(field) = self.liquify.as_mut()
+        {
+            field.rollback(&mut rec.liquify, preview.pixel_gen);
+        }
         self.tile_undo_recorder = Some(preview.base);
         let BrushSurface::Layer(idx) = surface else {
             if !preview.had_mask {
@@ -3143,7 +3163,13 @@ impl LiveDocument {
             overflow: rec.before_overflow,
             revision: self.history_revision,
         };
+        let before = self.history_revision;
         self.push_history_entry(HistoryEntry::PixelTiles(delta), history_limit);
+        if !rec.liquify.is_empty()
+            && let Some(field) = self.liquify.as_mut()
+        {
+            field.remember(before, self.history_revision, rec.liquify, history_limit);
+        }
         true
     }
 
@@ -3153,7 +3179,7 @@ impl LiveDocument {
         if self.painting_selection() {
             return self.finish_selection_brush(None);
         }
-        let Some(rec) = self.tile_undo_recorder.take() else {
+        let Some(mut rec) = self.tile_undo_recorder.take() else {
             return false;
         };
         // Unmerged rows were never written to the layer. Drop them, but
@@ -3206,6 +3232,11 @@ impl LiveDocument {
                         .copy_from_slice(&tile.pixels[src_start..src_start + tw]);
                 }
             }
+        }
+        if !rec.liquify.is_empty()
+            && let Some(field) = self.liquify.as_mut()
+        {
+            field.rollback(&mut rec.liquify, self.layers[idx].pixel_gen);
         }
         self.layers[idx].content_bbox = rec.before_content_bbox;
         self.layers[idx].content_bbox_dirty = rec.before_content_bbox_dirty;
@@ -3261,6 +3292,7 @@ impl LiveDocument {
         self.finish_shared_brush();
         self.selection_brush = None;
         self.tile_undo_recorder = None;
+        self.finish_liquify();
     }
 
     /// Push a lightweight 3D metadata / camera / sublayer-stack delta onto `undo_stack`.
@@ -3314,6 +3346,7 @@ impl LiveDocument {
         let mut uy0 = self.height;
         let mut ux1 = 0u32;
         let mut uy1 = 0u32;
+        let previous_gen = self.layers[idx].pixel_gen;
         {
             let layer_pixels = self.layers[idx].pixels_mut_raw();
             for tile in &mut delta.tiles {
@@ -3336,6 +3369,14 @@ impl LiveDocument {
                         .swap_with_slice(&mut tile.pixels[tile_start..tile_start + tw]);
                 }
             }
+        }
+        if let Some(field) = self.liquify.as_mut() {
+            // The newer node identifies this stroke in either direction.
+            field.swap_history(
+                self.history_revision.max(delta.revision),
+                previous_gen,
+                self.layers[idx].pixel_gen,
+            );
         }
         std::mem::swap(&mut self.layers[idx].content_bbox, &mut delta.content_bbox);
         std::mem::swap(
@@ -4337,6 +4378,7 @@ impl LiveDocument {
     }
 
     pub fn restore_snapshot(&mut self, snap: HistorySnapshot) {
+        self.finish_liquify();
         self.shared_brush = None;
         self.tile_undo_recorder = None;
         let dim_changed = self.width != snap.width || self.height != snap.height;
@@ -7402,122 +7444,6 @@ impl LiveDocument {
         }
         self.mark_layer_changed_rect(layer_id, rx0, ry0, rx1, ry1, true);
         ok
-    }
-
-    /// Real CPU Liquify push + color mix dab between `prev` and `curr`.
-    pub fn apply_liquify_dab(
-        &mut self,
-        layer_id: &str,
-        prev: Point2,
-        curr: Point2,
-        radius: f64,
-        strength: f64,
-        softness: f64,
-        mix: f64,
-    ) -> bool {
-        let Some(idx) = self.layer_index(layer_id) else {
-            return false;
-        };
-        if self.layers[idx].locked {
-            return false;
-        }
-        let alpha_lock = self.layers[idx].alpha_lock;
-        let w = self.width as i32;
-        let h = self.height as i32;
-        let r = radius.clamp(2.0, 250.0);
-        let strength = strength.clamp(0.002, 1.0);
-        let softness = softness.clamp(0.0, 1.0);
-        let mix = mix.clamp(0.0, 1.0);
-        let dx = curr.x - prev.x;
-        let dy = curr.y - prev.y;
-        if dx.abs() < 1e-4 && dy.abs() < 1e-4 {
-            return false;
-        }
-
-        let raw_min_x = ((curr.x - r).floor() as i32).max(0);
-        let raw_max_x = ((curr.x + r).ceil() as i32).min(w - 1);
-        let raw_min_y = ((curr.y - r).floor() as i32).max(0);
-        let raw_max_y = ((curr.y + r).ceil() as i32).min(h - 1);
-        if raw_min_x > raw_max_x || raw_min_y > raw_max_y {
-            return false;
-        }
-        let Some((ux0, uy0, ux1, uy1)) =
-            self.clip_rect_to_active_selection(raw_min_x, raw_min_y, raw_max_x + 1, raw_max_y + 1)
-        else {
-            return false;
-        };
-        let (min_x, min_y, max_x, max_y) = (ux0, uy0, ux1 - 1, uy1 - 1);
-        self.record_tile_undo_rect(layer_id, ux0, uy0, ux1, uy1);
-        let selection = self.selection_mask.as_deref();
-
-        // Copy only the localized source patch needed for bilinear sampling.
-        let s_min_x = (min_x as f64).min(min_x as f64 - dx).floor() as i32;
-        let s_max_x = (max_x as f64).max(max_x as f64 - dx).ceil() as i32 + 1;
-        let s_min_y = (min_y as f64).min(min_y as f64 - dy).floor() as i32;
-        let s_max_y = (max_y as f64).max(max_y as f64 - dy).ceil() as i32 + 1;
-        let p_min_x = s_min_x.clamp(0, w - 1);
-        let p_max_x = s_max_x.clamp(0, w - 1);
-        let p_min_y = s_min_y.clamp(0, h - 1);
-        let p_max_y = s_max_y.clamp(0, h - 1);
-        let patch_w = (p_max_x - p_min_x + 1).max(1) as usize;
-        let patch_h = (p_max_y - p_min_y + 1).max(1) as usize;
-        let mut src_patch = vec![0u32; patch_w * patch_h];
-        {
-            let src = &self.layers[idx].pixels;
-            for py in 0..patch_h {
-                let sy = (p_min_y as usize + py) * (w as usize) + (p_min_x as usize);
-                let dy_off = py * patch_w;
-                src_patch[dy_off..dy_off + patch_w].copy_from_slice(&src[sy..sy + patch_w]);
-            }
-        }
-
-        let dst = self.layers[idx].pixels_mut();
-        for y in min_y..=max_y {
-            for x in min_x..=max_x {
-                let p_idx = (y as usize) * (w as usize) + (x as usize);
-                let coverage = selection.map_or(255, |mask| mask.get(p_idx).copied().unwrap_or(0));
-                if coverage == 0 {
-                    continue;
-                }
-                let dist = ((x as f64 - curr.x).hypot(y as f64 - curr.y)) / r;
-                if dist >= 1.0 {
-                    continue;
-                }
-                let d_px = dst[p_idx];
-                let dst_a = d_px & 0xFF00_0000;
-                if alpha_lock && dst_a == 0 {
-                    continue;
-                }
-                let weight = (1.0 - dist * dist).powf(1.0 + softness * 1.5) * strength;
-                let sx = (x as f64 - dx * weight).clamp(0.0, (w - 1) as f64) - p_min_x as f64;
-                let sy = (y as f64 - dy * weight).clamp(0.0, (h - 1) as f64) - p_min_y as f64;
-                let sampled = sample_bilinear_argb(
-                    &src_patch,
-                    patch_w,
-                    patch_h,
-                    sx.clamp(0.0, (patch_w - 1) as f64),
-                    sy.clamp(0.0, (patch_h - 1) as f64),
-                );
-                if alpha_lock && (sampled >> 24) == 0 {
-                    continue;
-                }
-                let out = if mix > 0.0 {
-                    lerp_argb(sampled, d_px, mix * 0.5)
-                } else {
-                    sampled
-                };
-                let out = if alpha_lock {
-                    dst_a | (out & 0x00FF_FFFF)
-                } else {
-                    out
-                };
-                dst[p_idx] = mix_selected_argb(d_px, out, coverage);
-            }
-        }
-        self.layers[idx].overflow = None;
-        self.layers[idx].thumb_dirty = true;
-        self.mark_layer_changed_rect(layer_id, ux0, uy0, ux1, uy1, true);
-        true
     }
 
     /// Execute solid bucket fill using `misa_rin_engine::api::bucket_fill::flood_fill_patch_with_pattern`.

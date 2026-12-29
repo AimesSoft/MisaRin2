@@ -23,7 +23,7 @@ use misa_rin_formats::palette::{
 use misa_rin_formats::preferences::{
     AppPreferences, BucketSwallowColorLineMode, COLOR_LINE_PRESETS, EncloseFillPreferences,
     EncloseMode, LocaleOverride, PREFERENCES_V45_BYTE_LEN, PREFERENCES_V52_BYTE_LEN,
-    PREFERENCES_V55_BYTE_LEN, PREFERENCES_VERSION, PenStrokeSliderRange, ShapeOriginPreference,
+    PREFERENCES_V56_BYTE_LEN, PREFERENCES_VERSION, PenStrokeSliderRange, ShapeOriginPreference,
     SprayMode,
     StrokePressureProfile, ThemeMode, WorkspaceLayoutPreference,
 };
@@ -1435,7 +1435,7 @@ fn preferences_v45_binary_roundtrip_and_file_persistence() {
     prefs.sai2_layer_panel_width_split = 0.62;
 
     let bytes = prefs.encode();
-    assert_eq!(bytes.len(), PREFERENCES_V55_BYTE_LEN);
+    assert_eq!(bytes.len(), PREFERENCES_V56_BYTE_LEN);
     assert_eq!(bytes[0], PREFERENCES_VERSION);
 
     let decoded = AppPreferences::decode(&bytes);

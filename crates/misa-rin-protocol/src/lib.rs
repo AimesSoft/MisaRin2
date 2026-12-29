@@ -94,6 +94,23 @@ pub mod misarin {
         Huge,
     }
 
+    /// Direction or radial operation of the liquify deformation brush.
+    #[value]
+    pub enum LiquifyMode {
+        #[label(tr! { "zh-Hans" => "推移", "zh-Hant" => "推移", "en" => "Push", "ja" => "移動", "ko" => "밀기" })]
+        Push,
+        #[label(tr! { "zh-Hans" => "膨胀", "zh-Hant" => "膨脹", "en" => "Expand", "ja" => "膨張", "ko" => "팽창" })]
+        Expand,
+        #[label(tr! { "zh-Hans" => "收缩", "zh-Hant" => "收縮", "en" => "Pinch", "ja" => "収縮", "ko" => "수축" })]
+        Pinch,
+        #[label(tr! { "zh-Hans" => "顺时针旋转", "zh-Hant" => "順時針旋轉", "en" => "Twirl Clockwise", "ja" => "時計回り", "ko" => "시계 방향 회전" })]
+        TwirlClockwise,
+        #[label(tr! { "zh-Hans" => "逆时针旋转", "zh-Hant" => "逆時針旋轉", "en" => "Twirl Counterclockwise", "ja" => "反時計回り", "ko" => "반시계 방향 회전" })]
+        TwirlCounterclockwise,
+        #[label(tr! { "zh-Hans" => "局部恢复", "zh-Hant" => "局部恢復", "en" => "Restore", "ja" => "部分復元", "ko" => "부분 복원" })]
+        Restore,
+    }
+
     /// Spray tool operating mode.
     #[value]
     pub enum SprayMode {
@@ -1412,6 +1429,11 @@ pub mod misarin {
         pub smudge_strength_pct: i64,
         pub smudge_softness: f64,
         pub smudge_softness_pct: i64,
+        pub liquify_mode: LiquifyMode,
+        pub liquify_size_pressure: bool,
+        pub liquify_strength_pressure: bool,
+        pub liquify_hardness: f64,
+        pub liquify_hardness_pct: i64,
         pub liquify_strength: f64,
         pub liquify_strength_pct: i64,
         pub liquify_softness: f64,
@@ -1470,6 +1492,11 @@ pub mod misarin {
         pub smudge_softness_pct: i64,
         pub liquify_size: f64,
         pub liquify_size_pos: f64,
+        pub liquify_mode: LiquifyMode,
+        pub liquify_size_pressure: bool,
+        pub liquify_strength_pressure: bool,
+        pub liquify_hardness: f64,
+        pub liquify_hardness_pct: i64,
         pub liquify_strength: f64,
         pub liquify_strength_pct: i64,
         pub liquify_softness: f64,
@@ -4107,6 +4134,15 @@ pub mod misarin {
         /// Set smudge softness from percentage (`0.0..=100.0`).
         #[idempotent]
         fn set_smudge_softness_pct(&mut self, pct: f64) -> Result<(), CommandError>;
+        /// Switch the deformation without baking the current displacement field.
+        #[idempotent]
+        fn set_liquify_mode(&mut self, mode: LiquifyMode) -> Result<(), CommandError>;
+        /// Apply pressure to diameter and strength independently.
+        #[idempotent]
+        fn set_liquify_pressure(&mut self, size: bool, strength: bool) -> Result<(), CommandError>;
+        /// Hardness is the inverse of the legacy softness preference.
+        #[idempotent]
+        fn set_liquify_hardness(&mut self, hardness: f64) -> Result<(), CommandError>;
         /// Set liquify size (8–500), strength (0–1), softness (0–1), mix (0–1).
         #[idempotent]
         fn set_liquify_params(

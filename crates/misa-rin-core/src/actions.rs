@@ -647,6 +647,7 @@ fn uses_timed_samples(tool: &CanvasTool) -> bool {
             | CanvasTool::Eraser
             | CanvasTool::IntersectEraser
             | CanvasTool::SelectionPen
+            | CanvasTool::Liquify
     )
 }
 
@@ -853,6 +854,7 @@ pub struct StrokeRecordMeta {
     pub liquify_strength: Option<f64>,
     pub liquify_softness: Option<f64>,
     pub liquify_mix: Option<f64>,
+    pub liquify_options: Option<misa_rin_formats::preferences::LiquifyOptions>,
 }
 
 #[derive(Debug, Clone)]
@@ -2344,6 +2346,7 @@ impl ActionsRuntime {
                 liquify_strength: meta.liquify_strength,
                 liquify_softness: meta.liquify_softness,
                 liquify_mix: meta.liquify_mix,
+                liquify_options: meta.liquify_options,
             },
         };
         if self.insert_step_into_action(&action_id, step).is_ok() {
@@ -3664,6 +3667,7 @@ fn execute_single_step(core: &mut CoreState, action_name: &str, step: &ActionSte
             liquify_strength,
             liquify_softness,
             liquify_mix,
+            liquify_options,
             ..
         } => {
             let parsed_tool = parse_canvas_tool(tool).unwrap_or(CanvasTool::Pen);
@@ -3678,6 +3682,7 @@ fn execute_single_step(core: &mut CoreState, action_name: &str, step: &ActionSte
                 liquify_strength: *liquify_strength,
                 liquify_softness: *liquify_softness,
                 liquify_mix: *liquify_mix,
+                liquify_options: *liquify_options,
             };
             match core.replay_brush_stroke_with_meta(
                 parsed_tool,
@@ -5747,6 +5752,7 @@ impl CoreState {
         let prev_liquify_strength = self.prefs.liquify_strength;
         let prev_liquify_softness = self.prefs.liquify_softness;
         let prev_liquify_mix = self.prefs.liquify_mix;
+        let prev_liquify_options = self.prefs.liquify_options;
         let prev_brush_id = self.brush_library.selected_id().to_string();
         let prev_aa = self.prefs.pen_antialias_level;
         let prev_replaying = self.actions.is_replaying;
@@ -5789,6 +5795,7 @@ impl CoreState {
         if let Some(s) = meta.liquify_softness {
             self.prefs.liquify_softness = s.clamp(0.0, 1.0);
         }
+        self.prefs.liquify_options = meta.liquify_options.unwrap_or_default();
         if let Some(m) = meta.liquify_mix {
             self.prefs.liquify_mix = m.clamp(0.0, 1.0);
         }
@@ -5934,6 +5941,7 @@ impl CoreState {
         self.prefs.liquify_strength = prev_liquify_strength;
         self.prefs.liquify_softness = prev_liquify_softness;
         self.prefs.liquify_mix = prev_liquify_mix;
+        self.prefs.liquify_options = prev_liquify_options;
         self.actions.is_replaying = prev_replaying;
         Ok(())
     }
@@ -7614,6 +7622,7 @@ mod tests {
                             liquify_strength: None,
                             liquify_softness: None,
                             liquify_mix: None,
+                            liquify_options: None,
                             points: vec![
                                 RecordedStrokePoint {
                                     x,

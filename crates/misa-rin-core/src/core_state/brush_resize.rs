@@ -129,7 +129,11 @@ impl CoreState {
         if !base.is_finite() || base <= 0.0 {
             return None;
         }
-        if !self.prefs.brush_cursor_follows_pressure {
+        // Virtual pressure starts at zero and can lag behind the pointer
+        // while the lift window is pending. It shapes the ink, not the ring.
+        if !self.prefs.brush_cursor_follows_pressure
+            || matches!(session.pressure_source, PressureSource::Virtual(_))
+        {
             return Some(base);
         }
         let diameter = session.last_radius as f64 * 2.0;

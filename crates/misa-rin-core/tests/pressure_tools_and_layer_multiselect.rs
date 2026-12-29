@@ -4,8 +4,12 @@ use std::sync::Mutex;
 
 use misa_rin_core::{
     MisaRinEngine,
-    core_state::{DEVICE_MOUSE, DEVICE_STYLUS, POINTER_DOWN, POINTER_MOVE, POINTER_UP},
-    native_bridge::misarin_bridge_pointer_event_ext,
+    core_state::{
+        DEVICE_MOUSE, DEVICE_STYLUS, POINTER_CANCEL, POINTER_DOWN, POINTER_MOVE, POINTER_UP,
+    },
+    native_bridge::{
+        current_pixel_revision, misarin_bridge_pointer_event_ext, misarin_bridge_spray_tick,
+    },
 };
 use misa_rin_protocol::misarin::{
     BlendMode, CanvasTool, Commands, Engine, SelectionPenMode, SprayMode, StrokeSliderRange,
@@ -156,6 +160,165 @@ fn diff_pixels_from_split(engine: &MisaRinEngine, layer_id: &str) -> (usize, u64
         }
     }
     (changed, energy)
+}
+
+fn mouse_at(kind: u32, x: f64, time: f64) {
+    let p = if matches!(kind, POINTER_UP | POINTER_CANCEL) {
+        0.0
+    } else {
+        1.0
+    };
+    misarin_bridge_pointer_event_ext(kind, x, 80.0, p, 0.0, 0.0, 0.0, DEVICE_MOUSE, 0, time);
+}
+
+// The split swatch is opaque, so premultiplied BGRA decodes directly to ARGB.
+// After the first frame only the rectangle reported by the presenter is visible.
+fn read_frame(engine: &MisaRinEngine, previous: &[u32]) -> Vec<u32> {
+    let core = engine.shared_core();
+    let mut guard = core.lock().unwrap();
+    let doc = guard.active_doc();
+    let mut bgra = vec![0; (doc.width * doc.height * 4) as usize];
+    let (status, width, height, x, y, w, h) =
+        guard.write_canvas_dirty_bgra(Some(&mut bgra), previous.is_empty());
+    assert!(status >= 0);
+    let mut frame = previous.to_vec();
+    frame.resize((width * height) as usize, 0);
+    for row in 0..h {
+        for col in 0..w {
+            let src = ((row * w + col) * 4) as usize;
+            let dst = ((row + y) * width + x + col) as usize;
+            frame[dst] = u32::from_le_bytes(bgra[src..src + 4].try_into().unwrap());
+        }
+    }
+    frame
+}
+
+fn check_virtual_drag(engine: &mut MisaRinEngine, liquify: bool) {
+    engine.set_simulate_pressure(true).unwrap();
+    engine.set_primary_color_hex("#00ff00".into()).unwrap();
+    fill_half_red_half_blue(engine, &engine.state().selected_layer_id);
+    mouse_at(POINTER_DOWN, 60.0, 0.0);
+    let down = read_frame(engine, &[]);
+    let rev = current_pixel_revision();
+    for i in 1..=10 {
+        mouse_at(POINTER_MOVE, 60.0 + i as f64 * 4.0, i as f64 * 8.0);
+    }
+    assert!(current_pixel_revision() > rev);
+    let live = read_frame(engine, &down);
+    assert!(live != down, "no visible movement before lift");
+    assert!(read_frame(engine, &[]) == live, "redraw changed the stroke");
+    if liquify {
+        assert!(live.iter().all(|px| px & 0xff00 == 0), "green pen preview");
+    }
+    mouse_at(POINTER_UP, 100.0, 88.0);
+    let core = engine.shared_core();
+    let committed = core.lock().unwrap().active_doc().composite_argb();
+    assert!(
+        live == committed,
+        "lifting in place changed the visible stroke"
+    );
+}
+
+#[test]
+fn virtual_spray_matches_live_frame_in_both_modes() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    for mode in [SprayMode::Smudge, SprayMode::Splatter] {
+        let (mut engine, dir) = make_engine("live-spray", 160, 160);
+        engine.select_tool(CanvasTool::Spray).unwrap();
+        engine
+            .set_spray_params(48.0, StrokeSliderRange::Medium, mode)
+            .unwrap();
+        check_virtual_drag(&mut engine, false);
+        let _ = fs::remove_dir_all(dir);
+    }
+}
+
+#[test]
+fn virtual_splatter_keeps_spraying_at_the_current_pointer() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut engine, dir) = make_engine("live-particles", 240, 160);
+    engine.select_tool(CanvasTool::Spray).unwrap();
+    engine.set_simulate_pressure(true).unwrap();
+    engine.set_primary_color_hex("#00ff00".into()).unwrap();
+    engine
+        .set_spray_params(32.0, StrokeSliderRange::Medium, SprayMode::Splatter)
+        .unwrap();
+    fill_half_red_half_blue(&engine, &engine.state().selected_layer_id);
+    let before = read_frame(&engine, &[]);
+    mouse_at(POINTER_DOWN, 60., 0.);
+    // Stay inside the virtual release window, then hold at the new position.
+    for i in 1..=30 {
+        mouse_at(POINTER_MOVE, 60. + i as f64 * 4., i as f64 * 8.);
+    }
+    let moving = read_frame(&engine, &before);
+    for i in 1..=10 {
+        misarin_bridge_spray_tick(240. + i as f64 * 40.);
+    }
+    let held = read_frame(&engine, &moving);
+    assert!(held != moving, "no spray during dwell");
+    for (a, b) in moving.chunks_exact(240).zip(held.chunks_exact(240)) {
+        assert_eq!(&a[..120], &b[..120], "sprayed at the previous position");
+    }
+    mouse_at(POINTER_CANCEL, 180., 650.);
+    assert!(read_frame(&engine, &held) == before);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn virtual_liquify_pushes_pixels_before_lift_without_foreground_ink() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut engine, dir) = make_engine("live-liquify", 160, 160);
+    engine.select_tool(CanvasTool::Liquify).unwrap();
+    engine.set_liquify_params(64.0, 0.8, 0.6, 0.25).unwrap();
+    check_virtual_drag(&mut engine, true);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn liquify_sub_spacing_preview_cancels_and_commits_in_one_undo() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut engine, dir) = make_engine("tiny-liquify", 160, 160);
+    engine.select_tool(CanvasTool::Liquify).unwrap();
+    engine.set_liquify_params(64.0, 0.8, 0.6, 0.25).unwrap();
+    engine.set_simulate_pressure(false).unwrap();
+    let lid = engine.state().selected_layer_id.clone();
+    fill_half_red_half_blue(&engine, &lid);
+    let before = read_frame(&engine, &[]);
+    mouse_at(POINTER_DOWN, 80.0, 0.0);
+    let rev = current_pixel_revision();
+    mouse_at(POINTER_MOVE, 81.0, 8.0);
+    assert!(current_pixel_revision() > rev);
+    let live = read_frame(&engine, &before);
+    assert!(live != before, "missing one-pixel push");
+    assert_eq!(diff_pixels_from_split(&engine, &lid).0, 0);
+    let rev = current_pixel_revision();
+    mouse_at(POINTER_CANCEL, 81.0, 16.0);
+    assert!(current_pixel_revision() > rev);
+    assert!(read_frame(&engine, &live) == before);
+    assert_eq!(diff_pixels_from_split(&engine, &lid).0, 0);
+
+    dispatch_stroke(
+        DEVICE_MOUSE,
+        &[(80.0, 80.0, 1.0, 32.0), (81.0, 80.0, 1.0, 40.0)],
+    );
+    assert!(read_frame(&engine, &before) == live);
+    engine.undo().unwrap();
+    assert!(read_frame(&engine, &live) == before);
+
+    // Accumulate every short move. A host reporting only the endpoint on
+    // release must push the same pixels as a high-frequency pointer.
+    mouse_at(POINTER_DOWN, 68., 60.);
+    for x in 69..=92 {
+        mouse_at(POINTER_MOVE, x as f64, x as f64);
+    }
+    let dense = read_frame(&engine, &before);
+    mouse_at(POINTER_UP, 92., 96.);
+    assert!(dense != before && read_frame(&engine, &dense) == dense);
+    engine.undo().unwrap();
+    mouse_at(POINTER_DOWN, 68., 110.);
+    mouse_at(POINTER_UP, 92., 146.);
+    assert!(read_frame(&engine, &[]) == dense);
+    let _ = fs::remove_dir_all(dir);
 }
 
 #[test]
@@ -809,4 +972,421 @@ fn touch_context_selection_menu_and_layer_groups_full_lifecycle() {
     assert_eq!(engine.state().layers.len(), 5);
 
     let _ = fs::remove_dir_all(&dir);
+}
+
+/// One sample per original pixel, even across lifts. This is the same 2 px
+/// ink test as the visual comparison, measured at the centre of the brush.
+#[test]
+fn liquify_keeps_thin_ink_sharp_over_multiple_strokes() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut engine, dir) = make_engine("liquify-line", 160, 160);
+    engine.select_tool(CanvasTool::Liquify).unwrap();
+    engine.set_simulate_pressure(false).unwrap();
+    assert_eq!(engine.state().tools.liquify_mix, 0.0);
+    let core = engine.shared_core();
+    {
+        let mut g = core.lock().unwrap();
+        let doc = g.active_doc_mut();
+        for row in doc
+            .selected_layer_mut()
+            .unwrap()
+            .pixels_mut()
+            .chunks_exact_mut(160)
+        {
+            row.fill(0xffff_ffff);
+            row[79..81].fill(0xff00_0000);
+        }
+        doc.mark_changed(true);
+    }
+
+    let mut live = read_frame(&engine, &[]);
+    for i in 0..6 {
+        let t = i as f64 * 200.0;
+        let x = |j: i32| {
+            if i % 2 == 0 {
+                80.0 + j as f64
+            } else {
+                104.0 - j as f64
+            }
+        };
+        mouse_at(POINTER_DOWN, x(0), t);
+        for step in 1..=12 {
+            mouse_at(POINTER_MOVE, x(step * 2), t + step as f64 * 8.0);
+            live = read_frame(&engine, &live);
+            assert!(read_frame(&engine, &[]) == live, "preview accumulated");
+        }
+        mouse_at(POINTER_UP, x(24), t + 104.0);
+        assert!(live == read_frame(&engine, &live), "tip changed on lift");
+        let g = core.lock().unwrap();
+        let layer = g.active_doc().selected_layer().unwrap();
+        let scan = &layer.pixels[80 * 160..81 * 160];
+        let darkest = scan.iter().map(|p| p & 255).min().unwrap();
+        let width = scan.iter().filter(|p| *p & 255 < 245).count();
+        assert!(
+            darkest < 32 && width <= 4,
+            "blurred or ghosted stroke {} (darkest={darkest}, width={width})",
+            i + 1
+        );
+        if i == 0 {
+            assert!(
+                scan[86..95].iter().any(|p| p & 255 < 32),
+                "line did not move"
+            );
+        }
+    }
+    assert_eq!(core.lock().unwrap().active_doc().undo_stack.len(), 6);
+    let _ = fs::remove_dir_all(dir);
+}
+
+fn liquify_ramp(engine: &MisaRinEngine) -> Vec<u32> {
+    let core = engine.shared_core();
+    let mut g = core.lock().unwrap();
+    let doc = g.active_doc_mut();
+    let pixels = doc.selected_layer_mut().unwrap().pixels_mut();
+    for (k, color) in pixels.iter_mut().enumerate() {
+        *color = 0xff00_0000 | ((k % 160) as u32) << 16 | ((k / 160) as u32) << 8;
+    }
+    doc.mark_changed(true);
+    drop(g);
+    read_frame(engine, &[])
+}
+
+#[test]
+fn liquify_radial_taps_warp_in_the_correct_direction_and_cancel_cleanly() {
+    use misa_rin_protocol::misarin::LiquifyMode::*;
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut engine, dir) = make_engine("liquify-radial", 160, 160);
+    engine.select_tool(CanvasTool::Liquify).unwrap();
+    engine.set_simulate_pressure(false).unwrap();
+    engine.set_liquify_params(100., 1., 0.5, 0.).unwrap();
+    let before = liquify_ramp(&engine);
+    for (i, mode) in [Expand, Pinch, TwirlClockwise, TwirlCounterclockwise]
+        .into_iter()
+        .enumerate()
+    {
+        engine.set_liquify_mode(mode.clone()).unwrap();
+        assert_eq!(engine.state().brush_options.liquify_mode, mode);
+        let t = i as f64 * 200.;
+        mouse_at(POINTER_DOWN, 80., t);
+        let live = read_frame(&engine, &before);
+        let px = live[80 * 160 + 100];
+        let (sx, sy) = ((px >> 16) & 255, (px >> 8) & 255);
+        match mode {
+            Expand => assert!(sx < 100 && sy == 80),
+            Pinch => assert!(sx > 100 && sy == 80),
+            TwirlClockwise => assert!(sx < 100 && sy < 80),
+            TwirlCounterclockwise => assert!(sx < 100 && sy > 80),
+            _ => unreachable!(),
+        }
+        assert_eq!(live[80 * 160 + 80], before[80 * 160 + 80]);
+        assert_eq!(live[80 * 160 + 131], before[80 * 160 + 131]);
+        mouse_at(POINTER_MOVE, 94., t + 16.);
+        let moving = read_frame(&engine, &live);
+        assert!(moving != live && moving == read_frame(&engine, &[]));
+        mouse_at(POINTER_CANCEL, 94., t + 24.);
+        assert!(read_frame(&engine, &moving) == before);
+        mouse_at(POINTER_DOWN, 80., t + 50.);
+        mouse_at(POINTER_UP, 80., t + 60.);
+        assert!(read_frame(&engine, &[]) == live);
+        engine.undo().unwrap();
+        assert!(read_frame(&engine, &[]) == before);
+    }
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn liquify_restore_is_local_and_follows_undo_redo_and_new_edits() {
+    use misa_rin_protocol::misarin::LiquifyMode::*;
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut engine, dir) = make_engine("liquify-restore", 160, 160);
+    engine.select_tool(CanvasTool::Liquify).unwrap();
+    engine.set_simulate_pressure(false).unwrap();
+    engine.set_liquify_params(48., 1., 0.4, 0.).unwrap();
+    let before = liquify_ramp(&engine);
+    for x in [28., 108.] {
+        mouse_at(POINTER_DOWN, x, x);
+        mouse_at(POINTER_MOVE, x + 12., x + 10.);
+        mouse_at(POINTER_UP, x + 12., x + 20.);
+    }
+    let warped = read_frame(&engine, &[]);
+    let left = 80 * 160 + 40;
+    let right = 80 * 160 + 120;
+    assert_ne!(before[left], warped[left]);
+    assert_ne!(before[right], warped[right]);
+    engine.set_liquify_mode(Restore).unwrap();
+    mouse_at(POINTER_DOWN, 40., 160.);
+    let restored = read_frame(&engine, &warped);
+    assert_eq!(restored[left], before[left]);
+    assert_eq!(restored[right], warped[right]);
+    mouse_at(POINTER_UP, 40., 180.);
+    assert!(read_frame(&engine, &[]) == restored);
+    engine.undo().unwrap();
+    assert!(read_frame(&engine, &[]) == warped);
+    engine.undo().unwrap();
+    let one = read_frame(&engine, &[]);
+    assert_eq!(one[right], before[right]);
+    engine.redo().unwrap();
+    assert!(read_frame(&engine, &[]) == warped);
+    engine.redo().unwrap();
+    assert!(read_frame(&engine, &[]) == restored);
+    engine.undo().unwrap();
+    mouse_at(POINTER_DOWN, 40., 210.);
+    mouse_at(POINTER_UP, 40., 220.);
+    assert!(
+        read_frame(&engine, &[]) == restored,
+        "map and pixels diverged after undo"
+    );
+    // A non-liquify edit on this layer invalidates the old source.
+    let core = engine.shared_core();
+    {
+        let mut guard = core.lock().unwrap();
+        let doc = guard.active_doc_mut();
+        doc.selected_layer_mut().unwrap().pixels_mut()[right] = 0xff00_ffff;
+        doc.mark_changed(true);
+    }
+    let saved = read_frame(&engine, &[]);
+    let count = core.lock().unwrap().active_doc().undo_stack.len();
+    mouse_at(POINTER_DOWN, 120., 240.);
+    mouse_at(POINTER_UP, 120., 250.);
+    assert!(read_frame(&engine, &[]) == saved);
+    assert_eq!(core.lock().unwrap().active_doc().undo_stack.len(), count);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn liquify_size_and_strength_pressure_are_independent() {
+    use misa_rin_protocol::misarin::LiquifyMode;
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut engine, dir) = make_engine("liquify-pressure", 160, 160);
+    engine.select_tool(CanvasTool::Liquify).unwrap();
+    engine.set_liquify_mode(LiquifyMode::Expand).unwrap();
+    engine.set_liquify_params(120., 1., 0.2, 0.).unwrap();
+    engine.set_liquify_hardness(0.90).unwrap();
+    assert_eq!(engine.state().tools.liquify_hardness_pct, 90);
+    assert_eq!(engine.state().tools.liquify_softness_pct, 10);
+    let before = liquify_ramp(&engine);
+    let mut tap = |size: bool, strength: bool, pressure: f64| {
+        engine.set_liquify_pressure(size, strength).unwrap();
+        let options = &engine.state().brush_options;
+        assert_eq!(options.liquify_size_pressure, size);
+        assert_eq!(options.liquify_strength_pressure, strength);
+        dispatch_stroke(
+            DEVICE_STYLUS,
+            &[(80., 80., pressure, 0.), (80., 80., pressure, 16.)],
+        );
+        let pixels = read_frame(&engine, &[]);
+        engine.undo().unwrap();
+        assert!(read_frame(&engine, &[]) == before);
+        pixels
+    };
+    let fixed = tap(false, false, 0.35);
+    assert!(fixed == tap(false, false, 1.0));
+    let small = tap(true, false, 0.35);
+    let light = tap(false, true, 0.35);
+    let far = 80 * 160 + 121;
+    let near = 80 * 160 + 90;
+    assert_eq!(small[far], before[far]);
+    assert_ne!(fixed[far], before[far]);
+    assert_ne!(light[far], before[far]);
+    assert!(light[near] > small[near] && light[near] <= before[near]);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn liquify_recording_remembers_mode_and_pressure_without_changing_live_controls() {
+    use misa_rin_protocol::misarin::{ActionLabelColor, LiquifyMode};
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut engine, dir) = make_engine("liquify-record", 160, 160);
+    engine.select_tool(CanvasTool::Liquify).unwrap();
+    engine
+        .set_liquify_mode(LiquifyMode::TwirlClockwise)
+        .unwrap();
+    engine.set_liquify_params(90., 0.88, 0.29, 0.).unwrap();
+    engine.set_liquify_pressure(false, true).unwrap();
+    let before = liquify_ramp(&engine);
+    let id = {
+        let core = engine.shared_core();
+        let mut guard = core.lock().unwrap();
+        guard.actions.library.allow_tool_recording = true;
+        guard
+            .actions
+            .create_action("", "液化回放", "", ActionLabelColor::None, true)
+            .unwrap()
+    };
+    dispatch_stroke(
+        DEVICE_STYLUS,
+        &[
+            (79., 80., 0.35, 0.),
+            (91., 80., 0.82, 16.),
+            (100., 86., 0.68, 32.),
+        ],
+    );
+    engine.stop_action_recording().unwrap();
+    let expected = read_frame(&engine, &[]);
+    assert!(before != expected);
+    engine.undo().unwrap();
+    assert!(before == read_frame(&engine, &[]));
+    engine.set_liquify_mode(LiquifyMode::Pinch).unwrap();
+    engine.set_liquify_pressure(true, false).unwrap();
+    engine.play_action(id).unwrap();
+    let replay = read_frame(&engine, &[]);
+    assert!(
+        replay == expected,
+        "{} pixels differ in playback",
+        replay.iter().zip(&expected).filter(|(a, b)| a != b).count()
+    );
+    assert_eq!(engine.state().tools.liquify_mode, LiquifyMode::Pinch);
+    assert!(engine.state().tools.liquify_size_pressure);
+    assert!(!engine.state().tools.liquify_strength_pressure);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn liquify_mirrors_twirl_direction_and_reverts_provisional_dabs() {
+    use misa_rin_protocol::misarin::{LiquifyMode, SymmetryMode};
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut engine, dir) = make_engine("liquify-symmetry", 160, 160);
+    engine.select_tool(CanvasTool::Liquify).unwrap();
+    engine.set_simulate_pressure(false).unwrap();
+    engine
+        .set_liquify_mode(LiquifyMode::TwirlClockwise)
+        .unwrap();
+    engine.set_liquify_params(62., 1., 0.45, 0.).unwrap();
+    engine.set_symmetry_axis(80., 80.).unwrap();
+    engine.set_symmetry_mode(SymmetryMode::Vertical).unwrap();
+    let before = liquify_ramp(&engine);
+    mouse_at(POINTER_DOWN, 40., 0.);
+    mouse_at(POINTER_MOVE, 42., 16.);
+    let live = read_frame(&engine, &[]);
+    assert_ne!(live[80 * 160 + 55], before[80 * 160 + 55]);
+    for i in 1..160 {
+        let a = live[80 * 160 + i];
+        let b = live[80 * 160 + (160 - i)];
+        assert_eq!(a & 0xff00, b & 0xff00);
+        assert_eq!(((a >> 16) & 255) + ((b >> 16) & 255), 160);
+    }
+    mouse_at(POINTER_CANCEL, 42., 24.);
+    assert!(before == read_frame(&engine, &[]));
+    mouse_at(POINTER_DOWN, 40., 60.);
+    mouse_at(POINTER_UP, 42., 80.);
+    assert!(live == read_frame(&engine, &[]));
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn liquify_tap_uses_mouse_diameter_and_live_stationary_pen_pressure() {
+    use misa_rin_protocol::misarin::LiquifyMode;
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut engine, dir) = make_engine("liquify-tap", 160, 160);
+    engine.select_tool(CanvasTool::Liquify).unwrap();
+    engine.set_liquify_mode(LiquifyMode::Expand).unwrap();
+    engine.set_liquify_params(120., 1., 0.2, 0.).unwrap();
+    let before = liquify_ramp(&engine);
+
+    engine.set_simulate_pressure(false).unwrap();
+    mouse_at(POINTER_DOWN, 80., 0.);
+    let full = read_frame(&engine, &before);
+    assert!(full != before);
+    mouse_at(POINTER_UP, 80., 10.);
+    engine.undo().unwrap();
+
+    // A virtual pen has no velocity on tap. Its initial zero must not
+    // make a diameter of 120 appear to have no effect on the image.
+    engine.set_simulate_pressure(true).unwrap();
+    mouse_at(POINTER_DOWN, 80., 50.);
+    assert!(read_frame(&engine, &before) == full);
+    mouse_at(POINTER_UP, 80., 60.);
+    assert!(read_frame(&engine, &[]) == full);
+    engine.undo().unwrap();
+
+    // A tablet can deliver contact before pressure, then report a peak
+    // followed by an unloading phase without moving the tip at all.
+    let send = |kind, pressure, time| {
+        misarin_bridge_pointer_event_ext(
+            kind,
+            80.,
+            80.,
+            pressure,
+            0.,
+            0.,
+            0.,
+            DEVICE_STYLUS,
+            0,
+            time,
+        );
+    };
+    send(POINTER_DOWN, 0., 100.);
+    let initial = read_frame(&engine, &before);
+    assert!(initial != full);
+    send(POINTER_MOVE, 0.45, 105.);
+    let light = read_frame(&engine, &initial);
+    assert!(light != initial && light != full);
+    send(POINTER_MOVE, 1., 110.);
+    let peak = read_frame(&engine, &light);
+    assert!(peak == full);
+    for t in 111..115 {
+        send(POINTER_MOVE, 0.2, t as f64);
+        assert!(read_frame(&engine, &peak) == peak);
+    }
+    send(POINTER_UP, 0., 120.);
+    assert!(read_frame(&engine, &[]) == peak);
+    engine.undo().unwrap();
+    assert!(read_frame(&engine, &[]) == before);
+    send(POINTER_DOWN, 0.7, 130.);
+    assert!(read_frame(&engine, &before) != before);
+    send(POINTER_CANCEL, 0., 140.);
+    assert!(read_frame(&engine, &[]) == before);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn liquify_hardness_controls_falloff_and_switching_tools_finishes_the_map() {
+    use misa_rin_protocol::misarin::LiquifyMode;
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut engine, dir) = make_engine("liquify-hardness", 160, 160);
+    engine.select_tool(CanvasTool::Liquify).unwrap();
+    engine.set_simulate_pressure(false).unwrap();
+    engine.set_liquify_mode(LiquifyMode::Expand).unwrap();
+    engine.set_liquify_params(120., 0., 1., 0.).unwrap();
+    let before = liquify_ramp(&engine);
+
+    mouse_at(POINTER_DOWN, 80., 0.);
+    mouse_at(POINTER_UP, 80., 8.);
+    assert!(before == read_frame(&engine, &[]));
+    assert!(
+        engine
+            .shared_core()
+            .lock()
+            .unwrap()
+            .active_doc()
+            .undo_stack
+            .is_empty()
+    );
+
+    engine.set_liquify_strength_pct(100.).unwrap();
+    engine.set_liquify_hardness(0.).unwrap();
+    mouse_at(POINTER_DOWN, 80., 20.);
+    mouse_at(POINTER_UP, 80., 28.);
+    let soft = read_frame(&engine, &[]);
+    engine.undo().unwrap();
+    engine.set_liquify_hardness(1.).unwrap();
+    mouse_at(POINTER_DOWN, 80., 40.);
+    mouse_at(POINTER_UP, 80., 48.);
+    let hard = read_frame(&engine, &[]);
+    let edge = 80 * 160 + 125;
+    let outside = 80 * 160 + 141;
+    assert!(hard[edge] < soft[edge] && soft[edge] < before[edge]);
+    assert_eq!(hard[outside], before[outside]);
+
+    // Switching the mode preserves the map. Selecting another tool commits
+    // this round of liquify even when the other tool never paints.
+    engine.select_tool(CanvasTool::Pen).unwrap();
+    engine.select_tool(CanvasTool::Liquify).unwrap();
+    engine.set_liquify_mode(LiquifyMode::Restore).unwrap();
+    mouse_at(POINTER_DOWN, 80., 60.);
+    mouse_at(POINTER_UP, 80., 68.);
+    assert!(hard == read_frame(&engine, &[]));
+    engine.undo().unwrap();
+    assert!(before == read_frame(&engine, &[]));
+    let _ = fs::remove_dir_all(dir);
 }

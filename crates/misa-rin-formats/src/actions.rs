@@ -320,6 +320,8 @@ pub enum ActionStepKind {
         liquify_softness: Option<f64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         liquify_mix: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        liquify_options: Option<crate::preferences::LiquifyOptions>,
     },
     /// 从 `.atn` 导入但暂无法直接映射的罕见步骤（保留原始参数供检查或替换）。
     UnsupportedImported {
@@ -950,6 +952,7 @@ mod tests {
                         liquify_strength: None,
                         liquify_softness: None,
                         liquify_mix: None,
+                        liquify_options: None,
                     },
                 },
                 ActionStep {

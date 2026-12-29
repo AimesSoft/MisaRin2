@@ -56,9 +56,9 @@ use misa_rin_formats::{
         BUCKET_PATTERN_MIN_DENSITY, BUCKET_PATTERN_MIN_SIZE, BucketSwallowColorLineMode,
         BucketTexturePreference, CanvasFilterMode as PrefCanvasFilterMode,
         DarkThemeTone as PrefDarkThemeTone, EncloseFillPreferences, EncloseMode as ModePref,
-        EncloseTarget as TargetPref, ExitConfirmMode as PrefExitConfirmMode, LocaleOverride,
-        PenStrokeSliderRange, ShapeOriginPreference, SprayMode as PrefSprayMode,
-        ThemeMode as PrefThemeMode,
+        EncloseTarget as TargetPref, ExitConfirmMode as PrefExitConfirmMode,
+        LiquifyMode as PrefLiquifyMode, LiquifyOptions, LocaleOverride, PenStrokeSliderRange,
+        ShapeOriginPreference, SprayMode as PrefSprayMode, ThemeMode as PrefThemeMode,
         TouchActionBarMode as PrefTouchActionBarMode, WorkspaceLayoutPreference, round_ratio,
         round_stroke_width, round_stroke_width_clamped,
     },
@@ -70,17 +70,17 @@ use misa_rin_protocol::misarin::{
     AppLocale, AppThemeMode, BakeAtmosphere, BakeGroundMaterial, BakePreset, BakeQuality,
     BakeResolution, BedrockActionsModalState, BedrockBakeState, BedrockModelKind, BedrockState,
     BedrockViewMode, BitmapExportFormat, BrushPatternInfo, BrushPresetInfo, BrushShapeInfo,
-    BrushShapeKind, BucketTexture, CanvasFilterMode, CanvasTool, ColorPickerMode, ColorRangeEyedropperMode,
-    ColorState, Cube3dTextState, CubeExportFormat, CubeMaterialFace, DarkThemeTone, DialogKind,
-    EncloseMode, EncloseTarget, ExitConfirmMode, ExportDialogState, ExportModeKind, FilterKind,
-    FilterSessionState, FloatingCardActionState, FloatingCardState, HandRefState, NamedOption,
-    NewCanvasCategory, NewCanvasPresetItem, NewCanvasState, OptionalFeaturesState, PaletteCardInfo,
-    PaletteSwatchInfo, PencilAction, PerfMetrics, PluginModalFieldKind, PluginModalFieldState,
-    PluginModalState, PreferenceItemId, PreferencesState, PreferencesTab, ProjectRecordInfo,
-    ReferenceCardInfo, RenderDiag, ResampleMode, SelectionPenMode, SelectionShape, ShapeOrigin,
-    ShapeVariant,
-    SprayMode, State, StrokeSliderRange, StylusTelemetry, SwallowColorLineMode, SymmetryMode,
-    SymmetryState, TextAlign, TextLayerGuardState, TextOrientation, TextToolState, ToolSettings,
+    BrushShapeKind, BucketTexture, CanvasFilterMode, CanvasTool, ColorPickerMode,
+    ColorRangeEyedropperMode, ColorState, Cube3dTextState, CubeExportFormat, CubeMaterialFace,
+    DarkThemeTone, DialogKind, EncloseMode, EncloseTarget, ExitConfirmMode, ExportDialogState,
+    ExportModeKind, FilterKind, FilterSessionState, FloatingCardActionState, FloatingCardState,
+    HandRefState, LiquifyMode, NamedOption, NewCanvasCategory, NewCanvasPresetItem, NewCanvasState,
+    OptionalFeaturesState, PaletteCardInfo, PaletteSwatchInfo, PencilAction, PerfMetrics,
+    PluginModalFieldKind, PluginModalFieldState, PluginModalState, PreferenceItemId,
+    PreferencesState, PreferencesTab, ProjectRecordInfo, ReferenceCardInfo, RenderDiag,
+    ResampleMode, SelectionPenMode, SelectionShape, ShapeOrigin, ShapeVariant, SprayMode, State,
+    StrokeSliderRange, StylusTelemetry, SwallowColorLineMode, SymmetryMode, SymmetryState,
+    TextAlign, TextLayerGuardState, TextOrientation, TextToolState, ToolSettings,
     TouchActionBarMode, TouchAssistState, TouchModifierKind, VectorPenMode, ViewTransformState,
     WorkspaceLayout, WorkspacePanelsState, WorkspaceTabSummary,
 };
@@ -5061,6 +5061,7 @@ impl CoreState {
                 meta.liquify_strength = Some(self.prefs.liquify_strength);
                 meta.liquify_softness = Some(self.prefs.liquify_softness);
                 meta.liquify_mix = Some(self.prefs.liquify_mix);
+                meta.liquify_options = Some(self.prefs.liquify_options);
             }
             _ => {}
         }
@@ -9872,7 +9873,15 @@ impl CoreState {
                     timestamp_ms,
                     self.active_doc().view_zoom,
                 ));
-                raw_p = 0.0;
+                // A radial click acts at contact. There is no velocity yet
+                // to estimate its pressure, so use the selected size and force.
+                raw_p = if effective_tool == CanvasTool::Liquify
+                    && self.prefs.liquify_options.mode != PrefLiquifyMode::Push
+                {
+                    1.0
+                } else {
+                    0.0
+                };
                 uses_pressure = true;
             } else if matches!(kind, POINTER_MOVE | POINTER_UP)
                 && let Some(stroke) = self.active_doc_mut().active_stroke.as_mut()
@@ -9895,15 +9904,15 @@ impl CoreState {
                     }
                     stroke.pressure_source = PressureSource::Stylus(raw_p);
                 } else {
+                    let direct = stroke.uses_direct_input();
                     match &mut stroke.pressure_source {
                         PressureSource::Virtual(pen) => {
                             (contacts, raw_p) =
                                 pen.sample(position, timestamp_ms, kind == POINTER_UP);
                             virtual_move = kind == POINTER_MOVE;
-                            // A wet nib picks up the result of each previous dab. Resolve
-                            // its load as we move: re-playing the whole lift window every
-                            // frame would resample up to 156 screen pixels of wet paint.
-                            if virtual_move && stroke.marker.is_some() {
+                            // Wet ink, displacement and particle emission depend on
+                            // the previous result. Consume each contact exactly once.
+                            if virtual_move && direct {
                                 contacts.extend(pen.take_contacts());
                             }
                         }
@@ -10033,9 +10042,21 @@ impl CoreState {
         } else {
             mapped_pressure
         };
+        // Replay feeds every captured point back through MOVE. A stationary
+        // liquify release keeps the last visible pressure and must not add
+        // a zero-pressure move. Some hosts do send a final position on UP.
+        let record_lift = kind == POINTER_UP
+            && if effective_tool == CanvasTool::Liquify {
+                self.active_doc()
+                    .active_stroke
+                    .as_ref()
+                    .is_some_and(|s| s.last_point.distance(Point2::new(x, y)) > 0.001)
+            } else {
+                uses_pressure
+            };
         if self.actions.stroke_capture.is_some()
             && !virtual_move
-            && (kind == POINTER_MOVE || (kind == POINTER_UP && uses_pressure))
+            && (kind == POINTER_MOVE || record_lift)
         {
             self.actions.push_stroke_capture_point(
                 x,
@@ -10437,6 +10458,7 @@ impl CoreState {
             pattern_raster: None,
             smudge_state: SmudgeStrokeState::default(),
             marker: None,
+            liquify: None,
             stroke_color_argb: primary_color,
             base_radius,
             anchor_point: start_pt,
@@ -11130,66 +11152,171 @@ impl CoreState {
             .draw_spray_particles(layer_id, final_pts, color_argb, softness, erase)
     }
 
-    fn smudge_spacing(radius: f64) -> f64 {
-        (radius * 0.14).max(1.5)
-    }
-
-    fn move_smudge(
+    fn move_direct_tool(
         &mut self,
         session: &mut ActiveStrokeSession,
         pos: Point2,
         pressure: f64,
         timestamp_ms: f64,
     ) -> bool {
-        let dt_ms = (timestamp_ms - session.last_timestamp_ms).max(1.0);
-        let (prev_p, curr_p) = Self::smooth_pressure_for_tool(session, pos, pressure, dt_ms);
-        session.last_timestamp_ms = timestamp_ms;
-        let base_r = (self.prefs.smudge_stroke_width * 0.5).max(2.0);
-        let strength = self.prefs.smudge_strength;
-        let (radius, _) = Self::smudge_params_for_pressure(base_r, strength, curr_p);
-        session.last_radius = radius as f32;
+        let base = session.base_radius;
         let prev = session.last_point;
         let dist = pos.distance(prev);
-        if dist <= 0.001 || !dist.is_finite() || strength <= 0.0 {
+        if !dist.is_finite() {
+            return false;
+        }
+        let dt_ms = (timestamp_ms - session.last_timestamp_ms).max(1.0);
+        session.last_timestamp_ms = timestamp_ms;
+        if session.pending_start_stamp
+            && dist <= 0.001
+            && let Some(options) = session.liquify
+        {
+            // Some tablets report zero on contact and the peak just before
+            // lift. Re-evaluate the same tap, never add a dab per packet.
+            if pressure > session.last_mapped_pressure {
+                session.last_mapped_pressure = pressure;
+                session.smoothed_stylus_pressure = Some(pressure);
+                session.last_radius =
+                    self.liquify_params_for_pressure(base, options, pressure).0 as f32;
+                crate::native_bridge::bump_present_revision();
+            }
+            return false;
+        }
+        let (prev_p, curr_p) = Self::smooth_pressure_for_tool(session, pos, pressure, dt_ms);
+        if session.spray_active {
+            session.spray_last_pressure = curr_p;
+            if self.prefs.spray_mode == PrefSprayMode::Splatter {
+                // Advance the emitter even between particles, so a subsequent
+                // stationary tick always sprays at the current pointer.
+                let radius = session.spray_engine.settings().radius_for_pressure(curr_p);
+                session.last_radius = radius as f32;
+                session.last_point = pos;
+                session.spray_last_tick_ms = timestamp_ms;
+                let step = (radius.min(base) * 0.18).max(4.0);
+                let count = Self::spray_splatter_count_for_pressure(16, curr_p);
+                let budget = (dist / step).min(3.0) * count as f64;
+                return self.emit_splatter(session, budget, curr_p);
+            }
+        }
+
+        let (radius, spacing) = if session.spray_active {
+            let (r, _) = Self::spray_smudge_params_for_pressure(base, curr_p);
+            (r, (r * 0.28).max(0.45))
+        } else if let Some(options) = session.liquify {
+            let (r, _) = self.liquify_params_for_pressure(base, options, curr_p);
+            (r, (r * 0.18).max(1.0))
+        } else {
+            let (r, _) = Self::smudge_params_for_pressure(base, self.prefs.smudge_strength, curr_p);
+            (r, (r * 0.14).max(1.5))
+        };
+        session.last_radius = radius as f32;
+        if dist <= 0.001 {
+            if session.stroke_residual > 0.001 && prev_p != curr_p {
+                crate::native_bridge::bump_present_revision();
+            }
             return false;
         }
 
-        // Deposit at uniform distances regardless of the device's event rate.
-        // Only the fractional interval at the cursor is revisable.
-        let spacing = Self::smudge_spacing(radius);
+        // Keep the last full dab as the displacement origin across short
+        // pointer packets. Only the fractional interval at the tip is revisable.
         let mut cursor = (spacing - session.stroke_residual).max(0.0);
         let mut changed = false;
+        if session.pending_start_stamp {
+            changed = self.apply_pixel_effect(session, prev, prev_p, 1.0);
+            session.pending_start_stamp = false;
+        }
+        let mut mist = Vec::new();
         while cursor <= dist {
             let t = cursor / dist;
             let pressure = prev_p + (curr_p - prev_p) * t;
-            let (r, flow) = Self::smudge_params_for_pressure(base_r, strength, pressure);
             let point = prev.lerp(pos, t);
-            changed |= self.apply_smudge_dab_sym(session, point, r, flow);
+            if session.spray_active {
+                let (r, opacity) = Self::spray_smudge_params_for_pressure(base, pressure);
+                mist.extend([point.x as f32, point.y as f32, r as f32, opacity]);
+            } else {
+                changed |= self.apply_pixel_effect(session, point, pressure, 1.0);
+            }
             session.prev_control_point = point;
             cursor += spacing;
+        }
+        if !mist.is_empty() {
+            changed = self.draw_spray_particles_sym(
+                &session.layer_id,
+                mist,
+                session.stroke_color_argb,
+                1.0,
+                session.is_erase,
+            );
         }
         session.stroke_residual = (dist + spacing - cursor).clamp(0.0, spacing);
         session.last_point = pos;
         if !changed {
-            // An old tip may need clearing even if no full dab changed pixels.
             crate::native_bridge::bump_present_revision();
         }
         changed
     }
 
-    // Both the live surface and lift use exactly this partial deposit. Pulling
-    // more frames must never increase the amount of paint picked up or laid down.
-    fn draw_smudge_tip(&mut self, session: &mut ActiveStrokeSession) {
-        if session.stroke_residual <= 0.001 {
+    // A display pull and a release paint the same fractional interval. Splatter
+    // particles are already final and only input or timer ticks advance the RNG.
+    fn draw_direct_tip(&mut self, session: &mut ActiveStrokeSession) {
+        if !session.pending_start_stamp && session.stroke_residual <= 0.001 {
             return;
         }
-        let (radius, strength) = Self::smudge_params_for_pressure(
-            (self.prefs.smudge_stroke_width * 0.5).max(2.0),
-            self.prefs.smudge_strength,
-            session.last_mapped_pressure,
-        );
-        let fraction = (session.stroke_residual / Self::smudge_spacing(radius)).min(1.0);
-        self.apply_smudge_dab_sym(session, session.last_point, radius, strength * fraction);
+        let pos = session.last_point;
+        let pressure = session.last_mapped_pressure;
+        if session.spray_active {
+            let (r, opacity) =
+                Self::spray_smudge_params_for_pressure(session.base_radius, pressure);
+            let fraction = (session.stroke_residual / (r * 0.28).max(0.45)).min(1.0);
+            self.draw_spray_particles_sym(
+                &session.layer_id,
+                vec![
+                    pos.x as f32,
+                    pos.y as f32,
+                    r as f32,
+                    opacity * fraction as f32,
+                ],
+                session.stroke_color_argb,
+                1.0,
+                session.is_erase,
+            );
+        } else {
+            let spacing = (session.last_radius as f64 * 0.14).max(1.5);
+            let fraction = (session.stroke_residual / spacing).min(1.0);
+            self.apply_pixel_effect(session, pos, pressure, fraction);
+        }
+    }
+
+    fn apply_pixel_effect(
+        &mut self,
+        session: &mut ActiveStrokeSession,
+        point: Point2,
+        pressure: f64,
+        fraction: f64,
+    ) -> bool {
+        if let Some(options) = session.liquify {
+            if !session.pending_start_stamp && session.prev_control_point.distance(point) <= 0.0001
+            {
+                return false;
+            }
+            let (radius, strength) =
+                self.liquify_params_for_pressure(session.base_radius, options, pressure);
+            self.apply_liquify_dab_sym(
+                &session.layer_id,
+                session.prev_control_point,
+                point,
+                radius,
+                strength,
+                options.mode,
+            )
+        } else {
+            let (r, flow) = Self::smudge_params_for_pressure(
+                session.base_radius,
+                self.prefs.smudge_strength,
+                pressure,
+            );
+            self.apply_smudge_dab_sym(session, point, r, flow * fraction)
+        }
     }
 
     fn apply_smudge_dab_sym(
@@ -11208,7 +11335,14 @@ impl CoreState {
         let prev = session.prev_control_point;
         let mut paint = |doc: &mut LiveDocument, copy, from, to| {
             marker.apply(
-                doc, &session.layer_id, copy, from, to, radius, strength, softness,
+                doc,
+                &session.layer_id,
+                copy,
+                from,
+                to,
+                radius,
+                strength,
+                softness,
             )
         };
         if !self.symmetry.enabled || self.symmetry.mode == SymmetryMode::Off {
@@ -11224,7 +11358,6 @@ impl CoreState {
         ok
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn apply_liquify_dab_sym(
         &mut self,
         layer_id: &str,
@@ -11232,22 +11365,87 @@ impl CoreState {
         curr: Point2,
         radius: f64,
         strength: f64,
-        softness: f64,
-        mix: f64,
+        mode: PrefLiquifyMode,
     ) -> bool {
-        if !self.symmetry.enabled || self.symmetry.mode == SymmetryMode::Off {
-            return self
-                .active_doc_mut()
-                .apply_liquify_dab(layer_id, prev, curr, radius, strength, softness, mix);
+        if strength <= 0.0001 {
+            return false;
+        }
+        let softness = self.prefs.liquify_softness;
+        let mix = self.prefs.liquify_mix;
+        let has_symmetry = self.symmetry.enabled && self.symmetry.mode != SymmetryMode::Off;
+        let apply = |doc: &mut LiveDocument, previous, center, reflected| {
+            let mode = match (mode, reflected) {
+                (PrefLiquifyMode::TwirlClockwise, true) => PrefLiquifyMode::TwirlCounterclockwise,
+                (PrefLiquifyMode::TwirlCounterclockwise, true) => PrefLiquifyMode::TwirlClockwise,
+                _ => mode,
+            };
+            doc.apply_liquify(
+                layer_id,
+                crate::document::LiquifyDab {
+                    mode,
+                    previous,
+                    center,
+                    radius,
+                    strength,
+                    softness,
+                    mix,
+                    has_symmetry,
+                },
+            )
+        };
+        if !has_symmetry {
+            return apply(self.active_doc_mut(), prev, curr, false);
         }
         let prevs = symmetry_transform_points(prev, &self.symmetry);
         let currs = symmetry_transform_points(curr, &self.symmetry);
-        let mut ok = false;
+        let radial = self.symmetry.mode == SymmetryMode::Radial;
         let doc = self.active_doc_mut();
-        for (p, c) in prevs.into_iter().zip(currs.into_iter()) {
-            ok |= doc.apply_liquify_dab(layer_id, p, c, radius, strength, softness, mix);
+        let mut changed = false;
+        for (i, (p, c)) in prevs.into_iter().zip(currs).enumerate() {
+            // In Both, copy 3 flips both axes and preserves handedness.
+            changed |= apply(doc, p, c, !radial && matches!(i, 1 | 2));
         }
-        ok
+        changed
+    }
+
+    fn emit_splatter(
+        &mut self,
+        session: &mut ActiveStrokeSession,
+        budget: f64,
+        pressure: f64,
+    ) -> bool {
+        // Carry fractional particles between short moves and stationary ticks.
+        session.spray_emission_accum += budget;
+        let count = session.spray_emission_accum.floor() as usize;
+        if count == 0 {
+            return false;
+        }
+        session.spray_emission_accum -= count as f64;
+        let particles = session.spray_engine.generate_particles(
+            session.last_point,
+            count.min(48),
+            pressure,
+            crate::document::argb_to_rgba_arr(session.stroke_color_argb),
+            None,
+        );
+        let opacity = Self::spray_splatter_opacity_scale(pressure);
+        let mut pts = Vec::with_capacity(particles.len() * 4);
+        for p in particles {
+            pts.extend([
+                p.position.x as f32,
+                p.position.y as f32,
+                p.radius as f32,
+                (p.opacity_scale * opacity).clamp(0.0, 1.0) as f32,
+            ]);
+        }
+        !pts.is_empty()
+            && self.draw_spray_particles_sym(
+                &session.layer_id,
+                pts,
+                session.stroke_color_argb,
+                0.0,
+                session.is_erase,
+            )
     }
 
     /// Continuous spray particle emission tick for `SprayMode::Splatter` while holding pointer still.
@@ -11277,38 +11475,7 @@ impl CoreState {
         let rate =
             (self.prefs.spray_stroke_width.clamp(1.0, 5000.0) * 0.25 + 40.0).clamp(60.0, 600.0);
         let pressure = session.spray_last_pressure.clamp(0.02, 1.0);
-        session.spray_emission_accum =
-            (session.spray_emission_accum + rate * pressure * dt_sec).min(48.0);
-        let count = (session.spray_emission_accum.floor() as usize).min(48);
-        let mut drew = false;
-        if count > 0 {
-            session.spray_emission_accum = (session.spray_emission_accum - count as f64).max(0.0);
-            let base_rgba = crate::document::argb_to_rgba_arr(session.stroke_color_argb);
-            let particles = session.spray_engine.generate_particles(
-                session.last_point,
-                count,
-                pressure,
-                base_rgba,
-                None,
-            );
-            let opacity_mul = Self::spray_splatter_opacity_scale(pressure);
-            let mut pts = Vec::with_capacity(particles.len() * 4);
-            for p in particles {
-                pts.push(p.position.x as f32);
-                pts.push(p.position.y as f32);
-                pts.push(p.radius as f32);
-                pts.push((p.opacity_scale * opacity_mul).clamp(0.0, 1.0) as f32);
-            }
-            if !pts.is_empty() {
-                drew = self.draw_spray_particles_sym(
-                    &session.layer_id,
-                    pts,
-                    session.stroke_color_argb,
-                    0.0,
-                    session.is_erase,
-                );
-            }
-        }
+        let drew = self.emit_splatter(&mut session, rate * pressure * dt_sec, pressure);
         let dwell_pos = session.last_point;
         self.active_doc_mut().active_stroke = Some(session);
         if drew && self.actions.stroke_capture.is_some() {
@@ -13989,29 +14156,11 @@ impl CoreState {
                                 );
                             }
                             SprayMode::Splatter => {
-                                let base_rgba = crate::document::argb_to_rgba_arr(primary_color);
                                 session.last_radius =
                                     session.spray_engine.settings().radius_for_pressure(eff_p)
                                         as f32;
                                 let count = Self::spray_splatter_count_for_pressure(24, eff_p);
-                                let particles = session
-                                    .spray_engine
-                                    .generate_particles(pos, count, eff_p, base_rgba, None);
-                                let opacity_mul = Self::spray_splatter_opacity_scale(eff_p);
-                                let mut pts = Vec::with_capacity(particles.len() * 4);
-                                for p in particles {
-                                    pts.push(p.position.x as f32);
-                                    pts.push(p.position.y as f32);
-                                    pts.push(p.radius as f32);
-                                    pts.push((p.opacity_scale * opacity_mul).clamp(0.0, 1.0) as f32);
-                                }
-                                self.draw_spray_particles_sym(
-                                    &layer_id,
-                                    pts,
-                                    primary_color,
-                                    0.0,
-                                    is_erase,
-                                );
+                                self.emit_splatter(&mut session, count as f64, eff_p);
                             }
                         }
                     }
@@ -14036,14 +14185,31 @@ impl CoreState {
                                 .0 as f32
                             }
                             _ => {
-                                let base_r = (self.prefs.liquify_stroke_width * 0.5).max(2.0);
-                                Self::liquify_params_for_pressure(
-                                    base_r,
-                                    self.prefs.liquify_strength,
-                                    self.prefs.liquify_mix,
+                                let options = self.prefs.liquify_options;
+                                session.liquify = Some(options);
+                                let (radius, strength) = self.liquify_params_for_pressure(
+                                    session.base_radius,
+                                    options,
                                     eff_p,
-                                )
-                                .0 as f32
+                                );
+                                if options.mode != PrefLiquifyMode::Push {
+                                    if matches!(session.pressure_source, PressureSource::Stylus(_))
+                                        && (options.size_pressure || options.strength_pressure)
+                                    {
+                                        session.pending_start_stamp = true;
+                                        crate::native_bridge::bump_pixel_revision();
+                                    } else {
+                                        self.apply_liquify_dab_sym(
+                                            &layer_id,
+                                            pos,
+                                            pos,
+                                            radius,
+                                            strength,
+                                            options.mode,
+                                        );
+                                    }
+                                }
+                                radius as f32
                             }
                         };
                     }
@@ -14095,16 +14261,26 @@ impl CoreState {
 
     #[inline]
     fn liquify_params_for_pressure(
+        &self,
         base_r: f64,
-        base_strength: f64,
-        base_mix: f64,
+        options: LiquifyOptions,
         pressure: f64,
-    ) -> (f64, f64, f64) {
+    ) -> (f64, f64) {
         let p = pressure.clamp(0.0, 1.0);
-        let r = (base_r * (0.30 + 0.70 * p)).max(2.0);
-        let strength = (base_strength * (0.04 + 0.96 * p.powf(1.5))).clamp(0.0, 1.0);
-        let mix = (base_mix * (0.15 + 0.85 * p)).clamp(0.0, 1.0);
-        (r, strength, mix)
+        let radius = if options.size_pressure {
+            base_r * (0.30 + 0.70 * p)
+        } else {
+            base_r
+        };
+        let gain = if options.strength_pressure {
+            0.04 + 0.96 * p.powf(1.5)
+        } else {
+            1.0
+        };
+        (
+            radius.max(2.0),
+            (self.prefs.liquify_strength * gain).clamp(0.0, 1.0),
+        )
     }
 
     /// Distance-adaptive smoothing for non-Pen pressure tools (Spray, Smudge, Liquify).
@@ -14954,176 +15130,8 @@ impl CoreState {
                 session.last_point = pos;
                 changed
             }
-            CanvasTool::Spray => {
-                let dt_ms = (timestamp_ms - session.last_timestamp_ms).max(1.0);
-                let (prev_p, curr_p) =
-                    Self::smooth_pressure_for_tool(&mut session, pos, pressure, dt_ms);
-                session.last_timestamp_ms = timestamp_ms;
-                session.spray_last_pressure = curr_p;
-                match spray_mode_from_pref(self.prefs.spray_mode) {
-                    SprayMode::Smudge => {
-                        let base_r = (self.prefs.spray_stroke_width * 0.5).max(0.5);
-                        let (curr_r, curr_opacity) =
-                            Self::spray_smudge_params_for_pressure(base_r, curr_p);
-                        session.last_radius = curr_r as f32;
-                        let spacing = (curr_r * 0.28).clamp(0.45, (curr_r * 0.55).max(0.45));
-                        let prev = session.last_point;
-                        let delta = pos.sub(prev);
-                        let dist = delta.length();
-                        let mut ok = false;
-                        if dist > 1e-4 {
-                            let avail = session.stroke_residual + dist;
-                            if avail < spacing {
-                                session.stroke_residual = avail;
-                                session.last_point = pos;
-                            } else {
-                                let unit = delta.scale(1.0 / dist);
-                                let mut cursor = if session.stroke_residual <= 1e-4 {
-                                    spacing
-                                } else {
-                                    spacing - session.stroke_residual
-                                };
-                                let mut pts = Vec::new();
-                                while cursor <= dist {
-                                    let t = (cursor / dist).clamp(0.0, 1.0);
-                                    let sample = prev.add(unit.scale(cursor));
-                                    let p_i = prev_p + (curr_p - prev_p) * t;
-                                    let (r_i, op_i) =
-                                        Self::spray_smudge_params_for_pressure(base_r, p_i);
-                                    pts.push(sample.x as f32);
-                                    pts.push(sample.y as f32);
-                                    pts.push(r_i as f32);
-                                    pts.push(op_i);
-                                    cursor += spacing;
-                                }
-                                session.stroke_residual =
-                                    (dist - (cursor - spacing)).clamp(0.0, spacing);
-                                pts.push(pos.x as f32);
-                                pts.push(pos.y as f32);
-                                pts.push(curr_r as f32);
-                                pts.push(curr_opacity);
-                                ok = self.draw_spray_particles_sym(
-                                    &session.layer_id,
-                                    pts,
-                                    primary_color,
-                                    1.0,
-                                    session.is_erase,
-                                );
-                                session.last_point = pos;
-                            }
-                        }
-                        ok
-                    }
-                    SprayMode::Splatter => {
-                        let base_r = (self.prefs.spray_stroke_width * 0.5).max(2.0);
-                        let eff_r = session.spray_engine.settings().radius_for_pressure(curr_p);
-                        session.last_radius = eff_r as f32;
-                        let dist = pos.distance(session.last_point);
-                        let step_dist = (eff_r.min(base_r) * 0.18).max(4.0);
-                        session.stroke_residual += dist;
-                        session.last_point = pos;
-                        session.spray_last_tick_ms = timestamp_ms;
-                        let mut ok = false;
-                        if session.stroke_residual >= step_dist {
-                            let bursts = ((session.stroke_residual / step_dist).floor() as usize)
-                                .clamp(1, 3);
-                            session.stroke_residual -= (bursts as f64) * step_dist;
-                            if session.stroke_residual > step_dist {
-                                session.stroke_residual = 0.0;
-                            }
-                            let raw_count = (bursts * 16).min(48);
-                            let particle_count =
-                                Self::spray_splatter_count_for_pressure(raw_count, curr_p);
-                            let base_rgba = crate::document::argb_to_rgba_arr(primary_color);
-                            let particles = session.spray_engine.generate_particles(
-                                pos,
-                                particle_count,
-                                curr_p,
-                                base_rgba,
-                                None,
-                            );
-                            let opacity_mul = Self::spray_splatter_opacity_scale(curr_p);
-                            let mut pts = Vec::with_capacity(particles.len() * 4);
-                            for p in particles {
-                                pts.push(p.position.x as f32);
-                                pts.push(p.position.y as f32);
-                                pts.push(p.radius as f32);
-                                pts.push((p.opacity_scale * opacity_mul).clamp(0.0, 1.0) as f32);
-                            }
-                            if !pts.is_empty() {
-                                ok = self.draw_spray_particles_sym(
-                                    &session.layer_id,
-                                    pts,
-                                    primary_color,
-                                    0.0,
-                                    session.is_erase,
-                                );
-                            }
-                        }
-                        ok
-                    }
-                }
-            }
-            CanvasTool::Smudge => self.move_smudge(&mut session, pos, pressure, timestamp_ms),
-            CanvasTool::Liquify => {
-                let dt_ms = (timestamp_ms - session.last_timestamp_ms).max(1.0);
-                let (prev_p, curr_p) =
-                    Self::smooth_pressure_for_tool(&mut session, pos, pressure, dt_ms);
-                session.last_timestamp_ms = timestamp_ms;
-                let base_r = (self.prefs.liquify_stroke_width * 0.5).max(2.0);
-                let base_strength = self.prefs.liquify_strength;
-                let softness = self.prefs.liquify_softness;
-                let base_mix = self.prefs.liquify_mix;
-                let (curr_r, curr_strength, _) =
-                    Self::liquify_params_for_pressure(base_r, base_strength, base_mix, curr_p);
-                session.last_radius = curr_r as f32;
-                let prev = session.last_point;
-                let delta = pos.sub(prev);
-                let dist = delta.length();
-                let spacing = (curr_r * 0.18).max(1.0);
-                let mut ok = false;
-                if dist > 0.001 && curr_strength > 0.0001 {
-                    let avail = session.stroke_residual + dist;
-                    if avail < spacing {
-                        session.stroke_residual = avail;
-                        session.last_point = pos;
-                    } else {
-                        let steps = ((avail / spacing).floor() as usize).max(1);
-                        let unit = delta.scale(1.0 / dist);
-                        let mut cursor = spacing - session.stroke_residual;
-                        let mut seg_start = prev;
-                        for _ in 0..steps {
-                            if cursor > dist + 0.001 {
-                                break;
-                            }
-                            let c = cursor.min(dist);
-                            let t = (c / dist).clamp(0.0, 1.0);
-                            let p_i = prev_p + (curr_p - prev_p) * t;
-                            let (r_i, strength_i, mix_i) = Self::liquify_params_for_pressure(
-                                base_r,
-                                base_strength,
-                                base_mix,
-                                p_i,
-                            );
-                            let seg_end = prev.add(unit.scale(c));
-                            ok |= self.apply_liquify_dab_sym(
-                                &session.layer_id,
-                                seg_start,
-                                seg_end,
-                                r_i,
-                                strength_i,
-                                softness,
-                                mix_i,
-                            );
-                            seg_start = seg_end;
-                            cursor += spacing;
-                        }
-                        session.stroke_residual =
-                            (avail - (steps as f64) * spacing).clamp(0.0, spacing);
-                        session.last_point = pos;
-                    }
-                }
-                ok
+            CanvasTool::Spray | CanvasTool::Smudge | CanvasTool::Liquify => {
+                self.move_direct_tool(&mut session, pos, pressure, timestamp_ms)
             }
             CanvasTool::Selection => {
                 // Only update `selection_preview` during drag; commit to `selection_mask` on pointer_up.
@@ -15782,7 +15790,7 @@ impl CoreState {
             // A short, very light stroke can have a visible wet tail before
             // its first undo tile exists. Invalidate that frame on cancel too.
             if session.pending_start_stamp
-                || (session.marker.is_some() && session.stroke_residual > 0.0)
+                || (session.uses_direct_input() && session.stroke_residual > 0.0)
                 || self.stroke_smoother.smooth_have_tangent
                 || session.streamline.is_some()
                 || matches!(session.pressure_source, PressureSource::Virtual(_))
@@ -16986,13 +16994,13 @@ impl CoreState {
             }
             CanvasTool::Hand | CanvasTool::Rotate => false,
             _ => {
-                if session.marker.is_some() {
+                if session.uses_direct_input() {
                     // Some hosts deliver the last displacement only on lift.
                     // A duplicate lift at zero pressure must keep the visible tip.
                     if pos.distance(session.last_point) > 0.001 {
-                        self.move_smudge(&mut session, pos, pressure, timestamp_ms);
+                        self.move_direct_tool(&mut session, pos, pressure, timestamp_ms);
                     }
-                    self.draw_smudge_tip(&mut session);
+                    self.draw_direct_tip(&mut session);
                 }
                 self.finish_stroke_undo_or_3d_proxy(
                     &session.layer_id,
@@ -20504,6 +20512,11 @@ impl CoreState {
             smudge_softness_pct: ratio_to_pct(smudge_softness),
             liquify_size,
             liquify_size_pos: size_to_log_pos(liquify_size, 8.0, 500.0),
+            liquify_mode: liquify_mode_from_pref(self.prefs.liquify_options.mode),
+            liquify_size_pressure: self.prefs.liquify_options.size_pressure,
+            liquify_strength_pressure: self.prefs.liquify_options.strength_pressure,
+            liquify_hardness: round_ratio(1.0 - liquify_softness),
+            liquify_hardness_pct: 100 - ratio_to_pct(liquify_softness),
             liquify_strength,
             liquify_strength_pct: ratio_to_pct(liquify_strength),
             liquify_softness,
@@ -21288,6 +21301,11 @@ impl CoreState {
                 smudge_strength_pct: tools.smudge_strength_pct,
                 smudge_softness: tools.smudge_softness,
                 smudge_softness_pct: tools.smudge_softness_pct,
+                liquify_mode: tools.liquify_mode.clone(),
+                liquify_size_pressure: tools.liquify_size_pressure,
+                liquify_strength_pressure: tools.liquify_strength_pressure,
+                liquify_hardness: tools.liquify_hardness,
+                liquify_hardness_pct: tools.liquify_hardness_pct,
                 liquify_strength: tools.liquify_strength,
                 liquify_strength_pct: tools.liquify_strength_pct,
                 liquify_softness: tools.liquify_softness,
@@ -24378,6 +24396,28 @@ pub fn slider_range_to_pref(r: StrokeSliderRange) -> PenStrokeSliderRange {
         StrokeSliderRange::Medium => PenStrokeSliderRange::Medium,
         StrokeSliderRange::Full => PenStrokeSliderRange::Full,
         StrokeSliderRange::Huge => PenStrokeSliderRange::Huge,
+    }
+}
+
+fn liquify_mode_from_pref(mode: PrefLiquifyMode) -> LiquifyMode {
+    match mode {
+        PrefLiquifyMode::Push => LiquifyMode::Push,
+        PrefLiquifyMode::Expand => LiquifyMode::Expand,
+        PrefLiquifyMode::Pinch => LiquifyMode::Pinch,
+        PrefLiquifyMode::TwirlClockwise => LiquifyMode::TwirlClockwise,
+        PrefLiquifyMode::TwirlCounterclockwise => LiquifyMode::TwirlCounterclockwise,
+        PrefLiquifyMode::Restore => LiquifyMode::Restore,
+    }
+}
+
+pub(crate) fn liquify_mode_to_pref(mode: LiquifyMode) -> PrefLiquifyMode {
+    match mode {
+        LiquifyMode::Push => PrefLiquifyMode::Push,
+        LiquifyMode::Expand => PrefLiquifyMode::Expand,
+        LiquifyMode::Pinch => PrefLiquifyMode::Pinch,
+        LiquifyMode::TwirlClockwise => PrefLiquifyMode::TwirlClockwise,
+        LiquifyMode::TwirlCounterclockwise => PrefLiquifyMode::TwirlCounterclockwise,
+        LiquifyMode::Restore => PrefLiquifyMode::Restore,
     }
 }
 

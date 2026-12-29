@@ -2718,6 +2718,58 @@ fn test_photoshop_text_multiclick_area_box_resize_rotate_and_decorations() {
 }
 
 #[test]
+fn virtual_pressure_keeps_the_cursor_at_the_selected_diameter() {
+    use misa_rin_core::core_state::{DEVICE_STYLUS, DEVICE_TOUCH, POINTER_CANCEL};
+    use misa_rin_core::native_bridge::misarin_bridge_live_brush_cursor_diameter as live_diameter;
+
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = temp_dir("virtual_pressure_cursor");
+    let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+    engine.bind_native_bridge();
+    engine.new_canvas(320, 112).unwrap();
+    engine.set_simulate_pressure(true).unwrap();
+    engine.set_brush_cursor_follows_pressure(true).unwrap();
+    engine.set_smudge_params(69., 0.42, 0.78).unwrap();
+    engine.set_liquify_params(83., 0.6, 0.35, 0.).unwrap();
+    engine.set_pen_size(32.).unwrap();
+    engine
+        .shared_core()
+        .lock()
+        .unwrap()
+        .prefs
+        .touch_drawing_enabled = true;
+
+    let mut time = 0.;
+    let mut send = |kind, device, x, pressure| {
+        time += 8.;
+        misarin_bridge_pointer_event(kind, x, 56., pressure, 0., 0., device, 0, time);
+        live_diameter()
+    };
+    for (tool, size) in [
+        (CanvasTool::Smudge, 69.),
+        (CanvasTool::Pen, 32.),
+        (CanvasTool::Liquify, 83.),
+        (CanvasTool::Spray, engine.state().tools.spray_size as f32),
+    ] {
+        engine.select_tool(tool).unwrap();
+        for device in [DEVICE_MOUSE, DEVICE_TOUCH] {
+            assert_eq!(send(POINTER_DOWN, device, 20., 1.), size);
+            // Cross the virtual pen's release window as well as the initial ramp.
+            for x in [21., 24., 48., 100., 180., 240.] {
+                assert_eq!(send(POINTER_MOVE, device, x, 1.), size);
+            }
+            assert_eq!(send(POINTER_UP, device, 240., 0.), 0.);
+        }
+        // Hardware pressure still controls the ring with simulation enabled.
+        let light = send(POINTER_DOWN, DEVICE_STYLUS, 20., 0.25);
+        assert!(light > 0. && light < size);
+        assert_eq!(send(POINTER_CANCEL, DEVICE_STYLUS, 20., 0.), 0.);
+    }
+    drop(engine);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
 fn test_live_pressure_cursor_zero_overlay_storm_and_stroke_throttle() {
     use misa_rin_core::core_state::{DEVICE_STYLUS, POINTER_CANCEL};
     use misa_rin_core::native_bridge::{

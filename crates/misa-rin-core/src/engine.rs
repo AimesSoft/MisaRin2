@@ -47,13 +47,13 @@ use misa_rin_protocol::misarin::{
     EncloseMode, EncloseTarget, ExitConfirmMode, ExportDialogState, ExportModeKind, FilterKind,
     FilterSessionState, FloatingCardState, HandRefBakeResolution, HandRefGarmentKind,
     HandRefHandSide, HandRefHandStyle, HandRefHandsMode, HandRefShadingMode, HandRefShirtFit,
-    HandRefShirtSleeve, HandRefSubject, HandRefUpperFigure, HandRefViewportTool, NamedOption,
-    NewCanvasCategory, PaletteExportFormat, PencilAction, PerspectiveMode, PluginModalState,
-    PreferenceItemId, PreferencesTab, ResampleMode, RuntimeLogEntry, RuntimeLogLevel,
-    RuntimeLogSnapshot, SelectionPenMode, SelectionShape, ShapeOrigin, ShapeVariant,
-    ShortcutPreset, SprayMode,
-    State, StrokeSliderRange, SwallowColorLineMode, SymmetryMode, TextAlign, TextOrientation,
-    TextToolState, TouchActionBarMode, TouchModifierKind, VectorPenMode, WorkspaceLayout,
+    HandRefShirtSleeve, HandRefSubject, HandRefUpperFigure, HandRefViewportTool, LiquifyMode,
+    NamedOption, NewCanvasCategory, PaletteExportFormat, PencilAction, PerspectiveMode,
+    PluginModalState, PreferenceItemId, PreferencesTab, ResampleMode, RuntimeLogEntry,
+    RuntimeLogLevel, RuntimeLogSnapshot, SelectionPenMode, SelectionShape, ShapeOrigin,
+    ShapeVariant, ShortcutPreset, SprayMode, State, StrokeSliderRange, SwallowColorLineMode,
+    SymmetryMode, TextAlign, TextOrientation, TextToolState, TouchActionBarMode,
+    TouchModifierKind, VectorPenMode, WorkspaceLayout,
 };
 use serde_json::{Value, json};
 
@@ -2274,6 +2274,11 @@ impl misarin::Commands for MisaRinEngine {
                 if core.active_tool == CanvasTool::EncloseFill {
                     core.active_doc_mut().cross_fill_cache = Default::default();
                 }
+                if core.active_tool == CanvasTool::Liquify
+                    && core.active_doc().active_stroke.is_none()
+                {
+                    core.active_doc_mut().finish_liquify();
+                }
                 core.previous_tool = core.active_tool.clone();
                 core.clear_touch_modifiers();
             }
@@ -2686,6 +2691,31 @@ impl misarin::Commands for MisaRinEngine {
     fn set_smudge_softness_pct(&mut self, pct: f64) -> Result<(), CommandError> {
         self.with_core(false, |core| {
             core.prefs.smudge_softness = pct_to_ratio(pct);
+            core.save_preferences_best_effort();
+            Ok(())
+        })
+    }
+
+    fn set_liquify_mode(&mut self, mode: LiquifyMode) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.prefs.liquify_options.mode = crate::core_state::liquify_mode_to_pref(mode);
+            core.save_preferences_best_effort();
+            Ok(())
+        })
+    }
+
+    fn set_liquify_pressure(&mut self, size: bool, strength: bool) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.prefs.liquify_options.size_pressure = size;
+            core.prefs.liquify_options.strength_pressure = strength;
+            core.save_preferences_best_effort();
+            Ok(())
+        })
+    }
+
+    fn set_liquify_hardness(&mut self, hardness: f64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.prefs.liquify_softness = round_ratio(1.0 - hardness);
             core.save_preferences_best_effort();
             Ok(())
         })

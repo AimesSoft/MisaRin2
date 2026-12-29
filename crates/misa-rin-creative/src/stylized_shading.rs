@@ -4,6 +4,9 @@
 //! Shared across HandRef 3D, Anime Head 3D (`scene3d` / `scene3d_graph`), and Anime Pose 3D (`anime_pose`)
 //! so all 3D reference tools deliver identical ink quality, shadow cleanliness, and transparent-background baking.
 
+mod lineart;
+pub(crate) use lineart::{InkMask, LineBand, LineFilter};
+
 use glam::Vec3;
 #[cfg(not(target_family = "wasm"))]
 use rayon::prelude::*;
@@ -154,18 +157,29 @@ pub fn eval_notan_srgb(ndl: f32, shadow_vis: f32, threshold: f32) -> [f32; 3] {
     }
 }
 
+/// Index into the three lit tones. Two-step shading omits the middle tone.
+#[inline]
+fn toon_band(ndl: f32, steps: u8) -> usize {
+    let v = ndl.clamp(0.0, 1.0);
+    if steps <= 2 {
+        if v < 0.5 { 0 } else { 2 }
+    } else if v < (1.0 / 3.0) {
+        0
+    } else if v < (2.0 / 3.0) {
+        1
+    } else {
+        2
+    }
+}
+
 /// Evaluate discrete 2-step or 3-step toon gradient level (matching HandRef `createToonMaterial`).
 #[inline]
 pub fn eval_toon_gradient_level(ndl: f32, steps: u8) -> f32 {
-    let v = ndl.clamp(0.0, 1.0);
-    if steps <= 2 {
-        if v < 0.5 { 70.0 / 255.0 } else { 1.0 }
-    } else if v < (1.0 / 3.0) {
-        55.0 / 255.0
-    } else if v < (2.0 / 3.0) {
-        150.0 / 255.0
-    } else {
-        1.0
+    match toon_band(ndl, steps) {
+        0 if steps <= 2 => 70.0 / 255.0,
+        0 => 55.0 / 255.0,
+        1 => 150.0 / 255.0,
+        _ => 1.0,
     }
 }
 
@@ -188,6 +202,33 @@ pub fn eval_lineart_toon_shade_srgb(
 
 // ───────────────────────────── 2×2 Premultiplied SSAA Resolve ─────────────────────────────
 
+#[inline]
+fn premul_box(pixels: [[u8; 4]; 4]) -> [u8; 4] {
+    let mut pr = 0.0f32;
+    let mut pg = 0.0f32;
+    let mut pb = 0.0f32;
+    let mut pa = 0.0f32;
+    for pixel in pixels {
+        let a = pixel[3] as f32 * (1.0 / 255.0);
+        pr += (pixel[0] as f32 * (1.0 / 255.0)) * a;
+        pg += (pixel[1] as f32 * (1.0 / 255.0)) * a;
+        pb += (pixel[2] as f32 * (1.0 / 255.0)) * a;
+        pa += a;
+    }
+    let a_avg = pa * 0.25;
+    if a_avg > 1e-5 {
+        let inv = 1.0 / pa;
+        [
+            ((pr * inv).clamp(0.0, 1.0) * 255.0 + 0.5) as u8,
+            ((pg * inv).clamp(0.0, 1.0) * 255.0 + 0.5) as u8,
+            ((pb * inv).clamp(0.0, 1.0) * 255.0 + 0.5) as u8,
+            (a_avg.clamp(0.0, 1.0) * 255.0 + 0.5) as u8,
+        ]
+    } else {
+        [0; 4]
+    }
+}
+
 /// Downsample a `2×` RGBA8 image `(out_w * 2, out_h * 2)` to `(out_w, out_h)` using
 /// premultiplied-alpha 2×2 box averaging so transparent silhouettes never develop dark/gray halos.
 pub fn downsample_rgba_2x2_premul(ss_rgba: &[u8], out_w: u32, out_h: u32) -> Vec<u8> {
@@ -208,31 +249,8 @@ pub fn downsample_rgba_2x2_premul(ss_rgba: &[u8], out_w: u32, out_h: u32) -> Vec
                 (sy1 * sw + sx0) * 4,
                 (sy1 * sw + sx1) * 4,
             ];
-            let mut pr = 0.0f32;
-            let mut pg = 0.0f32;
-            let mut pb = 0.0f32;
-            let mut pa = 0.0f32;
-            for idx in idxs {
-                let a = ss_rgba[idx + 3] as f32 * (1.0 / 255.0);
-                pr += (ss_rgba[idx] as f32 * (1.0 / 255.0)) * a;
-                pg += (ss_rgba[idx + 1] as f32 * (1.0 / 255.0)) * a;
-                pb += (ss_rgba[idx + 2] as f32 * (1.0 / 255.0)) * a;
-                pa += a;
-            }
-            let a_avg = pa * 0.25;
-            let dst = x * 4;
-            if a_avg > 1e-5 {
-                let inv = 1.0 / pa;
-                row_out[dst] = ((pr * inv).clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-                row_out[dst + 1] = ((pg * inv).clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-                row_out[dst + 2] = ((pb * inv).clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-                row_out[dst + 3] = (a_avg.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-            } else {
-                row_out[dst] = 0;
-                row_out[dst + 1] = 0;
-                row_out[dst + 2] = 0;
-                row_out[dst + 3] = 0;
-            }
+            let result = premul_box(idxs.map(|i| ss_rgba[i..i + 4].try_into().unwrap()));
+            row_out[x * 4..x * 4 + 4].copy_from_slice(&result);
         }
     };
 
@@ -278,186 +296,23 @@ pub fn resolve_lineart_buffer(
         return vec![0u8; ow * oh * 4];
     }
 
-    let dpr = (ss_w as f32 / out_w as f32).max(1.0);
-    let line_width_px = params.line_width.clamp(0.4, 6.0) * dpr;
-    let radius_rim = line_width_px * 0.5;
-    let radius_inner = line_width_px * 0.35;
-
-    let angle_rad = params.line_threshold_deg.clamp(1.0, 80.0).to_radians();
-    let angle_hi_rad = (params.line_threshold_deg.clamp(1.0, 80.0) + 10.0).to_radians();
-    let crease_lo = (2.0 - 2.0 * angle_rad.cos()).max(1e-5);
-    let crease_hi = (2.0 - 2.0 * angle_hi_rad.cos()).max(crease_lo + 1e-4);
-
-    // Camera-space pixel edge length at depth = 1.0 (matches LineArtPass.ts:118).
-    let pixel_scale = 2.0 / (focal_y.max(0.1) * ss_h as f32);
-    let half_w = 0.5 * ss_w as f32;
-    let half_h = 0.5 * ss_h as f32;
-
-    let paper_lin = srgb_to_linear3(STYLIZED_PAPER_SRGB);
-    let ink_lin = srgb_to_linear3(STYLIZED_INK_SRGB);
-    let use_shade = params.line_shade;
-
-    const DIRS: [(i32, i32); 8] = [
-        (1, 0),
-        (-1, 0),
-        (0, 1),
-        (0, -1),
-        (1, 1),
-        (-1, 1),
-        (1, -1),
-        (-1, -1),
-    ];
-
-    let view_point = |x: i32, y: i32, view_z: f32| -> Vec3 {
-        let ox = (x as f32 + 0.5 - half_w) * pixel_scale;
-        let oy = (half_h - (y as f32 + 0.5)) * pixel_scale;
-        Vec3::new(ox * view_z, oy * view_z, -view_z)
+    let scale = if sw == 2 * ow && sh == 2 * oh { 2 } else { 1 };
+    let filter = LineFilter::new(
+        ss_w,
+        ss_h,
+        (ss_w as f32 / out_w as f32).max(1.),
+        focal_y,
+        params,
+        transparent_bg,
+    );
+    let image = LineBand {
+        samples,
+        x: 0,
+        y: 0,
+        width: sw,
+        height: sh,
     };
-
-    let mut ss_rgba = vec![0u8; sw * sh * 4];
-    let max_x = ss_w as i32 - 1;
-    let max_y = ss_h as i32 - 1;
-
-    let eval_row = |(y_usize, row_rgba): (usize, &mut [u8])| {
-        let y = y_usize as i32;
-        for x in 0..ss_w as i32 {
-            let center = samples[y_usize * sw + x as usize];
-            let covered = center.covered;
-            let p_center = if covered {
-                view_point(x, y, center.view_z)
-            } else {
-                Vec3::ZERO
-            };
-            let n_center = Vec3::from_array(center.normal_view);
-
-            let mut line = 0.0f32;
-
-            for (di, &(dx, dy)) in DIRS.iter().enumerate() {
-                let diag = if di < 4 {
-                    1.0f32
-                } else {
-                    std::f32::consts::FRAC_1_SQRT_2
-                };
-                let step_rim = radius_rim * diag;
-                let step_inner = radius_inner * diag;
-                let floor_rim = step_rim.floor() as i32;
-                let frac_rim = step_rim.fract();
-                let floor_inner = step_inner.floor() as i32;
-                let frac_inner = step_inner.fract();
-
-                for j in 0..2i32 {
-                    let dist_rim = floor_rim + j;
-                    let w_rim = if j == 0 { 1.0 } else { frac_rim };
-                    if dist_rim > 0 && w_rim > line {
-                        let rx = (x + dx * dist_rim).clamp(0, max_x);
-                        let ry = (y + dy * dist_rim).clamp(0, max_y);
-                        let neigh_cov = samples[ry as usize * sw + rx as usize].covered;
-                        if covered != neigh_cov {
-                            line = w_rim;
-                        }
-                    }
-
-                    let dist_inner = floor_inner + j;
-                    let w_inner = if j == 0 { 1.0 } else { frac_inner };
-                    if covered && dist_inner > 0 && w_inner > line {
-                        let nx = (x + dx * dist_inner).clamp(0, max_x);
-                        let ny = (y + dy * dist_inner).clamp(0, max_y);
-                        let s = samples[ny as usize * sw + nx as usize];
-                        if s.covered {
-                            let inner = if (s.part_id - center.part_id).abs() >= 0.625 {
-                                1.0
-                            } else {
-                                let p_neigh = view_point(nx, ny, s.view_z);
-                                let delta = p_neigh - p_center;
-                                // View-space +Z points toward camera: delta.z > 0 means neighbor is in front.
-                                let gap =
-                                    n_center.dot(delta) / (center.view_z.max(1e-4) * pixel_scale);
-                                let occlusion = if delta.z > 0.0 {
-                                    smoothstep(1.0, 2.5, gap)
-                                } else {
-                                    0.0
-                                };
-                                let dn = Vec3::from_array(s.normal_view) - n_center;
-                                let crease = smoothstep(crease_lo, crease_hi, dn.length_squared());
-                                occlusion.max(crease)
-                            };
-                            line = line.max(w_inner * inner);
-                        }
-                    }
-                }
-            }
-
-            line = line.clamp(0.0, 1.0);
-            let dst = (x as usize) * 4;
-            if transparent_bg {
-                if !use_shade {
-                    // Pure ink `#1d1b1a` on transparent background.
-                    let a = (line * 255.0 + 0.5) as u8;
-                    if a == 0 {
-                        row_rgba[dst] = 0;
-                        row_rgba[dst + 1] = 0;
-                        row_rgba[dst + 2] = 0;
-                        row_rgba[dst + 3] = 0;
-                    } else {
-                        row_rgba[dst] = STYLIZED_INK_U8[0];
-                        row_rgba[dst + 1] = STYLIZED_INK_U8[1];
-                        row_rgba[dst + 2] = STYLIZED_INK_U8[2];
-                        row_rgba[dst + 3] = a;
-                    }
-                } else if covered {
-                    let shade_lin = srgb_to_linear3(center.shade_srgb);
-                    let base_lin = paper_lin.lerp(shade_lin, 0.85);
-                    let final_srgb = linear_to_srgb3(base_lin.lerp(ink_lin, line));
-                    row_rgba[dst] = (final_srgb[0] * 255.0 + 0.5) as u8;
-                    row_rgba[dst + 1] = (final_srgb[1] * 255.0 + 0.5) as u8;
-                    row_rgba[dst + 2] = (final_srgb[2] * 255.0 + 0.5) as u8;
-                    row_rgba[dst + 3] = 255;
-                } else {
-                    // Exterior silhouette ink fringe outside covered object on transparent background.
-                    let a = (line * 255.0 + 0.5) as u8;
-                    if a == 0 {
-                        row_rgba[dst] = 0;
-                        row_rgba[dst + 1] = 0;
-                        row_rgba[dst + 2] = 0;
-                        row_rgba[dst + 3] = 0;
-                    } else {
-                        row_rgba[dst] = STYLIZED_INK_U8[0];
-                        row_rgba[dst + 1] = STYLIZED_INK_U8[1];
-                        row_rgba[dst + 2] = STYLIZED_INK_U8[2];
-                        row_rgba[dst + 3] = a;
-                    }
-                }
-            } else {
-                let base_lin = if use_shade && covered {
-                    paper_lin.lerp(srgb_to_linear3(center.shade_srgb), 0.85)
-                } else {
-                    paper_lin
-                };
-                let final_srgb = linear_to_srgb3(base_lin.lerp(ink_lin, line));
-                row_rgba[dst] = (final_srgb[0] * 255.0 + 0.5) as u8;
-                row_rgba[dst + 1] = (final_srgb[1] * 255.0 + 0.5) as u8;
-                row_rgba[dst + 2] = (final_srgb[2] * 255.0 + 0.5) as u8;
-                row_rgba[dst + 3] = 255;
-            }
-        }
-    };
-
-    #[cfg(not(target_family = "wasm"))]
-    ss_rgba
-        .par_chunks_exact_mut(sw * 4)
-        .enumerate()
-        .for_each(eval_row);
-    #[cfg(target_family = "wasm")]
-    ss_rgba
-        .chunks_exact_mut(sw * 4)
-        .enumerate()
-        .for_each(eval_row);
-
-    if ss_w == out_w * 2 && ss_h == out_h * 2 {
-        downsample_rgba_2x2_premul(&ss_rgba, out_w, out_h)
-    } else {
-        ss_rgba
-    }
+    filter.resolve(&image, (0, 0, sw / scale, sh / scale), scale)
 }
 
 #[cfg(test)]

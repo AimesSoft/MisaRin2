@@ -2,14 +2,11 @@
 //!
 //! 设计目标：
 //! - 零新增外部依赖：基于 `glam` + `serde_json` + `image` (PNG) + `rayon`（原生多核），全六端（含 WASM）一致运行；
-//! - 共享 6×7 手雕视角曲面与旧版 10 点 RBF、
+//! - 1:1 承接 `design-demos/anime-pose-lab/algorithms.js` 的 6×7 双线性 C² 视角形变、旧版 10 点 RBF、
 //!   远侧眼微调、横顔の口、头部法线球面化、程序化 Face SDF 与 Inverted-Hull 平滑法线描边；
 //! - 面向画师工作流：固定模特姿势库、多机位预设、多套打光预设（含「太阳自然光」按时间自动演算高度角与冷暖色温）
 //!   及透明底高分辨率画布烘焙。
 
-mod limb_perspective;
-
-use crate::anime_view::{FaceWarp, normal_matrix};
 use std::collections::HashMap;
 use std::f32::consts::PI;
 
@@ -1047,6 +1044,23 @@ impl AnimeBodyShapeParams {
         }
     }
 }
+
+/// 6×7 视角网格坐标（与 `algorithms.js` 及 `anime_female_6head.glb` 完全一致）
+const GRID_PITCHES: [f32; 6] = [38.0, 22.0, 0.0, -18.0, -36.0, -52.0];
+const GRID_YAWS: [f32; 7] = [90.0, 60.0, 30.0, 0.0, -30.0, -60.0, -90.0];
+
+const CLASSIC_RBF_ANCHORS: &[(&str, f32, f32)] = &[
+    ("vd_yaw_45_l", -45.0, 0.0),
+    ("vd_yaw_45_r", 45.0, 0.0),
+    ("vd_yaw_90_l", -90.0, 0.0),
+    ("vd_yaw_90_r", 90.0, 0.0),
+    ("vd_pitch_up_45", 0.0, 45.0),
+    ("vd_pitch_down_45", 0.0, -45.0),
+    ("vd_diag_up_l", -45.0, 38.0),
+    ("vd_diag_up_r", 45.0, 38.0),
+    ("vd_diag_down_l", -45.0, -38.0),
+    ("vd_diag_down_r", 45.0, -38.0),
+];
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct AnimeModelMeta {
@@ -2472,7 +2486,12 @@ impl AnimePoseAsset {
         );
         let cam_pos = target + cam_dir * dist;
 
-        let view = Mat4::look_at_rh(cam_pos, target, cam_up);
+        let up = if params.roll_deg.is_finite() && params.roll_deg.to_radians().abs() > 1e-6 {
+            cam_up
+        } else {
+            Vec3::Y
+        };
+        let view = Mat4::look_at_rh(cam_pos, target, up);
         let safe_aspect = if aspect.is_finite() && aspect > 1e-4 {
             aspect
         } else {
@@ -3358,8 +3377,17 @@ pub fn render_anime_pose_studio_rgba(
 ) -> Vec<u8> {
     let w = out_w.clamp(32, 4096);
     let h = out_h.clamp(32, 4096);
-    let mut buf = render_anime_pose_rgba(asset, params, w, h);
+    let buf = render_anime_pose_rgba(asset, params, w, h);
+    composite_studio_overlays(buf, w, h, ref_overlay, gizmo)
+}
 
+fn composite_studio_overlays(
+    mut buf: Vec<u8>,
+    w: u32,
+    h: u32,
+    ref_overlay: Option<(&[u8], u32, u32, f32)>,
+    gizmo: Option<&crate::anime_pose_ik::AnimePoseGizmoOverlay>,
+) -> Vec<u8> {
     if let Some((ref_rgba, rw, rh, opacity)) = ref_overlay {
         let eff_opacity = opacity.clamp(0.0, 0.9);
         let expected_len = (rw as usize).saturating_mul(rh as usize).saturating_mul(4);
@@ -3526,11 +3554,67 @@ struct OutlineVert {
     mask: f32,
 }
 
+mod lineart;
+mod studio_preview;
+pub use studio_preview::AnimePoseStudioRenderer;
+
+struct PrimDrawData {
+    is_head: bool,
+    texture_index: Option<usize>,
+    verts: Vec<TransformedVert>,
+    outline_verts: Vec<OutlineVert>,
+}
+
+fn build_pose_shadow_map(
+    asset: &AnimePoseAsset,
+    draw_prims: &[PrimDrawData],
+    light: Vec3,
+) -> Option<crate::scene3d_shadow::Scene3dShadowMap> {
+    let mut world_min = Vec3::splat(f32::INFINITY);
+    let mut world_max = Vec3::splat(f32::NEG_INFINITY);
+    for pdata in draw_prims {
+        for v in &pdata.verts {
+            if v.world_pos.is_finite() {
+                world_min = world_min.min(v.world_pos);
+                world_max = world_max.max(v.world_pos);
+            }
+        }
+    }
+    if world_min.is_finite() && world_max.is_finite() {
+        let tri_iter = draw_prims.iter().enumerate().flat_map(|(p_idx, pdata)| {
+            let indices = &asset.primitives[p_idx].indices;
+            let vs = &pdata.verts;
+            indices.as_chunks::<3>().0.iter().map(move |tri| {
+                (
+                    vs[tri[0] as usize].world_pos,
+                    vs[tri[1] as usize].world_pos,
+                    vs[tri[2] as usize].world_pos,
+                )
+            })
+        });
+        crate::scene3d_shadow::Scene3dShadowMap::build_from_world_bounds_and_tris_with_size(
+            world_min, world_max, light, 1024, tri_iter,
+        )
+    } else {
+        None
+    }
+}
+
 fn render_anime_pose_rgba_internal(
     asset: &AnimePoseAsset,
     params: &AnimePoseRenderParams,
     w: u32,
     h: u32,
+) -> Vec<u8> {
+    render_pose_frame(asset, params, w, h, None)
+}
+
+fn render_pose_frame(
+    asset: &AnimePoseAsset,
+    params: &AnimePoseRenderParams,
+    w: u32,
+    h: u32,
+    capture: Option<&mut Option<lineart::Relight>>,
 ) -> Vec<u8> {
     // 1. 计算相机矩阵
     let aspect = (w as f32) / (h as f32).max(1.0);
@@ -3594,6 +3678,16 @@ fn render_anime_pose_rgba_internal(
         .unwrap_or(Vec3::new(0.0, 0.86, 0.0));
 
     let cam_in_head = head_world_inv.transform_point3(cam_pos) - head_local_off;
+    let (head_yaw_deg, head_pitch_deg) = if cam_in_head.length_squared() > 1e-8 {
+        let d = cam_in_head.normalize();
+        let yaw = d.x.atan2(d.z).to_degrees();
+        let horiz = d.x.hypot(d.z);
+        let pitch = (-d.y).atan2(horiz).to_degrees();
+        (yaw, pitch)
+    } else {
+        (0.0, 0.0)
+    };
+
     // 4. 评估视角驱动 Morph Weights（6×7 网格或旧版 10 点 RBF + 远眼/横顔の口）
     let eff_strength = if params.anime_correct_enabled {
         params.anime_correct_strength.clamp(0.0, 1.5)
@@ -3601,14 +3695,31 @@ fn render_anime_pose_rgba_internal(
         0.0
     };
     let mut morph_weights: HashMap<String, f32> = HashMap::new();
-    let face_warp = FaceWarp::build(
-        cam_in_head, asset.meta.face_guide_norm_ys, eff_strength,
-        asset.use_grid_6x7,
-        &mut morph_weights,
-    );
-    let limbs = limb_perspective::LimbPerspective::new(
-        asset, &world_mats, cam_pos, cam_dir, params.fov_deg, eff_strength,
-    );
+    if eff_strength > 1e-4 {
+        if asset.use_grid_6x7 {
+            evaluate_grid_6x7_weights(
+                head_yaw_deg,
+                head_pitch_deg,
+                eff_strength,
+                &mut morph_weights,
+            );
+        } else {
+            evaluate_classic_rbf_weights(
+                head_yaw_deg,
+                head_pitch_deg,
+                32.0,
+                eff_strength,
+                &mut morph_weights,
+            );
+            evaluate_anime_feature_weights(
+                head_yaw_deg,
+                eff_strength,
+                0.25,
+                0.85,
+                &mut morph_weights,
+            );
+        }
+    }
 
     // 4.5 评估体型与重力水球形变 Morph Weights（胸围 + 4 向重力 + 抬臂牵引 + 聚拢/外扩 + 通用体型扩展）
     //     使用相对静姿的纯世界旋转增量 `chest_world * chest_rest^-1`，保证静姿与 glTF 绑定坐标轴 (+X左/+Y上/+Z前) 严格对齐
@@ -3638,32 +3749,28 @@ fn render_anime_pose_rgba_internal(
             AnimeRenderMode::Notan | AnimeRenderMode::LineArt
         );
 
-    // 7. 在同一世界空间完成蒙皮和视角造型，供着色、阴影、描边和各渲染模式共用。
+    // 7. 对每个 Primitive 变换顶点（Morph + 蒙皮 + 头部Z压扁 + 漫画透视）
     let head_radius = asset.meta.head_radius.max(0.05);
+    let head_center_view = view.transform_point3(head_world_center);
+    let pivot_view = view.transform_point3(body_pivot_world);
+    let head_z_flatten = 0.06f32;
+    let manga_persp = if params.fov_deg > 46.0 { 0.32 } else { 0.14 };
     let outline_px = params.outline_width.clamp(0.0, 5.0) * (h as f32 / 720.0).max(0.75);
     let outline_col = Vec3::new(0.15, 0.13, 0.17);
 
     // 预先收集所有 Primitive 的变换结果
-    struct PrimDrawData {
-        is_head: bool,
-        texture_index: Option<usize>,
-        verts: Vec<TransformedVert>,
-        outline_verts: Vec<OutlineVert>,
-    }
-
     let mut draw_prims: Vec<PrimDrawData> = Vec::with_capacity(asset.primitives.len());
     for prim in &asset.primitives {
-        let mut active_morphs: Vec<(&str, &MorphTargetData, f32)> = morph_weights
+        let active_morphs: Vec<(&MorphTargetData, f32)> = morph_weights
             .iter()
             .filter_map(|(name, &wt)| {
                 if wt.abs() > 1e-4 {
-                    prim.morphs.get(name).map(|m| (name.as_str(), m, wt))
+                    prim.morphs.get(name).map(|m| (m, wt))
                 } else {
                     None
                 }
             })
             .collect();
-        active_morphs.sort_unstable_by_key(|m| m.0);
 
         let vcount = prim.positions.len();
         let mut verts = Vec::with_capacity(vcount);
@@ -3678,7 +3785,7 @@ fn render_anime_pose_rgba_internal(
             let mut p = prim.positions[i];
             let mut n = prim.normals[i];
             let mut n_morph_delta = Vec3::ZERO;
-            for &(_, md, wt) in &active_morphs {
+            for &(md, wt) in &active_morphs {
                 p += md.positions[i] * wt;
                 let dn = md.normals[i] * wt;
                 n += dn;
@@ -3709,31 +3816,30 @@ fn render_anime_pose_rgba_internal(
                 (p, n, Some(Quat::IDENTITY), Mat3::IDENTITY)
             };
 
-            let mut world_pos = if prim.is_head {
-                world_pos
-            } else {
-                limbs.deform(world_pos, j, bw)
-            };
-            let mut world_normal = world_normal;
-            let mut face_normal = Mat3::IDENTITY;
+            // 头部归一化局部坐标与遮罩
             let head_local = head_world_inv.transform_point3(world_pos) - head_local_off;
-            let mut head_norm_pos = head_local / head_radius;
+            let head_norm_pos = head_local / head_radius;
             let head_mask = if prim.is_head {
-                if face_warp.active {
-                    let h = face_warp.point(head_norm_pos);
-                    if h != head_norm_pos {
-                        let nm = normal_matrix(head_norm_pos, h, |p| face_warp.point(p));
-                        face_normal = Mat3::from_mat4(head_world_inv).transpose() * nm * head_world_rot.transpose();
-                        world_normal = (face_normal * world_normal).normalize_or_zero();
-                        world_pos += head_world_rot * ((h - head_norm_pos) * head_radius);
-                        head_norm_pos = h;
-                    }
-                }
                 1.0
             } else {
                 1.0 - smoothstep(1.05, 1.55, head_norm_pos.length())
             };
-            let view_pos = view.transform_point3(world_pos);
+
+            let mut view_pos = view.transform_point3(world_pos);
+            if eff_strength > 1e-3 && head_mask > 1e-3 {
+                let flatten =
+                    1.0 - (head_z_flatten * eff_strength.min(1.0) * head_mask).clamp(0.0, 0.55);
+                view_pos.z = head_center_view.z + (view_pos.z - head_center_view.z) * flatten;
+            }
+            if eff_strength > 1e-3 && manga_persp > 1e-3 {
+                let rel_near = ((view_pos.z - pivot_view.z) / pivot_view.z.abs().max(0.5)).max(0.0);
+                let limb_mask = 1.0 - head_mask * 0.88;
+                let boost = 1.0
+                    + manga_persp * eff_strength.min(1.0) * limb_mask * rel_near.powf(1.25) * 1.25;
+                view_pos.x = pivot_view.x + (view_pos.x - pivot_view.x) * boost;
+                view_pos.y = pivot_view.y + (view_pos.y - pivot_view.y) * boost;
+            }
+
             let clip = proj * Vec4::new(view_pos.x, view_pos.y, view_pos.z, 1.0);
             let inv_w = if clip.w.abs() > 1e-6 {
                 1.0 / clip.w
@@ -3758,7 +3864,7 @@ fn render_anime_pose_rgba_internal(
 
             if draw_inverted_hull {
                 // 身体区域受体型/重力 Morph 变形时，将法线增量同步融入平滑描边法线，防止大胸/悬垂时轮廓线偏移
-                let base_sn = if n_morph_delta.length_squared() > 1e-8 {
+                let base_sn = if !prim.is_head && n_morph_delta.length_squared() > 1e-8 {
                     (prim.smooth_normals[i] + n_morph_delta).normalize_or_zero()
                 } else {
                     prim.smooth_normals[i]
@@ -3768,7 +3874,7 @@ fn render_anime_pose_rgba_internal(
                 } else {
                     (outline_mat3 * base_sn).normalize_or_zero()
                 };
-                outline_normals.push(face_normal * sn_world);
+                outline_normals.push(sn_world);
             }
         }
 
@@ -3810,222 +3916,26 @@ fn render_anime_pose_rgba_internal(
         });
     }
 
-    // 7.5 Notan 或 LineArt+明暗模式：基于蒙皮/形变后世界空间三角形构建 1024×1024 真实自阴影贴图
-    let need_shadow_map = matches!(params.render_mode, AnimeRenderMode::Notan)
-        || (matches!(params.render_mode, AnimeRenderMode::LineArt) && params.line_shade);
-    let shadow_map = if need_shadow_map {
-        let mut world_min = Vec3::splat(f32::INFINITY);
-        let mut world_max = Vec3::splat(f32::NEG_INFINITY);
-        for pdata in &draw_prims {
-            for v in &pdata.verts {
-                if v.world_pos.is_finite() {
-                    world_min = world_min.min(v.world_pos);
-                    world_max = world_max.max(v.world_pos);
-                }
-            }
-        }
-        if world_min.is_finite() && world_max.is_finite() {
-            let tri_iter = draw_prims.iter().enumerate().flat_map(|(p_idx, pdata)| {
-                let indices = &asset.primitives[p_idx].indices;
-                let vs = &pdata.verts;
-                indices.chunks_exact(3).map(move |tri| {
-                    (
-                        vs[tri[0] as usize].world_pos,
-                        vs[tri[1] as usize].world_pos,
-                        vs[tri[2] as usize].world_pos,
-                    )
-                })
-            });
-            crate::scene3d_shadow::Scene3dShadowMap::build_from_world_bounds_and_tris_with_size(
-                world_min,
-                world_max,
-                lighting.key_dir,
-                1024,
-                tri_iter,
-            )
-        } else {
-            None
-        }
+    // 线稿按块完成超采样、轮廓解析和缩小，不分配整幅超采样表面。
+    if params.render_mode == AnimeRenderMode::LineArt {
+        return lineart::render(
+            asset,
+            draw_prims,
+            params,
+            w,
+            h,
+            Mat3::from_mat4(view),
+            proj.y_axis.y,
+            lighting.key_dir,
+            capture,
+        );
+    }
+
+    let shadow_map = if params.render_mode == AnimeRenderMode::Notan {
+        build_pose_shadow_map(asset, &draw_prims, lighting.key_dir)
     } else {
         None
     };
-
-    // 7.8 LineArt 专属管线：2× 屏幕空间 StylizedLineSample 光栅化 + 轮廓/分件/切平面自遮挡/折痕解析
-    if params.render_mode == AnimeRenderMode::LineArt {
-        let (ss_w, ss_h) = if w * 2 <= 2560 && h * 2 <= 2560 {
-            (w * 2, h * 2)
-        } else {
-            (w, h)
-        };
-        let ss_wf = ss_w as f32;
-        let ss_hf = ss_h as f32;
-        let focal_y = proj.y_axis.y;
-        let view_rot = Mat3::from_mat4(view);
-        let band_h = 32u32;
-        let num_bands = (ss_h + band_h - 1) / band_h;
-
-        let mut samples =
-            vec![crate::stylized_shading::StylizedLineSample::default(); (ss_w * ss_h) as usize];
-        let mut depth_buf = vec![f32::INFINITY; (ss_w * ss_h) as usize];
-
-        let rasterize_lineart_band =
-            |band_idx: u32,
-             band_samples: &mut [crate::stylized_shading::StylizedLineSample],
-             band_depth: &mut [f32]| {
-                let y_start = band_idx * band_h;
-                let y_end = (y_start + band_h).min(ss_h);
-                if y_end <= y_start {
-                    return;
-                }
-
-                for (p_idx, pdata) in draw_prims.iter().enumerate() {
-                    let indices = &asset.primitives[p_idx].indices;
-                    let vs = &pdata.verts;
-                    let part_id = p_idx as f32;
-
-                    for tri in indices.chunks_exact(3) {
-                        let v0 = vs[tri[0] as usize];
-                        let v1 = vs[tri[1] as usize];
-                        let v2 = vs[tri[2] as usize];
-                        if v0.view_pos.z >= -0.02
-                            || v1.view_pos.z >= -0.02
-                            || v2.view_pos.z >= -0.02
-                        {
-                            continue;
-                        }
-                        let sx0 = (v0.ndc_xy.x * 0.5 + 0.5) * ss_wf;
-                        let sy0 = (0.5 - v0.ndc_xy.y * 0.5) * ss_hf;
-                        let sx1 = (v1.ndc_xy.x * 0.5 + 0.5) * ss_wf;
-                        let sy1 = (0.5 - v1.ndc_xy.y * 0.5) * ss_hf;
-                        let sx2 = (v2.ndc_xy.x * 0.5 + 0.5) * ss_wf;
-                        let sy2 = (0.5 - v2.ndc_xy.y * 0.5) * ss_hf;
-
-                        let area = (sx1 - sx0) * (sy2 - sy0) - (sx2 - sx0) * (sy1 - sy0);
-                        if area >= -1e-4 {
-                            continue;
-                        }
-
-                        let min_y = sy0.min(sy1).min(sy2).floor() as i32;
-                        let max_y = sy0.max(sy1).max(sy2).ceil() as i32;
-                        if max_y < y_start as i32 || min_y >= y_end as i32 {
-                            continue;
-                        }
-                        let min_x = (sx0.min(sx1).min(sx2).floor() as i32).max(0);
-                        let max_x = (sx0.max(sx1).max(sx2).ceil() as i32).min(ss_w as i32 - 1);
-                        if min_x > max_x {
-                            continue;
-                        }
-
-                        let inv_area = 1.0 / area;
-                        let y0_clamped = min_y.max(y_start as i32);
-                        let y1_clamped = max_y.min(y_end as i32 - 1);
-
-                        for py in y0_clamped..=y1_clamped {
-                            let fy = py as f32 + 0.5;
-                            let local_row = (py as u32 - y_start) * ss_w;
-                            for px in min_x..=max_x {
-                                let fx = px as f32 + 0.5;
-                                let w0 =
-                                    ((sx1 - fx) * (sy2 - fy) - (sx2 - fx) * (sy1 - fy)) * inv_area;
-                                let w1 =
-                                    ((sx2 - fx) * (sy0 - fy) - (sx0 - fx) * (sy2 - fy)) * inv_area;
-                                let w2 = 1.0 - w0 - w1;
-                                if w0 < -1e-4 || w1 < -1e-4 || w2 < -1e-4 {
-                                    continue;
-                                }
-                                let z = w0 * v0.depth + w1 * v1.depth + w2 * v2.depth;
-                                if z < -1.0 || z > 1.0 {
-                                    continue;
-                                }
-                                let di = (local_row + px as u32) as usize;
-                                if z >= band_depth[di] {
-                                    continue;
-                                }
-                                band_depth[di] = z;
-
-                                let pw0 = w0 * v0.inv_w;
-                                let pw1 = w1 * v1.inv_w;
-                                let pw2 = w2 * v2.inv_w;
-                                let inv_pw = 1.0 / (pw0 + pw1 + pw2).max(1e-8);
-                                let b0 = pw0 * inv_pw;
-                                let b1 = pw1 * inv_pw;
-                                let b2 = pw2 * inv_pw;
-
-                                let vpos = v0.view_pos * b0 + v1.view_pos * b1 + v2.view_pos * b2;
-                                let view_z = (-vpos.z).max(1e-3);
-                                let n_raw = (v0.world_normal * b0
-                                    + v1.world_normal * b1
-                                    + v2.world_normal * b2)
-                                    .normalize_or_zero();
-                                let n_view = (view_rot * n_raw).normalize_or_zero();
-                                let shade_srgb = if params.line_shade {
-                                    let wpos =
-                                        v0.world_pos * b0 + v1.world_pos * b1 + v2.world_pos * b2;
-                                    let ndl = n_raw.dot(lighting.key_dir);
-                                    let vis = shadow_map.as_ref().map_or(1.0, |sm| {
-                                        sm.sample_visibility_pcf_bilinear(
-                                            wpos,
-                                            n_raw,
-                                            lighting.key_dir,
-                                            1.25,
-                                        )
-                                    });
-                                    crate::stylized_shading::eval_lineart_toon_shade_srgb(
-                                        ndl,
-                                        vis,
-                                        [1.0, 1.0, 1.0],
-                                        params.toon_steps,
-                                    )
-                                } else {
-                                    [0.0, 0.0, 0.0]
-                                };
-
-                                band_samples[di] = crate::stylized_shading::StylizedLineSample {
-                                    covered: true,
-                                    view_z,
-                                    normal_view: n_view.to_array(),
-                                    part_id,
-                                    shade_srgb,
-                                };
-                            }
-                        }
-                    }
-                }
-            };
-
-        #[cfg(not(target_family = "wasm"))]
-        {
-            let band_len = (band_h as usize) * (ss_w as usize);
-            samples
-                .par_chunks_mut(band_len)
-                .zip(depth_buf.par_chunks_mut(band_len))
-                .enumerate()
-                .for_each(|(idx, (sb, db))| {
-                    rasterize_lineart_band(idx as u32, sb, db);
-                });
-        }
-        #[cfg(target_family = "wasm")]
-        {
-            let band_len = (band_h as usize) * (ss_w as usize);
-            for idx in 0..num_bands as usize {
-                let s = idx * band_len;
-                let e = (s + band_len).min(samples.len());
-                rasterize_lineart_band(idx as u32, &mut samples[s..e], &mut depth_buf[s..e]);
-            }
-        }
-        let _ = num_bands;
-
-        return crate::stylized_shading::resolve_lineart_buffer(
-            &samples,
-            ss_w,
-            ss_h,
-            w,
-            h,
-            focal_y,
-            params.stylized_params(),
-            params.transparent_bg,
-        );
-    }
 
     // 8. 背景初始化（透明或渐变棚拍背景）与常规 / Notan 光栅化
     let mut color_buf = vec![0u8; (w * h * 4) as usize];
@@ -4082,10 +3992,7 @@ fn render_anime_pose_rgba_internal(
                     let v0 = ovs[tri[0] as usize];
                     let v1 = ovs[tri[1] as usize];
                     let v2 = ovs[tri[2] as usize];
-                    // 与实体共用近裁剪条件。仰视特写时镜头背后的躯干不能反投影成整屏描边。
-                    if v0.mask + v1.mask + v2.mask < 0.05
-                        || tri.iter().any(|&i| pdata.verts[i as usize].view_pos.z >= -0.02)
-                    {
+                    if v0.mask + v1.mask + v2.mask < 0.05 {
                         continue;
                     }
                     let sx0 = (v0.ndc_xy.x * 0.5 + 0.5) * wf;
@@ -4442,6 +4349,141 @@ pub(crate) fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
     }
     let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
+}
+
+#[inline]
+fn smootherstep01(t: f32) -> f32 {
+    let c = t.clamp(0.0, 1.0);
+    c * c * c * (c * (c * 6.0 - 15.0) + 10.0)
+}
+
+fn locate_desc_interval(axis: &[f32], value: f32) -> (usize, usize, f32) {
+    let last = axis.len() - 1;
+    if value >= axis[0] {
+        return (0, 0, 0.0);
+    }
+    if value <= axis[last] {
+        return (last, last, 0.0);
+    }
+    for i in 0..last {
+        let hi = axis[i];
+        let lo = axis[i + 1];
+        if value <= hi && value >= lo {
+            let span = hi - lo;
+            let t = if span > 1e-6 {
+                (hi - value) / span
+            } else {
+                0.0
+            };
+            return (i, i + 1, t);
+        }
+    }
+    (last, last, 0.0)
+}
+
+pub(crate) fn evaluate_grid_6x7_weights(
+    yaw_deg: f32,
+    pitch_deg: f32,
+    strength: f32,
+    out: &mut HashMap<String, f32>,
+) {
+    let back_fade = 1.0 - smoothstep(105.0, 145.0, yaw_deg.abs());
+    if back_fade <= 1e-5 {
+        return;
+    }
+    let eval_yaw = yaw_deg.clamp(-90.0, 90.0);
+    let eval_pitch = pitch_deg.clamp(GRID_PITCHES[5], GRID_PITCHES[0]);
+    let (r0, r1, t_row) = locate_desc_interval(&GRID_PITCHES, eval_pitch);
+    let (c0, c1, t_col) = locate_desc_interval(&GRID_YAWS, eval_yaw);
+
+    let u_row = smootherstep01(t_row);
+    let u_col = smootherstep01(t_col);
+    let wr0 = 1.0 - u_row;
+    let wr1 = u_row;
+    let wc0 = 1.0 - u_col;
+    let wc1 = u_col;
+    let scale = strength * back_fade;
+
+    let corners = [
+        (r0, c0, wr0 * wc0),
+        (r0, c1, wr0 * wc1),
+        (r1, c0, wr1 * wc0),
+        (r1, c1, wr1 * wc1),
+    ];
+    for (ri, ci, w) in corners {
+        if w <= 1e-6 || (ri == 2 && ci == 3) {
+            continue;
+        }
+        let key = format!("vd_g_r{}_c{}", ri + 1, ci + 1);
+        *out.entry(key).or_insert(0.0) += w * scale;
+    }
+}
+
+pub(crate) fn evaluate_classic_rbf_weights(
+    yaw_deg: f32,
+    pitch_deg: f32,
+    sigma_deg: f32,
+    strength: f32,
+    out: &mut HashMap<String, f32>,
+) {
+    let back_fade = 1.0 - smoothstep(105.0, 145.0, yaw_deg.abs());
+    if back_fade <= 1e-5 {
+        return;
+    }
+    let eval_yaw = yaw_deg.clamp(-90.0, 90.0);
+    let support_r = (sigma_deg * 1.65).max(46.0);
+    let wendland = |dist: f32| -> f32 {
+        let u = dist / support_r;
+        let core = if u < 1.0 {
+            (1.0 - u).powi(4) * (4.0 * u + 1.0)
+        } else {
+            0.0
+        };
+        core + 1e-4 * (-(dist * dist) / (2.0 * 48.0 * 48.0)).exp()
+    };
+
+    let d0 = (eval_yaw * eval_yaw + (pitch_deg * 1.15).powi(2)).sqrt();
+    let mut sum = wendland(d0);
+    let mut raws = Vec::with_capacity(CLASSIC_RBF_ANCHORS.len());
+    for &(name, ay, ap) in CLASSIC_RBF_ANCHORS {
+        let dy = eval_yaw - ay;
+        let dp = (pitch_deg - ap) * 1.15;
+        let w = wendland((dy * dy + dp * dp).sqrt());
+        raws.push((name, w));
+        sum += w;
+    }
+    let scale = (strength * back_fade) / sum.max(1e-6);
+    for (name, w) in raws {
+        if w * scale > 1e-4 {
+            out.insert(name.to_string(), w * scale);
+        }
+    }
+}
+
+pub(crate) fn evaluate_anime_feature_weights(
+    yaw_deg: f32,
+    strength: f32,
+    eye_counter_persp: f32,
+    mouth_shift: f32,
+    out: &mut HashMap<String, f32>,
+) {
+    let abs_yaw = yaw_deg.abs();
+    let back_fade = 1.0 - smoothstep(105.0, 145.0, abs_yaw);
+    if back_fade <= 1e-5 {
+        return;
+    }
+    let eff = strength * back_fade;
+    let eye_bell =
+        (smoothstep(14.0, 44.0, abs_yaw) * (1.0 - smoothstep(66.0, 90.0, abs_yaw))).clamp(0.0, 1.0);
+    let mouth_bell = (smoothstep(24.0, 62.0, abs_yaw) * (1.0 - smoothstep(82.0, 108.0, abs_yaw)))
+        .clamp(0.0, 1.0);
+    if yaw_deg > 0.0 {
+        out.insert("vd_eye_far_r".into(), eye_bell * eye_counter_persp * eff);
+        out.insert("vd_mouth_shift_r".into(), mouth_bell * mouth_shift * eff);
+    } else if yaw_deg < 0.0 {
+        out.insert("vd_eye_far_l".into(), eye_bell * eye_counter_persp * eff);
+        out.insert("vd_mouth_shift_l".into(), mouth_bell * mouth_shift * eff);
+    }
 }
 
 /// 1:1 复刻 `algorithms.js:createProceduralFaceSdfTexture`（256×256 单通道阈值图）
@@ -6150,6 +6192,66 @@ mod tests {
             img_opaque[0] < 80,
             "expected dark studio backdrop in opaque Notan"
         );
+    }
+
+    #[test]
+    fn studio_relighting_matches_clean_render_after_camera_asset_and_overlay_changes() {
+        use std::sync::Arc;
+
+        let mut studio = AnimePoseStudioRenderer::default();
+        let asset = Arc::new(build_procedural_pose_asset(true));
+        let mut p = AnimePoseRenderParams {
+            render_mode: AnimeRenderMode::LineArt,
+            lighting_preset: AnimeLightingPreset::Studio,
+            base_distance: 2.4,
+            target_y: 0.86,
+            line_width: 3.75,
+            line_shade: true,
+            toon_steps: 3,
+            transparent_bg: true,
+            ..Default::default()
+        };
+        // 非整块尺寸，右边和下边都有不足一个块的尾部。
+        let (w, h) = (187, 163);
+        let mut previous = Vec::new();
+        for angle in [-45.0, -10.0, 25.0, 53.0] {
+            p.light_azimuth_deg = angle;
+            let frame = studio.render(&asset, &p, w, h, None, None);
+            assert!(
+                frame != previous,
+                "light direction should affect the preview"
+            );
+            assert!(frame == render_anime_pose_rgba(&asset, &p, w, h));
+            previous = frame;
+        }
+        let reference = [255, 40, 20, 255];
+        let overlay = Some((reference.as_slice(), 1, 1, 0.6));
+        let over = studio.render(&asset, &p, w, h, overlay, None);
+        assert!(over != previous);
+        assert!(over == render_anime_pose_studio_rgba(&asset, &p, w, h, overlay, None));
+        assert!(previous == studio.render(&asset, &p, w, h, None, None));
+
+        p.fov_deg += 14.0;
+        p.light_azimuth_deg += 18.0;
+        let moved = studio.render(&asset, &p, w, h, None, None);
+        assert!(moved != previous);
+        assert!(moved == render_anime_pose_rgba(&asset, &p, w, h));
+
+        let other = Arc::new(build_procedural_pose_asset(false));
+        let replaced = studio.render(&other, &p, w, h, None, None);
+        assert!(replaced != moved);
+        assert!(replaced == render_anime_pose_rgba(&other, &p, w, h));
+        p.line_shade = false;
+        let ink = studio.render(&asset, &p, w, h, None, None);
+        p.light_elevation_deg += 20.0;
+        assert!(ink == studio.render(&asset, &p, w, h, None, None));
+        p.zoom *= 1.3;
+        assert!(
+            studio.render(&asset, &p, h, w, None, None) == render_anime_pose_rgba(&asset, &p, h, w)
+        );
+        p.render_mode = AnimeRenderMode::Cel;
+        let _ = studio.render(&asset, &p, w, h, None, None);
+        assert!(!studio.has_preview());
     }
 
     #[test]

@@ -4,7 +4,6 @@ pub mod anime_pose;
 pub mod anime_pose_detector;
 pub mod anime_pose_fitter;
 pub mod anime_pose_ik;
-mod anime_view;
 pub mod bedrock_model;
 pub mod bedrock_pathtracer;
 pub mod bedrock_renderer;

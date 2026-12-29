@@ -14,7 +14,6 @@ use glam::{Mat3, Quat, Vec3};
 use serde::{Deserialize, Serialize};
 
 use crate::anime_pose::smoothstep;
-use crate::anime_view::{FaceWarp, normal_matrix};
 
 /// 内置 8 个可混血风格键名（居中基准 `basic` 为隐式全 0 状态）
 pub const FACE_MIXER_STYLE_KEYS: [&str; 8] = [
@@ -686,7 +685,6 @@ pub(crate) struct FeatureMorphCoverage {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ParametricHeadDeformContext {
     pub active: bool,
-    pub face_warp: FaceWarp,
     pub head_center: Vec3,
     pub head_radius: f32,
     pub inv_head_radius: f32,
@@ -717,7 +715,6 @@ impl ParametricHeadDeformContext {
         features: &Scene3dFacialFeatures,
         use_style_fallback: bool,
         cov: FeatureMorphCoverage,
-        face_warp: FaceWarp,
     ) -> Self {
         let style_weights = face_mixer.effective_weights();
         let has_style = use_style_fallback && !face_mixer.is_neutral();
@@ -736,8 +733,7 @@ impl ParametricHeadDeformContext {
         let has_scale_xyz = (scale_xyz - Vec3::ONE).length_squared() > 1e-8;
         let r = head_radius.max(0.05);
         Self {
-            active: has_head && (has_style || has_feat || face_warp.active),
-            face_warp,
+            active: has_head && (has_style || has_feat),
             head_center,
             head_radius: r,
             inv_head_radius: 1.0 / r,
@@ -1025,9 +1021,6 @@ impl ParametricHeadDeformContext {
             }
         }
 
-        // 视角修形在五官塑形后、头部缩放和颈部转动之前，保持在同一解剖坐标系。
-        h = self.face_warp.point(h);
-
         // 8. 头部非均匀 3D 缩放（scale_xyz，供画布 3D 缩放操纵器使用）
         if self.has_scale_xyz {
             let w_head = smoothstep(-1.35, -0.78, h0.y);
@@ -1054,27 +1047,45 @@ impl ParametricHeadDeformContext {
 
     /// 对单个局部空间顶点与法线执行平滑变形与局部雅可比法线修正。
     #[inline]
-    pub(crate) fn deform_vertex(&self, local_pos: Vec3, local_normal: Vec3, outline: Vec3) -> (Vec3, Vec3, Vec3) {
+    pub(crate) fn deform_vertex(&self, local_pos: Vec3, local_normal: Vec3) -> (Vec3, Vec3) {
         if !self.active {
-            return (local_pos, local_normal, outline);
+            return (local_pos, local_normal);
         }
         let h0 = self.to_head_norm(local_pos);
         // 超出头颈影响包络的远端躯干/四肢顶点直接短路零开销
         if h0.length_squared() > 6.25 && h0.y < -1.55 {
-            return (local_pos, local_normal, outline);
+            return (local_pos, local_normal);
         }
         let h1 = self.deform_head_norm(h0);
         if (h1 - h0).length_squared() <= 1e-12 && !self.has_direction && !self.has_scale_xyz {
-            return (local_pos, local_normal, outline);
+            return (local_pos, local_normal);
         }
 
         let new_pos = self.from_head_norm(h1);
 
-        let basis = Mat3::from_cols(self.head_right, self.head_up, self.head_forward);
-        let nm = basis * normal_matrix(h0, h1, |p| self.deform_head_norm(p)) * basis.transpose();
-        (new_pos,
-         (nm * local_normal).try_normalize().unwrap_or(local_normal),
-         (nm * outline).try_normalize().unwrap_or(outline))
+        // 通过三向微小有限差分计算局部雅可比矩阵 J，并用 inv(J)^T 更新法线
+        let eps = 0.012f32;
+        let dx = (self.deform_head_norm(h0 + Vec3::new(eps, 0.0, 0.0)) - h1) / eps;
+        let dy = (self.deform_head_norm(h0 + Vec3::new(0.0, eps, 0.0)) - h1) / eps;
+        let dz = (self.deform_head_norm(h0 + Vec3::new(0.0, 0.0, eps)) - h1) / eps;
+        let jac = Mat3::from_cols(dx, dy, dz);
+        let det = jac.determinant();
+        let new_normal = if det.abs() > 1e-4 {
+            let n_head = Vec3::new(
+                local_normal.dot(self.head_right),
+                local_normal.dot(self.head_up),
+                local_normal.dot(self.head_forward),
+            );
+            let n_head_new = (jac.inverse().transpose() * n_head).normalize_or_zero();
+            let reconstructed = self.head_right * n_head_new.x
+                + self.head_up * n_head_new.y
+                + self.head_forward * n_head_new.z;
+            reconstructed.try_normalize().unwrap_or(local_normal)
+        } else {
+            local_normal
+        };
+
+        (new_pos, new_normal)
     }
 }
 

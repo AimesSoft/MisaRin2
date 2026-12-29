@@ -27,20 +27,19 @@ use rayon::prelude::*;
 use crate::anime_pose::{
     AnimeLightingPreset, AnimePoseRenderParams, DecodedTexture, DualQuat, MorphTargetData,
     ResolvedAnimeLighting, blend_dual_quats, build_procedural_face_sdf,
+    evaluate_anime_feature_weights, evaluate_classic_rbf_weights, evaluate_grid_6x7_weights,
     is_rigid_mat4, resolve_anime_lighting, sample_face_sdf, smoothstep,
 };
-use crate::anime_view::FaceWarp;
 use crate::scene3d_morph::{
-    Scene3dHeadDirection,
     ParametricHeadDeformContext, Scene3dFaceMixer, Scene3dFacialFeatures,
     collect_face_and_feature_morph_weights, is_supported_scene3d_morph_name,
 };
 use crate::scene3d_shadow::Scene3dShadowMap;
 use crate::stylized_shading::{
     DEFAULT_LINE_THRESHOLD_DEG, DEFAULT_LINE_TOON_STEPS, DEFAULT_LINE_WIDTH,
-    DEFAULT_NOTAN_THRESHOLD, STYLIZED_PAPER_SRGB, StylizedLineSample, StylizedShadingParams,
-    downsample_rgba_2x2_premul, eval_lineart_toon_shade_srgb, eval_notan_srgb,
-    resolve_lineart_buffer,
+    DEFAULT_NOTAN_THRESHOLD, LineBand, LineFilter, STYLIZED_PAPER_SRGB, StylizedLineSample,
+    StylizedShadingParams, downsample_rgba_2x2_premul, eval_lineart_toon_shade_srgb,
+    eval_notan_srgb,
 };
 
 // ============================================================================
@@ -179,6 +178,14 @@ pub(crate) fn is_stylized_mode(mode: Scene3dShadingMode) -> bool {
 pub(crate) fn needs_stylized_shadow_map(params: &Scene3dRenderParams) -> bool {
     params.shading_mode == Scene3dShadingMode::Notan
         || (params.shading_mode == Scene3dShadingMode::LineArt && params.line_shade)
+}
+
+#[inline]
+pub(crate) fn needs_material_shadow_map(params: &Scene3dRenderParams, key_enabled: bool) -> bool {
+    !is_stylized_mode(params.shading_mode)
+        && params.cast_shadows
+        && params.show_shading
+        && key_enabled
 }
 
 #[inline]
@@ -373,23 +380,6 @@ impl Default for Scene3dHeadInfo {
             up: Vec3::Y,
             face_guide_norm_ys: [-0.0377, -0.2471, -0.4649, -0.6718],
         }
-    }
-}
-
-impl Scene3dHeadInfo {
-    /// 与五官变形共用颈部枢轴，转头后重新定位头心、视角和打光基准。
-    fn turned(mut self, direction: Scene3dHeadDirection) -> Self {
-        if self.has_head && !direction.is_neutral() {
-            let basis = Mat3::from_cols(self.right, self.up, self.forward);
-            let pivot = Scene3dHeadDirection::NECK_PIVOT_NORM;
-            let q = direction.rotation_quat();
-            self.center += basis * (pivot - q * pivot) * self.radius;
-            let rotated = basis * Mat3::from_quat(q);
-            self.right = rotated.x_axis;
-            self.up = rotated.y_axis;
-            self.forward = rotated.z_axis;
-        }
-        self
     }
 }
 
@@ -974,7 +964,6 @@ impl Scene3dAsset {
             morphs: HashMap<String, MorphTargetData>,
         }
 
-        let has_named_head = parsed_meshes.iter().flatten().any(|p| p.is_head);
         let mut world_prims: Vec<WorldPrimitive> = Vec::new();
         let mut bbox_min = Vec3::splat(f32::INFINITY);
         let mut bbox_max = Vec3::splat(f32::NEG_INFINITY);
@@ -1130,10 +1119,9 @@ impl Scene3dAsset {
                 }
 
                 world_prims.push(WorldPrimitive {
-                    // 蒙皮全身模型的所有材质都可能带同名视角键（躯干增量近零）。
-                    // 有显式头部材质时，不能因此将四肢也当成头部。
-                    is_head: raw.is_head || (!raw.morphs.is_empty()
-                        && !has_named_head),
+                    is_head: raw.is_head
+                        || ((has_view_morphs || has_style_morphs || has_feature_morphs)
+                            && !raw.morphs.is_empty()),
                     texture_index: raw.texture_index,
                     base_color_factor: raw.base_color_factor,
                     double_sided: raw.double_sided,
@@ -1223,10 +1211,7 @@ impl Scene3dAsset {
                     .head_local_offset_gltf
                     .map(Vec3::from_array)
                     .unwrap_or(Vec3::ZERO);
-                // 少女独立人头以头心为原点导出。包含颈部的包围盒中心低了约 29 mm。
-                let c = if use_grid_6x7 && meta.head_local_offset_gltf == Some([0.; 3]) {
-                    Vec3::ZERO
-                } else if local_off.length_squared() > 1e-6 && max_dim < 0.6 {
+                let c = if local_off.length_squared() > 1e-6 && max_dim < 0.6 {
                     normalize_center + local_off * 0.15
                 } else {
                     normalize_center
@@ -2513,26 +2498,81 @@ pub(crate) fn transform_asset_primitives_into(
     } else {
         linear_mat
     };
-    let head = if apply_face_deform {
-        asset.head_info.turned(params.facial_features.direction)
+    let node_scale_approx = uniform_scale_fast.unwrap_or_else(|| {
+        let sx = linear_mat.x_axis.length();
+        let sy = linear_mat.y_axis.length();
+        let sz = linear_mat.z_axis.length();
+        ((sx + sy + sz) / 3.0).max(0.05)
+    });
+
+    let head_center_world = if let Some(s) = uniform_scale_fast {
+        asset.head_info.center * s
     } else {
-        asset.head_info
+        node_world_mat.transform_point3(asset.head_info.center)
     };
-    let to_head = Mat3::from_cols(head.right, head.up, head.forward).transpose()
-        * head.radius.max(0.05).recip();
-    let eff_morph_strength = if apply_face_deform && asset.has_view_morphs && params.view_morph_enabled {
+    let head_radius_world = (asset.head_info.radius * node_scale_approx).max(0.05);
+    let inv_head_radius = 1.0 / head_radius_world;
+    let head_forward = if uniform_scale_fast.is_some() {
+        asset.head_info.forward.normalize_or_zero()
+    } else {
+        (normal_mat * asset.head_info.forward).normalize_or_zero()
+    };
+    let head_right = if uniform_scale_fast.is_some() {
+        asset.head_info.right.normalize_or_zero()
+    } else {
+        (normal_mat * asset.head_info.right).normalize_or_zero()
+    };
+    let head_up = if uniform_scale_fast.is_some() {
+        asset.head_info.up.normalize_or_zero()
+    } else {
+        (normal_mat * asset.head_info.up).normalize_or_zero()
+    };
+
+    let cam_in_head = {
+        let d = cam.cam_pos - head_center_world;
+        Vec3::new(d.dot(head_right), d.dot(head_up), d.dot(head_forward))
+    };
+    let (head_yaw_deg, head_pitch_deg) = if cam_in_head.length_squared() > 1e-8 {
+        let d = cam_in_head.normalize();
+        let yaw = d.x.atan2(d.z).to_degrees();
+        let horiz = d.x.hypot(d.z);
+        let pitch = (-d.y).atan2(horiz).to_degrees();
+        (yaw, pitch)
+    } else {
+        (0.0, 0.0)
+    };
+
+    let eff_morph_strength = if asset.has_view_morphs && params.view_morph_enabled {
         params.view_morph_strength.clamp(0.0, 1.5)
     } else {
         0.0
     };
     let mut morph_weights: HashMap<String, f32> = HashMap::new();
-    let face_warp = if eff_morph_strength > 0. && linear_det.abs() > 1e-8 {
-        let camera_local = node_world_mat.inverse().transform_point3(cam.cam_pos);
-        FaceWarp::build(to_head * (camera_local - head.center), head.face_guide_norm_ys,
-            eff_morph_strength, asset.use_grid_6x7, &mut morph_weights)
-    } else {
-        FaceWarp::default()
-    };
+    if eff_morph_strength > 1e-4 {
+        if asset.use_grid_6x7 {
+            evaluate_grid_6x7_weights(
+                head_yaw_deg,
+                head_pitch_deg,
+                eff_morph_strength,
+                &mut morph_weights,
+            );
+        } else {
+            evaluate_classic_rbf_weights(
+                head_yaw_deg,
+                head_pitch_deg,
+                32.0,
+                eff_morph_strength,
+                &mut morph_weights,
+            );
+            evaluate_anime_feature_weights(
+                head_yaw_deg,
+                eff_morph_strength,
+                0.25,
+                0.85,
+                &mut morph_weights,
+            );
+        }
+    }
 
     // 2. 收集 Face Mixer (`style_*`) 与五官 (`feat_*`) Morph 权重 + 参数化变形上下文（全默认零值 fast-path 零开销）
     let (use_style_fallback, feat_cov) = if apply_face_deform
@@ -2559,13 +2599,12 @@ pub(crate) fn transform_asset_primitives_into(
         &params.facial_features,
         use_style_fallback,
         feat_cov,
-        face_warp,
     );
 
     let has_head = asset.head_info.has_head;
     let is_gouraud = params.show_shading && params.shading_mode == Scene3dShadingMode::Gouraud;
     let track_world_bbox = needs_stylized_shadow_map(params)
-        || (params.cast_shadows && params.show_shading && dual_lights.key_enabled);
+        || needs_material_shadow_map(params, dual_lights.key_enabled);
 
     let mut min_sx = f32::INFINITY;
     let mut min_sy = f32::INFINITY;
@@ -2613,10 +2652,27 @@ pub(crate) fn transform_asset_primitives_into(
                 lp += md.positions[i] * wt;
                 ln += md.normals[i] * wt;
             }
-            let mut sn_local = prim.smooth_normals[i] + (ln - prim.normals[i]);
             ln = ln.normalize_or_zero();
+
+            // 参数化风格兜底 + 7 部位五官精细变形 + 独立头颈转向（默认零值时跳过零开销）
+            let mut sn_local = prim.smooth_normals[i];
             if prim_deform_active {
-                (lp, ln, sn_local) = deform_ctx.deform_vertex(lp, ln, sn_local);
+                let (dlp, dln) = deform_ctx.deform_vertex(lp, ln);
+                if deform_ctx.has_direction {
+                    // 描边平滑法线同步施加头部转向，避免转头时轮廓方向漂移
+                    let h0 = (lp - asset.head_info.center) / asset.head_info.radius.max(0.05);
+                    let rot_w = smoothstep(-1.38, -0.68, h0.y);
+                    if rot_w > 1e-4 {
+                        let q = if rot_w >= 0.9999 {
+                            deform_ctx.dir_quat
+                        } else {
+                            Quat::IDENTITY.slerp(deform_ctx.dir_quat, rot_w)
+                        };
+                        sn_local = q.mul_vec3(sn_local).normalize_or_zero();
+                    }
+                }
+                lp = dlp;
+                ln = dln;
             }
 
             let (wp, wn) = if let Some(s) = uniform_scale_fast {
@@ -2628,7 +2684,11 @@ pub(crate) fn transform_asset_primitives_into(
                 )
             };
 
-            let head_norm_pos = to_head * (lp - head.center);
+            let head_local = {
+                let d = wp - head_center_world;
+                Vec3::new(d.dot(head_right), d.dot(head_up), d.dot(head_forward))
+            };
+            let head_norm_pos = head_local * inv_head_radius;
             let head_mask = if !has_head {
                 0.0
             } else if prim_is_head {
@@ -2981,11 +3041,15 @@ pub(crate) fn finalize_prepared_frame(
 ) -> PreparedScene3dFrame {
     let wf = cw as f32;
     let hf = ch as f32;
-    let head_info = head_info.turned(params.facial_features.direction);
     let head_center_world = head_world_mat.transform_point3(head_info.center);
     let head_rot = Mat3::from_mat4(head_world_mat);
-    let head_forward = (head_rot * head_info.forward).normalize_or_zero();
-    let head_right = (head_rot * head_info.right).normalize_or_zero();
+    let dir_q = if !params.facial_features.direction.is_neutral() {
+        params.facial_features.direction.rotation_quat()
+    } else {
+        Quat::IDENTITY
+    };
+    let head_forward = (head_rot * (dir_q * head_info.forward)).normalize_or_zero();
+    let head_right = (head_rot * (dir_q * head_info.right)).normalize_or_zero();
 
     let head_fwd_xz = Vec3::new(head_forward.x, 0.0, head_forward.z + 1e-4).normalize_or_zero();
     let head_right_xz = Vec3::new(head_right.x + 1e-4, 0.0, head_right.z).normalize_or_zero();
@@ -3139,7 +3203,7 @@ fn prepare_scene3d_frame(
             map_size,
             tri_iter,
         )
-    } else if params.cast_shadows && params.show_shading && dual_lights.key_enabled {
+    } else if needs_material_shadow_map(params, dual_lights.key_enabled) {
         let tri_iter = draw_prims.iter().flat_map(|pdata| {
             let indices = &asset.primitives[pdata.prim_index].indices;
             let vs = &pdata.verts;
@@ -3259,11 +3323,7 @@ where
             let v0 = &vs[i0 as usize];
             let v1 = &vs[i1 as usize];
             let v2 = &vs[i2 as usize];
-            // 近裁剪同样约束背面描边，避免镜头背后顶点发生反投影。
-            if v0.view_pos.z >= -0.02 || v1.view_pos.z >= -0.02 || v2.view_pos.z >= -0.02 {
-                continue;
-            }
-            {
+            if v0.view_pos.z < -0.02 && v1.view_pos.z < -0.02 && v2.view_pos.z < -0.02 {
                 let sx0 = v0.screen_xy.x * scale_f;
                 let sy0 = v0.screen_xy.y * scale_f;
                 let sx1 = v1.screen_xy.x * scale_f;
@@ -4345,11 +4405,27 @@ pub(crate) fn render_stylized_lineart_into_canvas<'a, FA>(
 
     let want_guide = params.guide_mode != Scene3dGuideMode::Off && prepared.guide_opacity > 1e-4;
     let use_shade = params.line_shade;
-    let toon_steps = params.toon_steps;
+    // 轮廓解析保持整幅画布的投影坐标，只为可见区域及滤镜边缘分配采样点。
+    let focal_y = 1.0 / (prepared.cam.fov_rad * 0.5).tan().max(1e-4);
+    let filter = LineFilter::new(
+        ss_w,
+        ss_h,
+        ss_scale as f32,
+        focal_y,
+        params.stylized_params(),
+        true,
+    );
+    let margin = filter.border as u32;
+    let x0 = sbx.saturating_sub(margin);
+    let y0 = sby.saturating_sub(margin);
+    let stride = ((sbx + sbw + margin).min(ss_w) - x0) as usize;
+    let rows = ((sby + sbh + margin).min(ss_h) - y0) as usize;
+    let local_x = (sbx - x0) as usize;
+    let local_y = (sby - y0) as usize;
     let view_rot = Mat3::from_mat4(prepared.cam.view);
     let dual = &prepared.dual_lights;
 
-    let mut samples = vec![StylizedLineSample::default(); (ss_w as usize) * (ss_h as usize)];
+    let mut samples = vec![StylizedLineSample::default(); stride * rows];
     let mut ss_guide_rgba = if want_guide {
         vec![0u8; (sbw as usize) * (sbh as usize) * 4]
     } else {
@@ -4358,10 +4434,8 @@ pub(crate) fn render_stylized_lineart_into_canvas<'a, FA>(
 
     let band_h = SCENE3D_BAND_H;
     let num_bands = (sbh + band_h - 1) / band_h;
-    let ss_w_usize = ss_w as usize;
-    let sbx_usize = sbx as usize;
     let sbw_usize = sbw as usize;
-    let sample_band_len = (band_h as usize) * ss_w_usize;
+    let sample_band_len = (band_h as usize) * stride;
     let guide_band_len = (band_h as usize) * sbw_usize * 4;
 
     let fill_band = |band_idx: u32,
@@ -4377,8 +4451,8 @@ pub(crate) fn render_stylized_lineart_into_canvas<'a, FA>(
             let rows_in_band = band_pixels / sbw_usize;
             for r in 0..rows_in_band {
                 let local_row = r * sbw_usize;
-                let dst_row = &mut band_samples
-                    [r * ss_w_usize + sbx_usize..r * ss_w_usize + sbx_usize + sbw_usize];
+                let dst_row =
+                    &mut band_samples[r * stride + local_x..r * stride + local_x + sbw_usize];
                 for lx in 0..sbw_usize {
                     let di = local_row + lx;
                     let tid = scratch.tri_id[di];
@@ -4448,7 +4522,7 @@ pub(crate) fn render_stylized_lineart_into_canvas<'a, FA>(
                         } else {
                             1.0
                         };
-                        eval_lineart_toon_shade_srgb(ndl, vis, [1.0, 1.0, 1.0], toon_steps)
+                        filter.surface_shade(ndl, vis)
                     } else {
                         [1.0, 1.0, 1.0]
                     };
@@ -4478,8 +4552,7 @@ pub(crate) fn render_stylized_lineart_into_canvas<'a, FA>(
         });
     };
 
-    let sample_rows =
-        &mut samples[(sby as usize * ss_w_usize)..((sby + sbh) as usize * ss_w_usize)];
+    let sample_rows = &mut samples[local_y * stride..(local_y + sbh as usize) * stride];
     #[cfg(not(target_family = "wasm"))]
     {
         if want_guide {
@@ -4515,16 +4588,17 @@ pub(crate) fn render_stylized_lineart_into_canvas<'a, FA>(
     }
     let _ = num_bands;
 
-    let focal_y = 1.0 / (prepared.cam.fov_rad * 0.5).tan().max(1e-4);
-    let resolved_rgba = resolve_lineart_buffer(
-        &samples,
-        ss_w,
-        ss_h,
-        cw,
-        ch,
-        focal_y,
-        params.stylized_params(),
-        true,
+    let image = LineBand {
+        samples: &samples,
+        x: x0 as usize,
+        y: y0 as usize,
+        width: stride,
+        height: rows,
+    };
+    let resolved_rgba = filter.resolve(
+        &image,
+        (local_x, local_y, bw as usize, bh as usize),
+        ss_scale as usize,
     );
 
     let guide_out_rgba = if want_guide {
@@ -4547,8 +4621,7 @@ pub(crate) fn render_stylized_lineart_into_canvas<'a, FA>(
         let out_row = &mut out_canvas_argb
             [py * cw_usize + bx as usize..py * cw_usize + bx as usize + bw_usize];
         for lx in 0..bw_usize {
-            let px = bx as usize + lx;
-            let si = (py * cw_usize + px) * 4;
+            let si = (ly * bw_usize + lx) * 4;
             let mut a = resolved_rgba[si + 3];
             if scale_alpha && a > 0 {
                 a = ((a as f32) * opacity + 0.5).clamp(0.0, 255.0) as u8;
@@ -7991,6 +8064,24 @@ mod tests {
             "multi-node scene graph LineArt should draw contours + part seam, got {graph_ink}"
         );
         assert_eq!(graph_out.canvas_argb[0] >> 24, 0);
+    }
+
+    #[test]
+    fn pure_lineart_skips_material_shadow_even_if_cast_shadows_is_enabled() {
+        let sphere = build_test_uv_sphere_asset(0.55, 16, 24);
+        let mut params = Scene3dRenderParams {
+            shading_mode: Scene3dShadingMode::LineArt,
+            show_shading: true,
+            cast_shadows: true,
+            line_shade: false,
+            ..Default::default()
+        };
+        let prepare = |p: &Scene3dRenderParams| prepare_scene3d_frame(&sphere, p, 193, 171, false);
+        assert!(prepare(&params).shadow_map.is_none());
+        params.line_shade = true;
+        assert!(prepare(&params).shadow_map.is_some());
+        params.shading_mode = Scene3dShadingMode::Cel;
+        assert!(prepare(&params).shadow_map.is_some());
     }
 
     #[test]

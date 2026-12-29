@@ -18,11 +18,11 @@ use crate::scene3d::{
     TransformedSurfaceCache, VIS_MISS, VIS_OUTLINE, build_binned_triangles_with,
     clear_bbox_difference, compute_camera_matrices, effective_outline_argb, evaluate_surface_pixel,
     finalize_prepared_frame, is_stylized_mode, material_opacity_alpha_u32,
-    needs_stylized_shadow_map, rasterize_band_visibility, render_scene3d_frame,
-    render_scene3d_frame_interactive_into, render_stylized_lineart_into_canvas,
-    render_stylized_notan_2x_into_canvas, resolve_scene3d_dual_lights, sample_argb_bilinear_premul,
-    shade_gbuffer_pixel, shade_surface_components, should_use_stylized_ssaa,
-    transform_asset_primitives_into,
+    needs_material_shadow_map, needs_stylized_shadow_map, rasterize_band_visibility,
+    render_scene3d_frame, render_scene3d_frame_interactive_into,
+    render_stylized_lineart_into_canvas, render_stylized_notan_2x_into_canvas,
+    resolve_scene3d_dual_lights, sample_argb_bilinear_premul, shade_gbuffer_pixel,
+    shade_surface_components, should_use_stylized_ssaa, transform_asset_primitives_into,
 };
 use crate::scene3d_morph::Scene3dHeadDirection;
 use crate::scene3d_shadow::Scene3dShadowMap;
@@ -487,7 +487,7 @@ fn prepare_scene3d_graph_frame(
             map_size,
             tri_iter,
         )
-    } else if params.cast_shadows && params.show_shading && dual_lights.key_enabled {
+    } else if needs_material_shadow_map(params, dual_lights.key_enabled) {
         let tri_iter = draw_prims.iter().flat_map(|pdata| {
             let asset = nodes[pdata.node_index as usize].asset;
             let indices = &asset.primitives[pdata.prim_index].indices;

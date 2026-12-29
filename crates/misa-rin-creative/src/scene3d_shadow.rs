@@ -1,6 +1,8 @@
 //! 3D 局部正交 Shadow Map 自阴影引擎（512×512，紧凑世界包围盒 + 法线偏移 + 2×2 PCF 柔边）。
 
 use glam::{Mat4, Vec3, Vec4};
+#[cfg(not(target_family = "wasm"))]
+use rayon::prelude::*;
 
 pub(crate) const SHADOW_MAP_SIZE: u32 = 512;
 
@@ -95,6 +97,21 @@ impl Scene3dShadowMap {
 
         let mut depths = vec![1.0f32; (size * size) as usize];
 
+        // 分条带并行写入深度。投影和三角形排序每帧只做一次，各行仍然从同一
+        // 个 min_x 开始累加重心坐标，保证窄投影和掠射角的深度结果不变。
+        const ROWS: usize = 32;
+        struct Projected {
+            x: [f32; 3],
+            y: [f32; 3],
+            z: [f32; 3],
+            inv_area: f32,
+            min_x: i32,
+            max_x: i32,
+            min_y: i32,
+            max_y: i32,
+        }
+        let mut projected = Vec::with_capacity(tri_iter.size_hint().0);
+        let mut bins = vec![Vec::new(); (size as usize).div_ceil(ROWS)];
         for (p0, p1, p2) in tri_iter {
             let c0 = light_vp * Vec4::new(p0.x, p0.y, p0.z, 1.0);
             let c1 = light_vp * Vec4::new(p1.x, p1.y, p1.z, 1.0);
@@ -125,39 +142,78 @@ impl Scene3dShadowMap {
                 continue;
             }
 
-            let inv_area = 1.0 / area;
-            let dw0_dx = (sy1 - sy2) * inv_area;
-            let dw1_dx = (sy2 - sy0) * inv_area;
-            let fx_start = min_x as f32 + 0.5;
-
-            for py in min_y..=max_y {
-                let fy = py as f32 + 0.5;
-                let row = (py as usize) * (size as usize);
-                let mut w0 =
-                    ((sx1 - fx_start) * (sy2 - fy) - (sx2 - fx_start) * (sy1 - fy)) * inv_area;
-                let mut w1 =
-                    ((sx2 - fx_start) * (sy0 - fy) - (sx0 - fx_start) * (sy2 - fy)) * inv_area;
-                let mut entered = false;
-
-                for px in min_x..=max_x {
-                    let w2 = 1.0 - w0 - w1;
-                    if w0 >= -1e-4 && w1 >= -1e-4 && w2 >= -1e-4 {
-                        entered = true;
-                        let z = w0 * d0 + w1 * d1 + w2 * d2;
-                        if (0.0..=1.0).contains(&z) {
-                            let idx = row + px as usize;
-                            if z < depths[idx] {
-                                depths[idx] = z;
-                            }
-                        }
-                    } else if entered {
-                        break;
-                    }
-                    w0 += dw0_dx;
-                    w1 += dw1_dx;
-                }
+            let id = projected.len();
+            projected.push(Projected {
+                x: [sx0, sx1, sx2],
+                y: [sy0, sy1, sy2],
+                z: [d0, d1, d2],
+                inv_area: 1. / area,
+                min_x,
+                max_x,
+                min_y,
+                max_y,
+            });
+            for bin in &mut bins[min_y as usize / ROWS..=max_y as usize / ROWS] {
+                bin.push(id);
             }
         }
+        let draw = |(band, depths): (usize, &mut [f32])| {
+            let start = (band * ROWS) as i32;
+            for &id in &bins[band] {
+                let Projected {
+                    x: [sx0, sx1, sx2],
+                    y: [sy0, sy1, sy2],
+                    z: [d0, d1, d2],
+                    inv_area,
+                    min_x,
+                    max_x,
+                    min_y,
+                    max_y,
+                } = projected[id];
+
+                let dw0_dx = (sy1 - sy2) * inv_area;
+                let dw1_dx = (sy2 - sy0) * inv_area;
+                let fx_start = min_x as f32 + 0.5;
+
+                for py in min_y.max(start)..=max_y.min(start + ROWS as i32 - 1) {
+                    let fy = py as f32 + 0.5;
+                    let row = ((py - start) as usize) * (size as usize);
+                    let mut w0 =
+                        ((sx1 - fx_start) * (sy2 - fy) - (sx2 - fx_start) * (sy1 - fy)) * inv_area;
+                    let mut w1 =
+                        ((sx2 - fx_start) * (sy0 - fy) - (sx0 - fx_start) * (sy2 - fy)) * inv_area;
+                    let mut entered = false;
+
+                    for px in min_x..=max_x {
+                        let w2 = 1.0 - w0 - w1;
+                        if w0 >= -1e-4 && w1 >= -1e-4 && w2 >= -1e-4 {
+                            entered = true;
+                            let z = w0 * d0 + w1 * d1 + w2 * d2;
+                            if (0.0..=1.0).contains(&z) {
+                                let idx = row + px as usize;
+                                if z < depths[idx] {
+                                    depths[idx] = z;
+                                }
+                            }
+                        } else if entered {
+                            break;
+                        }
+                        w0 += dw0_dx;
+                        w1 += dw1_dx;
+                    }
+                }
+            }
+        };
+        #[cfg(not(target_family = "wasm"))]
+        depths
+            .par_chunks_mut(size as usize * ROWS)
+            .enumerate()
+            .for_each(draw);
+        #[cfg(target_family = "wasm")]
+        depths
+            .chunks_mut(size as usize * ROWS)
+            .enumerate()
+            .for_each(draw);
 
         Some(Self {
             size,
@@ -245,47 +301,109 @@ impl Scene3dShadowMap {
         let fy_center = v * sf - 0.5;
         let step = radius_texels.clamp(0.5, 2.5);
 
-        let compare_bilinear = |px: f32, py: f32| -> f32 {
-            let x0 = (px.floor() as i32).clamp(0, s_max);
-            let y0 = (py.floor() as i32).clamp(0, s_max);
-            let x1 = (x0 + 1).min(s_max);
-            let y1 = (y0 + 1).min(s_max);
-            let tx = (px - x0 as f32).clamp(0.0, 1.0);
-            let ty = (py - y0 as f32).clamp(0.0, 1.0);
-            let c00 = if z_cmp <= self.depths[y0 as usize * stride + x0 as usize] {
-                1.0
-            } else {
-                0.0
-            };
-            let c10 = if z_cmp <= self.depths[y0 as usize * stride + x1 as usize] {
-                1.0
-            } else {
-                0.0
-            };
-            let c01 = if z_cmp <= self.depths[y1 as usize * stride + x0 as usize] {
-                1.0
-            } else {
-                0.0
-            };
-            let c11 = if z_cmp <= self.depths[y1 as usize * stride + x1 as usize] {
-                1.0
-            } else {
-                0.0
-            };
-            let top = c00 * (1.0 - tx) + c10 * tx;
-            let bot = c01 * (1.0 - tx) + c11 * tx;
-            top * (1.0 - ty) + bot * ty
-        };
+        // 常用半径下 9 个双线性采样都在 5×5 内。整块同明暗时，归一化
+        // 权重的结果必为 0 或 1，只有半影、贴图边界及大半径需要完整插值。
+        let x = (fx_center - step) as usize;
+        let y = (fy_center - step) as usize;
+        if step <= 1.25 && x + 5 <= stride && y + 5 <= stride {
+            let mut lo = Vec4::ONE;
+            let mut hi = Vec4::ZERO;
+            for row in y..y + 5 {
+                let i = row * stride + x;
+                let span = &self.depths[i..i + 5];
+                let a = Vec4::from_slice(span);
+                let b = Vec4::from_slice(&span[1..]);
+                lo = lo.min(a.min(b));
+                hi = hi.max(a.max(b));
+            }
+            if z_cmp <= lo.min_element() {
+                return 1.0;
+            }
+            if z_cmp > hi.max_element() {
+                return 0.0;
+            }
+        }
 
+        // 3×3 双线性采样只需要三组 X 和三组 Y。保留原来的采样点、比较
+        // 顺序及运算顺序，避免明暗阈值附近的像素随优化改变色阶。
+        let axis = |center: f32| {
+            [center - step, center, center + step].map(|pos| {
+                let a = (pos.floor() as i32).clamp(0, s_max);
+                let b = (a + 1).min(s_max);
+                (a as usize, b as usize, (pos - a as f32).clamp(0.0, 1.0))
+            })
+        };
+        let xs = axis(fx_center);
+        let ys = axis(fy_center);
         const W: [f32; 3] = [0.25, 0.5, 0.25];
-        let mut acc = 0.0f32;
-        for (iy, &wy) in W.iter().enumerate() {
-            let oy = (iy as f32 - 1.0) * step;
-            for (ix, &wx) in W.iter().enumerate() {
-                let ox = (ix as f32 - 1.0) * step;
-                acc += (wx * wy) * compare_bilinear(fx_center + ox, fy_center + oy);
+        let mut acc = 0.0;
+        for ((y0, y1, ty), wy) in ys.into_iter().zip(W) {
+            let top = &self.depths[y0 * stride..][..stride];
+            let bot = &self.depths[y1 * stride..][..stride];
+            for ((x0, x1, tx), wx) in xs.into_iter().zip(W) {
+                let cmp = |v: f32| if z_cmp <= v { 1.0f32 } else { 0.0 };
+                let a = cmp(top[x0]) * (1. - tx) + cmp(top[x1]) * tx;
+                let b = cmp(bot[x0]) * (1. - tx) + cmp(bot[x1]) * tx;
+                acc += (wx * wy) * (a * (1. - ty) + b * ty);
             }
         }
         acc
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bilinear_visibility_matches_nine_independent_comparisons() {
+        let map = Scene3dShadowMap {
+            size: 16,
+            light_vp: Mat4::IDENTITY,
+            texel_world_size: 0.0,
+            depths: (0..256)
+                .map(|i| {
+                    if i % 16 < 8 {
+                        0.3
+                    } else {
+                        0.6 + (i / 16) as f32 * 0.015
+                    }
+                })
+                .collect(),
+        };
+        // 独立按原 9 个位置计算，覆盖全明、全暗、半影、边缘钳位和大半径。
+        for radius in [0.5, 1.0, 1.25, 2.5] {
+            for y in [0.0, 2.125, 8.625, 12.25, 16.0] {
+                for x in [0.0, 0.125, 3.75, 7.49, 8.0, 10.05, 14.75, 16.0] {
+                    for z in [0.25, 0.5, 0.72, 0.92] {
+                        let p = Vec3::new(x / 8.0 - 1.0, 1.0 - y / 8.0, z);
+                        let actual =
+                            map.sample_visibility_pcf_bilinear(p, Vec3::Z, Vec3::Z, radius);
+                        let axis = |at: f32| {
+                            let a = (at.floor() as i32).clamp(0, 15) as usize;
+                            (a, (a + 1).min(15), (at - a as f32).clamp(0., 1.))
+                        };
+                        let lit = |x: usize, y: usize| {
+                            if z - 0.0014 <= map.depths[y * 16 + x] {
+                                1.0f32
+                            } else {
+                                0.0
+                            }
+                        };
+                        let mut expected = 0.;
+                        let offsets = [(-radius, 0.25), (0., 0.5), (radius, 0.25)];
+                        for (dy, wy) in offsets {
+                            for (dx, wx) in offsets {
+                                let (x0, x1, tx) = axis((p.x * 0.5 + 0.5) * 16. - 0.5 + dx);
+                                let (y0, y1, ty) = axis((0.5 - p.y * 0.5) * 16. - 0.5 + dy);
+                                let line = |r| lit(x0, r) * (1. - tx) + lit(x1, r) * tx;
+                                expected += wy * wx * (line(y0) * (1. - ty) + line(y1) * ty);
+                            }
+                        }
+                        assert_eq!(actual, expected);
+                    }
+                }
+            }
+        }
     }
 }

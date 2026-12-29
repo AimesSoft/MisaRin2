@@ -222,12 +222,18 @@ fn check_virtual_drag(engine: &mut MisaRinEngine, liquify: bool) {
 #[test]
 fn virtual_spray_matches_live_frame_in_both_modes() {
     let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    for mode in [SprayMode::Smudge, SprayMode::Splatter] {
+    for tool in [CanvasTool::Spray, CanvasTool::Scatter] {
         let (mut engine, dir) = make_engine("live-spray", 160, 160);
-        engine.select_tool(CanvasTool::Spray).unwrap();
-        engine
-            .set_spray_params(48.0, StrokeSliderRange::Medium, mode)
-            .unwrap();
+        engine.select_tool(tool.clone()).unwrap();
+        if tool == CanvasTool::Spray {
+            engine
+                .set_spray_params(48.0, StrokeSliderRange::Medium, SprayMode::Smudge)
+                .unwrap();
+        } else {
+            engine
+                .set_scatter_params(48.0, StrokeSliderRange::Medium)
+                .unwrap();
+        }
         check_virtual_drag(&mut engine, false);
         let _ = fs::remove_dir_all(dir);
     }
@@ -237,11 +243,11 @@ fn virtual_spray_matches_live_frame_in_both_modes() {
 fn virtual_splatter_keeps_spraying_at_the_current_pointer() {
     let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let (mut engine, dir) = make_engine("live-particles", 240, 160);
-    engine.select_tool(CanvasTool::Spray).unwrap();
+    engine.select_tool(CanvasTool::Scatter).unwrap();
     engine.set_simulate_pressure(true).unwrap();
     engine.set_primary_color_hex("#00ff00".into()).unwrap();
     engine
-        .set_spray_params(32.0, StrokeSliderRange::Medium, SprayMode::Splatter)
+        .set_scatter_params(32.0, StrokeSliderRange::Medium)
         .unwrap();
     fill_half_red_half_blue(&engine, &engine.state().selected_layer_id);
     let before = read_frame(&engine, &[]);
@@ -366,10 +372,11 @@ fn spray_soft_and_splatter_respond_to_stylus_and_virtual_pressure() {
         "high pressure soft spray should cover larger radius: low={low_cnt}, high={high_cnt}"
     );
 
-    // 2. Splatter mode
+    // 2. Scatter tool
     engine.clear_layer(lid.clone()).unwrap();
+    engine.select_tool(CanvasTool::Scatter).unwrap();
     engine
-        .set_spray_params(100.0, StrokeSliderRange::Medium, SprayMode::Splatter)
+        .set_scatter_params(100.0, StrokeSliderRange::Medium)
         .unwrap();
     dispatch_stroke(
         DEVICE_STYLUS,
@@ -399,6 +406,7 @@ fn spray_soft_and_splatter_respond_to_stylus_and_virtual_pressure() {
 
     // 3. Mouse virtual pressure works on Spray too
     engine.clear_layer(lid.clone()).unwrap();
+    engine.select_tool(CanvasTool::Spray).unwrap();
     engine
         .set_spray_params(80.0, StrokeSliderRange::Medium, SprayMode::Smudge)
         .unwrap();

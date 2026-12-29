@@ -496,6 +496,51 @@ pub struct StudioDraft {
     #[initial(50.0)]
     pub scrub_spray_size: f64,
     pub scrub_spray_size_active: bool,
+    #[initial(100.0)]
+    pub scrub_spray_flow: f64,
+    pub scrub_spray_flow_active: bool,
+    #[initial(0.0)]
+    pub scrub_spray_hardness: f64,
+    pub scrub_spray_hardness_active: bool,
+    #[initial(39.6)]
+    pub scrub_spray_tone_spacing: f64,
+    pub scrub_spray_tone_spacing_active: bool,
+    #[initial(50.0)]
+    pub scrub_spray_tone_angle: f64,
+    pub scrub_spray_tone_angle_active: bool,
+    #[initial(0.0)]
+    pub scrub_spray_tone_soft: f64,
+    pub scrub_spray_tone_soft_active: bool,
+    #[initial(50.0)]
+    pub scrub_scatter_size: f64,
+    pub scrub_scatter_size_active: bool,
+    #[initial(20.4)]
+    pub scrub_scatter_particle_sz: f64,
+    pub scrub_scatter_particle_sz_active: bool,
+    #[initial(44.4)]
+    pub scrub_scatter_density: f64,
+    pub scrub_scatter_density_active: bool,
+    #[initial(60.0)]
+    pub scrub_scatter_size_jit: f64,
+    pub scrub_scatter_size_jit_active: bool,
+    #[initial(100.0)]
+    pub scrub_scatter_rot_jit: f64,
+    pub scrub_scatter_rot_jit_active: bool,
+    #[initial(50.0)]
+    pub scrub_scatter_angle: f64,
+    pub scrub_scatter_angle_active: bool,
+    #[initial(25.0)]
+    pub scrub_scatter_op_jit: f64,
+    pub scrub_scatter_op_jit_active: bool,
+    #[initial(0.0)]
+    pub scrub_scatter_hue_jit: f64,
+    pub scrub_scatter_hue_jit_active: bool,
+    #[initial(0.0)]
+    pub scrub_scatter_light_jit: f64,
+    pub scrub_scatter_light_jit_active: bool,
+    #[initial(100.0)]
+    pub scrub_scatter_aspect: f64,
+    pub scrub_scatter_aspect_active: bool,
     #[initial(12.0)]
     pub scrub_wand_tol: f64,
     pub scrub_wand_tol_active: bool,
@@ -602,8 +647,23 @@ pub struct StudioDraft {
     #[initial(24.0)]
     pub eraser_size_input: f64,
     pub spray_size_pop_open: bool,
-    #[initial(32.0)]
+    #[initial(120.0)]
     pub spray_size_input: f64,
+    pub spray_texture_pop_open: bool,
+    pub spray_tone_spacing_pop_open: bool,
+    #[initial(12.0)]
+    pub spray_tone_spacing_input: f64,
+    pub spray_tone_angle_pop_open: bool,
+    #[initial(45.0)]
+    pub spray_tone_angle_input: f64,
+    pub scatter_size_pop_open: bool,
+    #[initial(120.0)]
+    pub scatter_size_input: f64,
+    pub scatter_texture_pop_open: bool,
+    pub scatter_particle_sz_pop_open: bool,
+    #[initial(22.0)]
+    pub scatter_particle_sz_input: f64,
+    pub scatter_detail_pop_open: bool,
     pub text_size_pop_open: bool,
     #[initial(36.0)]
     pub text_size_input: f64,

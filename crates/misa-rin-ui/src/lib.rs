@@ -29,6 +29,7 @@ pub mod pressure_lab_palette;
 pub mod reference_window;
 pub mod sai2_workspace;
 pub mod scene3d_ui;
+pub mod spray_scatter;
 pub mod state;
 pub mod timelapse_dialog;
 pub mod tool_bar;
@@ -1698,11 +1699,12 @@ pub fn app(
 
                 // 8. Tools & 3D Studios menu
                 CommandMenu(label: tr! { "zh-Hans" => "工具", "zh-Hant" => "工具", "en" => "Tools", "ja" => "ツール", "ko" => "도구" }) {
-                    CommandMenu(label: tr! { "zh-Hans" => "全部 22 种工具", "zh-Hant" => "全部 22 種工具", "en" => "All 22 Tools", "ja" => "全 22 ツール", "ko" => "전체 22개 도구" }) {
+                    CommandMenu(label: tr! { "zh-Hans" => "全部 23 种工具", "zh-Hant" => "全部 23 種工具", "en" => "All 23 Tools", "ja" => "全 23 ツール", "ko" => "전체 23개 도구" }) {
                         CommandItem(id: mb_t_v, label: tr! { "zh-Hans" => "图层移动 (V)", "zh-Hant" => "圖層移動 (V)", "en" => "Layer Adjust (V)", "ja" => "レイヤー移動 (V)", "ko" => "레이어 이동 (V)" }, checked: app.canvas_controls.active_tool == CanvasTool::LayerAdjust) => app.select_tool(CanvasTool::LayerAdjust)
                         CommandItem(id: mb_t_b, label: tr! { "zh-Hans" => "画笔 (B)", "zh-Hant" => "畫筆 (B)", "en" => "Pen (B)", "ja" => "ペン (B)", "ko" => "펜 (B)" }, checked: app.canvas_controls.active_tool == CanvasTool::Pen) => app.select_tool(CanvasTool::Pen)
                         CommandItem(id: mb_t_y, label: tr! { "zh-Hans" => "透视笔 (Y)", "zh-Hant" => "透視筆 (Y)", "en" => "Perspective Pen (Y)", "ja" => "パースペン (Y)", "ko" => "투시 펜 (Y)" }, checked: app.canvas_controls.active_tool == CanvasTool::PerspectivePen) => app.select_tool(CanvasTool::PerspectivePen)
                         CommandItem(id: mb_t_j, label: tr! { "zh-Hans" => "喷枪 (A)", "zh-Hant" => "噴槍 (A)", "en" => "Spray (A)", "ja" => "エアブラシ (A)", "ko" => "에어브러시 (A)" }, checked: app.canvas_controls.active_tool == CanvasTool::Spray) => app.select_tool(CanvasTool::Spray)
+                        CommandItem(id: mb_t_sc, label: tr! { "zh-Hans" => "散布 (Shift+A)", "zh-Hant" => "散布 (Shift+A)", "en" => "Scatter (Shift+A)", "ja" => "散布 (Shift+A)", "ko" => "분산 (Shift+A)" }, checked: app.canvas_controls.active_tool == CanvasTool::Scatter) => app.select_tool(CanvasTool::Scatter)
                         CommandItem(id: mb_t_u, label: tr! { "zh-Hans" => "涂抹 (J)", "zh-Hant" => "塗抹 (J)", "en" => "Smudge (J)", "ja" => "指先 (J)", "ko" => "문지르기 (J)" }, checked: app.canvas_controls.active_tool == CanvasTool::Smudge) => app.select_tool(CanvasTool::Smudge)
                         CommandItem(id: mb_t_grab, label: tr! { "zh-Hans" => "拖拽", "zh-Hant" => "拖曳", "en" => "Grab Warp", "ja" => "引き伸ばし", "ko" => "당기기" }, checked: app.canvas_controls.active_tool == CanvasTool::Grab) => app.select_tool(CanvasTool::Grab)
                         CommandItem(id: mb_t_l, label: tr! { "zh-Hans" => "液化", "zh-Hant" => "液化", "en" => "Liquify", "ja" => "ゆがみ", "ko" => "유동화" }, checked: app.canvas_controls.active_tool == CanvasTool::Liquify) => app.select_tool(CanvasTool::Liquify)

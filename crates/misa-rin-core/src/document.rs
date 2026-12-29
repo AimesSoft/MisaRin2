@@ -1584,6 +1584,7 @@ pub struct ActiveStrokeSession {
     pub stabilizer: StrokeStabilizer,
     pub spray_engine: SplatterSprayEngine,
     pub spray_active: bool,
+    pub scatter_active: bool,
     pub spray_last_tick_ms: f64,
     pub spray_emission_accum: f64,
     pub spray_last_pressure: f64,
@@ -1615,7 +1616,10 @@ impl ActiveStrokeSession {
     /// These tools consume live contacts and render their own tips. They
     /// never use the pen preset to predict the virtual pressure window.
     pub(crate) fn uses_direct_input(&self) -> bool {
-        self.marker.is_some() || self.liquify.is_some() || self.spray_active
+        self.marker.is_some()
+            || self.liquify.is_some()
+            || self.spray_active
+            || self.scatter_active
     }
 
     /// Hollow rendering restores and repaints the whole stroke. Between two
@@ -7564,6 +7568,155 @@ impl LiveDocument {
         self.layers[idx].overflow = None;
         self.layers[idx].thumb_dirty = true;
         if !erase && !alpha_lock && (color_argb >> 24) != 0 {
+            self.layers[idx].expand_content_bbox(rx0, ry0, rx1, ry1, w, h);
+        }
+        self.mark_layer_changed_rect(layer_id, rx0, ry0, rx1, ry1, true);
+        ok
+    }
+
+    /// Draw halftone screentone airbrush dabs using the stroke's tile-backed 16-bit intensity buffer.
+    pub fn draw_spray_halftone(
+        &mut self,
+        layer_id: &str,
+        points: Vec<f32>,
+        color_argb: u32,
+        params: misa_rin_engine::api::spray_scatter::SprayHalftoneParams,
+        erase: bool,
+    ) -> bool {
+        let Some(idx) = self.layer_index(layer_id) else {
+            return false;
+        };
+        if self.layers[idx].locked || points.len() < 4 {
+            return false;
+        }
+        let alpha_lock = self.layers[idx].alpha_lock;
+        let w = self.width;
+        let h = self.height;
+        let sel_info = self.active_selection_clip_info();
+        let mut clipped_rect: Option<(i32, i32, i32, i32)> = None;
+        for chunk in points.chunks_exact(4) {
+            let (px, py, raw_r) = (chunk[0], chunk[1], chunk[2]);
+            if px.is_finite() && py.is_finite() && raw_r.is_finite() && raw_r > 0.0 {
+                let pad = raw_r.max(0.5) + 2.0;
+                let Some((px0, py0, px1, py1)) =
+                    clip_canvas_f32_bounds(w, h, px - pad, py - pad, px + pad, py + pad)
+                else {
+                    continue;
+                };
+                let Some((sx0, sy0, sx1, sy1)) = Self::clip_rect_to_selection_info(
+                    w as usize,
+                    h as usize,
+                    sel_info,
+                    px0,
+                    py0,
+                    px1,
+                    py1,
+                    clipped_rect,
+                ) else {
+                    continue;
+                };
+                clipped_rect = Some(match clipped_rect {
+                    Some((rx0, ry0, rx1, ry1)) => {
+                        (rx0.min(sx0), ry0.min(sy0), rx1.max(sx1), ry1.max(sy1))
+                    }
+                    None => (sx0, sy0, sx1, sy1),
+                });
+            }
+        }
+        let Some((rx0, ry0, rx1, ry1)) = clipped_rect else {
+            return false;
+        };
+        self.record_tile_undo_rect(layer_id, rx0, ry0, rx1, ry1);
+        let sel = self.selection_mask.as_deref().map(|m| m.as_slice());
+        let ok = if self
+            .tile_undo_recorder
+            .as_ref()
+            .is_some_and(|rec| rec.layer_id == layer_id && rec.width == w && rec.height == h)
+        {
+            let rec = self.tile_undo_recorder.as_mut().unwrap();
+            rec.ensure_wash_alpha16_tiles();
+            let pixels = self.layers[idx].pixels_mut_raw();
+            misa_rin_engine::api::spray_scatter::cpu_brush_draw_spray_halftone_ex(
+                pixels, w, h, &points, color_argb, params, erase, sel, alpha_lock, rec,
+            )
+        } else {
+            let pixels = self.layers[idx].pixels_mut_raw();
+            let mut flat = misa_rin_engine::cpu_brush::FlatBrushWashStore::from_pixels(pixels, w, h);
+            misa_rin_engine::api::spray_scatter::cpu_brush_draw_spray_halftone_ex(
+                pixels, w, h, &points, color_argb, params, erase, sel, alpha_lock, &mut flat,
+            )
+        };
+        self.layers[idx].overflow = None;
+        self.layers[idx].thumb_dirty = true;
+        if !erase && !alpha_lock && (color_argb >> 24) != 0 {
+            self.layers[idx].expand_content_bbox(rx0, ry0, rx1, ry1, w, h);
+        }
+        self.mark_layer_changed_rect(layer_id, rx0, ry0, rx1, ry1, true);
+        ok
+    }
+
+    /// Draw multi-variant scatter particles (Circle or Botanical Leaf) with per-particle rotation,
+    /// aspect ratio, opacity, and color jitter.
+    pub fn draw_scatter_particles(
+        &mut self,
+        layer_id: &str,
+        particles: &[misa_rin_engine::api::spray_scatter::ScatterParticle],
+        kind: misa_rin_engine::api::spray_scatter::ScatterTextureKind,
+        erase: bool,
+    ) -> bool {
+        let Some(idx) = self.layer_index(layer_id) else {
+            return false;
+        };
+        if self.layers[idx].locked || particles.is_empty() {
+            return false;
+        }
+        let alpha_lock = self.layers[idx].alpha_lock;
+        let w = self.width;
+        let h = self.height;
+        let sel_info = self.active_selection_clip_info();
+        let mut clipped_rect: Option<(i32, i32, i32, i32)> = None;
+        for p in particles {
+            if p.x.is_finite() && p.y.is_finite() && p.radius.is_finite() && p.radius > 0.0 {
+                let pad = p.radius.max(0.5) + 2.0;
+                let Some((px0, py0, px1, py1)) =
+                    clip_canvas_f32_bounds(w, h, p.x - pad, p.y - pad, p.x + pad, p.y + pad)
+                else {
+                    continue;
+                };
+                let Some((sx0, sy0, sx1, sy1)) = Self::clip_rect_to_selection_info(
+                    w as usize,
+                    h as usize,
+                    sel_info,
+                    px0,
+                    py0,
+                    px1,
+                    py1,
+                    clipped_rect,
+                ) else {
+                    continue;
+                };
+                clipped_rect = Some(match clipped_rect {
+                    Some((rx0, ry0, rx1, ry1)) => {
+                        (rx0.min(sx0), ry0.min(sy0), rx1.max(sx1), ry1.max(sy1))
+                    }
+                    None => (sx0, sy0, sx1, sy1),
+                });
+            }
+        }
+        let Some((rx0, ry0, rx1, ry1)) = clipped_rect else {
+            return false;
+        };
+        self.record_tile_undo_rect(layer_id, rx0, ry0, rx1, ry1);
+        let sel = self.selection_mask.as_deref().map(|m| m.as_slice());
+        let ok = {
+            let pixels = self.layers[idx].pixels_mut_raw();
+            misa_rin_engine::api::spray_scatter::cpu_brush_draw_scatter_ex(
+                pixels, w, h, particles, kind, erase, sel, alpha_lock,
+            )
+        };
+        self.layers[idx].overflow = None;
+        self.layers[idx].thumb_dirty = true;
+        if !erase && !alpha_lock {
             self.layers[idx].expand_content_bbox(rx0, ry0, rx1, ry1, w, h);
         }
         self.mark_layer_changed_rect(layer_id, rx0, ry0, rx1, ry1, true);
@@ -13663,6 +13816,34 @@ pub fn expand_spray_particles_with_symmetry(points: &[f32], sym: &SymmetryState)
         out.extend_from_slice(&[x, y, r, op]);
         for (nx, ny, _, _) in symmetry_extra_copies_with_rot(x, y, 0.0, 1.0, sym) {
             out.extend_from_slice(&[nx, ny, r, op]);
+        }
+    }
+    out
+}
+
+pub fn expand_scatter_particles_with_symmetry(
+    particles: &[misa_rin_engine::api::spray_scatter::ScatterParticle],
+    sym: &SymmetryState,
+) -> Vec<misa_rin_engine::api::spray_scatter::ScatterParticle> {
+    let copies_per_pt = match sym.mode {
+        SymmetryMode::Off => 1,
+        SymmetryMode::Vertical | SymmetryMode::Horizontal => 2,
+        SymmetryMode::Both => 4,
+        SymmetryMode::Radial => sym.radial_count.clamp(2, 16) as usize,
+    };
+    if !sym.enabled || copies_per_pt <= 1 {
+        return particles.to_vec();
+    }
+    let mut out = Vec::with_capacity(particles.len() * copies_per_pt);
+    for &p in particles {
+        out.push(p);
+        let (sin_r, cos_r) = p.rotation_rad.sin_cos();
+        for (nx, ny, nsin, ncos) in symmetry_extra_copies_with_rot(p.x, p.y, sin_r, cos_r, sym) {
+            let mut copy = p;
+            copy.x = nx;
+            copy.y = ny;
+            copy.rotation_rad = nsin.atan2(ncos);
+            out.push(copy);
         }
     }
     out

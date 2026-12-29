@@ -6820,7 +6820,7 @@ private final class MacCanvasSurfaceView: NSView, NSUserInterfaceValidations {
         let dt = min(max(rawDt, 1.0 / 300.0), 0.1)
 
         let hasPendingGesture = hasPendingViewportAnimation
-        let isSpraying = (pointerDown && renderer.activeTool == "spray") || renderer.isSprayingFromBridge
+        let isSpraying = (pointerDown && (renderer.activeTool == "spray" || renderer.activeTool == "scatter")) || renderer.isSprayingFromBridge
         let hasMarchingAnts = renderer.hasMarchingAnts
         let needsAutoFit = !renderer.hasAutoFitted && bounds.width > 82.0 && bounds.height > 82.0
         let bridgeDirty = renderer.hasBridgeChanges()
@@ -8833,7 +8833,7 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
         misarin_bridge_frame_tick(link.timestamp * 1000.0)
 
         let hasGesture = hasPendingViewportGesture
-        let isSpraying = (activeStrokeTouch != nil && renderer.activeTool == "spray") || renderer.isSprayingFromBridge
+        let isSpraying = (activeStrokeTouch != nil && (renderer.activeTool == "spray" || renderer.activeTool == "scatter")) || renderer.isSprayingFromBridge
         let hasMarchingAnts = renderer.hasMarchingAnts
         let needsAutoFit = !renderer.hasAutoFitted && bounds.width > 82.0 && bounds.height > 82.0
         let bridgeDirty = renderer.hasBridgeChanges()
@@ -9516,7 +9516,7 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
         switch tool {
         case "selection_pen", "magic_wand":
             return endOverlayRev != startOverlayRev
-        case "pen", "eraser", "intersect_eraser", "spray", "smudge", "grab", "liquify", "bucket", "enclose_fill", "shape", "layer_adjust":
+        case "pen", "eraser", "intersect_eraser", "spray", "scatter", "smudge", "grab", "liquify", "bucket", "enclose_fill", "shape", "layer_adjust":
             return endPixelRev != startPixelRev
         default:
             return false

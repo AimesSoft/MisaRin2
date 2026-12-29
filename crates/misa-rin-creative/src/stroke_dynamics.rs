@@ -450,6 +450,13 @@ impl SplatterSprayEngine {
         self.settings = settings;
     }
 
+    /// Sample the engine's deterministic PRNG in `[0.0, 1.0)` for auxiliary per-particle
+    /// jitter (rotation, color dynamics, stamp variant selection).
+    #[inline]
+    pub fn next_random_f64(&mut self) -> f64 {
+        self.rng.next_f64()
+    }
+
     /// 生成喷溅粒子列表，供画布光栅化器直接绘制。
     pub fn generate_particles(
         &mut self,

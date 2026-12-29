@@ -287,6 +287,7 @@ pub fn canvas_tool_name(tool: &CanvasTool) -> &'static str {
         CanvasTool::Pen => "Pen",
         CanvasTool::PerspectivePen => "PerspectivePen",
         CanvasTool::Spray => "Spray",
+        CanvasTool::Scatter => "Scatter",
         CanvasTool::Smudge => "Smudge",
         CanvasTool::Grab => "Grab",
         CanvasTool::Liquify => "Liquify",
@@ -319,6 +320,7 @@ pub fn parse_canvas_tool(raw: &str) -> Option<CanvasTool> {
         "pen" | "brush" => Some(CanvasTool::Pen),
         "perspectivepen" => Some(CanvasTool::PerspectivePen),
         "spray" | "airbrush" => Some(CanvasTool::Spray),
+        "scatter" | "splatter" => Some(CanvasTool::Scatter),
         "smudge" => Some(CanvasTool::Smudge),
         "grab" | "grabwarp" => Some(CanvasTool::Grab),
         "liquify" => Some(CanvasTool::Liquify),
@@ -2435,7 +2437,7 @@ impl ActionsRuntime {
         let Some(cap) = self.stroke_capture.as_mut() else {
             return;
         };
-        if cap.tool != CanvasTool::Spray {
+        if !matches!(cap.tool, CanvasTool::Spray | CanvasTool::Scatter) {
             return;
         }
         let dt_ms = if timestamp_ms.is_finite() && cap.last_timestamp_ms.is_finite() {
@@ -5786,6 +5788,9 @@ impl CoreState {
         let prev_pen_size = self.prefs.pen_stroke_width;
         let prev_eraser_size = self.prefs.eraser_stroke_width;
         let prev_spray_size = self.prefs.spray_stroke_width;
+        let prev_spray_texture = self.prefs.spray_texture;
+        let prev_scatter_size = self.prefs.scatter_stroke_width;
+        let prev_scatter_texture = self.prefs.scatter_texture;
         let prev_smudge_size = self.prefs.smudge_stroke_width;
         let prev_grab_size = self.prefs.grab_stroke_width;
         let prev_liquify_size = self.prefs.liquify_stroke_width;
@@ -5807,8 +5812,18 @@ impl CoreState {
         let prev_aa = self.prefs.pen_antialias_level;
         let prev_replaying = self.actions.is_replaying;
 
+        let replay_tool = if tool == CanvasTool::Spray
+            && meta
+                .spray_mode
+                .as_deref()
+                .is_some_and(|m| m.eq_ignore_ascii_case("splatter"))
+        {
+            CanvasTool::Scatter
+        } else {
+            tool.clone()
+        };
         self.actions.is_replaying = true;
-        self.active_tool = tool.clone();
+        self.active_tool = replay_tool.clone();
         self.prefs.brush_tools_eraser_mode = if tool == CanvasTool::SelectionPen {
             false
         } else {
@@ -5828,10 +5843,29 @@ impl CoreState {
             self.prefs.pen_antialias_level = preset.antialias_level.clamp(0, 9) as u8;
         }
         if let Some(mode_str) = meta.spray_mode.as_deref() {
-            self.prefs.spray_mode = match mode_str.trim().to_ascii_lowercase().as_str() {
-                "smudge" => PrefSprayMode::Smudge,
-                _ => PrefSprayMode::Splatter,
-            };
+            match mode_str.trim().to_ascii_lowercase().as_str() {
+                "smudge" => {
+                    self.prefs.spray_mode = PrefSprayMode::Smudge;
+                    self.prefs.spray_texture =
+                        misa_rin_formats::preferences::SprayTexturePreference::Solid;
+                }
+                "screentone" => {
+                    self.prefs.spray_mode = PrefSprayMode::Smudge;
+                    self.prefs.spray_texture =
+                        misa_rin_formats::preferences::SprayTexturePreference::Screentone;
+                }
+                "scatter_leaf" => {
+                    self.prefs.scatter_texture =
+                        misa_rin_formats::preferences::ScatterTexturePreference::Leaf;
+                }
+                "scatter_circle" => {
+                    self.prefs.scatter_texture =
+                        misa_rin_formats::preferences::ScatterTexturePreference::Circle;
+                }
+                _ => {
+                    self.prefs.spray_mode = PrefSprayMode::Splatter;
+                }
+            }
         }
         if let Some(s) = meta.smudge_strength {
             self.prefs.smudge_strength = s.clamp(0.0, 1.0);
@@ -5859,12 +5893,15 @@ impl CoreState {
         };
         self.prefs.primary_color = (alpha_u32 << 24) | (base_color & 0x00FF_FFFF);
 
-        match tool {
+        match replay_tool {
             CanvasTool::Eraser | CanvasTool::IntersectEraser => {
                 self.prefs.eraser_stroke_width = round_stroke_width(brush_size);
             }
             CanvasTool::Spray => {
                 self.prefs.spray_stroke_width = round_stroke_width(brush_size);
+            }
+            CanvasTool::Scatter => {
+                self.prefs.scatter_stroke_width = round_stroke_width(brush_size);
             }
             CanvasTool::Smudge => {
                 self.prefs.smudge_stroke_width = round_stroke_width_clamped(brush_size, 8.0, 500.0);
@@ -5897,8 +5934,7 @@ impl CoreState {
         } else {
             DEVICE_MOUSE
         };
-        let is_splatter_spray =
-            tool == CanvasTool::Spray && self.prefs.spray_mode == PrefSprayMode::Splatter;
+        let is_splatter_spray = replay_tool == CanvasTool::Scatter;
 
         let mut ts = 0.0_f64;
         let first = points[0];
@@ -5979,6 +6015,9 @@ impl CoreState {
         self.prefs.pen_stroke_width = prev_pen_size;
         self.prefs.eraser_stroke_width = prev_eraser_size;
         self.prefs.spray_stroke_width = prev_spray_size;
+        self.prefs.spray_texture = prev_spray_texture;
+        self.prefs.scatter_stroke_width = prev_scatter_size;
+        self.prefs.scatter_texture = prev_scatter_texture;
         self.prefs.smudge_stroke_width = prev_smudge_size;
         self.prefs.grab_stroke_width = prev_grab_size;
         self.prefs.liquify_stroke_width = prev_liquify_size;
@@ -7071,13 +7110,12 @@ mod tests {
             doc.perspective.visible = false;
         }
 
-        // 3. Spray (Splatter) with stationary dwell ticks
+        // 3. Scatter with stationary dwell ticks
         {
             let shared = engine.shared_core();
             let mut g = shared.lock().unwrap();
-            g.active_tool = CanvasTool::Spray;
-            g.prefs.spray_mode = PrefSprayMode::Splatter;
-            g.prefs.spray_stroke_width = 16.0;
+            g.active_tool = CanvasTool::Scatter;
+            g.prefs.scatter_stroke_width = 16.0;
             g.handle_pointer_event(
                 POINTER_DOWN,
                 72.0,
@@ -7370,11 +7408,11 @@ mod tests {
                 assert_eq!(*stabilizer_strength, Some(0.4));
                 assert_eq!(*streamline_strength, Some(0.2));
             }
-            // Spray dwell stroke preserved dt_ms > 40ms
+            // Scatter dwell stroke preserved dt_ms > 40ms
             if let ActionStepKind::BrushStroke { tool, points, .. } = &brush_steps[5].kind {
-                assert_eq!(tool, "Spray");
+                assert_eq!(tool, "Scatter");
                 let total_dt: f64 = points.iter().map(|p| p.dt_ms).sum();
-                assert!(total_dt >= 60.0, "Spray dwell duration lost: {total_dt}");
+                assert!(total_dt >= 60.0, "Scatter dwell duration lost: {total_dt}");
             }
             // LayerAdjust + VectorPen commands present
             assert!(act.steps.iter().any(|s| matches!(

@@ -27,6 +27,10 @@ use misa_rin_creative::{GpuPathTracerContext, gpu_pathtracer::gpu_safe_batch_spp
 use misa_rin_engine::api::cpu_filters::EdgeSofteningPreview;
 use misa_rin_engine::{
     api::bucket_fill::{BucketPattern, BucketTextureKind},
+    api::spray_scatter::{
+        ScatterParticle, ScatterTextureKind, SprayHalftoneParams, SprayTextureKind,
+        render_scatter_texture_preview_rgba, render_spray_texture_preview_rgba,
+    },
     brush_math::{
         MIN_DISTANCE_SPACING, StrokeSampleInfo, StrokeSpeedSmoother, apply_hsv_jitter,
         directional_spacing, normalize_barrel_rotation_deg, pixel_rand01,
@@ -58,7 +62,11 @@ use misa_rin_formats::{
         DarkThemeTone as PrefDarkThemeTone, EncloseFillPreferences, EncloseMode as ModePref,
         EncloseTarget as TargetPref, ExitConfirmMode as PrefExitConfirmMode,
         LiquifyMode as PrefLiquifyMode, LiquifyOptions, LocaleOverride, PenStrokeSliderRange,
-        ShapeOriginPreference, SprayMode as PrefSprayMode, ThemeMode as PrefThemeMode,
+        SCATTER_MAX_ASPECT_RATIO, SCATTER_MAX_DENSITY, SCATTER_MAX_PARTICLE_SIZE,
+        SCATTER_MIN_ASPECT_RATIO, SCATTER_MIN_DENSITY, SCATTER_MIN_PARTICLE_SIZE,
+        SPRAY_SCREENTONE_MAX_SPACING, SPRAY_SCREENTONE_MIN_SPACING, ScatterTexturePreference,
+        ShapeOriginPreference, SprayMode as PrefSprayMode, SprayTexturePreference,
+        ThemeMode as PrefThemeMode,
         TouchActionBarMode as PrefTouchActionBarMode, WorkspaceLayoutPreference, round_ratio,
         round_stroke_width, round_stroke_width_clamped,
     },
@@ -78,7 +86,8 @@ use misa_rin_protocol::misarin::{
     OptionalFeaturesState, PaletteCardInfo, PaletteSwatchInfo, PencilAction, PerfMetrics,
     PluginModalFieldKind, PluginModalFieldState, PluginModalState, PreferenceItemId,
     PreferencesState, PreferencesTab, ProjectRecordInfo, ReferenceCardInfo, RenderDiag,
-    ResampleMode, SelectionPenMode, SelectionShape, ShapeOrigin, ShapeVariant, SprayMode, State,
+    ResampleMode, ScatterTexture, SelectionPenMode, SelectionShape, ShapeOrigin, ShapeVariant,
+    SprayMode, SprayTexture, State,
     StrokeSliderRange, StylusTelemetry, SwallowColorLineMode, SymmetryMode, SymmetryState,
     TextAlign, TextLayerGuardState, TextOrientation, TextToolState, ToolSettings,
     TouchActionBarMode, TouchAssistState, TouchModifierKind, VectorPenMode, ViewTransformState,
@@ -104,7 +113,8 @@ use crate::{
         NAV_THUMB_CHECKER_CELL, NAV_THUMB_MAX_SIDE, PendingTouchAction, PerspectivePenPreview,
         PressureSource, SelectionPreviewKind, SelectionPreviewOverlay, ShapePreviewOverlay,
         blend_from_rin, blend_to_rin, compute_layer_filter_preview, default_spray_settings,
-        expand_brush_dabs_with_symmetry, expand_spray_particles_with_symmetry,
+        expand_brush_dabs_with_symmetry, expand_scatter_particles_with_symmetry,
+        expand_spray_particles_with_symmetry,
         expand_stamp_points_with_symmetry, filter_is_identity, perspective_guide_eq,
         render_fallback_thumbnail_from_raw, sample_argb_raw_nearest, sample_rgba_raw_nearest,
         sanitize_perspective_guide, symmetry_guide_lines, symmetry_transform_points,
@@ -1518,6 +1528,7 @@ impl AnimePoseAsyncWorker {
         let _ = std::thread::Builder::new()
             .name("misarin-anime-pose".into())
             .spawn(move || {
+                let mut studio = misa_rin_creative::anime_pose::AnimePoseStudioRenderer::default();
                 loop {
                     let (job, core_arc) = {
                         let mut guard =
@@ -1534,10 +1545,22 @@ impl AnimePoseAsyncWorker {
                                     break (job, guard.core.upgrade());
                                 }
                             }
-                            guard = bg
-                                .cv
-                                .wait(guard)
-                                .unwrap_or_else(|poison| poison.into_inner());
+                            // 停止交互后释放线稿与可见面缓存，空闲时不再定时唤醒。
+                            if studio.has_preview() {
+                                let (next, timeout) = bg
+                                    .cv
+                                    .wait_timeout(guard, Duration::from_secs(5))
+                                    .unwrap_or_else(|poison| poison.into_inner());
+                                guard = next;
+                                if timeout.timed_out() {
+                                    studio = Default::default();
+                                }
+                            } else {
+                                guard = bg
+                                    .cv
+                                    .wait(guard)
+                                    .unwrap_or_else(|poison| poison.into_inner());
+                            }
                         }
                     };
                     let Some(core_arc) = core_arc else {
@@ -1548,7 +1571,7 @@ impl AnimePoseAsyncWorker {
                             .ref_overlay
                             .as_ref()
                             .map(|(buf, rw, rh, op)| (buf.as_slice(), *rw, *rh, *op));
-                        misa_rin_creative::render_anime_pose_studio_rgba(
+                        studio.render(
                             &job.asset,
                             &job.params,
                             job.width,
@@ -3311,6 +3334,12 @@ pub struct CoreState {
     pub bucket_screentone_preview_url: bern::media::MediaSource,
     pub bucket_manga_grid_preview_url: bern::media::MediaSource,
     pub bucket_texture_preview_url: bern::media::MediaSource,
+    pub spray_solid_preview_url: bern::media::MediaSource,
+    pub spray_screentone_preview_url: bern::media::MediaSource,
+    pub spray_texture_preview_url: bern::media::MediaSource,
+    pub scatter_circle_preview_url: bern::media::MediaSource,
+    pub scatter_leaf_preview_url: bern::media::MediaSource,
+    pub scatter_texture_preview_url: bern::media::MediaSource,
     pub symmetry: SymmetryState,
     pub text_tool: TextToolState,
     pub text_editor: TextEditorState,
@@ -4003,6 +4032,36 @@ impl CoreState {
                 prefs.bucket_pattern_density,
             )
         };
+        let spray_solid_preview_url = render_spray_texture_preview(
+            "spray_tex_solid",
+            SprayTextureKind::Solid,
+            SprayHalftoneParams::default(),
+        );
+        let spray_screentone_preview_url = render_spray_texture_preview(
+            "spray_tex_screentone",
+            SprayTextureKind::Screentone,
+            SprayHalftoneParams::default(),
+        );
+        let spray_texture_preview_url = if prefs.spray_texture == SprayTexturePreference::Solid {
+            spray_solid_preview_url.clone()
+        } else {
+            render_active_spray_texture_preview(&prefs)
+        };
+        let scatter_circle_preview_url = render_scatter_texture_preview(
+            "scatter_tex_circle",
+            ScatterTextureKind::Circle,
+            1.0,
+            0.0,
+            100,
+        );
+        let scatter_leaf_preview_url = render_scatter_texture_preview(
+            "scatter_tex_leaf",
+            ScatterTextureKind::Leaf,
+            1.0,
+            0.0,
+            100,
+        );
+        let scatter_texture_preview_url = render_active_scatter_texture_preview(&prefs);
         let mut core = Self {
             assets_dir,
             shortcut_profile: crate::shortcuts::ShortcutProfile::load(&user_data_dir),
@@ -4087,6 +4146,12 @@ impl CoreState {
             bucket_screentone_preview_url,
             bucket_manga_grid_preview_url,
             bucket_texture_preview_url,
+            spray_solid_preview_url,
+            spray_screentone_preview_url,
+            spray_texture_preview_url,
+            scatter_circle_preview_url,
+            scatter_leaf_preview_url,
+            scatter_texture_preview_url,
             symmetry,
             text_tool,
             text_editor: TextEditorState::default(),
@@ -4461,6 +4526,13 @@ impl CoreState {
                 Some(self.prefs.spray_stroke_width),
                 Some(color_argb),
                 "tool:spray",
+            ),
+            CanvasTool::Scatter => crate::timelapse::make_tool_action_event(
+                "散布",
+                None,
+                Some(self.prefs.scatter_stroke_width),
+                Some(color_argb),
+                "tool:scatter",
             ),
             CanvasTool::Smudge => crate::timelapse::make_tool_action_event(
                 "涂抹",
@@ -5053,9 +5125,18 @@ impl CoreState {
             }
             CanvasTool::Spray => {
                 meta.spray_mode = Some(
-                    match self.prefs.spray_mode {
-                        PrefSprayMode::Smudge => "smudge",
-                        PrefSprayMode::Splatter => "splatter",
+                    match self.prefs.spray_texture {
+                        SprayTexturePreference::Solid => "smudge",
+                        SprayTexturePreference::Screentone => "screentone",
+                    }
+                    .to_string(),
+                );
+            }
+            CanvasTool::Scatter => {
+                meta.spray_mode = Some(
+                    match self.prefs.scatter_texture {
+                        ScatterTexturePreference::Circle => "scatter_circle",
+                        ScatterTexturePreference::Leaf => "scatter_leaf",
                     }
                     .to_string(),
                 );
@@ -5096,7 +5177,7 @@ impl CoreState {
         self.active_doc()
             .active_stroke
             .as_ref()
-            .is_some_and(|s| s.spray_active)
+            .is_some_and(|s| s.spray_active || s.scatter_active)
     }
 
     pub fn active_brush_preset(&self) -> BrushPreset {
@@ -5174,6 +5255,7 @@ impl CoreState {
             CanvasTool::Pen => "pen",
             CanvasTool::PerspectivePen => "perspective_pen",
             CanvasTool::Spray => "spray",
+            CanvasTool::Scatter => "scatter",
             CanvasTool::Smudge => "smudge",
             CanvasTool::Grab => "grab",
             CanvasTool::Liquify => "liquify",
@@ -5228,6 +5310,7 @@ impl CoreState {
             | CanvasTool::Eraser
             | CanvasTool::IntersectEraser
             | CanvasTool::Spray
+            | CanvasTool::Scatter
             | CanvasTool::Smudge
             | CanvasTool::Grab
             | CanvasTool::Liquify
@@ -9913,6 +9996,7 @@ impl CoreState {
             CanvasTool::Pen
             | CanvasTool::Eraser
             | CanvasTool::Spray
+            | CanvasTool::Scatter
             | CanvasTool::Smudge
             | CanvasTool::Liquify => true,
             CanvasTool::SelectionPen => self.prefs.selection_pen_pressure_enabled,
@@ -10018,6 +10102,7 @@ impl CoreState {
                     | CanvasTool::IntersectEraser
                     | CanvasTool::PerspectivePen
                     | CanvasTool::Spray
+                    | CanvasTool::Scatter
                     | CanvasTool::Smudge
                     | CanvasTool::Grab
                     | CanvasTool::Liquify
@@ -10046,6 +10131,7 @@ impl CoreState {
                 | CanvasTool::Eraser
                 | CanvasTool::IntersectEraser
                 | CanvasTool::Spray
+                | CanvasTool::Scatter
                 | CanvasTool::Smudge
                 | CanvasTool::Grab
                 | CanvasTool::Liquify
@@ -10104,6 +10190,7 @@ impl CoreState {
                 | CanvasTool::Eraser
                 | CanvasTool::IntersectEraser
                 | CanvasTool::Spray
+                | CanvasTool::Scatter
                 | CanvasTool::Smudge
                 | CanvasTool::Grab
                 | CanvasTool::Liquify
@@ -10241,6 +10328,7 @@ impl CoreState {
             let stroke_size = match effective_tool {
                 CanvasTool::Eraser | CanvasTool::IntersectEraser => self.prefs.eraser_stroke_width,
                 CanvasTool::Spray => self.prefs.spray_stroke_width,
+                CanvasTool::Scatter => self.prefs.scatter_stroke_width,
                 CanvasTool::Smudge => self.prefs.smudge_stroke_width,
                 CanvasTool::Grab => self.prefs.grab_stroke_width,
                 CanvasTool::Liquify => self.prefs.liquify_stroke_width,
@@ -10306,6 +10394,7 @@ impl CoreState {
                     CanvasTool::Pen
                         | CanvasTool::Eraser
                         | CanvasTool::Spray
+                        | CanvasTool::Scatter
                         | CanvasTool::Smudge
                         | CanvasTool::Liquify
                 )
@@ -10578,6 +10667,7 @@ impl CoreState {
             stabilizer,
             spray_engine,
             spray_active: false,
+            scatter_active: false,
             spray_last_tick_ms: timestamp_ms,
             spray_emission_accum: 0.0,
             spray_last_pressure: 1.0,
@@ -11244,6 +11334,53 @@ impl CoreState {
             .draw_spray_particles(layer_id, final_pts, color_argb, softness, erase)
     }
 
+    fn draw_spray_dabs_sym(
+        &mut self,
+        layer_id: &str,
+        points: Vec<f32>,
+        color_argb: u32,
+        erase: bool,
+    ) -> bool {
+        let softness = (100u8.saturating_sub(self.prefs.spray_hardness) as f32) * 0.01;
+        match self.prefs.spray_texture {
+            SprayTexturePreference::Solid => {
+                self.draw_spray_particles_sym(layer_id, points, color_argb, softness, erase)
+            }
+            SprayTexturePreference::Screentone => {
+                let final_pts =
+                    if !self.symmetry.enabled || self.symmetry.mode == SymmetryMode::Off {
+                        points
+                    } else {
+                        expand_spray_particles_with_symmetry(&points, &self.symmetry)
+                    };
+                let params = SprayHalftoneParams {
+                    spacing: self.prefs.spray_screentone_spacing as f32,
+                    angle_deg: f32::from(self.prefs.spray_screentone_angle),
+                    dot_softness: f32::from(self.prefs.spray_screentone_softness) * 0.01,
+                    brush_softness: softness,
+                };
+                self.active_doc_mut()
+                    .draw_spray_halftone(layer_id, final_pts, color_argb, params, erase)
+            }
+        }
+    }
+
+    fn draw_scatter_particles_sym(
+        &mut self,
+        layer_id: &str,
+        particles: Vec<ScatterParticle>,
+        kind: ScatterTextureKind,
+        erase: bool,
+    ) -> bool {
+        let final_pts = if !self.symmetry.enabled || self.symmetry.mode == SymmetryMode::Off {
+            particles
+        } else {
+            expand_scatter_particles_with_symmetry(&particles, &self.symmetry)
+        };
+        self.active_doc_mut()
+            .draw_scatter_particles(layer_id, &final_pts, kind, erase)
+    }
+
     fn move_direct_tool(
         &mut self,
         session: &mut ActiveStrokeSession,
@@ -11275,20 +11412,24 @@ impl CoreState {
             return false;
         }
         let (prev_p, curr_p) = Self::smooth_pressure_for_tool(session, pos, pressure, dt_ms);
+        if session.scatter_active {
+            session.spray_last_pressure = curr_p;
+            let radius = session.spray_engine.settings().radius_for_pressure(curr_p);
+            session.last_radius = radius as f32;
+            session.last_point = pos;
+            session.spray_last_tick_ms = timestamp_ms;
+            let step = (radius.min(base) * 0.18).max(4.0);
+            let density_scale = (f64::from(self.prefs.scatter_density) / 45.0).clamp(0.05, 2.8);
+            let size_scale = (22.0 / f64::from(self.prefs.scatter_particle_size).max(3.0))
+                .powf(0.72)
+                .clamp(0.32, 3.2);
+            let base_count = (8.0 * density_scale * size_scale).clamp(1.0, 36.0);
+            let count = Self::spray_splatter_count_for_pressure(base_count.round() as usize, curr_p);
+            let budget = (dist / step).min(3.0) * count as f64;
+            return self.emit_scatter(session, budget, curr_p);
+        }
         if session.spray_active {
             session.spray_last_pressure = curr_p;
-            if self.prefs.spray_mode == PrefSprayMode::Splatter {
-                // Advance the emitter even between particles, so a subsequent
-                // stationary tick always sprays at the current pointer.
-                let radius = session.spray_engine.settings().radius_for_pressure(curr_p);
-                session.last_radius = radius as f32;
-                session.last_point = pos;
-                session.spray_last_tick_ms = timestamp_ms;
-                let step = (radius.min(base) * 0.18).max(4.0);
-                let count = Self::spray_splatter_count_for_pressure(16, curr_p);
-                let budget = (dist / step).min(3.0) * count as f64;
-                return self.emit_splatter(session, budget, curr_p);
-            }
         }
 
         let (radius, spacing) = if session.spray_active {
@@ -11317,6 +11458,7 @@ impl CoreState {
             changed = self.apply_pixel_effect(session, prev, prev_p, 1.0);
             session.pending_start_stamp = false;
         }
+        let spray_flow_scale = self.spray_dab_flow_scale(false);
         let mut mist = Vec::new();
         while cursor <= dist {
             let t = cursor / dist;
@@ -11324,7 +11466,12 @@ impl CoreState {
             let point = prev.lerp(pos, t);
             if session.spray_active {
                 let (r, opacity) = Self::spray_smudge_params_for_pressure(base, pressure);
-                mist.extend([point.x as f32, point.y as f32, r as f32, opacity]);
+                mist.extend([
+                    point.x as f32,
+                    point.y as f32,
+                    r as f32,
+                    (opacity * spray_flow_scale).clamp(0.0, 1.0),
+                ]);
             } else {
                 changed |= self.apply_pixel_effect(session, point, pressure, 1.0);
             }
@@ -11332,11 +11479,10 @@ impl CoreState {
             cursor += spacing;
         }
         if !mist.is_empty() {
-            changed = self.draw_spray_particles_sym(
+            changed = self.draw_spray_dabs_sym(
                 &session.layer_id,
                 mist,
                 session.stroke_color_argb,
-                1.0,
                 session.is_erase,
             );
         }
@@ -11360,19 +11506,19 @@ impl CoreState {
             let (r, opacity) =
                 Self::spray_smudge_params_for_pressure(session.base_radius, pressure);
             let fraction = (session.stroke_residual / (r * 0.28).max(0.45)).min(1.0);
-            self.draw_spray_particles_sym(
+            let flow_scale = self.spray_dab_flow_scale(false);
+            self.draw_spray_dabs_sym(
                 &session.layer_id,
                 vec![
                     pos.x as f32,
                     pos.y as f32,
                     r as f32,
-                    opacity * fraction as f32,
+                    (opacity * flow_scale * fraction as f32).clamp(0.0, 1.0),
                 ],
                 session.stroke_color_argb,
-                1.0,
                 session.is_erase,
             );
-        } else {
+        } else if !session.scatter_active {
             let spacing = (session.last_radius as f64 * 0.14).max(1.5);
             let fraction = (session.stroke_residual / spacing).min(1.0);
             self.apply_pixel_effect(session, pos, pressure, fraction);
@@ -11524,7 +11670,20 @@ impl CoreState {
         changed
     }
 
-    fn emit_splatter(
+    #[inline]
+    fn spray_dab_flow_scale(&self, is_initial_tap: bool) -> f32 {
+        let flow = (f32::from(self.prefs.spray_flow) * 0.01).clamp(0.01, 1.0);
+        match self.prefs.spray_texture {
+            SprayTexturePreference::Solid => flow,
+            // Screentone accumulates continuous intensity across overlapping dabs;
+            // scaling per-dab density ensures a smooth dot-size gradient instead of instant solid saturation.
+            SprayTexturePreference::Screentone => {
+                flow * if is_initial_tap { 0.42 } else { 0.26 }
+            }
+        }
+    }
+
+    fn emit_scatter(
         &mut self,
         session: &mut ActiveStrokeSession,
         budget: f64,
@@ -11537,42 +11696,78 @@ impl CoreState {
             return false;
         }
         session.spray_emission_accum -= count as f64;
-        let particles = session.spray_engine.generate_particles(
+        let capped = count.min(48);
+        let raw_particles = session.spray_engine.generate_particles(
             session.last_point,
-            count.min(48),
+            capped,
             pressure,
             crate::document::argb_to_rgba_arr(session.stroke_color_argb),
             None,
         );
-        let opacity = Self::spray_splatter_opacity_scale(pressure);
-        let mut pts = Vec::with_capacity(particles.len() * 4);
-        for p in particles {
-            pts.extend([
-                p.position.x as f32,
-                p.position.y as f32,
-                p.radius as f32,
-                (p.opacity_scale * opacity).clamp(0.0, 1.0) as f32,
-            ]);
-        }
-        !pts.is_empty()
-            && self.draw_spray_particles_sym(
-                &session.layer_id,
-                pts,
-                session.stroke_color_argb,
-                0.0,
-                session.is_erase,
-            )
-    }
-
-    /// Continuous spray particle emission tick for `SprayMode::Splatter` while holding pointer still.
-    pub fn handle_spray_tick(&mut self, timestamp_ms: f64) -> bool {
-        if spray_mode_from_pref(self.prefs.spray_mode) != SprayMode::Splatter {
+        if raw_particles.is_empty() {
             return false;
         }
+
+        let base_p_r = (self.prefs.scatter_stroke_width
+            * 0.5
+            * (f64::from(self.prefs.scatter_particle_size) * 0.01))
+            .max(0.75);
+        let size_jitter = f64::from(self.prefs.scatter_size_jitter) * 0.01;
+        let base_angle_rad = f64::from(self.prefs.scatter_angle).to_radians();
+        let rot_jitter_rad =
+            f64::from(self.prefs.scatter_rotation_jitter) * 0.01 * std::f64::consts::PI;
+        let op_jitter = f64::from(self.prefs.scatter_opacity_jitter) * 0.01;
+        let hue_jitter = f32::from(self.prefs.scatter_hue_jitter) * 0.01;
+        let light_jitter = f32::from(self.prefs.scatter_lightness_jitter) * 0.01;
+        let aspect_ratio = (f32::from(self.prefs.scatter_aspect_ratio) * 0.01).clamp(0.2, 1.0);
+        let pressure_op = Self::spray_splatter_opacity_scale(pressure);
+        let kind = scatter_texture_kind_from_pref(self.prefs.scatter_texture);
+
+        let mut out = Vec::with_capacity(raw_particles.len());
+        for p in raw_particles {
+            let r_sz = session.spray_engine.next_random_f64();
+            let r_rot = session.spray_engine.next_random_f64();
+            let r_op = session.spray_engine.next_random_f64();
+            let r_hue = session.spray_engine.next_random_f64() as f32;
+            let r_val = session.spray_engine.next_random_f64() as f32;
+            let r_var = session.spray_engine.next_random_f64();
+
+            let sz_mult = 1.0 + (r_sz * 2.0 - 1.0) * 0.72 * size_jitter;
+            let radius = (base_p_r * sz_mult).max(0.75) as f32;
+            let rotation_rad = (base_angle_rad + (r_rot * 2.0 - 1.0) * rot_jitter_rad) as f32;
+            let opacity = ((1.0 - r_op * op_jitter * 0.85) * pressure_op).clamp(0.02, 1.0) as f32;
+            let color_argb = if session.is_erase || (hue_jitter <= 1e-4 && light_jitter <= 1e-4) {
+                session.stroke_color_argb
+            } else {
+                let dh = (r_hue * 2.0 - 1.0) * 180.0 * hue_jitter;
+                let ds = (r_hue * 2.0 - 1.0) * 0.18 * hue_jitter;
+                let dv = (r_val * 2.0 - 1.0) * 0.65 * light_jitter;
+                apply_hsv_jitter(session.stroke_color_argb, dh, ds, dv)
+            };
+            let variant = ((r_var * 3.0).floor() as u8) % 3;
+
+            out.push(ScatterParticle {
+                x: p.position.x as f32,
+                y: p.position.y as f32,
+                radius,
+                aspect_ratio,
+                rotation_rad,
+                opacity,
+                color_argb,
+                variant,
+            });
+        }
+
+        !out.is_empty()
+            && self.draw_scatter_particles_sym(&session.layer_id, out, kind, session.is_erase)
+    }
+
+    /// Continuous scatter particle emission tick while holding pointer still.
+    pub fn handle_spray_tick(&mut self, timestamp_ms: f64) -> bool {
         let Some(mut session) = self.active_doc_mut().active_stroke.take() else {
             return false;
         };
-        if !session.spray_active {
+        if !session.scatter_active {
             self.active_doc_mut().active_stroke = Some(session);
             return false;
         }
@@ -11588,10 +11783,15 @@ impl CoreState {
         session.spray_last_tick_ms = timestamp_ms;
         // Clamp dt_sec to 50ms to prevent hitch-induced particle burst snowballs.
         let dt_sec = (dt_ms / 1000.0).clamp(0.0, 0.05);
-        let rate =
-            (self.prefs.spray_stroke_width.clamp(1.0, 5000.0) * 0.25 + 40.0).clamp(60.0, 600.0);
+        let density_scale = (f64::from(self.prefs.scatter_density) / 45.0).clamp(0.06, 2.8);
+        let size_scale = (22.0 / f64::from(self.prefs.scatter_particle_size).max(3.0))
+            .powf(0.72)
+            .clamp(0.32, 3.2);
+        let base_rate =
+            (self.prefs.scatter_stroke_width.clamp(1.0, 5000.0) * 0.12 + 24.0).clamp(24.0, 320.0);
+        let rate = (base_rate * density_scale * size_scale).clamp(6.0, 480.0);
         let pressure = session.spray_last_pressure.clamp(0.02, 1.0);
-        let drew = self.emit_splatter(&mut session, rate * pressure * dt_sec, pressure);
+        let drew = self.emit_scatter(&mut session, rate * pressure * dt_sec, pressure);
         let dwell_pos = session.last_point;
         self.active_doc_mut().active_stroke = Some(session);
         if drew && self.actions.stroke_capture.is_some() {
@@ -13948,6 +14148,7 @@ impl CoreState {
             | CanvasTool::IntersectEraser
             | CanvasTool::SelectionPen
             | CanvasTool::Spray
+            | CanvasTool::Scatter
             | CanvasTool::Smudge
             | CanvasTool::Grab
             | CanvasTool::Liquify => {
@@ -14260,29 +14461,50 @@ impl CoreState {
                         session.spray_active = true;
                         session.spray_last_pressure = eff_p;
                         session.spray_last_tick_ms = timestamp_ms;
-                        match spray_mode_from_pref(self.prefs.spray_mode) {
-                            SprayMode::Smudge => {
-                                // Soft airbrush: pressure modulates both radius and soft flow.
-                                let base_r = (self.prefs.spray_stroke_width * 0.5).max(0.5);
-                                let (r, opacity) =
-                                    Self::spray_smudge_params_for_pressure(base_r, eff_p);
-                                session.last_radius = r as f32;
-                                self.draw_spray_particles_sym(
-                                    &layer_id,
-                                    vec![pos.x as f32, pos.y as f32, r as f32, opacity],
-                                    primary_color,
-                                    1.0,
-                                    is_erase,
-                                );
-                            }
-                            SprayMode::Splatter => {
-                                session.last_radius =
-                                    session.spray_engine.settings().radius_for_pressure(eff_p)
-                                        as f32;
-                                let count = Self::spray_splatter_count_for_pressure(24, eff_p);
-                                self.emit_splatter(&mut session, count as f64, eff_p);
-                            }
-                        }
+                        let base_r = (self.prefs.spray_stroke_width * 0.5).max(0.5);
+                        let (r, opacity) = Self::spray_smudge_params_for_pressure(base_r, eff_p);
+                        let flow_scale = self.spray_dab_flow_scale(true);
+                        session.last_radius = r as f32;
+                        self.draw_spray_dabs_sym(
+                            &layer_id,
+                            vec![
+                                pos.x as f32,
+                                pos.y as f32,
+                                r as f32,
+                                (opacity * flow_scale).clamp(0.0, 1.0),
+                            ],
+                            primary_color,
+                            is_erase,
+                        );
+                    }
+                    CanvasTool::Scatter => {
+                        let eff_p = if session.pressure_source.enabled() {
+                            pressure.clamp(0.0, 1.0)
+                        } else {
+                            1.0
+                        };
+                        session.last_mapped_pressure = eff_p;
+                        session.smoothed_stylus_pressure =
+                            session.pressure_source.enabled().then_some(eff_p);
+                        session.scatter_active = true;
+                        session.spray_last_pressure = eff_p;
+                        session.spray_last_tick_ms = timestamp_ms;
+                        session
+                            .spray_engine
+                            .update_settings(crate::document::default_spray_settings(
+                                self.prefs.scatter_stroke_width,
+                            ));
+                        session.last_radius =
+                            session.spray_engine.settings().radius_for_pressure(eff_p) as f32;
+                        let density_scale =
+                            (f64::from(self.prefs.scatter_density) / 45.0).clamp(0.05, 2.8);
+                        let size_scale = (22.0 / f64::from(self.prefs.scatter_particle_size).max(3.0))
+                            .powf(0.72)
+                            .clamp(0.32, 3.2);
+                        let base_init = (10.0 * density_scale * size_scale).clamp(1.0, 36.0);
+                        let count =
+                            Self::spray_splatter_count_for_pressure(base_init.round() as usize, eff_p);
+                        self.emit_scatter(&mut session, count as f64, eff_p);
                     }
                     CanvasTool::Grab => {
                         // Diameter is fixed at contact. No brush preset, virtual
@@ -15266,7 +15488,10 @@ impl CoreState {
                     false
                 }
             }
-            CanvasTool::Spray | CanvasTool::Smudge | CanvasTool::Liquify => {
+            CanvasTool::Spray
+            | CanvasTool::Scatter
+            | CanvasTool::Smudge
+            | CanvasTool::Liquify => {
                 self.move_direct_tool(&mut session, pos, pressure, timestamp_ms)
             }
             CanvasTool::Selection => {
@@ -20661,6 +20886,7 @@ impl CoreState {
                 (tools.eraser_size, tools.eraser_size_pos)
             }
             CanvasTool::Spray => (tools.spray_size, tools.spray_size_pos),
+            CanvasTool::Scatter => (tools.scatter_size, tools.scatter_size_pos),
             CanvasTool::Smudge => (tools.smudge_size, tools.smudge_size_pos),
             CanvasTool::Grab => (tools.grab_size, tools.grab_size_pos),
             CanvasTool::Liquify => (tools.liquify_size, tools.liquify_size_pos),
@@ -20679,9 +20905,11 @@ impl CoreState {
         let (pen_min, pen_max) = self.prefs.pen_stroke_slider_range.bounds();
         let (eraser_min, eraser_max) = self.prefs.eraser_stroke_slider_range.bounds();
         let (spray_min, spray_max) = self.prefs.spray_stroke_slider_range.bounds();
+        let (scatter_min, scatter_max) = self.prefs.scatter_stroke_slider_range.bounds();
         let pen_size = round_stroke_width(self.prefs.pen_stroke_width);
         let eraser_size = round_stroke_width(self.prefs.eraser_stroke_width);
         let spray_size = round_stroke_width(self.prefs.spray_stroke_width);
+        let scatter_size = round_stroke_width(self.prefs.scatter_stroke_width);
         let stabilizer_strength = round_ratio(self.prefs.stroke_stabilizer_strength);
         let streamline_strength = if self.appearance_tuning.feature_streamline {
             round_ratio(self.prefs.streamline_strength)
@@ -20729,6 +20957,72 @@ impl CoreState {
             spray_size_pos: size_to_log_pos(spray_size, spray_min, spray_max),
             spray_slider_range: slider_range_from_pref(self.prefs.spray_stroke_slider_range),
             spray_mode: spray_mode_from_pref(self.prefs.spray_mode),
+            spray_texture: spray_texture_from_pref(self.prefs.spray_texture),
+            spray_flow: i64::from(self.prefs.spray_flow),
+            spray_flow_pos: range_u8_to_pos(self.prefs.spray_flow, 1, 100),
+            spray_hardness: i64::from(self.prefs.spray_hardness),
+            spray_hardness_pos: f64::from(self.prefs.spray_hardness),
+            spray_screentone_spacing: self.prefs.spray_screentone_spacing,
+            spray_screentone_spacing_pos: size_to_log_pos(
+                self.prefs.spray_screentone_spacing,
+                SPRAY_SCREENTONE_MIN_SPACING,
+                SPRAY_SCREENTONE_MAX_SPACING,
+            ),
+            spray_screentone_spacing_label: format_bucket_pattern_size(
+                self.prefs.spray_screentone_spacing,
+            ),
+            spray_screentone_angle: i64::from(self.prefs.spray_screentone_angle),
+            spray_screentone_angle_value: f64::from(self.prefs.spray_screentone_angle),
+            spray_screentone_angle_pos: range_u8_to_pos(self.prefs.spray_screentone_angle, 0, 90),
+            spray_screentone_softness: i64::from(self.prefs.spray_screentone_softness),
+            spray_screentone_softness_pos: f64::from(self.prefs.spray_screentone_softness),
+            spray_texture_preview_url: if self.prefs.spray_texture == SprayTexturePreference::Solid
+            {
+                self.spray_solid_preview_url.clone()
+            } else {
+                self.spray_texture_preview_url.clone()
+            },
+            spray_solid_preview_url: self.spray_solid_preview_url.clone(),
+            spray_screentone_preview_url: self.spray_screentone_preview_url.clone(),
+            scatter_size,
+            scatter_size_label: format_stroke_size_label(scatter_size),
+            scatter_size_pos: size_to_log_pos(scatter_size, scatter_min, scatter_max),
+            scatter_slider_range: slider_range_from_pref(self.prefs.scatter_stroke_slider_range),
+            scatter_texture: scatter_texture_from_pref(self.prefs.scatter_texture),
+            scatter_particle_size: i64::from(self.prefs.scatter_particle_size),
+            scatter_particle_size_value: f64::from(self.prefs.scatter_particle_size),
+            scatter_particle_size_pos: range_u8_to_pos(
+                self.prefs.scatter_particle_size,
+                SCATTER_MIN_PARTICLE_SIZE,
+                SCATTER_MAX_PARTICLE_SIZE,
+            ),
+            scatter_density: i64::from(self.prefs.scatter_density),
+            scatter_density_pos: range_u8_to_pos(
+                self.prefs.scatter_density,
+                SCATTER_MIN_DENSITY,
+                SCATTER_MAX_DENSITY,
+            ),
+            scatter_size_jitter: i64::from(self.prefs.scatter_size_jitter),
+            scatter_size_jitter_pos: f64::from(self.prefs.scatter_size_jitter),
+            scatter_rotation_jitter: i64::from(self.prefs.scatter_rotation_jitter),
+            scatter_rotation_jitter_pos: f64::from(self.prefs.scatter_rotation_jitter),
+            scatter_angle: i64::from(self.prefs.scatter_angle),
+            scatter_angle_pos: scatter_angle_to_pos(self.prefs.scatter_angle),
+            scatter_opacity_jitter: i64::from(self.prefs.scatter_opacity_jitter),
+            scatter_opacity_jitter_pos: f64::from(self.prefs.scatter_opacity_jitter),
+            scatter_hue_jitter: i64::from(self.prefs.scatter_hue_jitter),
+            scatter_hue_jitter_pos: f64::from(self.prefs.scatter_hue_jitter),
+            scatter_lightness_jitter: i64::from(self.prefs.scatter_lightness_jitter),
+            scatter_lightness_jitter_pos: f64::from(self.prefs.scatter_lightness_jitter),
+            scatter_aspect_ratio: i64::from(self.prefs.scatter_aspect_ratio),
+            scatter_aspect_ratio_pos: range_u8_to_pos(
+                self.prefs.scatter_aspect_ratio,
+                SCATTER_MIN_ASPECT_RATIO,
+                SCATTER_MAX_ASPECT_RATIO,
+            ),
+            scatter_texture_preview_url: self.scatter_texture_preview_url.clone(),
+            scatter_circle_preview_url: self.scatter_circle_preview_url.clone(),
+            scatter_leaf_preview_url: self.scatter_leaf_preview_url.clone(),
             smudge_size,
             smudge_size_pos: size_to_log_pos(smudge_size, 8.0, 500.0),
             smudge_strength,
@@ -24839,6 +25133,154 @@ impl CoreState {
             );
         }
     }
+
+    pub fn refresh_spray_texture_preview(&mut self) {
+        if self.prefs.spray_texture == SprayTexturePreference::Solid {
+            self.spray_texture_preview_url = self.spray_solid_preview_url.clone();
+        } else {
+            self.spray_texture_preview_url = render_active_spray_texture_preview(&self.prefs);
+        }
+    }
+
+    pub fn refresh_scatter_texture_preview(&mut self) {
+        self.scatter_texture_preview_url = render_active_scatter_texture_preview(&self.prefs);
+    }
+}
+
+pub fn spray_texture_from_pref(t: SprayTexturePreference) -> SprayTexture {
+    match t {
+        SprayTexturePreference::Solid => SprayTexture::Solid,
+        SprayTexturePreference::Screentone => SprayTexture::Screentone,
+    }
+}
+
+pub fn spray_texture_to_pref(t: SprayTexture) -> SprayTexturePreference {
+    match t {
+        SprayTexture::Solid => SprayTexturePreference::Solid,
+        SprayTexture::Screentone => SprayTexturePreference::Screentone,
+    }
+}
+
+pub fn scatter_texture_from_pref(t: ScatterTexturePreference) -> ScatterTexture {
+    match t {
+        ScatterTexturePreference::Circle => ScatterTexture::Circle,
+        ScatterTexturePreference::Leaf => ScatterTexture::Leaf,
+    }
+}
+
+pub fn scatter_texture_to_pref(t: ScatterTexture) -> ScatterTexturePreference {
+    match t {
+        ScatterTexture::Circle => ScatterTexturePreference::Circle,
+        ScatterTexture::Leaf => ScatterTexturePreference::Leaf,
+    }
+}
+
+pub fn scatter_texture_kind_from_pref(t: ScatterTexturePreference) -> ScatterTextureKind {
+    match t {
+        ScatterTexturePreference::Circle => ScatterTextureKind::Circle,
+        ScatterTexturePreference::Leaf => ScatterTextureKind::Leaf,
+    }
+}
+
+pub fn range_u8_to_pos(val: u8, min: u8, max: u8) -> f64 {
+    let span = f64::from(max.saturating_sub(min)).max(1.0);
+    ((f64::from(val.clamp(min, max) - min)) / span * 100.0).clamp(0.0, 100.0)
+}
+
+pub fn pos_to_range_u8(pos: f64, min: u8, max: u8) -> u8 {
+    let p = if pos.is_finite() {
+        pos.clamp(0.0, 100.0)
+    } else {
+        0.0
+    };
+    let span = f64::from(max.saturating_sub(min));
+    (f64::from(min) + (p * 0.01) * span)
+        .round()
+        .clamp(f64::from(min), f64::from(max)) as u8
+}
+
+pub fn scatter_angle_to_pos(angle: i16) -> f64 {
+    ((f64::from(angle.clamp(-180, 180)) + 180.0) / 360.0 * 100.0).clamp(0.0, 100.0)
+}
+
+pub fn pos_to_scatter_angle(pos: f64) -> i16 {
+    let p = if pos.is_finite() {
+        pos.clamp(0.0, 100.0)
+    } else {
+        50.0
+    };
+    (-180.0 + (p * 0.01) * 360.0)
+        .round()
+        .clamp(-180.0, 180.0) as i16
+}
+
+pub fn round_spray_screentone_spacing(spacing: f64) -> f64 {
+    if !spacing.is_finite() {
+        return 12.0;
+    }
+    let clamped = spacing.clamp(SPRAY_SCREENTONE_MIN_SPACING, SPRAY_SCREENTONE_MAX_SPACING);
+    if clamped < 10.0 {
+        (clamped * 2.0).round() / 2.0
+    } else {
+        clamped.round()
+    }
+}
+
+fn render_spray_texture_preview(
+    slot: &str,
+    kind: SprayTextureKind,
+    params: SprayHalftoneParams,
+) -> bern::media::MediaSource {
+    const W: usize = 160;
+    const H: usize = 44;
+    let rgba = render_spray_texture_preview_rgba(kind, params, W, H);
+    mem_images::put_rgba(slot, &rgba, W as u32, H as u32)
+}
+
+fn render_active_spray_texture_preview(prefs: &AppPreferences) -> bern::media::MediaSource {
+    let kind = match prefs.spray_texture {
+        SprayTexturePreference::Solid => SprayTextureKind::Solid,
+        SprayTexturePreference::Screentone => SprayTextureKind::Screentone,
+    };
+    let params = SprayHalftoneParams {
+        spacing: prefs.spray_screentone_spacing as f32,
+        angle_deg: f32::from(prefs.spray_screentone_angle),
+        dot_softness: f32::from(prefs.spray_screentone_softness) * 0.01,
+        brush_softness: f32::from(100u8.saturating_sub(prefs.spray_hardness)) * 0.01,
+    };
+    render_spray_texture_preview("spray_tex_active", kind, params)
+}
+
+fn render_scatter_texture_preview(
+    slot: &str,
+    kind: ScatterTextureKind,
+    aspect_ratio: f32,
+    angle_deg: f32,
+    rotation_jitter_pct: u8,
+) -> bern::media::MediaSource {
+    const W: usize = 160;
+    const H: usize = 44;
+    let rgba = render_scatter_texture_preview_rgba(
+        kind,
+        aspect_ratio,
+        angle_deg,
+        rotation_jitter_pct,
+        W,
+        H,
+    );
+    mem_images::put_rgba(slot, &rgba, W as u32, H as u32)
+}
+
+fn render_active_scatter_texture_preview(prefs: &AppPreferences) -> bern::media::MediaSource {
+    let kind = scatter_texture_kind_from_pref(prefs.scatter_texture);
+    let aspect = (f32::from(prefs.scatter_aspect_ratio) * 0.01).clamp(0.2, 1.0);
+    render_scatter_texture_preview(
+        "scatter_tex_active",
+        kind,
+        aspect,
+        f32::from(prefs.scatter_angle),
+        prefs.scatter_rotation_jitter,
+    )
 }
 
 pub fn layout_from_pref(l: WorkspaceLayoutPreference) -> WorkspaceLayout {

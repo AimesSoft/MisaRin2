@@ -7,6 +7,11 @@
 use crate::AppWindows;
 use crate::enclose_fill::{enclose_options_inline, enclose_options_inline_props};
 use crate::panels::{brush_quick_panel, brush_quick_panel_props};
+use crate::spray_scatter::{
+    scatter_options_inline, scatter_options_inline_props, scatter_texture_picker_trigger,
+    scatter_texture_picker_trigger_props, spray_options_inline, spray_options_inline_props,
+    spray_texture_picker_trigger, spray_texture_picker_trigger_props,
+};
 use crate::state::StudioDraft;
 use bern::prelude::*;
 use misa_rin_protocol::misarin::{
@@ -810,6 +815,10 @@ pub fn tool_options_bar_inner(
                     }
                 } else if app.canvas_controls.active_tool == CanvasTool::Bucket {
                     bucket_texture_picker_trigger(app: app)
+                } else if app.canvas_controls.active_tool == CanvasTool::Spray {
+                    spray_texture_picker_trigger(app: app)
+                } else if app.canvas_controls.active_tool == CanvasTool::Scatter {
+                    scatter_texture_picker_trigger(app: app)
                 } else if app.canvas_controls.active_tool != CanvasTool::EncloseFill {
                     Text(
                         content: tr! {
@@ -855,6 +864,9 @@ pub fn tool_options_bar_inner(
                             }
                             CanvasTool::Spray => {
                                 spray_options_inline(app: app)
+                            }
+                            CanvasTool::Scatter => {
+                                scatter_options_inline(app: app)
                             }
                             CanvasTool::Smudge => {
                                 smudge_options_inline(app: app)
@@ -2262,6 +2274,16 @@ pub fn brush_size_background(
                 if !draft.spray_size_pop_open {
                     Watch(value: app.brush_size_display.size) => draft.spray_size_input.set(app.brush_size_display.size)
                 }
+            } else if tool == CanvasTool::Scatter {
+                if draft.scrub_scatter_size_active {
+                    Stack(variant: scrub_box_active, width: 126, height: 28) {}
+                } else {
+                    Stack(variant: scrub_box, width: 126, height: 28) {}
+                    Watch(value: app.brush_size_display.pos) => draft.scrub_scatter_size.set(app.brush_size_display.pos)
+                }
+                if !draft.scatter_size_pop_open {
+                    Watch(value: app.brush_size_display.size) => draft.scatter_size_input.set(app.brush_size_display.size)
+                }
             } else if tool == CanvasTool::Smudge {
                 if draft.scrub_smudge_size_active {
                     Stack(variant: scrub_box_active, width: 106, height: 28) {}
@@ -2952,114 +2974,6 @@ pub fn eraser_size_popover(app: misarin::Client, #[session] draft: StudioDraft) 
                     Button(id: er_rng_h_on, label: tr! { "zh-Hans" => "1–5000 px", "zh-Hant" => "1–5000 px", "en" => "1–5000 px", "ja" => "1–5000 px", "ko" => "1–5000 px" }, width: fill, height: 26, variant: popover_item_active) => app.set_eraser_slider_range(StrokeSliderRange::Huge)
                 } else {
                     Button(id: er_rng_h_off, label: tr! { "zh-Hans" => "1–5000 px", "zh-Hant" => "1–5000 px", "en" => "1–5000 px", "ja" => "1–5000 px", "ko" => "1–5000 px" }, width: fill, height: 26, prominence: plain, variant: popover_item_idle) => app.set_eraser_slider_range(StrokeSliderRange::Huge)
-                }
-            }
-        }
-    }
-}
-
-/// Spray inline controls: mode picker + precision scale track + range/size popover.
-#[component]
-pub fn spray_options_inline(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
-    ui! {
-        Stack {
-            Row(gap: 8, align: center) {
-                Tooltip(
-                    content: tr! {
-                        "zh-Hans" => "喷枪模式",
-                        "zh-Hant" => "噴槍模式",
-                        "en" => "Spray Mode",
-                        "ja" => "エアブラシモード",
-                        "ko" => "에어브러시 모드",
-                    },
-                    detail: tr! {
-                        "zh-Hans" => "切换柔和雾状渐变与颗粒喷溅效果，按素材质感选择散布方式。",
-                        "zh-Hant" => "切換柔和霧狀漸層與顆粒噴濺效果，依素材質感選擇散布方式。",
-                        "en" => "Switch between soft airbrush mist and granular splatter scatter patterns.",
-                        "ja" => "滑らかな霧状グラデーションと粒子状の飛沫スプラッターを切り替えます。",
-                        "ko" => "부드러운 안개 그라데이션과 입자감 있는 흩뿌리기 효과를 전환합니다.",
-                    },
-                ) {
-                    Picker(
-                        id: spray_mode,
-                        label: tr! { "zh-Hans" => "喷枪模式", "zh-Hant" => "噴槍模式", "en" => "Spray Mode", "ja" => "モード", "ko" => "모드" },
-                        selected: app.brush_options.spray_mode,
-                        style: segmented,
-                        label_hidden: true,
-                    ) => app.set_spray_params(app.tools.spray_size, app.tools.spray_slider_range, app.brush_options.spray_mode)
-                }
-
-                Stack(width: 126, height: 28) {
-                    brush_size_background(app: app, tool: CanvasTool::Spray)
-                    Row(gap: 0, width: 126, height: 28, align: center) {
-                        Tooltip(
-                            content: tr! {
-                                "zh-Hans" => "喷枪尺寸",
-                                "zh-Hant" => "噴槍尺寸",
-                                "en" => "Spray Size",
-                                "ja" => "エアブラシサイズ",
-                                "ko" => "에어브러시 크기",
-                            },
-                            detail: tr! {
-                                "zh-Hans" => "设置喷枪喷洒覆盖区域的像素直径，左右拖拽或滚动滚轮精细调节。",
-                                "zh-Hant" => "設定噴槍噴灑覆蓋區域的像素直徑，左右拖曳或滾動滾輪精細調節。",
-                                "en" => "Set the pixel diameter of the spray area. Drag horizontally or scroll to adjust.",
-                                "ja" => "噴霧範囲のピクセル径を設定します。左右ドラッグまたはホイールで調整できます。",
-                                "ko" => "분사 범위의 픽셀 지름을 설정합니다. 좌우 드래그 또는 휠로 미세 조절하세요.",
-                            },
-                        ) {
-                            Swipe(
-                                id: scrub_spray_sz,
-                                label: tr! { "zh-Hans" => "尺寸", "zh-Hant" => "尺寸", "en" => "Size", "ja" => "サイズ", "ko" => "크기" },
-                                value: draft.scrub_spray_size,
-                                min: 0,
-                                max: 100,
-                                axis: horizontal,
-                                track: true,
-                                continuous: true,
-                                active: draft.scrub_spray_size_active,
-                            ) {
-                                OnCommit => app.set_spray_size_pos(draft.scrub_spray_size)
-                                Stack(width: 106, height: 28) {
-                                    WheelUp => app.step_spray_size(1.0)
-                                    WheelDown => app.step_spray_size(-1.0)
-                                    brush_size_readout(app: app)
-                                }
-                            } => app.preview_brush_size_pos(CanvasTool::Spray, draft.scrub_spray_size)
-                        }
-                        Divider
-                        Stack(width: 19, height: 26, align: center) {
-                            Tooltip(
-                                content: tr! {
-                                    "zh-Hans" => "尺寸预设与量程",
-                                    "zh-Hant" => "尺寸預設與量程",
-                                    "en" => "Size Presets & Range",
-                                    "ja" => "サイズプリセットと範囲",
-                                    "ko" => "크기 프리셋 및 범위",
-                                },
-                                detail: tr! {
-                                    "zh-Hans" => "展开精确数值输入、常用喷枪尺寸预设与 4 档滑块量程切换。",
-                                    "zh-Hant" => "展開精確數值輸入、常用噴槍尺寸預設與 4 檔滑桿量程切換。",
-                                    "en" => "Open exact numeric entry, quick spray size presets, and 4 slider range tiers.",
-                                    "ja" => "数値入力・定番エアブラシサイズ・4 段階のスライダー範囲を切り替えます。",
-                                    "ko" => "정확한 수치 입력, 자주 쓰는 에어브러시 크기 프리셋, 4단계 범위를 엽니다.",
-                                },
-                            ) {
-                                PopoverButton(
-                                    id: spray_size_pop_btn,
-                                    icon: "chevron.down",
-                                    font_size: 9,
-                                    label: tr! { "zh-Hans" => "尺寸预设与量程", "zh-Hant" => "尺寸預設與量程", "en" => "Size Presets & Range", "ja" => "サイズプリセット", "ko" => "크기 프리셋" },
-                                    height: 19,
-                                    prominence: plain,
-                                    placement: below,
-                                    presented: draft.spray_size_pop_open,
-                                ) {
-                                    spray_size_popover(app: app)
-                                }
-                            }
-                        }
-                    }
                 }
             }
         }
@@ -6032,6 +5946,7 @@ pub fn left_tool_rail(app: misarin::Client) -> impl View {
                         tool_rail_cell(app: app, tool: CanvasTool::Pen)
                         tool_rail_cell(app: app, tool: CanvasTool::PerspectivePen)
                         tool_rail_cell(app: app, tool: CanvasTool::Spray)
+                        tool_rail_cell(app: app, tool: CanvasTool::Scatter)
                         tool_rail_cell(app: app, tool: CanvasTool::Smudge)
                         tool_rail_cell(app: app, tool: CanvasTool::Grab)
                         tool_rail_cell(app: app, tool: CanvasTool::Liquify)
@@ -6262,6 +6177,7 @@ pub fn tablet_tool_rail(app: misarin::Client) -> impl View {
                         tool_rail_cell(app: app, tool: CanvasTool::Pen)
                         tool_rail_cell(app: app, tool: CanvasTool::PerspectivePen)
                         tool_rail_cell(app: app, tool: CanvasTool::Spray)
+                        tool_rail_cell(app: app, tool: CanvasTool::Scatter)
                         tool_rail_cell(app: app, tool: CanvasTool::Smudge)
                         tool_rail_cell(app: app, tool: CanvasTool::Grab)
                         tool_rail_cell(app: app, tool: CanvasTool::Liquify)
@@ -6349,6 +6265,7 @@ pub fn compact_tool_rail(app: misarin::Client, #[session] draft: StudioDraft) ->
                         tool_rail_cell(app: app, tool: CanvasTool::Selection)
                         tool_rail_cell(app: app, tool: CanvasTool::Pen)
                         tool_rail_cell(app: app, tool: CanvasTool::Spray)
+                        tool_rail_cell(app: app, tool: CanvasTool::Scatter)
                         tool_rail_cell(app: app, tool: CanvasTool::Smudge)
                         tool_rail_cell(app: app, tool: CanvasTool::Grab)
                         tool_rail_cell(app: app, tool: CanvasTool::Eraser)
@@ -6361,11 +6278,11 @@ pub fn compact_tool_rail(app: misarin::Client, #[session] draft: StudioDraft) ->
                 Divider
                 Tooltip(
                     content: tr! {
-                        "zh-Hans" => "展开全部 22 种工具",
-                        "zh-Hant" => "展開全部 22 種工具",
-                        "en" => "Show All 22 Tools",
-                        "ja" => "全 22 ツールを表示",
-                        "ko" => "전체 22개 도구 보기",
+                        "zh-Hans" => "展开全部 23 种工具",
+                        "zh-Hant" => "展開全部 23 種工具",
+                        "en" => "Show All 23 Tools",
+                        "ja" => "全 23 ツールを表示",
+                        "ko" => "전체 23개 도구 보기",
                     },
                     detail: tr! {
                         "zh-Hans" => "打开完整工具箱弹层，快速切换到任意绘画、选区与视图工具。",
@@ -6378,7 +6295,7 @@ pub fn compact_tool_rail(app: misarin::Client, #[session] draft: StudioDraft) ->
                     PopoverButton(
                         id: compact_more_tools,
                         icon: "ellipsis",
-                        label: tr! { "zh-Hans" => "全部 22 工具", "zh-Hant" => "全部 22 工具", "en" => "All 22 Tools", "ja" => "全 22 ツール", "ko" => "전체 22개 도구" },
+                        label: tr! { "zh-Hans" => "全部 23 工具", "zh-Hant" => "全部 23 工具", "en" => "All 23 Tools", "ja" => "全 23 ツール", "ko" => "전체 23개 도구" },
                         prominence: plain,
                         presented: draft.compact_all_tools_open,
                     ) {
@@ -6456,14 +6373,33 @@ pub fn compact_tool_rail(app: misarin::Client, #[session] draft: StudioDraft) ->
                                     },
                                     keys: app.keymap.tool_spray,
                                     detail: tr! {
-                                        "zh-Hans" => "喷洒柔和雾状渐变或颗粒喷溅色点，适合大面积铺色与质感叠加。",
-                                        "zh-Hant" => "噴灑柔和霧狀漸層或顆粒噴濺色點，適合大面積鋪色與質感疊加。",
-                                        "en" => "Spray soft airbrush gradients or granular splatter particles for shading and texture.",
-                                        "ja" => "霧状の柔らかなグラデーションや粒子飛沫を噴霧し、陰影や質感を加えます。",
-                                        "ko" => "부드러운 안개 그라데이션이나 입자 흩뿌리기로 채색과 질감을 표현합니다.",
+                                        "zh-Hans" => "喷洒柔和渐变或网点纸渐变，支持纯色与网点纸纹理。",
+                                        "zh-Hant" => "噴灑柔和漸層或網點紙漸層，支援純色與網點紙紋理。",
+                                        "en" => "Airbrush soft color gradients or variable-dot halftone screentones.",
+                                        "ja" => "柔らかなグラデーションや網点トーンをエアブラシ描画します。",
+                                        "ko" => "부드러운 그라데이션이나 망점 스크린톤을 분사합니다.",
                                     },
                                 ) {
                                     Button(id: ct_j, label: tr! { "zh-Hans" => "喷枪", "zh-Hant" => "噴槍", "en" => "Spray", "ja" => "エアブラシ", "ko" => "에어브러시" }, variant: sharp_btn) => app.select_tool(CanvasTool::Spray)
+                                }
+                                Tooltip(
+                                    content: tr! {
+                                        "zh-Hans" => "散布",
+                                        "zh-Hant" => "散布",
+                                        "en" => "Scatter",
+                                        "ja" => "散布",
+                                        "ko" => "분산",
+                                    },
+                                    keys: app.keymap.tool_scatter,
+                                    detail: tr! {
+                                        "zh-Hans" => "散布圆形颗粒或树叶，快速绘制树叶、草丛与杂色质感。",
+                                        "zh-Hant" => "散布圓形顆粒或樹葉，快速繪製樹葉、草叢與雜色質感。",
+                                        "en" => "Scatter circles or botanical leaves to paint foliage, grass, and speckle noise.",
+                                        "ja" => "円形や葉を散布し、葉・草むら・ノイズ質感を素早く描きます。",
+                                        "ko" => "원형 입자나 나뭇잎을 분산해 잎, 풀, 노이즈 질감을 빠르게 그립니다.",
+                                    },
+                                ) {
+                                    Button(id: ct_sc, label: tr! { "zh-Hans" => "散布", "zh-Hant" => "散布", "en" => "Scatter", "ja" => "散布", "ko" => "분산" }, variant: sharp_btn) => app.select_tool(CanvasTool::Scatter)
                                 }
                                 Tooltip(
                                     content: tr! {
@@ -6922,14 +6858,35 @@ pub fn tool_icon_button_active(app: misarin::Client, tool: CanvasTool) -> impl V
                     },
                     keys: app.keymap.tool_spray,
                     detail: tr! {
-                        "zh-Hans" => "喷洒柔和雾状渐变或颗粒喷溅色点，适合大面积铺色与质感叠加。",
-                        "zh-Hant" => "噴灑柔和霧狀漸層或顆粒噴濺色點，適合大面積鋪色與質感疊加。",
-                        "en" => "Spray soft airbrush gradients or granular splatter particles for shading and texture.",
-                        "ja" => "霧状の柔らかなグラデーションや粒子飛沫を噴霧し、陰影や質感を加えます。",
-                        "ko" => "부드러운 안개 그라데이션이나 입자 흩뿌리기로 채색과 질감을 표현합니다.",
+                        "zh-Hans" => "喷洒柔和渐变或网点纸渐变，支持纯色与网点纸纹理。",
+                        "zh-Hant" => "噴灑柔和漸層或網點紙漸層，支援純色與網點紙紋理。",
+                        "en" => "Airbrush soft color gradients or variable-dot halftone screentones.",
+                        "ja" => "柔らかなグラデーションや網点トーンをエアブラシ描画します。",
+                        "ko" => "부드러운 그라데이션이나 망점 스크린톤을 분사합니다.",
                     },
                 ) {
                     IconButton(id: ta_j, icon: "assets/icons/tool_spray.svg", font_size: 19, height: 32, variant: sharp_tool_active, label: tr! { "zh-Hans" => "喷枪", "zh-Hant" => "噴槍", "en" => "Spray", "ja" => "エアブラシ", "ko" => "에어브러시" }) => app.select_tool(CanvasTool::Spray)
+                }
+            }
+            CanvasTool::Scatter => {
+                Tooltip(
+                    content: tr! {
+                        "zh-Hans" => "散布",
+                        "zh-Hant" => "散布",
+                        "en" => "Scatter",
+                        "ja" => "散布",
+                        "ko" => "분산",
+                    },
+                    keys: app.keymap.tool_scatter,
+                    detail: tr! {
+                        "zh-Hans" => "散布圆形颗粒或树叶，快速绘制树叶、草丛与杂色质感。",
+                        "zh-Hant" => "散布圓形顆粒或樹葉，快速繪製樹葉、草叢與雜色質感。",
+                        "en" => "Scatter circles or botanical leaves to paint foliage, grass, and speckle noise.",
+                        "ja" => "円形や葉を散布し、葉・草むら・ノイズ質感を素早く描きます。",
+                        "ko" => "원형 입자나 나뭇잎을 분산해 잎, 풀, 노이즈 질감을 빠르게 그립니다.",
+                    },
+                ) {
+                    IconButton(id: ta_sc, icon: "assets/icons/tool_scatter.svg", font_size: 19, height: 32, variant: sharp_tool_active, label: tr! { "zh-Hans" => "散布", "zh-Hant" => "散布", "en" => "Scatter", "ja" => "散布", "ko" => "분산" }) => app.select_tool(CanvasTool::Scatter)
                 }
             }
             CanvasTool::Smudge => {
@@ -7403,14 +7360,35 @@ pub fn tool_icon_button_idle(app: misarin::Client, tool: CanvasTool) -> impl Vie
                     },
                     keys: app.keymap.tool_spray,
                     detail: tr! {
-                        "zh-Hans" => "喷洒柔和雾状渐变或颗粒喷溅色点，适合大面积铺色与质感叠加。",
-                        "zh-Hant" => "噴灑柔和霧狀漸層或顆粒噴濺色點，適合大面積鋪色與質感疊加。",
-                        "en" => "Spray soft airbrush gradients or granular splatter particles for shading and texture.",
-                        "ja" => "霧状の柔らかなグラデーションや粒子飛沫を噴霧し、陰影や質感を加えます。",
-                        "ko" => "부드러운 안개 그라데이션이나 입자 흩뿌리기로 채색과 질감을 표현합니다.",
+                        "zh-Hans" => "喷洒柔和渐变或网点纸渐变，支持纯色与网点纸纹理。",
+                        "zh-Hant" => "噴灑柔和漸層或網點紙漸層，支援純色與網點紙紋理。",
+                        "en" => "Airbrush soft color gradients or variable-dot halftone screentones.",
+                        "ja" => "柔らかなグラデーションや網点トーンをエアブラシ描画します。",
+                        "ko" => "부드러운 그라데이션이나 망점 스크린톤을 분사합니다.",
                     },
                 ) {
                     IconButton(id: ti_j, icon: "assets/icons/tool_spray.svg", font_size: 19, height: 32, prominence: plain, variant: sharp_tool, label: tr! { "zh-Hans" => "喷枪", "zh-Hant" => "噴槍", "en" => "Spray", "ja" => "エアブラシ", "ko" => "에어브러시" }) => app.select_tool(CanvasTool::Spray)
+                }
+            }
+            CanvasTool::Scatter => {
+                Tooltip(
+                    content: tr! {
+                        "zh-Hans" => "散布",
+                        "zh-Hant" => "散布",
+                        "en" => "Scatter",
+                        "ja" => "散布",
+                        "ko" => "분산",
+                    },
+                    keys: app.keymap.tool_scatter,
+                    detail: tr! {
+                        "zh-Hans" => "散布圆形颗粒或树叶，快速绘制树叶、草丛与杂色质感。",
+                        "zh-Hant" => "散布圓形顆粒或樹葉，快速繪製樹葉、草叢與雜色質感。",
+                        "en" => "Scatter circles or botanical leaves to paint foliage, grass, and speckle noise.",
+                        "ja" => "円形や葉を散布し、葉・草むら・ノイズ質感を素早く描きます。",
+                        "ko" => "원형 입자나 나뭇잎을 분산해 잎, 풀, 노이즈 질감을 빠르게 그립니다.",
+                    },
+                ) {
+                    IconButton(id: ti_sc, icon: "assets/icons/tool_scatter.svg", font_size: 19, height: 32, prominence: plain, variant: sharp_tool, label: tr! { "zh-Hans" => "散布", "zh-Hant" => "散布", "en" => "Scatter", "ja" => "散布", "ko" => "분산" }) => app.select_tool(CanvasTool::Scatter)
                 }
             }
             CanvasTool::Smudge => {

@@ -6508,7 +6508,9 @@ pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widg
             if lw >= 1 && lh >= 1 {
                 st.report_viewport_size_if_needed(lw as f64, lh as f64);
             }
-            if st.active_drawing && !st.stylus_contact.is_cancelled() && st.active_tool_is("spray")
+            if st.active_drawing
+                && !st.stylus_contact.is_cancelled()
+                && (st.active_tool_is("spray") || st.active_tool_is("scatter"))
             {
                 let ts = st.now_ms();
                 if native_bridge::dispatch_spray_tick(ts) {

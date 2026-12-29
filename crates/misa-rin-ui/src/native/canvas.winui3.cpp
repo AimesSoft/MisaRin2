@@ -4977,7 +4977,7 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
                 bool continuousActive =
                     hasMarchingAnts ||
                     caretBlinkDirty ||
-                    (shared.pointerDown && (shared.isSpraying || bridgeIsSpraying || activeTool == L"spray"));
+                    (shared.pointerDown && (shared.isSpraying || bridgeIsSpraying || activeTool == L"spray" || activeTool == L"scatter"));
                 bool sizeOrScaleDirty =
                     hasSize && (
                         !swapChain ||
@@ -5105,7 +5105,7 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
                     shared.pendingGestureEndFlush = false;
                 }
 
-                runSpray = shared.pointerDown && (shared.isSpraying || bridgeIsSpraying || activeTool == L"spray");
+                runSpray = shared.pointerDown && (shared.isSpraying || bridgeIsSpraying || activeTool == L"spray" || activeTool == L"scatter");
                 sprayBaseTsMs = shared.lastDispatchTsMs;
                 sprayBaseNowMs = shared.lastDispatchNowMs;
 
@@ -5411,7 +5411,7 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
                     auto const& tool = state->shared.uiActiveTool;
                     if (tool == L"hand" || tool == L"rotate" || tool == L"text") return false;
                     state->shared.pointerDown = true;
-                    state->shared.isSpraying = tool == L"spray";
+                    state->shared.isSpraying = (tool == L"spray" || tool == L"scatter");
                 }
                 state->pointerDown = state->wintabStroke = state->uiPenHoverActive = true;
                 state->wintabUpTime = 0;
@@ -6787,7 +6787,7 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
         {
             CanvasSurfaceState::SrwGuard g(state->sharedLock);
             state->shared.pointerDown = true;
-            state->shared.isSpraying = (activeToolSnapshot == L"spray");
+            state->shared.isSpraying = (activeToolSnapshot == L"spray" || activeToolSnapshot == L"scatter");
         }
         state->panel.CapturePointer(e.Pointer());
         if (baseDev == CanvasSurfaceState::kDevTouch &&

@@ -685,18 +685,21 @@ fn spray_pixel_art_and_extreme_or_nan_coordinates_regression() {
     engine.wake();
     assert_unchanged_since(&mut engine, &before_spray, "spray smudge off-canvas stroke");
 
+    engine.select_tool(CanvasTool::Scatter).unwrap();
     engine
-        .set_spray_params(24.0, StrokeSliderRange::Compact, SprayMode::Splatter)
+        .set_scatter_params(24.0, StrokeSliderRange::Compact)
         .unwrap();
+    let before_scatter = capture_snapshot(&mut engine, &dir);
     stroke_line(-180.0, -100.0, -70.0, -50.0, 20, 3000.0);
     engine.wake();
     assert_unchanged_since(
         &mut engine,
-        &before_spray,
-        "spray splatter negative off-canvas stroke",
+        &before_scatter,
+        "scatter negative off-canvas stroke",
     );
 
     // Subsequent in-canvas spray stroke must still paint and undo cleanly.
+    engine.select_tool(CanvasTool::Spray).unwrap();
     engine
         .set_spray_params(24.0, StrokeSliderRange::Compact, SprayMode::Smudge)
         .unwrap();

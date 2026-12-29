@@ -29,7 +29,7 @@ use misa_rin_core::{
 use misa_rin_engine::api::cpu_filters::cpu_filters_apply_filter_rgba_bytes;
 use misa_rin_formats::blend::{argb_to_rgba, rgba_to_argb};
 use misa_rin_protocol::misarin::{
-    CanvasTool, Commands, Engine, FilterKind, FilterSessionState, PerspectiveMode, SprayMode,
+    CanvasTool, Commands, Engine, FilterKind, FilterSessionState, PerspectiveMode,
     StrokeSliderRange,
 };
 
@@ -428,10 +428,10 @@ fn test_bridge_read_viewport_fields_and_flag_bits() {
     assert_eq!(misarin_bridge_read_viewport(&mut vp), 1);
     assert_eq!(vp.flags & VIEWPORT_FLAG_HAS_ACTIVE_OVERLAY, 0);
 
-    // Spray splatter held down -> bit 5 is_spraying becomes 1, then 0 on pointer up.
-    engine.select_tool(CanvasTool::Spray).unwrap();
+    // Scatter held down -> bit 5 is_spraying becomes 1, then 0 on pointer up.
+    engine.select_tool(CanvasTool::Scatter).unwrap();
     engine
-        .set_spray_params(36.0, StrokeSliderRange::Medium, SprayMode::Splatter)
+        .set_scatter_params(36.0, StrokeSliderRange::Medium)
         .unwrap();
     let rev_before_spray = misarin_bridge_viewport_revision();
     assert_eq!(

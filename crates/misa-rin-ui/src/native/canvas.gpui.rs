@@ -751,7 +751,7 @@ impl CanvasState {
             }
             if !matches!(
                 ov.active_tool.as_str(),
-                "pen" | "eraser" | "intersect_eraser" | "spray" | "smudge" | "grab" | "liquify" | "selection_pen"
+                "pen" | "eraser" | "intersect_eraser" | "spray" | "scatter" | "smudge" | "grab" | "liquify" | "selection_pen"
             ) {
                 return false;
             }
@@ -1943,7 +1943,8 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                 st.flush_pending_rotate();
                 st.maybe_auto_fit_viewport(vw, vh);
 
-                let spraying = st.active_drawing && st.active_tool_is("spray");
+                let spraying = st.active_drawing
+                    && (st.active_tool_is("spray") || st.active_tool_is("scatter"));
                 if spraying {
                     let _ = native_bridge::dispatch_spray_tick(ts);
                 }
@@ -2230,7 +2231,7 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                     if pointer.device == DEVICE_MOUSE {
                         st.last_mouse_stroke_view_pos = Some((lx, ly));
                     }
-                    if st.active_tool_is("spray") {
+                    if st.active_tool_is("spray") || st.active_tool_is("scatter") {
                         st.request_tracked_animation_frame(window);
                     }
                     cx.stop_propagation();

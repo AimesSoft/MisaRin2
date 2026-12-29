@@ -34,6 +34,8 @@ pub mod misarin {
         PerspectivePen,
         #[label(tr! { "zh-Hans" => "喷枪", "zh-Hant" => "噴槍", "en" => "Spray", "ja" => "エアブラシ", "ko" => "에어브러시" })]
         Spray,
+        #[label(tr! { "zh-Hans" => "散布", "zh-Hant" => "散布", "en" => "Scatter", "ja" => "散布", "ko" => "분산" })]
+        Scatter,
         #[label(tr! { "zh-Hans" => "涂抹", "zh-Hant" => "塗抹", "en" => "Smudge", "ja" => "指先", "ko" => "문지르기" })]
         Smudge,
         #[label(tr! { "zh-Hans" => "液化", "zh-Hant" => "液化", "en" => "Liquify", "ja" => "ゆがみ", "ko" => "유동화" })]
@@ -113,13 +115,31 @@ pub mod misarin {
         Restore,
     }
 
-    /// Spray tool operating mode.
+    /// Spray tool operating mode (retained for protocol compatibility).
     #[value]
     pub enum SprayMode {
         #[label(tr! { "zh-Hans" => "柔和喷涂", "zh-Hant" => "柔和噴塗", "en" => "Smudge", "ja" => "ソフトスプレー", "ko" => "부드러운 분사" })]
         Smudge,
         #[label(tr! { "zh-Hans" => "飞溅粒子", "zh-Hant" => "飛濺粒子", "en" => "Splatter", "ja" => "飛沫", "ko" => "흩뿌리기" })]
         Splatter,
+    }
+
+    /// Spray tool texture mode (Solid / Halftone Screentone).
+    #[value]
+    pub enum SprayTexture {
+        #[label(tr! { "zh-Hans" => "纯色", "zh-Hant" => "純色", "en" => "Solid", "ja" => "単色", "ko" => "단색" })]
+        Solid,
+        #[label(tr! { "zh-Hans" => "网点纸", "zh-Hant" => "網點紙", "en" => "Screentone", "ja" => "スクリーントーン", "ko" => "스크린톤" })]
+        Screentone,
+    }
+
+    /// Scatter tool texture/stamp mode (Circle / Leaf).
+    #[value]
+    pub enum ScatterTexture {
+        #[label(tr! { "zh-Hans" => "圆形", "zh-Hant" => "圓形", "en" => "Circle", "ja" => "円形", "ko" => "원형" })]
+        Circle,
+        #[label(tr! { "zh-Hans" => "树叶", "zh-Hant" => "樹葉", "en" => "Leaf", "ja" => "葉", "ko" => "나뭇잎" })]
+        Leaf,
     }
 
     /// Shape tool 4 variants.
@@ -1486,6 +1506,51 @@ pub mod misarin {
         pub spray_size_pos: f64,
         pub spray_slider_range: StrokeSliderRange,
         pub spray_mode: SprayMode,
+        pub spray_texture: SprayTexture,
+        pub spray_flow: i64,
+        pub spray_flow_pos: f64,
+        pub spray_hardness: i64,
+        pub spray_hardness_pos: f64,
+        pub spray_screentone_spacing: f64,
+        pub spray_screentone_spacing_pos: f64,
+        #[content]
+        pub spray_screentone_spacing_label: String,
+        pub spray_screentone_angle: i64,
+        pub spray_screentone_angle_value: f64,
+        pub spray_screentone_angle_pos: f64,
+        pub spray_screentone_softness: i64,
+        pub spray_screentone_softness_pos: f64,
+        pub spray_texture_preview_url: MediaSource,
+        pub spray_solid_preview_url: MediaSource,
+        pub spray_screentone_preview_url: MediaSource,
+        pub scatter_size: f64,
+        #[content]
+        pub scatter_size_label: String,
+        pub scatter_size_pos: f64,
+        pub scatter_slider_range: StrokeSliderRange,
+        pub scatter_texture: ScatterTexture,
+        pub scatter_particle_size: i64,
+        pub scatter_particle_size_value: f64,
+        pub scatter_particle_size_pos: f64,
+        pub scatter_density: i64,
+        pub scatter_density_pos: f64,
+        pub scatter_size_jitter: i64,
+        pub scatter_size_jitter_pos: f64,
+        pub scatter_rotation_jitter: i64,
+        pub scatter_rotation_jitter_pos: f64,
+        pub scatter_angle: i64,
+        pub scatter_angle_pos: f64,
+        pub scatter_opacity_jitter: i64,
+        pub scatter_opacity_jitter_pos: f64,
+        pub scatter_hue_jitter: i64,
+        pub scatter_hue_jitter_pos: f64,
+        pub scatter_lightness_jitter: i64,
+        pub scatter_lightness_jitter_pos: f64,
+        pub scatter_aspect_ratio: i64,
+        pub scatter_aspect_ratio_pos: f64,
+        pub scatter_texture_preview_url: MediaSource,
+        pub scatter_circle_preview_url: MediaSource,
+        pub scatter_leaf_preview_url: MediaSource,
         pub smudge_size: f64,
         pub smudge_size_pos: f64,
         pub smudge_strength: f64,
@@ -2904,6 +2969,8 @@ pub mod misarin {
         #[content]
         pub tool_spray: String,
         #[content]
+        pub tool_scatter: String,
+        #[content]
         pub tool_smudge: String,
         #[content]
         pub tool_grab: String,
@@ -4123,6 +4190,84 @@ pub mod misarin {
         fn set_spray_size_pos(&mut self, pos: f64) -> Result<(), CommandError>;
         /// Increment or decrement spray diameter by `delta` px within the active slider range.
         fn step_spray_size(&mut self, delta: f64) -> Result<(), CommandError>;
+        /// Set spray texture mode (Solid / Screentone).
+        #[idempotent]
+        fn set_spray_texture(&mut self, texture: SprayTexture) -> Result<(), CommandError>;
+        /// Set spray flow percentage from normalized slider position (`0.0..=100.0`, `1..=100`).
+        #[idempotent]
+        fn set_spray_flow_pos(&mut self, pos: f64) -> Result<(), CommandError>;
+        /// Set spray hardness percentage from normalized slider position (`0.0..=100.0`, `0..=100`).
+        #[idempotent]
+        fn set_spray_hardness_pos(&mut self, pos: f64) -> Result<(), CommandError>;
+        /// Set spray screentone spacing in px (`4.0..=64.0`).
+        #[idempotent]
+        fn set_spray_screentone_spacing(&mut self, spacing: f64) -> Result<(), CommandError>;
+        /// Set spray screentone spacing from normalized logarithmic position (`0.0..=100.0`).
+        #[idempotent]
+        fn set_spray_screentone_spacing_pos(&mut self, pos: f64) -> Result<(), CommandError>;
+        /// Step spray screentone spacing by mouse wheel delta.
+        #[idempotent]
+        fn step_spray_screentone_spacing(&mut self, delta: f64) -> Result<(), CommandError>;
+        /// Set spray screentone angle in degrees (`0..=90`).
+        #[idempotent]
+        fn set_spray_screentone_angle(&mut self, angle: f64) -> Result<(), CommandError>;
+        /// Set spray screentone angle from normalized slider position (`0.0..=100.0`, `0..=90`).
+        #[idempotent]
+        fn set_spray_screentone_angle_pos(&mut self, pos: f64) -> Result<(), CommandError>;
+        /// Step spray screentone angle by mouse wheel delta.
+        #[idempotent]
+        fn step_spray_screentone_angle(&mut self, delta: f64) -> Result<(), CommandError>;
+        /// Set spray screentone dot softness from normalized slider position (`0.0..=100.0`, `0..=100`).
+        #[idempotent]
+        fn set_spray_screentone_softness_pos(&mut self, pos: f64) -> Result<(), CommandError>;
+        /// Set scatter diameter (1–5000) and slider range.
+        #[idempotent]
+        fn set_scatter_params(
+            &mut self,
+            size: f64,
+            range: StrokeSliderRange,
+        ) -> Result<(), CommandError>;
+        /// Set scatter diameter from normalized logarithmic slider position (`0.0..=100.0`).
+        #[idempotent]
+        fn set_scatter_size_pos(&mut self, pos: f64) -> Result<(), CommandError>;
+        /// Increment or decrement scatter diameter by `delta` px within the active slider range.
+        fn step_scatter_size(&mut self, delta: f64) -> Result<(), CommandError>;
+        /// Set scatter texture stamp (Circle / Leaf).
+        #[idempotent]
+        fn set_scatter_texture(&mut self, texture: ScatterTexture) -> Result<(), CommandError>;
+        /// Set scatter particle size percentage (`2..=100`).
+        #[idempotent]
+        fn set_scatter_particle_size(&mut self, pct: f64) -> Result<(), CommandError>;
+        /// Set scatter particle size from normalized slider position (`0.0..=100.0`, `2..=100`).
+        #[idempotent]
+        fn set_scatter_particle_size_pos(&mut self, pos: f64) -> Result<(), CommandError>;
+        /// Step scatter particle size percentage by mouse wheel delta.
+        #[idempotent]
+        fn step_scatter_particle_size(&mut self, delta: f64) -> Result<(), CommandError>;
+        /// Set scatter density from normalized slider position (`0.0..=100.0`, `1..=100`).
+        #[idempotent]
+        fn set_scatter_density_pos(&mut self, pos: f64) -> Result<(), CommandError>;
+        /// Set scatter size jitter from normalized slider position (`0.0..=100.0`, `0..=100`).
+        #[idempotent]
+        fn set_scatter_size_jitter_pos(&mut self, pos: f64) -> Result<(), CommandError>;
+        /// Set scatter rotation jitter from normalized slider position (`0.0..=100.0`, `0..=100`).
+        #[idempotent]
+        fn set_scatter_rotation_jitter_pos(&mut self, pos: f64) -> Result<(), CommandError>;
+        /// Set scatter base angle from normalized slider position (`0.0..=100.0`, `-180..=180`).
+        #[idempotent]
+        fn set_scatter_angle_pos(&mut self, pos: f64) -> Result<(), CommandError>;
+        /// Set scatter opacity jitter from normalized slider position (`0.0..=100.0`, `0..=100`).
+        #[idempotent]
+        fn set_scatter_opacity_jitter_pos(&mut self, pos: f64) -> Result<(), CommandError>;
+        /// Set scatter hue jitter from normalized slider position (`0.0..=100.0`, `0..=100`).
+        #[idempotent]
+        fn set_scatter_hue_jitter_pos(&mut self, pos: f64) -> Result<(), CommandError>;
+        /// Set scatter lightness jitter from normalized slider position (`0.0..=100.0`, `0..=100`).
+        #[idempotent]
+        fn set_scatter_lightness_jitter_pos(&mut self, pos: f64) -> Result<(), CommandError>;
+        /// Set scatter aspect ratio from normalized slider position (`0.0..=100.0`, `20..=100`).
+        #[idempotent]
+        fn set_scatter_aspect_ratio_pos(&mut self, pos: f64) -> Result<(), CommandError>;
         /// Set smudge size (8–500), strength (0–1), softness (0–1).
         #[idempotent]
         fn set_smudge_params(

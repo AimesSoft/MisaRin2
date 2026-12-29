@@ -27,6 +27,7 @@ bindings! {
     tool_pen, "b", ["画笔", "畫筆", "Pen", "ペン", "펜"];
     tool_perspective_pen, "y", ["透视笔", "透視筆", "Perspective Pen", "パースペン", "투시 펜"];
     tool_spray, "a", ["喷枪", "噴槍", "Spray", "エアブラシ", "에어브러시"];
+    tool_scatter, "shift+a", ["散布", "散布", "Scatter", "散布", "분산"];
     tool_smudge, "j", ["涂抹", "塗抹", "Smudge", "指先", "문지르기"];
     tool_grab, "shift+j", ["拖拽", "拖曳", "Grab Warp", "引き伸ばし", "당기기"];
     tool_liquify, "cmd+shift+x", ["液化", "液化", "Liquify", "ゆがみ", "유동화"];
@@ -117,6 +118,7 @@ impl StoredShortcutPreset {
                 "tool_layer_adjust" => "k",
                 "tool_pen" => "p",
                 "tool_spray" => "b",
+                "tool_scatter" => "shift+b",
                 "tool_vector_pen" => "o",
                 "grayscale" => "cmd+alt+y",
                 _ => photoshop_default,
@@ -124,6 +126,7 @@ impl StoredShortcutPreset {
             Self::Sai2 => match id {
                 "tool_pen" => "n",
                 "tool_spray" => "b",
+                "tool_scatter" => "shift+b",
                 "tool_smudge" => "c",
                 "tool_curve_pen" => "q",
                 "tool_bucket" => "f",
@@ -510,7 +513,7 @@ mod tests {
 
     #[test]
     fn all_four_shortcut_presets_are_valid_conflict_free_and_respect_reserved_keys() {
-        assert_eq!(COMMANDS.len(), 59, "expected 59 shortcut commands");
+        assert_eq!(COMMANDS.len(), 60, "expected 60 shortcut commands");
 
         for preset in ALL_PRESETS {
             let profile = ShortcutProfile {

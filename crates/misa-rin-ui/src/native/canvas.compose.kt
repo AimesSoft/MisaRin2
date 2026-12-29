@@ -792,7 +792,7 @@ private fun didSingleTapCommitUndo(
     if (!touchDrawingEnabled) return false
     return when (tool) {
         "selection_pen", "magic_wand" -> endOverlayRev != startOverlayRev
-        "pen", "eraser", "intersect_eraser", "spray", "smudge", "grab", "liquify", "bucket", "enclose_fill", "shape", "layer_adjust" ->
+        "pen", "eraser", "intersect_eraser", "spray", "scatter", "smudge", "grab", "liquify", "bucket", "enclose_fill", "shape", "layer_adjust" ->
             endPixelRev != startPixelRev
         else -> false
     }
@@ -1784,7 +1784,7 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
                     MisaRinCanvasBridge.nativeFrameTick(frameTimeNanos / 1_000_000.0)
                 }
                 var sprayDirty = false
-                if (sprayState.active && holder.overlay.activeTool == "spray") {
+                if (sprayState.active && (holder.overlay.activeTool == "spray" || holder.overlay.activeTool == "scatter")) {
                     val nowMs = System.nanoTime() / 1_000_000.0
                     val tickRes = MisaRinCanvasBridge.sprayTick(nowMs)
                     if (tickRes != null) {
@@ -2799,7 +2799,7 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
                                     textTapCount = 0
                                 }
 
-                                sprayState.active = (activeTool == "spray")
+                                sprayState.active = (activeTool == "spray" || activeTool == "scatter")
                                 sprayState.canvasX = cx
                                 sprayState.canvasY = cy
                                 sprayState.pressure = pressure

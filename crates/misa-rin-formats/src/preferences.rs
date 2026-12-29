@@ -1,4 +1,4 @@
-//! `app_preferences.rinconfig` v57 二进制偏好设置持久化（向后兼容 v1–v56）。
+//! `app_preferences.rinconfig` v58 二进制偏好设置持久化（向后兼容 v1–v57）。
 //!
 //! 对照原 Dart `lib/app/preferences/{app_preferences.dart, app_preferences_defaults.dart,
 //! app_preferences_models.dart, app_preferences_codec.dart, app_preferences_loader.dart,
@@ -21,7 +21,7 @@ pub const PREFERENCES_FILE_NAME: &str = "app_preferences.rinconfig";
 /// 外观调优伴生 JSON 文件名（独立于 v45 75 字节二进制布局）。
 pub const APPEARANCE_TUNING_FILE_NAME: &str = "appearance_tuning.json";
 /// 当前偏好设置二进制格式版本。
-pub const PREFERENCES_VERSION: u8 = 57;
+pub const PREFERENCES_VERSION: u8 = 58;
 /// v45 编码后的固定字节长度（历史兼容常量）。
 pub const PREFERENCES_V45_BYTE_LEN: usize = 75;
 /// v46 编码后的固定字节长度（历史兼容常量）。
@@ -48,6 +48,28 @@ pub const PREFERENCES_V55_BYTE_LEN: usize = 95;
 pub const PREFERENCES_V56_BYTE_LEN: usize = 98;
 /// v57 追加独立拖拽工具的直径。
 pub const PREFERENCES_V57_BYTE_LEN: usize = 100;
+/// v58 追加喷枪纹理/流量/硬度/网点纸参数与独立散布工具全套参数。
+pub const PREFERENCES_V58_BYTE_LEN: usize = 121;
+
+pub const SPRAY_SCREENTONE_MIN_SPACING: f64 = 4.0;
+pub const SPRAY_SCREENTONE_MAX_SPACING: f64 = 64.0;
+pub const SPRAY_SCREENTONE_DEFAULT_SPACING: f64 = 12.0;
+pub const SPRAY_SCREENTONE_DEFAULT_ANGLE: u8 = 45;
+pub const SCATTER_STROKE_MIN: f64 = 1.0;
+pub const SCATTER_STROKE_MAX: f64 = 5000.0;
+pub const SCATTER_DEFAULT_WIDTH: f64 = 120.0;
+pub const SCATTER_MIN_PARTICLE_SIZE: u8 = 2;
+pub const SCATTER_MAX_PARTICLE_SIZE: u8 = 100;
+pub const SCATTER_DEFAULT_PARTICLE_SIZE: u8 = 22;
+pub const SCATTER_MIN_DENSITY: u8 = 1;
+pub const SCATTER_MAX_DENSITY: u8 = 100;
+pub const SCATTER_DEFAULT_DENSITY: u8 = 45;
+pub const SCATTER_DEFAULT_SIZE_JITTER: u8 = 60;
+pub const SCATTER_DEFAULT_ROTATION_JITTER: u8 = 100;
+pub const SCATTER_DEFAULT_OPACITY_JITTER: u8 = 25;
+pub const SCATTER_MIN_ASPECT_RATIO: u8 = 20;
+pub const SCATTER_MAX_ASPECT_RATIO: u8 = 100;
+pub const SCATTER_DEFAULT_ASPECT_RATIO: u8 = 100;
 
 pub const BUCKET_PATTERN_MIN_SIZE: f64 = 1.0;
 pub const BUCKET_PATTERN_MAX_SIZE: f64 = 128.0;
@@ -545,6 +567,86 @@ fn default_bucket_pattern_density() -> u8 {
     BUCKET_PATTERN_DEFAULT_DENSITY
 }
 
+/// 喷枪纹理类型（纯色 / 网点纸）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[repr(u8)]
+pub enum SprayTexturePreference {
+    #[default]
+    Solid = 0,
+    Screentone = 1,
+}
+
+impl SprayTexturePreference {
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::Screentone,
+            _ => Self::Solid,
+        }
+    }
+}
+
+/// 散布纹理类型（圆形 / 树叶）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[repr(u8)]
+pub enum ScatterTexturePreference {
+    #[default]
+    Circle = 0,
+    Leaf = 1,
+}
+
+impl ScatterTexturePreference {
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::Leaf,
+            _ => Self::Circle,
+        }
+    }
+}
+
+fn default_spray_flow() -> u8 {
+    100
+}
+
+fn default_spray_screentone_spacing() -> f64 {
+    SPRAY_SCREENTONE_DEFAULT_SPACING
+}
+
+fn default_spray_screentone_angle() -> u8 {
+    SPRAY_SCREENTONE_DEFAULT_ANGLE
+}
+
+fn default_scatter_stroke_width() -> f64 {
+    SCATTER_DEFAULT_WIDTH
+}
+
+fn default_scatter_slider_range() -> PenStrokeSliderRange {
+    PenStrokeSliderRange::Huge
+}
+
+fn default_scatter_particle_size() -> u8 {
+    SCATTER_DEFAULT_PARTICLE_SIZE
+}
+
+fn default_scatter_density() -> u8 {
+    SCATTER_DEFAULT_DENSITY
+}
+
+fn default_scatter_size_jitter() -> u8 {
+    SCATTER_DEFAULT_SIZE_JITTER
+}
+
+fn default_scatter_rotation_jitter() -> u8 {
+    SCATTER_DEFAULT_ROTATION_JITTER
+}
+
+fn default_scatter_opacity_jitter() -> u8 {
+    SCATTER_DEFAULT_OPACITY_JITTER
+}
+
+fn default_scatter_aspect_ratio() -> u8 {
+    SCATTER_DEFAULT_ASPECT_RATIO
+}
+
 /// 形状工具绘制起点。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[repr(u8)]
@@ -777,6 +879,42 @@ pub struct AppPreferences {
     pub smudge_strength: f64,
     pub smudge_softness: f64,
     pub spray_mode: SprayMode,
+    #[serde(default)]
+    pub spray_texture: SprayTexturePreference,
+    #[serde(default = "default_spray_flow")]
+    pub spray_flow: u8,
+    #[serde(default)]
+    pub spray_hardness: u8,
+    #[serde(default = "default_spray_screentone_spacing")]
+    pub spray_screentone_spacing: f64,
+    #[serde(default = "default_spray_screentone_angle")]
+    pub spray_screentone_angle: u8,
+    #[serde(default)]
+    pub spray_screentone_softness: u8,
+    #[serde(default = "default_scatter_stroke_width")]
+    pub scatter_stroke_width: f64,
+    #[serde(default = "default_scatter_slider_range")]
+    pub scatter_stroke_slider_range: PenStrokeSliderRange,
+    #[serde(default)]
+    pub scatter_texture: ScatterTexturePreference,
+    #[serde(default = "default_scatter_particle_size")]
+    pub scatter_particle_size: u8,
+    #[serde(default = "default_scatter_density")]
+    pub scatter_density: u8,
+    #[serde(default = "default_scatter_size_jitter")]
+    pub scatter_size_jitter: u8,
+    #[serde(default = "default_scatter_rotation_jitter")]
+    pub scatter_rotation_jitter: u8,
+    #[serde(default)]
+    pub scatter_angle: i16,
+    #[serde(default = "default_scatter_opacity_jitter")]
+    pub scatter_opacity_jitter: u8,
+    #[serde(default)]
+    pub scatter_hue_jitter: u8,
+    #[serde(default)]
+    pub scatter_lightness_jitter: u8,
+    #[serde(default = "default_scatter_aspect_ratio")]
+    pub scatter_aspect_ratio: u8,
     pub new_canvas_width: u16,
     pub new_canvas_height: u16,
     /// ARGB (`0xAARRGGBB`)
@@ -864,6 +1002,24 @@ impl Default for AppPreferences {
             smudge_strength: 0.42,
             smudge_softness: 0.78,
             spray_mode: SprayMode::Smudge,
+            spray_texture: SprayTexturePreference::Solid,
+            spray_flow: default_spray_flow(),
+            spray_hardness: 0,
+            spray_screentone_spacing: SPRAY_SCREENTONE_DEFAULT_SPACING,
+            spray_screentone_angle: SPRAY_SCREENTONE_DEFAULT_ANGLE,
+            spray_screentone_softness: 0,
+            scatter_stroke_width: SCATTER_DEFAULT_WIDTH,
+            scatter_stroke_slider_range: PenStrokeSliderRange::Huge,
+            scatter_texture: ScatterTexturePreference::Circle,
+            scatter_particle_size: SCATTER_DEFAULT_PARTICLE_SIZE,
+            scatter_density: SCATTER_DEFAULT_DENSITY,
+            scatter_size_jitter: SCATTER_DEFAULT_SIZE_JITTER,
+            scatter_rotation_jitter: SCATTER_DEFAULT_ROTATION_JITTER,
+            scatter_angle: 0,
+            scatter_opacity_jitter: SCATTER_DEFAULT_OPACITY_JITTER,
+            scatter_hue_jitter: 0,
+            scatter_lightness_jitter: 0,
+            scatter_aspect_ratio: SCATTER_DEFAULT_ASPECT_RATIO,
             new_canvas_width: DEFAULT_NEW_CANVAS_WIDTH,
             new_canvas_height: DEFAULT_NEW_CANVAS_HEIGHT,
             new_canvas_background_color: 0xFFFF_FFFF,
@@ -930,6 +1086,37 @@ impl AppPreferences {
             SPRAY_STROKE_MIN,
             SPRAY_STROKE_MAX,
         ));
+        self.spray_flow = self.spray_flow.clamp(1, 100);
+        self.spray_hardness = self.spray_hardness.min(100);
+        self.spray_screentone_spacing = round_bucket_pattern_size(clamp_finite(
+            self.spray_screentone_spacing,
+            SPRAY_SCREENTONE_DEFAULT_SPACING,
+            SPRAY_SCREENTONE_MIN_SPACING,
+            SPRAY_SCREENTONE_MAX_SPACING,
+        ));
+        self.spray_screentone_angle = self.spray_screentone_angle.min(90);
+        self.spray_screentone_softness = self.spray_screentone_softness.min(100);
+        self.scatter_stroke_width = round_stroke_width(clamp_finite(
+            self.scatter_stroke_width,
+            SCATTER_DEFAULT_WIDTH,
+            SCATTER_STROKE_MIN,
+            SCATTER_STROKE_MAX,
+        ));
+        self.scatter_particle_size = self
+            .scatter_particle_size
+            .clamp(SCATTER_MIN_PARTICLE_SIZE, SCATTER_MAX_PARTICLE_SIZE);
+        self.scatter_density = self
+            .scatter_density
+            .clamp(SCATTER_MIN_DENSITY, SCATTER_MAX_DENSITY);
+        self.scatter_size_jitter = self.scatter_size_jitter.min(100);
+        self.scatter_rotation_jitter = self.scatter_rotation_jitter.min(100);
+        self.scatter_angle = self.scatter_angle.clamp(-180, 180);
+        self.scatter_opacity_jitter = self.scatter_opacity_jitter.min(100);
+        self.scatter_hue_jitter = self.scatter_hue_jitter.min(100);
+        self.scatter_lightness_jitter = self.scatter_lightness_jitter.min(100);
+        self.scatter_aspect_ratio = self
+            .scatter_aspect_ratio
+            .clamp(SCATTER_MIN_ASPECT_RATIO, SCATTER_MAX_ASPECT_RATIO);
         self.eraser_stroke_width = round_stroke_width(clamp_finite(
             self.eraser_stroke_width,
             3.0,
@@ -1032,6 +1219,14 @@ impl AppPreferences {
             BUCKET_PATTERN_MIN_SIZE * 10.0,
             BUCKET_PATTERN_MAX_SIZE * 10.0,
         ) as u16;
+        let spray_tone_spacing_tenths = (p.spray_screentone_spacing * 10.0).round().clamp(
+            SPRAY_SCREENTONE_MIN_SPACING * 10.0,
+            SPRAY_SCREENTONE_MAX_SPACING * 10.0,
+        ) as u16;
+        let scatter_width = p.scatter_stroke_width.round().clamp(1.0, 5000.0) as u16;
+        let scatter_slider =
+            encode_optional_slider_range(p.scatter_stroke_slider_range, PenStrokeSliderRange::Huge);
+        let [scatter_angle_lo, scatter_angle_hi] = p.scatter_angle.to_le_bytes();
 
         let out = vec![
             PREFERENCES_VERSION,                  // 0
@@ -1138,12 +1333,33 @@ impl AppPreferences {
             u8::from(p.liquify_options.strength_pressure), // 97
             grab_lo,                         // 98
             grab_hi,                         // 99
+            p.spray_texture as u8,           // 100
+            p.spray_flow,                    // 101
+            p.spray_hardness,                // 102
+            (spray_tone_spacing_tenths & 0xff) as u8, // 103
+            (spray_tone_spacing_tenths >> 8) as u8, // 104
+            p.spray_screentone_angle,        // 105
+            p.spray_screentone_softness,     // 106
+            (scatter_width & 0xff) as u8,    // 107
+            (scatter_width >> 8) as u8,      // 108
+            scatter_slider,                  // 109
+            p.scatter_texture as u8,         // 110
+            p.scatter_particle_size,         // 111
+            p.scatter_density,               // 112
+            p.scatter_size_jitter,           // 113
+            p.scatter_rotation_jitter,       // 114
+            scatter_angle_lo,                // 115
+            scatter_angle_hi,                // 116
+            p.scatter_opacity_jitter,        // 117
+            p.scatter_hue_jitter,            // 118
+            p.scatter_lightness_jitter,      // 119
+            p.scatter_aspect_ratio,          // 120
         ];
-        debug_assert_eq!(out.len(), PREFERENCES_V57_BYTE_LEN);
+        debug_assert_eq!(out.len(), PREFERENCES_V58_BYTE_LEN);
         out
     }
 
-    /// 解码 `.rinconfig`（兼容 v1–v57，缺失字段保留默认值）。
+    /// 解码 `.rinconfig`（兼容 v1–v58，缺失字段保留默认值）。
     pub fn decode(bytes: &[u8]) -> Self {
         if bytes.is_empty() {
             return Self::default();
@@ -1204,6 +1420,36 @@ impl AppPreferences {
             let half_pixels = u16::from_le_bytes([bytes[98], bytes[99]]);
             prefs.grab_stroke_width =
                 round_stroke_width_clamped(f64::from(half_pixels) * 0.5, 8., 500.);
+        }
+        if version >= 58 && bytes.len() >= PREFERENCES_V58_BYTE_LEN {
+            prefs.spray_texture = SprayTexturePreference::from_u8(bytes[100]);
+            prefs.spray_flow = bytes[101].clamp(1, 100);
+            prefs.spray_hardness = bytes[102].min(100);
+            let raw_spacing = u16::from_le_bytes([bytes[103], bytes[104]]);
+            prefs.spray_screentone_spacing = round_bucket_pattern_size(clamp_finite(
+                f64::from(raw_spacing) / 10.0,
+                SPRAY_SCREENTONE_DEFAULT_SPACING,
+                SPRAY_SCREENTONE_MIN_SPACING,
+                SPRAY_SCREENTONE_MAX_SPACING,
+            ));
+            prefs.spray_screentone_angle = bytes[105].min(90);
+            prefs.spray_screentone_softness = bytes[106].min(100);
+            prefs.scatter_stroke_width =
+                u16::from_le_bytes([bytes[107], bytes[108]]).clamp(1, 5000) as f64;
+            prefs.scatter_stroke_slider_range =
+                decode_optional_slider_range(bytes[109], PenStrokeSliderRange::Huge);
+            prefs.scatter_texture = ScatterTexturePreference::from_u8(bytes[110]);
+            prefs.scatter_particle_size =
+                bytes[111].clamp(SCATTER_MIN_PARTICLE_SIZE, SCATTER_MAX_PARTICLE_SIZE);
+            prefs.scatter_density = bytes[112].clamp(SCATTER_MIN_DENSITY, SCATTER_MAX_DENSITY);
+            prefs.scatter_size_jitter = bytes[113].min(100);
+            prefs.scatter_rotation_jitter = bytes[114].min(100);
+            prefs.scatter_angle = i16::from_le_bytes([bytes[115], bytes[116]]).clamp(-180, 180);
+            prefs.scatter_opacity_jitter = bytes[117].min(100);
+            prefs.scatter_hue_jitter = bytes[118].min(100);
+            prefs.scatter_lightness_jitter = bytes[119].min(100);
+            prefs.scatter_aspect_ratio =
+                bytes[120].clamp(SCATTER_MIN_ASPECT_RATIO, SCATTER_MAX_ASPECT_RATIO);
         }
         // 通用扩展块
         if version >= 15 && bytes.len() >= 20 {
@@ -1699,7 +1945,14 @@ mod appearance_tuning_tests {
         assert!(!prefs.eyedropper_ignore_layer_effects);
         assert!(prefs.lasso_mask_enabled);
         let encoded_default = prefs.encode();
-        assert_eq!(encoded_default.len(), PREFERENCES_V57_BYTE_LEN);
+        assert_eq!(encoded_default.len(), PREFERENCES_V58_BYTE_LEN);
+        let mut legacy_v57 = encoded_default[..PREFERENCES_V57_BYTE_LEN].to_vec();
+        legacy_v57[0] = 57;
+        let decoded_v57 = AppPreferences::decode(&legacy_v57);
+        assert_eq!(decoded_v57.spray_texture, SprayTexturePreference::Solid);
+        assert_eq!(decoded_v57.spray_flow, 100);
+        assert_eq!(decoded_v57.scatter_texture, ScatterTexturePreference::Circle);
+        assert_eq!(decoded_v57.scatter_stroke_width, SCATTER_DEFAULT_WIDTH);
         let mut legacy_v55 = encoded_default[..PREFERENCES_V55_BYTE_LEN].to_vec();
         legacy_v55[0] = 55;
         assert_eq!(
@@ -1881,7 +2134,7 @@ mod appearance_tuning_tests {
             ..AppPreferences::default()
         };
         let mut bytes = prefs.encode();
-        assert_eq!(bytes.len(), PREFERENCES_V57_BYTE_LEN);
+        assert_eq!(bytes.len(), PREFERENCES_V58_BYTE_LEN);
         assert_eq!(AppPreferences::decode(&bytes).grab_stroke_width, 427.0);
         let mut small = prefs.clone();
         small.grab_stroke_width = 18.5;
@@ -1943,7 +2196,7 @@ mod appearance_tuning_tests {
             prefs.bucket_pattern_size = size;
             prefs.bucket_pattern_density = density;
             let encoded = prefs.encode();
-            assert_eq!(encoded.len(), PREFERENCES_V57_BYTE_LEN);
+            assert_eq!(encoded.len(), PREFERENCES_V58_BYTE_LEN);
             let decoded = AppPreferences::decode(&encoded);
             assert_eq!(decoded.bucket_texture, texture);
             assert_eq!(decoded.bucket_pattern_size, size);
@@ -1964,9 +2217,57 @@ mod appearance_tuning_tests {
             let mut prefs = AppPreferences::default();
             prefs.shape_tool_origin = origin;
             let encoded = prefs.encode();
-            assert_eq!(encoded.len(), PREFERENCES_V57_BYTE_LEN);
+            assert_eq!(encoded.len(), PREFERENCES_V58_BYTE_LEN);
             let decoded = AppPreferences::decode(&encoded);
             assert_eq!(decoded.shape_tool_origin, origin);
         }
+    }
+
+    #[test]
+    fn spray_and_scatter_preferences_v58_roundtrip_and_upgrade() {
+        let mut prefs = AppPreferences::default();
+        prefs.spray_texture = SprayTexturePreference::Screentone;
+        prefs.spray_flow = 68;
+        prefs.spray_hardness = 35;
+        prefs.spray_screentone_spacing = 18.5;
+        prefs.spray_screentone_angle = 30;
+        prefs.spray_screentone_softness = 22;
+        prefs.scatter_stroke_width = 240.0;
+        prefs.scatter_stroke_slider_range = PenStrokeSliderRange::Medium;
+        prefs.scatter_texture = ScatterTexturePreference::Leaf;
+        prefs.scatter_particle_size = 34;
+        prefs.scatter_density = 72;
+        prefs.scatter_size_jitter = 80;
+        prefs.scatter_rotation_jitter = 35;
+        prefs.scatter_angle = -25;
+        prefs.scatter_opacity_jitter = 40;
+        prefs.scatter_hue_jitter = 18;
+        prefs.scatter_lightness_jitter = 28;
+        prefs.scatter_aspect_ratio = 45;
+
+        let encoded = prefs.encode();
+        assert_eq!(encoded.len(), PREFERENCES_V58_BYTE_LEN);
+        let decoded = AppPreferences::decode(&encoded);
+        assert_eq!(decoded.spray_texture, SprayTexturePreference::Screentone);
+        assert_eq!(decoded.spray_flow, 68);
+        assert_eq!(decoded.spray_hardness, 35);
+        assert_eq!(decoded.spray_screentone_spacing, 18.5);
+        assert_eq!(decoded.spray_screentone_angle, 30);
+        assert_eq!(decoded.spray_screentone_softness, 22);
+        assert_eq!(decoded.scatter_stroke_width, 240.0);
+        assert_eq!(
+            decoded.scatter_stroke_slider_range,
+            PenStrokeSliderRange::Medium
+        );
+        assert_eq!(decoded.scatter_texture, ScatterTexturePreference::Leaf);
+        assert_eq!(decoded.scatter_particle_size, 34);
+        assert_eq!(decoded.scatter_density, 72);
+        assert_eq!(decoded.scatter_size_jitter, 80);
+        assert_eq!(decoded.scatter_rotation_jitter, 35);
+        assert_eq!(decoded.scatter_angle, -25);
+        assert_eq!(decoded.scatter_opacity_jitter, 40);
+        assert_eq!(decoded.scatter_hue_jitter, 18);
+        assert_eq!(decoded.scatter_lightness_jitter, 28);
+        assert_eq!(decoded.scatter_aspect_ratio, 45);
     }
 }

@@ -2354,7 +2354,7 @@ protected:
                     if (misarin_bridge_is_freehand_stroke_active() != 0) {
                         m_tabletCancelled = false;
                         m_pointerDown = true;
-                        m_isSpraying = (m_activeTool == QStringLiteral("spray"));
+                        m_isSpraying = (m_activeTool == QStringLiteral("spray") || m_activeTool == QStringLiteral("scatter"));
                         setKeepMouseGrab(true);
                         HandleTabletEvent(tev, kPtrMove);
                     } else {
@@ -3087,7 +3087,7 @@ protected:
                     if (p.x() >= r && p.y() >= r) {
                         m_touchStrokeActive = true;
                         m_pointerDown = true;
-                        m_isSpraying = (m_activeTool == QStringLiteral("spray"));
+                        m_isSpraying = (m_activeTool == QStringLiteral("spray") || m_activeTool == QStringLiteral("scatter"));
                         DispatchPointer(kPtrDown, p.x(), p.y(), pressure, 0.0, 0.0, 0.0, kDevTouch, mods, nowMs);
                     }
                 } else {
@@ -3284,7 +3284,7 @@ private:
             return true;
         }
         if ((m_pointerDown || m_tabletActive) && !m_tabletCancelled &&
-            (m_isSpraying || m_bridgeIsSpraying || m_activeTool == QStringLiteral("spray"))) {
+            (m_isSpraying || m_bridgeIsSpraying || m_activeTool == QStringLiteral("spray") || m_activeTool == QStringLiteral("scatter"))) {
             return true;
         }
         if (m_hasMarchingAnts) return true;
@@ -3548,7 +3548,7 @@ private:
 
         // 3. Continuous spray emission while holding pointer stationary
         if ((m_pointerDown || m_tabletActive) && !m_tabletCancelled &&
-            (m_isSpraying || m_bridgeIsSpraying || m_activeTool == QStringLiteral("spray"))) {
+            (m_isSpraying || m_bridgeIsSpraying || m_activeTool == QStringLiteral("spray") || m_activeTool == QStringLiteral("scatter"))) {
             double sprayTsMs = m_lastDispatchTsMs + std::max(0.0, nowMs - m_lastDispatchNowMs);
             if (misarin_bridge_spray_tick(sprayTsMs) != 0) {
                 needPaint = true;
@@ -5342,7 +5342,7 @@ private:
         }
 
         m_pointerDown = true;
-        m_isSpraying = (m_activeTool == QStringLiteral("spray"));
+        m_isSpraying = (m_activeTool == QStringLiteral("spray") || m_activeTool == QStringLiteral("scatter"));
         setKeepMouseGrab(true);
         uint32_t mods = ConvertModifiers(event->modifiers(), event->buttons());
         if (btn == Qt::RightButton) mods |= kModAlt | kModSecondary;
@@ -5371,7 +5371,7 @@ private:
             } else {
                 m_tabletCancelled = false;
                 m_pointerDown = true;
-                m_isSpraying = (m_activeTool == QStringLiteral("spray"));
+                m_isSpraying = (m_activeTool == QStringLiteral("spray") || m_activeTool == QStringLiteral("scatter"));
                 setKeepMouseGrab(true);
                 kind = kPtrMove;
             }
@@ -5424,7 +5424,7 @@ private:
             }
             m_tabletActive = true;
             m_pointerDown = true;
-            m_isSpraying = (m_activeTool == QStringLiteral("spray"));
+            m_isSpraying = (m_activeTool == QStringLiteral("spray") || m_activeTool == QStringLiteral("scatter"));
             setKeepMouseGrab(true);
         } else if (kind == kPtrMove && (m_middlePanning || m_toolPanning)) {
             double dx = vx - m_lastPanX;

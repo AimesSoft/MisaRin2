@@ -608,10 +608,11 @@ fn test_smudge_liquify_selection_pen_and_spray_modes() {
         "柔和喷涂沿轨迹应盖印连续柔和气笔: {smudge_spray_px}"
     );
 
-    // 2. SprayMode::Splatter emits continuously via misarin_bridge_spray_tick while stationary.
+    // 2. Scatter emits continuously via misarin_bridge_spray_tick while stationary.
     engine.add_layer().unwrap();
+    engine.select_tool(CanvasTool::Scatter).unwrap();
     engine
-        .set_spray_params(40.0, StrokeSliderRange::Medium, SprayMode::Splatter)
+        .set_scatter_params(40.0, StrokeSliderRange::Medium)
         .unwrap();
     assert_eq!(
         misarin_bridge_pointer_event(

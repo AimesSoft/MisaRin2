@@ -196,9 +196,10 @@ fn spray_outside_selection_paints_inside_via_radius_drag_and_ticks() {
     engine.undo().unwrap();
     assert_eq!(selected_pixels(&engine), before_drag);
 
-    // 3. Splatter spray (`SprayMode::Splatter`) pressed outside selection + continuous spray ticks.
+    // 3. Scatter tool pressed outside selection + continuous ticks.
+    engine.select_tool(CanvasTool::Scatter).unwrap();
     engine
-        .set_spray_params(80.0, StrokeSliderRange::Compact, SprayMode::Splatter)
+        .set_scatter_params(80.0, StrokeSliderRange::Compact)
         .unwrap();
     let before_splatter = selected_pixels(&engine);
     send_mouse(POINTER_DOWN, 65.0, 120.0, 0, 1000.0);
@@ -210,18 +211,18 @@ fn spray_outside_selection_paints_inside_via_radius_drag_and_ticks() {
     let (inside, outside) = count_diff_inside_and_outside(&before_splatter, &after_splatter);
     assert!(
         inside > 5,
-        "splatter airbrush held near outside edge must emit particles into selection, got {inside}"
+        "scatter held near outside edge must emit particles into selection, got {inside}"
     );
     assert_eq!(
         outside, 0,
-        "splatter particles must be clipped to selection"
+        "scatter particles must be clipped to selection"
     );
     engine.undo().unwrap();
     assert_eq!(selected_pixels(&engine), before_splatter);
 
-    // 4. Spray far outside selection (zero overlap) must not touch pixels or history.
+    // 4. Scatter far outside selection (zero overlap) must not touch pixels or history.
     engine
-        .set_spray_params(16.0, StrokeSliderRange::Compact, SprayMode::Splatter)
+        .set_scatter_params(16.0, StrokeSliderRange::Compact)
         .unwrap();
     let before_noop = selected_pixels(&engine);
     let counters_before = doc_counters(&engine);

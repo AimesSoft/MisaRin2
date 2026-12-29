@@ -11,6 +11,10 @@
 use crate::AppWindows;
 use crate::actions_panel::*;
 use crate::enclose_fill::{enclose_options_docked, enclose_options_docked_props};
+use crate::spray_scatter::{
+    scatter_options_docked, scatter_options_docked_props, spray_options_docked,
+    spray_options_docked_props,
+};
 use crate::panels::{
     brush_quick_panel, brush_quick_panel_props, color_palettes_and_recent_section,
     color_palettes_and_recent_section_props, color_quick_swatches_row,
@@ -30,8 +34,8 @@ use crate::tool_bar::{
     lasso_mask_switch_props, grab_size_control, grab_size_control_props, liquify_options_docked, liquify_options_docked_props,
     pen_size_popover, pen_size_popover_props, rotate_options_inline, rotate_options_inline_props,
     scrub_tick_track, scrub_tick_track_int, scrub_tick_track_int_props, scrub_tick_track_props,
-    selection_pen_pressure_switch, selection_pen_pressure_switch_props, spray_size_popover,
-    spray_size_popover_props, streamline_switch, streamline_switch_props, text_size_popover,
+    selection_pen_pressure_switch, selection_pen_pressure_switch_props, streamline_switch,
+    streamline_switch_props, text_size_popover,
     text_size_popover_props, text_typography_popover, text_typography_popover_props,
     tool_rail_cell, tool_rail_cell_props, wand_options_inline, wand_options_inline_props,
 };
@@ -600,6 +604,7 @@ pub fn sai2_tool_grid(app: misarin::Client) -> impl View {
                 tool_rail_cell(app: app, tool: CanvasTool::Pen)
                 tool_rail_cell(app: app, tool: CanvasTool::PerspectivePen)
                 tool_rail_cell(app: app, tool: CanvasTool::Spray)
+                tool_rail_cell(app: app, tool: CanvasTool::Scatter)
                 tool_rail_cell(app: app, tool: CanvasTool::Smudge)
                 tool_rail_cell(app: app, tool: CanvasTool::Grab)
                 tool_rail_cell(app: app, tool: CanvasTool::Liquify)
@@ -642,7 +647,10 @@ pub fn docked_tool_options_panel(app: misarin::Client) -> impl View {
                     eraser_size_control(app: app)
                 }
                 CanvasTool::Spray => {
-                    sai2_spray_options_panel(app: app)
+                    spray_options_docked(app: app)
+                }
+                CanvasTool::Scatter => {
+                    scatter_options_docked(app: app)
                 }
                 CanvasTool::Smudge => {
                     sai2_smudge_options_panel(app: app)
@@ -1256,88 +1264,6 @@ pub fn sai2_pen_options_panel(app: misarin::Client, #[session] draft: StudioDraf
                                 lines: 1,
                             )
                         } => app.curve_pen_clear()
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// Spray options: segmented mode picker (row 1) + precision size scrub track with `spray_size_popover` (row 2).
-#[component]
-pub fn sai2_spray_options_panel(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
-    ui! {
-        Column(gap: 6) {
-            Picker(
-                id: sai2_opt_spray_mode,
-                label: tr! { "zh-Hans" => "喷枪模式", "zh-Hant" => "噴槍模式", "en" => "Spray Mode", "ja" => "エアブラシモード", "ko" => "에어브러시 모드" },
-                selected: app.brush_options.spray_mode,
-                style: segmented,
-                label_hidden: true,
-            ) => app.set_spray_params(app.tools.spray_size, app.tools.spray_slider_range, app.brush_options.spray_mode)
-
-            Stack(width: 126, height: 28) {
-                brush_size_background(app: app, tool: CanvasTool::Spray)
-                Row(gap: 0, width: 126, height: 28, align: center) {
-                    Tooltip(
-                        content: tr! {
-                            "zh-Hans" => "喷枪尺寸",
-                            "zh-Hant" => "噴槍尺寸",
-                            "en" => "Spray Size",
-                            "ja" => "エアブラシサイズ",
-                            "ko" => "에어브러시 크기"
-                        },
-                        detail: tr! {
-                            "zh-Hans" => "设置喷枪喷洒覆盖区域的像素直径，左右拖拽或滚动滚轮精细调节。",
-                            "zh-Hant" => "設定噴槍噴灑覆蓋區域的像素直徑，左右拖曳或滾動滾輪精細調節。",
-                            "en" => "Set the pixel diameter of the spray area. Drag horizontally or scroll to adjust.",
-                            "ja" => "噴霧範囲のピクセル径を設定します。左右ドラッグまたはホイールで調整できます。",
-                            "ko" => "분사 범위의 픽셀 지름을 설정합니다. 좌우 드래그 또는 휠로 미세 조절하세요."
-                        },
-                    ) {
-                        Swipe(
-                            id: sai2_scrub_spray_sz,
-                            label: tr! { "zh-Hans" => "尺寸", "zh-Hant" => "尺寸", "en" => "Size", "ja" => "サイズ", "ko" => "크기" },
-                            value: draft.scrub_spray_size,
-                            min: 0,
-                            max: 100,
-                            axis: horizontal,
-                            track: true,
-                            continuous: true,
-                            active: draft.scrub_spray_size_active,
-                        ) {
-                            OnCommit => app.set_spray_size_pos(draft.scrub_spray_size)
-                            Stack(width: 106, height: 28) {
-                                WheelUp => app.step_spray_size(1.0)
-                                WheelDown => app.step_spray_size(-1.0)
-                                brush_size_readout(app: app)
-                            }
-                        } => app.preview_brush_size_pos(CanvasTool::Spray, draft.scrub_spray_size)
-                    }
-                    Divider
-                    Stack(width: 19, height: 26, align: center) {
-                        Tooltip(
-                            content: tr! {
-                                "zh-Hans" => "尺寸预设与量程",
-                                "zh-Hant" => "尺寸預設與量程",
-                                "en" => "Size Presets & Range",
-                                "ja" => "サイズプリセットと範囲",
-                                "ko" => "크기 프리셋 및 범위"
-                            },
-                        ) {
-                            PopoverButton(
-                                id: sai2_spray_size_pop_btn,
-                                icon: "chevron.down",
-                                font_size: 9,
-                                label: tr! { "zh-Hans" => "尺寸预设与量程", "zh-Hant" => "尺寸預設與量程", "en" => "Size Presets & Range", "ja" => "サイズプリセット", "ko" => "크기 프리셋" },
-                                height: 19,
-                                prominence: plain,
-                                placement: below,
-                                presented: draft.spray_size_pop_open,
-                            ) {
-                                spray_size_popover(app: app)
-                            }
-                        }
                     }
                 }
             }

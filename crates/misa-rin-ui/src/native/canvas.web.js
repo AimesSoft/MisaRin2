@@ -3460,6 +3460,7 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
       tool === "eraser" ||
       tool === "intersect_eraser" ||
       tool === "spray" ||
+      tool === "scatter" ||
       tool === "smudge" ||
       tool === "grab" ||
       tool === "liquify" ||
@@ -5095,7 +5096,7 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
         bridge.frameTick(now);
       }
       // Continuous spray emission while holding pointer down
-      if ((state.activeDrawing && activeTool() === "spray") || state.isSpraying) {
+      if ((state.activeDrawing && (activeTool() === "spray" || activeTool() === "scatter")) || state.isSpraying) {
         if (typeof bridge.sprayTick === "function" && bridge.sprayTick(nowMs())) {
           state.needsSync = true;
           state.needsGlDraw = true;

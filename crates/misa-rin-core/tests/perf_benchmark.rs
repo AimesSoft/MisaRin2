@@ -10,7 +10,7 @@ use misa_rin_core::{
     MisaRinEngine,
     core_state::{DEVICE_MOUSE, POINTER_DOWN, POINTER_MOVE, POINTER_UP},
 };
-use misa_rin_protocol::misarin::{CanvasTool, Commands, Engine, SprayMode, StrokeSliderRange};
+use misa_rin_protocol::misarin::{CanvasTool, Commands, Engine, StrokeSliderRange};
 
 fn temp_bench_dir(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
@@ -121,9 +121,9 @@ fn bench_wave2_pa_hotpaths_1080p() {
 
     // 3. 120px spray Splatter: 20 ticks @ 1080p (simulating 50ms tick interval)
     engine.add_layer().unwrap();
-    engine.select_tool(CanvasTool::Spray).unwrap();
+    engine.select_tool(CanvasTool::Scatter).unwrap();
     engine
-        .set_spray_params(120.0, StrokeSliderRange::Medium, SprayMode::Splatter)
+        .set_scatter_params(120.0, StrokeSliderRange::Medium)
         .unwrap();
     let t_spray = {
         let mut g = core.lock().unwrap();

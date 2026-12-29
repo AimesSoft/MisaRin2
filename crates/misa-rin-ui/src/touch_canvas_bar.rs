@@ -245,6 +245,7 @@ fn touch_quick_actions_strip(app: misarin::Client) -> impl View {
                     && (app.canvas_controls.active_tool == CanvasTool::Pen
                         || app.canvas_controls.active_tool == CanvasTool::PerspectivePen
                         || app.canvas_controls.active_tool == CanvasTool::Spray
+                        || app.canvas_controls.active_tool == CanvasTool::Scatter
                         || app.canvas_controls.active_tool == CanvasTool::CurvePen
                         || app.canvas_controls.active_tool == CanvasTool::VectorPen
                         || app.canvas_controls.active_tool == CanvasTool::Shape

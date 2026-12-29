@@ -5,7 +5,7 @@ mod edge;
 mod enclose;
 pub use enclose::{enclose_fill_patch, EncloseOptions, EncloseTarget};
 mod gap;
-mod pattern;
+pub(crate) mod pattern;
 pub use pattern::{
     BUCKET_PATTERN_DEFAULT_DENSITY, BUCKET_PATTERN_DEFAULT_SIZE, BUCKET_PATTERN_MAX_DENSITY,
     BUCKET_PATTERN_MAX_SIZE, BUCKET_PATTERN_MIN_DENSITY, BUCKET_PATTERN_MIN_SIZE, BucketPattern,

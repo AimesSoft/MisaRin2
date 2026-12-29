@@ -25,8 +25,10 @@ use misa_rin_formats::{
     preferences::{
         AppPreferences, AppearanceTuning, BUCKET_PATTERN_MAX_DENSITY, BUCKET_PATTERN_MAX_SIZE,
         BUCKET_PATTERN_MIN_DENSITY, BUCKET_PATTERN_MIN_SIZE, EncloseFillPreferences,
-        EncloseMode as ModePref, EncloseTarget as TargetPref, ShapeOriginPreference, round_ratio,
-        round_stroke_width,
+        EncloseMode as ModePref, EncloseTarget as TargetPref, SCATTER_MAX_ASPECT_RATIO,
+        SCATTER_MAX_DENSITY, SCATTER_MAX_PARTICLE_SIZE, SCATTER_MIN_ASPECT_RATIO,
+        SCATTER_MIN_DENSITY, SCATTER_MIN_PARTICLE_SIZE, SPRAY_SCREENTONE_MAX_SPACING,
+        SPRAY_SCREENTONE_MIN_SPACING, ShapeOriginPreference, round_ratio, round_stroke_width,
         round_stroke_width_clamped, round_stylus_curve,
     },
     psd_export::{export_psd_bytes, import_psd_bytes},
@@ -50,8 +52,8 @@ use misa_rin_protocol::misarin::{
     HandRefShirtSleeve, HandRefSubject, HandRefUpperFigure, HandRefViewportTool, LiquifyMode,
     NamedOption, NewCanvasCategory, PaletteExportFormat, PencilAction, PerspectiveMode,
     PluginModalState, PreferenceItemId, PreferencesTab, ResampleMode, RuntimeLogEntry,
-    RuntimeLogLevel, RuntimeLogSnapshot, SelectionPenMode, SelectionShape, ShapeOrigin,
-    ShapeVariant, ShortcutPreset, SprayMode, State, StrokeSliderRange, SwallowColorLineMode,
+    RuntimeLogLevel, RuntimeLogSnapshot, ScatterTexture, SelectionPenMode, SelectionShape,
+    ShapeOrigin, ShapeVariant, ShortcutPreset, SprayMode, SprayTexture, State, StrokeSliderRange, SwallowColorLineMode,
     SymmetryMode, TextAlign, TextOrientation, TextToolState, TouchActionBarMode,
     TouchModifierKind, VectorPenMode, WorkspaceLayout,
 };
@@ -73,6 +75,8 @@ use crate::{
         POINTER_MOVE, POINTER_UP, PendingOpacityTransaction, PendingPerspectiveTransaction,
         PendingTextDraftTransaction, argb_to_hex, brush_preset_from_info, brush_shape_to_proto,
         bucket_pos_to_density, bucket_texture_action_tag, bucket_texture_to_pref,
+        pos_to_range_u8, pos_to_scatter_angle, round_spray_screentone_spacing,
+        scatter_texture_to_pref, spray_texture_to_pref,
         build_bedrock_card_actions, build_palette_swatch, canvas_filter_mode_to_pref,
         create_palette_card, create_reference_card, dark_tone_to_pref, exit_confirm_mode_to_pref,
         layout_from_pref, layout_to_pref, linear_pos_to_int, locale_to_pref, log_pos_to_size,
@@ -2654,6 +2658,320 @@ impl misarin::Commands for MisaRinEngine {
             core.prefs.spray_stroke_width =
                 round_stroke_width_clamped(core.prefs.spray_stroke_width + d, min, max);
             core.save_preferences_best_effort();
+            Ok(())
+        })
+    }
+
+    fn set_spray_texture(&mut self, texture: SprayTexture) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let next = spray_texture_to_pref(texture);
+            if core.prefs.spray_texture != next {
+                core.prefs.spray_texture = next;
+                core.refresh_spray_texture_preview();
+                core.save_preferences_best_effort();
+            }
+            Ok(())
+        })
+    }
+
+    fn set_spray_flow_pos(&mut self, pos: f64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let next = pos_to_range_u8(pos, 1, 100);
+            if core.prefs.spray_flow != next {
+                core.prefs.spray_flow = next;
+                core.save_preferences_best_effort();
+            }
+            Ok(())
+        })
+    }
+
+    fn set_spray_hardness_pos(&mut self, pos: f64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let next = pos_to_range_u8(pos, 0, 100);
+            if core.prefs.spray_hardness != next {
+                core.prefs.spray_hardness = next;
+                core.refresh_spray_texture_preview();
+                core.save_preferences_best_effort();
+            }
+            Ok(())
+        })
+    }
+
+    fn set_spray_screentone_spacing(&mut self, spacing: f64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let next = round_spray_screentone_spacing(spacing);
+            if (core.prefs.spray_screentone_spacing - next).abs() > 1e-6 {
+                core.prefs.spray_screentone_spacing = next;
+                core.refresh_spray_texture_preview();
+                core.save_preferences_best_effort();
+            }
+            Ok(())
+        })
+    }
+
+    fn set_spray_screentone_spacing_pos(&mut self, pos: f64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let next = round_spray_screentone_spacing(log_pos_to_size(
+                pos,
+                SPRAY_SCREENTONE_MIN_SPACING,
+                SPRAY_SCREENTONE_MAX_SPACING,
+            ));
+            if (core.prefs.spray_screentone_spacing - next).abs() > 1e-6 {
+                core.prefs.spray_screentone_spacing = next;
+                core.refresh_spray_texture_preview();
+                core.save_preferences_best_effort();
+            }
+            Ok(())
+        })
+    }
+
+    fn step_spray_screentone_spacing(&mut self, delta: f64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let d = if delta.is_finite() { delta } else { 0.0 };
+            let cur = core.prefs.spray_screentone_spacing;
+            let step = if cur < 10.0 { 0.5 } else { 1.0 };
+            let next = round_spray_screentone_spacing(cur + d * step);
+            if (core.prefs.spray_screentone_spacing - next).abs() > 1e-6 {
+                core.prefs.spray_screentone_spacing = next;
+                core.refresh_spray_texture_preview();
+                core.save_preferences_best_effort();
+            }
+            Ok(())
+        })
+    }
+
+    fn set_spray_screentone_angle(&mut self, angle: f64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let next = if angle.is_finite() {
+                angle.round().clamp(0.0, 90.0) as u8
+            } else {
+                core.prefs.spray_screentone_angle
+            };
+            if core.prefs.spray_screentone_angle != next {
+                core.prefs.spray_screentone_angle = next;
+                core.refresh_spray_texture_preview();
+                core.save_preferences_best_effort();
+            }
+            Ok(())
+        })
+    }
+
+    fn set_spray_screentone_angle_pos(&mut self, pos: f64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let next = pos_to_range_u8(pos, 0, 90);
+            if core.prefs.spray_screentone_angle != next {
+                core.prefs.spray_screentone_angle = next;
+                core.refresh_spray_texture_preview();
+                core.save_preferences_best_effort();
+            }
+            Ok(())
+        })
+    }
+
+    fn step_spray_screentone_angle(&mut self, delta: f64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let d = if delta.is_finite() { delta } else { 0.0 };
+            let next = (f64::from(core.prefs.spray_screentone_angle) + d)
+                .round()
+                .clamp(0.0, 90.0) as u8;
+            if core.prefs.spray_screentone_angle != next {
+                core.prefs.spray_screentone_angle = next;
+                core.refresh_spray_texture_preview();
+                core.save_preferences_best_effort();
+            }
+            Ok(())
+        })
+    }
+
+    fn set_spray_screentone_softness_pos(&mut self, pos: f64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let next = pos_to_range_u8(pos, 0, 100);
+            if core.prefs.spray_screentone_softness != next {
+                core.prefs.spray_screentone_softness = next;
+                core.refresh_spray_texture_preview();
+                core.save_preferences_best_effort();
+            }
+            Ok(())
+        })
+    }
+
+    fn set_scatter_params(
+        &mut self,
+        size: f64,
+        range: StrokeSliderRange,
+    ) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            core.prefs.scatter_stroke_width = round_stroke_width(size);
+            core.prefs.scatter_stroke_slider_range = slider_range_to_pref(range);
+            core.save_preferences_best_effort();
+            Ok(())
+        })
+    }
+
+    fn set_scatter_size_pos(&mut self, pos: f64) -> Result<(), CommandError> {
+        self.update_brush_size(|core| {
+            core.set_brush_size_pos(&CanvasTool::Scatter, pos);
+            core.save_preferences_best_effort();
+            Ok(())
+        })
+    }
+
+    fn step_scatter_size(&mut self, delta: f64) -> Result<(), CommandError> {
+        self.update_brush_size(|core| {
+            let (min, max) = core.prefs.scatter_stroke_slider_range.bounds();
+            let d = if delta.is_finite() { delta } else { 0.0 };
+            core.prefs.scatter_stroke_width =
+                round_stroke_width_clamped(core.prefs.scatter_stroke_width + d, min, max);
+            core.save_preferences_best_effort();
+            Ok(())
+        })
+    }
+
+    fn set_scatter_texture(&mut self, texture: ScatterTexture) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let next = scatter_texture_to_pref(texture);
+            if core.prefs.scatter_texture != next {
+                core.prefs.scatter_texture = next;
+                core.refresh_scatter_texture_preview();
+                core.save_preferences_best_effort();
+            }
+            Ok(())
+        })
+    }
+
+    fn set_scatter_particle_size(&mut self, pct: f64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let next = if pct.is_finite() {
+                pct.round().clamp(
+                    f64::from(SCATTER_MIN_PARTICLE_SIZE),
+                    f64::from(SCATTER_MAX_PARTICLE_SIZE),
+                ) as u8
+            } else {
+                core.prefs.scatter_particle_size
+            };
+            if core.prefs.scatter_particle_size != next {
+                core.prefs.scatter_particle_size = next;
+                core.save_preferences_best_effort();
+            }
+            Ok(())
+        })
+    }
+
+    fn set_scatter_particle_size_pos(&mut self, pos: f64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let next = pos_to_range_u8(pos, SCATTER_MIN_PARTICLE_SIZE, SCATTER_MAX_PARTICLE_SIZE);
+            if core.prefs.scatter_particle_size != next {
+                core.prefs.scatter_particle_size = next;
+                core.save_preferences_best_effort();
+            }
+            Ok(())
+        })
+    }
+
+    fn step_scatter_particle_size(&mut self, delta: f64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let d = if delta.is_finite() { delta } else { 0.0 };
+            let next = (f64::from(core.prefs.scatter_particle_size) + d)
+                .round()
+                .clamp(
+                    f64::from(SCATTER_MIN_PARTICLE_SIZE),
+                    f64::from(SCATTER_MAX_PARTICLE_SIZE),
+                ) as u8;
+            if core.prefs.scatter_particle_size != next {
+                core.prefs.scatter_particle_size = next;
+                core.save_preferences_best_effort();
+            }
+            Ok(())
+        })
+    }
+
+    fn set_scatter_density_pos(&mut self, pos: f64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let next = pos_to_range_u8(pos, SCATTER_MIN_DENSITY, SCATTER_MAX_DENSITY);
+            if core.prefs.scatter_density != next {
+                core.prefs.scatter_density = next;
+                core.save_preferences_best_effort();
+            }
+            Ok(())
+        })
+    }
+
+    fn set_scatter_size_jitter_pos(&mut self, pos: f64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let next = pos_to_range_u8(pos, 0, 100);
+            if core.prefs.scatter_size_jitter != next {
+                core.prefs.scatter_size_jitter = next;
+                core.save_preferences_best_effort();
+            }
+            Ok(())
+        })
+    }
+
+    fn set_scatter_rotation_jitter_pos(&mut self, pos: f64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let next = pos_to_range_u8(pos, 0, 100);
+            if core.prefs.scatter_rotation_jitter != next {
+                core.prefs.scatter_rotation_jitter = next;
+                core.refresh_scatter_texture_preview();
+                core.save_preferences_best_effort();
+            }
+            Ok(())
+        })
+    }
+
+    fn set_scatter_angle_pos(&mut self, pos: f64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let next = pos_to_scatter_angle(pos);
+            if core.prefs.scatter_angle != next {
+                core.prefs.scatter_angle = next;
+                core.refresh_scatter_texture_preview();
+                core.save_preferences_best_effort();
+            }
+            Ok(())
+        })
+    }
+
+    fn set_scatter_opacity_jitter_pos(&mut self, pos: f64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let next = pos_to_range_u8(pos, 0, 100);
+            if core.prefs.scatter_opacity_jitter != next {
+                core.prefs.scatter_opacity_jitter = next;
+                core.save_preferences_best_effort();
+            }
+            Ok(())
+        })
+    }
+
+    fn set_scatter_hue_jitter_pos(&mut self, pos: f64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let next = pos_to_range_u8(pos, 0, 100);
+            if core.prefs.scatter_hue_jitter != next {
+                core.prefs.scatter_hue_jitter = next;
+                core.save_preferences_best_effort();
+            }
+            Ok(())
+        })
+    }
+
+    fn set_scatter_lightness_jitter_pos(&mut self, pos: f64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let next = pos_to_range_u8(pos, 0, 100);
+            if core.prefs.scatter_lightness_jitter != next {
+                core.prefs.scatter_lightness_jitter = next;
+                core.save_preferences_best_effort();
+            }
+            Ok(())
+        })
+    }
+
+    fn set_scatter_aspect_ratio_pos(&mut self, pos: f64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let next = pos_to_range_u8(pos, SCATTER_MIN_ASPECT_RATIO, SCATTER_MAX_ASPECT_RATIO);
+            if core.prefs.scatter_aspect_ratio != next {
+                core.prefs.scatter_aspect_ratio = next;
+                core.refresh_scatter_texture_preview();
+                core.save_preferences_best_effort();
+            }
             Ok(())
         })
     }

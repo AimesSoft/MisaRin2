@@ -849,7 +849,7 @@ fn test_text_session_live_preview_color_backfill_drag_esc_cancel_and_exact_undo(
 fn test_large_brush_pixel_art_spray_and_selection_parity() {
     use misa_rin_engine::cpu_brush::{cpu_brush_draw_spray, cpu_brush_draw_stamp};
     use misa_rin_formats::brush_library::BrushPreset;
-    use misa_rin_protocol::misarin::{SprayMode, StrokeSliderRange};
+    use misa_rin_protocol::misarin::StrokeSliderRange;
 
     let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let dir = temp_dir("brush_spray_parity");
@@ -1014,10 +1014,10 @@ fn test_large_brush_pixel_art_spray_and_selection_parity() {
     assert_eq!(ok_erase, 1);
     assert_eq!(spray_buf[128 * 256 + 64], 0, "擦除模式喷枪应清空目标像素");
 
-    // 4. LiveDocument Splatter tick + move throttling still paints real particles
-    engine.select_tool(CanvasTool::Spray).unwrap();
+    // 4. LiveDocument Scatter tick + move throttling still paints real particles
+    engine.select_tool(CanvasTool::Scatter).unwrap();
     engine
-        .set_spray_params(120.0, StrokeSliderRange::Medium, SprayMode::Splatter)
+        .set_scatter_params(120.0, StrokeSliderRange::Medium)
         .unwrap();
     let core = engine.shared_core();
     {

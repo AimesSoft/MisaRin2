@@ -165,6 +165,9 @@ pub fn studio_workspace(
 
             // Auto-close Command Palette after executing commands, opening dialogs, or picking files,
             // and reset the search query whenever the palette closes.
+            // Keep file-pick `Watch`ers permanently mounted outside `if draft.command_palette_open`:
+            // Bern's `Watch` fires immediately on mount/appear, so mounting them conditionally inside
+            // `if draft.command_palette_open` closes the palette on the same frame it opens.
             if app.panels.command_palette_close_revision > 0 {
                 Watch(value: app.panels.command_palette_close_revision) => draft.command_palette_open.set(false)
             }
@@ -174,12 +177,10 @@ pub fn studio_workspace(
             if draft.palette_dialog_open {
                 Watch(value: draft.palette_dialog_open) => draft.command_palette_open.set(false)
             }
-            if draft.command_palette_open {
-                Watch(value: draft.scene3d_glb_pick_trigger) => draft.command_palette_open.set(false)
-                Watch(value: draft.palette_pick_trigger) => draft.command_palette_open.set(false)
-                Watch(value: draft.ref_pick_trigger) => draft.command_palette_open.set(false)
-                Watch(value: draft.plugin_bedrock_import_trigger) => draft.command_palette_open.set(false)
-            }
+            Watch(value: draft.scene3d_glb_pick_trigger) => draft.command_palette_open.set(false)
+            Watch(value: draft.palette_pick_trigger) => draft.command_palette_open.set(false)
+            Watch(value: draft.ref_pick_trigger) => draft.command_palette_open.set(false)
+            Watch(value: draft.plugin_bedrock_import_trigger) => draft.command_palette_open.set(false)
             if !draft.command_palette_open {
                 Watch(value: draft.command_palette_open) => draft.command_query.set("")
             }

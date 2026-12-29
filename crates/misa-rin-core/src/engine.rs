@@ -2274,7 +2274,8 @@ impl misarin::Commands for MisaRinEngine {
                 if core.active_tool == CanvasTool::EncloseFill {
                     core.active_doc_mut().cross_fill_cache = Default::default();
                 }
-                if core.active_tool == CanvasTool::Liquify
+                if matches!(core.active_tool, CanvasTool::Liquify | CanvasTool::Grab)
+                    && !matches!(tool, CanvasTool::Liquify | CanvasTool::Grab)
                     && core.active_doc().active_stroke.is_none()
                 {
                     core.active_doc_mut().finish_liquify();
@@ -2692,6 +2693,21 @@ impl misarin::Commands for MisaRinEngine {
         self.with_core(false, |core| {
             core.prefs.smudge_softness = pct_to_ratio(pct);
             core.save_preferences_best_effort();
+            Ok(())
+        })
+    }
+
+    fn set_grab_size_pos(&mut self, pos: f64) -> Result<(), CommandError> {
+        self.update_brush_size(|core| {
+            core.set_brush_size_pos(&CanvasTool::Grab, pos);
+            core.save_preferences_best_effort();
+            Ok(())
+        })
+    }
+
+    fn cancel_grab(&mut self) -> Result<(), CommandError> {
+        self.with_core_raw(true, |core| {
+            core.cancel_active_grab();
             Ok(())
         })
     }

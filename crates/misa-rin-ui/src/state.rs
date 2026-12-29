@@ -529,6 +529,9 @@ pub struct StudioDraft {
     #[initial(0.5)]
     pub scrub_smudge_soft: f64,
     pub scrub_smudge_soft_active: bool,
+    #[initial(57.5)]
+    pub scrub_grab_size: f64,
+    pub scrub_grab_size_active: bool,
     #[initial(35.0)]
     pub scrub_liquify_size: f64,
     pub scrub_liquify_size_active: bool,

@@ -1528,6 +1528,9 @@ pub struct ActiveStrokeSession {
     pub smudge_state: SmudgeStrokeState,
     pub(crate) marker: Option<Box<marker_smudge::MarkerStroke>>,
     pub(crate) liquify: Option<misa_rin_formats::preferences::LiquifyOptions>,
+    /// A grab stays pinned to drag_origin. Retain the device so keyboard
+    /// cancellation follows the same path as a cancelled pointer event.
+    pub(crate) grab_device: Option<u32>,
     pub stroke_color_argb: u32,
     pub base_radius: f64,
     pub anchor_point: Point2,

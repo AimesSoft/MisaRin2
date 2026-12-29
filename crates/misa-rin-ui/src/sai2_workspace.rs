@@ -27,7 +27,7 @@ use crate::tool_bar::{
     bucket_pattern_size_control, bucket_pattern_size_control_props, bucket_texture_picker_trigger,
     bucket_texture_picker_trigger_props, eraser_size_control, eraser_size_control_props,
     fg_bg_transparent_swatch_cluster, fg_bg_transparent_swatch_cluster_props, lasso_mask_switch,
-    lasso_mask_switch_props, liquify_options_docked, liquify_options_docked_props,
+    lasso_mask_switch_props, grab_size_control, grab_size_control_props, liquify_options_docked, liquify_options_docked_props,
     pen_size_popover, pen_size_popover_props, rotate_options_inline, rotate_options_inline_props,
     scrub_tick_track, scrub_tick_track_int, scrub_tick_track_int_props, scrub_tick_track_props,
     selection_pen_pressure_switch, selection_pen_pressure_switch_props, spray_size_popover,
@@ -601,6 +601,7 @@ pub fn sai2_tool_grid(app: misarin::Client) -> impl View {
                 tool_rail_cell(app: app, tool: CanvasTool::PerspectivePen)
                 tool_rail_cell(app: app, tool: CanvasTool::Spray)
                 tool_rail_cell(app: app, tool: CanvasTool::Smudge)
+                tool_rail_cell(app: app, tool: CanvasTool::Grab)
                 tool_rail_cell(app: app, tool: CanvasTool::Liquify)
                 tool_rail_cell(app: app, tool: CanvasTool::Eraser)
                 tool_rail_cell(app: app, tool: CanvasTool::IntersectEraser)
@@ -645,6 +646,9 @@ pub fn docked_tool_options_panel(app: misarin::Client) -> impl View {
                 }
                 CanvasTool::Smudge => {
                     sai2_smudge_options_panel(app: app)
+                }
+                CanvasTool::Grab => {
+                    grab_size_control(app: app)
                 }
                 CanvasTool::Liquify => {
                     liquify_options_docked(app: app)

@@ -28,6 +28,7 @@ bindings! {
     tool_perspective_pen, "y", ["透视笔", "透視筆", "Perspective Pen", "パースペン", "투시 펜"];
     tool_spray, "a", ["喷枪", "噴槍", "Spray", "エアブラシ", "에어브러시"];
     tool_smudge, "j", ["涂抹", "塗抹", "Smudge", "指先", "문지르기"];
+    tool_grab, "shift+j", ["拖拽", "拖曳", "Grab Warp", "引き伸ばし", "당기기"];
     tool_liquify, "cmd+shift+x", ["液化", "液化", "Liquify", "ゆがみ", "유동화"];
     tool_curve_pen, "c", ["曲线笔", "曲線筆", "Curve Brush", "曲線ブラシ", "곡선 브러시"];
     tool_vector_pen, "p", ["钢笔", "鋼筆", "Pen Tool", "ペン", "펜 도구"];
@@ -509,7 +510,7 @@ mod tests {
 
     #[test]
     fn all_four_shortcut_presets_are_valid_conflict_free_and_respect_reserved_keys() {
-        assert_eq!(COMMANDS.len(), 58, "expected 58 shortcut commands");
+        assert_eq!(COMMANDS.len(), 59, "expected 59 shortcut commands");
 
         for preset in ALL_PRESETS {
             let profile = ShortcutProfile {
@@ -522,6 +523,8 @@ mod tests {
                 .iter()
                 .map(|cmd| (cmd.id, profile.default_keys_for(cmd.id, cmd.keys)))
                 .collect();
+
+            assert!(resolved.contains(&("tool_grab", "shift+j")));
 
             // 1. Every binding parses cleanly via bern::shortcut::parse_shortcut.
             for &(id, keys) in &resolved {

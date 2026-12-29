@@ -3461,6 +3461,7 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
       tool === "intersect_eraser" ||
       tool === "spray" ||
       tool === "smudge" ||
+      tool === "grab" ||
       tool === "liquify" ||
       tool === "bucket" ||
       tool === "enclose_fill" ||

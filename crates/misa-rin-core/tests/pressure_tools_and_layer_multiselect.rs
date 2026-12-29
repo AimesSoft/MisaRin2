@@ -1042,13 +1042,318 @@ fn liquify_ramp(engine: &MisaRinEngine) -> Vec<u32> {
     let core = engine.shared_core();
     let mut g = core.lock().unwrap();
     let doc = g.active_doc_mut();
+    let width = doc.width as usize;
     let pixels = doc.selected_layer_mut().unwrap().pixels_mut();
     for (k, color) in pixels.iter_mut().enumerate() {
-        *color = 0xff00_0000 | ((k % 160) as u32) << 16 | ((k / 160) as u32) << 8;
+        *color =
+            0xff00_0000 | (((k % width) & 255) as u32) << 16 | (((k / width) & 255) as u32) << 8;
     }
     doc.mark_changed(true);
     drop(g);
     read_frame(engine, &[])
+}
+
+#[test]
+fn grab_previews_the_endpoint_without_trails_and_commits_once() {
+    use misa_rin_core::native_bridge::misarin_bridge_live_brush_cursor_diameter as diameter;
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut engine, dir) = make_engine("grab-live", 160, 160);
+    engine.select_tool(CanvasTool::Grab).unwrap();
+    engine.set_primary_color_hex("#00ff00".into()).unwrap();
+    engine.set_simulate_pressure(true).unwrap();
+    engine.set_brush_cursor_follows_pressure(true).unwrap();
+    let size = engine.state().tools.grab_size;
+    assert_eq!(engine.state().brush_size_display.size, size);
+    let before = liquify_ramp(&engine);
+    let core = engine.shared_core();
+    let undo_count = || core.lock().unwrap().active_doc().undo_stack.len();
+    let baseline = undo_count();
+    let send = |kind, x, y, p, time| {
+        misarin_bridge_pointer_event_ext(kind, x, y, p, 0., 0., 0., DEVICE_STYLUS, 0, time);
+    };
+    send(POINTER_DOWN, 39., 81., 0., 0.);
+    assert_eq!(diameter(), size as f32);
+    assert!(read_frame(&engine, &before) == before);
+    let rev = current_pixel_revision();
+    send(POINTER_MOVE, 126., 52., 0.11, 8.);
+    assert!(current_pixel_revision() > rev);
+    let live = read_frame(&engine, &before);
+    assert_eq!(live[52 * 160 + 126], before[81 * 160 + 39]);
+    assert_ne!(live[52 * 160 + 126], before[52 * 160 + 126]);
+    assert!(live == read_frame(&engine, &[]));
+    assert_eq!(undo_count(), baseline);
+    send(POINTER_MOVE, 12., 142., 0.99, 16.);
+    let detour = read_frame(&engine, &live);
+    assert_eq!(diameter(), size as f32);
+    assert_eq!(detour[142 * 160 + 12], before[81 * 160 + 39]);
+    assert_eq!(detour[52 * 160 + 126], before[52 * 160 + 126]);
+    send(POINTER_MOVE, 126., 52., 0.91, 24.);
+    assert!(read_frame(&engine, &detour) == live);
+    send(POINTER_UP, 126., 52., 0., 32.);
+    assert!(read_frame(&engine, &live) == live);
+    assert_eq!(undo_count(), baseline + 1);
+    assert_eq!(diameter(), 0.);
+    engine.undo().unwrap();
+    assert!(read_frame(&engine, &live) == before);
+    engine.redo().unwrap();
+    assert!(read_frame(&engine, &before) == live);
+    engine.undo().unwrap();
+    // A host with no move packets must use the final UP position.
+    send(POINTER_DOWN, 39., 81., 0.4, 48.);
+    send(POINTER_UP, 126., 52., 0., 64.);
+    assert!(read_frame(&engine, &[]) == live);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn grab_cancels_round_trips_and_taps_without_history_or_foreground_ink() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut engine, dir) = make_engine("grab-cancel", 160, 160);
+    engine.select_tool(CanvasTool::Grab).unwrap();
+    engine.set_simulate_pressure(true).unwrap();
+    engine.set_primary_color_hex("#00ff00".into()).unwrap();
+    fill_half_red_half_blue(&engine, &engine.state().selected_layer_id);
+    let before = read_frame(&engine, &[]);
+    let core = engine.shared_core();
+    let history = || {
+        let g = core.lock().unwrap();
+        let doc = g.active_doc();
+        (
+            doc.undo_stack.len(),
+            doc.redo_stack.len(),
+            doc.history_revision,
+            doc.dirty,
+        )
+    };
+    let initial = history();
+    mouse_at(POINTER_DOWN, 78., 0.);
+    mouse_at(POINTER_MOVE, 116., 8.);
+    let first = read_frame(&engine, &before);
+    assert_ne!(first[80 * 160 + 116], before[80 * 160 + 116]);
+    assert!(first.iter().all(|px| px & 0xff00 == 0));
+    mouse_at(POINTER_MOVE, 78., 16.);
+    assert!(read_frame(&engine, &first) == before);
+    mouse_at(POINTER_UP, 78., 24.);
+    assert_eq!(history(), initial);
+    mouse_at(POINTER_DOWN, 78., 32.);
+    mouse_at(POINTER_MOVE, 116., 40.);
+    assert!(read_frame(&engine, &before) == first);
+    mouse_at(POINTER_CANCEL, 116., 48.);
+    assert!(read_frame(&engine, &first) == before);
+    let rev = current_pixel_revision();
+    mouse_at(POINTER_DOWN, 78., 56.);
+    mouse_at(POINTER_UP, 78., 64.);
+    assert_eq!(current_pixel_revision(), rev);
+    assert_eq!(history(), initial);
+    assert!(read_frame(&engine, &[]) == before);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn grab_escape_and_history_keys_cancel_only_the_uncommitted_gesture() {
+    use misa_rin_core::native_bridge::misarin_bridge_live_brush_cursor_diameter as diameter;
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut engine, dir) = make_engine("grab-escape", 160, 160);
+    engine.select_tool(CanvasTool::Grab).unwrap();
+    let before = liquify_ramp(&engine);
+    let core = engine.shared_core();
+    let history = || {
+        let g = core.lock().unwrap();
+        let doc = g.active_doc();
+        (
+            doc.active_stroke.is_some(),
+            doc.undo_stack.len(),
+            doc.redo_stack.len(),
+        )
+    };
+    mouse_at(POINTER_DOWN, 34., 0.);
+    mouse_at(POINTER_UP, 52., 8.);
+    let first = read_frame(&engine, &before);
+    assert!(first != before);
+    for (index, key) in ["escape", "undo", "redo"].iter().enumerate() {
+        let t = 16. + index as f64 * 40.;
+        let base = if *key == "redo" {
+            engine.undo().unwrap();
+            &before
+        } else {
+            &first
+        };
+        let initial = history();
+        mouse_at(POINTER_DOWN, 52., t);
+        mouse_at(POINTER_MOVE, 85., t + 8.);
+        let preview = read_frame(&engine, base);
+        assert!(&preview != base);
+        match *key {
+            "escape" => engine.cancel_grab().unwrap(),
+            "undo" => engine.undo().unwrap(),
+            "redo" => engine.redo().unwrap(),
+            _ => unreachable!(),
+        }
+        assert_eq!(diameter(), 0.);
+        assert_eq!(history(), initial);
+        assert!(&read_frame(&engine, &preview) == base);
+        mouse_at(POINTER_MOVE, 90., t + 16.);
+        mouse_at(POINTER_UP, 91., t + 24.);
+        assert!(&read_frame(&engine, &[]) == base);
+        assert_eq!(history(), initial);
+    }
+    engine.redo().unwrap();
+    assert!(read_frame(&engine, &[]) == first);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn grab_and_liquify_share_restore_and_history_but_have_independent_sizes() {
+    use misa_rin_protocol::misarin::LiquifyMode;
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut engine, dir) = make_engine("grab-field", 160, 160);
+    engine.select_tool(CanvasTool::Grab).unwrap();
+    engine.set_grab_size_pos(55.).unwrap();
+    let size = engine.state().tools.grab_size;
+    engine.set_liquify_params(56., 1., 0.25, 0.).unwrap();
+    engine.set_liquify_pressure(false, false).unwrap();
+    let before = liquify_ramp(&engine);
+    let row = 80 * 160;
+    mouse_at(POINTER_DOWN, 43., 0.);
+    mouse_at(POINTER_UP, 76., 16.);
+    let first = read_frame(&engine, &[]);
+    assert_eq!(first[row + 76], before[row + 43]);
+    engine.select_tool(CanvasTool::Liquify).unwrap();
+    assert_eq!(engine.state().brush_size_display.size, 56.);
+    engine.set_liquify_mode(LiquifyMode::Restore).unwrap();
+    mouse_at(POINTER_DOWN, 76., 20.);
+    mouse_at(POINTER_UP, 76., 24.);
+    let restored = read_frame(&engine, &[]);
+    assert_eq!(restored[row + 76], before[row + 76]);
+    engine.undo().unwrap();
+    assert!(read_frame(&engine, &[]) == first);
+    engine.select_tool(CanvasTool::Grab).unwrap();
+    assert_eq!(engine.state().brush_size_display.size, size);
+    mouse_at(POINTER_DOWN, 76., 32.);
+    mouse_at(POINTER_MOVE, 107., 40.);
+    let second = read_frame(&engine, &first);
+    assert_eq!(second[row + 107], before[row + 43]);
+    mouse_at(POINTER_MOVE, 76., 48.);
+    assert!(read_frame(&engine, &second) == first);
+    mouse_at(POINTER_UP, 107., 56.);
+    assert!(read_frame(&engine, &[]) == second);
+    engine.undo().unwrap();
+    assert!(read_frame(&engine, &[]) == first);
+    engine.redo().unwrap();
+    assert!(read_frame(&engine, &[]) == second);
+    engine.select_tool(CanvasTool::Liquify).unwrap();
+    mouse_at(POINTER_DOWN, 107., 64.);
+    mouse_at(POINTER_UP, 107., 72.);
+    assert_eq!(read_frame(&engine, &[])[row + 107], before[row + 107]);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn grab_replay_uses_exact_release_and_recorded_size_only() {
+    use misa_rin_protocol::misarin::ActionLabelColor;
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut engine, dir) = make_engine("grab-replay", 160, 160);
+    engine.select_tool(CanvasTool::Grab).unwrap();
+    engine.set_grab_size_pos(51.).unwrap();
+    let before = liquify_ramp(&engine);
+    let id = {
+        let core = engine.shared_core();
+        let mut g = core.lock().unwrap();
+        g.actions.library.allow_tool_recording = true;
+        g.actions
+            .create_action("", "拖拽回放", "", ActionLabelColor::None, true)
+            .unwrap()
+    };
+    mouse_at(POINTER_DOWN, 66.25, 0.);
+    mouse_at(POINTER_MOVE, 124., 8.);
+    mouse_at(POINTER_MOVE, 47., 16.);
+    mouse_at(POINTER_UP, 92.375, 24.);
+    engine.stop_action_recording().unwrap();
+    let expected = read_frame(&engine, &[]);
+    assert!(before != expected);
+    engine.undo().unwrap();
+    engine.set_grab_size_pos(100.).unwrap();
+    engine.select_tool(CanvasTool::Pen).unwrap();
+    engine.play_action(id).unwrap();
+    assert!(read_frame(&engine, &[]) == expected);
+    assert_eq!(engine.state().tools.grab_size, 500.);
+    assert_eq!(engine.state().tools.active_tool, CanvasTool::Pen);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn grab_mirrors_both_endpoints_and_reverts_temporary_offsets() {
+    use misa_rin_protocol::misarin::SymmetryMode;
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut engine, dir) = make_engine("grab-mirror", 160, 160);
+    engine.select_tool(CanvasTool::Grab).unwrap();
+    engine.set_symmetry_axis(80., 80.).unwrap();
+    engine.set_symmetry_mode(SymmetryMode::Vertical).unwrap();
+    let before = liquify_ramp(&engine);
+    mouse_at(POINTER_DOWN, 41., 0.);
+    mouse_at(POINTER_MOVE, 20., 8.);
+    let first = read_frame(&engine, &before);
+    for (from, to) in [(41, 20), (119, 140)] {
+        assert_eq!(first[80 * 160 + to], before[80 * 160 + from]);
+    }
+    mouse_at(POINTER_MOVE, 65., 16.);
+    let detour = read_frame(&engine, &first);
+    assert!(detour != first);
+    mouse_at(POINTER_MOVE, 20., 24.);
+    assert!(read_frame(&engine, &detour) == first);
+    mouse_at(POINTER_UP, 20., 32.);
+    assert!(read_frame(&engine, &[]) == first);
+    engine.undo().unwrap();
+    assert!(read_frame(&engine, &first) == before);
+    // Reflection about the horizontal axis makes the exact same gesture.
+    engine.set_symmetry_mode(SymmetryMode::Horizontal).unwrap();
+    mouse_at(POINTER_DOWN, 41., 40.);
+    mouse_at(POINTER_MOVE, 97., 48.);
+    let on_axis = read_frame(&engine, &before);
+    assert_eq!(on_axis[80 * 160 + 97], before[80 * 160 + 41]);
+    mouse_at(POINTER_UP, 97., 56.);
+    assert!(read_frame(&engine, &[]) == on_axis);
+    engine.undo().unwrap();
+    engine.set_symmetry_mode(SymmetryMode::Off).unwrap();
+    mouse_at(POINTER_DOWN, 41., 64.);
+    mouse_at(POINTER_UP, 97., 72.);
+    assert!(read_frame(&engine, &[]) == on_axis);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn grab_long_drag_clears_the_old_preview_and_keeps_redo_on_a_round_trip() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut engine, dir) = make_engine("grab-diagonal", 533, 361);
+    engine.select_tool(CanvasTool::Grab).unwrap();
+    let before = liquify_ramp(&engine);
+    let send = |kind, x, y, time| {
+        misarin_bridge_pointer_event_ext(kind, x, y, 1., 0., 0., 0., DEVICE_MOUSE, 0, time);
+    };
+    let source = before[63 * 533 + 64];
+    send(POINTER_DOWN, 64., 63., 0.);
+    send(POINTER_MOVE, 531., 357., 8.);
+    let far = read_frame(&engine, &before);
+    assert_eq!(far[357 * 533 + 531], source);
+    assert!(far == read_frame(&engine, &[]));
+    send(POINTER_MOVE, 6., 65., 16.);
+    let near = read_frame(&engine, &far);
+    assert_eq!(near[65 * 533 + 6], source);
+    assert!(near[160 * 533..] == before[160 * 533..]);
+    assert!(near == read_frame(&engine, &[]));
+    send(POINTER_UP, 531., 357., 24.);
+    assert!(read_frame(&engine, &near) == far);
+    engine.undo().unwrap();
+    assert!(read_frame(&engine, &far) == before);
+    send(POINTER_DOWN, 64., 63., 32.);
+    send(POINTER_MOVE, 64., 359., 40.);
+    let vertical = read_frame(&engine, &before);
+    assert_eq!(vertical[359 * 533 + 64], source);
+    send(POINTER_UP, 64., 63., 48.);
+    assert!(read_frame(&engine, &vertical) == before);
+    engine.redo().unwrap();
+    assert!(read_frame(&engine, &[]) == far);
+    let _ = fs::remove_dir_all(dir);
 }
 
 #[test]

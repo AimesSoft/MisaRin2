@@ -370,8 +370,12 @@ impl CoreState {
         };
         // These tools have their own live marks and must never stamp the pen
         // preset (including when virtual pressure is active).
-        if stroke.intersect_eraser_active || stroke.uses_direct_input() {
-            if (stroke.intersect_eraser_active && stroke.intersect_eraser_points.is_empty())
+        if stroke.grab_device.is_some()
+            || stroke.intersect_eraser_active
+            || stroke.uses_direct_input()
+        {
+            if (stroke.grab_device.is_some() && stroke.drag_origin == stroke.last_point)
+                || (stroke.intersect_eraser_active && stroke.intersect_eraser_points.is_empty())
                 || (stroke.uses_direct_input()
                     && !stroke.pending_start_stamp
                     && stroke.stroke_residual <= 0.001)
@@ -386,7 +390,9 @@ impl CoreState {
                 self.active_doc_mut().active_stroke = Some(session);
                 return present(self.active_doc_mut());
             }
-            if session.uses_direct_input() {
+            if session.grab_device.is_some() {
+                self.apply_grab_sym(&session, session.last_point);
+            } else if session.uses_direct_input() {
                 self.draw_direct_tip(&mut session);
             } else {
                 self.active_doc_mut().paint_intersect_eraser_preview(

@@ -1,4 +1,4 @@
-//! `app_preferences.rinconfig` v56 二进制偏好设置持久化（向后兼容 v1–v55）。
+//! `app_preferences.rinconfig` v57 二进制偏好设置持久化（向后兼容 v1–v56）。
 //!
 //! 对照原 Dart `lib/app/preferences/{app_preferences.dart, app_preferences_defaults.dart,
 //! app_preferences_models.dart, app_preferences_codec.dart, app_preferences_loader.dart,
@@ -21,7 +21,7 @@ pub const PREFERENCES_FILE_NAME: &str = "app_preferences.rinconfig";
 /// 外观调优伴生 JSON 文件名（独立于 v45 75 字节二进制布局）。
 pub const APPEARANCE_TUNING_FILE_NAME: &str = "appearance_tuning.json";
 /// 当前偏好设置二进制格式版本。
-pub const PREFERENCES_VERSION: u8 = 56;
+pub const PREFERENCES_VERSION: u8 = 57;
 /// v45 编码后的固定字节长度（历史兼容常量）。
 pub const PREFERENCES_V45_BYTE_LEN: usize = 75;
 /// v46 编码后的固定字节长度（历史兼容常量）。
@@ -46,6 +46,8 @@ pub const PREFERENCES_V54_BYTE_LEN: usize = 94;
 pub const PREFERENCES_V55_BYTE_LEN: usize = 95;
 /// v56 追加液化模式以及尺寸、强度的独立压感开关。
 pub const PREFERENCES_V56_BYTE_LEN: usize = 98;
+/// v57 追加独立拖拽工具的直径。
+pub const PREFERENCES_V57_BYTE_LEN: usize = 100;
 
 pub const BUCKET_PATTERN_MIN_SIZE: f64 = 1.0;
 pub const BUCKET_PATTERN_MAX_SIZE: f64 = 128.0;
@@ -666,6 +668,10 @@ fn default_brush_cursor_follows_pressure() -> bool {
     true
 }
 
+fn default_grab_stroke_width() -> f64 {
+    86.0
+}
+
 fn default_lasso_mask_enabled() -> bool {
     true
 }
@@ -761,6 +767,8 @@ pub struct AppPreferences {
     pub eraser_stroke_width: f64,
     #[serde(default)]
     pub liquify_options: LiquifyOptions,
+    #[serde(default = "default_grab_stroke_width")]
+    pub grab_stroke_width: f64,
     pub liquify_stroke_width: f64,
     pub liquify_strength: f64,
     pub liquify_softness: f64,
@@ -847,6 +855,7 @@ impl Default for AppPreferences {
             spray_stroke_width: 120.0,
             eraser_stroke_width: 3.0,
             liquify_options: LiquifyOptions::default(),
+            grab_stroke_width: default_grab_stroke_width(),
             liquify_stroke_width: 90.0,
             liquify_strength: 0.45,
             liquify_softness: 0.65,
@@ -927,6 +936,16 @@ impl AppPreferences {
             ERASER_STROKE_MIN,
             ERASER_STROKE_MAX,
         ));
+        self.grab_stroke_width = round_stroke_width_clamped(
+            clamp_finite(
+                self.grab_stroke_width,
+                default_grab_stroke_width(),
+                8.0,
+                500.0,
+            ),
+            8.0,
+            500.0,
+        );
         self.liquify_stroke_width = round_stroke_width_clamped(
             clamp_finite(self.liquify_stroke_width, 90.0, 8.0, 500.0),
             8.0,
@@ -993,6 +1012,8 @@ impl AppPreferences {
         let stroke_width = encode_pen_stroke_width(p.pen_stroke_width);
         let spray_width = p.spray_stroke_width.round().clamp(1.0, 5000.0) as u16;
         let eraser_width = p.eraser_stroke_width.round().clamp(1.0, 5000.0) as u16;
+        // Small diameters use half-pixel steps on the size track.
+        let [grab_lo, grab_hi] = ((p.grab_stroke_width * 2.0) as u16).to_le_bytes();
         let liquify_width = p.liquify_stroke_width.round().clamp(8.0, 500.0) as u16;
         let smudge_width = p.smudge_stroke_width.round().clamp(8.0, 500.0) as u16;
 
@@ -1115,12 +1136,14 @@ impl AppPreferences {
             p.liquify_options.mode as u8,    // 95
             u8::from(p.liquify_options.size_pressure), // 96
             u8::from(p.liquify_options.strength_pressure), // 97
+            grab_lo,                         // 98
+            grab_hi,                         // 99
         ];
-        debug_assert_eq!(out.len(), PREFERENCES_V56_BYTE_LEN);
+        debug_assert_eq!(out.len(), PREFERENCES_V57_BYTE_LEN);
         out
     }
 
-    /// 解码 `.rinconfig`（兼容 v1–v56，缺失字段保留默认值）。
+    /// 解码 `.rinconfig`（兼容 v1–v57，缺失字段保留默认值）。
     pub fn decode(bytes: &[u8]) -> Self {
         if bytes.is_empty() {
             return Self::default();
@@ -1176,6 +1199,11 @@ impl AppPreferences {
                 size_pressure: bytes[96] != 0,
                 strength_pressure: bytes[97] != 0,
             };
+        }
+        if version >= 57 && bytes.len() >= PREFERENCES_V57_BYTE_LEN {
+            let half_pixels = u16::from_le_bytes([bytes[98], bytes[99]]);
+            prefs.grab_stroke_width =
+                round_stroke_width_clamped(f64::from(half_pixels) * 0.5, 8., 500.);
         }
         // 通用扩展块
         if version >= 15 && bytes.len() >= 20 {
@@ -1671,7 +1699,7 @@ mod appearance_tuning_tests {
         assert!(!prefs.eyedropper_ignore_layer_effects);
         assert!(prefs.lasso_mask_enabled);
         let encoded_default = prefs.encode();
-        assert_eq!(encoded_default.len(), PREFERENCES_V56_BYTE_LEN);
+        assert_eq!(encoded_default.len(), PREFERENCES_V57_BYTE_LEN);
         let mut legacy_v55 = encoded_default[..PREFERENCES_V55_BYTE_LEN].to_vec();
         legacy_v55[0] = 55;
         assert_eq!(
@@ -1846,6 +1874,37 @@ mod appearance_tuning_tests {
     }
 
     #[test]
+    fn grab_diameter_is_independent_and_legacy_preferences_keep_the_default() {
+        let prefs = AppPreferences {
+            grab_stroke_width: 427.0,
+            liquify_stroke_width: 163.0,
+            ..AppPreferences::default()
+        };
+        let mut bytes = prefs.encode();
+        assert_eq!(bytes.len(), PREFERENCES_V57_BYTE_LEN);
+        assert_eq!(AppPreferences::decode(&bytes).grab_stroke_width, 427.0);
+        let mut small = prefs.clone();
+        small.grab_stroke_width = 18.5;
+        assert_eq!(
+            AppPreferences::decode(&small.encode()).grab_stroke_width,
+            18.5
+        );
+        let mut json = serde_json::to_value(&prefs).unwrap();
+        json.as_object_mut().unwrap().remove("grab_stroke_width");
+        assert_eq!(
+            serde_json::from_value::<AppPreferences>(json)
+                .unwrap()
+                .grab_stroke_width,
+            86.0
+        );
+        assert_eq!(AppPreferences::decode(&bytes[..99]).grab_stroke_width, 86.0);
+        bytes[0] = 56;
+        let migrated = AppPreferences::decode(&bytes[..PREFERENCES_V56_BYTE_LEN]);
+        assert_eq!(migrated.grab_stroke_width, 86.0);
+        assert_eq!(migrated.liquify_stroke_width, 163.0);
+    }
+
+    #[test]
     fn liquify_preferences_v56_roundtrip_and_upgrade() {
         let mut prefs = AppPreferences::default();
         assert_eq!(prefs.liquify_mix, 0.0);
@@ -1884,7 +1943,7 @@ mod appearance_tuning_tests {
             prefs.bucket_pattern_size = size;
             prefs.bucket_pattern_density = density;
             let encoded = prefs.encode();
-            assert_eq!(encoded.len(), PREFERENCES_V56_BYTE_LEN);
+            assert_eq!(encoded.len(), PREFERENCES_V57_BYTE_LEN);
             let decoded = AppPreferences::decode(&encoded);
             assert_eq!(decoded.bucket_texture, texture);
             assert_eq!(decoded.bucket_pattern_size, size);
@@ -1905,7 +1964,7 @@ mod appearance_tuning_tests {
             let mut prefs = AppPreferences::default();
             prefs.shape_tool_origin = origin;
             let encoded = prefs.encode();
-            assert_eq!(encoded.len(), PREFERENCES_V56_BYTE_LEN);
+            assert_eq!(encoded.len(), PREFERENCES_V57_BYTE_LEN);
             let decoded = AppPreferences::decode(&encoded);
             assert_eq!(decoded.shape_tool_origin, origin);
         }

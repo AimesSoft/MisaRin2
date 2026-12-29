@@ -81,9 +81,10 @@
 - **广泛笔刷格式兼容**：内置 11 支 `.mrb` 笔刷；原生读写 `.mrb`，并支持直接导入 **Photoshop `.abr`**、**Krita `.kpp` / `.bundle`**（含 `.gbr` / `.gih` / `.pat`）与 **MyPaint `.myb`**，商店另提供 275 支免费 CC-0 官方笔刷包。
 
 #### 专业绘图工具箱、可绘制 3D 图层与工作流
-- **全套 21 种内置绘画与辅助工具**：
+- **全套 22 种内置绘画与辅助工具**：
   - 选区（`M`）、套索（`L`）、魔棒 (`W`)、独立**选区笔 (`S`)**、图层移动 (`V`)；
-  - 画笔 (`B`)、**透视笔 (`Y`)**、喷枪 (`A`，柔和/飞溅粒子)、涂抹 (`J`)、**液化 (`Ctrl/Cmd+Shift+X`)**、橡皮擦 (`E` 及全局透明画笔切换)、交叉线橡皮 (`Shift+E`)、油漆桶 (`G`，含闭合间隙/跨层采样/吞并色线/3D 图层 UV 填色)、吸管 (`I`)；
+  - 画笔 (`B`)、**透视笔 (`Y`)**、喷枪 (`A`，柔和/飞溅粒子)、涂抹 (`J`)、拖拽 (`Shift+J`)、**液化 (`Ctrl/Cmd+Shift+X`)**、橡皮擦 (`E` 及全局透明画笔切换)、交叉线橡皮 (`Shift+E`)、油漆桶 (`G`，含闭合间隙/跨层采样/吞并色线/3D 图层 UV 填色)、吸管 (`I`)；
+  - **拖拽** 按住一个点，拖动周围的画面。拖回起点复原，松手定形，一次拖拽可一步撤销。直径 8–500 px，独立于液化。可以在拖拽和液化之间切换，用液化的「恢复」局部刷回原图。
   - **围住涂抹与穿线涂抹（`Shift+G`）** 共用油漆桶旁的工具。在线稿下方选中空白层，先圈住人物铺底，换色后用穿线模式划过发束等区域。可以直接在底色层分色，也可以在线稿与底色之间新建图层。拖动预览，抬笔一次填充，单击只填一块。默认跳过外部背景，已有选区限制落色范围。按住 `Shift` 落笔可临时切换模式，每笔可单独撤销。
   - **间隙** 控制油漆桶连续填充、围住涂抹和穿线涂抹的最大补线距离。两端相向时顺着线头的走势补出曲线，单个线头也可延伸到另一条线。补线只在填色时生效，原线稿保持不变。设为 0 关闭，最大 64 像素。
   - **曲线笔 (`C`)**、**PS 风格贝塞尔钢笔 (`P`)**（尖角/平滑锚点、手柄调节、Path/Shape 模式与路径转选区/描边/填充）、形状 (`U`)；
@@ -99,7 +100,7 @@
   - 2 项导出滤镜：导出前二次边缘柔化、位图转 SVG 矢量化。
 - **Photoshop 同款动作系统与批处理**：支持动作录制与回放、导入 **`.atn` / `.mra`**、画布脚本执行与多文件批处理。
 - **全新偏好设置与可定制工作台**：
-  - 5 分类侧栏偏好设置（常规 / 画布 / 笔刷与压感 / 快捷键 / 存储与诊断），内置全端交互式**压感实验室（Pressure Lab）**、**46 项可自定义快捷键**、**24 项设置 + 46 条快捷键的 5 语实时全文搜索定位**与六端真实**渲染诊断**；
+  - 5 分类侧栏偏好设置（常规 / 画布 / 笔刷与压感 / 快捷键 / 存储与诊断），内置全端交互式**压感实验室（Pressure Lab）**、**59 项可自定义快捷键**、**24 项设置 + 59 条快捷键的 5 语实时全文搜索定位**与六端真实**渲染诊断**；
   - 多实例**浮动参考图像窗口**（画布快照、图片导入与吸管取色）、独立**调色盘窗口**；
   - **调色盘分组**。右键色块选择「编辑分组」，填写用途（如头发）、色组（如冰蓝）和明暗。相同用途与色组的色块会排在一起，完整的一套从左到右依次为亮部、中间色、暗部。导出 JSON 可保留分组；
   - 支持 `Floating` / `SAI2` / `CSP` 三种停靠布局、可调双栏与三档中性黑白灰暗房明度预设；关于弹窗提供**「对接外部 AI」**提示词一键复制入口；
@@ -159,11 +160,11 @@
 
 | Crate / 子目录 | 路径 | 职责说明 |
 | :--- | :--- | :--- |
-| `misa-rin-protocol` | `crates/misa-rin-protocol` | Bern 强类型状态与命令协议定义（21 工具、27 混合模式、滤镜、偏好、3D 图层与 5 语契约） |
+| `misa-rin-protocol` | `crates/misa-rin-protocol` | Bern 强类型状态与命令协议定义（22 工具、27 混合模式、滤镜、偏好、3D 图层与 5 语契约） |
 | `misa-rin-engine` | `crates/misa-rin-engine` | 纯 Rust CPU 光栅绘图引擎、Clean-room 笔刷数学与双笔尖/混色内核、滤镜、油漆桶与选区轮廓 |
 | `misa-rin-formats` | `crates/misa-rin-formats` | `.rin` (v4–v10) / `.psd` / `.sai2` / `.mrb` / `.abr` / `.kpp` / `.bundle` / `.myb` / 调色盘 / `.atn` / PNG / WebP / SVG 编解码与偏好存储 |
 | `misa-rin-creative` | `crates/misa-rin-creative` | 虚拟压感与笔触动力学、曲线/透视/自由变换几何、漫画横竖排文本、可绘制 3D 图层、二次元 3D 人头与 LT 线稿/网点管线、3D 艺术字、Bedrock 与二次元人偶渲染及多端原生 GPU 路径追踪桥接 |
-| `misa-rin-core` | `crates/misa-rin-core` | 应用核心状态机、`64×64` 分块增量 Undo、实时流线、钢笔路径、动作批处理、插件沙箱与签名加速商店客户端、46 项快捷键/偏好全文搜索、5 语本地化与跨平台原生画布桥接 |
+| `misa-rin-core` | `crates/misa-rin-core` | 应用核心状态机、`64×64` 分块增量 Undo、实时流线、钢笔路径、动作批处理、插件沙箱与签名加速商店客户端、59 项快捷键/偏好全文搜索、5 语本地化与跨平台原生画布桥接 |
 | `misa-rin-ui` | `crates/misa-rin-ui` | 基于 Bern 的自适应多端声明式 UI 与 **10 类原生视图组件**（完整覆盖 SwiftUI / WinUI 3 / GTK 4 / Qt 6 / GPUI MD3E / Jetpack Compose / Web） |
 | `misarin-plugin-mirror` | `server/plugin-mirror` | 独立 Axum/Tokio 插件商店双节点加速与 Ed25519 签名镜像服务端（部署说明见 [`server/plugin-mirror/deploy/README.md`](server/plugin-mirror/deploy/README.md)） |
 
@@ -305,9 +306,10 @@ MisaRin2 also embraces a **lean core + sandboxed plugin ecosystem** architecture
 - **Broad Brush Ecosystem**: Ships with 11 built-in `.mrb` presets, native `.mrb` read/write, and direct import for **Photoshop `.abr`**, **Krita `.kpp` / `.bundle`** (including `.gbr` / `.gih` / `.pat`), and **MyPaint `.myb`**, plus 275 free CC-0 brushes in the official plugin store.
 
 #### Complete Illustration Toolset, Paintable 3D Layers & Workflow
-- **21 Built-In Painting & Utility Tools**:
+- **22 Built-In Painting & Utility Tools**:
   - Selection (`M`), Lasso (`L`), Magic Wand (`W`), dedicated **Selection Pen (`S`)**, Layer Move (`V`);
-  - Brush (`B`), **Perspective Pen (`Y`)**, Spray / Airbrush (`A`, soft & splatter), Smudge (`J`), **Liquify (`Ctrl/Cmd+Shift+X`)**, Eraser (`E`, plus global transparent-brush toggle), Intersect Eraser (`Shift+E`), Bucket Fill (`G`, gap closing, cross-layer sampling, color-line engulfing, and 3D layer UV fill), Eyedropper (`I`);
+  - Brush (`B`), **Perspective Pen (`Y`)**, Spray / Airbrush (`A`, soft & splatter), Smudge (`J`), Grab Warp (`Shift+J`), **Liquify (`Ctrl/Cmd+Shift+X`)**, Eraser (`E`, plus global transparent-brush toggle), Intersect Eraser (`Shift+E`), Bucket Fill (`G`, gap closing, cross-layer sampling, color-line engulfing, and 3D layer UV fill), Eyedropper (`I`);
+  - **Grab Warp** pulls the pressed point and its surroundings along with the pointer. Return to the starting point to reset, or release to commit one undoable edit. Its 8–500 px diameter is independent of Liquify. Switch between both tools and use Liquify’s Restore mode to brush back parts of the original layer.
   - **Enclose & Fill and Cross & Fill (`Shift+G`)** share the tool next to Bucket Fill. On a blank layer below the line art, enclose the subject to lay down a base color. Choose another color and drag across regions to preview them on the base layer or a new layer between the base and the line art. Release to fill them in one undoable step, or tap a single region. Cross & Fill skips the exterior by default and respects selections. Hold `Shift` at the start of a stroke to switch modes for that stroke.
   - **Gap** sets the maximum distance for contiguous Bucket Fill, Enclose & Fill and Cross & Fill to bridge a break. The fill follows the directions of facing line ends to fit a curve, or extends a single end to meet another stroke. These temporary boundaries leave the original artwork intact. Set Gap to 0 to disable it or choose up to 64 pixels.
   - **Curve Pen (`C`)**, **Photoshop-style Bézier Vector Pen (`P`)** (corner/smooth anchors, handle editing, Path/Shape modes, path-to-selection/stroke/fill), Shape (`U`);
@@ -323,7 +325,7 @@ MisaRin2 also embraces a **lean core + sandboxed plugin ecosystem** architecture
   - 2 export filters: Pre-export Secondary Edge Soften and Bitmap-to-SVG Vectorization.
 - **Actions & Batch Processing**: Record and replay Actions, import **Photoshop `.atn` / `.mra`**, run canvas scripts, and batch-process multiple files.
 - **Redesigned Preferences & Customizable Workspace**:
-  - 5-section sidebar Preferences (General / Canvas / Brush & Stylus / Shortcuts / Storage & Diagnostics) with a built-in cross-platform interactive **Pressure Lab**, **46 customizable shortcuts**, **real-time 5-language full-text search across 24 settings & 46 shortcuts**, and integrated **Render Diagnostics**;
+  - 5-section sidebar Preferences (General / Canvas / Brush & Stylus / Shortcuts / Storage & Diagnostics) with a built-in cross-platform interactive **Pressure Lab**, **59 customizable shortcuts**, **real-time 5-language full-text search across 24 settings & 59 shortcuts**, and integrated **Render Diagnostics**;
   - Multi-instance **Floating Reference Image Windows** (canvas snapshots, image import, direct eyedropper sampling) and standalone **Palette Windows**;
   - **Grouped palettes**. Right-click a swatch and choose **Edit Group** to set a category, such as Hair, a set name, such as Ice Blue, and a tone. Each complete set appears in one row from light to midtone to shadow. JSON export preserves these groups.
   - `Floating` / `SAI2` / `CSP` docking layouts, resizable dual sidebars, three neutral monochrome darkroom brightness presets, and a one-click **External AI prompt copy** button in the About dialog;
@@ -383,11 +385,11 @@ To keep the core distribution fast and modular, MisaRin2 ships with a built-in *
 
 | Crate / Directory | Path | Responsibility |
 | :--- | :--- | :--- |
-| `misa-rin-protocol` | `crates/misa-rin-protocol` | Strongly-typed Bern state & command protocol definitions (21 tools, 27 blend modes, filters, preferences, 3D layers & 5-language contracts) |
+| `misa-rin-protocol` | `crates/misa-rin-protocol` | Strongly-typed Bern state & command protocol definitions (22 tools, 27 blend modes, filters, preferences, 3D layers & 5-language contracts) |
 | `misa-rin-engine` | `crates/misa-rin-engine` | Pure-Rust CPU raster painting engine, clean-room brush math & dual-tip/smudge kernels, filters, flood fill & selection paths |
 | `misa-rin-formats` | `crates/misa-rin-formats` | Codecs & persistence for `.rin` (v4–v10), `.psd`, `.sai2`, `.mrb`, `.abr`, `.kpp`, `.bundle`, `.myb`, palettes, `.atn`, PNG, WebP, SVG & preferences |
 | `misa-rin-creative` | `crates/misa-rin-creative` | Virtual pressure & stroke dynamics, curve/perspective/transform geometry, manga typography, paintable 3D layers, 3D anime head & LT pipeline, 3D text, Bedrock & Anime Pose renderers, and native GPU path-tracing bridges |
-| `misa-rin-core` | `crates/misa-rin-core` | Application state machine, `64×64` tiled undo, live streamline, vector pen, actions & batching, plugin sandbox & signed accelerated store client, 46 shortcuts/preferences search, 5-language i18n & native canvas bridges |
+| `misa-rin-core` | `crates/misa-rin-core` | Application state machine, `64×64` tiled undo, live streamline, vector pen, actions & batching, plugin sandbox & signed accelerated store client, 59 shortcuts/preferences search, 5-language i18n & native canvas bridges |
 | `misa-rin-ui` | `crates/misa-rin-ui` | Bern adaptive declarative UI and **10 native view components** across SwiftUI, WinUI 3, GTK 4, Qt 6, GPUI (MD3E), Jetpack Compose, and Web |
 | `misarin-plugin-mirror` | `server/plugin-mirror` | Standalone Axum/Tokio dual-node plugin mirror & Ed25519 signing server (deployment guide in [`server/plugin-mirror/deploy/README.md`](server/plugin-mirror/deploy/README.md)) |
 

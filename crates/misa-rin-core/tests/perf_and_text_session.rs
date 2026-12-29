@@ -2747,10 +2747,12 @@ fn virtual_pressure_keeps_the_cursor_at_the_selected_diameter() {
     };
     for (tool, size) in [
         (CanvasTool::Smudge, 69.),
+        (CanvasTool::Grab, engine.state().tools.grab_size as f32),
         (CanvasTool::Pen, 32.),
         (CanvasTool::Liquify, 83.),
         (CanvasTool::Spray, engine.state().tools.spray_size as f32),
     ] {
+        let fixed_grip = tool == CanvasTool::Grab;
         engine.select_tool(tool).unwrap();
         for device in [DEVICE_MOUSE, DEVICE_TOUCH] {
             assert_eq!(send(POINTER_DOWN, device, 20., 1.), size);
@@ -2760,9 +2762,15 @@ fn virtual_pressure_keeps_the_cursor_at_the_selected_diameter() {
             }
             assert_eq!(send(POINTER_UP, device, 240., 0.), 0.);
         }
-        // Hardware pressure still controls the ring with simulation enabled.
+        // Hardware pressure controls brush rings. Grab keeps its contact
+        // diameter even if the stylus pressure changes during the pull.
         let light = send(POINTER_DOWN, DEVICE_STYLUS, 20., 0.25);
-        assert!(light > 0. && light < size);
+        if fixed_grip {
+            assert_eq!(light, size);
+            assert_eq!(send(POINTER_MOVE, DEVICE_STYLUS, 48., 0.95), size);
+        } else {
+            assert!(light > 0. && light < size);
+        }
         assert_eq!(send(POINTER_CANCEL, DEVICE_STYLUS, 20., 0.), 0.);
     }
     drop(engine);

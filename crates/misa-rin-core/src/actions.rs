@@ -288,6 +288,7 @@ pub fn canvas_tool_name(tool: &CanvasTool) -> &'static str {
         CanvasTool::PerspectivePen => "PerspectivePen",
         CanvasTool::Spray => "Spray",
         CanvasTool::Smudge => "Smudge",
+        CanvasTool::Grab => "Grab",
         CanvasTool::Liquify => "Liquify",
         CanvasTool::CurvePen => "CurvePen",
         CanvasTool::VectorPen => "VectorPen",
@@ -319,6 +320,7 @@ pub fn parse_canvas_tool(raw: &str) -> Option<CanvasTool> {
         "perspectivepen" => Some(CanvasTool::PerspectivePen),
         "spray" | "airbrush" => Some(CanvasTool::Spray),
         "smudge" => Some(CanvasTool::Smudge),
+        "grab" | "grabwarp" => Some(CanvasTool::Grab),
         "liquify" => Some(CanvasTool::Liquify),
         "curvepen" | "curvebrush" => Some(CanvasTool::CurvePen),
         "vectorpen" | "pentool" | "bezierpen" => Some(CanvasTool::VectorPen),
@@ -2260,7 +2262,7 @@ impl ActionsRuntime {
         }
     }
 
-    /// Record a single pen/eraser/spray/smudge/liquify/selection-pen stroke (when `allow_tool_recording` is on).
+    /// Record a single pen/eraser/spray/smudge/grab/liquify/selection-pen stroke (when `allow_tool_recording` is on).
     #[allow(clippy::too_many_arguments)]
     pub fn record_brush_stroke(
         &mut self,
@@ -2475,7 +2477,7 @@ impl ActionsRuntime {
             if let Some(last) = cap.points.last() {
                 let dx = end.x - last.x;
                 let dy = end.y - last.y;
-                if dx * dx + dy * dy >= 0.25 {
+                if cap.tool == CanvasTool::Grab || dx * dx + dy * dy >= 0.25 {
                     cap.points.push(RecordedStrokePoint {
                         x: end.x,
                         y: end.y,
@@ -5738,6 +5740,7 @@ impl CoreState {
         let prev_eraser_size = self.prefs.eraser_stroke_width;
         let prev_spray_size = self.prefs.spray_stroke_width;
         let prev_smudge_size = self.prefs.smudge_stroke_width;
+        let prev_grab_size = self.prefs.grab_stroke_width;
         let prev_liquify_size = self.prefs.liquify_stroke_width;
         let prev_selection_pen_size = self.selection_pen_size;
         let prev_selection_pen_mode = self.selection_pen_mode.clone();
@@ -5818,6 +5821,9 @@ impl CoreState {
             }
             CanvasTool::Smudge => {
                 self.prefs.smudge_stroke_width = round_stroke_width_clamped(brush_size, 8.0, 500.0);
+            }
+            CanvasTool::Grab => {
+                self.prefs.grab_stroke_width = round_stroke_width_clamped(brush_size, 8.0, 500.0);
             }
             CanvasTool::Liquify => {
                 self.prefs.liquify_stroke_width =
@@ -5927,6 +5933,7 @@ impl CoreState {
         self.prefs.eraser_stroke_width = prev_eraser_size;
         self.prefs.spray_stroke_width = prev_spray_size;
         self.prefs.smudge_stroke_width = prev_smudge_size;
+        self.prefs.grab_stroke_width = prev_grab_size;
         self.prefs.liquify_stroke_width = prev_liquify_size;
         self.selection_pen_size = prev_selection_pen_size;
         self.selection_pen_mode = prev_selection_pen_mode;

@@ -884,6 +884,21 @@ const CATALOG: &[CommandCatalogEntry] = &[
         special_kind: "",
     },
     CommandCatalogEntry {
+        id: "tool.grab",
+        category: PaletteCategory::Tools,
+        titles: [
+            "拖拽工具",
+            "拖曳工具",
+            "Grab Warp Tool",
+            "引き伸ばしツール",
+            "당기기 도구",
+        ],
+        keywords: "tool grab drag pull warp tuozhuai 工具 拖拽 拖曳 拉伸 变形 扯脸",
+        shortcut: |k| k.tool_grab.as_str(),
+        availability: Availability::Always,
+        special_kind: "",
+    },
+    CommandCatalogEntry {
         id: "tool.liquify",
         category: PaletteCategory::Tools,
         titles: [
@@ -1811,6 +1826,7 @@ pub(crate) fn execute_command_palette_item(
         "tool.perspective_pen" => engine.select_tool(CanvasTool::PerspectivePen),
         "tool.spray" => engine.select_tool(CanvasTool::Spray),
         "tool.smudge" => engine.select_tool(CanvasTool::Smudge),
+        "tool.grab" => engine.select_tool(CanvasTool::Grab),
         "tool.liquify" => engine.select_tool(CanvasTool::Liquify),
         "tool.curve_pen" => engine.select_tool(CanvasTool::CurvePen),
         "tool.vector_pen" => engine.select_tool(CanvasTool::VectorPen),
@@ -1904,6 +1920,11 @@ mod tests {
         // English & alias matching works even under zh-Hans UI locale.
         let eraser_hits = engine.search_command_palette("eraser");
         assert!(eraser_hits.iter().any(|h| h.id == "tool.eraser"));
+
+        for query in ["拖拽", "grab warp", "shift+j"] {
+            let hits = engine.search_command_palette(query);
+            assert!(hits.iter().any(|h| h.id == "tool.grab"), "{query}");
+        }
 
         let hsl_hits = engine.search_command_palette("hsl");
         assert!(hsl_hits.iter().any(|h| h.id == "filter.hue_saturation"));

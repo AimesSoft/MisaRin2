@@ -62,6 +62,7 @@ fn shortcut_presets_switch_persist_and_reset_to_active_preset() {
         assert_eq!(engine.state().keymap.tool_shape, "u");
         assert_eq!(engine.state().keymap.tool_rotate, "r");
         assert_eq!(engine.state().keymap.tool_smudge, "j");
+        assert_eq!(engine.state().keymap.tool_grab, "shift+j");
         assert_eq!(engine.state().keymap.tool_spray, "a");
         assert_eq!(engine.state().keymap.tool_liquify, "cmd+shift+x");
         assert_eq!(engine.state().keymap.tool_lasso, "l");

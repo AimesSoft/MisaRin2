@@ -859,6 +859,9 @@ pub fn tool_options_bar_inner(
                             CanvasTool::Smudge => {
                                 smudge_options_inline(app: app)
                             }
+                            CanvasTool::Grab => {
+                                grab_size_control(app: app)
+                            }
                             CanvasTool::Liquify => {
                                 liquify_options_inline(app: app)
                             }
@@ -2266,6 +2269,13 @@ pub fn brush_size_background(
                     Stack(variant: scrub_box, width: 106, height: 28) {}
                     Watch(value: app.brush_size_display.pos) => draft.scrub_smudge_size.set(app.brush_size_display.pos)
                 }
+            } else if tool == CanvasTool::Grab {
+                if draft.scrub_grab_size_active {
+                    Stack(variant: scrub_box_active, width: 106, height: 28) {}
+                } else {
+                    Stack(variant: scrub_box, width: 106, height: 28) {}
+                    Watch(value: app.brush_size_display.pos) => draft.scrub_grab_size.set(app.brush_size_display.pos)
+                }
             } else if tool == CanvasTool::Liquify {
                 if draft.scrub_liquify_size_active {
                     Stack(variant: scrub_box_active, width: 106, height: 28) {}
@@ -3328,6 +3338,46 @@ fn liquify_pressure_controls(app: misarin::Client) -> impl View {
                 checked: app.brush_options.liquify_strength_pressure,
                 style: checkbox,
             ) => app.set_liquify_pressure(app.brush_options.liquify_size_pressure, app.brush_options.liquify_strength_pressure)
+        }
+    }
+}
+
+#[component]
+pub fn grab_size_control(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
+    ui! {
+        Stack(width: 106, height: 28) {
+            brush_size_background(app: app, tool: CanvasTool::Grab)
+            Tooltip(
+                content: tr! {
+                    "zh-Hans" => "拖拽尺寸",
+                    "zh-Hant" => "拖曳尺寸",
+                    "en" => "Grab Size",
+                    "ja" => "引き伸ばしサイズ",
+                    "ko" => "당기기 크기",
+                },
+                detail: tr! {
+                    "zh-Hans" => "调整抓取范围的直径。尺寸越大，跟随指尖移动的区域越大。",
+                    "zh-Hant" => "調整抓取範圍的直徑。尺寸越大，跟隨指尖移動的區域越大。",
+                    "en" => "Set the grab diameter. Larger sizes pull more of the surrounding pixels.",
+                    "ja" => "引き伸ばす範囲の直径を調整します。大きくすると、より広い範囲が指先に追従します。",
+                    "ko" => "당길 영역의 지름을 조절합니다. 커질수록 더 넓은 영역이 손끝을 따라 움직입니다.",
+                },
+            ) {
+                Swipe(
+                    id: scrub_grab_sz,
+                    label: tr! { "zh-Hans" => "尺寸", "zh-Hant" => "尺寸", "en" => "Size", "ja" => "サイズ", "ko" => "크기" },
+                    value: draft.scrub_grab_size,
+                    min: 0,
+                    max: 100,
+                    axis: horizontal,
+                    track: true,
+                    continuous: true,
+                    active: draft.scrub_grab_size_active,
+                ) {
+                    OnCommit => app.set_grab_size_pos(draft.scrub_grab_size)
+                    brush_size_readout(app: app)
+                } => app.preview_brush_size_pos(CanvasTool::Grab, draft.scrub_grab_size)
+            }
         }
     }
 }
@@ -5983,6 +6033,7 @@ pub fn left_tool_rail(app: misarin::Client) -> impl View {
                         tool_rail_cell(app: app, tool: CanvasTool::PerspectivePen)
                         tool_rail_cell(app: app, tool: CanvasTool::Spray)
                         tool_rail_cell(app: app, tool: CanvasTool::Smudge)
+                        tool_rail_cell(app: app, tool: CanvasTool::Grab)
                         tool_rail_cell(app: app, tool: CanvasTool::Liquify)
                         tool_rail_cell(app: app, tool: CanvasTool::Eraser)
                         tool_rail_cell(app: app, tool: CanvasTool::IntersectEraser)
@@ -6212,6 +6263,7 @@ pub fn tablet_tool_rail(app: misarin::Client) -> impl View {
                         tool_rail_cell(app: app, tool: CanvasTool::PerspectivePen)
                         tool_rail_cell(app: app, tool: CanvasTool::Spray)
                         tool_rail_cell(app: app, tool: CanvasTool::Smudge)
+                        tool_rail_cell(app: app, tool: CanvasTool::Grab)
                         tool_rail_cell(app: app, tool: CanvasTool::Liquify)
                         tool_rail_cell(app: app, tool: CanvasTool::CurvePen)
                         tool_rail_cell(app: app, tool: CanvasTool::VectorPen)
@@ -6292,23 +6344,28 @@ pub fn compact_tool_rail(app: misarin::Client, #[session] draft: StudioDraft) ->
     ui! {
         Stack(variant: tool_rail, width: 46) {
             Column(gap: 2, padding_x: 3, padding_y: 4, align: center) {
-                tool_rail_cell(app: app, tool: CanvasTool::Selection)
-                tool_rail_cell(app: app, tool: CanvasTool::Pen)
-                tool_rail_cell(app: app, tool: CanvasTool::Spray)
-                tool_rail_cell(app: app, tool: CanvasTool::Smudge)
-                tool_rail_cell(app: app, tool: CanvasTool::Eraser)
-                tool_rail_cell(app: app, tool: CanvasTool::Bucket)
-                tool_rail_cell(app: app, tool: CanvasTool::EncloseFill)
-                tool_rail_cell(app: app, tool: CanvasTool::Eyedropper)
-                tool_rail_cell(app: app, tool: CanvasTool::Hand)
+                ScrollView(indicators: hidden) {
+                    Column(gap: 2, align: center) {
+                        tool_rail_cell(app: app, tool: CanvasTool::Selection)
+                        tool_rail_cell(app: app, tool: CanvasTool::Pen)
+                        tool_rail_cell(app: app, tool: CanvasTool::Spray)
+                        tool_rail_cell(app: app, tool: CanvasTool::Smudge)
+                        tool_rail_cell(app: app, tool: CanvasTool::Grab)
+                        tool_rail_cell(app: app, tool: CanvasTool::Eraser)
+                        tool_rail_cell(app: app, tool: CanvasTool::Bucket)
+                        tool_rail_cell(app: app, tool: CanvasTool::EncloseFill)
+                        tool_rail_cell(app: app, tool: CanvasTool::Eyedropper)
+                        tool_rail_cell(app: app, tool: CanvasTool::Hand)
+                    }
+                }
                 Divider
                 Tooltip(
                     content: tr! {
-                        "zh-Hans" => "展开全部 21 种工具",
-                        "zh-Hant" => "展開全部 21 種工具",
-                        "en" => "Show All 21 Tools",
-                        "ja" => "全 21 ツールを表示",
-                        "ko" => "전체 21개 도구 보기",
+                        "zh-Hans" => "展开全部 22 种工具",
+                        "zh-Hant" => "展開全部 22 種工具",
+                        "en" => "Show All 22 Tools",
+                        "ja" => "全 22 ツールを表示",
+                        "ko" => "전체 22개 도구 보기",
                     },
                     detail: tr! {
                         "zh-Hans" => "打开完整工具箱弹层，快速切换到任意绘画、选区与视图工具。",
@@ -6321,7 +6378,7 @@ pub fn compact_tool_rail(app: misarin::Client, #[session] draft: StudioDraft) ->
                     PopoverButton(
                         id: compact_more_tools,
                         icon: "ellipsis",
-                        label: tr! { "zh-Hans" => "全部 21 工具", "zh-Hant" => "全部 21 工具", "en" => "All 21 Tools", "ja" => "全 21 ツール", "ko" => "전체 21개 도구" },
+                        label: tr! { "zh-Hans" => "全部 22 工具", "zh-Hant" => "全部 22 工具", "en" => "All 22 Tools", "ja" => "全 22 ツール", "ko" => "전체 22개 도구" },
                         prominence: plain,
                         presented: draft.compact_all_tools_open,
                     ) {
@@ -6426,6 +6483,25 @@ pub fn compact_tool_rail(app: misarin::Client, #[session] draft: StudioDraft) ->
                                     },
                                 ) {
                                     Button(id: ct_u, label: tr! { "zh-Hans" => "涂抹", "zh-Hant" => "塗抹", "en" => "Smudge", "ja" => "指先", "ko" => "문지르기" }, variant: sharp_btn) => app.select_tool(CanvasTool::Smudge)
+                                }
+                                Tooltip(
+                                    content: tr! {
+                                        "zh-Hans" => "拖拽",
+                                        "zh-Hant" => "拖曳",
+                                        "en" => "Grab Warp",
+                                        "ja" => "引き伸ばし",
+                                        "ko" => "당기기",
+                                    },
+                                    keys: app.keymap.tool_grab,
+                                    detail: tr! {
+                                        "zh-Hans" => "按住一个点，拖动周围的画面。松手前可随时调整方向，拖回起点即可复原。",
+                                        "zh-Hant" => "按住一個點，拖曳周圍的畫面。放開前可隨時調整方向，拖回起點即可復原。",
+                                        "en" => "Drag one point to stretch nearby pixels. Return to the starting point to reset, or release to apply.",
+                                        "ja" => "押した点をつかんで周囲を引き伸ばします。開始点に戻すと元に戻り、離すと確定します。",
+                                        "ko" => "한 지점을 누른 채 주변을 당깁니다. 시작점으로 돌아가면 원래대로 돌아오고, 놓으면 적용됩니다.",
+                                    },
+                                ) {
+                                    Button(id: ct_grab, label: tr! { "zh-Hans" => "拖拽", "zh-Hant" => "拖曳", "en" => "Grab Warp", "ja" => "引き伸ばし", "ko" => "당기기" }, variant: sharp_btn) => app.select_tool(CanvasTool::Grab)
                                 }
                                 Tooltip(
                                     content: tr! {
@@ -6723,7 +6799,6 @@ pub fn compact_tool_rail(app: misarin::Client, #[session] draft: StudioDraft) ->
                         }
                     }
                 }
-                Spacer
                 Tooltip(
                     content: tr! {
                         "zh-Hans" => "前景色",
@@ -6876,6 +6951,27 @@ pub fn tool_icon_button_active(app: misarin::Client, tool: CanvasTool) -> impl V
                     },
                 ) {
                     IconButton(id: ta_u, icon: "assets/icons/tool_smudge.svg", font_size: 19, height: 32, variant: sharp_tool_active, label: tr! { "zh-Hans" => "涂抹", "zh-Hant" => "塗抹", "en" => "Smudge", "ja" => "指先", "ko" => "문지르기" }) => app.select_tool(CanvasTool::Smudge)
+                }
+            }
+            CanvasTool::Grab => {
+                Tooltip(
+                    content: tr! {
+                        "zh-Hans" => "拖拽",
+                        "zh-Hant" => "拖曳",
+                        "en" => "Grab Warp",
+                        "ja" => "引き伸ばし",
+                        "ko" => "당기기",
+                    },
+                    keys: app.keymap.tool_grab,
+                    detail: tr! {
+                        "zh-Hans" => "按住一个点，拖动周围的画面。松手前可随时调整方向，拖回起点即可复原。",
+                        "zh-Hant" => "按住一個點，拖曳周圍的畫面。放開前可隨時調整方向，拖回起點即可復原。",
+                        "en" => "Drag one point to stretch nearby pixels. Return to the starting point to reset, or release to apply.",
+                        "ja" => "押した点をつかんで周囲を引き伸ばします。開始点に戻すと元に戻り、離すと確定します。",
+                        "ko" => "한 지점을 누른 채 주변을 당깁니다. 시작점으로 돌아가면 원래대로 돌아오고, 놓으면 적용됩니다.",
+                    },
+                ) {
+                    IconButton(id: ta_grab, icon: "assets/icons/tool_grab.svg", font_size: 19, height: 32, variant: sharp_tool_active, label: tr! { "zh-Hans" => "拖拽", "zh-Hant" => "拖曳", "en" => "Grab Warp", "ja" => "引き伸ばし", "ko" => "당기기" }) => app.select_tool(CanvasTool::Grab)
                 }
             }
             CanvasTool::Liquify => {
@@ -7336,6 +7432,27 @@ pub fn tool_icon_button_idle(app: misarin::Client, tool: CanvasTool) -> impl Vie
                     },
                 ) {
                     IconButton(id: ti_u, icon: "assets/icons/tool_smudge.svg", font_size: 19, height: 32, prominence: plain, variant: sharp_tool, label: tr! { "zh-Hans" => "涂抹", "zh-Hant" => "塗抹", "en" => "Smudge", "ja" => "指先", "ko" => "문지르기" }) => app.select_tool(CanvasTool::Smudge)
+                }
+            }
+            CanvasTool::Grab => {
+                Tooltip(
+                    content: tr! {
+                        "zh-Hans" => "拖拽",
+                        "zh-Hant" => "拖曳",
+                        "en" => "Grab Warp",
+                        "ja" => "引き伸ばし",
+                        "ko" => "당기기",
+                    },
+                    keys: app.keymap.tool_grab,
+                    detail: tr! {
+                        "zh-Hans" => "按住一个点，拖动周围的画面。松手前可随时调整方向，拖回起点即可复原。",
+                        "zh-Hant" => "按住一個點，拖曳周圍的畫面。放開前可隨時調整方向，拖回起點即可復原。",
+                        "en" => "Drag one point to stretch nearby pixels. Return to the starting point to reset, or release to apply.",
+                        "ja" => "押した点をつかんで周囲を引き伸ばします。開始点に戻すと元に戻り、離すと確定します。",
+                        "ko" => "한 지점을 누른 채 주변을 당깁니다. 시작점으로 돌아가면 원래대로 돌아오고, 놓으면 적용됩니다.",
+                    },
+                ) {
+                    IconButton(id: ti_grab, icon: "assets/icons/tool_grab.svg", font_size: 19, height: 32, prominence: plain, variant: sharp_tool, label: tr! { "zh-Hans" => "拖拽", "zh-Hant" => "拖曳", "en" => "Grab Warp", "ja" => "引き伸ばし", "ko" => "당기기" }) => app.select_tool(CanvasTool::Grab)
                 }
             }
             CanvasTool::Liquify => {

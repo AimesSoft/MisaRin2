@@ -9419,7 +9419,7 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
         switch tool {
         case "selection_pen", "magic_wand":
             return endOverlayRev != startOverlayRev
-        case "pen", "eraser", "intersect_eraser", "spray", "smudge", "liquify", "bucket", "enclose_fill", "shape", "layer_adjust":
+        case "pen", "eraser", "intersect_eraser", "spray", "smudge", "grab", "liquify", "bucket", "enclose_fill", "shape", "layer_adjust":
             return endPixelRev != startPixelRev
         default:
             return false

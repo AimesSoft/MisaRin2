@@ -2,7 +2,7 @@
 //!
 //! Covers 1:1 feature parity with MisaRin:
 //! - Multi-tab workspace, 3 layouts (Floating / SAI2 / CSP), panel splits, perf metrics
-//! - All 17 `CanvasTool` variants and full tool parameters
+//! - Drawing and editing tools with their parameters
 //! - Full 23+ attribute brush library, editor draft, built-in & custom tips, `.mrb`/`.abr` I/O
 //! - Layer stack with all 27 blend modes, clipping masks, locks, thumbnails (`MediaSource`)
 //! - Selection mask, 10-handle free transform, canvas/image geometry transforms
@@ -68,6 +68,8 @@ pub mod misarin {
         Hand,
         #[label(tr! { "zh-Hans" => "旋转视图", "zh-Hant" => "旋轉檢視", "en" => "Rotate View", "ja" => "回転", "ko" => "화면 회전" })]
         Rotate,
+        #[label(tr! { "zh-Hans" => "拖拽", "zh-Hant" => "拖曳", "en" => "Grab Warp", "ja" => "引き伸ばし", "ko" => "당기기" })]
+        Grab,
     }
 
     /// Workspace dock layout preset.
@@ -1492,6 +1494,8 @@ pub mod misarin {
         pub smudge_softness_pct: i64,
         pub liquify_size: f64,
         pub liquify_size_pos: f64,
+        pub grab_size: f64,
+        pub grab_size_pos: f64,
         pub liquify_mode: LiquifyMode,
         pub liquify_size_pressure: bool,
         pub liquify_strength_pressure: bool,
@@ -2902,6 +2906,8 @@ pub mod misarin {
         #[content]
         pub tool_smudge: String,
         #[content]
+        pub tool_grab: String,
+        #[content]
         pub tool_liquify: String,
         #[content]
         pub tool_curve_pen: String,
@@ -4134,6 +4140,11 @@ pub mod misarin {
         /// Set smudge softness from percentage (`0.0..=100.0`).
         #[idempotent]
         fn set_smudge_softness_pct(&mut self, pct: f64) -> Result<(), CommandError>;
+        /// Set the independent grab diameter from its logarithmic slider position.
+        #[idempotent]
+        fn set_grab_size_pos(&mut self, pos: f64) -> Result<(), CommandError>;
+        /// Discard a live grab without changing document history.
+        fn cancel_grab(&mut self) -> Result<(), CommandError>;
         /// Switch the deformation without baking the current displacement field.
         #[idempotent]
         fn set_liquify_mode(&mut self, mode: LiquifyMode) -> Result<(), CommandError>;

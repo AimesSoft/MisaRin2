@@ -1004,6 +1004,7 @@ fn every_diameter_track_matches_its_commit_even_with_a_perf_sample() {
     track!(Eraser, set_eraser_size_pos, eraser_size);
     track!(Spray, set_spray_size_pos, spray_size);
     track!(Smudge, set_smudge_size_pos, smudge_size);
+    track!(Grab, set_grab_size_pos, grab_size);
     track!(Liquify, set_liquify_size_pos, liquify_size);
     track!(SelectionPen, set_selection_pen_size_pos, selection_pen_size);
     drop(engine);

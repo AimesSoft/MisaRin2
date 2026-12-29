@@ -218,6 +218,7 @@ pub fn workspace_shortcuts(app: misarin::Client, #[session] draft: StudioDraft) 
             Shortcut(key: app.keymap.tool_perspective_pen, enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::PerspectivePen)
             Shortcut(key: app.keymap.tool_spray, enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::Spray)
             Shortcut(key: app.keymap.tool_smudge, enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::Smudge)
+            Shortcut(key: app.keymap.tool_grab, enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::Grab)
             Shortcut(key: app.keymap.tool_liquify, enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::Liquify)
             Shortcut(key: app.keymap.tool_curve_pen, enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::CurvePen)
             Shortcut(key: app.keymap.tool_vector_pen, enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::VectorPen)
@@ -263,6 +264,7 @@ pub fn workspace_shortcuts(app: misarin::Client, #[session] draft: StudioDraft) 
             Shortcut(key: "escape", enabled: app.free_transform.active && app.active_dialog == DialogKind::None) => app.cancel_free_transform()
             Shortcut(key: "escape", enabled: app.filter_session.active && (app.active_dialog == DialogKind::None || app.active_dialog == DialogKind::Filter)) => app.cancel_filter()
             Shortcut(key: "escape", enabled: app.color_range_session.active && app.active_dialog == DialogKind::None) => app.cancel_color_range_selection()
+            Shortcut(key: "escape", enabled: app.canvas_controls.active_tool == CanvasTool::Grab && app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !draft.layer_rename_open && !app.text_tool.session_active && !app.free_transform.active && !app.filter_session.active && !app.color_range_session.active) => app.cancel_grab()
             Shortcut(key: "escape", enabled: app.canvas_controls.active_tool == CanvasTool::Text && app.text_tool.session_active && !app.text_tool.has_preedit && app.active_dialog == DialogKind::None && !draft.command_palette_open) => app.cancel_text_session()
             Shortcut(key: "cmd+return", enabled: app.canvas_controls.active_tool == CanvasTool::Text && app.text_tool.session_active && app.active_dialog == DialogKind::None && !draft.command_palette_open) => app.commit_text_session()
             Shortcut(key: "escape", enabled: app.canvas_controls.active_tool == CanvasTool::CurvePen && app.canvas_controls.curve_point_count > 0 && app.active_dialog == DialogKind::None && !draft.command_palette_open && !app.free_transform.active && !app.filter_session.active) => app.curve_pen_clear()
@@ -998,38 +1000,56 @@ pub fn phone_workspace(
                             emphasis: secondary,
                             lines: 1,
                         )
-                        Tooltip(
-                            content: tr! {
-                                "zh-Hans" => "笔刷尺寸",
-                                "zh-Hant" => "筆刷尺寸",
-                                "en" => "Brush Size",
-                                "ja" => "ブラシサイズ",
-                                "ko" => "브러시 크기"
-                            },
-                            detail: tr! {
-                                "zh-Hans" => "拖动调节当前画笔直径像素大小，方便单手绘画时快速改变线宽。",
-                                "zh-Hant" => "拖曳調節目前畫筆直徑像素大小，方便單手繪畫時快速改變線寬。",
-                                "en" => "Drag to adjust the active brush diameter in pixels for fast single-hand stroke width control.",
-                                "ja" => "ドラッグで現在のブラシ径（px）を調整し、片手操作でも素早く線幅を変えます。",
-                                "ko" => "드래그하여 현재 브러시 픽셀 직경을 조절하고 한 손 작업 중 빠르게 선 굵기를 바꿉니다."
-                            },
-                        ) {
+                        if app.canvas_controls.active_tool == CanvasTool::Grab {
                             Slider(
-                                id: ph_pen_sz,
-                                label: tr! { "zh-Hans" => "笔刷尺寸", "zh-Hant" => "筆刷尺寸", "en" => "Brush Size", "ja" => "ブラシサイズ", "ko" => "브러시 크기" },
+                                id: ph_grab_sz,
+                                label: tr! { "zh-Hans" => "拖拽尺寸", "zh-Hant" => "拖曳尺寸", "en" => "Grab Size", "ja" => "引き伸ばしサイズ", "ko" => "당기기 크기" },
                                 label_hidden: true,
-                                current: app.tools.pen_size,
+                                current: app.tools.grab_size_pos,
                                 continuous: true,
-                                min: 1,
-                                max: 200,
-                                step: 1,
-                            ) => app.set_pen_size(app.tools.pen_size)
+                                min: 0,
+                                max: 100,
+                                step: 0.1,
+                            ) => app.set_grab_size_pos(app.tools.grab_size_pos)
+                            Text(
+                                content: tr! { "zh-Hans" => "{v}px", "zh-Hant" => "{v}px", "en" => "{v}px", "ja" => "{v}px", "ko" => "{v}px"; v: app.brush_size_display.label },
+                                style: code,
+                                lines: 1,
+                            )
+                        } else {
+                            Tooltip(
+                                content: tr! {
+                                    "zh-Hans" => "笔刷尺寸",
+                                    "zh-Hant" => "筆刷尺寸",
+                                    "en" => "Brush Size",
+                                    "ja" => "ブラシサイズ",
+                                    "ko" => "브러시 크기"
+                                },
+                                detail: tr! {
+                                    "zh-Hans" => "拖动调节当前画笔直径像素大小，方便单手绘画时快速改变线宽。",
+                                    "zh-Hant" => "拖曳調節目前畫筆直徑像素大小，方便單手繪畫時快速改變線寬。",
+                                    "en" => "Drag to adjust the active brush diameter in pixels for fast single-hand stroke width control.",
+                                    "ja" => "ドラッグで現在のブラシ径（px）を調整し、片手操作でも素早く線幅を変えます。",
+                                    "ko" => "드래그하여 현재 브러시 픽셀 직경을 조절하고 한 손 작업 중 빠르게 선 굵기를 바꿉니다."
+                                },
+                            ) {
+                                Slider(
+                                    id: ph_pen_sz,
+                                    label: tr! { "zh-Hans" => "笔刷尺寸", "zh-Hant" => "筆刷尺寸", "en" => "Brush Size", "ja" => "ブラシサイズ", "ko" => "브러시 크기" },
+                                    label_hidden: true,
+                                    current: app.tools.pen_size,
+                                    continuous: true,
+                                    min: 1,
+                                    max: 200,
+                                    step: 1,
+                                ) => app.set_pen_size(app.tools.pen_size)
+                            }
+                            Text(
+                                content: tr! { "zh-Hans" => "{v}px", "zh-Hant" => "{v}px", "en" => "{v}px", "ja" => "{v}px", "ko" => "{v}px"; v: app.tools.pen_size },
+                                style: code,
+                                lines: 1,
+                            )
                         }
-                        Text(
-                            content: tr! { "zh-Hans" => "{v}px", "zh-Hant" => "{v}px", "en" => "{v}px", "ja" => "{v}px", "ko" => "{v}px"; v: app.tools.pen_size },
-                            style: code,
-                            lines: 1,
-                        )
                     }
                 }
                 Divider

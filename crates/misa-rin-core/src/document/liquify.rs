@@ -1,4 +1,4 @@
-//! A sparse inverse deformation map for consecutive liquify strokes. Only the
+//! A sparse inverse deformation map shared by liquify and grab. Only the
 //! coordinates are advected. Every frame samples the original layer exactly
 //! once, even after lifting the pen or changing the deformation mode.
 use super::{
@@ -12,6 +12,8 @@ use std::{
     collections::{BTreeMap, VecDeque},
     sync::Arc,
 };
+
+mod grab;
 
 const TILE: usize = UNDO_TILE_SIZE as usize;
 
@@ -112,6 +114,20 @@ impl Field {
             Some(t) => t.source[y % TILE * TILE + x % TILE],
             None => pixels[y * self.width + x],
         }
+    }
+
+    #[inline]
+    fn max_position(&self) -> Vec2 {
+        Vec2::new((self.width - 1) as f32, (self.height - 1) as f32)
+    }
+
+    #[inline]
+    fn advect(&self, pos: Vec2, prior: Vec2, delta: Vec2) -> Vec2 {
+        if delta == Vec2::ZERO {
+            return prior;
+        }
+        let at = (pos + delta).clamp(Vec2::ZERO, self.max_position());
+        (at - pos) + self.interpolate_offset(at)
     }
 
     #[inline]
@@ -259,6 +275,14 @@ pub(crate) struct Dab {
     pub has_symmetry: bool,
 }
 
+trait Deformation: Sync {
+    fn transform(&self, field: &Field, pos: Vec2, prior: Vec2) -> Vec2;
+
+    fn bands(&self, bounds: [usize; 4]) -> Vec<[usize; 4]> {
+        vec![bounds]
+    }
+}
+
 struct Warp {
     mode: LiquifyMode,
     center: Vec2,
@@ -266,8 +290,6 @@ struct Warp {
     inv_r2: f32,
     strength: f32,
     softness: f32,
-    mix: u8,
-    max: Vec2,
 }
 
 impl Warp {
@@ -276,7 +298,9 @@ impl Warp {
         let t = (1.0 - local.length_squared() * self.inv_r2).max(0.0);
         self.strength * t * (1.0 + self.softness * (t * t - 1.0))
     }
+}
 
+impl Deformation for Warp {
     #[inline]
     fn transform(&self, field: &Field, pos: Vec2, prior: Vec2) -> Vec2 {
         let q = pos - self.center;
@@ -311,11 +335,7 @@ impl Warp {
                 q * (c - 1.0) + Vec2::new(-q.y, q.x) * s
             }
         };
-        if delta == Vec2::ZERO {
-            return prior;
-        }
-        let at = (pos + delta).clamp(Vec2::ZERO, self.max);
-        (at - pos) + field.interpolate_offset(at)
+        field.advect(pos, prior, delta)
     }
 }
 
@@ -353,15 +373,8 @@ impl LiveDocument {
     }
 
     pub(crate) fn apply_liquify(&mut self, layer_id: &str, dab: Dab) -> bool {
-        let Some(idx) = self.layer_index(layer_id) else {
-            return false;
-        };
-        let layer = &self.layers[idx];
-        let (width, height) = (self.width as usize, self.height as usize);
-        if self.is_effective_locked(idx)
-            || layer.is_group
-            || layer.pixels.len() < width * height
-            || !dab.previous.is_finite()
+        if !dab.previous.is_finite()
+            || !dab.radius.is_finite()
             || !dab.center.is_finite()
             || !dab.strength.is_finite()
             || !dab.softness.is_finite()
@@ -391,17 +404,6 @@ impl LiveDocument {
         } else {
             r
         };
-        let Some((x0, y0, x1, y1)) = clip_canvas_f32_bounds(
-            self.width,
-            self.height,
-            center.x - margin,
-            center.y - margin,
-            center.x + margin,
-            center.y + margin,
-        )
-        .and_then(|(l, t, r, b)| self.clip_rect_to_active_selection(l, t, r, b)) else {
-            return false;
-        };
         let warp = Warp {
             mode: dab.mode,
             center,
@@ -409,34 +411,82 @@ impl LiveDocument {
             inv_r2: 1.0 / (r * r),
             strength: dab.strength.min(1.0) as f32 * amount,
             softness: dab.softness.clamp(0.0, 1.0) as f32,
-            // Only old scripts can explicitly request an original-color blend.
-            // Never feed the blended image back into a subsequent sample.
-            mix: if dab.mode == LiquifyMode::Restore {
-                0
-            } else {
-                (dab.mix.clamp(0.0, 1.0) * 127.5).round() as u8
-            },
-            max: Vec2::new((width - 1) as f32, (height - 1) as f32),
+        };
+        let restore = dab.mode == LiquifyMode::Restore;
+        // Only old scripts can explicitly request an original-color blend.
+        let mix = if restore {
+            0
+        } else {
+            (dab.mix.clamp(0.0, 1.0) * 127.5).round() as u8
+        };
+        self.render_deformation(
+            layer_id,
+            [center - margin, center + margin],
+            dab.has_symmetry,
+            restore,
+            mix,
+            warp,
+        )
+    }
+
+    // Both tools transform coordinates, then sample the same original ink.
+    // No transient grab frame can become the input to the following frame.
+    fn render_deformation(
+        &mut self,
+        layer_id: &str,
+        [lo, hi]: [Vec2; 2],
+        has_symmetry: bool,
+        restore: bool,
+        mix: u8,
+        warp: impl Deformation,
+    ) -> bool {
+        let Some(idx) = self.layer_index(layer_id) else {
+            return false;
+        };
+        let layer = &self.layers[idx];
+        let (width, height) = (self.width as usize, self.height as usize);
+        if self.is_effective_locked(idx) || layer.is_group || layer.pixels.len() < width * height {
+            return false;
+        }
+        let Some((x0, y0, x1, y1)) =
+            clip_canvas_f32_bounds(self.width, self.height, lo.x, lo.y, hi.x, hi.y)
+                .and_then(|(l, t, r, b)| self.clip_rect_to_active_selection(l, t, r, b))
+        else {
+            return false;
         };
         let bounds = [x0 as usize, y0 as usize, x1 as usize, y1 as usize];
-        let [left, top, right, bottom] = bounds;
-        let stride = right - left;
+        let bands = warp.bands(bounds);
+        let area = bands
+            .iter()
+            .map(|[l, t, r, b]| (r - l) * (b - t))
+            .sum::<usize>();
+        if area == 0 {
+            return false;
+        }
         let field = self
             .liquify
             .take()
             .filter(|f| f.valid(layer, width, height));
-        if field.is_none() && dab.mode == LiquifyMode::Restore {
+        if field.is_none() && restore {
             return false;
         }
         let mut field = field.unwrap_or_else(|| Box::new(Field::new(layer, width, height)));
         let mut output = std::mem::take(&mut field.buffer);
-        output.resize(stride * (bottom - top), Sample::default());
+        output.resize(area, Sample::default());
+        let mut remaining = output.as_mut_slice();
+        let mut rows = Vec::with_capacity((y1 - y0) as usize);
+        for &[l, t, r, b] in &bands {
+            let (samples, rest) = remaining.split_at_mut((r - l) * (b - t));
+            remaining = rest;
+            for (y, row) in (t..b).zip(samples.chunks_exact_mut(r - l)) {
+                rows.push((l, y, row));
+            }
+        }
         let pixels = layer.pixels.as_slice();
         let selection = self.selection_mask.as_deref();
-        let row = |(j, out): (usize, &mut [Sample])| {
-            let y = top + j;
+        let row = |(left, y, out): (usize, usize, &mut [Sample])| {
             let mut changed = false;
-            for (x, s) in (left..right).zip(out) {
+            for (x, s) in (left..).zip(out) {
                 let k = y * width + x;
                 let before = pixels[k];
                 let prior = field.offset(x, y);
@@ -453,7 +503,7 @@ impl LiveDocument {
                 if offset == prior {
                     continue;
                 }
-                let at = (p + offset).clamp(Vec2::ZERO, warp.max);
+                let at = (p + offset).clamp(Vec2::ZERO, field.max_position());
                 let mut color = field.sample(pixels, at);
                 if field.alpha_lock {
                     if color >> 24 == 0 {
@@ -461,8 +511,8 @@ impl LiveDocument {
                     }
                     color = (before & 0xff00_0000) | (color & 0xffffff);
                 }
-                if warp.mix > 0 {
-                    color = mix_selected_argb(color, field.original(pixels, x, y), warp.mix);
+                if mix > 0 {
+                    color = mix_selected_argb(color, field.original(pixels, x, y), mix);
                 }
                 s.offset = offset;
                 // Apply soft selection coverage once to the clean source.
@@ -476,43 +526,42 @@ impl LiveDocument {
             }
             changed
         };
-        // Each row sees the same immutable map, including during a preview.
+        // Finish every read against the same map before installing any band.
         #[cfg(not(target_family = "wasm"))]
-        let changed = if output.len() >= 32_768 {
-            output
-                .par_chunks_mut(stride)
-                .enumerate()
-                .map(row)
-                .reduce(|| false, |a, b| a | b)
+        let changed = if area >= 32_768 {
+            rows.into_par_iter().map(row).reduce(|| false, |a, b| a | b)
         } else {
-            output
-                .chunks_mut(stride)
-                .enumerate()
-                .map(row)
-                .fold(false, |a, b| a | b)
+            rows.into_iter().map(row).fold(false, |a, b| a | b)
         };
         #[cfg(target_family = "wasm")]
-        let changed = output
-            .chunks_mut(stride)
-            .enumerate()
-            .map(row)
-            .fold(false, |a, b| a | b);
+        let changed = rows.into_iter().map(row).fold(false, |a, b| a | b);
 
         if changed {
-            self.record_tile_undo_rect(layer_id, x0, y0, x1, y1);
-            // A single preview dab is the last read before the frame is
-            // discarded. Skip copying the map in this common hot path. With
-            // symmetry, a later copy may need the deformation of an earlier one.
-            let store_offsets = !self.in_brush_preview() || dab.has_symmetry;
+            // A single preview is discarded after presentation. With symmetry
+            // a later copy may still need the map from the preceding copy.
+            let store_offsets = !self.in_brush_preview() || has_symmetry;
+            for &[l, t, r, b] in &bands {
+                self.record_tile_undo_rect(layer_id, l as i32, t as i32, r as i32, b as i32);
+            }
             let layer = &mut self.layers[idx];
             if store_offsets {
-                let patch = self.tile_undo_recorder.as_mut().map(|rec| &mut rec.liquify);
-                field.install(&layer.pixels, bounds, &output, patch);
+                let mut remaining = output.as_slice();
+                for &bounds @ [l, t, r, b] in &bands {
+                    let (samples, rest) = remaining.split_at((r - l) * (b - t));
+                    remaining = rest;
+                    let patch = self.tile_undo_recorder.as_mut().map(|rec| &mut rec.liquify);
+                    field.install(&layer.pixels, bounds, samples, patch);
+                }
             }
             let dst = layer.pixels_mut();
-            for (y, src) in (top..bottom).zip(output.chunks_exact(stride)) {
-                for (px, s) in dst[y * width + left..y * width + right].iter_mut().zip(src) {
-                    *px = s.pixel;
+            let mut remaining = output.as_slice();
+            for [l, t, r, b] in bands {
+                let (samples, rest) = remaining.split_at((r - l) * (b - t));
+                remaining = rest;
+                for (y, src) in (t..b).zip(samples.chunks_exact(r - l)) {
+                    for (px, s) in dst[y * width + l..y * width + r].iter_mut().zip(src) {
+                        *px = s.pixel;
+                    }
                 }
             }
             if store_offsets {

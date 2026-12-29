@@ -29,7 +29,9 @@ impl CoreState {
             | CanvasTool::Shape => Some((PEN, 1., 5000.)),
             CanvasTool::Eraser | CanvasTool::IntersectEraser => Some((ERASER, 1., 5000.)),
             CanvasTool::Spray => Some((SPRAY, 1., 5000.)),
-            CanvasTool::Smudge | CanvasTool::Liquify => Some((ROUND_TOOL, 8., 500.)),
+            CanvasTool::Smudge | CanvasTool::Grab | CanvasTool::Liquify => {
+                Some((ROUND_TOOL, 8., 500.))
+            }
             CanvasTool::SelectionPen => Some((ROUND_TOOL, 1., 500.)),
             _ => None,
         }
@@ -40,6 +42,7 @@ impl CoreState {
             CanvasTool::Eraser | CanvasTool::IntersectEraser => self.prefs.eraser_stroke_width,
             CanvasTool::Spray => self.prefs.spray_stroke_width,
             CanvasTool::Smudge => self.prefs.smudge_stroke_width,
+            CanvasTool::Grab => self.prefs.grab_stroke_width,
             CanvasTool::Liquify => self.prefs.liquify_stroke_width,
             CanvasTool::SelectionPen => self.selection_pen_size,
             _ => self.prefs.pen_stroke_width,
@@ -54,7 +57,7 @@ impl CoreState {
                 self.prefs.eraser_stroke_slider_range.bounds()
             }
             CanvasTool::Spray => self.prefs.spray_stroke_slider_range.bounds(),
-            CanvasTool::Smudge | CanvasTool::Liquify => (8.0, 500.0),
+            CanvasTool::Smudge | CanvasTool::Grab | CanvasTool::Liquify => (8.0, 500.0),
             CanvasTool::SelectionPen => (1.0, 500.0),
             _ => return false,
         };
@@ -69,6 +72,7 @@ impl CoreState {
             CanvasTool::Eraser | CanvasTool::IntersectEraser => &mut self.prefs.eraser_stroke_width,
             CanvasTool::Spray => &mut self.prefs.spray_stroke_width,
             CanvasTool::Smudge => &mut self.prefs.smudge_stroke_width,
+            CanvasTool::Grab => &mut self.prefs.grab_stroke_width,
             CanvasTool::Liquify => &mut self.prefs.liquify_stroke_width,
             CanvasTool::SelectionPen => &mut self.selection_pen_size,
             _ => &mut self.prefs.pen_stroke_width,

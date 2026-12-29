@@ -4469,6 +4469,13 @@ impl CoreState {
                 None,
                 "tool:smudge",
             ),
+            CanvasTool::Grab => crate::timelapse::make_tool_action_event(
+                "拖拽",
+                None,
+                Some(self.prefs.grab_stroke_width),
+                None,
+                "tool:grab",
+            ),
             CanvasTool::Liquify => crate::timelapse::make_tool_action_event(
                 "液化",
                 None,
@@ -5168,6 +5175,7 @@ impl CoreState {
             CanvasTool::PerspectivePen => "perspective_pen",
             CanvasTool::Spray => "spray",
             CanvasTool::Smudge => "smudge",
+            CanvasTool::Grab => "grab",
             CanvasTool::Liquify => "liquify",
             CanvasTool::CurvePen => "curve_pen",
             CanvasTool::VectorPen => "vector_pen",
@@ -5221,6 +5229,7 @@ impl CoreState {
             | CanvasTool::IntersectEraser
             | CanvasTool::Spray
             | CanvasTool::Smudge
+            | CanvasTool::Grab
             | CanvasTool::Liquify
             | CanvasTool::SelectionPen => "brush",
             CanvasTool::Hand | CanvasTool::LayerAdjust => "hand",
@@ -6166,8 +6175,33 @@ impl CoreState {
         false
     }
 
+    /// Cancel an uncommitted grab before another operation can consume its
+    /// empty tile recorder. The eventual physical release must be a no-op.
+    pub(crate) fn cancel_active_grab(&mut self) -> bool {
+        let Some((device, at)) = self
+            .active_doc()
+            .active_stroke
+            .as_ref()
+            .and_then(|s| s.grab_device.map(|device| (device, s.last_point)))
+        else {
+            return false;
+        };
+        self.handle_pointer_event(
+            POINTER_CANCEL,
+            at.x,
+            at.y,
+            0.,
+            0.,
+            0.,
+            device,
+            0,
+            self.stylus_last_timestamp_ms,
+        )
+    }
+
     /// Cancel active modal/overlay canvas previews incompatible with whole-canvas geometry changes.
     pub fn cancel_incompatible_canvas_previews(&mut self) {
+        self.cancel_active_grab();
         if self.text_tool.session_active {
             let _ = self.commit_text_session();
         }
@@ -6219,6 +6253,9 @@ impl CoreState {
 
     /// Unified Undo coordinator used by `MisaRinEngine::undo`, multi-touch gestures, and `TEXT_ACTION_UNDO`.
     pub fn perform_undo(&mut self) -> bool {
+        if self.cancel_active_grab() {
+            return true;
+        }
         self.flush_pending_property_transactions();
 
         // 1. Active text editing session: perform local in-session text undo ONLY.
@@ -6301,6 +6338,9 @@ impl CoreState {
 
     /// Unified Redo coordinator used by `MisaRinEngine::redo`, multi-touch gestures, and `TEXT_ACTION_REDO`.
     pub fn perform_redo(&mut self) -> bool {
+        if self.cancel_active_grab() {
+            return true;
+        }
         self.flush_pending_property_transactions();
 
         // 1. Active text editing session: perform local in-session text redo ONLY.
@@ -9802,7 +9842,15 @@ impl CoreState {
             CanvasTool::VectorPen | CanvasTool::SelectionPen
         ) || scene3d_camera_mode
             || color_range_active;
-        let effective_tool = if self.active_doc().painting_selection()
+        let effective_tool = if matches!(kind, POINTER_MOVE | POINTER_UP | POINTER_CANCEL)
+            && self
+                .active_doc()
+                .active_stroke
+                .as_ref()
+                .is_some_and(|s| s.grab_device.is_some())
+        {
+            CanvasTool::Grab
+        } else if self.active_doc().painting_selection()
             && matches!(kind, POINTER_MOVE | POINTER_UP | POINTER_CANCEL)
         {
             CanvasTool::SelectionPen
@@ -9949,6 +9997,7 @@ impl CoreState {
                     | CanvasTool::PerspectivePen
                     | CanvasTool::Spray
                     | CanvasTool::Smudge
+                    | CanvasTool::Grab
                     | CanvasTool::Liquify
                     | CanvasTool::LayerAdjust
             );
@@ -9976,6 +10025,7 @@ impl CoreState {
                 | CanvasTool::IntersectEraser
                 | CanvasTool::Spray
                 | CanvasTool::Smudge
+                | CanvasTool::Grab
                 | CanvasTool::Liquify
                 | CanvasTool::LayerAdjust
         ) && !is_overlay_tool;
@@ -10033,6 +10083,7 @@ impl CoreState {
                 | CanvasTool::IntersectEraser
                 | CanvasTool::Spray
                 | CanvasTool::Smudge
+                | CanvasTool::Grab
                 | CanvasTool::Liquify
                 | CanvasTool::SelectionPen
         );
@@ -10056,6 +10107,8 @@ impl CoreState {
             };
         if self.actions.stroke_capture.is_some()
             && !virtual_move
+            // Grab records only contact and release, regardless of detours.
+            && effective_tool != CanvasTool::Grab
             && (kind == POINTER_MOVE || record_lift)
         {
             self.actions.push_stroke_capture_point(
@@ -10161,6 +10214,7 @@ impl CoreState {
                 CanvasTool::Eraser | CanvasTool::IntersectEraser => self.prefs.eraser_stroke_width,
                 CanvasTool::Spray => self.prefs.spray_stroke_width,
                 CanvasTool::Smudge => self.prefs.smudge_stroke_width,
+                CanvasTool::Grab => self.prefs.grab_stroke_width,
                 CanvasTool::Liquify => self.prefs.liquify_stroke_width,
                 CanvasTool::SelectionPen => self.selection_pen_size,
                 _ => self.prefs.pen_stroke_width,
@@ -10459,6 +10513,7 @@ impl CoreState {
             smudge_state: SmudgeStrokeState::default(),
             marker: None,
             liquify: None,
+            grab_device: None,
             stroke_color_argb: primary_color,
             base_radius,
             anchor_point: start_pt,
@@ -11358,6 +11413,30 @@ impl CoreState {
         ok
     }
 
+    fn apply_grab_sym(&mut self, session: &ActiveStrokeSession, target: Point2) -> bool {
+        let origin = session.drag_origin;
+        let radius = session.base_radius;
+        let layer = &session.layer_id;
+        if !self.symmetry.enabled || self.symmetry.mode == SymmetryMode::Off {
+            return self
+                .active_doc_mut()
+                .apply_grab(layer, origin, target, radius, false);
+        }
+        let origins = symmetry_transform_points(origin, &self.symmetry);
+        let targets = symmetry_transform_points(target, &self.symmetry);
+        let doc = self.active_doc_mut();
+        let mut changed = false;
+        for (i, (&from, &to)) in origins.iter().zip(&targets).enumerate() {
+            // A drag along a mirror axis is its own reflection. Applying it
+            // twice would move the grabbed point past the pointer.
+            if (0..i).any(|j| origins[j] == from && targets[j] == to) {
+                continue;
+            }
+            changed |= doc.apply_grab(layer, from, to, radius, true);
+        }
+        changed
+    }
+
     fn apply_liquify_dab_sym(
         &mut self,
         layer_id: &str,
@@ -11497,6 +11576,7 @@ impl CoreState {
                 CanvasTool::Eraser
                     | CanvasTool::IntersectEraser
                     | CanvasTool::Smudge
+                    | CanvasTool::Grab
                     | CanvasTool::Liquify
             )
             || (*tool == CanvasTool::Pen && smudge_enabled)
@@ -13830,6 +13910,7 @@ impl CoreState {
             | CanvasTool::SelectionPen
             | CanvasTool::Spray
             | CanvasTool::Smudge
+            | CanvasTool::Grab
             | CanvasTool::Liquify => {
                 let selecting = tool == CanvasTool::SelectionPen;
                 let selection_erase = selecting
@@ -14163,6 +14244,11 @@ impl CoreState {
                                 self.emit_splatter(&mut session, count as f64, eff_p);
                             }
                         }
+                    }
+                    CanvasTool::Grab => {
+                        // Diameter is fixed at contact. No brush preset, virtual
+                        // pressure, stabilizer or initial stamp participates.
+                        session.grab_device = Some(device_type);
                     }
                     CanvasTool::Smudge | CanvasTool::Liquify => {
                         let eff_p = if session.pressure_source.enabled() {
@@ -15130,6 +15216,17 @@ impl CoreState {
                 session.last_point = pos;
                 changed
             }
+            CanvasTool::Grab if session.grab_device.is_some() => {
+                // Coalesce input naturally. The presenter computes one warp for
+                // the latest endpoint, even when several packets arrive per frame.
+                if pos.is_finite() && pos != session.last_point {
+                    session.last_point = pos;
+                    crate::native_bridge::bump_present_revision();
+                    true
+                } else {
+                    false
+                }
+            }
             CanvasTool::Spray | CanvasTool::Smudge | CanvasTool::Liquify => {
                 self.move_direct_tool(&mut session, pos, pressure, timestamp_ms)
             }
@@ -15619,6 +15716,39 @@ impl CoreState {
         let Some(mut session) = self.active_doc_mut().active_stroke.take() else {
             return false;
         };
+
+        if session.grab_device.is_some() {
+            // UP may carry a new position. Commit that one deformation exactly
+            // once. Cancels, taps and round trips never enter the undo stack.
+            let changed = !cancelled && self.apply_grab_sym(&session, pos);
+            if !changed
+                && self
+                    .active_doc()
+                    .has_active_3d_stroke_proxy(&session.layer_id)
+            {
+                self.cancel_stroke_undo_or_3d_proxy(
+                    &session.layer_id,
+                    session.tile_undo_active,
+                    session.history_pushed,
+                );
+            } else {
+                // Preview never writes to the real recorder. Closing an empty
+                // recorder leaves the preexisting dirty flag and redo intact.
+                self.finish_stroke_undo_or_3d_proxy(
+                    &session.layer_id,
+                    session.tile_undo_active,
+                    history_limit,
+                );
+            }
+            if changed {
+                self.schedule_thumbnail_refresh();
+            } else if session.last_point != session.drag_origin {
+                // A tap had no preview to clear. A spurious revision here
+                // makes touch hosts count it as an undoable edit.
+                crate::native_bridge::bump_present_revision();
+            }
+            return changed || cancelled;
+        }
 
         if let Some(rect) = session.cross_fill.as_ref().and_then(|c| c.bounds()) {
             self.active_doc_mut().mark_selection_present_dirty(rect);
@@ -20439,6 +20569,7 @@ impl CoreState {
             }
             CanvasTool::Spray => (tools.spray_size, tools.spray_size_pos),
             CanvasTool::Smudge => (tools.smudge_size, tools.smudge_size_pos),
+            CanvasTool::Grab => (tools.grab_size, tools.grab_size_pos),
             CanvasTool::Liquify => (tools.liquify_size, tools.liquify_size_pos),
             CanvasTool::SelectionPen => (tools.selection_pen_size, tools.selection_pen_size_pos),
             _ => (tools.pen_size, tools.pen_size_pos),
@@ -20467,6 +20598,7 @@ impl CoreState {
         let smudge_size = round_stroke_width_clamped(self.prefs.smudge_stroke_width, 8.0, 500.0);
         let smudge_strength = round_ratio(self.prefs.smudge_strength);
         let smudge_softness = round_ratio(self.prefs.smudge_softness);
+        let grab_size = round_stroke_width_clamped(self.prefs.grab_stroke_width, 8.0, 500.0);
         let liquify_size = round_stroke_width_clamped(self.prefs.liquify_stroke_width, 8.0, 500.0);
         let liquify_strength = round_ratio(self.prefs.liquify_strength);
         let liquify_softness = round_ratio(self.prefs.liquify_softness);
@@ -20510,6 +20642,8 @@ impl CoreState {
             smudge_strength_pct: ratio_to_pct(smudge_strength),
             smudge_softness,
             smudge_softness_pct: ratio_to_pct(smudge_softness),
+            grab_size,
+            grab_size_pos: size_to_log_pos(grab_size, 8.0, 500.0),
             liquify_size,
             liquify_size_pos: size_to_log_pos(liquify_size, 8.0, 500.0),
             liquify_mode: liquify_mode_from_pref(self.prefs.liquify_options.mode),

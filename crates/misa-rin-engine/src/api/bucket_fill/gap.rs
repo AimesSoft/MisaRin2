@@ -42,6 +42,60 @@ pub(super) fn open_partition(mask: &[u8], width: usize, height: usize, gap: usiz
     partition(mask, width, height, gap, false)
 }
 
+/// A break in the outer contour can put an entire strand in the exterior.
+/// Recover only the parts of that exterior backed by a bounded flat touching
+/// real ink. Leave already enclosed regions and predicted dividers intact.
+pub(super) fn recover_flats(
+    paper: &[u8],
+    width: usize,
+    parent: &mut [u8],
+    mut flat: Vec<u8>,
+    exits: &[usize],
+) {
+    let mut queue = VecDeque::new();
+    // A backdrop that reaches a canvas exit is still background, including
+    // when the whole page has been painted a colour other than white.
+    for &i in exits {
+        if flat[i] != 0 && parent[i] & FILLED != 0 {
+            flat[i] = 0;
+            queue.push_back(i);
+        }
+    }
+    while let Some(i) = queue.pop_front() {
+        neighbors(i, width, paper.len(), |j, dir, back| {
+            // Both sides can belong to the initial exterior via a detour
+            // outside the flat. A predicted seam still separates them here.
+            let linked = (parent[i] == FILLED && parent[j] == FILLED)
+                || parent[i] == (dir | FILLED)
+                || parent[j] == (back | FILLED);
+            if flat[j] != 0 && linked {
+                flat[j] = 0;
+                queue.push_back(j);
+            }
+        });
+    }
+
+    for i in 0..paper.len() {
+        if flat[i] != 0 && parent[i] == FILLED && super::has_neighbor(paper, width, i, 0) {
+            parent[i] = PEAK;
+            queue.push_back(i);
+        }
+    }
+    while let Some(i) = queue.pop_front() {
+        neighbors(i, width, paper.len(), |j, _, back| {
+            if flat[j] == 0 {
+                return;
+            }
+            // Follow seam ownership in reverse just as visit() does. Never
+            // open a path from a seam to the paper on its opposite side.
+            if (parent[i] == PEAK && parent[j] == FILLED) || parent[j] == (back | FILLED) {
+                parent[j] &= !FILLED;
+                queue.push_back(j);
+            }
+        });
+    }
+}
+
 fn partition(
     mask: &[u8],
     width: usize,

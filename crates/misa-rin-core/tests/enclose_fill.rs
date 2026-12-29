@@ -495,6 +495,69 @@ fn cross_recolors_existing_flats_between_sparse_samples_in_one_undo() {
 }
 
 #[test]
+fn cross_stylus_uses_the_flat_for_broken_strands_and_keeps_the_face_clear() {
+    with_line_art("cross-broken-strands", |engine| {
+        const HAIR: u32 = 0xff7e_8da8;
+        const SKIN: u32 = 0xffff_e2d0;
+        let shared = engine.shared_core();
+        let (base, line) = {
+            let mut core = shared.lock().unwrap();
+            let doc = core.active_doc_mut();
+            let layer = doc.selected_layer_mut().unwrap();
+            for y in 14..=39 {
+                layer.pixels_mut()[y * W + 10..=y * W + 70].fill(SKIN);
+            }
+            let base = layer.id.clone();
+            let ink = doc.layers.last_mut().unwrap().pixels_mut();
+            for x in [16, 51] {
+                ink[14 * W + x..14 * W + x + 12].fill(0);
+            }
+            doc.mark_changed(true);
+            (base, doc.layers.last().unwrap().pixels.clone())
+        };
+        engine.add_layer().unwrap();
+        engine.set_primary_color_argb(HAIR.into()).unwrap();
+        engine.set_enclose_mode(EncloseMode::Cross).unwrap();
+        // The open strip between the two strands is also backed by the
+        // flat. Stop at the second strand by crossing above the silhouette.
+        for (gap, tolerance) in [(0, 0), (2, 20), (20, 20), (0, 70)] {
+            let mut core = shared.lock().unwrap();
+            core.prefs.enclose.gap = gap;
+            core.prefs.enclose.tolerance = tolerance;
+            let steps = core.active_doc().undo_stack.len();
+            for (event, x, y, time) in [
+                (POINTER_DOWN, 22., 25., 1000.),
+                (POINTER_MOVE, 22., 6., 1030.),
+                (POINTER_MOVE, 59., 6., 1060.),
+                (POINTER_UP, 59., 25., 1090.),
+            ] {
+                core.handle_pointer_event(event, x, y, 1., 0., 0., DEVICE_STYLUS, 0, time);
+            }
+            let doc = core.active_doc();
+            let dst = &doc.selected_layer().unwrap().pixels;
+            assert_eq!(doc.undo_stack.len(), steps + 1);
+            assert_eq!(doc.layers.last().unwrap().pixels, line);
+            assert_eq!(dst[35 * W + 22], HAIR);
+            assert_eq!(dst[35 * W + 59], HAIR);
+            assert_eq!(dst[25 * W + 40], 0);
+            assert_eq!(dst[12 * W + 22], 0);
+            assert_eq!(dst[0], 0);
+            drop(core);
+            engine.undo().unwrap();
+            assert!(pixels(engine).iter().all(|&p| p == 0));
+        }
+        // Reuse the same ink partition after hiding and restoring the base.
+        engine.set_layer_visibility(base.clone(), false).unwrap();
+        engine.canvas_enclose_fill("[[22,25]]".into()).unwrap();
+        assert!(pixels(engine).iter().all(|&p| p == 0));
+        engine.set_layer_visibility(base, true).unwrap();
+        engine.canvas_enclose_fill("[[22,25]]".into()).unwrap();
+        assert_eq!(pixels(engine)[35 * W + 22], HAIR);
+        assert_eq!(pixels(engine)[35 * W + 59], 0);
+    });
+}
+
+#[test]
 fn cross_keeps_the_path_open_and_supports_single_point_fills() {
     with_line_art("cross-open", |engine| {
         assert!(engine.canvas_enclose_fill("[[22,25]]".into()).is_err());
@@ -597,5 +660,164 @@ fn shift_latches_cross_on_press_and_records_it_without_changing_the_default() {
             CommandExecOutcome::Completed
         ));
         assert_eq!(core.active_doc().selected_layer().unwrap().pixels, expected);
+    });
+}
+
+#[test]
+fn pencil_switch_previous_clears_virtual_shift_before_cross_fill() {
+    use misa_rin_protocol::misarin::{Engine, TouchModifierKind};
+
+    with_line_art("cross-pencil-previous", |engine| {
+        engine.set_enclose_mode(EncloseMode::Cross).unwrap();
+        engine.select_tool(CanvasTool::Pen).unwrap();
+        engine
+            .set_touch_modifier(TouchModifierKind::Shift, true)
+            .unwrap();
+        assert!(engine.state().touch_assist.shift_active);
+        engine
+            .stylus_pencil_interaction(
+                "double_tap".into(),
+                "switch_previous".into(),
+                -1.,
+                -1.,
+                0.,
+                -1.,
+                -1.,
+                0.,
+            )
+            .unwrap();
+        assert_eq!(engine.state().tools.active_tool, CanvasTool::EncloseFill);
+        assert!(!engine.state().touch_assist.shift_active);
+
+        // An open stroke through the left box must fill it even away from the path.
+        {
+            let shared = engine.shared_core();
+            let mut core = shared.lock().unwrap();
+            for (kind, x, t) in [(POINTER_DOWN, 3., 1000.), (POINTER_UP, 40., 1020.)] {
+                core.handle_pointer_event(kind, x, 25., 1., 0., 0., DEVICE_STYLUS, 0, t);
+            }
+        }
+        let flat = pixels(engine);
+        assert_eq!(flat[18 * W + 22], FILL);
+        assert_eq!(flat[25 * W + 40], 0);
+        assert_eq!(flat[25 * W + 55], 0);
+    });
+}
+
+fn check_enclose_over_flat(engine: &mut MisaRinEngine) {
+    const LEFT: &str = "[[4,8],[41,8],[41,46],[4,46]]";
+    const HAIR: u32 = 0xff80_bce6;
+    let flat = pixels(engine);
+    assert_eq!(flat[25 * W + 22], FILL);
+    assert_eq!(flat[25 * W + 55], FILL);
+    engine.add_layer().unwrap();
+    engine.set_primary_color_argb(HAIR.into()).unwrap();
+    engine.set_enclose_antialias(0).unwrap();
+    let shared = engine.shared_core();
+    let (idx, ink, steps) = {
+        let core = shared.lock().unwrap();
+        let doc = core.active_doc();
+        let idx = doc.selected_layer_index().unwrap();
+        assert!(doc.layers[idx + 1].locked);
+        (
+            idx,
+            doc.layers[idx + 1].pixels.clone(),
+            doc.undo_stack.len(),
+        )
+    };
+    for tolerance in [0, 20] {
+        engine
+            .set_enclose_tolerance_pos(f64::from(tolerance) * 100. / 255.)
+            .unwrap();
+        engine.canvas_enclose_fill(LEFT.into()).unwrap();
+        {
+            let core = shared.lock().unwrap();
+            assert_eq!(core.prefs.enclose.tolerance, tolerance);
+            let doc = core.active_doc();
+            assert_eq!(doc.undo_stack.len(), steps + 1);
+            assert_eq!(doc.layers[idx - 1].pixels, flat);
+            assert_eq!(doc.layers[idx + 1].pixels, ink);
+            for (i, &px) in doc.layers[idx].pixels.iter().enumerate() {
+                let (x, y) = (i % W, i / W);
+                if (11..35).contains(&x) && (15..39).contains(&y) {
+                    assert_eq!(px, HAIR, "missing fill at ({x}, {y})");
+                } else if !(10..=35).contains(&x) || !(14..=39).contains(&y) {
+                    assert_eq!(px, 0, "spill at ({x}, {y})");
+                }
+            }
+        }
+        engine.undo().unwrap();
+        assert!(pixels(engine).iter().all(|&px| px == 0));
+    }
+}
+
+#[test]
+fn enclose_on_a_new_layer_uses_the_ink_above_the_first_flat() {
+    with_line_art("enclose-over-flat", |engine| {
+        engine.canvas_enclose_fill(POINTS.into()).unwrap();
+        check_enclose_over_flat(engine);
+    });
+}
+
+#[test]
+fn enclose_predicts_a_six_pixel_break_in_the_ink_over_an_opaque_flat() {
+    with_line_art("enclose-over-opaque", |engine| {
+        {
+            let shared = engine.shared_core();
+            let mut core = shared.lock().unwrap();
+            let doc = core.active_doc_mut();
+            doc.selected_layer_mut().unwrap().pixels_mut().fill(FILL);
+            let ink = doc.layers.last_mut().unwrap().pixels_mut();
+            ink[14 * W + 20..14 * W + 26].fill(0);
+            doc.mark_changed(true);
+        }
+        engine.set_enclose_gap_pos(6. * 100. / 64.).unwrap();
+        check_enclose_over_flat(engine);
+    });
+}
+
+#[test]
+fn hidden_or_blank_ink_does_not_turn_a_flat_into_a_fill_target() {
+    with_line_art("enclose-no-ink", |engine| {
+        engine.canvas_enclose_fill(POINTS.into()).unwrap();
+        let flat = pixels(engine);
+        assert_eq!(flat[25 * W + 22], FILL);
+        engine.add_layer().unwrap();
+        engine.set_primary_color_argb(0xff80_bce6).unwrap();
+        let shared = engine.shared_core();
+        let line = shared
+            .lock()
+            .unwrap()
+            .active_doc()
+            .layers
+            .last()
+            .unwrap()
+            .id
+            .clone();
+        for visible in [false, true] {
+            if visible {
+                let mut core = shared.lock().unwrap();
+                let doc = core.active_doc_mut();
+                doc.layers.last_mut().unwrap().pixels_mut().fill(0);
+                doc.mark_changed(true);
+            }
+            engine.set_layer_visibility(line.clone(), visible).unwrap();
+            let rev = shared.lock().unwrap().active_doc().history_revision;
+            engine.canvas_enclose_fill(POINTS.into()).unwrap();
+            let core = shared.lock().unwrap();
+            let doc = core.active_doc();
+            assert_eq!(doc.history_revision, rev);
+            assert_eq!(
+                doc.layers[doc.selected_layer_index().unwrap() - 1].pixels,
+                flat
+            );
+            assert!(
+                doc.selected_layer()
+                    .unwrap()
+                    .pixels
+                    .iter()
+                    .all(|&px| px == 0)
+            );
+        }
     });
 }

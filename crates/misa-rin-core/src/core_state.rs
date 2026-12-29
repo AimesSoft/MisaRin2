@@ -18137,6 +18137,7 @@ impl CoreState {
         };
 
         if should_execute {
+            let old_tool = self.active_tool.clone();
             match resolved_action {
                 PencilAction::Default | PencilAction::Ignore => {}
                 PencilAction::SwitchEraser => {
@@ -18196,6 +18197,11 @@ impl CoreState {
                         self.active_tool = next;
                     }
                 }
+            }
+            if self.active_tool != old_tool {
+                // Match toolbar switches. A latched straight-line modifier
+                // must not invert the next fill gesture after a Pencil tap.
+                self.clear_touch_modifiers();
             }
         }
 

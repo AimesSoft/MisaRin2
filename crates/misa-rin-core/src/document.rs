@@ -4733,7 +4733,7 @@ impl LiveDocument {
     }
 
     fn prepared_visible_nodes_from<'a>(
-        layers: &'a [LiveLayer],
+        layers: impl IntoIterator<Item = &'a LiveLayer> + Clone,
         selected_layer_id: &str,
         skip_selected: bool,
         active_text_preview: &'a Option<ActiveTextPreview>,
@@ -4748,7 +4748,7 @@ impl LiveDocument {
         let mut inserted_new_text = false;
 
         fn build_children<'a>(
-            layers: &'a [LiveLayer],
+            layers: impl IntoIterator<Item = &'a LiveLayer> + Clone,
             parent_id: Option<&str>,
             selected_layer_id: &str,
             skip_selected: bool,
@@ -4761,7 +4761,7 @@ impl LiveDocument {
             shared: Option<&'a SharedBrush>,
         ) -> Vec<PreparedNode<'a>> {
             let mut out = Vec::new();
-            for l in layers {
+            for l in layers.clone() {
                 if l.parent_id.as_deref() != parent_id
                     || (skip_selected && l.id == selected_layer_id)
                 {
@@ -4770,7 +4770,7 @@ impl LiveDocument {
                 if l.visible {
                     if l.is_group {
                         let children = build_children(
-                            layers,
+                            layers.clone(),
                             Some(l.id.as_str()),
                             selected_layer_id,
                             skip_selected,

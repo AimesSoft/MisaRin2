@@ -391,6 +391,80 @@ fn cross_reuses_only_matching_boundaries_and_keeps_visits_local_to_each_stroke()
 }
 
 #[test]
+fn cross_recovers_only_bounded_flats_next_to_ink_and_keeps_closed_cells_whole() {
+    use misa_rin_engine::api::bucket_fill::CrossFillCache;
+    let mut paper = vec![1; W * H];
+    let mut flat = vec![0; W * H];
+    for y in 6..24 {
+        paper[y * W + 12] = 0;
+        flat[y * W + 6..y * W + 19].fill(1);
+        flat[y * W + 23..y * W + 26].fill(1); // unrelated swatch
+        flat[y * W + 31..y * W + 34].fill(1); // partial paint in a closed cell
+    }
+    for x in 29..=42 {
+        paper[5 * W + x] = 0;
+        paper[24 * W + x] = 0;
+    }
+    for y in 6..24 {
+        paper[y * W + 29] = 0;
+        paper[y * W + 42] = 0;
+    }
+    let mut cache = CrossFillCache::default();
+    let mut pick = |flat, ignore| {
+        let mut stroke = cache
+            .start_with_flat(
+                W,
+                paper.clone(),
+                options(),
+                ignore,
+                CrossReference::Above,
+                Some(flat),
+            )
+            .unwrap();
+        stroke.extend([15., 15.], [44., 15.]);
+        [0, 8, 15, 20, 24, 31, 40].map(|x| stroke.mask()[15 * W + x])
+    };
+    assert_eq!(pick(flat.clone(), true), [0, 0, 255, 0, 0, 255, 255]);
+    assert_eq!(pick(flat.clone(), false), [255; 7]);
+    assert_eq!(pick(vec![1; W * H], true), [0, 0, 0, 0, 0, 255, 255]);
+    // Even a narrow channel to a canvas exit disqualifies the connected flat.
+    for y in 0..6 {
+        flat[y * W + 15] = 1;
+    }
+    assert_eq!(pick(flat, true), [0, 0, 0, 0, 0, 255, 255]);
+}
+
+#[test]
+fn predicted_divider_stops_an_edge_connected_flat_from_excluding_both_sides() {
+    use misa_rin_engine::api::bucket_fill::CrossFillCache;
+    let mut paper = vec![1; W * H];
+    let mut flat = vec![0; W * H];
+    for y in 4..28 {
+        if !(14..17).contains(&y) {
+            paper[y * W + 20] = 0;
+        }
+        if (6..26).contains(&y) {
+            flat[y * W + 8..(y + 1) * W].fill(1);
+        }
+    }
+    for gap in [2, 3] {
+        let mut stroke = CrossFillCache::default()
+            .start_with_flat(
+                W,
+                paper.clone(),
+                EncloseOptions { gap, ..options() },
+                true,
+                CrossReference::Above,
+                Some(flat.clone()),
+            )
+            .unwrap();
+        stroke.extend([10., 15.], [41., 15.]);
+        assert_eq!(stroke.mask()[12 * W + 15], if gap == 3 { 255 } else { 0 });
+        assert_eq!(stroke.mask()[12 * W + 25], 0);
+    }
+}
+
+#[test]
 fn cross_does_not_cover_lower_ink_on_expansion() {
     use misa_rin_engine::api::bucket_fill::CrossFillCache;
     let mut art = vec![WHITE; W * H];

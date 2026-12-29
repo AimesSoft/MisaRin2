@@ -78,6 +78,28 @@ impl Scope {
     }
 }
 
+fn sample_mask(
+    mask: &mut [u8],
+    width: usize,
+    nodes: &[super::PreparedNode<'_>],
+    accepts: impl Fn(u32) -> bool + Sync,
+) {
+    let sample = |(i, p): (usize, &mut u8)| {
+        let c = super::composite_nodes_pixel_argb(nodes, (i % width) as i32, (i / width) as i32, i);
+        *p = u8::from(accepts(c));
+    };
+    #[cfg(not(target_family = "wasm"))]
+    {
+        use rayon::prelude::*;
+        mask.par_iter_mut()
+            .enumerate()
+            .with_min_len(32768)
+            .for_each(sample);
+    }
+    #[cfg(target_family = "wasm")]
+    mask.iter_mut().enumerate().for_each(sample);
+}
+
 impl LiveDocument {
     /// Prefer the visible linework above the paint layer. Sampling a coloured
     /// flat below it as well would make every prefilled region look like ink.
@@ -110,26 +132,7 @@ impl LiveDocument {
             if nodes.is_empty() {
                 return false;
             }
-            let sample = |(i, p): (usize, &mut u8)| {
-                let c = super::composite_nodes_pixel_argb(
-                    &nodes,
-                    (i % width) as i32,
-                    (i / width) as i32,
-                    i,
-                );
-                *p = u8::from(opts.accepts(c));
-            };
-            #[cfg(not(target_family = "wasm"))]
-            {
-                use rayon::prelude::*;
-                paper
-                    .par_iter_mut()
-                    .enumerate()
-                    .with_min_len(32768)
-                    .for_each(sample);
-            }
-            #[cfg(target_family = "wasm")]
-            paper.iter_mut().enumerate().for_each(sample);
+            sample_mask(&mut paper, width, &nodes, |c| opts.accepts(c));
             paper.contains(&0)
         };
         // Above the ink, fall back to the full composite excluding the paint
@@ -144,8 +147,41 @@ impl LiveDocument {
             }
             CrossReference::Current
         };
+        let flat = if reference == CrossReference::Above && settings.ignore_exterior {
+            // Keep group headers above the destination for visibility and
+            // opacity, but never include the line art's own antialiased edges.
+            let layers = self.layers[..=idx]
+                .iter()
+                .chain(self.layers[idx + 1..].iter().filter(|l| l.is_group));
+            let nodes = Self::prepared_visible_nodes_from(
+                layers,
+                &layer.id,
+                false,
+                &self.active_text_preview,
+                &self.layer_adjust_preview,
+                self.width,
+                self.height,
+                self.shared_brush.as_ref(),
+            );
+            // The ink tolerance must not erase a pale flat. Transparent and
+            // white paper alone supply no additional boundary.
+            let mut mask = vec![0; paper.len()];
+            sample_mask(&mut mask, width, &nodes, |c| {
+                c >> 24 != 0 && c & 0xffffff != 0xffffff
+            });
+            (mask.contains(&1) && mask.contains(&0)).then_some(mask)
+        } else {
+            None
+        };
         self.cross_fill_cache
-            .start(width, paper, opts, settings.ignore_exterior, reference)
+            .start_with_flat(
+                width,
+                paper,
+                opts,
+                settings.ignore_exterior,
+                reference,
+                flat,
+            )
             .map(Box::new)
     }
 
@@ -214,13 +250,12 @@ impl LiveDocument {
             }
             None
         };
-        let reference = scope.as_ref().and_then(|s| {
+        // A 3D proxy replaces the active pixels. Capture its reference first.
+        let projected_reference = scope.as_ref().filter(|_| projected).map(|s| {
             if settings.all_layers {
-                Some(self.composite_argb_region(s.left, s.top, s.left + s.width, s.top + s.height))
-            } else if projected {
-                Some(s.crop(&layer.pixels, stride))
+                self.composite_argb_region(s.left, s.top, s.left + s.width, s.top + s.height)
             } else {
-                None
+                s.crop(&layer.pixels, stride)
             }
         });
         if projected && !self.begin_3d_stroke_proxy(&id, Scene3dProxyMode::Overlay) {
@@ -232,25 +267,49 @@ impl LiveDocument {
             .map_or((0, 0, stride), |s| (s.left, s.top, s.width));
         let dst = &self.layers[idx].pixels;
         let mut patch = if let Some(scope) = scope {
-            // Sample upper layers only at potential ink pixels. An empty layer
-            // above the destination must not make ink below it safe to cover.
             // Group headers follow their children, so the upper slice retains
             // the parent chain needed to honour group visibility and opacity.
-            let above = Self::prepared_visible_nodes_from(
-                &self.layers[idx + 1..],
-                &id,
-                false,
-                &self.active_text_preview,
-                &self.layer_adjust_preview,
-                self.width,
-                self.height,
-                self.shared_brush.as_ref(),
-            );
-            let ink_above = |i: usize| {
+            let nodes_from = |start: usize| {
+                Self::prepared_visible_nodes_from(
+                    &self.layers[start..],
+                    &id,
+                    false,
+                    &self.active_text_preview,
+                    &self.layer_adjust_preview,
+                    self.width,
+                    self.height,
+                    self.shared_brush.as_ref(),
+                )
+            };
+            let sample = |nodes: &[super::PreparedNode<'_>], i: usize| {
                 let x = left + i % width;
                 let y = top + i / width;
-                super::composite_nodes_pixel_argb(&above, x as i32, y as i32, y * stride + x) >> 24
-                    != 0
+                super::composite_nodes_pixel_argb(nodes, x as i32, y as i32, y * stride + x)
+            };
+            let above = nodes_from(idx + 1);
+            let paper = EncloseOptions {
+                target: EncloseTarget::WhiteOrTransparent,
+                ..options(settings)
+            };
+            let ink_above = |i| !paper.accepts(sample(&above, i));
+            // Ignore lower flats when the lasso actually covers upper ink.
+            // Include existing paint on the destination as a barrier. White-only
+            // mode still needs the visible white backing below a transparent layer.
+            let reference = if projected || !settings.all_layers {
+                projected_reference
+            } else if idx > 0
+                && settings.target != EncloseTarget::White
+                && !above.is_empty()
+                && scope
+                    .mask
+                    .iter()
+                    .enumerate()
+                    .any(|(i, &m)| m != 0 && ink_above(i))
+            {
+                let nodes = nodes_from(idx);
+                Some((0..scope.mask.len()).map(|i| sample(&nodes, i)).collect())
+            } else {
+                Some(self.composite_argb_region(left, top, left + width, top + scope.height))
             };
             enclose_fill_patch(
                 width,

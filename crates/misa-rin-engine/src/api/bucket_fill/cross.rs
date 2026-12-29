@@ -45,10 +45,26 @@ impl CrossFillCache {
         ignore_exterior: bool,
         reference: CrossReference,
     ) -> Option<CrossFill> {
+        self.start_with_flat(width, paper, options, ignore_exterior, reference, None)
+    }
+
+    /// A nonzero flat pixel marks visible paint under the line art. Apply it
+    /// to the stroke's private map so edits, undo and visibility changes never
+    /// reuse a stale silhouette or invalidate the expensive ink prediction.
+    pub fn start_with_flat(
+        &mut self,
+        width: usize,
+        paper: Vec<u8>,
+        options: EncloseOptions,
+        ignore_exterior: bool,
+        reference: CrossReference,
+        flat: Option<Vec<u8>>,
+    ) -> Option<CrossFill> {
         let len = paper.len();
         if width == 0
             || len == 0
             || len % width != 0
+            || flat.as_ref().is_some_and(|f| f.len() != len)
             || !paper.contains(&1)
             || (ignore_exterior && !paper.contains(&0))
         {
@@ -68,10 +84,17 @@ impl CrossFillCache {
             }
             self.paper = Arc::new(paper);
         }
+        let mut parent = self.parent.clone();
+        if ignore_exterior && reference == CrossReference::Above {
+            if let Some(flat) = flat {
+                let exits = enclose::canvas_exits(&self.paper, width, options.canvas_edge);
+                gap::recover_flats(&self.paper, width, &mut parent, flat, &exits);
+            }
+        }
         Some(CrossFill {
             width,
             paper: Arc::clone(&self.paper),
-            parent: self.parent.clone(),
+            parent,
             selected: vec![0; len],
             bounds: None,
             options,

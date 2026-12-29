@@ -3706,7 +3706,7 @@ pub fn selection_options_inline(app: misarin::Client) -> impl View {
                         id: sel_desel_btn,
                         label: tr! { "zh-Hans" => "取消选区", "zh-Hant" => "取消選區", "en" => "Deselect", "ja" => "解除", "ko" => "해제" },
                         height: 26,
-                        enabled: app.selection.has_selection,
+                        enabled: app.selection.has_selection && !app.free_transform.active,
                         variant: sharp_btn,
                     ) => app.deselect()
                 }
@@ -3768,7 +3768,7 @@ pub fn lasso_options_inline(app: misarin::Client) -> impl View {
                         id: lasso_desel_btn,
                         label: tr! { "zh-Hans" => "取消选区", "zh-Hant" => "取消選區", "en" => "Deselect", "ja" => "解除", "ko" => "해제" },
                         height: 26,
-                        enabled: app.selection.has_selection,
+                        enabled: app.selection.has_selection && !app.free_transform.active,
                         variant: sharp_btn,
                     ) => app.deselect()
                 }
@@ -3869,7 +3869,7 @@ pub fn selection_pen_options_inline(
                         id: sel_pen_desel_btn,
                         label: tr! { "zh-Hans" => "取消选区", "zh-Hant" => "取消選區", "en" => "Deselect", "ja" => "解除", "ko" => "해제" },
                         height: 26,
-                        enabled: app.selection.has_selection,
+                        enabled: app.selection.has_selection && !app.free_transform.active,
                         variant: sharp_btn,
                     ) => app.deselect()
                 }

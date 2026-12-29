@@ -3448,11 +3448,11 @@ fn save_batch_current_doc(core: &mut CoreState, source_url: Option<&str>) -> Res
     let target = source_url
         .map(ToString::to_string)
         .or_else(|| core.active_doc().path.clone());
-    let project = core.active_doc_mut().to_project_document();
 
     if let Some(ref target_str) = target {
         let ext = file_io::extension_lower(target_str);
         if ext == "rin" {
+            let project = core.active_doc_mut().to_project_document();
             let bytes = rin::encode(&project).map_err(|e| e.to_string())?;
             file_io::write_bytes(target_str, &bytes).map_err(|e| e.message)?;
             core.active_doc_mut().mark_saved();
@@ -3463,6 +3463,7 @@ fn save_batch_current_doc(core: &mut CoreState, source_url: Option<&str>) -> Res
         } else {
             BitmapFormat::Png
         };
+        let project = core.active_doc_mut().export_document_view();
         let opts = ExportOptions {
             mode: ExportMode::Bitmap,
             width: Some(project.settings.width.round().max(1.0) as u32),
@@ -3484,6 +3485,7 @@ fn save_batch_current_doc(core: &mut CoreState, source_url: Option<&str>) -> Res
     }
 
     // Fallback for unsaved open tab: save into project store.
+    let project = core.active_doc_mut().to_project_document();
     #[cfg(not(target_family = "wasm"))]
     {
         let saved = core
@@ -3514,7 +3516,7 @@ fn export_batch_current_doc_to_folder(
     prefix: &str,
     suffix: &str,
 ) -> Result<(), String> {
-    let project = core.active_doc_mut().to_project_document();
+    let project = core.active_doc_mut().export_document_view();
     let stem = Path::new(display_name)
         .file_stem()
         .and_then(|s| s.to_str())
@@ -4069,6 +4071,24 @@ pub fn execute_action_command(
     params: &Value,
     layer_target: Option<&LayerTargetRef>,
 ) -> CommandExecOutcome {
+    if matches!(
+        target,
+        "misarin.select_all"
+            | "misarin.deselect"
+            | "misarin.invert_selection"
+            | "misarin.select_similar_color_with_fringe"
+            | "misarin.delete_selection_pixels"
+            | "misarin.cut_selection"
+            | "misarin.paste_as_new_layer"
+            | "misarin.paste_selection"
+            | "misarin.clear_selection_pixels"
+            | "misarin.clear_layer"
+            | "misarin.fill_layer"
+            | "misarin.fill_selection"
+    ) && let Err(e) = core.require_committed_selection()
+    {
+        return CommandExecOutcome::Failed(e.message);
+    }
     let limit = core.prefs.history_limit as usize;
     match target {
         // --- Layers ---
@@ -5380,7 +5400,7 @@ pub fn execute_action_command(
             if output_path.trim().is_empty() {
                 return CommandExecOutcome::Failed("导出路径为空".to_string());
             }
-            let project = core.active_doc_mut().to_project_document();
+            let project = core.active_doc_mut().export_document_view();
             let eo = &core.export_options;
             let opts = ExportOptions {
                 mode: match eo.mode {
@@ -5430,7 +5450,7 @@ pub fn execute_action_command(
             if output_path.trim().is_empty() {
                 return CommandExecOutcome::Failed("PSD 导出路径为空".to_string());
             }
-            let project = core.active_doc_mut().to_project_document();
+            let project = core.active_doc_mut().export_document_view();
             let bytes = match export_psd_bytes(&project) {
                 Ok(b) => b,
                 Err(e) => return CommandExecOutcome::Failed(e.to_string()),
@@ -5652,6 +5672,19 @@ impl CoreState {
         Ok(())
     }
 
+    /// Interactive previews temporarily own both the layer and the
+    /// selection. A separate edit must never record this transient mask.
+    pub(crate) fn require_committed_selection(&self) -> Result<(), CommandError> {
+        if self.active_doc().free_transform.is_some() {
+            Err(CommandError::new(
+                "transform_active",
+                "请先确认或取消当前的自由变换",
+            ))
+        } else {
+            Ok(())
+        }
+    }
+
     /// Apply a free transform synchronously with a single clean Undo entry.
     pub fn apply_free_transform_direct_sync(
         &mut self,
@@ -5663,13 +5696,16 @@ impl CoreState {
     ) -> Result<(), String> {
         let limit = self.prefs.history_limit as usize;
         self.active_doc_mut().begin_free_transform()?;
-        self.active_doc_mut().update_free_transform(
+        if let Err(e) = self.active_doc_mut().update_free_transform(
             translate_x,
             translate_y,
             scale_x,
             scale_y,
             rotation_deg,
-        )?;
+        ) {
+            self.active_doc_mut().cancel_free_transform();
+            return Err(e);
+        }
         if self.active_doc_mut().apply_free_transform(limit) {
             self.schedule_thumbnail_refresh();
         }

@@ -5643,8 +5643,50 @@ private final class CanvasSurfaceRenderer {
 // MARK: - macOS AppKit Native VSync CADisplayLink Canvas (`NSViewRepresentable` + `NSView`)
 
 #if os(macOS)
+// Most SwiftUI toolbar controls keep keyboard focus after a click. Offer
+// the canvas as the window's document-level target before NSWindow falls
+// back to an empty undo manager. Field editors keep AppKit's own history.
 @MainActor
-private final class MacCanvasSurfaceView: NSView {
+private final class CanvasHistoryResponder: NSResponder {
+    private weak var host: NSViewController?
+    private weak var canvas: MacCanvasSurfaceView?
+
+    func attach(_ canvas: MacCanvasSurfaceView) {
+        guard let window = canvas.window, let host = window.contentViewController else { return }
+        if self.host === host && host.nextResponder === self { return }
+        detach()
+        if let old = host.nextResponder as? CanvasHistoryResponder {
+            old.detach()
+        }
+        guard host.nextResponder === window else { return }
+        self.canvas = canvas
+        self.host = host
+        nextResponder = window
+        host.nextResponder = self
+    }
+
+    func detach() {
+        if let host, host.nextResponder === self {
+            host.nextResponder = nextResponder
+        }
+        nextResponder = nil
+        host = nil
+        canvas = nil
+    }
+
+    override func supplementalTarget(forAction action: Selector, sender: Any?) -> Any? {
+        if action == #selector(MacCanvasSurfaceView.undo(_:)) ||
+           action == #selector(MacCanvasSurfaceView.redo(_:)),
+           let canvas, let window = canvas.window,
+           !(window.firstResponder is NSText), !(window.firstResponder is NSTextField) {
+            return canvas
+        }
+        return super.supplementalTarget(forAction: action, sender: sender)
+    }
+}
+
+@MainActor
+private final class MacCanvasSurfaceView: NSView, NSUserInterfaceValidations {
 
     let renderer = CanvasSurfaceRenderer()
     var onUndo: (@MainActor () -> Void)?
@@ -5722,6 +5764,59 @@ private final class MacCanvasSurfaceView: NSView {
 
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
+
+    // AppKit's standard Edit commands travel down the responder chain.
+    // A native field editor retains its own undo manager when it has focus.
+    private let historyResponder = CanvasHistoryResponder()
+    private var canUndo = false
+    private var canRedo = false
+
+    func updateHistory(_ props: CanvasSurfaceNativeProps, _ actions: CanvasSurfaceNativeActions) {
+        historyResponder.attach(self)
+        canUndo = props.canUndo
+        canRedo = props.canRedo
+        onUndo = actions.undo
+        onRedo = actions.redo
+        if !props.modalOpen, let win = window, win.firstResponder === win {
+            win.makeFirstResponder(self)
+        }
+    }
+
+    // The same menu items retain the name of the field editor's last
+    // action. Restore the system's localized titles on return to the canvas.
+    private static let undoTitle = UndoManager().undoMenuItemTitle
+    private static let redoTitle = UndoManager().redoMenuItemTitle
+
+    func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
+        switch item.action {
+        case #selector(undo(_:)):
+            (item as? NSMenuItem)?.title = Self.undoTitle
+            return !isModalOccluded && canUndo
+        case #selector(redo(_:)):
+            (item as? NSMenuItem)?.title = Self.redoTitle
+            return !isModalOccluded && canRedo
+        default:
+            return true
+        }
+    }
+
+    @objc func undo(_ sender: Any?) {
+        guard !isModalOccluded else { return }
+        if isCanvasTextEditingActive() {
+            _ = dispatchTextKeyAction(BridgeTextAction.undo)
+        } else if canUndo {
+            onUndo?()
+        }
+    }
+
+    @objc func redo(_ sender: Any?) {
+        guard !isModalOccluded else { return }
+        if isCanvasTextEditingActive() {
+            _ = dispatchTextKeyAction(BridgeTextAction.redo)
+        } else if canRedo {
+            onRedo?()
+        }
+    }
 
     private var currentBackingScale: CGFloat {
         window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
@@ -5947,6 +6042,7 @@ private final class MacCanvasSurfaceView: NSView {
     }
 
     func teardownForDetach() {
+        historyResponder.detach()
         teardownDisplayLink()
         stopCaretBlinkTimer()
         detachScreenObserver()
@@ -6010,6 +6106,8 @@ private final class MacCanvasSurfaceView: NSView {
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         if newWindow == nil {
             teardownForDetach()
+        } else if newWindow !== window {
+            historyResponder.detach()
         }
         super.viewWillMove(toWindow: newWindow)
     }
@@ -6224,7 +6322,11 @@ private final class MacCanvasSurfaceView: NSView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if window != nil {
+        if let win = window {
+            historyResponder.attach(self)
+            if !isModalOccluded, win.firstResponder === win {
+                win.makeFirstResponder(self)
+            }
             attachKeyMonitor()
             attachScreenObserver()
             installDisplayLink()
@@ -7047,10 +7149,7 @@ private final class MacCanvasSurfaceView: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
-        // A plain stroke with window focus needs no AppKit text input session.
-        // Keep normal focus transfer from controls and for canvas text editing.
-        if let win = window, win.firstResponder !== self,
-           win.firstResponder !== win || renderer.cursorKind == "text" || isCanvasTextEditingActive() {
+        if let win = window, win.firstResponder !== self {
             win.makeFirstResponder(self)
         }
         let local = convert(event.locationInWindow, from: nil)
@@ -7618,9 +7717,9 @@ private final class MacCanvasSurfaceView: NSView {
             let chars = event.charactersIgnoringModifiers?.lowercased() ?? ""
             if chars == "z" {
                 if flags.contains(.shift) {
-                    onRedo?()
+                    redo(nil)
                 } else {
-                    onUndo?()
+                    undo(nil)
                 }
                 return
             }
@@ -7870,8 +7969,7 @@ private struct MacCanvasSurfaceRepresentable: NSViewRepresentable {
                 BernTooltipSettings.shared.setEnabled(enabled)
             }
         }
-        view.onUndo = actions.undo
-        view.onRedo = actions.redo
+        view.updateHistory(props, actions)
         view.onResetView = actions.resetView
         view.filterRadiusActive = props.filterRadiusActive
         view.setModalOccluded(props.modalOpen)
@@ -7888,8 +7986,7 @@ private struct MacCanvasSurfaceRepresentable: NSViewRepresentable {
                 BernTooltipSettings.shared.setEnabled(enabled)
             }
         }
-        view.onUndo = actions.undo
-        view.onRedo = actions.redo
+        view.updateHistory(props, actions)
         view.onResetView = actions.resetView
         view.filterRadiusActive = props.filterRadiusActive
         view.setModalOccluded(props.modalOpen)

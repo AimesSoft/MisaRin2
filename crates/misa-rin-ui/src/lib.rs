@@ -1404,24 +1404,28 @@ pub fn app(
 
                 // 3. Edit menu
                 CommandMenu(role: edit) {
-                    CommandItem(
-                        id: mb_undo,
-                        label: tr! { "zh-Hans" => "撤销", "zh-Hant" => "還原", "en" => "Undo", "ja" => "取り消す", "ko" => "실행 취소" },
-                        shortcut: "cmd+z",
-                        enabled: app.can_undo,
-                    ) => app.undo()
-                    CommandItem(
-                        id: mb_redo,
-                        label: tr! { "zh-Hans" => "重做", "zh-Hant" => "重做", "en" => "Redo", "ja" => "やり直す", "ko" => "다시 실행" },
-                        shortcut: "cmd+shift+z",
-                        enabled: app.can_redo,
-                    ) => app.redo()
-                    Divider
+                    // SwiftUI already supplies undo: and redo: in Edit. The canvas
+                    // responds to that pair. Other backends own their commands.
+                    if app.render_diag.platform != "macOS" {
+                        CommandItem(
+                            id: mb_undo,
+                            label: tr! { "zh-Hans" => "撤销", "zh-Hant" => "還原", "en" => "Undo", "ja" => "取り消す", "ko" => "실행 취소" },
+                            shortcut: "cmd+z",
+                            enabled: app.can_undo,
+                        ) => app.undo()
+                        CommandItem(
+                            id: mb_redo,
+                            label: tr! { "zh-Hans" => "重做", "zh-Hant" => "重做", "en" => "Redo", "ja" => "やり直す", "ko" => "다시 실행" },
+                            shortcut: "cmd+shift+z",
+                            enabled: app.can_redo,
+                        ) => app.redo()
+                        Divider
+                    }
                     CommandItem(
                         id: mb_cut,
                         label: tr! { "zh-Hans" => "剪切", "zh-Hant" => "剪下", "en" => "Cut", "ja" => "切り取り", "ko" => "잘라내기" },
                         shortcut: app.keymap.mb_cut,
-                        enabled: !app.text_tool.session_active,
+                        enabled: !app.text_tool.session_active && !app.free_transform.active,
                     ) => app.cut_selection()
                     CommandItem(
                         id: mb_copy,
@@ -1433,19 +1437,19 @@ pub fn app(
                         id: mb_paste,
                         label: tr! { "zh-Hans" => "粘贴为新图层", "zh-Hant" => "貼上為新圖層", "en" => "Paste as New Layer", "ja" => "新規レイヤーに貼り付け", "ko" => "새 레이어로 붙여넣기" },
                         shortcut: app.keymap.mb_paste,
-                        enabled: !app.text_tool.session_active,
+                        enabled: !app.text_tool.session_active && !app.free_transform.active,
                     ) => app.paste_as_new_layer()
                     CommandItem(
                         id: mb_del_sel,
                         label: tr! { "zh-Hans" => "删除选区像素", "zh-Hant" => "刪除選區像素", "en" => "Delete Selection Pixels", "ja" => "選択範囲を削除", "ko" => "선택 영역 삭제" },
-                        enabled: app.selection.has_selection && !app.text_tool.session_active,
+                        enabled: app.selection.has_selection && !app.text_tool.session_active && !app.free_transform.active,
                     ) => app.delete_selection_pixels()
                     Divider
                     CommandItem(
                         id: mb_free_transform,
                         label: tr! { "zh-Hans" => "自由变换", "zh-Hant" => "自由變形", "en" => "Free Transform", "ja" => "自由変形", "ko" => "자유 변형" },
                         shortcut: app.keymap.mb_free_transform,
-                        enabled: !app.text_tool.session_active,
+                        enabled: !app.text_tool.session_active && !app.free_transform.active,
                     ) => app.begin_free_transform()
                     if app.plugins.has_menu_edit {
                         Divider
@@ -1631,25 +1635,25 @@ pub fn app(
                         id: mb_sel_all,
                         label: tr! { "zh-Hans" => "全选", "zh-Hant" => "全選", "en" => "Select All", "ja" => "すべて選択", "ko" => "모두 선택" },
                         shortcut: app.keymap.mb_sel_all,
-                        enabled: !app.text_tool.session_active,
+                        enabled: !app.text_tool.session_active && !app.free_transform.active,
                     ) => app.select_all()
                     CommandItem(
                         id: mb_desel,
                         label: tr! { "zh-Hans" => "取消选区", "zh-Hant" => "取消選區", "en" => "Deselect", "ja" => "選択を解除", "ko" => "선택 해제" },
                         shortcut: app.keymap.mb_desel,
-                        enabled: app.selection.has_selection && !app.text_tool.session_active,
+                        enabled: app.selection.has_selection && !app.text_tool.session_active && !app.free_transform.active,
                     ) => app.deselect()
                     CommandItem(
                         id: mb_inv_sel,
                         label: tr! { "zh-Hans" => "反选", "zh-Hant" => "反選", "en" => "Invert Selection", "ja" => "選択範囲を反転", "ko" => "선택 반전" },
                         shortcut: app.keymap.mb_inv_sel,
-                        enabled: app.selection.has_selection && !app.text_tool.session_active,
+                        enabled: app.selection.has_selection && !app.text_tool.session_active && !app.free_transform.active,
                     ) => app.invert_selection()
                     Divider
                     CommandItem(
                         id: mb_sel_color_range,
                         label: tr! { "zh-Hans" => "色彩范围…", "zh-Hant" => "色彩範圍…", "en" => "Color Range…", "ja" => "色域指定…", "ko" => "색상 범위…" },
-                        enabled: !app.text_tool.session_active,
+                        enabled: !app.text_tool.session_active && !app.free_transform.active,
                     ) => app.begin_color_range_selection()
                     if app.plugins.has_menu_select {
                         Divider

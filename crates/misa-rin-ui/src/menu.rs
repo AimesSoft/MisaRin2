@@ -244,6 +244,7 @@ pub fn compact_main_menu_body(
             Divider
             MenuItem(
                 id: tm_cut,
+                enabled: !app.free_transform.active && !app.text_tool.session_active,
                 label: tr! { "zh-Hans" => "剪切", "zh-Hant" => "剪下", "en" => "Cut", "ja" => "切り取り", "ko" => "잘라내기" },
                 icon: "assets/icons/scissors.svg",
             ) => app.cut_selection()
@@ -254,31 +255,34 @@ pub fn compact_main_menu_body(
             ) => app.copy_selection()
             MenuItem(
                 id: tm_paste,
+                enabled: !app.free_transform.active && !app.text_tool.session_active,
                 label: tr! { "zh-Hans" => "粘贴为新图层", "zh-Hant" => "貼上為新圖層", "en" => "Paste as New Layer", "ja" => "新規レイヤーに貼り付け", "ko" => "새 레이어로 붙여넣기" },
                 icon: "assets/icons/paste.svg",
             ) => app.paste_as_new_layer()
             MenuItem(
                 id: tm_transform,
+                enabled: !app.free_transform.active && !app.text_tool.session_active,
                 label: tr! { "zh-Hans" => "自由变换", "zh-Hant" => "自由變形", "en" => "Free Transform", "ja" => "自由変形", "ko" => "자유 변형" },
             ) => app.begin_free_transform()
             MenuItem(
                 id: tm_select_all,
+                enabled: !app.free_transform.active && !app.text_tool.session_active,
                 label: tr! { "zh-Hans" => "全选", "zh-Hant" => "全選", "en" => "Select All", "ja" => "すべて選択", "ko" => "모두 선택" },
             ) => app.select_all()
             MenuItem(
                 id: tm_deselect,
                 label: tr! { "zh-Hans" => "取消选区", "zh-Hant" => "取消選區", "en" => "Deselect", "ja" => "選択解除", "ko" => "선택 해제" },
-                enabled: app.selection.has_selection,
+                enabled: !app.free_transform.active && app.selection.has_selection,
             ) => app.deselect()
             MenuItem(
                 id: tm_invert_sel,
                 label: tr! { "zh-Hans" => "反选", "zh-Hant" => "反選", "en" => "Invert Selection", "ja" => "選択範囲を反転", "ko" => "선택 반전" },
-                enabled: app.selection.has_selection,
+                enabled: !app.free_transform.active && app.selection.has_selection,
             ) => app.invert_selection()
             MenuItem(
                 id: tm_color_range_sel,
                 label: tr! { "zh-Hans" => "色彩范围…", "zh-Hant" => "色彩範圍…", "en" => "Color Range…", "ja" => "色域指定…", "ko" => "색상 범위…" },
-                enabled: !app.text_tool.session_active,
+                enabled: !app.free_transform.active && !app.text_tool.session_active,
             ) => app.begin_color_range_selection()
             Divider
             MenuItem(
@@ -573,7 +577,7 @@ pub fn in_app_menu_bar(
                                 id: iamb_cut,
                                 label: tr! { "zh-Hans" => "剪切", "zh-Hant" => "剪下", "en" => "Cut", "ja" => "切り取り", "ko" => "잘라내기" },
                                 icon: "assets/icons/scissors.svg",
-                                enabled: !app.text_tool.session_active,
+                                enabled: !app.text_tool.session_active && !app.free_transform.active,
                             ) => app.cut_selection()
                             MenuItem(
                                 id: iamb_copy,
@@ -585,18 +589,18 @@ pub fn in_app_menu_bar(
                                 id: iamb_paste,
                                 label: tr! { "zh-Hans" => "粘贴为新图层", "zh-Hant" => "貼上為新圖層", "en" => "Paste as New Layer", "ja" => "新規レイヤーに貼り付け", "ko" => "새 레이어로 붙여넣기" },
                                 icon: "assets/icons/paste.svg",
-                                enabled: !app.text_tool.session_active,
+                                enabled: !app.text_tool.session_active && !app.free_transform.active,
                             ) => app.paste_as_new_layer()
                             MenuItem(
                                 id: iamb_del_sel,
                                 label: tr! { "zh-Hans" => "删除选区像素", "zh-Hant" => "刪除選區像素", "en" => "Delete Selection Pixels", "ja" => "選択範囲を削除", "ko" => "선택 영역 삭제" },
-                                enabled: app.selection.has_selection && !app.text_tool.session_active,
+                                enabled: app.selection.has_selection && !app.text_tool.session_active && !app.free_transform.active,
                             ) => app.delete_selection_pixels()
                             Divider
                             MenuItem(
                                 id: iamb_free_transform,
                                 label: tr! { "zh-Hans" => "自由变换", "zh-Hant" => "自由變形", "en" => "Free Transform", "ja" => "自由変形", "ko" => "자유 변형" },
-                                enabled: !app.text_tool.session_active,
+                                enabled: !app.text_tool.session_active && !app.free_transform.active,
                             ) => app.begin_free_transform()
                             Divider
                             MenuItem(
@@ -805,28 +809,28 @@ pub fn in_app_menu_bar(
                             MenuItem(
                                 id: iamb_sel_all,
                                 label: tr! { "zh-Hans" => "全选", "zh-Hant" => "全選", "en" => "Select All", "ja" => "すべて選択", "ko" => "모두 선택" },
-                                enabled: !app.text_tool.session_active,
+                                enabled: !app.text_tool.session_active && !app.free_transform.active,
                             ) => app.select_all()
                             MenuItem(
                                 id: iamb_desel,
                                 label: tr! { "zh-Hans" => "取消选区", "zh-Hant" => "取消選區", "en" => "Deselect", "ja" => "選択を解除", "ko" => "선택 해제" },
-                                enabled: app.selection.has_selection && !app.text_tool.session_active,
+                                enabled: app.selection.has_selection && !app.text_tool.session_active && !app.free_transform.active,
                             ) => app.deselect()
                             MenuItem(
                                 id: iamb_inv_sel,
                                 label: tr! { "zh-Hans" => "反选", "zh-Hant" => "反選", "en" => "Invert Selection", "ja" => "選択範囲を反転", "ko" => "선택 반전" },
-                                enabled: app.selection.has_selection && !app.text_tool.session_active,
+                                enabled: app.selection.has_selection && !app.text_tool.session_active && !app.free_transform.active,
                             ) => app.invert_selection()
                             MenuItem(
                                 id: iamb_sel_color_range,
                                 label: tr! { "zh-Hans" => "色彩范围…", "zh-Hant" => "色彩範圍…", "en" => "Color Range…", "ja" => "色域指定…", "ko" => "색상 범위…" },
-                                enabled: !app.text_tool.session_active,
+                                enabled: !app.text_tool.session_active && !app.free_transform.active,
                             ) => app.begin_color_range_selection()
                             Divider
                             MenuItem(
                                 id: iamb_sel_del,
                                 label: tr! { "zh-Hans" => "删除选区像素", "zh-Hant" => "刪除選區像素", "en" => "Delete Selection Pixels", "ja" => "選択範囲を削除", "ko" => "선택 영역 삭제" },
-                                enabled: app.selection.has_selection && !app.text_tool.session_active,
+                                enabled: !app.free_transform.active && app.selection.has_selection && !app.text_tool.session_active,
                             ) => app.delete_selection_pixels()
                             if app.plugins.has_menu_select {
                                 Divider

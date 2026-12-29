@@ -97,7 +97,9 @@ pub(crate) use liquify::Dab as LiquifyDab;
 mod marker_smudge;
 mod selection_brush;
 mod selection_display;
+mod transform;
 use selection_brush::{BrushSurface, SelectionBrush};
+pub use transform::{LiveTransformBackup, TransformSource};
 
 /// Clip a half-open integer rectangle to the canvas `[0, w) × [0, h)`.
 /// Returns `None` when the rectangle has no overlap with the canvas.
@@ -189,6 +191,7 @@ pub struct LiveLayer {
     pub scene_3d: Option<Box<Scene3dLayerState>>,
     /// Optional vector line polylines (e.g. from 3D G-Buffer LT conversion), in canvas pixel coordinates.
     pub vector_strokes: Option<Arc<Vec<Vec<[f32; 2]>>>>,
+    pub transform_source: Option<Arc<TransformSource>>,
     pub thumbnail_url: MediaSource,
     pub thumb_dirty: bool,
     /// Conservative half-open bounding box `(x0, y0, x1, y1)` of non-transparent pixels (`alpha > 0`).
@@ -221,6 +224,7 @@ impl LiveLayer {
             text_box_size: None,
             scene_3d: None,
             vector_strokes: None,
+            transform_source: None,
             thumbnail_url: mem_images::blank_placeholder(),
             thumb_dirty: true,
             content_bbox: None,
@@ -248,6 +252,7 @@ impl LiveLayer {
             text_box_size: None,
             scene_3d: None,
             vector_strokes: None,
+            transform_source: None,
             thumbnail_url: mem_images::blank_placeholder(),
             thumb_dirty: false,
             content_bbox: None,
@@ -284,6 +289,7 @@ impl LiveLayer {
     #[inline]
     pub fn pixels_mut(&mut self) -> &mut Vec<u32> {
         self.content_bbox_dirty = true;
+        self.transform_source = None;
         self.pixel_gen = alloc_pixel_gen();
         Arc::make_mut(&mut self.pixels)
     }
@@ -292,6 +298,7 @@ impl LiveLayer {
     /// Caller MUST call `expand_content_bbox(...)` for additive edits (or leave unchanged for erase).
     #[inline]
     pub(crate) fn pixels_mut_raw(&mut self) -> &mut Vec<u32> {
+        self.transform_source = None;
         self.pixel_gen = alloc_pixel_gen();
         Arc::make_mut(&mut self.pixels)
     }
@@ -299,6 +306,7 @@ impl LiveLayer {
     #[inline]
     pub fn take_pixels_owned(&mut self) -> Vec<u32> {
         self.content_bbox_dirty = true;
+        self.transform_source = None;
         self.pixel_gen = alloc_pixel_gen();
         std::mem::take(Arc::make_mut(&mut self.pixels))
     }
@@ -306,6 +314,7 @@ impl LiveLayer {
     #[inline]
     pub fn set_pixels_owned(&mut self, pixels: Vec<u32>) {
         self.content_bbox_dirty = true;
+        self.transform_source = None;
         self.pixel_gen = alloc_pixel_gen();
         if let Some(existing) = Arc::get_mut(&mut self.pixels) {
             *existing = pixels;
@@ -317,6 +326,7 @@ impl LiveLayer {
     #[inline]
     pub fn set_pixels_arc(&mut self, pixels: Arc<Vec<u32>>) {
         self.content_bbox_dirty = true;
+        self.transform_source = None;
         self.pixel_gen = alloc_pixel_gen();
         self.pixels = pixels;
     }
@@ -644,6 +654,7 @@ pub struct PixelTileDelta {
     pub content_bbox: Option<(u32, u32, u32, u32)>,
     pub content_bbox_dirty: bool,
     pub overflow: Option<LayerOverflowBuffer>,
+    pub transform_source: Option<Arc<TransformSource>>,
     pub revision: u64,
 }
 
@@ -968,6 +979,9 @@ pub struct StrokeTileRecorder {
     pub before_content_bbox: Option<(u32, u32, u32, u32)>,
     pub before_content_bbox_dirty: bool,
     pub before_overflow: Option<LayerOverflowBuffer>,
+    before_source: Option<Arc<TransformSource>>,
+    capture: transform::Capture,
+    history_limit: usize,
 }
 
 impl StrokeTileRecorder {
@@ -998,6 +1012,9 @@ impl StrokeTileRecorder {
             before_content_bbox,
             before_content_bbox_dirty,
             before_overflow,
+            before_source: None,
+            capture: transform::Capture::default(),
+            history_limit: 0,
         }
     }
 
@@ -1161,6 +1178,7 @@ pub struct LayerHistoryData {
     pub text_box_size: Option<(f32, f32)>,
     pub scene_3d: Option<Box<Scene3dLayerState>>,
     pub vector_strokes: Option<Arc<Vec<Vec<[f32; 2]>>>>,
+    pub transform_source: Option<Arc<TransformSource>>,
 }
 
 /// Zero-copy live preview state while dragging one or more layers with `CanvasTool::LayerAdjust`.
@@ -1177,6 +1195,7 @@ pub struct LayerAdjustPreview {
     /// Previously dirtied canvas rectangle as half-open `(x0, y0, x1, y1)`.
     pub last_dirty_rect: Option<(i32, i32, i32, i32)>,
     pub crop_outside: bool,
+    windows: Vec<transform::MoveWindow>,
 }
 
 impl LayerAdjustPreview {
@@ -1306,6 +1325,7 @@ pub struct LiveFilterBackup {
     pub(crate) edges: Option<Arc<EdgeSofteningPreview>>,
     pub original_pixels: Arc<Vec<u32>>,
     pub original_overflow: Option<LayerOverflowBuffer>,
+    pub original_source: Option<Arc<TransformSource>>,
     pub original_text: Option<RinTextData>,
     pub original_text_box_size: Option<(f32, f32)>,
     /// Cached tight non-transparent bounding box `(x0, y0, x1, y1)` of `original_pixels`.
@@ -1315,19 +1335,6 @@ pub struct LiveFilterBackup {
     pub applied_generation: u64,
     /// True only when the layer currently holds the 100% full-resolution exact result for `applied_generation`.
     pub preview_is_full_res: bool,
-}
-
-/// Active 10-handle free transform backup & state.
-#[derive(Clone)]
-pub struct LiveTransformBackup {
-    pub layer_id: String,
-    pub original_pixels: Arc<Vec<u32>>,
-    pub original_overflow: Option<LayerOverflowBuffer>,
-    pub original_text: Option<RinTextData>,
-    pub original_text_box_size: Option<(f32, f32)>,
-    pub state: FreeTransformState,
-    /// Half-open pixel bounds `(x0, y0, x1, y1)` dirtied by the latest transform preview.
-    pub last_dirty_bounds: Option<(u32, u32, u32, u32)>,
 }
 
 /// Floating reference image card with raw RGBA pixels (for eyedropper sampling).
@@ -1893,6 +1900,11 @@ impl LiveDocument {
         let mut layers = Vec::with_capacity(project.layers.len().max(1));
         for layer_data in project.layers {
             let mut pixels = build_layer_argb(&layer_data, width as usize, height as usize);
+            let transform_source = if layer_data.is_group || layer_data.scene_3d.is_some() {
+                None
+            } else {
+                TransformSource::from_layer_data(&layer_data, width, height)
+            };
             let mut content_bbox = None;
             let mut content_bbox_dirty = true;
             let scene_3d = layer_data.scene_3d.map(|s3d_data| {
@@ -1940,6 +1952,7 @@ impl LiveDocument {
                 text_box_size: None,
                 scene_3d: if is_group { None } else { scene_3d },
                 vector_strokes: None,
+                transform_source,
                 thumbnail_url: mem_images::blank_placeholder(),
                 thumb_dirty: !is_group,
                 content_bbox: if is_group { None } else { content_bbox },
@@ -2058,6 +2071,16 @@ impl LiveDocument {
     }
 
     pub fn to_project_document(&mut self) -> ProjectDocument {
+        self.project_document(true)
+    }
+
+    /// File exporters consume only the visible layers. Skip encoding the
+    /// editable source, especially when it extends far beyond the canvas.
+    pub(crate) fn export_document_view(&mut self) -> ProjectDocument {
+        self.project_document(false)
+    }
+
+    fn project_document(&mut self, editable: bool) -> ProjectDocument {
         if self.shared_brush.as_ref().is_some_and(|s| s.painted) {
             self.finish_shared_brush();
         }
@@ -2077,9 +2100,11 @@ impl LiveDocument {
             misa_rin_formats::export::encode_png_rgba(&small, preview_w, preview_h).ok()
         });
 
+        let pending = editable.then(|| self.pending_ink_snapshot()).flatten();
         let layers = self
             .layers
             .iter()
+            .map(|l| pending.as_ref().filter(|p| p.id == l.id).unwrap_or(l))
             .map(|l| CanvasLayerData {
                 id: l.id.clone(),
                 name: l.name.clone(),
@@ -2101,6 +2126,11 @@ impl LiveDocument {
                 bitmap_top: if l.is_group { None } else { Some(0) },
                 text: l.text.clone(),
                 scene_3d: l.scene_3d.as_ref().map(|s| s.to_rin_data()),
+                transform_source: l
+                    .transform_source
+                    .as_ref()
+                    .filter(|_| editable)
+                    .map(|s| s.encode(self.width, self.height)),
                 is_group: l.is_group,
                 parent_id: l.parent_id.clone(),
                 expanded: l.expanded,
@@ -2474,6 +2504,7 @@ impl LiveDocument {
                     text_box_size: l.text_box_size,
                     scene_3d: l.scene_3d.as_ref().map(|s| Box::new(s.clone_for_history())),
                     vector_strokes: l.vector_strokes.clone(),
+                    transform_source: l.transform_source.clone(),
                 })
                 .collect(),
             selected_layer_id: self.selected_layer_id.clone(),
@@ -2703,14 +2734,17 @@ impl LiveDocument {
             return false;
         };
         let layer = &self.layers[idx];
-        self.tile_undo_recorder = Some(StrokeTileRecorder::new(
+        let mut rec = StrokeTileRecorder::new(
             layer.id.clone(),
             self.width,
             self.height,
             layer.content_bbox,
             layer.content_bbox_dirty,
             layer.overflow.clone(),
-        ));
+        );
+        rec.before_source = layer.transform_source.clone();
+        rec.history_limit = history_limit;
+        self.tile_undo_recorder = Some(rec);
         true
     }
 
@@ -2917,6 +2951,10 @@ impl LiveDocument {
         layer.overflow = preview.overflow;
         layer.thumb_dirty = preview.thumb_dirty;
         layer.pixel_gen = preview.pixel_gen;
+        layer.transform_source = self
+            .tile_undo_recorder
+            .as_ref()
+            .and_then(|rec| rec.before_source.clone());
         if layer.id != self.selected_layer_id {
             self.invalidate_tier_cache();
         }
@@ -3136,6 +3174,7 @@ impl LiveDocument {
         }
         if let Some(rec_mut) = self.tile_undo_recorder.as_mut() {
             rec_mut.clear_wash_tiles();
+            rec_mut.capture = transform::Capture::default();
         }
         if ux0 < ux1 && uy0 < uy1 {
             Some((ux0 as i32, uy0 as i32, ux1 as i32, uy1 as i32))
@@ -3150,11 +3189,20 @@ impl LiveDocument {
             return self.finish_selection_brush(Some(history_limit));
         }
         self.finish_shared_brush();
-        let Some(rec) = self.tile_undo_recorder.take() else {
+        let Some(mut rec) = self.tile_undo_recorder.take() else {
             return false;
         };
         if rec.tiles.is_empty() {
             return false;
+        }
+        if let Some(idx) = self.layer_index(&rec.layer_id) {
+            let capture = std::mem::take(&mut rec.capture);
+            transform::finish_edit(
+                &mut self.layers[idx],
+                &rec,
+                capture,
+                self.selection_mask.as_deref().map(Vec::as_slice),
+            );
         }
         let delta = PixelTileDelta {
             layer_id: rec.layer_id,
@@ -3164,6 +3212,7 @@ impl LiveDocument {
             content_bbox: rec.before_content_bbox,
             content_bbox_dirty: rec.before_content_bbox_dirty,
             overflow: rec.before_overflow,
+            transform_source: rec.before_source,
             revision: self.history_revision,
         };
         let before = self.history_revision;
@@ -3244,6 +3293,7 @@ impl LiveDocument {
         self.layers[idx].content_bbox = rec.before_content_bbox;
         self.layers[idx].content_bbox_dirty = rec.before_content_bbox_dirty;
         self.layers[idx].overflow = rec.before_overflow;
+        self.layers[idx].transform_source = rec.before_source;
         self.layers[idx].thumb_dirty = true;
         if ux0 < ux1 && uy0 < uy1 {
             self.mark_layer_changed_rect(
@@ -3351,6 +3401,7 @@ impl LiveDocument {
         let mut uy1 = 0u32;
         let previous_gen = self.layers[idx].pixel_gen;
         {
+            let current = self.layers[idx].transform_source.take();
             let layer_pixels = self.layers[idx].pixels_mut_raw();
             for tile in &mut delta.tiles {
                 let px0 = tile.tx * UNDO_TILE_SIZE;
@@ -3372,6 +3423,8 @@ impl LiveDocument {
                         .swap_with_slice(&mut tile.pixels[tile_start..tile_start + tw]);
                 }
             }
+            self.layers[idx].transform_source =
+                std::mem::replace(&mut delta.transform_source, current);
         }
         if let Some(field) = self.liquify.as_mut() {
             // The newer node identifies this stroke in either direction.
@@ -4412,6 +4465,7 @@ impl LiveDocument {
                 text_box_size: l.text_box_size,
                 scene_3d: l.scene_3d,
                 vector_strokes: l.vector_strokes,
+                transform_source: l.transform_source,
                 thumbnail_url: mem_images::blank_placeholder(),
                 thumb_dirty: !l.is_group,
                 content_bbox: None,
@@ -4657,6 +4711,11 @@ impl LiveDocument {
             }
         } else if let Some(proxy) = l.scene_3d.as_ref().and_then(|s| s.active_proxy.as_deref()) {
             LayerPixelSource::Direct(proxy.preview_argb.as_slice())
+        } else if let Some(window) = layer_adjust_preview
+            .as_ref()
+            .and_then(|adj| adj.windows.iter().find(|v| v.layer_id == l.id))
+        {
+            LayerPixelSource::Direct(&window.pixels)
         } else if let Some(tp) = active_text_preview.as_ref() {
             if tp.editing_layer_id.as_deref() == Some(l.id.as_str()) {
                 LayerPixelSource::TextBitmap {
@@ -6633,6 +6692,25 @@ impl LiveDocument {
         );
         self.record_tile_undo_rect(layer_id, ux0, uy0, ux1, uy1);
 
+        if let Some(rec) = &mut self.tile_undo_recorder
+            && rec.layer_id == layer_id
+            && !layer_id.is_empty()
+            && self.brush_preview.is_none()
+        {
+            let masked = custom_mask.is_some()
+                || assets.rgba_tip.is_some()
+                || !extra_mask_slices.is_empty()
+                || alpha_lock
+                || dab_colors.is_some();
+            rec.capture.record(
+                params,
+                color_argb,
+                effective_erase,
+                masked,
+                dabs.iter().map(transform::Capture::dab),
+            );
+        }
+
         let overlay_backdrop = if params.smudge_enabled && !effective_erase && params.smudge_overlay
         {
             // Freeze the same visible layers for this entire batch. Include a
@@ -6902,6 +6980,30 @@ impl LiveDocument {
         self.record_tile_undo_rect(layer_id, rx0, ry0, rx1, ry1);
 
         let effective_color = apply_flow_to_argb(color_argb, params.flow);
+        if let Some(rec) = &mut self.tile_undo_recorder
+            && rec.layer_id == layer_id
+            && !layer_id.is_empty()
+            && self.brush_preview.is_none()
+        {
+            let masked = custom_mask.is_some()
+                || assets.rgba_tip.is_some()
+                || !extra_mask_slices.is_empty()
+                || alpha_lock;
+            rec.capture.record(
+                // The StampPoint kernel uses a single hardness and the
+                // effective colour already contains the applied flow.
+                BrushDrawParams {
+                    hfade: params.hardness,
+                    vfade: params.hardness,
+                    opacity: 1.,
+                    ..params
+                },
+                effective_color,
+                effective_erase,
+                masked,
+                points.iter().map(transform::Capture::point),
+            );
+        }
         let cm = custom_mask.map(|(cw, ch, d)| (*cw, *ch, d.as_slice()));
         let sel = surface.clip(&self.selection_mask);
         let use_wash = params.use_wash_mode();
@@ -7833,7 +7935,32 @@ impl LiveDocument {
                 return false;
             }
         }
-        if !is_3d_layer {
+        let preserve_ink = !is_3d_layer && self.layers[idx].transform_source.is_some();
+        if preserve_ink {
+            self.begin_tile_undo(&layer_id, history_limit);
+            self.record_tile_undo_rect(
+                &layer_id,
+                patch.left,
+                patch.top,
+                patch.left + patch.width,
+                patch.top + patch.height,
+            );
+            if contiguous
+                && pattern.is_solid()
+                && !sample_all_layers
+                && !alpha_lock
+                && !swallow_color_line
+                && fill_gap == 0
+                && antialias_level == 0
+                && self.selection_mask.is_none()
+                && let Some(rec) = &mut self.tile_undo_recorder
+            {
+                rec.capture.flood_from = self.layers[idx]
+                    .pixels
+                    .get(start_y as usize * w + start_x as usize)
+                    .copied();
+            }
+        } else if !is_3d_layer {
             self.push_undo(history_limit);
         }
         let dst_pixels = self.layers[idx].pixels_mut();
@@ -7883,6 +8010,9 @@ impl LiveDocument {
                 None
             };
             return self.commit_3d_stroke_proxy(&layer_id, dirty, history_limit);
+        }
+        if preserve_ink {
+            self.commit_tile_undo(history_limit);
         }
         self.layers[idx].overflow = None;
         self.layers[idx].thumb_dirty = true;
@@ -8090,6 +8220,9 @@ impl LiveDocument {
         let mut batch = Vec::new();
         let mut residual = 0.0f32;
         for (i, seg) in pts.windows(2).enumerate() {
+            if params.scatter == 0. {
+                self.record_ink_segment(&layer_id, seg[0], seg[1], radius, radius, None);
+            }
             cpu_brush_sample_segment_points_with_residual(
                 &mut batch,
                 seg[0].x as f32,
@@ -8178,6 +8311,16 @@ impl LiveDocument {
         for (i, pair) in sampled.windows(2).enumerate() {
             let r0 = (base_r * pair[0].pressure.clamp(0.0, 1.0)).max(0.02) as f32;
             let r1 = (base_r * pair[1].pressure.clamp(0.0, 1.0)).max(0.02) as f32;
+            if params.scatter == 0. {
+                self.record_ink_segment(
+                    &layer_id,
+                    pair[0].position,
+                    pair[1].position,
+                    r0,
+                    r1,
+                    None,
+                );
+            }
             cpu_brush_sample_segment_points_with_residual(
                 &mut batch,
                 pair[0].position.x as f32,
@@ -8278,6 +8421,9 @@ impl LiveDocument {
         let mut batch = Vec::new();
         let mut residual = 0.0f32;
         for (i, seg) in pts.windows(2).enumerate() {
+            if params.scatter == 0. {
+                self.record_ink_segment(&layer_id, seg[0], seg[1], radius, radius, None);
+            }
             cpu_brush_sample_segment_points_with_residual(
                 &mut batch,
                 seg[0].x as f32,
@@ -8516,10 +8662,14 @@ impl LiveDocument {
 
     pub(crate) fn fill_layer_selection(&mut self, idx: usize, color: u32) {
         let layer = &mut self.layers[idx];
+        let source = layer.transform_source.clone();
         let pixels = layer.pixels_mut();
         if let Some(mask) = self.selection_mask.as_deref() {
             for (px, &coverage) in pixels.iter_mut().zip(mask) {
                 *px = mix_selected_argb(*px, color, coverage);
+            }
+            if let Some(source) = source {
+                layer.retain_masked_edit(&source, mask, self.width, self.height);
             }
         } else {
             pixels.fill(color);
@@ -8633,28 +8783,25 @@ impl LiveDocument {
             let mut max_x = 0usize;
             let mut max_y = 0usize;
             let mut any = false;
-            for y in 0..h {
-                let row = y * w;
-                let end = (row + w).min(mask.len());
-                if row >= end {
+            let (l, t, r, b) = self
+                .free_transform
+                .as_ref()
+                .and_then(LiveTransformBackup::selection_region)
+                .unwrap_or((0, 0, self.width, self.height));
+            for y in t as usize..b as usize {
+                let start = y * w + l as usize;
+                let end = (y * w + r as usize).min(mask.len());
+                if start >= end {
                     break;
                 }
-                for (x, &v) in mask[row..end].iter().enumerate() {
-                    if v != 0 {
-                        any = true;
-                        if x < min_x {
-                            min_x = x;
-                        }
-                        if y < min_y {
-                            min_y = y;
-                        }
-                        if x > max_x {
-                            max_x = x;
-                        }
-                        if y > max_y {
-                            max_y = y;
-                        }
-                    }
+                let row = &mask[start..end];
+                if let Some(first) = row.iter().position(|&v| v != 0) {
+                    let last = row.iter().rposition(|&v| v != 0).unwrap();
+                    any = true;
+                    min_x = min_x.min(l as usize + first);
+                    max_x = max_x.max(l as usize + last);
+                    min_y = min_y.min(y);
+                    max_y = y;
                 }
             }
             if !any {
@@ -8703,7 +8850,15 @@ impl LiveDocument {
                 .selection_mask
                 .as_deref()
                 .map_or_else(Arc::default, |mask| {
-                    color_range::ant_polygons_from_soft_mask(mask, self.width)
+                    if let Some(rect) = self
+                        .free_transform
+                        .as_ref()
+                        .and_then(LiveTransformBackup::selection_region)
+                    {
+                        color_range::ant_polygons_in_rect(mask, self.width, rect)
+                    } else {
+                        color_range::ant_polygons_from_soft_mask(mask, self.width)
+                    }
                 });
             cache.polygons_dirty = false;
         }
@@ -8937,6 +9092,7 @@ impl LiveDocument {
             layer_id,
             edges,
             original_pixels: orig,
+            original_source: self.layers[sel_idx].transform_source.clone(),
             original_overflow: orig_overflow,
             original_text: orig_text,
             original_text_box_size: orig_text_box_size,
@@ -9102,7 +9258,20 @@ impl LiveDocument {
                     input: Arc::downgrade(&self.ink_source(&backup.original_pixels)),
                 });
             }
-            self.layers[idx].overflow = None;
+            if filter_is_identity(&backup.session) {
+                self.layers[idx].transform_source = backup.original_source.clone();
+                self.layers[idx].overflow = backup.original_overflow.clone();
+            } else {
+                if let Some(source) = &backup.original_source {
+                    self.layers[idx].retain_filtered_page(
+                        source,
+                        self.selection_mask.as_deref().map(Vec::as_slice),
+                        self.width,
+                        self.height,
+                    );
+                }
+                self.layers[idx].overflow = None;
+            }
             self.layers[idx].text = None;
             self.layers[idx].text_box_size = None;
             self.layers[idx].thumb_dirty = true;
@@ -9111,6 +9280,7 @@ impl LiveDocument {
         let mut pre_snap = self.capture_snapshot();
         if let Some(l) = pre_snap.layers.iter_mut().find(|l| l.id == backup.layer_id) {
             l.pixels = backup.original_pixels;
+            l.transform_source = backup.original_source;
             l.overflow = backup.original_overflow;
             l.text = backup.original_text;
             l.text_box_size = backup.original_text_box_size;
@@ -9127,6 +9297,7 @@ impl LiveDocument {
         };
         if let Some(idx) = self.layer_index(&backup.layer_id) {
             self.layers[idx].set_pixels_arc(backup.original_pixels);
+            self.layers[idx].transform_source = backup.original_source;
             self.layers[idx].overflow = backup.original_overflow;
             self.layers[idx].text = backup.original_text;
             self.layers[idx].text_box_size = backup.original_text_box_size;
@@ -9199,247 +9370,6 @@ impl LiveDocument {
         ))
     }
 
-    pub fn begin_free_transform(&mut self) -> Result<FreeTransformViewState, String> {
-        if self.free_transform.is_some() {
-            self.cancel_free_transform();
-        }
-        let layer = self
-            .selected_layer()
-            .ok_or_else(|| "当前没有选中的图层".to_string())?;
-        if layer.locked {
-            return Err("当前图层已锁定，无法自由变换".to_string());
-        }
-        let w = self.width as f64;
-        let h = self.height as f64;
-        let bounds = self
-            .non_transparent_bounds(&layer.pixels)
-            .unwrap_or_else(|| {
-                // Fallback for blank layers: centered region so handles remain cleanly accessible.
-                let bw = (w * 0.5).max(1.0);
-                let bh = (h * 0.5).max(1.0);
-                Rect2D::from_ltwh((w - bw) * 0.5, (h - bh) * 0.5, bw, bh)
-            });
-        let init_bbox = {
-            let x0 = (bounds.left.floor() as i32 - 2).clamp(0, self.width as i32) as u32;
-            let y0 = (bounds.top.floor() as i32 - 2).clamp(0, self.height as i32) as u32;
-            let x1 = (bounds.right.ceil() as i32 + 2).clamp(0, self.width as i32) as u32;
-            let y1 = (bounds.bottom.ceil() as i32 + 2).clamp(0, self.height as i32) as u32;
-            if x0 < x1 && y0 < y1 {
-                Some((x0, y0, x1, y1))
-            } else {
-                None
-            }
-        };
-        let state = FreeTransformState::new(bounds);
-        let view = free_transform_to_view(&state, true);
-        self.free_transform = Some(LiveTransformBackup {
-            layer_id: layer.id.clone(),
-            original_pixels: layer.pixels.clone(),
-            original_overflow: layer.overflow.clone(),
-            original_text: layer.text.clone(),
-            original_text_box_size: layer.text_box_size,
-            state,
-            last_dirty_bounds: init_bbox,
-        });
-        self.mark_overlay_changed();
-        Ok(view)
-    }
-
-    pub fn reset_free_transform(&mut self) -> Result<FreeTransformViewState, String> {
-        let Some(ft) = self.free_transform.as_mut() else {
-            return Err("未处于自由变换模式".to_string());
-        };
-        ft.state.reset();
-        let layer_id = ft.layer_id.clone();
-        let orig = ft.original_pixels.clone();
-        let orig_overflow = ft.original_overflow.clone();
-        let orig_text = ft.original_text.clone();
-        let orig_text_box_size = ft.original_text_box_size;
-        let prev_bbox = ft.last_dirty_bounds;
-        let next_bbox = transformed_state_bbox(&ft.state, self.width, self.height);
-        ft.last_dirty_bounds = next_bbox;
-        let view = free_transform_to_view(&ft.state, true);
-        if let Some(idx) = self.layer_index(&layer_id) {
-            self.layers[idx].set_pixels_arc(orig);
-            self.layers[idx].overflow = orig_overflow;
-            self.layers[idx].text = orig_text;
-            self.layers[idx].text_box_size = orig_text_box_size;
-            self.layers[idx].thumb_dirty = true;
-            if let Some((dx0, dy0, dx1, dy1)) = union_u32_bbox(prev_bbox, next_bbox) {
-                self.mark_layer_changed_rect(
-                    &layer_id, dx0 as i32, dy0 as i32, dx1 as i32, dy1 as i32, false,
-                );
-            } else {
-                self.mark_active_layer_changed(false);
-            }
-        }
-        Ok(view)
-    }
-
-    pub fn update_free_transform(
-        &mut self,
-        translate_x: f64,
-        translate_y: f64,
-        scale_x: f64,
-        scale_y: f64,
-        rotation_deg: f64,
-    ) -> Result<FreeTransformViewState, String> {
-        let Some(ft) = self.free_transform.as_mut() else {
-            return Err("未处于自由变换模式".to_string());
-        };
-        ft.state.translation = Point2::new(translate_x, translate_y);
-        ft.state.scale_x = scale_x.clamp(0.02, 64.0);
-        ft.state.scale_y = scale_y.clamp(0.02, 64.0);
-        ft.state.rotation = rotation_deg.to_radians();
-        let inv = ft.state.inverse_matrix();
-        let bounds_left = ft.state.bounds.left;
-        let bounds_top = ft.state.bounds.top;
-        let local_w = ft.state.image_width;
-        let local_h = ft.state.image_height;
-        let layer_id = ft.layer_id.clone();
-        let src = ft.original_pixels.clone();
-        let prev_bbox = ft.last_dirty_bounds;
-        let next_bbox = transformed_state_bbox(&ft.state, self.width, self.height);
-        ft.last_dirty_bounds = next_bbox;
-        let view = free_transform_to_view(&ft.state, true);
-
-        if let (Some(inv), Some(idx)) = (inv, self.layer_index(&layer_id)) {
-            let w = self.width as usize;
-            let h = self.height as usize;
-            let dirty_bbox = union_u32_bbox(prev_bbox, next_bbox);
-            if let Some((dx0, dy0, dx1, dy1)) = dirty_bbox {
-                // Ensure the layer has its own writable buffer (clear outside pixels once if still pointing at orig).
-                if Arc::ptr_eq(&self.layers[idx].pixels, &src) {
-                    let mut blank = vec![0u32; w * h];
-                    render_free_transform_region(
-                        &mut blank,
-                        &src,
-                        w,
-                        h,
-                        inv,
-                        bounds_left,
-                        bounds_top,
-                        local_w,
-                        local_h,
-                        next_bbox,
-                        false, // Fast nearest-neighbor during interactive drag
-                    );
-                    self.layers[idx].set_pixels_owned(blank);
-                } else {
-                    let dst = self.layers[idx].pixels_mut();
-                    // Clear previous dirty bbox quickly before writing the new bbox.
-                    if let Some((ox0, oy0, ox1, oy1)) = prev_bbox {
-                        for y in (oy0 as usize)..(oy1 as usize) {
-                            let row = y * w;
-                            dst[row + (ox0 as usize)..row + (ox1 as usize)].fill(0);
-                        }
-                    }
-                    render_free_transform_region(
-                        dst,
-                        &src,
-                        w,
-                        h,
-                        inv,
-                        bounds_left,
-                        bounds_top,
-                        local_w,
-                        local_h,
-                        next_bbox,
-                        false, // Fast nearest-neighbor during interactive drag
-                    );
-                }
-                self.layers[idx].overflow = None;
-                self.layers[idx].thumb_dirty = true;
-                self.mark_layer_changed_rect(
-                    &layer_id, dx0 as i32, dy0 as i32, dx1 as i32, dy1 as i32, false,
-                );
-            }
-        }
-        Ok(view)
-    }
-
-    pub fn apply_free_transform(&mut self, history_limit: usize) -> bool {
-        if self.tile_undo_recorder.is_some() {
-            let _ = self.commit_tile_undo(history_limit);
-        }
-        let is_identity = match self.free_transform.as_ref() {
-            Some(ft) => {
-                (ft.state.translation.x - ft.state.base_translation.x).abs() < 1e-4
-                    && (ft.state.translation.y - ft.state.base_translation.y).abs() < 1e-4
-                    && (ft.state.scale_x - 1.0).abs() < 1e-4
-                    && (ft.state.scale_y - 1.0).abs() < 1e-4
-                    && ft.state.rotation.abs() < 1e-4
-            }
-            None => return false,
-        };
-        if is_identity {
-            let _ = self.cancel_free_transform();
-            return false;
-        }
-        let Some(ft) = self.free_transform.take() else {
-            return false;
-        };
-        // Re-render final committed pixels with high-quality bilinear filtering strictly within the transformed bbox.
-        if let (Some(inv), Some(idx)) = (ft.state.inverse_matrix(), self.layer_index(&ft.layer_id))
-        {
-            let w = self.width as usize;
-            let h = self.height as usize;
-            let next_bbox = transformed_state_bbox(&ft.state, self.width, self.height);
-            let mut final_pixels = vec![0u32; w * h];
-            render_free_transform_region(
-                &mut final_pixels,
-                &ft.original_pixels,
-                w,
-                h,
-                inv,
-                ft.state.bounds.left,
-                ft.state.bounds.top,
-                ft.state.image_width,
-                ft.state.image_height,
-                next_bbox,
-                true, // High-quality bilinear on commit
-            );
-            self.layers[idx].set_pixels_owned(final_pixels);
-            self.layers[idx].overflow = None;
-            self.layers[idx].text = None;
-            self.layers[idx].text_box_size = None;
-            self.layers[idx].thumb_dirty = true;
-        }
-        let mut pre_snap = self.capture_snapshot();
-        if let Some(l) = pre_snap.layers.iter_mut().find(|l| l.id == ft.layer_id) {
-            l.pixels = ft.original_pixels;
-            l.overflow = ft.original_overflow;
-            l.text = ft.original_text;
-            l.text_box_size = ft.original_text_box_size;
-        }
-        self.push_history_entry(HistoryEntry::Full(pre_snap), history_limit);
-        self.mark_overlay_changed();
-        if self.selected_layer_id == ft.layer_id {
-            self.mark_active_layer_changed(true);
-        } else {
-            self.mark_changed(true);
-        }
-        self.sync_dirty_from_revision();
-        true
-    }
-
-    pub fn cancel_free_transform(&mut self) -> bool {
-        let Some(ft) = self.free_transform.take() else {
-            return false;
-        };
-        if let Some(idx) = self.layer_index(&ft.layer_id) {
-            self.layers[idx].set_pixels_arc(ft.original_pixels);
-            self.layers[idx].overflow = ft.original_overflow;
-            self.layers[idx].text = ft.original_text;
-            self.layers[idx].text_box_size = ft.original_text_box_size;
-            self.layers[idx].thumb_dirty = true;
-        }
-        self.mark_overlay_changed();
-        self.mark_changed(false);
-        self.sync_dirty_from_revision();
-        true
-    }
-
     pub fn rotate_90(&mut self, clockwise: bool, history_limit: usize) {
         if self.filter_backup.is_some() {
             self.cancel_filter();
@@ -9459,6 +9389,30 @@ impl LiveDocument {
             if layer.is_group {
                 continue;
             }
+            let source = layer.placed_source(
+                self.width,
+                self.height,
+                if clockwise {
+                    misa_rin_creative::Affine2D {
+                        a: 0.,
+                        b: 1.,
+                        c: -1.,
+                        d: 0.,
+                        tx: self.height as f64,
+                        ty: 0.,
+                    }
+                } else {
+                    misa_rin_creative::Affine2D {
+                        a: 0.,
+                        b: -1.,
+                        c: 1.,
+                        d: 0.,
+                        tx: 0.,
+                        ty: self.width as f64,
+                    }
+                },
+                false,
+            );
             let mut next = vec![0u32; new_w * new_h];
             for y in 0..old_h {
                 for x in 0..old_w {
@@ -9472,6 +9426,7 @@ impl LiveDocument {
                 }
             }
             layer.set_pixels_owned(next);
+            layer.transform_source = source;
             layer.overflow = None;
             layer.thumb_dirty = true;
         }
@@ -9499,7 +9454,21 @@ impl LiveDocument {
             if layer.is_group {
                 continue;
             }
+            let source = layer.placed_source(
+                self.width,
+                self.height,
+                misa_rin_creative::Affine2D {
+                    a: -1.,
+                    b: 0.,
+                    c: 0.,
+                    d: -1.,
+                    tx: self.width as f64,
+                    ty: self.height as f64,
+                },
+                false,
+            );
             layer.pixels_mut().reverse();
+            layer.transform_source = source;
             layer.overflow = None;
             layer.thumb_dirty = true;
         }
@@ -9528,10 +9497,24 @@ impl LiveDocument {
             if layer.is_group {
                 continue;
             }
+            let source = layer.placed_source(
+                self.width,
+                self.height,
+                misa_rin_creative::Affine2D {
+                    a: -1.,
+                    b: 0.,
+                    c: 0.,
+                    d: 1.,
+                    tx: self.width as f64,
+                    ty: 0.,
+                },
+                false,
+            );
             let pixels = layer.pixels_mut();
             for y in 0..h {
                 pixels[y * w..(y + 1) * w].reverse();
             }
+            layer.transform_source = source;
             layer.overflow = None;
             layer.thumb_dirty = true;
         }
@@ -9563,12 +9546,26 @@ impl LiveDocument {
             if layer.is_group {
                 continue;
             }
+            let source = layer.placed_source(
+                self.width,
+                self.height,
+                misa_rin_creative::Affine2D {
+                    a: 1.,
+                    b: 0.,
+                    c: 0.,
+                    d: -1.,
+                    tx: 0.,
+                    ty: self.height as f64,
+                },
+                false,
+            );
             let mut next = vec![0u32; w * h];
             for y in 0..h {
                 let src_row = (h - 1 - y) * w;
                 next[y * w..(y + 1) * w].copy_from_slice(&layer.pixels[src_row..src_row + w]);
             }
             layer.set_pixels_owned(next);
+            layer.transform_source = source;
             layer.overflow = None;
             layer.thumb_dirty = true;
         }
@@ -9675,6 +9672,18 @@ impl LiveDocument {
             if layer.is_group {
                 continue;
             }
+            if let Some(source) = layer.translated_source(
+                (self.width, self.height),
+                (nw as u32, nh as u32),
+                (dx, dy),
+                false,
+            ) {
+                layer.set_pixels_owned(source.project_to_canvas(nw as u32, nh as u32));
+                layer.transform_source = Some(source);
+                layer.overflow = None;
+                layer.thumb_dirty = true;
+                continue;
+            }
             let mut next = vec![0u32; (nw as usize) * (nh as usize)];
             for y in 0..oh {
                 let ny = y + dy;
@@ -9720,6 +9729,7 @@ impl LiveDocument {
     ) -> bool {
         let expanded_ids = self.expand_selection_to_leaf_layer_ids(layer_ids);
         let mut valid_ids = Vec::new();
+        let mut windows = Vec::new();
         let mut union_bounds: Option<(i32, i32, i32, i32)> = None;
         for id in &expanded_ids {
             if valid_ids.iter().any(|existing| existing == id) {
@@ -9735,7 +9745,13 @@ impl LiveDocument {
                 continue;
             }
             let bounds = if !crop_outside {
-                if let Some(ov) = self.layers[idx].overflow.as_ref() {
+                if let Some(window) =
+                    transform::MoveWindow::new(&self.layers[idx], self.width, self.height)
+                {
+                    let bounds = window.bounds();
+                    windows.push(window);
+                    Some(bounds)
+                } else if let Some(ov) = self.layers[idx].overflow.as_ref() {
                     // Use the tight non-transparent bounds inside the overflow
                     // buffer (translated by its origin) instead of the whole
                     // buffer rectangle. Committing a move promotes the canvas
@@ -9791,6 +9807,7 @@ impl LiveDocument {
             content_bounds: union_bounds,
             last_dirty_rect: union_bounds,
             crop_outside,
+            windows,
         });
         true
     }
@@ -9805,6 +9822,9 @@ impl LiveDocument {
         }
         prev.dx = dx;
         prev.dy = dy;
+        for window in &mut prev.windows {
+            window.update(dx, dy, self.width, self.height);
+        }
         let multi = prev.layer_ids.len() > 1;
         let layer_id = prev.layer_id.clone();
         let old_rect = prev.last_dirty_rect;
@@ -9882,6 +9902,20 @@ impl LiveDocument {
         let dy = prev.dy;
 
         for idx in target_indices {
+            let size = (self.width, self.height);
+            let source =
+                self.layers[idx].translated_source(size, size, (dx, dy), prev.crop_outside);
+            if let Some(window) = prev
+                .windows
+                .iter()
+                .find(|v| v.layer_id == self.layers[idx].id)
+            {
+                self.layers[idx].set_pixels_arc(window.pixels.clone());
+                self.layers[idx].transform_source = source;
+                self.layers[idx].overflow = None;
+                self.layers[idx].thumb_dirty = true;
+                continue;
+            }
             let mut moved = vec![0u32; (w as usize) * (h as usize)];
 
             if !prev.crop_outside {
@@ -9951,6 +9985,7 @@ impl LiveDocument {
                 self.layers[idx].overflow = None;
             }
 
+            self.layers[idx].transform_source = source;
             if let Some(td) = self.layers[idx].text.as_mut() {
                 td.origin_x += dx as f32;
                 td.origin_y += dy as f32;
@@ -12646,38 +12681,6 @@ fn lerp_argb(a: u32, b: u32, t: f64) -> u32 {
     (aa << 24) | (rr << 16) | (gg << 8) | bb
 }
 
-fn transformed_state_bbox(
-    state: &FreeTransformState,
-    canvas_w: u32,
-    canvas_h: u32,
-) -> Option<(u32, u32, u32, u32)> {
-    let corners = state.corners();
-    let mut min_x = f64::INFINITY;
-    let mut min_y = f64::INFINITY;
-    let mut max_x = f64::NEG_INFINITY;
-    let mut max_y = f64::NEG_INFINITY;
-    for c in corners {
-        min_x = min_x.min(c.x);
-        min_y = min_y.min(c.y);
-        max_x = max_x.max(c.x);
-        max_y = max_y.max(c.y);
-    }
-    if !min_x.is_finite() || !min_y.is_finite() {
-        return None;
-    }
-    let w = canvas_w as i32;
-    let h = canvas_h as i32;
-    let x0 = (min_x.floor() as i32 - 2).clamp(0, w) as u32;
-    let y0 = (min_y.floor() as i32 - 2).clamp(0, h) as u32;
-    let x1 = (max_x.ceil() as i32 + 2).clamp(0, w) as u32;
-    let y1 = (max_y.ceil() as i32 + 2).clamp(0, h) as u32;
-    if x0 < x1 && y0 < y1 {
-        Some((x0, y0, x1, y1))
-    } else {
-        None
-    }
-}
-
 fn union_u32_bbox(
     a: Option<(u32, u32, u32, u32)>,
     b: Option<(u32, u32, u32, u32)>,
@@ -12717,52 +12720,6 @@ fn text_bitmap_dirty_rect(
     let right = bitmap.left + drag_dx + bitmap.width as i32 + 2;
     let bottom = bitmap.top + drag_dy + bitmap.height as i32 + 2;
     Some((left, top, right, bottom))
-}
-
-#[allow(clippy::too_many_arguments)]
-fn render_free_transform_region(
-    dst: &mut [u32],
-    src: &[u32],
-    w: usize,
-    h: usize,
-    inv: misa_rin_creative::Affine2D,
-    bounds_left: f64,
-    bounds_top: f64,
-    local_w: f64,
-    local_h: f64,
-    bbox: Option<(u32, u32, u32, u32)>,
-    bilinear: bool,
-) {
-    let Some((x0, y0, x1, y1)) = bbox else {
-        return;
-    };
-    let max_x = (w.saturating_sub(1)) as f64;
-    let max_y = (h.saturating_sub(1)) as f64;
-    for y in (y0 as usize)..(y1 as usize) {
-        let row = y * w;
-        let fy = y as f64 + 0.5;
-        for x in (x0 as usize)..(x1 as usize) {
-            let local_pt = inv.transform_point(Point2::new(x as f64 + 0.5, fy));
-            if local_pt.x < 0.0 || local_pt.y < 0.0 || local_pt.x > local_w || local_pt.y > local_h
-            {
-                dst[row + x] = 0;
-                continue;
-            }
-            let sx = local_pt.x + bounds_left - 0.5;
-            let sy = local_pt.y + bounds_top - 0.5;
-            if sx >= 0.0 && sy >= 0.0 && sx <= max_x && sy <= max_y {
-                dst[row + x] = if bilinear {
-                    sample_bilinear_argb(src, w, h, sx, sy)
-                } else {
-                    let nx = (sx.round() as usize).min(w - 1);
-                    let ny = (sy.round() as usize).min(h - 1);
-                    src[ny * w + nx]
-                };
-            } else {
-                dst[row + x] = 0;
-            }
-        }
-    }
 }
 
 fn sample_bilinear_argb(src: &[u32], w: usize, h: usize, sx: f64, sy: f64) -> u32 {

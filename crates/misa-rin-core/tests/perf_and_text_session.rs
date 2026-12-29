@@ -957,9 +957,13 @@ fn test_large_brush_pixel_art_spray_and_selection_parity() {
     let mut sel = vec![0u8; 256 * 256];
     for y in 0..256 {
         for x in 0..128 {
-            sel[y * 256 + x] = 1;
+            sel[y * 256 + x] = 255;
         }
     }
+    // Selection stores coverage. Keep fractional samples inside the
+    // particle's solid core, in addition to the fully selected centre.
+    sel[128 * 256 + 62] = 1;
+    sel[128 * 256 + 66] = 128;
     let pts: Vec<f32> = vec![
         64.0, 128.0, 6.0, 1.0, // inside selection
         192.0, 128.0, 6.0, 1.0, // outside selection
@@ -986,6 +990,8 @@ fn test_large_brush_pixel_art_spray_and_selection_parity() {
         0xFF22_AA44,
         "选区内喷枪粒子应正常绘制"
     );
+    assert_eq!(spray_buf[128 * 256 + 62], 0x0122_AA44);
+    assert_eq!(spray_buf[128 * 256 + 66], 0x8022_AA44);
     assert_eq!(spray_buf[128 * 256 + 192], 0, "选区外喷枪粒子应被选区裁剪");
 
     // Erase the painted spray particle

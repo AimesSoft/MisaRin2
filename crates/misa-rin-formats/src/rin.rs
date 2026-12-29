@@ -583,6 +583,10 @@ pub struct CanvasLayerData {
     pub text: Option<CanvasTextData>,
     #[serde(default)]
     pub scene_3d: Option<CanvasScene3dData>,
+    /// Optional editable drawing and transform, independent of the flattened
+    /// bitmap used by importers, thumbnails and older application versions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transform_source: Option<Vec<u8>>,
     #[serde(default)]
     pub is_group: bool,
     #[serde(default)]
@@ -610,6 +614,7 @@ impl CanvasLayerData {
             bitmap_top: None,
             text: None,
             scene_3d: None,
+            transform_source: None,
             is_group: false,
             parent_id: None,
             expanded: true,
@@ -634,6 +639,7 @@ impl CanvasLayerData {
             bitmap_top: None,
             text: None,
             scene_3d: None,
+            transform_source: None,
             is_group: true,
             parent_id: None,
             expanded: true,
@@ -788,6 +794,25 @@ pub fn encode(document: &ProjectDocument) -> Result<Vec<u8>> {
         write_layer_groups_chunk(&mut writer, &document.layers)?;
     }
 
+    // Each layer has its own optional compressed record. Existing v10
+    // decoders skip unknown tags and continue to read the rendered pixels.
+    for (index, layer) in document.layers.iter().enumerate() {
+        if let Some(data) = &layer.transform_source {
+            let size = u32::try_from(data.len())
+                .map_err(|_| FormatError::InvalidData("变换图层数据超出大小限制".into()))?;
+            writer.write_bytes(b"XFRM");
+            let offset = writer.buf.len();
+            writer.write_u32(0);
+            writer.write_u16(1);
+            writer.write_u32(index as u32);
+            writer.write_u32(size);
+            write_maybe_zlib(&mut writer, data)?;
+            let len = u32::try_from(writer.buf.len() - offset - 4)
+                .map_err(|_| FormatError::InvalidData("变换扩展块过大".into()))?;
+            writer.buf[offset..offset + 4].copy_from_slice(&len.to_be_bytes());
+        }
+    }
+
     // 通用尾部 TLV 扩展块：仅当显式内嵌了作画过程录像时写出 `TLAP`
     if let Some(bundle) = &document.timelapse_bundle {
         let payload = bundle.encode_tlv_payload();
@@ -887,6 +912,7 @@ pub fn decode(bytes: &[u8], path: Option<String>) -> Result<ProjectDocument> {
             bitmap_top: if has_bmp { Some(bitmap_top) } else { None },
             text,
             scene_3d: None,
+            transform_source: None,
             is_group: false,
             parent_id: None,
             expanded: true,
@@ -929,6 +955,21 @@ pub fn decode(bytes: &[u8], path: Option<String>) -> Result<ProjectDocument> {
             }
             b"LGRP" => {
                 read_layer_groups_chunk(payload, &mut layers)?;
+            }
+            b"XFRM" => {
+                let mut record = BigEndianReader::new(payload);
+                if record.read_u16()? != 1 {
+                    continue;
+                }
+                let index = record.read_u32()? as usize;
+                if let Some(layer) = layers.get_mut(index).filter(|l| !l.is_group) {
+                    let expected = record.read_u32()? as usize;
+                    let data = read_limited_block(&mut record, expected as u64 + 1)?;
+                    if data.len() != expected || record.remaining() != 0 {
+                        return Err(FormatError::InvalidData("变换扩展块长度不匹配".into()));
+                    }
+                    layer.transform_source = Some(data);
+                }
             }
             b"TLAP" => {
                 if let Ok(bundle) =
@@ -1069,12 +1110,16 @@ fn write_maybe_zlib(writer: &mut BigEndianWriter, raw: &[u8]) -> Result<()> {
 }
 
 fn read_maybe_zlib(reader: &mut BigEndianReader<'_>) -> Result<Vec<u8>> {
+    read_limited_block(reader, u64::MAX)
+}
+
+fn read_limited_block(reader: &mut BigEndianReader<'_>, limit: u64) -> Result<Vec<u8>> {
     let compression = reader.read_u8()?;
     let data_len = reader.read_u32()? as usize;
     let encoded = reader.read_bytes(data_len)?;
     match compression {
         COMPRESSION_ZLIB => {
-            let mut decoder = ZlibDecoder::new(encoded);
+            let mut decoder = ZlibDecoder::new(encoded).take(limit);
             let mut out = Vec::new();
             decoder
                 .read_to_end(&mut out)
@@ -1819,6 +1864,31 @@ mod tests {
         let parsed: CanvasLayerData = serde_json::from_str(legacy_json).expect("legacy json");
         assert!(!parsed.alpha_lock);
         assert!(parsed.scene_3d.is_none());
+        assert!(parsed.transform_source.is_none());
+    }
+
+    #[test]
+    fn rin_transform_sources_are_optional_and_independent_per_layer() {
+        let mut doc = ProjectDocument::new_project(CanvasSettings::default(), "Ink");
+        let legacy = encode(&doc).unwrap();
+        assert!(!legacy.windows(4).any(|tag| tag == b"XFRM"));
+        doc.layers[0].transform_source = Some(vec![3; 1024]);
+        doc.layers[1].transform_source = Some(vec![7, 12, 13]);
+        let mut bytes = encode(&doc).unwrap();
+        assert_eq!(&bytes[..legacy.len()], legacy);
+        assert_eq!(decode(&bytes, None).unwrap(), doc);
+        assert_eq!(decode_summary(&bytes, "ink.rin", None).unwrap().name, "Ink");
+        // Unknown record versions and unknown tags skip exactly one layer.
+        let start = legacy.len();
+        bytes[start + 9] = 99;
+        doc.layers[0].transform_source = None;
+        assert_eq!(decode(&bytes, None).unwrap(), doc);
+        bytes[start..start + 4].copy_from_slice(b"NEW1");
+        assert_eq!(decode(&bytes, None).unwrap(), doc);
+        bytes[start..start + 4].copy_from_slice(b"XFRM");
+        bytes[start + 9] = 1;
+        bytes[start + 14..start + 18].copy_from_slice(&8u32.to_be_bytes());
+        assert!(decode(&bytes, None).is_err());
     }
 
     #[test]

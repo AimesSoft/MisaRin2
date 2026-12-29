@@ -3000,7 +3000,7 @@ fn clamp_monotone_hermite_slopes(r0: f32, r1: f32, h: f32, mut m0: f32, mut m1: 
 }
 
 #[inline]
-fn eval_cubic_hermite_radius(r0: f32, r1: f32, m0: f32, m1: f32, h: f32, t: f32) -> f32 {
+pub(crate) fn eval_cubic_hermite_radius(r0: f32, r1: f32, m0: f32, m1: f32, h: f32, t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
     let t2 = t * t;
     let t3 = t2 * t;
@@ -3029,7 +3029,7 @@ fn cubic_tangent_is_zero(t: Point2) -> bool {
 }
 
 #[inline]
-fn cubic_bezier_point(p0: Point2, p1: Point2, p2: Point2, p3: Point2, t: f64) -> Point2 {
+pub(crate) fn cubic_bezier_point(p0: Point2, p1: Point2, p2: Point2, p3: Point2, t: f64) -> Point2 {
     let t = if t.is_finite() {
         t.clamp(0.0, 1.0)
     } else {
@@ -17266,7 +17266,19 @@ impl CoreState {
         } else {
             0.25
         };
+        let record_ink = params.scatter == 0. && !session.brush_dynamics.scatter.enabled;
         if !params.is_hollow_active(session.is_erase) && !params.snap_to_pixel {
+            if record_ink {
+                let sym = self.symmetry.clone();
+                self.active_doc_mut().record_ink_segment(
+                    &session.layer_id,
+                    p0,
+                    p1,
+                    r0,
+                    r1,
+                    Some(&sym),
+                );
+            }
             let canvas_rot = self.active_doc().view_rotation_deg;
             session.scratch_dabs.clear();
             session.scratch_colors.clear();
@@ -17315,6 +17327,19 @@ impl CoreState {
             let t = step_idx as f64 / subdivs as f64;
             let next_pt = p0.lerp(p1, t);
             let next_r = (r0 + (r1 - r0) * t as f32).max(min_r);
+            if record_ink {
+                // Keep the exact sub-chords used for large pressure changes,
+                // before the pixel pen snaps the generated samples.
+                let sym = self.symmetry.clone();
+                self.active_doc_mut().record_ink_segment(
+                    &session.layer_id,
+                    cur_pt,
+                    next_pt,
+                    cur_r,
+                    next_r,
+                    Some(&sym),
+                );
+            }
             session.seed = session.seed.wrapping_add(1);
             cpu_brush_sample_segment_points_with_residual(
                 &mut session.scratch_stamp_points,
@@ -17423,6 +17448,16 @@ impl CoreState {
         let (r_slope0, r_slope1) = radius_slopes.unwrap_or((linear_slope, linear_slope));
         let (m0, m1) =
             clamp_monotone_hermite_slopes(p0.radius, p1.radius, seg_len_f32, r_slope0, r_slope1);
+        if params.scatter == 0. && !session.brush_dynamics.scatter.enabled {
+            let sym = self.symmetry.clone();
+            self.active_doc_mut().record_ink_curve(
+                &session.layer_id,
+                [p0.pos, c1, c2, p1.pos],
+                [p0.radius, p1.radius],
+                [m0 * seg_len_f32, m1 * seg_len_f32],
+                Some(&sym),
+            );
+        }
         let min_r = if session.pressure_source.enabled() {
             0.02
         } else {
@@ -17848,6 +17883,19 @@ impl CoreState {
                 );
                 session.smudge_state = smudge_state;
             } else {
+                if params.scatter == 0. && !session.brush_dynamics.scatter.enabled {
+                    let sym = self.symmetry.clone();
+                    // A terminal stamp is conditional on the actual residual
+                    // at lift. Keep it even if it snapped to a duplicate pixel.
+                    self.active_doc_mut().record_ink_segment(
+                        &session.layer_id,
+                        session.last_point,
+                        session.last_point,
+                        r,
+                        r,
+                        Some(&sym),
+                    );
+                }
                 self.draw_brush_stamp_sym(
                     &session.layer_id,
                     session.last_point.x as f32,
@@ -25619,6 +25667,12 @@ pub fn make_layer_from_rgba_at(
             }
         }
     }
+    layer.transform_source = crate::document::TransformSource::from_positioned_bitmap(
+        || src_argb,
+        (img_w, img_h),
+        (off_x, off_y),
+        (canvas_w, canvas_h),
+    );
     layer.id = generate_layer_id();
     layer.thumb_dirty = true;
     layer

@@ -89,15 +89,35 @@ pub(crate) fn ant_polygons_from_soft_mask(mask: &[u8], width: u32) -> Arc<Select
     if width == 0 || mask.is_empty() {
         return Arc::default();
     }
-    let has_half = mask.iter().any(|&v| v >= 128);
-    let thresholded: Vec<u8> = if has_half {
-        mask.iter()
-            .map(|&v| if v >= 128 { 255 } else { 0 })
-            .collect()
-    } else {
-        mask.to_vec()
-    };
-    let verts = selection_path_vertices_from_mask(thresholded, width as i32);
+    ant_polygons_in_rect(
+        mask,
+        width,
+        (0, 0, width, (mask.len() / width as usize) as u32),
+    )
+}
+
+/// Trace only the projected rectangle during a drag. Tracing uses local
+/// grid vertices, but the cached result must remain in canvas coordinates.
+pub(super) fn ant_polygons_in_rect(
+    mask: &[u8],
+    width: u32,
+    (x, y, r, b): (u32, u32, u32, u32),
+) -> Arc<SelectionContours> {
+    if x >= r || y >= b || r > width || b as usize * width as usize > mask.len() {
+        return Arc::default();
+    }
+    let mut thresholded = Vec::with_capacity((r - x) as usize * (b - y) as usize);
+    for row in y..b {
+        let i = row as usize * width as usize;
+        thresholded.extend_from_slice(&mask[i + x as usize..i + r as usize]);
+    }
+    let has_half = thresholded.iter().any(|&v| v >= 128);
+    if has_half {
+        for v in &mut thresholded {
+            *v = if *v >= 128 { 255 } else { 0 };
+        }
+    }
+    let verts = selection_path_vertices_from_mask(thresholded, (r - x) as i32);
     let mut polygons = Vec::new();
     let mut current = Vec::new();
     for pair in verts.chunks_exact(2) {
@@ -106,7 +126,7 @@ pub(crate) fn ant_polygons_from_soft_mask(mask: &[u8], width: u32) -> Arc<Select
                 polygons.push(std::mem::take(&mut current));
             }
         } else {
-            current.push([pair[0], pair[1]]);
+            current.push([pair[0] + x, pair[1] + y]);
         }
     }
     if !current.is_empty() {

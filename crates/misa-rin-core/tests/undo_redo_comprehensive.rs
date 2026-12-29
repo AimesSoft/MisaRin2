@@ -1222,6 +1222,7 @@ fn test_set_history_limit_trims_immediately_and_low_level_history_invariants() {
             content_bbox: None,
             content_bbox_dirty: false,
             overflow: None,
+            transform_source: None,
             revision: doc.history_revision,
         }));
     let len_before = doc.undo_stack.len();

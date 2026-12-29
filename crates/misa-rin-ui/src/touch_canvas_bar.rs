@@ -337,65 +337,31 @@ fn touch_quick_actions_strip(app: misarin::Client) -> impl View {
     }
 }
 
-/// Active selection contextual bar: Deselect, Multi-select (when using selection tools),
-/// Aspect lock (Rect/Ellipse), Erase toggle (SelectionPen), Invert, Clear, Transform, Copy, Cut, Paste.
+/// Keep the primary actions together. The dock can leave the canvas much
+/// narrower than the window. Wrap whole groups at their localized widths.
 #[component]
 fn touch_selection_strip(app: misarin::Client) -> impl View {
     ui! {
-        Stack(variant: hud_panel) {
-            if window.compact {
-                Column(gap: 4, padding_x: 6, padding_y: 4, align: leading) {
-                    Row(gap: 4, align: center) {
-                        touch_deselect_btn(app: app)
-                        if app.canvas_controls.active_tool == CanvasTool::Selection
-                            || app.canvas_controls.active_tool == CanvasTool::Lasso
-                            || app.canvas_controls.active_tool == CanvasTool::MagicWand
-                        {
-                            touch_additive_toggle_btn(app: app)
-                        }
-                        if app.canvas_controls.active_tool == CanvasTool::Selection
-                            && (app.brush_options.selection_shape == SelectionShape::Rectangle
-                                || app.brush_options.selection_shape == SelectionShape::Ellipse)
-                        {
-                            touch_square_toggle_btn(app: app)
-                        }
-                        if app.canvas_controls.active_tool == CanvasTool::SelectionPen {
-                            touch_sel_pen_erase_toggle_btn(app: app)
-                        }
-                        touch_invert_selection_btn(app: app)
-                        touch_delete_selection_btn(app: app)
-                    }
-                    Row(gap: 4, align: center) {
-                        touch_transform_btn(app: app)
-                        touch_copy_btn(app: app)
-                        touch_cut_btn(app: app)
-                    }
+        Flow(gap: 4) {
+            Stack(variant: hud_panel) {
+                Row(gap: 4, padding_x: 6, padding_y: 4, align: center) {
+                    touch_transform_btn(app: app)
+                    touch_deselect_btn(app: app)
                 }
-            } else {
-                ScrollView(axis: horizontal, indicators: hidden, wheel: cross, drag_scroll: true, clip: true) {
-                    Row(gap: 4, padding_x: 6, padding_y: 4, align: center) {
-                        touch_deselect_btn(app: app)
-                        if app.canvas_controls.active_tool == CanvasTool::Selection
-                            || app.canvas_controls.active_tool == CanvasTool::Lasso
-                            || app.canvas_controls.active_tool == CanvasTool::MagicWand
-                        {
-                            touch_additive_toggle_btn(app: app)
-                        }
-                        if app.canvas_controls.active_tool == CanvasTool::Selection
-                            && (app.brush_options.selection_shape == SelectionShape::Rectangle
-                                || app.brush_options.selection_shape == SelectionShape::Ellipse)
-                        {
-                            touch_square_toggle_btn(app: app)
-                        }
-                        if app.canvas_controls.active_tool == CanvasTool::SelectionPen {
-                            touch_sel_pen_erase_toggle_btn(app: app)
-                        }
-                        touch_invert_selection_btn(app: app)
-                        touch_delete_selection_btn(app: app)
-                        touch_transform_btn(app: app)
-                        touch_copy_btn(app: app)
-                        touch_cut_btn(app: app)
-                    }
+            }
+            if app.canvas_controls.active_tool == CanvasTool::Selection
+                || app.canvas_controls.active_tool == CanvasTool::Lasso
+                || app.canvas_controls.active_tool == CanvasTool::MagicWand
+                || app.canvas_controls.active_tool == CanvasTool::SelectionPen
+            {
+                touch_selection_tool_modifiers_strip(app: app)
+            }
+            Stack(variant: hud_panel) {
+                Row(gap: 4, padding_x: 6, padding_y: 4, align: center) {
+                    touch_invert_selection_btn(app: app)
+                    touch_delete_selection_btn(app: app)
+                    touch_copy_btn(app: app)
+                    touch_cut_btn(app: app)
                 }
             }
         }
@@ -1287,12 +1253,12 @@ fn touch_transform_btn(app: misarin::Client) -> impl View {
     ui! {
         Button(
             id: touch_hud_transform,
-            label: tr! { "zh-Hans" => "变换", "zh-Hant" => "變形", "en" => "Transform", "ja" => "変形", "ko" => "변형" },
+            label: tr! { "zh-Hans" => "自由变换", "zh-Hant" => "自由變形", "en" => "Free Transform", "ja" => "自由変形", "ko" => "자유 변형" },
             height: 28,
             variant: touch_hud_btn,
         ) {
             Text(
-                content: tr! { "zh-Hans" => "变换", "zh-Hant" => "變形", "en" => "Transform", "ja" => "変形", "ko" => "변형" },
+                content: tr! { "zh-Hans" => "自由变换", "zh-Hant" => "自由變形", "en" => "Free Transform", "ja" => "自由変形", "ko" => "자유 변형" },
                 font_size: 12,
                 lines: 1,
             )

@@ -632,10 +632,10 @@ pub fn build_layer_argb(layer: &CanvasLayerData, width: usize, height: usize) ->
                 if rgba_idx + 3 >= bitmap.len() {
                     continue;
                 }
+                // This is the editable layer, in straight alpha. Keep RGB
+                // under zero alpha just as build_layer_rgba does. The
+                // compositor, not the loader, decides what is visible.
                 let a = bitmap[rgba_idx + 3] as u32;
-                if a == 0 {
-                    continue;
-                }
                 let r = bitmap[rgba_idx] as u32;
                 let g = bitmap[rgba_idx + 1] as u32;
                 let b = bitmap[rgba_idx + 2] as u32;
@@ -1065,6 +1065,20 @@ pub fn unpremultiply_rgba_in_place(rgba: &mut [u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn editable_argb_preserves_every_channel_of_the_rgba_layer() {
+        let mut layer = CanvasLayerData::new("source", "source");
+        layer.bitmap = Some(vec![9, 17, 85, 0, 200, 19, 40, 120]);
+        layer.bitmap_width = Some(2);
+        layer.bitmap_height = Some(1);
+        layer.bitmap_left = Some(1);
+        layer.bitmap_top = Some(1);
+        assert_eq!(
+            argb_to_rgba(&build_layer_argb(&layer, 4, 3)),
+            build_layer_rgba(&layer, 4, 3)
+        );
+    }
 
     #[test]
     fn backdrop_alpha_compositing_multiply_over_semitransparent() {

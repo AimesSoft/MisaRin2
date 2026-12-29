@@ -4462,6 +4462,7 @@ impl misarin::Commands for MisaRinEngine {
                         bitmap_top: if l.is_group { None } else { Some(0) },
                         text: None,
                         scene_3d: None,
+                        transform_source: None,
                         is_group: l.is_group,
                         parent_id: remapped_parent,
                         expanded: l.expanded,
@@ -5400,6 +5401,7 @@ impl misarin::Commands for MisaRinEngine {
                     bitmap_top: if l.is_group { None } else { Some(0) },
                     text: None,
                     scene_3d: None,
+                    transform_source: None,
                     is_group: l.is_group,
                     parent_id: remapped_parent,
                     expanded: l.expanded,
@@ -5522,6 +5524,7 @@ impl misarin::Commands for MisaRinEngine {
             return self.clear_layer(id);
         }
         self.with_core(true, |core| {
+            core.require_committed_selection()?;
             let limit = core.prefs.history_limit as usize;
             let doc = core.active_doc_mut();
             let sel_ids = doc.effective_selected_layer_ids();
@@ -5568,6 +5571,7 @@ impl misarin::Commands for MisaRinEngine {
             return self.fill_layer(id);
         }
         self.with_core(true, |core| {
+            core.require_committed_selection()?;
             let limit = core.prefs.history_limit as usize;
             let color = core.prefs.primary_color;
             let doc = core.active_doc_mut();
@@ -5859,6 +5863,7 @@ impl misarin::Commands for MisaRinEngine {
 
     fn clear_layer(&mut self, layer_id: String) -> Result<(), CommandError> {
         self.with_core(true, |core| {
+            core.require_committed_selection()?;
             let layer_target =
                 actions::resolve_layer_target_for_recording(core.active_doc(), &layer_id);
             let limit = core.prefs.history_limit as usize;
@@ -5906,6 +5911,7 @@ impl misarin::Commands for MisaRinEngine {
 
     fn fill_layer(&mut self, layer_id: String) -> Result<(), CommandError> {
         self.with_core(true, |core| {
+            core.require_committed_selection()?;
             let layer_target =
                 actions::resolve_layer_target_for_recording(core.active_doc(), &layer_id);
             let limit = core.prefs.history_limit as usize;
@@ -6475,6 +6481,7 @@ impl misarin::Commands for MisaRinEngine {
 
     fn select_all(&mut self) -> Result<(), CommandError> {
         self.with_core(true, |core| {
+            core.require_committed_selection()?;
             let limit = core.prefs.history_limit as usize;
             if !core.active_doc_mut().select_all(limit) {
                 return Ok(());
@@ -6494,6 +6501,7 @@ impl misarin::Commands for MisaRinEngine {
 
     fn deselect(&mut self) -> Result<(), CommandError> {
         self.with_core(true, |core| {
+            core.require_committed_selection()?;
             let limit = core.prefs.history_limit as usize;
             let doc = core.active_doc_mut();
             let had_mask = doc.selection_mask.is_some();
@@ -6522,6 +6530,7 @@ impl misarin::Commands for MisaRinEngine {
 
     fn invert_selection(&mut self) -> Result<(), CommandError> {
         self.with_core(true, |core| {
+            core.require_committed_selection()?;
             let limit = core.prefs.history_limit as usize;
             if !core.active_doc_mut().invert_selection(limit) {
                 return Ok(());
@@ -6541,6 +6550,7 @@ impl misarin::Commands for MisaRinEngine {
 
     fn select_similar_color_with_fringe(&mut self) -> Result<(), CommandError> {
         self.with_core(true, |core| {
+            core.require_committed_selection()?;
             let limit = core.prefs.history_limit as usize;
             let tol = core.prefs.magic_wand_tolerance;
             if !core
@@ -6662,6 +6672,7 @@ impl misarin::Commands for MisaRinEngine {
     fn cut_selection(&mut self) -> Result<(), CommandError> {
         let (has_layer, is_group, locked, is_editable_text) = {
             let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            g.require_committed_selection()?;
             let doc = g.active_doc();
             match doc.selected_layer_index() {
                 Some(idx) => {
@@ -6698,6 +6709,7 @@ impl misarin::Commands for MisaRinEngine {
 
     fn paste_as_new_layer(&mut self) -> Result<(), CommandError> {
         self.with_core(true, |core| {
+            core.require_committed_selection()?;
             let from_os = core.paste_clipboard_as_new_layer()?;
             core.status_notice = if from_os {
                 "已从系统剪贴板粘贴为新图层".to_string()
@@ -9815,7 +9827,7 @@ impl misarin::Commands for MisaRinEngine {
 
     fn export_artwork(&mut self, output_path: String) -> Result<(), CommandError> {
         self.with_core(false, |core| {
-            let project = core.active_doc_mut().to_project_document();
+            let project = core.active_doc_mut().export_document_view();
             let eo = &core.export_options;
             let opts = ExportOptions {
                 mode: match eo.mode {
@@ -9901,7 +9913,7 @@ impl misarin::Commands for MisaRinEngine {
         }
         #[cfg(not(target_family = "wasm"))]
         self.with_core(false, |core| {
-            let project = core.active_doc_mut().to_project_document();
+            let project = core.active_doc_mut().export_document_view();
             let eo = &core.export_options;
             let opts = ExportOptions {
                 mode: ExportMode::Bitmap,
@@ -9954,7 +9966,7 @@ impl misarin::Commands for MisaRinEngine {
 
     fn export_psd(&mut self, output_path: String) -> Result<(), CommandError> {
         self.with_core(false, |core| {
-            let project = core.active_doc_mut().to_project_document();
+            let project = core.active_doc_mut().export_document_view();
             let bytes = export_psd_bytes(&project)
                 .map_err(|e| CommandError::new("export_failed", e.to_string()))?;
             let target = file_io::normalize_download_ext(&output_path, "psd");
@@ -9975,7 +9987,7 @@ impl misarin::Commands for MisaRinEngine {
 
     fn export_sai2(&mut self, output_path: String) -> Result<(), CommandError> {
         self.with_core(false, |core| {
-            let project = core.active_doc_mut().to_project_document();
+            let project = core.active_doc_mut().export_document_view();
             let bytes = export_sai2_bytes(&project)
                 .map_err(|e| CommandError::new("export_failed", e.to_string()))?;
             let target = file_io::normalize_download_ext(&output_path, "sai2");

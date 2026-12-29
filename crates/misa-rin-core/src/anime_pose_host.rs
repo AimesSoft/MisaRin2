@@ -103,6 +103,60 @@ impl Default for AnimePoseCardScene {
     }
 }
 
+impl AnimePoseCardScene {
+    // (yaw, pitch, distance, target_y, fov)，与 AnimeCameraPreset::default_camera 一致。
+    const SEATED_FRONT: (f32, f32, f32, f32, f32) = (0.0, -8.0, 2.05, 0.37, 34.0);
+
+    pub(crate) fn reset_camera(&mut self) {
+        let preset = to_creative_camera_preset(&self.camera_preset);
+        // 自定义姿势、撤销和重做都可能保留旧 ID，按实际骨盆高度选择坐姿取景。
+        let seated = self
+            .custom_pose
+            .as_ref()
+            .is_some_and(|p| p.hips_offset[1] < -0.5);
+        let (yaw, pitch, dist, ty, fov) = if preset == AnimeCameraPreset::FrontFull && seated {
+            Self::SEATED_FRONT
+        } else {
+            preset.default_camera()
+        };
+        self.yaw_deg = yaw as f64;
+        self.pitch_deg = pitch as f64;
+        self.roll_deg = 0.0;
+        self.zoom = 1.0;
+        self.base_distance = dist as f64;
+        self.target_x = 0.0;
+        self.target_y = ty as f64;
+        self.target_z = 0.0;
+        self.fov_deg = fov as f64;
+    }
+
+    pub(crate) fn reframe_if_default(&mut self) {
+        // 仅跟随未经用户旋转、缩放或平移的全身机位，工作台和每张卡片独立判断。
+        if self.camera_preset != AnimePoseCameraPreset::FrontFull
+            || self.roll_deg != 0.0
+            || self.zoom != 1.0
+            || self.target_x != 0.0
+            || self.target_z != 0.0
+        {
+            return;
+        }
+        let current = [
+            self.yaw_deg,
+            self.pitch_deg,
+            self.base_distance,
+            self.target_y,
+            self.fov_deg,
+        ];
+        let standing = AnimeCameraPreset::FrontFull.default_camera();
+        if [standing, Self::SEATED_FRONT]
+            .into_iter()
+            .any(|(yaw, pitch, d, y, fov)| current == [yaw, pitch, d, y, fov].map(f64::from))
+        {
+            self.reset_camera();
+        }
+    }
+}
+
 pub struct AnimePoseHost {
     asset: Option<Arc<AnimePoseAsset>>,
     last_error: Option<String>,

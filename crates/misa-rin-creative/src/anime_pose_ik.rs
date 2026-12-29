@@ -2702,7 +2702,9 @@ mod tests {
     #[test]
     fn quick_macros_flip_mirror_reset_look_contrapposto_arch_and_ground() {
         let asset = build_synthetic_humanoid_asset();
-        let orig = AnimeCustomPose::from_builtin("jump_dynamic");
+        let mut orig = AnimeCustomPose::from_builtin("stand_natural");
+        orig.hips_offset[0] = 0.08;
+        orig.left_hand = crate::anime_pose::find_builtin_hand_pose("peace").pose;
 
         // 1. 左右翻转两次严格还原
         let mut flipped = orig.clone();

@@ -919,9 +919,23 @@ fn anime_pose_3d_plugin_preview_lighting_poses_and_bake_to_canvas() {
         engine.state().anime_pose.model_loaded,
         "安装 anime-pose-3d 后宿主应立即热加载 anime_female_6head.glb"
     );
-    assert!(
-        engine.state().anime_pose.poses.len() >= 8,
-        "应内置至少 8 组固定模特姿势"
+    assert_eq!(
+        engine
+            .state()
+            .anime_pose
+            .poses
+            .iter()
+            .map(|pose| pose.id.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "stand_natural",
+            "t_pose",
+            "balance_001",
+            "w_sit_002",
+            "feet_together_003",
+            "hands_on_hips_004",
+        ],
+        "两种基础姿势之后应按编号列出展臂后点地、鸭子坐、正面并脚和双手叉腰"
     );
 
     assert!(
@@ -1017,27 +1031,31 @@ fn anime_pose_3d_plugin_preview_lighting_poses_and_bake_to_canvas() {
         engine.state().anime_pose.hand_presets.len() >= 10,
         "应包含 10 套常用手势预设"
     );
-    let rev_before_pose = last_frame.revision;
-    engine
-        .host3d_anime_pose_set_pose("reach_camera".into())
-        .unwrap();
-    assert_eq!(engine.state().anime_pose.pose_id, "reach_camera");
-    assert_eq!(engine.state().anime_pose.left_hand.preset_id, "open");
+    assert_eq!(engine.state().anime_pose.pose_id, "stand_natural");
+    assert_eq!(engine.state().anime_pose.left_hand.preset_id, "relax");
     assert_eq!(engine.state().anime_pose.right_hand.preset_id, "relax");
+    engine.host3d_anime_pose_set_pose("t_pose".into()).unwrap();
+    assert_eq!(engine.state().anime_pose.pose_id, "t_pose");
+    assert_eq!(engine.state().anime_pose.left_hand.preset_id, "flat");
+    assert_eq!(engine.state().anime_pose.right_hand.preset_id, "flat");
 
-    let frame_open_hand = wait_studio_frame_after(&mut engine, rev_before_pose);
+    let frame_flat_hand = wait_studio_frame_after(&mut engine, last_frame.revision);
+    assert!(
+        last_frame.rgba != frame_flat_hand.rgba,
+        "切换姿势应更新预览"
+    );
     engine
         .host3d_anime_pose_set_hand_preset("left".into(), "peace".into())
         .unwrap();
     assert_eq!(engine.state().anime_pose.left_hand.preset_id, "peace");
     assert_eq!(
         engine.state().anime_pose.right_hand.preset_id,
-        "relax",
+        "flat",
         "单独切换左手手势不应覆盖右手"
     );
-    let frame_peace_hand = wait_studio_frame_after(&mut engine, frame_open_hand.revision);
+    let frame_peace_hand = wait_studio_frame_after(&mut engine, frame_flat_hand.revision);
     assert_ne!(
-        *frame_open_hand.rgba, *frame_peace_hand.rgba,
+        *frame_flat_hand.rgba, *frame_peace_hand.rgba,
         "切换左手手势为剪刀手后，3D 预览像素应实时变化"
     );
 
@@ -1049,11 +1067,7 @@ fn anime_pose_3d_plugin_preview_lighting_poses_and_bake_to_canvas() {
     assert!((engine.state().anime_pose.left_hand.index_curl - 0.95).abs() < 1e-6);
     let rev_fingers = wait_studio_frame_after(&mut engine, frame_peace_hand.revision).revision;
 
-    // 3.5 Verify 10 poses (including bend_over & stretch_back), 6 bust presets, gravity/cleavage sliders, and reset
-    assert!(
-        engine.state().anime_pose.poses.len() >= 10,
-        "应包含 10 套固定姿势（含俯身前倾与后仰伸懒腰）"
-    );
+    // 3.5 用躯干联动调出前倾姿势，测试胸围预设和重力、聚拢滑块。
     assert_eq!(
         engine
             .state()
@@ -1072,9 +1086,9 @@ fn anime_pose_3d_plugin_preview_lighting_poses_and_bake_to_canvas() {
         ]
     );
     engine
-        .host3d_anime_pose_set_pose("bend_over".into())
+        .host3d_anime_pose_set_macro_torso_arch(-100.0)
         .unwrap();
-    assert_eq!(engine.state().anime_pose.pose_id, "bend_over");
+    assert_eq!(engine.state().anime_pose.macro_torso_arch, -100.0);
     let rev_bend = wait_studio_frame_after(&mut engine, rev_fingers).revision;
     engine
         .host3d_anime_pose_set_bust_preset("voluptuous".into())
@@ -1118,11 +1132,6 @@ fn anime_pose_3d_plugin_preview_lighting_poses_and_bake_to_canvas() {
     assert_eq!(engine.state().anime_pose.bust_preset, "exaggerated");
     assert_eq!(engine.state().anime_pose.bust_size, 2.0);
 
-    engine
-        .host3d_anime_pose_set_pose("stretch_back".into())
-        .unwrap();
-    assert_eq!(engine.state().anime_pose.pose_id, "stretch_back");
-
     // 3.6 Verify waist_size body morph discovery, live preview diff, rapid non-blocking slider coalescing, and reset
     assert!(
         engine.state().anime_pose.has_extra_body_morphs
@@ -1137,6 +1146,9 @@ fn anime_pose_3d_plugin_preview_lighting_poses_and_bake_to_canvas() {
     engine
         .host3d_anime_pose_set_pose("stand_natural".into())
         .unwrap();
+    assert_eq!(engine.state().anime_pose.macro_torso_arch, 0.0);
+    assert_eq!(engine.state().anime_pose.left_hand.preset_id, "relax");
+    assert_eq!(engine.state().anime_pose.right_hand.preset_id, "relax");
     let rev_before_slim = native_bridge::read_viewport3d_frame("anime_pose:studio")
         .unwrap()
         .revision;
@@ -1175,6 +1187,9 @@ fn anime_pose_3d_plugin_preview_lighting_poses_and_bake_to_canvas() {
         "调节腰围滑块（-1.0 -> +1.0）后，3D 预览像素应实时变化"
     );
 
+    let rev_before_reset = native_bridge::read_viewport3d_frame("anime_pose:studio")
+        .unwrap()
+        .revision;
     engine.host3d_anime_pose_reset_body_shape().unwrap();
     assert_eq!(engine.state().anime_pose.bust_preset, "standard");
     assert_eq!(engine.state().anime_pose.bust_size, 0.0);
@@ -1182,11 +1197,18 @@ fn anime_pose_3d_plugin_preview_lighting_poses_and_bake_to_canvas() {
     assert_eq!(morph_value(&engine, "hip_width"), default_hip);
     assert_eq!(morph_value(&engine, "thigh_thickness"), 0.0);
     assert_eq!(morph_value(&engine, "calf_thickness"), 0.0);
+    // 自然站姿重置体型后应回到初始画面，先等这一帧，避免后续把它当成转动机位的结果。
+    assert!(
+        wait_until(&mut engine, Duration::from_secs(10), |_| {
+            native_bridge::read_viewport3d_frame("anime_pose:studio").is_some_and(|frame| {
+                frame.revision > rev_before_reset && frame.rgba == frame_initial.rgba
+            })
+        }),
+        "重置体型后应恢复自然站姿初始预览"
+    );
 
-    engine
-        .host3d_anime_pose_set_pose("look_back".into())
-        .unwrap();
-    assert_eq!(engine.state().anime_pose.pose_id, "look_back");
+    engine.host3d_anime_pose_set_pose("t_pose".into()).unwrap();
+    assert_eq!(engine.state().anime_pose.pose_id, "t_pose");
 
     engine
         .host3d_anime_pose_set_camera_preset(AnimePoseCameraPreset::Face34)
@@ -1269,14 +1291,21 @@ fn anime_pose_3d_plugin_preview_lighting_poses_and_bake_to_canvas() {
         .expect("应打开带实时 3D 视口的二次元人偶悬浮参考卡")
         .id
         .clone();
-    engine
-        .host3d_anime_pose_card_next_pose(card_id.clone())
-        .unwrap();
-    assert_ne!(
-        engine.state().anime_pose.pose_id,
-        "look_back",
-        "悬浮卡片点击切姿势应切换到下一套固定姿势"
-    );
+    for (expected, left_hand, right_hand) in [
+        ("balance_001", "open", "flat"),
+        ("w_sit_002", "hold", "hold"),
+        ("feet_together_003", "flat", "flat"),
+        ("hands_on_hips_004", "relax", "relax"),
+        ("stand_natural", "relax", "relax"),
+        ("t_pose", "flat", "flat"),
+    ] {
+        engine
+            .host3d_anime_pose_card_next_pose(card_id.clone())
+            .unwrap();
+        assert_eq!(engine.state().anime_pose.pose_id, expected);
+        assert_eq!(engine.state().anime_pose.left_hand.preset_id, left_hand);
+        assert_eq!(engine.state().anime_pose.right_hand.preset_id, right_hand);
+    }
     engine.host3d_anime_pose_card_reset_camera(card_id).unwrap();
 
     // 5. Bake to canvas layer (transparent background) -> inserts new non-empty layer onto active canvas!
@@ -1321,6 +1350,85 @@ fn anime_pose_3d_plugin_preview_lighting_poses_and_bake_to_canvas() {
         "烘焙结果应包含完整可见的二次元人偶像素（opaque={opaque_px}/{total_px}）"
     );
 
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn anime_pose_custom_joint_and_hand_survive_restart_and_preset_switch() {
+    let _guard = PLUGIN_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = temp_dir("anime-pose-custom");
+    let elbow = misa_rin_creative::AnimeCustomPose::bone_index("lowerArmL").unwrap() as i64;
+    let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+    engine.host3d_anime_pose_select_bone(elbow).unwrap();
+    engine
+        .host3d_anime_pose_set_selected_bone_axis(0, -83.0)
+        .unwrap();
+    engine
+        .host3d_anime_pose_set_hand_preset("left".into(), "peace".into())
+        .unwrap();
+    engine
+        .host3d_anime_pose_save_custom_pose("左臂弯曲".into())
+        .unwrap();
+    let saved_id = engine.state().anime_pose.pose_id.clone();
+    drop(engine);
+
+    let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+    let state = &engine.state().anime_pose;
+    assert_eq!(state.custom_poses.len(), 1);
+    assert_eq!(state.custom_poses[0].id, saved_id);
+    assert!(state.poses.iter().all(|p| p.id != saved_id));
+    engine.host3d_anime_pose_set_pose("t_pose".into()).unwrap();
+    engine
+        .host3d_anime_pose_apply_custom_pose(saved_id)
+        .unwrap();
+    engine.host3d_anime_pose_select_bone(elbow).unwrap();
+    let restored = &engine.state().anime_pose;
+    assert!(restored.is_custom_pose);
+    assert_eq!(restored.pose_label, "左臂弯曲");
+    assert_eq!(restored.selected_bone_x_deg, -83.0);
+    assert_eq!(restored.left_hand.preset_id, "peace");
+    assert_eq!(restored.right_hand.preset_id, "relax");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn anime_pose_full_camera_tracks_sitting_and_preserves_manual_views() {
+    let _guard = PLUGIN_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = temp_dir("anime-pose-framing");
+    let engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+    let shared = engine.shared_core();
+    let mut core = shared.lock().unwrap();
+    let id = "test-card";
+    core.anime_pose_scenes.insert(id.into(), Default::default());
+    core.anime_pose_state.active_card_id = id.into();
+    let standing = core.anime_pose_studio_target_y;
+
+    core.anime_pose_set_pose("w_sit_002");
+    let seated = core.anime_pose_studio_target_y;
+    assert!(seated < standing - 0.2);
+    assert_eq!(core.anime_pose_scenes[id].target_y, seated);
+    core.anime_pose_undo();
+    assert_eq!(core.anime_pose_studio_target_y, standing);
+    core.anime_pose_redo();
+    assert_eq!(core.anime_pose_studio_target_y, seated);
+
+    // 工作台的手动平移不应阻止卡片跟随站姿，反之亦然。
+    assert!(core.host3d_viewport_pan("anime_pose:studio", 0.1, 0.0));
+    let pan = core.anime_pose_studio_target_x;
+    core.anime_pose_card_next_pose(id);
+    assert_eq!(core.anime_pose_studio_target_x, pan);
+    assert_eq!(core.anime_pose_studio_target_y, seated);
+    assert_eq!(core.anime_pose_scenes[id].target_y, standing);
+    core.anime_pose_set_camera_preset(AnimePoseCameraPreset::FrontFull);
+    assert!(core.host3d_viewport_orbit("anime_pose:card:test-card", 15.0, 0.0));
+    core.anime_pose_set_pose("w_sit_002");
+    assert_eq!(core.anime_pose_studio_target_y, seated);
+    assert_eq!(core.anime_pose_scenes[id].yaw_deg, -15.0);
+    assert_eq!(core.anime_pose_scenes[id].target_y, standing);
+    core.anime_pose_card_reset_camera(id);
+    assert_eq!(core.anime_pose_scenes[id].target_y, seated);
+    assert_eq!(core.anime_pose_scenes[id].yaw_deg, 0.0);
+    drop(core);
     let _ = fs::remove_dir_all(&dir);
 }
 

@@ -101,7 +101,7 @@ use crate::{
     anime_pose_host::{
         ANIME_POSE_PLUGIN_ID, ANIME_POSE_STUDIO_VIEWPORT_ID, AnimePoseCardScene, AnimePoseHost,
         format_sun_time_label, render_params_for_card, render_params_from_state_with_pose,
-        round_deg_1dp, round_slider_2dp, to_creative_camera_preset, to_creative_hand_pose,
+        round_deg_1dp, round_slider_2dp, to_creative_hand_pose,
     },
     bedrock_host::{BedrockHost, default_bedrock_bake_state, resolve_bake_dimensions},
     clock::MonotonicInstant,
@@ -3795,6 +3795,8 @@ impl CoreState {
         let anime_pose_host = AnimePoseHost::new(&user_data_dir);
         let mut anime_pose_state =
             crate::anime_pose_host::default_anime_pose_state_localized(init_locale);
+        let (_, _, pose_distance, pose_target_y, _) =
+            misa_rin_creative::AnimeCameraPreset::FrontFull.default_camera();
         anime_pose_state.studio_viewport_url = mem_images::blank_placeholder();
         anime_pose_host.sync_pose_and_selection_to_state(&mut anime_pose_state, init_locale);
 
@@ -4285,9 +4287,9 @@ impl CoreState {
             next_card_seq: 1,
             bedrock_scenes: HashMap::new(),
             anime_pose_scenes: HashMap::new(),
-            anime_pose_studio_base_distance: 2.52,
+            anime_pose_studio_base_distance: pose_distance as f64,
             anime_pose_studio_target_x: 0.0,
-            anime_pose_studio_target_y: 0.86,
+            anime_pose_studio_target_y: pose_target_y as f64,
             anime_pose_studio_target_z: 0.0,
             anime_pose_studio_pan_drag_uv: None,
             anime_pose_studio_viewport_w: 560,
@@ -22305,6 +22307,48 @@ impl CoreState {
         }
     }
 
+    fn anime_pose_studio_scene(&self) -> AnimePoseCardScene {
+        let st = &self.anime_pose_state;
+        AnimePoseCardScene {
+            pose_id: st.pose_id.clone(),
+            custom_pose: Some(self.anime_pose_host.current_pose.clone()),
+            camera_preset: st.camera_preset.clone(),
+            yaw_deg: st.yaw_deg,
+            pitch_deg: st.pitch_deg,
+            roll_deg: st.roll_deg,
+            zoom: st.zoom,
+            base_distance: self.anime_pose_studio_base_distance,
+            target_x: self.anime_pose_studio_target_x,
+            target_y: self.anime_pose_studio_target_y,
+            target_z: self.anime_pose_studio_target_z,
+            fov_deg: st.fov_deg,
+            ..Default::default()
+        }
+    }
+
+    fn apply_anime_pose_studio_camera(&mut self, scene: &AnimePoseCardScene) {
+        self.anime_pose_state.camera_preset = scene.camera_preset.clone();
+        self.anime_pose_state.yaw_deg = scene.yaw_deg;
+        self.anime_pose_state.pitch_deg = scene.pitch_deg;
+        self.anime_pose_state.roll_deg = scene.roll_deg;
+        self.anime_pose_state.zoom = scene.zoom;
+        self.anime_pose_state.fov_deg = scene.fov_deg;
+        self.anime_pose_studio_base_distance = scene.base_distance;
+        self.anime_pose_studio_target_x = scene.target_x;
+        self.anime_pose_studio_target_y = scene.target_y;
+        self.anime_pose_studio_target_z = scene.target_z;
+    }
+
+    fn reframe_default_anime_pose_cameras(&mut self) {
+        let mut studio = self.anime_pose_studio_scene();
+        studio.reframe_if_default();
+        self.apply_anime_pose_studio_camera(&studio);
+        let active = &self.anime_pose_state.active_card_id;
+        if let Some(scene) = self.anime_pose_scenes.get_mut(active) {
+            scene.reframe_if_default();
+        }
+    }
+
     pub fn open_anime_pose_floating_card(&mut self) -> Result<String, String> {
         self.prepare_anime_pose_for_open();
         if !self.anime_pose_host.is_loaded() {
@@ -22323,20 +22367,8 @@ impl CoreState {
         let z = self.next_card_z_order;
         self.next_card_z_order += 1;
 
-        let mut scene = AnimePoseCardScene::default();
+        let mut scene = self.anime_pose_studio_scene();
         scene.card_id = card_id.clone();
-        scene.pose_id = self.anime_pose_state.pose_id.clone();
-        scene.custom_pose = Some(self.anime_pose_host.current_pose.clone());
-        scene.camera_preset = self.anime_pose_state.camera_preset.clone();
-        scene.yaw_deg = self.anime_pose_state.yaw_deg;
-        scene.pitch_deg = self.anime_pose_state.pitch_deg;
-        scene.roll_deg = self.anime_pose_state.roll_deg;
-        scene.zoom = self.anime_pose_state.zoom;
-        scene.base_distance = self.anime_pose_studio_base_distance;
-        scene.target_x = self.anime_pose_studio_target_x;
-        scene.target_y = self.anime_pose_studio_target_y;
-        scene.target_z = self.anime_pose_studio_target_z;
-        scene.fov_deg = self.anime_pose_state.fov_deg;
         self.anime_pose_scenes.insert(card_id.clone(), scene);
 
         let locale = self.effective_locale_tag();
@@ -22416,6 +22448,7 @@ impl CoreState {
                 let locale = self.effective_locale_tag().to_string();
                 self.anime_pose_state.active_card_id = cid.to_string();
                 self.anime_pose_state.pose_id = scene.pose_id.clone();
+                self.apply_anime_pose_studio_camera(&scene);
                 if let Some(custom) = scene.custom_pose {
                     self.anime_pose_host.current_pose = custom;
                 } else {
@@ -22426,16 +22459,6 @@ impl CoreState {
                     self.anime_pose_state.pose_label =
                         crate::anime_pose_host::anime_pose_label_localized(&scene.pose_id, &locale);
                 }
-                self.anime_pose_state.camera_preset = scene.camera_preset;
-                self.anime_pose_state.yaw_deg = scene.yaw_deg;
-                self.anime_pose_state.pitch_deg = scene.pitch_deg;
-                self.anime_pose_state.roll_deg = scene.roll_deg;
-                self.anime_pose_state.zoom = scene.zoom;
-                self.anime_pose_state.fov_deg = scene.fov_deg;
-                self.anime_pose_studio_base_distance = scene.base_distance;
-                self.anime_pose_studio_target_x = scene.target_x;
-                self.anime_pose_studio_target_y = scene.target_y;
-                self.anime_pose_studio_target_z = scene.target_z;
                 self.anime_pose_studio_pan_drag_uv = None;
                 self.anime_pose_host
                     .sync_pose_and_selection_to_state(&mut self.anime_pose_state, &locale);
@@ -22465,6 +22488,7 @@ impl CoreState {
         self.anime_pose_host
             .sync_pose_and_selection_to_state(&mut self.anime_pose_state, &locale);
         self.sync_active_anime_pose_card_pose();
+        self.reframe_default_anime_pose_cameras();
         self.render_anime_pose_studio_and_cards();
     }
 
@@ -22646,6 +22670,7 @@ impl CoreState {
             crate::anime_pose_host::hand_state_from_preset(next_pose.default_right_hand);
         self.anime_pose_host
             .sync_pose_and_selection_to_state(&mut self.anime_pose_state, &locale);
+        self.reframe_default_anime_pose_cameras();
         self.render_anime_pose_card_now(card_id);
         if self.active_dialog == DialogKind::AnimePoseStudio {
             self.render_anime_pose_studio_now();
@@ -22653,22 +22678,8 @@ impl CoreState {
     }
 
     pub fn anime_pose_card_reset_camera(&mut self, card_id: &str) {
-        let preset = self
-            .anime_pose_scenes
-            .get(card_id)
-            .map(|s| s.camera_preset.clone())
-            .unwrap_or(AnimePoseCameraPreset::FrontFull);
-        let (yaw, pitch, dist, ty, fov) = to_creative_camera_preset(&preset).default_camera();
         if let Some(scene) = self.anime_pose_scenes.get_mut(card_id) {
-            scene.yaw_deg = yaw as f64;
-            scene.pitch_deg = pitch as f64;
-            scene.roll_deg = 0.0;
-            scene.zoom = 1.0;
-            scene.base_distance = dist as f64;
-            scene.target_x = 0.0;
-            scene.target_y = ty as f64;
-            scene.target_z = 0.0;
-            scene.fov_deg = fov as f64;
+            scene.reset_camera();
         }
         if let Some(card) = self.floating_cards.iter_mut().find(|c| c.id == card_id) {
             card.zoom = 1.0;
@@ -22677,31 +22688,16 @@ impl CoreState {
     }
 
     pub fn anime_pose_set_camera_preset(&mut self, preset: AnimePoseCameraPreset) {
-        let (yaw, pitch, dist, ty, fov) = to_creative_camera_preset(&preset).default_camera();
-        self.anime_pose_state.camera_preset = preset.clone();
-        self.anime_pose_state.yaw_deg = yaw as f64;
-        self.anime_pose_state.pitch_deg = pitch as f64;
-        self.anime_pose_state.roll_deg = 0.0;
-        self.anime_pose_state.zoom = 1.0;
-        self.anime_pose_state.fov_deg = fov as f64;
-        self.anime_pose_studio_base_distance = dist as f64;
-        self.anime_pose_studio_target_x = 0.0;
-        self.anime_pose_studio_target_y = ty as f64;
-        self.anime_pose_studio_target_z = 0.0;
+        let mut studio = self.anime_pose_studio_scene();
+        studio.camera_preset = preset.clone();
+        studio.reset_camera();
+        self.apply_anime_pose_studio_camera(&studio);
         self.anime_pose_studio_pan_drag_uv = None;
 
         let active_cid = self.anime_pose_state.active_card_id.clone();
         if let Some(scene) = self.anime_pose_scenes.get_mut(&active_cid) {
             scene.camera_preset = preset;
-            scene.yaw_deg = yaw as f64;
-            scene.pitch_deg = pitch as f64;
-            scene.roll_deg = 0.0;
-            scene.zoom = 1.0;
-            scene.base_distance = dist as f64;
-            scene.target_x = 0.0;
-            scene.target_y = ty as f64;
-            scene.target_z = 0.0;
-            scene.fov_deg = fov as f64;
+            scene.reset_camera();
             if let Some(card) = self.floating_cards.iter_mut().find(|c| c.id == active_cid) {
                 card.zoom = 1.0;
             }
@@ -23186,6 +23182,7 @@ impl CoreState {
         self.anime_pose_host
             .sync_pose_and_selection_to_state(&mut self.anime_pose_state, &locale);
         self.sync_active_anime_pose_card_pose();
+        self.reframe_default_anime_pose_cameras();
         self.render_anime_pose_studio_and_cards();
     }
 
@@ -23199,6 +23196,7 @@ impl CoreState {
         self.anime_pose_host
             .sync_pose_and_selection_to_state(&mut self.anime_pose_state, &locale);
         self.sync_active_anime_pose_card_pose();
+        self.reframe_default_anime_pose_cameras();
         self.render_anime_pose_studio_and_cards();
     }
 
@@ -23413,6 +23411,7 @@ impl CoreState {
         self.anime_pose_host
             .sync_pose_and_selection_to_state(&mut self.anime_pose_state, &locale);
         self.sync_active_anime_pose_card_pose();
+        self.reframe_default_anime_pose_cameras();
         self.render_anime_pose_studio_and_cards();
         Ok(())
     }

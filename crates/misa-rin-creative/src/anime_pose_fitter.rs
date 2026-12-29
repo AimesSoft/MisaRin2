@@ -2564,8 +2564,26 @@ mod tests {
         }
     }
 
+    // 拟合测试直接设置关节，避免预设库调整后测试样本回退到默认站姿。
+    fn bent_elbows() -> AnimeCustomPose {
+        let mut pose = AnimeCustomPose::from_builtin("stand_natural");
+        pose.set_bone("upperArmL", [6.0, -54.0, 46.0]);
+        pose.set_bone("lowerArmL", [-82.0, -24.0, 0.0]);
+        pose.set_bone("upperArmR", [5.0, 54.0, -44.0]);
+        pose.set_bone("lowerArmR", [-80.0, 24.0, 0.0]);
+        pose
+    }
+
+    fn left_arm_forward() -> AnimeCustomPose {
+        let mut pose = AnimeCustomPose::from_builtin("stand_natural");
+        pose.set_bone("shoulderL", [0.0, -12.0, 8.0]);
+        pose.set_bone("upperArmL", [-74.0, -12.0, 14.0]);
+        pose.set_bone("lowerArmL", [-16.0, -18.0, 0.0]);
+        pose
+    }
+
     #[test]
-    fn synthetic_standing_and_raised_arms_and_hands_on_hips_fit_accurately() {
+    fn synthetic_standing_and_raised_arms_and_bent_elbows_fit_accurately() {
         let asset = build_synthetic_humanoid_asset();
 
         // 1. 自然站姿（同时测试 1.22x 比例缩放下的尺度无关性）
@@ -2597,8 +2615,10 @@ mod tests {
             "fitted stand pose must be auto-grounded"
         );
 
-        // 2. 双手高举（stretch_back）
-        let raised_gt = AnimeCustomPose::from_builtin("stretch_back");
+        // 2. 双手高举
+        let mut raised_gt = AnimeCustomPose::default();
+        raised_gt.set_bone("upperArmL", [-138.0, -16.0, 26.0]);
+        raised_gt.set_bone("upperArmR", [-138.0, 16.0, -26.0]);
         let raised_det = synthesize_detected_pose(&asset, &raised_gt, 0.0, 0.0, 1.15);
         let raised_fit = fit_detected_body_pose_to_anime_rig(&raised_det, None, &asset, true, None);
         assert_all_bones_legal(&raised_fit.pose);
@@ -2616,8 +2636,8 @@ mod tests {
             sh_r
         );
 
-        // 3. 叉腰弯肘（hands_on_hips）
-        let hips_gt = AnimeCustomPose::from_builtin("hands_on_hips");
+        // 3. 双侧弯肘
+        let hips_gt = bent_elbows();
         let hips_det = synthesize_detected_pose(&asset, &hips_gt, 0.0, 4.0, 1.18);
         let hips_fit = fit_detected_body_pose_to_anime_rig(&hips_det, None, &asset, true, None);
         assert_all_bones_legal(&hips_fit.pose);
@@ -2625,7 +2645,7 @@ mod tests {
         let el_r = hips_fit.pose.get_bone("lowerArmR")[0];
         assert!(
             el_l < -55.0 && el_r < -55.0,
-            "hands_on_hips elbows should bend strongly: L={el_l}, R={el_r}"
+            "both elbows should bend strongly: L={el_l}, R={el_r}"
         );
     }
 
@@ -2777,7 +2797,7 @@ mod tests {
     }
 
     #[test]
-    fn e2e_real_model_render_hands_on_hips_roundtrip_recovers_bent_elbows() {
+    fn e2e_real_model_render_roundtrip_recovers_bent_elbows_and_forward_reach() {
         if !Path::new(FULL_POSE_TASK_PATH).is_file() {
             return;
         }
@@ -2791,14 +2811,14 @@ mod tests {
             AnimePosePhotoEngine::from_task_bytes(&task_bytes).expect("init AnimePosePhotoEngine");
 
         let mut render_params = AnimePoseRenderParams::default();
-        render_params.pose_id = "hands_on_hips".to_string();
+        render_params.custom_pose = Some(bent_elbows());
         render_params.transparent_bg = false;
         let (w, h) = (512u32, 640u32);
         let rgba = render_anime_pose_rgba(&asset, &render_params, w, h);
 
         let fitted = engine
             .detect_and_fit_rgba(&rgba, w, h, &asset, true, None)
-            .expect("detect_and_fit_rgba should detect and fit hands_on_hips render");
+            .expect("detect and fit bent elbows");
         assert_all_bones_legal(&fitted.pose);
         assert!(fitted.score > 0.90, "low pose score: {}", fitted.score);
 
@@ -2808,13 +2828,13 @@ mod tests {
         let ua_r_abduct = fitted.pose.get_bone("upperArmR")[2];
         assert!(
             el_l < -45.0 && el_r < -45.0,
-            "e2e hands_on_hips must recover both bent elbows: lowerArmL={:?}, lowerArmR={:?}",
+            "must recover both bent elbows: lowerArmL={:?}, lowerArmR={:?}",
             fitted.pose.get_bone("lowerArmL"),
             fitted.pose.get_bone("lowerArmR")
         );
         assert!(
             ua_l_abduct > 20.0 && ua_r_abduct < -20.0,
-            "e2e hands_on_hips must flare both upper arms outward: upperArmL={:?}, upperArmR={:?}",
+            "must flare both upper arms outward: upperArmL={:?}, upperArmR={:?}",
             fitted.pose.get_bone("upperArmL"),
             fitted.pose.get_bone("upperArmR")
         );
@@ -2826,18 +2846,18 @@ mod tests {
             asset.lowest_foot_world_y(&wm)
         );
 
-        // 额外真机闭环验证：`reach_camera`（左臂前伸向镜头，右臂自然下垂微曲）
+        // 左臂前伸向镜头，右臂自然下垂微曲。
         let mut reach_params = AnimePoseRenderParams::default();
-        reach_params.pose_id = "reach_camera".to_string();
+        reach_params.custom_pose = Some(left_arm_forward());
         reach_params.transparent_bg = false;
         let reach_rgba = render_anime_pose_rgba(&asset, &reach_params, w, h);
         let reach_fit = engine
             .detect_and_fit_rgba(&reach_rgba, w, h, &asset, true, None)
-            .expect("detect_and_fit_rgba should detect and fit reach_camera render");
+            .expect("detect and fit forward reach");
         assert_all_bones_legal(&reach_fit.pose);
         assert!(
             reach_fit.score > 0.85,
-            "low reach_camera pose score: {}",
+            "low forward reach score: {}",
             reach_fit.score
         );
         let wm_reach = asset.evaluate_world_matrices(&reach_fit.pose);
@@ -2847,14 +2867,14 @@ mod tests {
         // 左手明显抬高且伸向镜头前方（y 高于右手，z 明显大于肩部与右手）
         assert!(
             hand_l.y > hand_r.y + 0.12 && hand_l.z > sh_l.z + 0.15 && hand_l.z > hand_r.z + 0.12,
-            "e2e reach_camera must lift & extend left hand forward: handL={:?}, handR={:?}, shL={:?}",
+            "must lift & extend left hand forward: handL={:?}, handR={:?}, shL={:?}",
             hand_l,
             hand_r,
             sh_l
         );
         assert!(
             asset.lowest_foot_world_y(&wm_reach).abs() < 0.02,
-            "e2e reach_camera should be grounded"
+            "forward reach should be grounded"
         );
     }
 
@@ -2985,11 +3005,11 @@ mod tests {
             .save(out_dir.join("gizmo_and_ik_showcase.png"))
             .expect("save gizmo_and_ik_showcase.png");
 
-        // 2. 参考图 AI 自动识姿 + 视口半透明叠影 + 纯净烘焙输出（2行×3列：hands_on_hips 与 reach_camera）
+        // 2. 参考图 AI 自动识姿 + 视口半透明叠影 + 纯净烘焙输出（双侧弯肘与左臂前伸）
         let mut sheet2 = vec![24u8; (pw * 3 * ph * 2 * 4) as usize];
-        for (row, pose_id) in ["hands_on_hips", "reach_camera"].iter().enumerate() {
+        for (row, pose) in [bent_elbows(), left_arm_forward()].into_iter().enumerate() {
             let mut ref_p = AnimePoseRenderParams::default();
-            ref_p.pose_id = (*pose_id).to_string();
+            ref_p.custom_pose = Some(pose);
             let ref_rgba = render_anime_pose_rgba(&asset, &ref_p, pw, ph);
             let fit = engine
                 .detect_and_fit_rgba(&ref_rgba, pw, ph, &asset, true, None)

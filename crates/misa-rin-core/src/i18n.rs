@@ -724,68 +724,40 @@ pub fn anime_pose_name(pose_id: &str, locale_tag: &str) -> Option<&'static str> 
             "自然立ち",
             "자연스러운 서기",
         ),
-        "hands_on_hips" => loc.pick(
-            "叉腰立绘",
-            "叉腰立繪",
-            "Hands on Hips",
-            "腰に手",
-            "허리에 손",
-        ),
-        "look_back" => loc.pick(
-            "回眸侧看",
-            "回眸側看",
-            "Look Back",
-            "振り返り",
-            "뒤돌아보기",
-        ),
-        "reach_camera" => loc.pick(
-            "向镜头伸手",
-            "向鏡頭伸手",
-            "Reach Camera",
-            "カメラへ手を伸ばす",
-            "카메라로 손 뻗기",
-        ),
-        "sit_cute" => loc.pick(
-            "坐姿托腮",
-            "坐姿托腮",
-            "Cute Sit",
-            "頬杖座り",
-            "턱 괴고 앉기",
-        ),
-        "jump_dynamic" => loc.pick(
-            "轻盈跳跃",
-            "輕盈跳躍",
-            "Dynamic Jump",
-            "軽やかジャンプ",
-            "가벼운 점프",
-        ),
-        "lean_forward" => loc.pick(
-            "俯身贴近",
-            "俯身貼近",
-            "Lean Forward",
-            "前傾ポーズ",
-            "앞으로 숙이기",
-        ),
-        "bend_over" => loc.pick(
-            "俯身前倾",
-            "俯身前傾",
-            "Deep Bend",
-            "深い前屈",
-            "깊게 숙이기",
-        ),
-        "stretch_back" => loc.pick(
-            "后仰伸懒腰",
-            "後仰伸懶腰",
-            "Back Stretch",
-            "背伸び",
-            "기지개 펴기",
-        ),
         "t_pose" => loc.pick(
             "标准 A-Pose",
             "標準 A-Pose",
             "Standard A-Pose",
             "標準 Aポーズ",
             "표준 A-포즈",
+        ),
+        "balance_001" => loc.pick(
+            "001 展臂后点地",
+            "001 展臂後點地",
+            "001 Arms Out, Toe Back",
+            "001 両腕を広げて後ろにつま先をつく",
+            "001 팔 벌리고 뒤로 발끝 짚기",
+        ),
+        "w_sit_002" => loc.pick(
+            "002 鸭子坐",
+            "002 鴨子坐",
+            "002 W-Sit",
+            "002 ぺたん座り",
+            "002 W자 앉기",
+        ),
+        "feet_together_003" => loc.pick(
+            "003 正面并脚",
+            "003 正面併腳",
+            "003 Feet Together",
+            "003 正面で足をそろえて立つ",
+            "003 정면으로 두 발 모아 서기",
+        ),
+        "hands_on_hips_004" => loc.pick(
+            "004 双手叉腰",
+            "004 雙手叉腰",
+            "004 Hands on Hips",
+            "004 両手を腰に当てる",
+            "004 양손을 허리에 얹기",
         ),
         _ => return None,
     };
@@ -1234,7 +1206,9 @@ mod tests {
             assert!(!text_layer_default_name(tag).is_empty());
             assert!(!new_brush_default_name(tag).is_empty());
             assert!(!format_sun_time_localized(10.5, tag).is_empty());
-            assert!(anime_pose_name("stand_natural", tag).is_some());
+            for pose in misa_rin_creative::BUILTIN_ANIME_POSES {
+                assert!(anime_pose_name(pose.id, tag).is_some());
+            }
             assert!(
                 bedrock_builtin_animation_name("animation.dfsteve_armor.default_pose", tag)
                     .is_some()

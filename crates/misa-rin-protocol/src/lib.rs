@@ -6064,7 +6064,7 @@ pub mod misarin {
             &mut self,
             card_id: String,
         ) -> Result<(), CommandError>;
-        /// Switch active built-in fixed pose (`stand_natural`, `hands_on_hips`, `look_back`, etc.).
+        /// Switch to a built-in pose by ID from `AnimePoseState::poses`.
         fn host3d_anime_pose_set_pose(&mut self, pose_id: String) -> Result<(), CommandError>;
         /// Apply a built-in hand gesture preset to `"left"`, `"right"`, or `"both"` hands.
         #[idempotent]

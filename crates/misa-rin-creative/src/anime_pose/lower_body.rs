@@ -1,7 +1,65 @@
-//! 为没有原生下身体型键的人偶在加载时补齐双向形态键。
+//! 加载时平滑脚踝蒙皮，并为没有原生下身体型键的人偶补齐双向形态键。
 //! 预览、烘焙和 3D 图层共用同一套绑定空间位移，在骨骼蒙皮前应用。
 use super::{AnimeBodyMorphSpec, AnimePrimitive, MorphTargetData, SkeletonNode, smoothstep};
 use glam::Vec3;
+
+/// 原始跟腱处的权重过渡太短，脚背下压时相邻三角面会发生翻折。
+/// 按小腿长度归一化过渡带，向脚背逐渐收窄，保留前脚掌和脚底的绑定。
+pub(super) fn smooth_ankle_weights(
+    primitives: &mut [AnimePrimitive],
+    nodes: &[SkeletonNode],
+    skin_joints: &[usize],
+) {
+    let joint = |name: &str| {
+        skin_joints.iter().enumerate().find_map(|(i, &index)| {
+            let node = nodes.get(index)?;
+            (node.name == name).then_some((i as u16, node.neutral_world_pos))
+        })
+    };
+    for (shin_name, foot_name) in [("lowerLegL", "footL"), ("lowerLegR", "footR")] {
+        let (Some((shin, knee)), Some((foot, ankle))) = (joint(shin_name), joint(foot_name)) else {
+            continue;
+        };
+        let height = knee.y - ankle.y;
+        if height <= 1e-5 {
+            continue;
+        }
+        for prim in primitives.iter_mut().filter(|p| !p.is_head) {
+            // 跳过只绑定在单个骨骼上的独立网格。
+            if !prim.joints.iter().zip(&prim.weights).any(|(js, ws)| {
+                let has = |id| js.iter().zip(ws).any(|(&j, &w)| j == id && w > 0.0);
+                has(shin) && has(foot)
+            }) {
+                continue;
+            }
+            for ((&p, js), ws) in prim
+                .positions
+                .iter()
+                .zip(&mut prim.joints)
+                .zip(&mut prim.weights)
+            {
+                let d = (p - ankle) / height;
+                if d.x.abs() > 0.15
+                    || !(-0.15..=0.18).contains(&d.y)
+                    || !(-0.20..0.28).contains(&d.z)
+                {
+                    continue;
+                }
+                if !ws.iter().any(|&w| w > 0.0)
+                    || js
+                        .iter()
+                        .zip(ws.iter())
+                        .any(|(&j, &w)| w > 0.0 && j != shin && j != foot)
+                {
+                    continue;
+                }
+                let t = smoothstep(-0.15, 0.18, d.y) * (1.0 - smoothstep(0.11, 0.28, d.z));
+                *js = [shin, foot, 0, 0];
+                *ws = [t, 1.0 - t, 0.0, 0.0];
+            }
+        }
+    }
+}
 
 /// 绑定空间中以骨盆为原点。沿大腿向下逐渐减弱，避免最窄档时大腿外侧宽于髋部。
 /// 内侧按左右髋关节间距衰减，保持腿间隙，向上在腰线前归零。

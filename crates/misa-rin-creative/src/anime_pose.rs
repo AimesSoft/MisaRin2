@@ -134,7 +134,7 @@ impl AnimeCameraPreset {
     /// 返回 (yaw_deg, pitch_deg, distance, target_y, fov_deg)
     pub fn default_camera(self) -> (f32, f32, f32, f32, f32) {
         match self {
-            Self::FrontFull => (0.0, 4.0, 2.52, 0.86, 34.0),
+            Self::FrontFull => (0.0, -2.0, 2.96, 0.79, 34.0),
             Self::FaceFront => (0.0, 0.0, 0.78, 1.43, 32.0),
             Self::Face34 => (36.0, -4.0, 0.80, 1.43, 32.0),
             Self::FaceProfile => (88.0, -1.0, 0.82, 1.43, 32.0),
@@ -309,238 +309,7 @@ pub const BUILTIN_ANIME_POSES: &[AnimeBuiltinPose] = &[
         ],
     },
     AnimeBuiltinPose {
-        id: "hands_on_hips",
-        label_zh: "叉腰立绘",
-        label_en: "Hands on Hips",
-        default_left_hand: "cute_paw",
-        default_right_hand: "cute_paw",
-        hips_offset: [0.0, 0.0, 0.0],
-        rotations: &[
-            ("hips", [0.0, 10.0, -4.0]),
-            ("spine", [-3.0, -6.0, 3.0]),
-            ("chest", [-3.0, -5.0, 2.5]),
-            ("neck", [3.0, -3.0, -2.0]),
-            ("head", [2.0, -6.0, -5.0]),
-            ("shoulderL", [0.0, -4.0, 5.0]),
-            ("upperArmL", [6.0, -54.0, 46.0]),
-            ("lowerArmL", [-82.0, -24.0, 0.0]),
-            ("handL", [30.0, -8.0, -24.0]),
-            ("shoulderR", [0.0, 4.0, -5.0]),
-            ("upperArmR", [5.0, 54.0, -44.0]),
-            ("lowerArmR", [-80.0, 24.0, 0.0]),
-            ("handR", [30.0, 8.0, 24.0]),
-            ("upperLegL", [-5.0, 10.0, 6.5]),
-            ("lowerLegL", [6.0, 0.0, 0.0]),
-            ("footL", [-2.0, 5.0, -5.0]),
-            ("upperLegR", [4.0, -7.0, -2.5]),
-            ("lowerLegR", [10.0, 0.0, 0.0]),
-            ("footR", [-12.0, -5.0, 2.0]),
-        ],
-    },
-    AnimeBuiltinPose {
-        id: "look_back",
-        label_zh: "回眸侧看",
-        label_en: "Look Back",
-        default_left_hand: "relax",
-        default_right_hand: "relax",
-        hips_offset: [0.0, 0.0, 0.0],
-        rotations: &[
-            ("hips", [0.0, -132.0, 3.0]),
-            ("spine", [3.0, 22.0, -3.0]),
-            ("chest", [3.0, 30.0, -3.0]),
-            ("neck", [-2.0, 24.0, 3.0]),
-            ("head", [-4.0, 38.0, 5.0]),
-            ("shoulderL", [0.0, 6.0, -1.0]),
-            ("upperArmL", [12.0, 8.0, 15.0]),
-            ("lowerArmL", [-24.0, -10.0, 0.0]),
-            ("handL", [6.0, 0.0, -6.0]),
-            ("shoulderR", [0.0, -8.0, 2.0]),
-            ("upperArmR", [-16.0, 18.0, -18.0]),
-            ("lowerArmR", [-38.0, 20.0, 0.0]),
-            ("handR", [-8.0, 0.0, 8.0]),
-            ("upperLegL", [-5.0, 8.0, 4.0]),
-            ("lowerLegL", [10.0, 0.0, 0.0]),
-            ("footL", [-4.0, 0.0, 0.0]),
-            ("upperLegR", [6.0, -6.0, -3.0]),
-            ("lowerLegR", [8.0, 0.0, 0.0]),
-            ("footR", [-12.0, 0.0, 0.0]),
-        ],
-    },
-    AnimeBuiltinPose {
-        id: "reach_camera",
-        label_zh: "向镜头伸手",
-        label_en: "Reach Camera",
-        default_left_hand: "open",
-        default_right_hand: "relax",
-        hips_offset: [0.0, -0.02, 0.0],
-        rotations: &[
-            ("hips", [4.0, -16.0, 3.0]),
-            ("spine", [5.0, 10.0, -2.5]),
-            ("chest", [5.0, 12.0, -3.0]),
-            ("neck", [-4.0, 6.0, 2.0]),
-            ("head", [-5.0, 10.0, 5.0]),
-            ("shoulderL", [0.0, -12.0, 8.0]),
-            ("upperArmL", [-74.0, -12.0, 14.0]),
-            ("lowerArmL", [-16.0, -18.0, 0.0]),
-            ("handL", [18.0, 0.0, 4.0]),
-            ("shoulderR", [0.0, 6.0, -2.0]),
-            ("upperArmR", [18.0, -10.0, -20.0]),
-            ("lowerArmR", [-38.0, 14.0, 0.0]),
-            ("handR", [8.0, 0.0, 8.0]),
-            ("upperLegL", [-10.0, 8.0, 5.0]),
-            ("lowerLegL", [18.0, 0.0, 0.0]),
-            ("footL", [-8.0, 0.0, -4.0]),
-            ("upperLegR", [12.0, -8.0, -3.5]),
-            ("lowerLegR", [14.0, 0.0, 0.0]),
-            ("footR", [-16.0, 0.0, 3.0]),
-        ],
-    },
-    AnimeBuiltinPose {
-        id: "sit_cute",
-        label_zh: "坐姿托腮",
-        label_en: "Cute Sit",
-        default_left_hand: "relax",
-        default_right_hand: "relax",
-        hips_offset: [0.0, -0.34, 0.0],
-        rotations: &[
-            ("hips", [-6.0, -10.0, 0.0]),
-            ("spine", [8.0, 5.0, -2.5]),
-            ("chest", [6.0, 7.0, -2.0]),
-            ("neck", [-3.0, 4.0, 3.0]),
-            ("head", [-6.0, 8.0, 8.0]),
-            ("shoulderL", [0.0, -8.0, 8.0]),
-            ("upperArmL", [-46.0, -22.0, 22.0]),
-            ("lowerArmL", [-106.0, 16.0, 0.0]),
-            ("handL", [14.0, 0.0, -10.0]),
-            ("shoulderR", [0.0, 4.0, -2.0]),
-            ("upperArmR", [10.0, -10.0, -18.0]),
-            ("lowerArmR", [-24.0, 22.0, 0.0]),
-            ("handR", [30.0, 0.0, 8.0]),
-            ("upperLegL", [-82.0, 10.0, 6.0]),
-            ("lowerLegL", [92.0, 0.0, 0.0]),
-            ("footL", [16.0, 0.0, -4.0]),
-            ("upperLegR", [-78.0, -8.0, -3.5]),
-            ("lowerLegR", [84.0, 0.0, 0.0]),
-            ("footR", [20.0, 0.0, 3.0]),
-        ],
-    },
-    AnimeBuiltinPose {
-        id: "jump_dynamic",
-        label_zh: "轻盈跳跃",
-        label_en: "Dynamic Jump",
-        default_left_hand: "peace",
-        default_right_hand: "open",
-        hips_offset: [0.0, 0.06, 0.0],
-        rotations: &[
-            ("hips", [-8.0, 16.0, -6.0]),
-            ("spine", [-5.0, -8.0, 5.0]),
-            ("chest", [-6.0, -12.0, 5.0]),
-            ("neck", [5.0, -5.0, -3.0]),
-            ("head", [6.0, -10.0, -7.0]),
-            ("shoulderL", [0.0, -4.0, 22.0]),
-            ("upperArmL", [-96.0, 14.0, 44.0]),
-            ("lowerArmL", [-38.0, 12.0, 0.0]),
-            ("handL", [10.0, 0.0, -8.0]),
-            ("shoulderR", [0.0, 6.0, -4.0]),
-            ("upperArmR", [18.0, 18.0, -38.0]),
-            ("lowerArmR", [-44.0, 16.0, 0.0]),
-            ("handR", [8.0, 0.0, 10.0]),
-            ("upperLegL", [-52.0, 10.0, 10.0]),
-            ("lowerLegL", [86.0, 0.0, 0.0]),
-            ("footL", [32.0, 0.0, 0.0]),
-            ("upperLegR", [20.0, -8.0, -6.0]),
-            ("lowerLegR", [62.0, 0.0, 0.0]),
-            ("footR", [38.0, 0.0, 0.0]),
-        ],
-    },
-    AnimeBuiltinPose {
-        id: "lean_forward",
-        label_zh: "俯身贴近",
-        label_en: "Lean Forward",
-        default_left_hand: "relax",
-        default_right_hand: "relax",
-        hips_offset: [0.0, -0.06, 0.05],
-        rotations: &[
-            ("hips", [22.0, 6.0, -2.5]),
-            ("spine", [16.0, -4.0, 2.0]),
-            ("chest", [12.0, -4.0, 2.0]),
-            ("neck", [-20.0, 0.0, 0.0]),
-            ("head", [-22.0, -4.0, 6.0]),
-            ("shoulderL", [0.0, 8.0, -2.0]),
-            ("upperArmL", [30.0, -14.0, 20.0]),
-            ("lowerArmL", [-28.0, -12.0, 0.0]),
-            ("handL", [10.0, 0.0, -6.0]),
-            ("shoulderR", [0.0, -8.0, 2.0]),
-            ("upperArmR", [28.0, 14.0, -20.0]),
-            ("lowerArmR", [-30.0, 12.0, 0.0]),
-            ("handR", [10.0, 0.0, 6.0]),
-            ("upperLegL", [-20.0, 6.0, 4.0]),
-            ("lowerLegL", [16.0, 0.0, 0.0]),
-            ("footL", [6.0, 0.0, -3.0]),
-            ("upperLegR", [-14.0, -6.0, -3.5]),
-            ("lowerLegR", [14.0, 0.0, 0.0]),
-            ("footR", [4.0, 0.0, 3.0]),
-        ],
-    },
-    AnimeBuiltinPose {
-        id: "bend_over",
-        label_zh: "俯身前倾",
-        label_en: "Deep Bend Forward",
-        default_left_hand: "relax",
-        default_right_hand: "relax",
-        hips_offset: [0.0, -0.09, -0.04],
-        rotations: &[
-            ("hips", [30.0, 0.0, 0.0]),
-            ("spine", [18.0, 0.0, 0.0]),
-            ("chest", [14.0, 0.0, 0.0]),
-            ("neck", [-26.0, 0.0, 0.0]),
-            ("head", [-26.0, 0.0, 4.0]),
-            ("shoulderL", [0.0, 4.0, -6.0]),
-            ("upperArmL", [-24.0, -10.0, 22.0]),
-            ("lowerArmL", [-36.0, -14.0, 0.0]),
-            ("handL", [14.0, 0.0, -10.0]),
-            ("shoulderR", [0.0, -4.0, 6.0]),
-            ("upperArmR", [-24.0, 10.0, -22.0]),
-            ("lowerArmR", [-36.0, 14.0, 0.0]),
-            ("handR", [14.0, 0.0, 10.0]),
-            ("upperLegL", [-28.0, 4.0, 6.0]),
-            ("lowerLegL", [18.0, 0.0, 0.0]),
-            ("footL", [10.0, 0.0, -4.0]),
-            ("upperLegR", [-28.0, -4.0, -6.0]),
-            ("lowerLegR", [18.0, 0.0, 0.0]),
-            ("footR", [10.0, 0.0, 4.0]),
-        ],
-    },
-    AnimeBuiltinPose {
-        id: "stretch_back",
-        label_zh: "后仰伸懒腰",
-        label_en: "Back Arch Stretch",
-        default_left_hand: "open",
-        default_right_hand: "open",
-        hips_offset: [0.0, 0.0, 0.03],
-        rotations: &[
-            ("hips", [-8.0, 0.0, 0.0]),
-            ("spine", [-12.0, 0.0, 0.0]),
-            ("chest", [-14.0, 0.0, 0.0]),
-            ("neck", [12.0, 0.0, 0.0]),
-            ("head", [12.0, -4.0, 5.0]),
-            ("shoulderL", [0.0, -4.0, 14.0]),
-            ("upperArmL", [-138.0, -16.0, 26.0]),
-            ("lowerArmL", [-28.0, -16.0, 0.0]),
-            ("handL", [-10.0, 0.0, 12.0]),
-            ("shoulderR", [0.0, 4.0, -14.0]),
-            ("upperArmR", [-138.0, 16.0, -26.0]),
-            ("lowerArmR", [-28.0, 16.0, 0.0]),
-            ("handR", [-10.0, 0.0, -12.0]),
-            ("upperLegL", [8.0, 6.0, 5.0]),
-            ("lowerLegL", [4.0, 0.0, 0.0]),
-            ("footL", [-2.0, 0.0, -3.0]),
-            ("upperLegR", [6.0, -6.0, -5.0]),
-            ("lowerLegR", [4.0, 0.0, 0.0]),
-            ("footR", [-2.0, 0.0, 3.0]),
-        ],
-    },
-    AnimeBuiltinPose {
+        // 保留旧 ID，兼容已有的 A-Pose 调用。
         id: "t_pose",
         label_zh: "标准 A-Pose",
         label_en: "Standard A-Pose",
@@ -552,6 +321,119 @@ pub const BUILTIN_ANIME_POSES: &[AnimeBuiltinPose] = &[
             ("upperArmR", [0.0, 0.0, -20.0]),
             ("upperLegL", [0.0, 0.0, 2.5]),
             ("upperLegR", [0.0, 0.0, -2.5]),
+        ],
+    },
+    AnimeBuiltinPose {
+        id: "balance_001",
+        label_zh: "001 展臂后点地",
+        label_en: "001 Arms Out, Toe Back",
+        default_left_hand: "open",
+        default_right_hand: "flat",
+        // 左脚承重，右脚后伸点地。横向偏移使双手在正面全身视图中居中。
+        hips_offset: [-0.11, -0.0098, 0.0],
+        rotations: &[
+            ("hips", [4.6, -94.9, 8.9]),
+            ("spine", [-3.6, 22.0, -16.2]),
+            ("chest", [-7.7, 26.3, -7.9]),
+            ("neck", [2.9, 7.4, 0.9]),
+            ("head", [1.0, 6.3, 1.4]),
+            ("shoulderL", [-3.8, -8.0, 14.1]),
+            ("upperArmL", [30.9, 42.9, 57.4]),
+            ("lowerArmL", [-7.2, -30.4, 0.0]),
+            ("handL", [47.0, -7.0, 8.0]),
+            ("shoulderR", [6.7, 7.0, -17.4]),
+            ("upperArmR", [18.0, -69.1, -48.1]),
+            ("lowerArmR", [-10.5, 55.2, 0.0]),
+            ("handR", [7.3, 13.9, -41.0]),
+            ("upperLegL", [-11.5, 6.6, -8.9]),
+            ("lowerLegL", [4.7, 0.0, 0.0]),
+            ("footL", [2.4, 8.5, 0.7]),
+            ("upperLegR", [20.8, 1.8, -10.7]),
+            ("lowerLegR", [4.9, 0.0, 0.0]),
+            ("footR", [28.0, 5.4, -10.9]),
+        ],
+    },
+    AnimeBuiltinPose {
+        id: "w_sit_002",
+        label_zh: "002 鸭子坐",
+        label_en: "002 W-Sit",
+        default_left_hand: "hold",
+        default_right_hand: "hold",
+        // 小腿折向髋外侧，双手在膝前一前一后轻握。
+        hips_offset: [0.0, -0.728, 0.0],
+        rotations: &[
+            ("hips", [2.0, -22.0, 0.0]),
+            ("spine", [10.0, 4.0, -2.0]),
+            ("chest", [-7.0, 5.0, 1.0]),
+            ("neck", [-5.0, 3.0, 1.0]),
+            ("head", [-7.0, 1.0, 0.0]),
+            ("shoulderL", [-1.2, -23.9, 0.6]),
+            ("upperArmL", [-39.6, -34.8, 9.3]),
+            ("lowerArmL", [-5.5, -26.5, 0.0]),
+            ("handL", [-22.1, -1.9, -20.7]),
+            ("shoulderR", [-1.1, 11.0, -7.0]),
+            ("upperArmR", [-32.9, 27.5, -1.8]),
+            ("lowerArmR", [-11.1, 11.6, 0.0]),
+            ("handR", [14.3, -1.0, 38.9]),
+            ("upperLegL", [-87.0, -79.0, 22.0]),
+            ("lowerLegL", [145.0, 0.0, 0.0]),
+            ("footL", [23.0, 7.7, -3.0]),
+            ("upperLegR", [-87.0, 79.0, -22.0]),
+            ("lowerLegR", [145.0, 0.0, 0.0]),
+            ("footR", [23.0, -7.7, 3.0]),
+        ],
+    },
+    AnimeBuiltinPose {
+        id: "feet_together_003",
+        label_zh: "003 正面并脚",
+        label_en: "003 Feet Together",
+        default_left_hand: "flat",
+        default_right_hand: "flat",
+        // 双腿向中线收拢，脚踝反向补偿，保持两侧脚底水平。
+        hips_offset: [0.0, -0.002, 0.0],
+        rotations: &[
+            ("upperArmL", [1.0, -12.0, 13.5]),
+            ("lowerArmL", [-6.0, -20.0, 0.0]),
+            ("handL", [2.0, 0.0, 10.0]),
+            ("upperArmR", [1.0, 12.0, -13.5]),
+            ("lowerArmR", [-6.0, 20.0, 0.0]),
+            ("handR", [2.0, 0.0, -10.0]),
+            ("upperLegL", [-2.0, 0.0, -2.6]),
+            ("lowerLegL", [4.0, 0.0, 0.0]),
+            ("footL", [-2.0, -2.1, 2.6]),
+            ("upperLegR", [-2.0, 0.0, 2.6]),
+            ("lowerLegR", [4.0, 0.0, 0.0]),
+            ("footR", [-2.0, 2.1, -2.6]),
+        ],
+    },
+    AnimeBuiltinPose {
+        id: "hands_on_hips_004",
+        label_zh: "004 双手叉腰",
+        label_en: "004 Hands on Hips",
+        default_left_hand: "relax",
+        default_right_hand: "relax",
+        // 重心落在右腿，左脚向外轻点，双肘随肩线错开。
+        hips_offset: [-0.056, -0.0156, 0.0],
+        rotations: &[
+            ("hips", [4.0, -8.2, -8.7]),
+            ("spine", [1.1, -3.7, 0.9]),
+            ("chest", [0.2, -8.7, 3.6]),
+            ("neck", [-1.2, -0.9, 2.0]),
+            ("head", [-1.7, 0.3, 9.7]),
+            ("shoulderL", [1.4, -3.7, 14.0]),
+            ("upperArmL", [46.2, -18.9, 14.2]),
+            ("lowerArmL", [-116.5, 18.4, 0.0]),
+            ("handL", [26.7, -10.2, 37.6]),
+            ("shoulderR", [-1.0, 2.5, -11.3]),
+            ("upperArmR", [29.9, 31.1, -35.1]),
+            ("lowerArmR", [-120.2, -22.8, 0.0]),
+            ("handR", [41.6, 4.2, -45.0]),
+            ("upperLegL", [-2.2, 11.2, 24.7]),
+            ("lowerLegL", [0.6, 0.0, 0.0]),
+            ("footL", [0.8, -11.8, -16.1]),
+            ("upperLegR", [-8.8, 8.5, 12.6]),
+            ("lowerLegR", [9.7, 0.0, 0.0]),
+            ("footR", [-4.5, 3.3, -3.1]),
         ],
     },
 ];
@@ -749,7 +631,8 @@ pub const ANIME_BONE_DOF_SPECS: [AnimeBoneDofSpec; 19] = [
         name: "upperLegL",
         label_zh: "左大腿",
         label_en: "Left Thigh",
-        min_deg: [-130.0, -55.0, -25.0],
+        // 鸭子坐时大腿需要更大的内旋，才能让小腿平放在髋外侧。左右腿的内旋方向相反。
+        min_deg: [-130.0, -80.0, -25.0],
         max_deg: [45.0, 55.0, 75.0],
         active_axes: [true, true, true],
         axis_labels_zh: ["前后摆动", "轴向旋转", "侧向抬展"],
@@ -783,7 +666,7 @@ pub const ANIME_BONE_DOF_SPECS: [AnimeBoneDofSpec; 19] = [
         label_zh: "右大腿",
         label_en: "Right Thigh",
         min_deg: [-130.0, -55.0, -75.0],
-        max_deg: [45.0, 55.0, 25.0],
+        max_deg: [45.0, 80.0, 25.0],
         active_axes: [true, true, true],
         axis_labels_zh: ["前后摆动", "轴向旋转", "侧向抬展"],
         is_limb: true,
@@ -2264,6 +2147,10 @@ impl AnimePoseAsset {
             &skin_joints,
             &mut meta.body_morph_specs,
         );
+        // 仅修正插件自带骨架的踝部过渡，保留其他 GLB 的原始绑定和体型键。
+        if doc["skins"][0]["name"].as_str() == Some("AnimeRig") {
+            lower_body::smooth_ankle_weights(&mut primitives, &nodes, &skin_joints);
+        }
         for prim in primitives.iter_mut().filter(|p| !p.is_head) {
             prim.body_surface = BodySurface::new(&prim.positions, &prim.indices, &prim.morphs);
             // 扩展键完全落在 large 覆盖区内，沿用原有法线平滑权重，旧档位的打光保持不变。
@@ -5246,6 +5133,97 @@ mod tests {
     }
 
     #[test]
+    fn basic_poses_are_distinct_and_unknown_ids_use_natural_stand() {
+        let stand = AnimeCustomPose::from_builtin("stand_natural");
+        let a_pose = AnimeCustomPose::from_builtin("t_pose");
+        assert_ne!(stand.bone_eulers, a_pose.bone_eulers);
+        assert_eq!(find_builtin_pose("unknown").id, "stand_natural");
+        assert_eq!(AnimeCustomPose::from_builtin("unknown"), stand);
+    }
+
+    #[test]
+    fn reference_poses_keep_ground_contact_and_limb_placement() {
+        let Some(asset) = fixture_asset() else {
+            return;
+        };
+        let evaluate = |id: &str| {
+            let pose = AnimeCustomPose::from_builtin(id);
+            let world = asset.evaluate_world_matrices(&pose);
+            assert!(asset.lowest_foot_world_y(&world).abs() < 0.001, "{id}");
+            world
+        };
+        let pos = |world: &[Mat4], name: &str| asset.bone_world_position(world, name).unwrap();
+        let sit = evaluate("w_sit_002");
+        let stand = evaluate("feet_together_003");
+        let akimbo = evaluate("hands_on_hips_004");
+        let hips = pos(&sit, "hips");
+        assert!(hips.y < 0.12);
+        let across = (pos(&akimbo, "shoulderL") - pos(&akimbo, "shoulderR")).normalize();
+        for (side, sign) in [("L", 1.0), ("R", -1.0)] {
+            let foot = pos(&sit, &format!("foot{side}"));
+            let knee = pos(&sit, &format!("lowerLeg{side}"));
+            assert!(knee.z > foot.z + 0.25 && knee.y < 0.08);
+            assert!((foot.x - hips.x) * sign > 0.18);
+            let hand = pos(&akimbo, &format!("hand{side}"));
+            let elbow = pos(&akimbo, &format!("lowerArm{side}"));
+            // 叉腰时躯干略有转动，按肩线判断双肘是否向外打开。
+            assert!((elbow - hand).dot(across) * sign > 0.06);
+            assert!(hand.distance(pos(&akimbo, "spine")) < 0.19);
+        }
+        let span = pos(&stand, "footL") - pos(&stand, "footR");
+        assert!((0.05..0.07).contains(&span.x) && span.y.abs() < 0.001);
+    }
+
+    #[test]
+    fn w_sit_ankles_preserve_face_orientation_when_pointing_feet() {
+        let Some(asset) = fixture_asset() else {
+            return;
+        };
+        let sit = AnimeCustomPose::from_builtin("w_sit_002");
+        // 坐姿放松脚背，避免脚跟在正视图中折回小腿。手动绷脚时也不能翻面。
+        for name in ["footL", "footR"] {
+            assert!(sit.get_bone(name)[0].abs() < 35.0);
+        }
+        let mut pointed = sit.clone();
+        pointed.set_bone("footL", [60.0, -5.6, 4.0]);
+        pointed.set_bone("footR", [60.0, 5.6, -4.0]);
+        for pose in [sit, pointed] {
+            let world = asset.evaluate_world_matrices(&pose);
+            let dqs: Vec<_> = asset
+                .skin_joints
+                .iter()
+                .zip(&asset.inverse_bind_matrices)
+                .map(|(&i, &bind)| DualQuat::from_rigid_mat4(world[i] * bind))
+                .collect();
+            let mut checked = [0; 2];
+            for prim in asset.primitives.iter().filter(|p| !p.is_head) {
+                for tri in prim.indices.as_chunks::<3>().0 {
+                    let idx = tri.map(|i| i as usize);
+                    let [a, b, c] = idx.map(|i| prim.positions[i]);
+                    if a.y.max(b.y).max(c.y) > 0.16 {
+                        continue;
+                    }
+                    let normal = (b - a).cross(c - a);
+                    if normal.length_squared() < 1e-20 {
+                        continue;
+                    }
+                    // 对比变形后的绕序和随骨骼旋转的原面法线，排除腿部整体旋转的影响。
+                    let [(p, u), (q, v), (r, w)] = idx.map(|i| {
+                        blend_dual_quats(&dqs, prim.joints[i], prim.weights[i])
+                            .transform_point_and_normal(prim.positions[i], normal)
+                    });
+                    assert!(
+                        (q - p).cross(r - p).dot(u + v + w) > 0.0,
+                        "flipped at {a:?}"
+                    );
+                    checked[usize::from(a.x > 0.0)] += 1;
+                }
+            }
+            assert!(checked.iter().all(|&n| n > 0));
+        }
+    }
+
+    #[test]
     #[ignore]
     fn render_all_poses_contact_sheet() {
         let pose_assets = plugin_repo_root().join("plugins/anime-pose-3d/assets");
@@ -5260,8 +5238,9 @@ mod tests {
 
         let cell_w = 320u32;
         let cell_h = 460u32;
-        let cols = 4u32;
-        let rows = 2u32;
+        let count = BUILTIN_ANIME_POSES.len() as u32;
+        let cols = count.min(4);
+        let rows = count.div_ceil(cols);
 
         for (tag, yaw_off) in [("front", 0.0f32), ("three_quarter", 36.0f32)] {
             let mut sheet = image::RgbaImage::new(cell_w * cols, cell_h * rows);
@@ -5272,8 +5251,9 @@ mod tests {
                 params.right_hand = find_builtin_hand_pose(pose.default_right_hand).pose;
                 params.yaw_deg = yaw_off;
                 params.pitch_deg = 2.0;
-                params.base_distance = 2.55;
-                params.target_y = 0.84;
+                params.base_distance = 2.95;
+                params.target_y = 0.8;
+                params.supersample_2x = true;
                 let rgba = render_anime_pose_rgba(&asset, &params, cell_w, cell_h);
                 let col = (idx as u32) % cols;
                 let row = (idx as u32) / cols;
@@ -5293,7 +5273,10 @@ mod tests {
             println!("Wrote {out_path}");
         }
 
-        // 近景特写验收全部 10 套手势预设（5×2 网格，用 sit_cute 左手举至胸前中轴处做高清近景特写）
+        // 手势特写以 A-Pose 左手中指根部为镜头中心。
+        let hand_pose = AnimeCustomPose::from_builtin("t_pose");
+        let world = asset.evaluate_world_matrices(&hand_pose);
+        let focus = asset.bone_world_position(&world, "middle1L").unwrap();
         let h_cols = 5u32;
         let h_rows = 2u32;
         let h_w = 280u32;
@@ -5301,13 +5284,15 @@ mod tests {
         let mut h_sheet = image::RgbaImage::new(h_w * h_cols, h_h * h_rows);
         for (idx, hp) in BUILTIN_ANIME_HAND_POSES.iter().enumerate() {
             let mut params = AnimePoseRenderParams::default();
-            params.pose_id = "sit_cute".to_string();
+            params.custom_pose = Some(hand_pose.clone());
             params.left_hand = hp.pose;
             params.right_hand = hp.pose;
-            params.yaw_deg = 8.0;
+            params.yaw_deg = 50.0;
             params.pitch_deg = -4.0;
-            params.base_distance = 0.85;
-            params.target_y = 0.88;
+            params.base_distance = 0.6;
+            params.target_x = focus.x;
+            params.target_y = focus.y;
+            params.target_z = focus.z;
             params.fov_deg = 24.0;
             let rgba = render_anime_pose_rgba(&asset, &params, h_w, h_h);
             let col = (idx as u32) % h_cols;
@@ -5457,7 +5442,6 @@ mod tests {
                 .count(),
             45
         );
-        assert_eq!(BUILTIN_ANIME_POSES.len(), 10);
         assert_eq!(BUILTIN_ANIME_BUST_PRESETS.len(), 6);
 
         assert_eq!(find_builtin_bust_preset("full").bust_size, 0.55);
@@ -5720,9 +5704,34 @@ mod tests {
         }
     }
 
+    // 体型对照图通过躯干联动生成前倾、后仰样本。
+    #[derive(Clone, Copy, PartialEq)]
+    enum TorsoPose {
+        Stand,
+        ArmsOut,
+        Bend,
+        Arch,
+    }
+
+    impl TorsoPose {
+        fn build(self) -> AnimeCustomPose {
+            let amount = match self {
+                Self::Stand => return AnimeCustomPose::from_builtin("stand_natural"),
+                Self::ArmsOut => return AnimeCustomPose::from_builtin("t_pose"),
+                Self::Bend => -1.0,
+                Self::Arch => 1.0,
+            };
+            let base = AnimeCustomPose::from_builtin("t_pose");
+            let mut pose = AnimeCustomPose::default();
+            crate::anime_pose_ik::apply_torso_arch(&mut pose, &base, amount);
+            pose
+        }
+    }
+
     #[test]
     #[ignore]
     fn render_waist_and_torso_contact_sheet() {
+        use TorsoPose::*;
         let Some(mut asset) = fixture_asset() else {
             return;
         };
@@ -5738,19 +5747,19 @@ mod tests {
         ];
         let neutral = arms.map(|i| asset.nodes[i].neutral_rotation);
         // 每列依次指定姿势、腰围、胸围和重力，各行使用相同的相机角度。
-        let mut sheet = |name: &str, cases: &[(&str, f32, f32, f32)], views: &[f32]| {
+        let mut sheet = |name: &str, cases: &[(TorsoPose, f32, f32, f32)], views: &[f32]| {
             let (w, h) = (336, 420);
             let mut grid = image::RgbaImage::new(w * cases.len() as u32, h * views.len() as u32);
             for (col, &(pose, waist, bust, gravity)) in cases.iter().enumerate() {
                 let (target_y, tz) = match pose {
-                    "bend_over" => (0.87, 0.13),
-                    "stretch_back" => (1.04, 0.04),
+                    Bend => (0.87, 0.13),
+                    Arch => (1.04, 0.04),
                     _ => (1.015, 0.08),
                 };
                 asset.nodes[hips].rest_translation = rest - inv * Vec3::Z * tz;
                 for (j, i) in arms.into_iter().enumerate() {
                     let node = &mut asset.nodes[i];
-                    node.neutral_rotation = if pose == "t_pose" {
+                    node.neutral_rotation = if pose == ArmsOut {
                         let angle = if j == 0 { 0.5 } else { -0.5 };
                         node.neutral_parent_world_quat_inv
                             * Quat::from_rotation_z(angle)
@@ -5762,14 +5771,14 @@ mod tests {
                 }
                 for (row, &yaw_deg) in views.iter().enumerate() {
                     let params = AnimePoseRenderParams {
-                        pose_id: pose.into(),
+                        custom_pose: Some(pose.build()),
                         yaw_deg,
-                        pitch_deg: if pose == "bend_over" && yaw_deg == 38. {
+                        pitch_deg: if pose == Bend && yaw_deg == 38. {
                             24.
                         } else {
                             0.
                         },
-                        base_distance: if pose == "bend_over" { 1.50 } else { 1.32 },
+                        base_distance: if pose == Bend { 1.50 } else { 1.32 },
                         target_y,
                         fov_deg: 22.,
                         supersample_2x: true,
@@ -5797,19 +5806,19 @@ mod tests {
         };
         sheet(
             "waist_and_torso_comparison",
-            &[-1., -0.5, 0., 0.5, 1.].map(|v| ("t_pose", v, 0., 0.)),
+            &[-1., -0.5, 0., 0.5, 1.].map(|v| (ArmsOut, v, 0., 0.)),
             &[0., 38., 90., 180.],
         );
         sheet(
             "waist_poses_and_combinations",
             &[
-                ("stand_natural", -1., -1., 0.),
-                ("stand_natural", -1., 1., 0.),
-                ("stand_natural", 1., 1., 1.),
-                ("bend_over", -1., 1., 1.),
-                ("bend_over", 1., 1., 1.),
-                ("stretch_back", -1., 1., 1.),
-                ("stretch_back", 1., 1., 1.),
+                (Stand, -1., -1., 0.),
+                (Stand, -1., 1., 0.),
+                (Stand, 1., 1., 1.),
+                (Bend, -1., 1., 1.),
+                (Bend, 1., 1., 1.),
+                (Arch, -1., 1., 1.),
+                (Arch, 1., 1., 1.),
             ],
             &[0., 38., 90.],
         );
@@ -5901,24 +5910,23 @@ mod tests {
         sheet1.save(&p1).expect("save sheet1");
         println!("Wrote {p1}");
 
-        // 图 2：重力水球对比（4 列 × 2 行）：
-        // 列0: bend_over 塑形(grav=0) vs 列1: bend_over 水球(grav=1)
-        // 列2: stretch_back 塑形(grav=0) vs 列3: stretch_back 水球(grav=1)
+        use TorsoPose::*;
+        // 图 2：前倾与后仰时的重力对比（4 列 × 2 行）
         // 行0: 侧面 62°（看悬垂下挂/压平轮廓）；行1: 3/4 前侧 24°（看立体光影、乳沟与外摊）
         let gw = 360u32;
         let gh = 420u32;
         let mut sheet2 = image::RgbaImage::new(gw * 4, gh * 2);
-        let grav_cols: [(&str, f32, f32); 4] = [
-            ("bend_over", 0.0, 1.04),
-            ("bend_over", 1.0, 1.04),
-            ("stretch_back", 0.0, 1.16),
-            ("stretch_back", 1.0, 1.16),
+        let grav_cols: [(TorsoPose, f32, f32); 4] = [
+            (Bend, 0.0, 1.04),
+            (Bend, 1.0, 1.04),
+            (Arch, 0.0, 1.16),
+            (Arch, 1.0, 1.16),
         ];
         for (row_idx, yaw) in [64.0f32, 22.0f32].iter().enumerate() {
-            for (col_idx, (pose_id, grav, ty)) in grav_cols.iter().enumerate() {
+            for (col_idx, (pose, grav, ty)) in grav_cols.iter().enumerate() {
                 let mut params = AnimePoseRenderParams::default();
                 params.supersample_2x = true;
-                params.pose_id = (*pose_id).to_string();
+                params.custom_pose = Some(pose.build());
                 params.yaw_deg = *yaw;
                 params.pitch_deg = 2.0;
                 params.base_distance = 1.85;
@@ -5957,26 +5965,26 @@ mod tests {
         let rest_chest = model.nodes[chest].neutral_rotation;
         let chest_inv = model.nodes[chest].neutral_parent_world_quat_inv;
         let cases = [
-            ("stand_natural", 0.55, 0.72, 0., 68.),
-            ("stand_natural", 1., 0., 0., 68.),
-            ("stand_natural", 1., 0.65, 0., 68.),
-            ("stand_natural", 1., 1., 0., 68.),
-            ("stand_natural", -1., 1., 0., 90.),
-            ("stand_natural", 0., 0.6, 0., 90.),
-            ("stand_natural", 1., 0., 0., 90.),
-            ("stand_natural", 1., 1., 0., 90.),
-            ("bend_over", 1., 0., 0., 68.),
-            ("bend_over", 1., 1., 0., 68.),
-            ("bend_over", 1., 1., 0., 26.),
-            ("stretch_back", 1., 1., 0., 56.),
-            ("stand_natural", 1., 1., -1., 0.),
-            ("stand_natural", 1., 1., 0., 0.),
-            ("stand_natural", 1., 1., 1., 0.),
-            ("stretch_back", 1., 1., 0., 0.),
-            ("stand_natural", 1., 0., 0., 0.),
-            ("stand_natural", 1., 1., 0., 0.),
-            ("stand_natural", 1., 0., 0., 0.),
-            ("stand_natural", 1., 1., 0., 0.),
+            (Stand, 0.55, 0.72, 0., 68.),
+            (Stand, 1., 0., 0., 68.),
+            (Stand, 1., 0.65, 0., 68.),
+            (Stand, 1., 1., 0., 68.),
+            (Stand, -1., 1., 0., 90.),
+            (Stand, 0., 0.6, 0., 90.),
+            (Stand, 1., 0., 0., 90.),
+            (Stand, 1., 1., 0., 90.),
+            (Bend, 1., 0., 0., 68.),
+            (Bend, 1., 1., 0., 68.),
+            (Bend, 1., 1., 0., 26.),
+            (Arch, 1., 1., 0., 56.),
+            (Stand, 1., 1., -1., 0.),
+            (Stand, 1., 1., 0., 0.),
+            (Stand, 1., 1., 1., 0.),
+            (Arch, 1., 1., 0., 0.),
+            (Stand, 1., 0., 0., 0.),
+            (Stand, 1., 1., 0., 0.),
+            (Stand, 1., 0., 0., 0.),
+            (Stand, 1., 1., 0., 0.),
         ];
         for (i, (pose, size, gravity, cleavage, yaw)) in cases.into_iter().enumerate() {
             // 最后一行直接旋转胸骨，不向公开姿势列表添加诊断用姿势。
@@ -5990,13 +5998,13 @@ mod tests {
                 * chest_inv.conjugate()
                 * rest_chest;
             let (ty, tz) = match pose {
-                "bend_over" => (0.88, 0.34),
-                "stretch_back" => (1.17, 0.02),
+                Bend => (0.88, 0.34),
+                Arch => (1.17, 0.02),
                 _ => (1.13, 0.12),
             };
             model.nodes[hips].rest_translation = rest - parent_inv * Vec3::Z * tz;
             let params = AnimePoseRenderParams {
-                pose_id: pose.into(),
+                custom_pose: Some(pose.build()),
                 yaw_deg: yaw,
                 pitch_deg: 0.,
                 base_distance: 1.08,
@@ -6036,9 +6044,12 @@ mod tests {
             assert_eq!(spec.name, ANIME_POSE_BONE_NAMES[idx]);
         }
 
-        // 1. 验证全部 10 套内置姿势中所有关节四元数 <-> 欧拉角严格互逆
+        // 1. 验证所有内置姿势中各关节四元数 <-> 欧拉角严格互逆
         for builtin in BUILTIN_ANIME_POSES {
             let cp = AnimeCustomPose::from_builtin(builtin.id);
+            for &(name, angles) in builtin.rotations {
+                assert_eq!(cp.get_bone(name), angles, "{} {name}", builtin.id);
+            }
             for (idx, &bname) in ANIME_POSE_BONE_NAMES.iter().enumerate() {
                 let degs = cp.bone_eulers[idx];
                 let q = anatomical_bone_quat(bname, degs);
@@ -6090,9 +6101,9 @@ mod tests {
         let Some(asset) = fixture_asset() else {
             return;
         };
-        let cp = AnimeCustomPose::from_builtin("hands_on_hips");
+        let cp = AnimeCustomPose::from_builtin("t_pose");
         let mut p_builtin = AnimePoseRenderParams::default();
-        p_builtin.pose_id = "hands_on_hips".to_string();
+        p_builtin.pose_id = "t_pose".to_string();
         p_builtin.left_hand = cp.left_hand;
         p_builtin.right_hand = cp.right_hand;
 
@@ -6142,10 +6153,15 @@ mod tests {
         let pose_asset = AnimePoseAsset::from_glb_bytes(&glb, Some(&meta)).unwrap();
         let base_scene = crate::scene3d::Scene3dAsset::from_glb_bytes(&glb, Some(&meta)).unwrap();
 
-        let look_back = AnimeCustomPose::from_builtin("look_back");
+        let mut turned = AnimeCustomPose::default();
+        turned.set_bone("hips", [0.0, -132.0, 0.0]);
+        turned.set_bone("spine", [0.0, 22.0, 0.0]);
+        turned.set_bone("chest", [0.0, 30.0, 0.0]);
+        turned.set_bone("neck", [0.0, 24.0, 0.0]);
+        turned.set_bone("head", [0.0, 38.0, 0.0]);
         let posed_scene = pose_asset.pose_scene3d_body_asset(
             &base_scene,
-            &look_back,
+            &turned,
             &AnimeBodyShapeParams::default(),
         );
 
@@ -6154,14 +6170,14 @@ mod tests {
         assert!(posed_scene.bone_transform("head").is_some());
         assert!(posed_scene.bone_transform("neck").is_some());
         assert!(posed_scene.bone_transform("necksocket").is_some());
-        // look_back 骨盆大幅背转 (-132°)，躯干与头颈回眸转向镜头（最终头部距正前方约 -18° 侧偏）
+        // 骨盆背转 -132°，躯干与头颈转向镜头，最终头部距正前方约 -18°。
         let hips_posed = posed_scene.bone_transform("hips").unwrap();
         let hips_base = base_scene.bone_transform("hips").unwrap();
         let hips_fwd_posed = hips_posed.transform_vector3(Vec3::Z).normalize();
         let hips_fwd_base = hips_base.transform_vector3(Vec3::Z).normalize();
         assert!(
             hips_fwd_posed.dot(hips_fwd_base) < -0.3,
-            "hips forward did not turn away in look_back: {:?} vs {:?}",
+            "hips forward did not turn away: {:?} vs {:?}",
             hips_fwd_posed,
             hips_fwd_base
         );
@@ -6640,7 +6656,7 @@ mod tests {
         let Some(asset) = fixture_asset() else {
             return;
         };
-        let cp = AnimeCustomPose::from_builtin("hands_on_hips");
+        let cp = AnimeCustomPose::from_builtin("stand_natural");
         let mut params = AnimePoseRenderParams::default();
         params.custom_pose = Some(cp.clone());
         params.left_hand = cp.left_hand;

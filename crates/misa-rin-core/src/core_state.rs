@@ -4935,6 +4935,7 @@ impl CoreState {
         self.palette_revision += 1;
         let locale = self.effective_locale_tag();
         self.plugins.set_locale(locale);
+        self.timelapse.set_locale(locale);
         self.sync_pack_brush_localizations();
 
         let draft_id = self.brush_editor_draft.id.clone();
@@ -23785,6 +23786,13 @@ pub fn discover_system_fonts(
         text_engine,
         bern::platform::system_fonts().unwrap_or_default(),
     )
+}
+
+pub(crate) fn merge_platform_system_fonts(
+    text_engine: &mut TextEngine,
+    platform_fonts: Vec<bern::platform::SystemFont>,
+) -> (Vec<String>, HashMap<String, PathBuf>) {
+    merge_system_fonts(text_engine, platform_fonts)
 }
 
 fn merge_system_fonts(

@@ -839,38 +839,71 @@ struct CachedFace {
 /// 进程级共享系统字体数据库（避免反复扫描系统目录）。
 static SYSTEM_FONT_DB: OnceLock<Arc<fontdb::Database>> = OnceLock::new();
 
-/// 中日韩优先字体家族名（覆盖 macOS / Windows / Linux 常见系统字体）。
+/// 中日韩优先字体家族名（覆盖 macOS / iOS / Windows / Linux / Android 常见系统 UI 字体）。
 const PREFERRED_CJK_FAMILIES: &[&str] = &[
     "PingFang SC",
+    "PingFang TC",
+    "PingFang HK",
+    "Microsoft YaHei UI",
+    "Microsoft YaHei",
     "Hiragino Sans GB",
     "Hiragino Sans",
     "STHeiti",
     "Heiti SC",
     "Songti SC",
-    "Microsoft YaHei",
     "SimHei",
     "SimSun",
+    "Yu Gothic UI",
     "Yu Gothic",
     "Meiryo",
+    "Apple SD Gothic Neo",
+    "Malgun Gothic",
     "Noto Sans CJK SC",
     "Noto Sans SC",
+    "Noto Sans CJK TC",
     "Noto Sans CJK JP",
+    "Noto Sans CJK KR",
     "Source Han Sans SC",
     "WenQuanYi Micro Hei",
     "Arial Unicode MS",
 ];
 
-/// 拉丁优先字体家族名。
+/// 拉丁优先字体家族名（优先匹配当前操作系统的系统 UI 无衬线字体）。
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 const PREFERRED_LATIN_FAMILIES: &[&str] = &[
-    "Helvetica Neue",
+    ".SF NS",
+    "System Font",
+    ".SFUI",
     "SF Pro Text",
+    "Helvetica Neue",
     "Helvetica",
     "Arial",
     "Segoe UI",
     "Roboto",
+    "Noto Sans",
+];
+
+#[cfg(target_os = "windows")]
+const PREFERRED_LATIN_FAMILIES: &[&str] = &[
+    "Segoe UI",
+    "Arial",
+    "Helvetica Neue",
+    "Helvetica",
+    "Roboto",
+    "Noto Sans",
+];
+
+#[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "windows")))]
+const PREFERRED_LATIN_FAMILIES: &[&str] = &[
+    "Roboto",
+    "Inter",
+    "Cantarell",
+    "Ubuntu",
+    "Noto Sans",
     "DejaVu Sans",
     "Liberation Sans",
-    "Noto Sans",
+    "Arial",
+    "Helvetica Neue",
 ];
 
 /// 系统已安装的可用矢量轮廓字体元数据（用于 3D 艺术字按需懒转换）。
@@ -1052,6 +1085,14 @@ fn shared_system_font_db() -> Arc<fontdb::Database> {
             let db = {
                 let mut db = fontdb::Database::new();
                 db.load_system_fonts();
+                #[cfg(target_os = "ios")]
+                for dir in [
+                    "/System/Library/Fonts/Core",
+                    "/System/Library/Fonts/CoreUI",
+                    "/System/Library/Fonts/CoreAddition",
+                ] {
+                    db.load_fonts_dir(dir);
+                }
                 db
             };
             #[cfg(target_family = "wasm")]
@@ -1381,6 +1422,134 @@ impl TextEngine {
             }
         }
         seen.into_iter().collect()
+    }
+
+    /// 返回最匹配当前操作系统与语言区域（`zh-Hans` / `zh-Hant` / `ja` / `ko` / `en`）的系统 UI 字体家族名。
+    /// 直接命中系统默认无衬线界面字体，避免回退时出现中英文字体混排错位或错误地区字形。
+    pub fn system_ui_font_family(&self, locale: &str) -> String {
+        let loc = locale.trim().to_ascii_lowercase();
+        let is_zh_hant = loc.starts_with("zh-hant")
+            || loc.starts_with("zh-tw")
+            || loc.starts_with("zh-hk")
+            || loc.starts_with("zh-mo");
+        let is_zh_hans = loc.starts_with("zh") && !is_zh_hant;
+        let is_ja = loc.starts_with("ja");
+        let is_ko = loc.starts_with("ko");
+
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        let candidates: &[&str] = if is_zh_hant {
+            &[
+                "PingFang TC",
+                "PingFang HK",
+                "PingFang SC",
+                ".SF NS",
+                "System Font",
+            ]
+        } else if is_zh_hans {
+            &[
+                "PingFang SC",
+                "Hiragino Sans GB",
+                "STHeiti",
+                ".SF NS",
+                "System Font",
+            ]
+        } else if is_ja {
+            &[
+                "Hiragino Sans",
+                "Hiragino Kaku Gothic ProN",
+                "PingFang SC",
+                ".SF NS",
+                "System Font",
+            ]
+        } else if is_ko {
+            &[
+                "Apple SD Gothic Neo",
+                "PingFang SC",
+                ".SF NS",
+                "System Font",
+            ]
+        } else {
+            &[
+                ".SF NS",
+                "System Font",
+                ".SFUI",
+                "SF Pro Text",
+                "PingFang SC",
+                "Helvetica Neue",
+            ]
+        };
+
+        #[cfg(target_os = "windows")]
+        let candidates: &[&str] = if is_zh_hant {
+            &[
+                "Microsoft JhengHei UI",
+                "Microsoft JhengHei",
+                "Microsoft YaHei UI",
+                "Segoe UI",
+            ]
+        } else if is_zh_hans {
+            &["Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", "SimHei"]
+        } else if is_ja {
+            &["Yu Gothic UI", "Meiryo UI", "Meiryo", "Segoe UI"]
+        } else if is_ko {
+            &["Malgun Gothic", "Segoe UI"]
+        } else {
+            &["Segoe UI", "Microsoft YaHei UI", "Arial"]
+        };
+
+        #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "windows")))]
+        let candidates: &[&str] = if is_zh_hant {
+            &[
+                "Noto Sans CJK TC",
+                "Noto Sans TC",
+                "Source Han Sans TC",
+                "Noto Sans CJK SC",
+                "Roboto",
+                "Noto Sans",
+            ]
+        } else if is_zh_hans {
+            &[
+                "Noto Sans CJK SC",
+                "Noto Sans SC",
+                "Source Han Sans SC",
+                "WenQuanYi Micro Hei",
+                "Roboto",
+                "Noto Sans",
+            ]
+        } else if is_ja {
+            &[
+                "Noto Sans CJK JP",
+                "Noto Sans JP",
+                "Source Han Sans JP",
+                "Roboto",
+                "Noto Sans",
+            ]
+        } else if is_ko {
+            &[
+                "Noto Sans CJK KR",
+                "Noto Sans KR",
+                "Source Han Sans KR",
+                "Roboto",
+                "Noto Sans",
+            ]
+        } else {
+            &[
+                "Roboto",
+                "Inter",
+                "Cantarell",
+                "Ubuntu",
+                "Noto Sans",
+                "DejaVu Sans",
+                "Liberation Sans",
+            ]
+        };
+
+        for &family in candidates {
+            if self.query_family(family).is_some() {
+                return family.to_string();
+            }
+        }
+        String::new()
     }
 
     fn rebuild_fallback_lists(&mut self) {

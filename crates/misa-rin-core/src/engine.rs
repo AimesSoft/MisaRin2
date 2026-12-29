@@ -14597,6 +14597,8 @@ impl misarin::Commands for MisaRinEngine {
 
     fn open_timelapse_dialog(&mut self) -> Result<(), CommandError> {
         self.with_core(false, |core| {
+            let locale = core.effective_locale_tag().to_string();
+            core.timelapse.set_locale(&locale);
             if core.timelapse.exporting {
                 core.active_dialog = DialogKind::Timelapse;
                 return Ok(());
@@ -14865,6 +14867,8 @@ impl misarin::Commands for MisaRinEngine {
         {
             let wake = bern::wake::waker();
             self.with_core(false, |core| {
+                let locale = core.effective_locale_tag().to_string();
+                core.timelapse.set_locale(&locale);
                 let doc_id = core.active_doc().id.clone();
                 core.timelapse
                     .start_async_export(
@@ -14892,6 +14896,8 @@ impl misarin::Commands for MisaRinEngine {
         {
             let wake = bern::wake::waker();
             self.with_core(false, |core| {
+                let locale = core.effective_locale_tag().to_string();
+                core.timelapse.set_locale(&locale);
                 let doc_id = core.active_doc().id.clone();
                 core.timelapse
                     .start_async_export(

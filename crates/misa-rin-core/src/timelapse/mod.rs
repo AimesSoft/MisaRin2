@@ -382,6 +382,8 @@ pub struct TimelapseRuntime {
     pub layer_hud_scope: TimelapseLayerHudScope,
     pub layer_hud_opacity: f64,
     pub action_hud_position: TimelapseActionHudPosition,
+    /// 当前界面语言区域（用于 HUD 字体与本地化文案对齐）。
+    pub ui_locale: String,
 
     // 实时预览状态
     pub preview_playing: bool,
@@ -454,6 +456,7 @@ impl TimelapseRuntime {
             layer_hud_scope: TimelapseLayerHudScope::Focused,
             layer_hud_opacity: 0.78,
             action_hud_position: TimelapseActionHudPosition::BottomLeft,
+            ui_locale: "zh-Hans".to_string(),
             preview_playing: false,
             preview_frame_pos: 0,
             preview_progress: 1.0,
@@ -498,6 +501,15 @@ impl TimelapseRuntime {
         };
     }
 
+    pub fn set_locale(&mut self, locale: &str) {
+        if self.ui_locale != locale {
+            self.ui_locale = locale.to_string();
+            if let Some(cache) = &mut self.preview_cache {
+                cache.text_cache = HudTextCache::default();
+            }
+        }
+    }
+
     pub fn render_config(&self) -> TimelapseRenderConfig {
         TimelapseRenderConfig {
             export_resolution: self.export_resolution.clone(),
@@ -507,6 +519,7 @@ impl TimelapseRuntime {
             layer_hud_scope: self.layer_hud_scope.clone(),
             layer_hud_opacity: self.layer_hud_opacity,
             action_hud_position: self.action_hud_position.clone(),
+            locale: self.ui_locale.clone(),
         }
     }
 
@@ -1649,6 +1662,7 @@ impl TimelapseRuntime {
         let config = self.render_config();
         let duration_preset = self.duration_preset.clone();
         let filter_undo = self.filter_undo;
+        let host_fonts = bern::platform::system_fonts().unwrap_or_default();
 
         self.preview_playing = false;
         self.exporting = true;
@@ -1700,6 +1714,12 @@ impl TimelapseRuntime {
                     };
 
                     let mut text_engine = TextEngine::new_with_system_fonts();
+                    if !host_fonts.is_empty() {
+                        let _ = crate::core_state::merge_platform_system_fonts(
+                            &mut text_engine,
+                            host_fonts,
+                        );
+                    }
                     let encode_res = encode_streams_to_mp4(
                         &f_bytes,
                         &m_bytes,

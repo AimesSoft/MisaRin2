@@ -616,6 +616,7 @@ fn timelapse_hud_auto_sidecar_and_aspect_ratios_render_cleanly() {
             layer_hud_scope: TimelapseLayerHudScope::Focused,
             layer_hud_opacity: 0.86,
             action_hud_position: action_pos,
+            locale: "zh-Hans".to_string(),
         };
         let (ow, oh) = compute_output_dimensions(
             src_w,
@@ -1269,4 +1270,99 @@ fn wait_for_timelapse_export(engine: &mut MisaRinEngine) {
         "async timelapse export failed: {}",
         tl.last_error
     );
+}
+
+#[test]
+fn timelapse_hud_uses_system_ui_font_and_avoids_corner_overlap() {
+    use misa_rin_creative::text_engine::TextEngine;
+
+    let mut engine = TextEngine::new_with_system_fonts();
+    for locale in ["zh-Hans", "zh-Hant", "en", "ja", "ko"] {
+        let fam = engine.system_ui_font_family(locale);
+        assert!(
+            !fam.is_empty(),
+            "expected a resolved system UI font family for locale {locale}"
+        );
+    }
+
+    let src_w = 640u32;
+    let src_h = 360u32;
+    let mut src_rgba = vec![230u8; (src_w * src_h * 4) as usize];
+    for px in src_rgba.chunks_exact_mut(4) {
+        px[3] = 255;
+    }
+    let mut hud = TimelapseHudFrameState::default();
+    hud.layers = vec![
+        TimelapseLayerSummary {
+            id: "bg".into(),
+            name: "背景".into(),
+            visible: true,
+            opacity: 1.0,
+            blend_mode: "Normal".into(),
+            clipping_mask: false,
+            is_active: false,
+            is_3d: false,
+            is_text: false,
+            change_kind: TimelapseLayerChangeKind::None,
+        },
+        TimelapseLayerSummary {
+            id: "l1".into(),
+            name: "一个特别长的图层名称用于测试字符级省略号截断".into(),
+            visible: true,
+            opacity: 0.65,
+            blend_mode: "Multiply".into(),
+            clipping_mask: true,
+            is_active: true,
+            is_3d: false,
+            is_text: false,
+            change_kind: TimelapseLayerChangeKind::BlendMode,
+        },
+    ];
+    hud.recent_actions = vec![(
+        TimelapseActionEvent {
+            category: TimelapseActionCategory::Tool,
+            title: "赛璐璐画笔".into(),
+            detail: "12 px".into(),
+            color_argb: Some(0xFFE0_4060),
+            merge_key: "tool:pen".into(),
+        },
+        0,
+    )];
+
+    let mut cache = HudTextCache::default();
+    for locale in ["zh-Hans", "en", "ja"] {
+        let cfg = TimelapseRenderConfig {
+            export_resolution: TimelapseResolution::P720,
+            aspect_ratio: TimelapseAspectRatio::Landscape16x9,
+            // 故意让两个 HUD 同处左下角，验证自动区域避让
+            layer_hud_position: TimelapseLayerHudPosition::BottomLeft,
+            layer_hud_layout: TimelapseLayerHudLayout::Overlay,
+            layer_hud_scope: TimelapseLayerHudScope::Focused,
+            layer_hud_opacity: 0.86,
+            action_hud_position: TimelapseActionHudPosition::BottomLeft,
+            locale: locale.to_string(),
+        };
+        let out = compose_timelapse_output_frame(
+            &src_rgba, src_w, src_h, 640, 360, &cfg, &hud, &mut engine, &mut cache,
+        );
+        assert_eq!(out.len(), (640 * 360 * 4) as usize);
+        assert!(
+            out.chunks_exact(4).any(|p| p[0] < 100 && p[1] < 100 && p[2] < 100),
+            "expected dark HUD surface pixels over bright canvas"
+        );
+        // 验证左下角操作提示胶囊已自动向右避让出图层 HUD 宽度（x > 130 底部行出现胶囊暗像素）
+        let mut shifted_action_px = 0usize;
+        for y in 332..350 {
+            for x in 135..260 {
+                let off = (y * 640 + x) * 4;
+                if out[off] < 100 && out[off + 1] < 100 && out[off + 2] < 100 {
+                    shifted_action_px += 1;
+                }
+            }
+        }
+        assert!(
+            shifted_action_px > 40,
+            "action HUD should shift right of BottomLeft layer HUD instead of overlapping"
+        );
+    }
 }

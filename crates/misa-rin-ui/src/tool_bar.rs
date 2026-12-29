@@ -2342,6 +2342,31 @@ pub fn shape_options_inline(app: misarin::Client, #[session] draft: StudioDraft)
 
             Tooltip(
                 content: tr! {
+                    "zh-Hans" => "绘制起点",
+                    "zh-Hant" => "繪製起點",
+                    "en" => "Draw Origin",
+                    "ja" => "描画基準点",
+                    "ko" => "그리기 기준점",
+                },
+                detail: tr! {
+                    "zh-Hans" => "选择拖拽起始锚点：从左上角拉出，或以落笔处为中心向四周展开。",
+                    "zh-Hant" => "選擇拖曳起始錨點：從左上角拉出，或以落筆處為中心向四周展開。",
+                    "en" => "Choose where dragging anchors the shape: from the top-left corner or outward from the center.",
+                    "ja" => "ドラッグ開始位置を左上基準にするか、中心から広げるかを選択します。",
+                    "ko" => "드래그 시작점을 왼쪽 위 모서리로 할지 중심에서 펼칠지 선택합니다.",
+                },
+            ) {
+                Picker(
+                    id: shape_origin,
+                    label: tr! { "zh-Hans" => "绘制起点", "zh-Hant" => "繪製起點", "en" => "Draw Origin", "ja" => "描画基準点", "ko" => "그리기 기준점" },
+                    selected: app.tools.shape_origin,
+                    style: segmented,
+                    label_hidden: true,
+                ) => app.set_shape_origin(app.tools.shape_origin)
+            }
+
+            Tooltip(
+                content: tr! {
                     "zh-Hans" => "实心填充",
                     "zh-Hant" => "實心填滿",
                     "en" => "Solid Fill",

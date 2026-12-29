@@ -25,7 +25,8 @@ use misa_rin_formats::{
     preferences::{
         AppPreferences, AppearanceTuning, BUCKET_PATTERN_MAX_DENSITY, BUCKET_PATTERN_MAX_SIZE,
         BUCKET_PATTERN_MIN_DENSITY, BUCKET_PATTERN_MIN_SIZE, EncloseFillPreferences,
-        EncloseMode as ModePref, EncloseTarget as TargetPref, round_ratio, round_stroke_width,
+        EncloseMode as ModePref, EncloseTarget as TargetPref, ShapeOriginPreference, round_ratio,
+        round_stroke_width,
         round_stroke_width_clamped, round_stylus_curve,
     },
     psd_export::{export_psd_bytes, import_psd_bytes},
@@ -49,7 +50,8 @@ use misa_rin_protocol::misarin::{
     HandRefShirtSleeve, HandRefSubject, HandRefUpperFigure, HandRefViewportTool, NamedOption,
     NewCanvasCategory, PaletteExportFormat, PencilAction, PerspectiveMode, PluginModalState,
     PreferenceItemId, PreferencesTab, ResampleMode, RuntimeLogEntry, RuntimeLogLevel,
-    RuntimeLogSnapshot, SelectionPenMode, SelectionShape, ShapeVariant, ShortcutPreset, SprayMode,
+    RuntimeLogSnapshot, SelectionPenMode, SelectionShape, ShapeOrigin, ShapeVariant,
+    ShortcutPreset, SprayMode,
     State, StrokeSliderRange, SwallowColorLineMode, SymmetryMode, TextAlign, TextOrientation,
     TextToolState, TouchActionBarMode, TouchModifierKind, VectorPenMode, WorkspaceLayout,
 };
@@ -2746,6 +2748,17 @@ impl misarin::Commands for MisaRinEngine {
         self.with_core(false, |core| {
             core.shape_variant = variant;
             core.prefs.shape_tool_fill_enabled = filled;
+            core.save_preferences_best_effort();
+            Ok(())
+        })
+    }
+
+    fn set_shape_origin(&mut self, origin: ShapeOrigin) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.prefs.shape_tool_origin = match origin {
+                ShapeOrigin::TopLeft => ShapeOriginPreference::TopLeft,
+                ShapeOrigin::Center => ShapeOriginPreference::Center,
+            };
             core.save_preferences_best_effort();
             Ok(())
         })

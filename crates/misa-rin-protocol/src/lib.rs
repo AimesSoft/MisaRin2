@@ -116,6 +116,15 @@ pub mod misarin {
         Line,
     }
 
+    /// Shape tool drawing origin (corner vs center).
+    #[value]
+    pub enum ShapeOrigin {
+        #[label(tr! { "zh-Hans" => "左上角", "zh-Hant" => "左上角", "en" => "Top-Left", "ja" => "左上", "ko" => "왼쪽 위" })]
+        TopLeft,
+        #[label(tr! { "zh-Hans" => "中心", "zh-Hant" => "中心", "en" => "Center", "ja" => "中心", "ko" => "중심" })]
+        Center,
+    }
+
     /// Which regions a freehand fill stroke selects.
     #[value]
     pub enum EncloseMode {
@@ -1468,6 +1477,7 @@ pub mod misarin {
         pub liquify_mix: f64,
         pub liquify_blend_pct: i64,
         pub shape_variant: ShapeVariant,
+        pub shape_origin: ShapeOrigin,
         pub shape_filled: bool,
         pub enclose_mode: EncloseMode,
         pub enclose_ignore_exterior: bool,
@@ -4125,6 +4135,9 @@ pub mod misarin {
             variant: ShapeVariant,
             filled: bool,
         ) -> Result<(), CommandError>;
+        /// Set shape tool drawing origin (top-left corner vs center).
+        #[idempotent]
+        fn set_shape_origin(&mut self, origin: ShapeOrigin) -> Result<(), CommandError>;
         /// Independent settings shared by both freehand fill modes.
         #[idempotent]
         fn set_enclose_mode(&mut self, mode: EncloseMode) -> Result<(), CommandError>;

@@ -24,8 +24,8 @@ use misa_rin_core::{
     },
 };
 use misa_rin_protocol::misarin::{
-    CanvasTool, Commands, Engine, PerspectiveMode, SelectionShape, ShapeVariant, SprayMode,
-    StrokeSliderRange,
+    CanvasTool, Commands, Engine, PerspectiveMode, SelectionShape, ShapeOrigin, ShapeVariant,
+    SprayMode, StrokeSliderRange,
 };
 
 static TEST_BRIDGE_LOCK: Mutex<()> = Mutex::new(());
@@ -1240,6 +1240,114 @@ fn test_shape_perspective_pen_curve_pen_and_text_parity() {
         count_opaque_pixels(&engine) > 1000,
         "填充正方形应写入约 40x40 像素"
     );
+
+    // 1b. Shape tool drawing origin: defaults to TopLeft, switchable to Center so shapes
+    // expand symmetrically around the initial press point (both live preview & rasterized pixels).
+    assert_eq!(engine.state().tools.shape_origin, ShapeOrigin::TopLeft);
+    engine.add_layer().unwrap();
+    engine.set_shape_origin(ShapeOrigin::Center).unwrap();
+    assert_eq!(engine.state().tools.shape_origin, ShapeOrigin::Center);
+    assert_eq!(
+        misarin_bridge_pointer_event(
+            POINTER_DOWN,
+            100.0,
+            80.0,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            50.0,
+        ),
+        1
+    );
+    assert_eq!(
+        misarin_bridge_pointer_event(
+            POINTER_MOVE,
+            120.0,
+            90.0,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            66.0,
+        ),
+        1
+    );
+    let ov_center = read_overlay_json();
+    let c_start = ov_center["shape_preview"]["start"].as_array().unwrap();
+    let c_end = ov_center["shape_preview"]["end"].as_array().unwrap();
+    assert!((c_start[0].as_f64().unwrap() - 80.0).abs() < 1e-6);
+    assert!((c_start[1].as_f64().unwrap() - 70.0).abs() < 1e-6);
+    assert!((c_end[0].as_f64().unwrap() - 120.0).abs() < 1e-6);
+    assert!((c_end[1].as_f64().unwrap() - 90.0).abs() < 1e-6);
+
+    // Hold Shift while in Center mode: square centered at (100, 80) -> [80..120] x [60..100].
+    assert_eq!(
+        misarin_bridge_pointer_event(
+            POINTER_MOVE,
+            120.0,
+            90.0,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            MOD_SHIFT,
+            82.0,
+        ),
+        1
+    );
+    let ov_center_shift = read_overlay_json();
+    let cs_start = ov_center_shift["shape_preview"]["start"]
+        .as_array()
+        .unwrap();
+    let cs_end = ov_center_shift["shape_preview"]["end"].as_array().unwrap();
+    assert!((cs_start[0].as_f64().unwrap() - 80.0).abs() < 1e-6);
+    assert!((cs_start[1].as_f64().unwrap() - 60.0).abs() < 1e-6);
+    assert!((cs_end[0].as_f64().unwrap() - 120.0).abs() < 1e-6);
+    assert!((cs_end[1].as_f64().unwrap() - 100.0).abs() < 1e-6);
+    assert_eq!(
+        misarin_bridge_pointer_event(
+            POINTER_UP,
+            120.0,
+            90.0,
+            0.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            MOD_SHIFT,
+            96.0,
+        ),
+        1
+    );
+    {
+        let core = engine.shared_core();
+        let g = core.lock().unwrap();
+        let doc = g.active_doc();
+        let layer = doc.selected_layer().unwrap();
+        let w = doc.width as usize;
+        let (mut min_x, mut max_x, mut min_y, mut max_y) = (usize::MAX, 0usize, usize::MAX, 0usize);
+        for (idx, &px) in layer.pixels.iter().enumerate() {
+            if ((px >> 24) & 0xff) > 128 {
+                let x = idx % w;
+                let y = idx / w;
+                min_x = min_x.min(x);
+                max_x = max_x.max(x);
+                min_y = min_y.min(y);
+                max_y = max_y.max(y);
+            }
+        }
+        assert!(min_x < max_x && min_y < max_y, "中心模式填充正方形应写入像素");
+        let cx = (min_x + max_x) as f64 * 0.5;
+        let cy = (min_y + max_y) as f64 * 0.5;
+        assert!(
+            (cx - 100.0).abs() <= 1.5 && (cy - 80.0).abs() <= 1.5,
+            "中心模式像素质心应位于起点 (100, 80)，实际 ({cx}, {cy}), bbox=({min_x}..={max_x}, {min_y}..={max_y})"
+        );
+    }
+    engine.set_shape_origin(ShapeOrigin::TopLeft).unwrap();
+    assert_eq!(engine.state().tools.shape_origin, ShapeOrigin::TopLeft);
 
     // 2. PerspectivePen: off -> warns & no stroke; on -> 1st click anchor, hover preview, 2nd click stroke!
     engine.add_layer().unwrap();

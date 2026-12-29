@@ -1,4 +1,4 @@
-//! `app_preferences.rinconfig` v54 二进制偏好设置持久化（向后兼容 v1–v53）。
+//! `app_preferences.rinconfig` v55 二进制偏好设置持久化（向后兼容 v1–v54）。
 //!
 //! 对照原 Dart `lib/app/preferences/{app_preferences.dart, app_preferences_defaults.dart,
 //! app_preferences_models.dart, app_preferences_codec.dart, app_preferences_loader.dart,
@@ -21,7 +21,7 @@ pub const PREFERENCES_FILE_NAME: &str = "app_preferences.rinconfig";
 /// 外观调优伴生 JSON 文件名（独立于 v45 75 字节二进制布局）。
 pub const APPEARANCE_TUNING_FILE_NAME: &str = "appearance_tuning.json";
 /// 当前偏好设置二进制格式版本。
-pub const PREFERENCES_VERSION: u8 = 54;
+pub const PREFERENCES_VERSION: u8 = 55;
 /// v45 编码后的固定字节长度（历史兼容常量）。
 pub const PREFERENCES_V45_BYTE_LEN: usize = 75;
 /// v46 编码后的固定字节长度（历史兼容常量）。
@@ -42,6 +42,8 @@ pub const PREFERENCES_V52_BYTE_LEN: usize = 88;
 pub const PREFERENCES_V53_BYTE_LEN: usize = 90;
 /// v54 追加油漆桶纹理类型、单元素大小与疏密程度。
 pub const PREFERENCES_V54_BYTE_LEN: usize = 94;
+/// v55 追加形状工具绘制起点（左上角 / 中心）。
+pub const PREFERENCES_V55_BYTE_LEN: usize = 95;
 
 pub const BUCKET_PATTERN_MIN_SIZE: f64 = 1.0;
 pub const BUCKET_PATTERN_MAX_SIZE: f64 = 128.0;
@@ -539,6 +541,24 @@ fn default_bucket_pattern_density() -> u8 {
     BUCKET_PATTERN_DEFAULT_DENSITY
 }
 
+/// 形状工具绘制起点。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[repr(u8)]
+pub enum ShapeOriginPreference {
+    #[default]
+    TopLeft = 0,
+    Center = 1,
+}
+
+impl ShapeOriginPreference {
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::Center,
+            _ => Self::TopLeft,
+        }
+    }
+}
+
 /// 喷枪模式。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[repr(u8)]
@@ -719,6 +739,8 @@ pub struct AppPreferences {
     /// ARGB (`0xAARRGGBB`)
     pub primary_color: u32,
     pub shape_tool_fill_enabled: bool,
+    #[serde(default)]
+    pub shape_tool_origin: ShapeOriginPreference,
     pub bucket_tolerance: u8,
     pub bucket_fill_gap: u8,
     pub magic_wand_tolerance: u8,
@@ -796,6 +818,7 @@ impl Default for AppPreferences {
             bucket_pattern_density: BUCKET_PATTERN_DEFAULT_DENSITY,
             primary_color: 0xFF00_0000,
             shape_tool_fill_enabled: false,
+            shape_tool_origin: ShapeOriginPreference::TopLeft,
             bucket_tolerance: 0,
             bucket_fill_gap: 0,
             magic_wand_tolerance: 0,
@@ -1038,12 +1061,13 @@ impl AppPreferences {
             (bucket_pattern_size_tenths & 0xff) as u8, // 91
             (bucket_pattern_size_tenths >> 8) as u8, // 92
             p.bucket_pattern_density,        // 93
+            p.shape_tool_origin as u8,       // 94
         ];
-        debug_assert_eq!(out.len(), PREFERENCES_V54_BYTE_LEN);
+        debug_assert_eq!(out.len(), PREFERENCES_V55_BYTE_LEN);
         out
     }
 
-    /// 解码 `.rinconfig`（兼容 v1–v54，缺失字段保留默认值）。
+    /// 解码 `.rinconfig`（兼容 v1–v55，缺失字段保留默认值）。
     pub fn decode(bytes: &[u8]) -> Self {
         if bytes.is_empty() {
             return Self::default();
@@ -1089,6 +1113,9 @@ impl AppPreferences {
             ));
             prefs.bucket_pattern_density =
                 bytes[93].clamp(BUCKET_PATTERN_MIN_DENSITY, BUCKET_PATTERN_MAX_DENSITY);
+        }
+        if version >= 55 && bytes.len() >= PREFERENCES_V55_BYTE_LEN {
+            prefs.shape_tool_origin = ShapeOriginPreference::from_u8(bytes[94]);
         }
         // 通用扩展块
         if version >= 15 && bytes.len() >= 20 {
@@ -1580,7 +1607,13 @@ mod appearance_tuning_tests {
         assert!(!prefs.eyedropper_ignore_layer_effects);
         assert!(prefs.lasso_mask_enabled);
         let encoded_default = prefs.encode();
-        assert_eq!(encoded_default.len(), PREFERENCES_V54_BYTE_LEN);
+        assert_eq!(encoded_default.len(), PREFERENCES_V55_BYTE_LEN);
+        let mut legacy_v54 = encoded_default[..PREFERENCES_V54_BYTE_LEN].to_vec();
+        legacy_v54[0] = 54;
+        assert_eq!(
+            AppPreferences::decode(&legacy_v54).shape_tool_origin,
+            ShapeOriginPreference::TopLeft
+        );
         let mut legacy_v53 = encoded_default[..PREFERENCES_V53_BYTE_LEN].to_vec();
         legacy_v53[0] = 53;
         let decoded_v53 = AppPreferences::decode(&legacy_v53);
@@ -1755,7 +1788,7 @@ mod appearance_tuning_tests {
             prefs.bucket_pattern_size = size;
             prefs.bucket_pattern_density = density;
             let encoded = prefs.encode();
-            assert_eq!(encoded.len(), PREFERENCES_V54_BYTE_LEN);
+            assert_eq!(encoded.len(), PREFERENCES_V55_BYTE_LEN);
             let decoded = AppPreferences::decode(&encoded);
             assert_eq!(decoded.bucket_texture, texture);
             assert_eq!(decoded.bucket_pattern_size, size);
@@ -1768,5 +1801,17 @@ mod appearance_tuning_tests {
         let decoded = AppPreferences::decode(&out_of_range.encode());
         assert_eq!(decoded.bucket_pattern_size, BUCKET_PATTERN_MAX_SIZE);
         assert_eq!(decoded.bucket_pattern_density, BUCKET_PATTERN_MAX_DENSITY);
+    }
+
+    #[test]
+    fn shape_origin_preference_v55_roundtrip() {
+        for origin in [ShapeOriginPreference::TopLeft, ShapeOriginPreference::Center] {
+            let mut prefs = AppPreferences::default();
+            prefs.shape_tool_origin = origin;
+            let encoded = prefs.encode();
+            assert_eq!(encoded.len(), PREFERENCES_V55_BYTE_LEN);
+            let decoded = AppPreferences::decode(&encoded);
+            assert_eq!(decoded.shape_tool_origin, origin);
+        }
     }
 }

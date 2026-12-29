@@ -57,7 +57,8 @@ use misa_rin_formats::{
         BucketTexturePreference, CanvasFilterMode as PrefCanvasFilterMode,
         DarkThemeTone as PrefDarkThemeTone, EncloseFillPreferences, EncloseMode as ModePref,
         EncloseTarget as TargetPref, ExitConfirmMode as PrefExitConfirmMode, LocaleOverride,
-        PenStrokeSliderRange, SprayMode as PrefSprayMode, ThemeMode as PrefThemeMode,
+        PenStrokeSliderRange, ShapeOriginPreference, SprayMode as PrefSprayMode,
+        ThemeMode as PrefThemeMode,
         TouchActionBarMode as PrefTouchActionBarMode, WorkspaceLayoutPreference, round_ratio,
         round_stroke_width, round_stroke_width_clamped,
     },
@@ -76,7 +77,8 @@ use misa_rin_protocol::misarin::{
     NewCanvasCategory, NewCanvasPresetItem, NewCanvasState, OptionalFeaturesState, PaletteCardInfo,
     PaletteSwatchInfo, PencilAction, PerfMetrics, PluginModalFieldKind, PluginModalFieldState,
     PluginModalState, PreferenceItemId, PreferencesState, PreferencesTab, ProjectRecordInfo,
-    ReferenceCardInfo, RenderDiag, ResampleMode, SelectionPenMode, SelectionShape, ShapeVariant,
+    ReferenceCardInfo, RenderDiag, ResampleMode, SelectionPenMode, SelectionShape, ShapeOrigin,
+    ShapeVariant,
     SprayMode, State, StrokeSliderRange, StylusTelemetry, SwallowColorLineMode, SymmetryMode,
     SymmetryState, TextAlign, TextLayerGuardState, TextOrientation, TextToolState, ToolSettings,
     TouchActionBarMode, TouchAssistState, TouchModifierKind, VectorPenMode, ViewTransformState,
@@ -15223,6 +15225,7 @@ impl CoreState {
                 let variant = self.shape_variant.clone();
                 let creative_v = Self::shape_variant_to_creative(&variant);
                 let shift = (modifiers & MOD_SHIFT) != 0;
+                let from_center = self.prefs.shape_tool_origin == ShapeOriginPreference::Center;
                 let mut end = if shift {
                     ShapeGenerator::apply_shift_constraint(session.drag_origin, pos, creative_v)
                 } else {
@@ -15232,19 +15235,16 @@ impl CoreState {
                     .active_doc_mut()
                     .perspective
                     .snap_stroke_point(end, Some(session.drag_origin));
-                let pts = ShapeGenerator::build_stroke_points(
-                    session.drag_origin,
-                    end,
-                    creative_v,
-                    false,
-                );
+                let start =
+                    ShapeGenerator::resolve_start_point(session.drag_origin, end, from_center);
+                let pts = ShapeGenerator::build_stroke_points(start, end, creative_v, false);
                 let filled = self.prefs.shape_tool_fill_enabled;
                 let width = self.prefs.pen_stroke_width;
                 let doc = self.active_doc_mut();
                 doc.shape_preview = Some(ShapePreviewOverlay {
                     variant,
                     filled,
-                    start: session.drag_origin,
+                    start,
                     end,
                     stroke_width: width,
                     color_argb: primary_color,
@@ -16801,6 +16801,7 @@ impl CoreState {
                 let variant = self.shape_variant.clone();
                 let creative_v = Self::shape_variant_to_creative(&variant);
                 let shift = (modifiers & MOD_SHIFT) != 0;
+                let from_center = self.prefs.shape_tool_origin == ShapeOriginPreference::Center;
                 let mut end = if shift {
                     ShapeGenerator::apply_shift_constraint(session.drag_origin, pos, creative_v)
                 } else {
@@ -16810,13 +16811,15 @@ impl CoreState {
                     .active_doc_mut()
                     .perspective
                     .snap_stroke_point(end, Some(session.drag_origin));
+                let start =
+                    ShapeGenerator::resolve_start_point(session.drag_origin, end, from_center);
                 self.active_doc_mut().perspective.reset_lock();
                 let filled = self.prefs.shape_tool_fill_enabled;
                 let width = self.prefs.pen_stroke_width;
                 let ok = self.apply_shape_with_brush(
                     variant.clone(),
                     filled,
-                    session.drag_origin,
+                    start,
                     end,
                     width,
                     primary_color,
@@ -16835,24 +16838,24 @@ impl CoreState {
                             json!({
                                 "variant": v_name,
                                 "filled": filled,
-                                "x1": session.drag_origin.x,
-                                "y1": session.drag_origin.y,
+                                "x1": start.x,
+                                "y1": start.y,
                                 "x2": end.x,
                                 "y2": end.y,
                                 "stroke_width": width,
-                                "shift_constrained": shift,
+                                "shift_constrained": false,
                             }),
                             Some(misa_rin_formats::actions::LayerTargetRef::Active),
                             format!("绘制形状 ({v_name})"),
                             format!(
                                 "({:.0}, {:.0}) → ({:.0}, {:.0})",
-                                session.drag_origin.x, session.drag_origin.y, end.x, end.y
+                                start.x, start.y, end.x, end.y
                             ),
                             vec![
                                 format!("类型: {v_name}, 填充: {filled}, 线宽: {width:.1} px"),
                                 format!(
                                     "区域: ({:.1}, {:.1}) → ({:.1}, {:.1})",
-                                    session.drag_origin.x, session.drag_origin.y, end.x, end.y
+                                    start.x, start.y, end.x, end.y
                                 ),
                             ],
                             false,
@@ -20508,6 +20511,10 @@ impl CoreState {
             liquify_mix,
             liquify_blend_pct: ratio_to_pct(liquify_mix),
             shape_variant: self.shape_variant.clone(),
+            shape_origin: match self.prefs.shape_tool_origin {
+                ShapeOriginPreference::TopLeft => ShapeOrigin::TopLeft,
+                ShapeOriginPreference::Center => ShapeOrigin::Center,
+            },
             shape_filled: self.prefs.shape_tool_fill_enabled,
             enclose_mode: match self.prefs.enclose.mode {
                 ModePref::Enclose => EncloseMode::Enclose,

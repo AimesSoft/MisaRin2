@@ -1016,6 +1016,36 @@ impl ShapeGenerator {
         }
     }
 
+    /// 根据绘制起点模式（左上角/边角 vs 中心）计算实际几何起点。
+    ///
+    /// 当 `from_center` 为 `true` 时，将 `origin` 视为几何中心，
+    /// 返回与 `end` 关于 `origin` 对称的另一端点 `2 * origin - end`。
+    #[inline]
+    pub fn resolve_start_point(origin: Point2, end: Point2, from_center: bool) -> Point2 {
+        if from_center {
+            Point2::new(2.0 * origin.x - end.x, 2.0 * origin.y - end.y)
+        } else {
+            origin
+        }
+    }
+
+    /// 结合 Shift 约束与绘制起点模式，解析最终用于构建几何的 `(start, end)` 端点对。
+    pub fn resolve_endpoints(
+        origin: Point2,
+        current: Point2,
+        variant: ShapeToolVariant,
+        shift_constrained: bool,
+        from_center: bool,
+    ) -> (Point2, Point2) {
+        let end = if shift_constrained {
+            Self::apply_shift_constraint(origin, current, variant)
+        } else {
+            current
+        };
+        let start = Self::resolve_start_point(origin, end, from_center);
+        (start, end)
+    }
+
     /// 生成形状描边点列（闭合形状首尾相连）。
     pub fn build_stroke_points(
         start: Point2,
@@ -1920,6 +1950,101 @@ mod tests {
         assert_eq!(line_stroke.len(), 2);
         let line_quad = ShapeGenerator::build_line_quad(line_stroke[0], line_stroke[1], 4.0);
         assert_eq!(line_quad.len(), 4);
+    }
+
+    #[test]
+    fn test_shape_generator_center_origin_all_4_variants() {
+        let center = Point2::new(100.0, 80.0);
+        let drag = Point2::new(140.0, 100.0);
+
+        // Rectangle from center: bounds [60..140] x [60..100]
+        let (rs, re) = ShapeGenerator::resolve_endpoints(
+            center,
+            drag,
+            ShapeToolVariant::Rectangle,
+            false,
+            true,
+        );
+        assert_eq!(rs, Point2::new(60.0, 60.0));
+        assert_eq!(re, Point2::new(140.0, 100.0));
+        let rect_pts = ShapeGenerator::build_fill_polygon(rs, re, ShapeToolVariant::Rectangle, false);
+        assert_eq!(rect_pts.len(), 4);
+        let rect_bounds = Rect2D::from_points(rect_pts[0], rect_pts[2]);
+        assert!((rect_bounds.center().x - center.x).abs() < 1e-6);
+        assert!((rect_bounds.center().y - center.y).abs() < 1e-6);
+        assert!((rect_bounds.width() - 80.0).abs() < 1e-6);
+        assert!((rect_bounds.height() - 40.0).abs() < 1e-6);
+
+        // Rectangle from center + Shift (square): half-extent = max(40, 20) = 40 -> 80x80 centered at (100, 80)
+        let (sq_s, sq_e) = ShapeGenerator::resolve_endpoints(
+            center,
+            drag,
+            ShapeToolVariant::Rectangle,
+            true,
+            true,
+        );
+        assert_eq!(sq_s, Point2::new(60.0, 40.0));
+        assert_eq!(sq_e, Point2::new(140.0, 120.0));
+        let sq_bounds = Rect2D::from_points(sq_s, sq_e);
+        assert!((sq_bounds.center().x - center.x).abs() < 1e-6);
+        assert!((sq_bounds.center().y - center.y).abs() < 1e-6);
+        assert!((sq_bounds.width() - sq_bounds.height()).abs() < 1e-6);
+
+        // Ellipse from center + negative quadrant drag: still centered at `center`
+        let drag_neg = Point2::new(70.0, 65.0);
+        let (es, ee) = ShapeGenerator::resolve_endpoints(
+            center,
+            drag_neg,
+            ShapeToolVariant::Ellipse,
+            false,
+            true,
+        );
+        let ell_pts = ShapeGenerator::build_fill_polygon(es, ee, ShapeToolVariant::Ellipse, false);
+        let (mut min_x, mut max_x, mut min_y, mut max_y) = (
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+        );
+        for p in &ell_pts {
+            min_x = min_x.min(p.x);
+            max_x = max_x.max(p.x);
+            min_y = min_y.min(p.y);
+            max_y = max_y.max(p.y);
+        }
+        assert!(((min_x + max_x) * 0.5 - center.x).abs() < 1e-6);
+        assert!(((min_y + max_y) * 0.5 - center.y).abs() < 1e-6);
+        assert!(((max_x - min_x) - 60.0).abs() < 1e-6);
+        assert!(((max_y - min_y) - 30.0).abs() < 1e-6);
+
+        // Triangle from center + Shift (equilateral): bounding box centered at `center`
+        let (ts, te) = ShapeGenerator::resolve_endpoints(
+            center,
+            drag,
+            ShapeToolVariant::Triangle,
+            true,
+            true,
+        );
+        let tri_bounds = Rect2D::from_points(ts, te);
+        assert!((tri_bounds.center().x - center.x).abs() < 1e-6);
+        assert!((tri_bounds.center().y - center.y).abs() < 1e-6);
+        assert!(
+            (tri_bounds.height() - tri_bounds.width() * ShapeGenerator::EQUILATERAL_HEIGHT_FACTOR)
+                .abs()
+                < 1e-6
+        );
+
+        // Line from center + Shift: midpoint stays at `center` and direction is 45° multiple
+        let (ls, le) = ShapeGenerator::resolve_endpoints(
+            center,
+            Point2::new(140.0, 90.0),
+            ShapeToolVariant::Line,
+            true,
+            true,
+        );
+        assert!(((ls.x + le.x) * 0.5 - center.x).abs() < 1e-6);
+        assert!(((ls.y + le.y) * 0.5 - center.y).abs() < 1e-6);
+        assert!((ls.y - le.y).abs() < 1e-6, "near-horizontal line snaps to 0°");
     }
 
     #[test]

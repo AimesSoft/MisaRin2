@@ -7,7 +7,8 @@
 
 use bern::prelude::*;
 use misa_rin_protocol::misarin::{
-    self, CanvasTool, SelectionPenMode, SelectionShape, TouchActionBarMode, TouchModifierKind,
+    self, CanvasTool, SelectionPenMode, SelectionShape, ShapeOrigin, TouchActionBarMode,
+    TouchModifierKind,
 };
 
 /// Top-left contextual floating bar inside `canvas_stage` for touch devices
@@ -895,6 +896,33 @@ fn touch_shape_constraint_strip(app: misarin::Client) -> impl View {
                             lines: 1,
                         )
                     } => app.set_touch_modifier(TouchModifierKind::Shift, true)
+                }
+                if app.tools.shape_origin == ShapeOrigin::Center {
+                    Button(
+                        id: touch_hud_shape_center_on,
+                        label: tr! { "zh-Hans" => "中心起点", "zh-Hant" => "中心起點", "en" => "From Center", "ja" => "中心基準", "ko" => "중심 기준" },
+                        height: 28,
+                        variant: touch_hud_active,
+                    ) {
+                        Text(
+                            content: tr! { "zh-Hans" => "中心起点", "zh-Hant" => "中心起點", "en" => "From Center", "ja" => "中心基準", "ko" => "중심 기준" },
+                            font_size: 12,
+                            lines: 1,
+                        )
+                    } => app.set_shape_origin(ShapeOrigin::TopLeft)
+                } else {
+                    Button(
+                        id: touch_hud_shape_center_off,
+                        label: tr! { "zh-Hans" => "中心起点", "zh-Hant" => "中心起點", "en" => "From Center", "ja" => "中心基準", "ko" => "중심 기준" },
+                        height: 28,
+                        variant: touch_hud_btn,
+                    ) {
+                        Text(
+                            content: tr! { "zh-Hans" => "中心起点", "zh-Hant" => "中心起點", "en" => "From Center", "ja" => "中心基準", "ko" => "중심 기준" },
+                            font_size: 12,
+                            lines: 1,
+                        )
+                    } => app.set_shape_origin(ShapeOrigin::Center)
                 }
             }
         }

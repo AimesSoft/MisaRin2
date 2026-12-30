@@ -416,8 +416,14 @@ impl LiveDocument {
             BrushSurface::Layer(_) => self.active_selection_clip_info(),
         };
 
-        let mut canvas_rect: Option<(i32, i32, i32, i32)> = None;
-        let mut write_rect: Option<(i32, i32, i32, i32)> = None;
+        let mut samples = Damage::default();
+        let mut regions = Damage::default();
+        let plain_bounds = params.shape == 0
+            && !params.screentone_enabled
+            && !params.smudge_enabled
+            && custom_mask.is_none()
+            && assets.rgba_tip.is_none()
+            && assets.extra_masks.is_none();
         for d in dabs {
             if !d.x.is_finite() || !d.y.is_finite() || !d.diameter.is_finite() || d.diameter <= 0.0
             {
@@ -432,32 +438,28 @@ impl LiveDocument {
             };
             let edge = 3.5f32.max(r * fade);
             let pad = r + edge + 2.0;
-            let Some((px0, py0, px1, py1)) =
+            let Some((px0, py0, px1, py1)) = (if plain_bounds {
+                misa_rin_engine::cpu_brush::ellipse_dab_rect(d, w, h)
+            } else {
                 clip_canvas_f32_bounds(w, h, d.x - pad, d.y - pad, d.x + pad, d.y + pad)
-            else {
+            }) else {
                 continue;
             };
-            canvas_rect = Some(match canvas_rect {
-                Some((rx0, ry0, rx1, ry1)) => {
-                    (rx0.min(px0), ry0.min(py0), rx1.max(px1), ry1.max(py1))
-                }
-                None => (px0, py0, px1, py1),
-            });
-            if let Some((sx0, sy0, sx1, sy1)) = Self::clip_rect_to_selection_info(
-                w as usize, h as usize, sel_info, px0, py0, px1, py1, write_rect,
-            ) {
-                write_rect = Some(match write_rect {
-                    Some((ux0, uy0, ux1, uy1)) => {
-                        (ux0.min(sx0), uy0.min(sy0), ux1.max(sx1), uy1.max(sy1))
-                    }
-                    None => (sx0, sy0, sx1, sy1),
-                });
+            if params.smudge_enabled && params.smudge_overlay {
+                // Bilinear samples reach one texel beyond the dab, and may
+                // include pixels outside the selection.
+                samples.add((
+                    (px0 - 1).max(0) as u32,
+                    (py0 - 1).max(0) as u32,
+                    (px1 as u32 + 1).min(w),
+                    (py1 as u32 + 1).min(h),
+                ));
             }
+            regions.add_brush_rect(w, h, sel_info, (px0, py0, px1, py1));
         }
-        let Some((ux0, uy0, ux1, uy1)) = write_rect else {
+        let Some((ux0, uy0, ux1, uy1)) = regions.brush_bounds() else {
             return false;
         };
-        let (rx0, ry0, rx1, ry1) = canvas_rect.unwrap_or((ux0, uy0, ux1, uy1));
         let effective_erase = erase || params.is_eraser;
         self.update_brush_target(layer_id);
         let alpha_lock = surface.layer(&self.layers).is_some_and(|l| l.alpha_lock);
@@ -476,7 +478,7 @@ impl LiveDocument {
             assets,
             (!extra_mask_slices.is_empty()).then_some(extra_mask_slices.as_slice()),
         );
-        self.record_tile_undo_rect(layer_id, ux0, uy0, ux1, uy1);
+        self.record_region_tiles(layer_id, &regions);
 
         if let Some(rec) = &mut self.tile_undo_recorder
             && rec.layer_id == layer_id
@@ -499,14 +501,24 @@ impl LiveDocument {
 
         let overlay_backdrop = if params.smudge_enabled && !effective_erase && params.smudge_overlay
         {
-            // Freeze the same visible layers for this entire batch. Include a
-            // one-texel halo for the bilinear neighbours at the brush edge.
-            let x0 = rx0.saturating_sub(1).clamp(0, w as i32) as usize;
-            let y0 = ry0.saturating_sub(1).clamp(0, h as i32) as usize;
-            let x1 = rx1.saturating_add(1).clamp(0, w as i32) as usize;
-            let y1 = ry1.saturating_add(1).clamp(0, h as i32) as usize;
-            let patch = self.composite_argb_region(x0, y0, x1, y1);
-            Some(move |x: usize, y: usize| patch[(y - y0) * (x1 - x0) + (x - x0)])
+            // Freeze all samples before the batch modifies the target.
+            // For mirrored strokes the gap does not need a composite.
+            let patches: Vec<_> = samples
+                .rects()
+                .iter()
+                .map(|&(a, b, c, d)| {
+                    let (x0, y0, x1, y1) = (a as usize, b as usize, c as usize, d as usize);
+                    (x0, y0, x1, y1, self.composite_argb_region(x0, y0, x1, y1))
+                })
+                .collect();
+            Some(move |x: usize, y: usize| {
+                for &(x0, y0, x1, y1, ref px) in &patches {
+                    if x >= x0 && x < x1 && y >= y0 && y < y1 {
+                        return px[(y - y0) * (x1 - x0) + x - x0];
+                    }
+                }
+                0
+            })
         } else {
             None
         };
@@ -654,7 +666,7 @@ impl LiveDocument {
         {
             self.layers[idx].expand_content_bbox(ux0, uy0, ux1, uy1, w, h);
         }
-        self.mark_layer_changed_rect(layer_id, ux0, uy0, ux1, uy1, true);
+        self.mark_layer_regions(layer_id, &regions, true);
         ok
     }
 
@@ -710,7 +722,7 @@ impl LiveDocument {
             BrushSurface::Layer(_) => self.active_selection_clip_info(),
         };
 
-        let mut clipped_rect: Option<(i32, i32, i32, i32)> = None;
+        let mut regions = Damage::default();
         for p in points {
             if !p.x.is_finite() || !p.y.is_finite() || !p.radius.is_finite() || p.radius <= 0.0 {
                 continue;
@@ -723,26 +735,9 @@ impl LiveDocument {
             else {
                 continue;
             };
-            let Some((sx0, sy0, sx1, sy1)) = Self::clip_rect_to_selection_info(
-                w as usize,
-                h as usize,
-                sel_info,
-                px0,
-                py0,
-                px1,
-                py1,
-                clipped_rect,
-            ) else {
-                continue;
-            };
-            clipped_rect = Some(match clipped_rect {
-                Some((rx0, ry0, rx1, ry1)) => {
-                    (rx0.min(sx0), ry0.min(sy0), rx1.max(sx1), ry1.max(sy1))
-                }
-                None => (sx0, sy0, sx1, sy1),
-            });
+            regions.add_brush_rect(w, h, sel_info, (px0, py0, px1, py1));
         }
-        let Some((rx0, ry0, rx1, ry1)) = clipped_rect else {
+        let Some((rx0, ry0, rx1, ry1)) = regions.brush_bounds() else {
             return false;
         };
         let effective_erase = erase || params.is_eraser;
@@ -763,7 +758,7 @@ impl LiveDocument {
             assets,
             (!extra_mask_slices.is_empty()).then_some(extra_mask_slices.as_slice()),
         );
-        self.record_tile_undo_rect(layer_id, rx0, ry0, rx1, ry1);
+        self.record_region_tiles(layer_id, &regions);
 
         let effective_color = apply_flow_to_argb(color_argb, params.flow);
         if let Some(rec) = &mut self.tile_undo_recorder
@@ -867,7 +862,7 @@ impl LiveDocument {
         if !effective_erase && !alpha_lock && (effective_color >> 24) != 0 {
             self.layers[idx].expand_content_bbox(rx0, ry0, rx1, ry1, w, h);
         }
-        self.mark_layer_changed_rect(layer_id, rx0, ry0, rx1, ry1, true);
+        self.mark_layer_regions(layer_id, &regions, true);
         ok
     }
 }

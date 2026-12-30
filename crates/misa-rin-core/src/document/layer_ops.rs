@@ -744,7 +744,7 @@ impl LiveDocument {
                         origin_y: 0,
                         width: self.width,
                         height: self.height,
-                        pixels: self.layers[idx].pixels.clone(),
+                        pixels: Arc::clone(&self.layers[idx].pixels),
                     });
                 let new_ox = ov.origin_x.saturating_add(dx);
                 let new_oy = ov.origin_y.saturating_add(dy);
@@ -778,7 +778,7 @@ impl LiveDocument {
                     pixels: ov.pixels,
                 });
             } else {
-                let src = self.layers[idx].pixels.clone();
+                let src = Arc::clone(&self.layers[idx].pixels);
                 for y in 0..h {
                     let Some(ny) = y.checked_add(dy) else {
                         continue;

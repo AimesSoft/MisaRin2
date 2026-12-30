@@ -14,7 +14,7 @@ use misa_rin_protocol::misarin::{
     ActionLabelColor, CanvasCommands, CanvasTool, CreativeCommands, EncloseMode, EncloseTarget,
     SystemCommands, WorkspaceCommands,
 };
-use std::{fs, sync::Arc};
+use std::fs;
 
 const W: usize = 80;
 const H: usize = 64;
@@ -63,7 +63,7 @@ fn with_line_art(name: &str, test: impl FnOnce(&mut MisaRinEngine)) {
     let _ = fs::remove_dir_all(dir);
 }
 
-fn pixels(engine: &MisaRinEngine) -> Arc<Vec<u32>> {
+fn pixels(engine: &MisaRinEngine) -> misa_rin_core::document::LayerPixels {
     engine
         .shared_core()
         .lock()

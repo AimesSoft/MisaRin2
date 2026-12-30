@@ -13,6 +13,8 @@ pub(super) struct ThreeTierCompositeCache {
     pub(super) width: u32,
     pub(super) height: u32,
     pub(super) below_argb: Vec<u32>,
+    pub(super) below_opaque: bool,
+    pub(super) group_prefix: Option<usize>,
     pub(super) below_clip_alpha: Vec<u8>,
     /// Pre-composited visible layers strictly above `active_layer_id` when they are all
     /// `Normal` blend mode and do not clip to `active_layer_id`.
@@ -67,10 +69,10 @@ impl LiveDocument {
                         canvas_h: height as i32,
                     }
                 } else {
-                    LayerPixelSource::Direct(l.pixels.as_slice())
+                    LayerPixelSource::from_layer(l, width, height)
                 }
             } else {
-                LayerPixelSource::Direct(l.pixels.as_slice())
+                LayerPixelSource::from_layer(l, width, height)
             }
         } else if let Some(adj) = layer_adjust_preview.as_ref() {
             if adj.contains_layer(&l.id) {
@@ -84,10 +86,10 @@ impl LiveDocument {
                     canvas_h: height as i32,
                 }
             } else {
-                LayerPixelSource::Direct(l.pixels.as_slice())
+                LayerPixelSource::from_layer(l, width, height)
             }
         } else {
-            LayerPixelSource::Direct(l.pixels.as_slice())
+            LayerPixelSource::from_layer(l, width, height)
         };
 
         PreparedLayer {
@@ -307,7 +309,6 @@ impl LiveDocument {
     /// Returns the index of `selected_layer_id` if the tier cache is ready to use.
     pub(super) fn ensure_tier_cache(&mut self) -> Option<usize> {
         if self.has_groups() {
-            self.tier_cache.valid = false;
             return None;
         }
         let active_idx = self.selected_layer_index()?;
@@ -324,6 +325,7 @@ impl LiveDocument {
         }
         let active_id = &self.selected_layer_id;
         if self.tier_cache.valid
+            && self.tier_cache.group_prefix.is_none()
             && self.tier_cache.active_layer_id == *active_id
             && self.tier_cache.width == self.width
             && self.tier_cache.height == self.height
@@ -341,7 +343,7 @@ impl LiveDocument {
                 opacity_u8: (l.opacity.clamp(0.0, 1.0) * 255.0).round() as u32,
                 clipping_mask: l.clipping_mask,
                 blend_mode: blend_to_rin(l.blend_mode.clone()),
-                source: LayerPixelSource::Direct(l.pixels.as_slice()),
+                source: LayerPixelSource::from_layer(l, self.width, self.height),
             })
             .collect();
 
@@ -353,6 +355,7 @@ impl LiveDocument {
         } else if below_prepared.len() == 1
             && !below_prepared[0].clipping_mask
             && below_prepared[0].opacity_u8 == 255
+            && matches!(below_prepared[0].source, LayerPixelSource::Direct(_))
         {
             // Fast memcpy for single opaque-opacity background layer below.
             if let LayerPixelSource::Direct(src) = below_prepared[0].source {
@@ -424,6 +427,8 @@ impl LiveDocument {
             }
         }
 
+        self.tier_cache.group_prefix = None;
+        self.tier_cache.below_opaque = self.tier_cache.below_argb.iter().all(|&p| p >> 24 == 255);
         // Build `above` cache for visible layers `(active_idx + 1..)` when safe.
         let above_prepared: Vec<PreparedLayer<'_>> = self.layers[active_idx + 1..]
             .iter()
@@ -432,7 +437,7 @@ impl LiveDocument {
                 opacity_u8: (l.opacity.clamp(0.0, 1.0) * 255.0).round() as u32,
                 clipping_mask: l.clipping_mask,
                 blend_mode: blend_to_rin(l.blend_mode.clone()),
-                source: LayerPixelSource::Direct(l.pixels.as_slice()),
+                source: LayerPixelSource::from_layer(l, self.width, self.height),
             })
             .collect();
 
@@ -648,6 +653,7 @@ impl LiveDocument {
 }
 
 pub(super) enum LayerPixelSource<'a> {
+    Sparse(&'a sparse_pixels::Tiles),
     Direct(&'a [u32]),
     Rows {
         pixels: &'a [u32],
@@ -673,6 +679,7 @@ impl<'a> LayerPixelSource<'a> {
     #[inline]
     pub(super) fn sample(&self, x: i32, y: i32, index: usize) -> u32 {
         match *self {
+            LayerPixelSource::Sparse(t) => t.pixel(x as usize, y as usize),
             LayerPixelSource::Direct(pixels) => pixels.get(index).copied().unwrap_or(0),
             LayerPixelSource::Rows { pixels, rows } => rows
                 .get(y as usize)
@@ -999,7 +1006,7 @@ fn composite_argb_pixel_onto(
     (out_color, clip_mask)
 }
 
-fn composite_nodes_step(
+pub(super) fn composite_nodes_step(
     nodes: &[PreparedNode<'_>],
     x: i32,
     y: i32,
@@ -1071,4 +1078,121 @@ pub(super) fn composite_nodes_pixel_argb(
     index: usize,
 ) -> u32 {
     composite_nodes_step(nodes, x, y, index, 0, 0).0
+}
+
+/// Resolve the active layer's position in the *prepared* tree, not the flat
+/// layer vector. A fully passing group can be opened without changing the
+/// incoming color/clip. Keep isolated and partly opaque groups intact.
+pub(super) fn group_prefix_len(
+    layers: &[LiveLayer],
+    active: &str,
+    nodes: &mut Vec<PreparedNode<'_>>,
+) -> usize {
+    let Some(mut layer) = layers.iter().find(|l| l.id == active) else {
+        return 0;
+    };
+    let mut path = Vec::new();
+    loop {
+        if !layer.visible || path.len() > 64 {
+            return 0;
+        }
+        path.push(
+            layers
+                .iter()
+                .take_while(|l| l.id != layer.id)
+                .filter(|l| l.visible && l.parent_id == layer.parent_id)
+                .count(),
+        );
+        let Some(parent) = &layer.parent_id else {
+            break;
+        };
+        let Some(next) = layers.iter().find(|l| &l.id == parent) else {
+            return 0;
+        };
+        layer = next;
+    }
+    let mut at = 0;
+    while let Some(i) = path.pop() {
+        at += i;
+        if path.is_empty() {
+            break;
+        }
+        let Some(PreparedNode::Group {
+            children,
+            pass_through: true,
+            opacity_u8: 255,
+            clipping_mask: false,
+            ..
+        }) = nodes.get_mut(at)
+        else {
+            break;
+        };
+        if children.is_empty() {
+            break;
+        }
+        let children = std::mem::take(children);
+        nodes.splice(at..=at, children);
+    }
+    at.min(nodes.len())
+}
+
+impl ThreeTierCompositeCache {
+    /// Cache the cumulative background, including pass-through blending and
+    /// the previous clipping alpha, never a pass-through group in isolation.
+    pub(super) fn prepare_prefix(
+        &mut self,
+        active: &str,
+        w: u32,
+        h: u32,
+        prefix: &[PreparedNode<'_>],
+    ) {
+        if self.valid
+            && self.group_prefix == Some(prefix.len())
+            && self.active_layer_id == active
+            && self.width == w
+            && self.height == h
+        {
+            return;
+        }
+        self.above_argb = None;
+        self.width = w;
+        self.height = h;
+        self.active_layer_id = active.to_owned();
+        self.group_prefix = Some(prefix.len());
+        let w = w as usize;
+        let len = w * h as usize;
+        self.below_argb.resize(len, 0);
+        self.below_clip_alpha.resize(len, 0);
+        let row = |(y, (color, clip)): (usize, (&mut [u32], &mut [u8]))| {
+            for (x, (c, a)) in color.iter_mut().zip(clip).enumerate() {
+                (*c, *a) = composite_nodes_step(prefix, x as i32, y as i32, y * w + x, 0, 0);
+            }
+        };
+        #[cfg(not(target_family = "wasm"))]
+        if len > COMPOSITE_PARALLEL_PIXEL_THRESHOLD {
+            self.below_argb
+                .par_chunks_mut(w)
+                .zip(self.below_clip_alpha.par_chunks_mut(w))
+                .enumerate()
+                .for_each(row);
+            self.valid = true;
+            return;
+        }
+        self.below_argb
+            .chunks_mut(w)
+            .zip(self.below_clip_alpha.chunks_mut(w))
+            .enumerate()
+            .for_each(row);
+        self.valid = true;
+    }
+}
+
+impl<'a> LayerPixelSource<'a> {
+    fn from_layer(l: &'a LiveLayer, w: u32, h: u32) -> Self {
+        if let Some(t) = l.pixels.tiles(w, h) {
+            Self::Sparse(t)
+        } else {
+            Self::Direct(l.pixels.as_slice())
+        }
+    }
 }

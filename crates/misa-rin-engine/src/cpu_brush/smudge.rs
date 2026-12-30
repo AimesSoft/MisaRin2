@@ -3,6 +3,16 @@ use crate::brush_math::{apply_randomness_and_density, EllipticalTipMask};
 use super::dab_resources::*;
 use super::primitives::*;
 
+#[derive(Default)]
+struct SmudgeScratch {
+    mask: Vec<f32>,
+    fg: Vec<u32>,
+    patch: Vec<u32>,
+}
+thread_local! {
+    static SCRATCH: std::cell::Cell<SmudgeScratch> = std::cell::Cell::new(SmudgeScratch::default());
+}
+
 pub(super) const MAX_SMUDGE_BUFFER_DIM: u32 = 128;
 
 /// Rasterize Color Smudge dabs (Smearing & Dulling modes, optional cross-layer
@@ -114,11 +124,12 @@ pub fn cpu_brush_draw_smudge_ex(
     let w_i32 = width as i32;
     let h_i32 = height as i32;
 
-    // Reusable scratch buffers across dabs to avoid per-dab heap churn.
-    let mut mask_buf: Vec<f32> = Vec::new();
-    let mut fg_buf: Vec<u32> = Vec::new();
-    let mut patch_buf: Vec<u32> = Vec::new();
-    let mut next_buf: Vec<u32> = Vec::new();
+    // Keep scratch separate from the state cloned for reversible previews.
+    let SmudgeScratch {
+        mask: mut mask_buf,
+        fg: mut fg_buf,
+        patch: mut patch_buf,
+    } = SCRATCH.take();
 
     for (dab_idx, dab) in dabs.iter().enumerate() {
         if !dab.x.is_finite()
@@ -212,6 +223,7 @@ pub fn cpu_brush_draw_smudge_ex(
                 fg_buf.resize(bbox_len, fg_color);
             }
 
+            let solid_circle = super::dab_fast::Circle::new(dab);
             let mut w_total = 0.0f32;
             let mut a_sum = 0.0f32;
             let mut r_pre_sum = 0.0f32;
@@ -231,6 +243,58 @@ pub fn cpu_brush_draw_smudge_ex(
                     None
                 };
 
+                let mut accumulate = |lx: usize, cov: f32| {
+                    let xi = min_x as usize + lx;
+                    mask_row[lx] = cov;
+                    w_total += cov;
+                    let spx = sample(xi, y);
+                    let sa = ((spx >> 24) & 0xff) as f32 * (1.0 / 255.0);
+                    if sa > EPS {
+                        let w_sa = cov * sa;
+                        a_sum += w_sa;
+                        r_pre_sum += w_sa * (((spx >> 16) & 0xff) as f32);
+                        g_pre_sum += w_sa * (((spx >> 8) & 0xff) as f32);
+                        b_pre_sum += w_sa * ((spx & 0xff) as f32);
+                    }
+                };
+
+                if let Some(mask) = &circle_mask {
+                    if selection.is_none()
+                        && masked_tip.is_none()
+                        && pattern_ref.is_none()
+                        && !has_rand_or_density
+                    {
+                        // Preserve accumulation order. The fully covered
+                        // interior needs no radial coverage evaluation.
+                        if let Some(circle) = &solid_circle {
+                            if let Some((outer, inner)) = circle.spans(dy, min_x, max_x) {
+                                for x in outer {
+                                    let cov = if inner.contains(&x) {
+                                        1.
+                                    } else {
+                                        mask.pixel_coverage(x as f32 + 0.5 - dab.x, dy, 0., 1.)
+                                    };
+                                    if cov > 0. {
+                                        accumulate((x - min_x) as usize, cov);
+                                    }
+                                }
+                            }
+                        } else {
+                            for x in min_x..=max_x {
+                                let cov = mask.pixel_coverage(
+                                    x as f32 + 0.5 - dab.x,
+                                    dy,
+                                    dab.rot_sin,
+                                    dab.rot_cos,
+                                );
+                                if cov > 0. {
+                                    accumulate((x - min_x) as usize, cov);
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                }
                 for lx in 0..bw {
                     let x = min_x + lx as i32;
                     let xi = x as usize;
@@ -296,17 +360,7 @@ pub fn cpu_brush_draw_smudge_ex(
                         }
                     }
                     cov *= selected;
-                    mask_row[lx] = cov;
-                    w_total += cov;
-                    let spx = sample(xi, y);
-                    let sa = ((spx >> 24) & 0xff) as f32 * (1.0 / 255.0);
-                    if sa > EPS {
-                        let w_sa = cov * sa;
-                        a_sum += w_sa;
-                        r_pre_sum += w_sa * (((spx >> 16) & 0xff) as f32);
-                        g_pre_sum += w_sa * (((spx >> 8) & 0xff) as f32);
-                        b_pre_sum += w_sa * ((spx & 0xff) as f32);
-                    }
+                    accumulate(lx, cov);
                 }
             }
 
@@ -348,62 +402,72 @@ pub fn cpu_brush_draw_smudge_ex(
                     continue;
                 }
                 let dab_eff_scale = base_dab_alpha * out_a;
-                for ly in 0..bh {
-                    let y = min_y as usize + ly;
-                    let row_offset = y * w_usize;
-                    let row_px = pixels.row(y, w_usize);
-                    let mask_row = &mask_buf[ly * bw..(ly + 1) * bw];
-                    for lx in 0..bw {
-                        let cov = mask_row[lx];
-                        if cov <= 0.0 {
-                            continue;
+                pixels.reborrow().for_rows(
+                    w_usize,
+                    min_y as usize,
+                    max_y as usize + 1,
+                    bw,
+                    |y, row_px, _| {
+                        let ly = y - min_y as usize;
+                        let row_offset = y * w_usize;
+                        let mask_row = &mask_buf[ly * bw..(ly + 1) * bw];
+                        for lx in 0..bw {
+                            let cov = mask_row[lx];
+                            if cov <= 0.0 {
+                                continue;
+                            }
+                            let eff_a = (cov * dab_eff_scale).clamp(0.0, 1.0);
+                            if eff_a <= 0.0 {
+                                continue;
+                            }
+                            let xi = (min_x + lx as i32) as usize;
+                            row_px[xi] = composite_brush_pixel(
+                                row_px[xi],
+                                paint_rgb,
+                                eff_a,
+                                false,
+                                blend_mode,
+                                alpha_lock,
+                                row_offset + xi,
+                            );
                         }
-                        let eff_a = (cov * dab_eff_scale).clamp(0.0, 1.0);
-                        if eff_a <= 0.0 {
-                            continue;
-                        }
-                        let xi = (min_x + lx as i32) as usize;
-                        row_px[xi] = composite_brush_pixel(
-                            row_px[xi],
-                            paint_rgb,
-                            eff_a,
-                            false,
-                            blend_mode,
-                            alpha_lock,
-                            row_offset + xi,
-                        );
-                    }
-                }
+                    },
+                );
             } else {
-                for ly in 0..bh {
-                    let y = min_y as usize + ly;
-                    let row_offset = y * w_usize;
-                    let row_px = pixels.row(y, w_usize);
-                    let mask_row = &mask_buf[ly * bw..(ly + 1) * bw];
-                    let fg_row = &fg_buf[ly * bw..(ly + 1) * bw];
-                    for lx in 0..bw {
-                        let cov = mask_row[lx];
-                        if cov <= 0.0 {
-                            continue;
+                pixels.reborrow().for_rows(
+                    w_usize,
+                    min_y as usize,
+                    max_y as usize + 1,
+                    bw,
+                    |y, row_px, _| {
+                        let ly = y - min_y as usize;
+                        let row_offset = y * w_usize;
+                        let mask_row = &mask_buf[ly * bw..(ly + 1) * bw];
+                        let fg_row = &fg_buf[ly * bw..(ly + 1) * bw];
+                        for lx in 0..bw {
+                            let cov = mask_row[lx];
+                            if cov <= 0.0 {
+                                continue;
+                            }
+                            let (paint_rgb, out_a) =
+                                mix_smudge_and_fg(carried, fg_row[lx], w_smudge, w_color);
+                            let eff_a = (cov * base_dab_alpha * out_a).clamp(0.0, 1.0);
+                            if eff_a <= 0.0 {
+                                continue;
+                            }
+                            let xi = (min_x + lx as i32) as usize;
+                            row_px[xi] = composite_brush_pixel(
+                                row_px[xi],
+                                paint_rgb,
+                                eff_a,
+                                false,
+                                blend_mode,
+                                alpha_lock,
+                                row_offset + xi,
+                            );
                         }
-                        let (paint_rgb, out_a) =
-                            mix_smudge_and_fg(carried, fg_row[lx], w_smudge, w_color);
-                        let eff_a = (cov * base_dab_alpha * out_a).clamp(0.0, 1.0);
-                        if eff_a <= 0.0 {
-                            continue;
-                        }
-                        let xi = (min_x + lx as i32) as usize;
-                        row_px[xi] = composite_brush_pixel(
-                            row_px[xi],
-                            paint_rgb,
-                            eff_a,
-                            false,
-                            blend_mode,
-                            alpha_lock,
-                            row_offset + xi,
-                        );
-                    }
-                }
+                    },
+                );
             }
         } else {
             // --- Smearing mode: carry local pixel patch (capped at 128x128) along stroke ---
@@ -418,7 +482,6 @@ pub fn cpu_brush_draw_smudge_ex(
             };
 
             // Sample pre-dab source canvas into `patch_buf`.
-            patch_buf.clear();
             patch_buf.resize(buf_len, 0);
             {
                 for by in 0..buf_dim {
@@ -451,121 +514,28 @@ pub fn cpu_brush_draw_smudge_ex(
             if !state_valid {
                 // First dab: load bristles from canvas; if foreground paint or overlay is active,
                 // immediately deposit paint on dab 0 (ensuring transparent canvas + color_rate > 0 paints).
-                state.buffer.clear();
-                state.buffer.extend_from_slice(&patch_buf);
+                std::mem::swap(&mut state.buffer, &mut patch_buf);
                 state.width = buf_dim;
                 state.height = buf_dim;
                 state.initialized = true;
 
-                if color_rate > 0.0 || overlay_src.is_some() {
-                    let inv_span = 1.0 / sample_span;
-                    for y in (min_y as usize)..=(max_y as usize) {
-                        let py = (y as f32) + 0.5;
-                        let dy = py - dab.y;
-                        let v = (dy * inv_span + 0.5).clamp(0.0, 1.0);
-                        let row_offset = y * w_usize;
-                        let row_px = pixels.row(y, w_usize);
-                        let row_sel = selection.map(|s| &s[row_offset..(y + 1) * w_usize]);
-                        for x in min_x..=max_x {
-                            let xi = x as usize;
-                            let selected = selection_alpha(row_sel, xi);
-                            if selected == 0.0 {
-                                continue;
-                            }
-                            let px = (x as f32) + 0.5;
-                            let dx = px - dab.x;
-                            let (px_fg, mut cov) = if let Some(ref tip) = rgba_tip_view {
-                                let (rx, ry) =
-                                    rotate_to_brush_space(dx, dy, dab.rot_sin, dab.rot_cos);
-                                let ry_scaled = if dab.ratio > 1e-4 { ry / dab.ratio } else { ry };
-                                tip.sample(rx, ry_scaled, radius)
-                            } else if let Some(ref mask) = circle_mask {
-                                (
-                                    fg_color,
-                                    mask.pixel_coverage(dx, dy, dab.rot_sin, dab.rot_cos),
-                                )
-                            } else if let Some(ref cm) = dab_custom_mask {
-                                let (rx, ry) =
-                                    rotate_to_brush_space(dx, dy, dab.rot_sin, dab.rot_cos);
-                                let ry_scaled = if dab.ratio > 1e-4 { ry / dab.ratio } else { ry };
-                                (fg_color, cm.sample(rx, ry_scaled, radius, soft_legacy))
-                            } else {
-                                let dist = shape_distance_to_point(
-                                    px,
-                                    py,
-                                    dab.x,
-                                    dab.y,
-                                    radius,
-                                    dab.rot_sin,
-                                    dab.rot_cos,
-                                    brush_shape,
-                                );
-                                (fg_color, brush_alpha(dist, radius, soft_legacy, aa_level))
-                            };
-                            if cov <= 0.0 {
-                                continue;
-                            }
-                            if let Some(ref mt) = masked_tip {
-                                cov = mt.modulate(cov, px, py);
-                                if cov <= 0.0 {
-                                    continue;
-                                }
-                            }
-                            if let Some(pat) = pattern_ref {
-                                cov = pat.modulate(cov, px, py);
-                                if cov <= 0.0 {
-                                    continue;
-                                }
-                            }
-                            if has_rand_or_density {
-                                cov = apply_randomness_and_density(
-                                    cov,
-                                    dab.randomness,
-                                    dab.density,
-                                    x as u32,
-                                    y as u32,
-                                    dab.seed,
-                                );
-                                if cov <= 0.0 {
-                                    continue;
-                                }
-                            }
-                            let u = (dx * inv_span + 0.5).clamp(0.0, 1.0);
-                            let carried =
-                                sample_patch_uv(state.width, state.height, &state.buffer, u, v);
-                            let (paint_rgb, out_a) =
-                                mix_smudge_and_fg(carried, px_fg, w_smudge, w_color);
-                            let eff_a = (cov * base_dab_alpha * out_a * selected).clamp(0.0, 1.0);
-                            if eff_a <= 0.0 {
-                                continue;
-                            }
-                            row_px[xi] = composite_brush_pixel(
-                                row_px[xi],
-                                paint_rgb,
-                                eff_a,
-                                false,
-                                blend_mode,
-                                alpha_lock,
-                                row_offset + xi,
-                            );
-                        }
-                    }
-
-                    if color_rate > 0.0 {
-                        for px in &mut state.buffer {
-                            *px = lerp_argb_premul(*px, fg_color, color_rate);
-                        }
-                    }
+                if color_rate <= 0.0 && overlay_src.is_none() {
+                    continue;
                 }
-            } else {
-                // Subsequent dab: paint carried `state.buffer` (bilinearly resampled) + fg onto canvas.
-                let inv_span = 1.0 / sample_span;
-                for y in (min_y as usize)..=(max_y as usize) {
+            }
+            // The pickup above is complete. All output rows read the same
+            // carried patch, and join before we advance to the next dab.
+            let inv_span = 1.0 / sample_span;
+            pixels.reborrow().for_rows(
+                w_usize,
+                min_y as usize,
+                max_y as usize + 1,
+                bw,
+                |y, row_px, _| {
                     let py = (y as f32) + 0.5;
                     let dy = py - dab.y;
                     let v = (dy * inv_span + 0.5).clamp(0.0, 1.0);
                     let row_offset = y * w_usize;
-                    let row_px = pixels.row(y, w_usize);
                     let row_sel = selection.map(|s| &s[row_offset..(y + 1) * w_usize]);
                     for x in min_x..=max_x {
                         let xi = x as usize;
@@ -648,11 +618,18 @@ pub fn cpu_brush_draw_smudge_ex(
                             row_offset + xi,
                         );
                     }
+                },
+            );
+            if !state_valid {
+                if color_rate > 0.0 {
+                    for px in &mut state.buffer {
+                        *px = lerp_argb_premul(*px, fg_color, color_rate);
+                    }
                 }
-
+            } else {
                 // Update carried buffer for next dab: blend pre-dab canvas sample with previous carried patch.
-                next_buf.clear();
-                next_buf.resize(buf_len, 0);
+                // A same-size pickup already has a one-to-one sample grid.
+                let same_size = state.width == buf_dim && state.height == buf_dim;
                 for by in 0..buf_dim {
                     let v = if buf_dim > 1 {
                         (by as f32) * inv_dim_m1
@@ -667,8 +644,16 @@ pub fn cpu_brush_draw_smudge_ex(
                             0.5
                         };
                         let idx = row_off + bx as usize;
-                        let old_px =
-                            sample_patch_uv(state.width, state.height, &state.buffer, u, v);
+                        let old_px = if same_size {
+                            let px = state.buffer[idx];
+                            if px >> 24 == 0 {
+                                0
+                            } else {
+                                px
+                            }
+                        } else {
+                            sample_patch_uv(state.width, state.height, &state.buffer, u, v)
+                        };
                         let src_px = patch_buf[idx];
                         let mut updated = if (old_px >> 24) == 0 && (src_px >> 24) > 0 {
                             src_px
@@ -678,15 +663,23 @@ pub fn cpu_brush_draw_smudge_ex(
                         if color_rate > 0.0 {
                             updated = lerp_argb_premul(updated, fg_color, color_rate);
                         }
-                        next_buf[idx] = updated;
+                        patch_buf[idx] = updated;
                     }
                 }
-                std::mem::swap(&mut state.buffer, &mut next_buf);
+                std::mem::swap(&mut state.buffer, &mut patch_buf);
                 state.width = buf_dim;
                 state.height = buf_dim;
             }
         }
     }
 
+    // Bound retained scratch even after a very large smudge.
+    if mask_buf.capacity() + fg_buf.capacity() + patch_buf.capacity() <= 524288 {
+        SCRATCH.set(SmudgeScratch {
+            mask: mask_buf,
+            fg: fg_buf,
+            patch: patch_buf,
+        });
+    }
     true
 }

@@ -71,7 +71,8 @@ impl LiveDocument {
                     Arc::new(Vec::new())
                 } else {
                     Arc::new(pixels)
-                },
+                }
+                .into(),
                 overflow: None,
                 text: if is_group { None } else { layer_data.text },
                 text_box_size: None,
@@ -178,6 +179,7 @@ impl LiveDocument {
             composite_cache_rgba: Vec::new(),
             composite_cache_bgra_premul: Vec::new(),
             tier_cache: ThreeTierCompositeCache::default(),
+            updates: Updates::default(),
             composite_dirty: true,
             dirty_rect: Some((0, 0, width, height)),
             recording_dirty_rect: Some((0, 0, width, height)),
@@ -191,6 +193,7 @@ impl LiveDocument {
             revision: 1,
         };
         doc.normalize_layer_hierarchy();
+        doc.compact_inactive_layers();
         doc.refresh_thumbnails();
         doc
     }
@@ -209,11 +212,14 @@ impl LiveDocument {
         if self.shared_brush.as_ref().is_some_and(|s| s.painted) {
             self.finish_shared_brush();
         }
-        let comp_rgba = self.ensure_composite_rgba(false).to_vec();
+        // Reuse the straight surface instead of making two more full-frame
+        // copies for a 256-pixel cover. A save alone need not pin this cache.
+        let transient = self.composite_cache_rgba.is_empty();
+        self.ensure_composite_cache_rgba();
         let (preview_w, preview_h) =
             thumbnail_dimensions_nearest(self.width, self.height, PROJECT_PREVIEW_MAX_SIDE);
         let preview_bytes = misa_rin_formats::export::resize_rgba(
-            &comp_rgba,
+            &self.composite_cache_rgba,
             self.width,
             self.height,
             preview_w,
@@ -224,6 +230,10 @@ impl LiveDocument {
         .and_then(|small| {
             misa_rin_formats::export::encode_png_rgba(&small, preview_w, preview_h).ok()
         });
+
+        if transient {
+            self.composite_cache_rgba = Vec::new();
+        }
 
         let pending = editable.then(|| self.pending_ink_snapshot()).flatten();
         let layers = self
@@ -243,7 +253,7 @@ impl LiveDocument {
                 bitmap: if l.is_group {
                     None
                 } else {
-                    Some(argb_to_rgba(&l.pixels))
+                    Some(l.pixels.rgba(self.width, self.height))
                 },
                 bitmap_width: if l.is_group { None } else { Some(self.width) },
                 bitmap_height: if l.is_group { None } else { Some(self.height) },

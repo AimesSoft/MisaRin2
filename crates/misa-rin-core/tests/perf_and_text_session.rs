@@ -1317,7 +1317,7 @@ fn test_tile_undo_zero_copy_consecutive_strokes_and_thumb_suspend() {
             1,
             "新建图层 Arc::strong_count 应为 1"
         );
-        (Arc::as_ptr(&layer.pixels), (*layer.pixels).clone())
+        (Arc::as_ptr(&layer.pixels), layer.pixels.to_vec())
     };
 
     let ov_before = misarin_bridge_overlay_revision();
@@ -1424,7 +1424,7 @@ fn test_tile_undo_zero_copy_consecutive_strokes_and_thumb_suspend() {
             let layer = g.active_doc().selected_layer().unwrap();
             assert_eq!(Arc::strong_count(&layer.pixels), 1);
             assert_eq!(Arc::as_ptr(&layer.pixels), initial_ptr);
-            snapshots.push((*layer.pixels).clone());
+            snapshots.push(layer.pixels.to_vec());
         }
     }
 
@@ -1505,7 +1505,8 @@ fn test_tile_undo_zero_copy_consecutive_strokes_and_thumb_suspend() {
         let layer = doc.selected_layer().unwrap();
         assert_eq!(Arc::as_ptr(&layer.pixels), initial_ptr);
         assert_eq!(
-            *layer.pixels, snapshots[3],
+            layer.pixels.as_slice(),
+            snapshots[3],
             "POINTER_CANCEL 必须精确恢复取消前像素"
         );
     }
@@ -1518,7 +1519,7 @@ fn test_tile_undo_zero_copy_consecutive_strokes_and_thumb_suspend() {
         assert_eq!(Arc::strong_count(&layer.pixels), 1);
         assert_eq!(Arc::as_ptr(&layer.pixels), initial_ptr);
         assert_eq!(
-            *layer.pixels,
+            layer.pixels.as_slice(),
             snapshots[step],
             "第 {} 步撤销像素必须 100% 精确一致",
             3 - step
@@ -1531,7 +1532,8 @@ fn test_tile_undo_zero_copy_consecutive_strokes_and_thumb_suspend() {
         assert_eq!(Arc::strong_count(&layer.pixels), 1);
         assert_eq!(Arc::as_ptr(&layer.pixels), initial_ptr);
         assert_eq!(
-            *layer.pixels, snapshots[step],
+            layer.pixels.as_slice(),
+            snapshots[step],
             "第 {} 步重做像素必须 100% 精确一致",
             step
         );
@@ -1547,7 +1549,7 @@ fn test_tile_undo_zero_copy_consecutive_strokes_and_thumb_suspend() {
     {
         let g = core.lock().unwrap();
         assert_eq!(
-            *g.active_doc().selected_layer().unwrap().pixels,
+            g.active_doc().selected_layer().unwrap().pixels.as_slice(),
             snapshots[2]
         );
     }
@@ -1555,7 +1557,7 @@ fn test_tile_undo_zero_copy_consecutive_strokes_and_thumb_suspend() {
     {
         let g = core.lock().unwrap();
         assert_eq!(
-            *g.active_doc().selected_layer().unwrap().pixels,
+            g.active_doc().selected_layer().unwrap().pixels.as_slice(),
             snapshots[3]
         );
     }

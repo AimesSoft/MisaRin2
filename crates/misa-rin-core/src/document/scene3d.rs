@@ -22,7 +22,7 @@ impl LiveDocument {
             let was_missing = s3d.missing_asset || s3d.gbuffer.is_none();
             if was_missing && s3d.try_resolve_asset(resolve_plugin_file) {
                 if let Some((rendered, bbox)) = s3d.render_full(doc_w, doc_h) {
-                    layer.pixels = Arc::new(rendered);
+                    layer.pixels = Arc::new(rendered).into();
                     layer.pixel_gen = alloc_pixel_gen();
                     layer.content_bbox = if bbox.2 > 0 && bbox.3 > 0 {
                         Some((bbox.0, bbox.1, bbox.0 + bbox.2, bbox.1 + bbox.3))
@@ -53,7 +53,7 @@ impl LiveDocument {
         let doc_h = self.height;
         let mut layer = LiveLayer::blank(name, doc_w, doc_h);
         if let Some((rendered, bbox)) = state.render_full(doc_w, doc_h) {
-            layer.pixels = Arc::new(rendered);
+            layer.pixels = Arc::new(rendered).into();
             layer.content_bbox = if bbox.2 > 0 && bbox.3 > 0 {
                 Some((bbox.0, bbox.1, bbox.0 + bbox.2, bbox.1 + bbox.3))
             } else {
@@ -99,7 +99,7 @@ impl LiveDocument {
         if let Some((tone_name, tone_px)) = tone_layer {
             if tone_px.len() >= expected {
                 let mut tlayer = LiveLayer::blank(tone_name, doc_w, doc_h);
-                tlayer.pixels = Arc::new(tone_px);
+                tlayer.pixels = Arc::new(tone_px).into();
                 tlayer.content_bbox_dirty = true;
                 tlayer.ensure_content_bbox(doc_w, doc_h);
                 tlayer.thumb_dirty = true;
@@ -110,7 +110,7 @@ impl LiveDocument {
         }
 
         let mut llayer = LiveLayer::blank(line_layer_name, doc_w, doc_h);
-        llayer.pixels = Arc::new(line_pixels);
+        llayer.pixels = Arc::new(line_pixels).into();
         llayer.vector_strokes = vector_strokes.map(Arc::new);
         llayer.content_bbox_dirty = true;
         llayer.ensure_content_bbox(doc_w, doc_h);
@@ -143,7 +143,7 @@ impl LiveDocument {
             let Some((rendered, new_bbox)) = s3d.render_full(doc_w, doc_h) else {
                 return false;
             };
-            layer.pixels = Arc::new(rendered);
+            layer.pixels = Arc::new(rendered).into();
             layer.pixel_gen = alloc_pixel_gen();
             layer.content_bbox = if new_bbox.2 > 0 && new_bbox.3 > 0 {
                 Some((
@@ -265,7 +265,7 @@ impl LiveDocument {
                 layer.pixel_gen = alloc_pixel_gen();
                 s3d.recomposite_from_gbuffer(pixels, None)
             } else if let Some((rendered, bbox)) = s3d.render_full(doc_w, doc_h) {
-                layer.pixels = Arc::new(rendered);
+                layer.pixels = Arc::new(rendered).into();
                 layer.content_bbox = if bbox.2 > 0 && bbox.3 > 0 {
                     Some((bbox.0, bbox.1, bbox.0 + bbox.2, bbox.1 + bbox.3))
                 } else {
@@ -341,7 +341,7 @@ impl LiveDocument {
         if let Some(layer) = self.layers.get_mut(idx) {
             if let Some(s3d) = layer.scene_3d.as_deref_mut() {
                 if let Some(proxy) = s3d.active_proxy.take() {
-                    layer.pixels = proxy.saved_rendered_pixels;
+                    layer.pixels = proxy.saved_rendered_pixels.into();
                     layer.pixel_gen = alloc_pixel_gen();
                 }
             }
@@ -389,7 +389,7 @@ impl LiveDocument {
             .is_none_or(|g| g.surface.primitives.is_empty())
         {
             if let Some((rendered, bbox)) = s3d.render_full(doc_w, doc_h) {
-                layer.pixels = Arc::new(rendered);
+                layer.pixels = Arc::new(rendered).into();
                 layer.pixel_gen = alloc_pixel_gen();
                 layer.content_bbox = if bbox.2 > 0 && bbox.3 > 0 {
                     Some((bbox.0, bbox.1, bbox.0 + bbox.2, bbox.1 + bbox.3))
@@ -415,7 +415,7 @@ impl LiveDocument {
 
         let mut other_below_paint = Vec::new();
         let mut other_above_paint = Vec::new();
-        let saved_rendered_pixels = layer.pixels.clone();
+        let saved_rendered_pixels = Arc::clone(&layer.pixels);
         let preview_argb = (*saved_rendered_pixels).clone();
 
         let (proxy_pixels, proxy_base_argb) = match mode {
@@ -464,7 +464,7 @@ impl LiveDocument {
             }
         };
 
-        layer.pixels = Arc::new(proxy_pixels);
+        layer.pixels = Arc::new(proxy_pixels).into();
         layer.content_bbox = None;
         layer.content_bbox_dirty = true;
         s3d.active_proxy = Some(Box::new(Active3dStrokeProxy {
@@ -500,7 +500,8 @@ impl LiveDocument {
             let Some(proxy) = s3d.active_proxy.take() else {
                 return false;
             };
-            let proxy_argb = std::mem::replace(&mut layer.pixels, proxy.saved_rendered_pixels);
+            let proxy_argb =
+                std::mem::replace(&mut layer.pixels, proxy.saved_rendered_pixels.into());
             let Some(gb) = s3d.gbuffer.clone() else {
                 return false;
             };
@@ -621,7 +622,7 @@ impl LiveDocument {
             let Some(proxy) = s3d.active_proxy.take() else {
                 return false;
             };
-            layer.pixels = proxy.saved_rendered_pixels;
+            layer.pixels = proxy.saved_rendered_pixels.into();
             layer.pixel_gen = alloc_pixel_gen();
             layer.thumb_dirty = true;
             s3d.gbuffer.as_ref().map(|g| g.bbox)

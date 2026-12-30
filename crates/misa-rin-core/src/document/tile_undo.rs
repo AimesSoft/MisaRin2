@@ -212,6 +212,7 @@ pub(super) fn restore_brush_tile(target: &mut BrushTarget<'_>, width: usize, til
 pub(super) struct BrushPreview {
     pub(super) base: StrokeTileRecorder,
     pub(super) restore: Vec<SavedTile>,
+    pub(super) regions: Damage,
     pub(super) surface: BrushSurface,
     pub(super) had_mask: bool,
     pub(super) content_bbox: Option<(u32, u32, u32, u32)>,
@@ -315,7 +316,7 @@ impl StrokeTileRecorder {
             self.wash_coverage
                 .reserve(self.tiles.len() - self.wash_coverage.len());
             for tile in &self.tiles[self.wash_coverage.len()..] {
-                self.wash_coverage.push(vec![0u8; tile.pixels.len()]);
+                self.wash_coverage.push(tile_pool::mask(tile.pixels.len()));
             }
         }
     }
@@ -325,7 +326,7 @@ impl StrokeTileRecorder {
             self.wash_alpha16
                 .reserve(self.tiles.len() - self.wash_alpha16.len());
             for tile in &self.tiles[self.wash_alpha16.len()..] {
-                self.wash_alpha16.push(vec![0u16; tile.pixels.len()]);
+                self.wash_alpha16.push(tile_pool::alpha(tile.pixels.len()));
             }
         }
     }
@@ -414,9 +415,10 @@ impl WashTileStore for StrokeTileRecorder {
 impl LiveDocument {
     pub(super) fn shared_brush_source(&self) -> Option<Arc<Vec<u32>>> {
         let layer = self.selected_layer()?;
-        if Arc::strong_count(&layer.pixels) <= 1
-            || layer.pixels.len() < 1024 * 1024
-            || layer.pixels.len() != self.width as usize * self.height as usize
+        let pixels = layer.pixels.existing_flat()?;
+        if Arc::strong_count(pixels) <= 1
+            || pixels.len() < 1024 * 1024
+            || pixels.len() != self.width as usize * self.height as usize
             || !layer.visible
             || layer.locked
             || layer.scene_3d.is_some()
@@ -426,7 +428,7 @@ impl LiveDocument {
         {
             return None;
         }
-        Some(layer.pixels.clone())
+        Some(Arc::clone(pixels))
     }
 
     #[cfg(not(target_family = "wasm"))]
@@ -545,7 +547,7 @@ impl LiveDocument {
                     std::mem::take(&mut *shared.copy.ready.wait().lock().unwrap())
                 };
             SharedBrush::write_rows(&shared.rows, &mut pixels, self.width as usize);
-            layer.pixels = Arc::new(pixels);
+            layer.pixels = Arc::new(pixels).into();
         }
         #[cfg(target_family = "wasm")]
         {
@@ -635,7 +637,7 @@ impl LiveDocument {
                 let tw = (self.width - px0).min(UNDO_TILE_SIZE);
                 let tw_u = tw as usize;
                 let th_u = th as usize;
-                let mut tile_px = vec![0u32; tw_u * th_u];
+                let mut tile_px = tile_pool::pixels(tw_u * th_u);
                 for row in 0..th_u {
                     let y = py0 as usize + row;
                     let src = match rows {
@@ -663,22 +665,20 @@ impl LiveDocument {
                     let index = base.tile_indices[(ty * base.tiles_x + tx) as usize] as usize;
                     // Wash uses the pre-stroke color plus accumulated coverage.
                     // Seed both from the stable stroke wherever the two overlap.
-                    let original = base.tiles.get(index).unwrap_or(&current).clone();
+                    let original = base.tiles.get(index).unwrap_or(&current).preview_copy();
                     if !base.wash_coverage.is_empty() {
-                        rec.wash_coverage.push(
-                            base.wash_coverage
-                                .get(index)
-                                .cloned()
-                                .unwrap_or_else(|| vec![0; current.pixels.len()]),
-                        );
+                        let mut saved = tile_pool::mask(current.pixels.len());
+                        if let Some(previous) = base.wash_coverage.get(index) {
+                            saved.copy_from_slice(previous);
+                        }
+                        rec.wash_coverage.push(saved);
                     }
                     if !base.wash_alpha16.is_empty() {
-                        rec.wash_alpha16.push(
-                            base.wash_alpha16
-                                .get(index)
-                                .cloned()
-                                .unwrap_or_else(|| vec![0; current.pixels.len()]),
-                        );
+                        let mut saved = tile_pool::alpha(current.pixels.len());
+                        if let Some(previous) = base.wash_alpha16.get(index) {
+                            saved.copy_from_slice(previous);
+                        }
+                        rec.wash_alpha16.push(saved);
                     }
                     preview.restore.push(current);
                     rec.tiles.push(original);
@@ -725,6 +725,7 @@ impl LiveDocument {
         self.brush_preview = Some(BrushPreview {
             base,
             restore: Vec::new(),
+            regions: Damage::default(),
             surface,
             had_mask: self.selection_mask.is_some(),
             content_bbox: layer.and_then(|l| l.content_bbox),
@@ -761,7 +762,12 @@ impl LiveDocument {
         if let Some(rect) = preview.bounds {
             match surface {
                 BrushSurface::Selection => self.sync_selection_brush(rect),
-                BrushSurface::Layer(_) => self.mark_dirty_rect(rect.0, rect.1, rect.2, rect.3),
+                BrushSurface::Layer(_) => {
+                    let regions = preview.regions;
+                    for &(x, y, x1, y1) in regions.rects() {
+                        self.mark_dirty_rect(x as i32, y as i32, x1 as i32, y1 as i32);
+                    }
+                }
             }
         }
         let preview = self.brush_preview.take().unwrap();
@@ -770,6 +776,9 @@ impl LiveDocument {
             && let Some(field) = self.liquify.as_mut()
         {
             field.rollback(&mut rec.liquify, preview.pixel_gen);
+        }
+        if let Some(rec) = &mut self.tile_undo_recorder {
+            tile_pool::recycle(&mut rec.wash_coverage, &mut rec.wash_alpha16);
         }
         self.tile_undo_recorder = Some(preview.base);
         let BrushSurface::Layer(idx) = surface else {
@@ -1018,6 +1027,7 @@ impl LiveDocument {
 
     /// Commit the active `StrokeTileRecorder` onto `undo_stack` as `HistoryEntry::PixelTiles`.
     pub fn commit_tile_undo(&mut self, history_limit: usize) -> bool {
+        self.finish_reduced_preview();
         if self.painting_selection() {
             return self.finish_selection_brush(Some(history_limit));
         }
@@ -1037,6 +1047,7 @@ impl LiveDocument {
                 self.selection_mask.as_deref().map(Vec::as_slice),
             );
         }
+        tile_pool::recycle(&mut rec.wash_coverage, &mut rec.wash_alpha16);
         let delta = PixelTileDelta {
             layer_id: rec.layer_id,
             width: rec.width,
@@ -1061,6 +1072,7 @@ impl LiveDocument {
     /// Cancel the active `StrokeTileRecorder`, restoring every modified tile in-place without
     /// pushing to `undo_stack` or `redo_stack`.
     pub fn cancel_tile_undo(&mut self) -> bool {
+        self.finish_reduced_preview();
         if self.painting_selection() {
             return self.finish_selection_brush(None);
         }
@@ -1080,10 +1092,7 @@ impl LiveDocument {
         };
         let canvas_w = self.width as usize;
         let canvas_h = self.height as usize;
-        let mut ux0 = self.width;
-        let mut uy0 = self.height;
-        let mut ux1 = 0u32;
-        let mut uy1 = 0u32;
+        let mut damage = Damage::default();
         {
             let layer = &mut self.layers[idx];
             let mut dst = if pending {
@@ -1101,10 +1110,7 @@ impl LiveDocument {
             for tile in &rec.tiles {
                 let px0 = tile.tx * UNDO_TILE_SIZE;
                 let py0 = tile.ty * UNDO_TILE_SIZE;
-                ux0 = ux0.min(px0);
-                uy0 = uy0.min(py0);
-                ux1 = ux1.max(px0 + tile.w);
-                uy1 = uy1.max(py0 + tile.h);
+                damage.add((px0, py0, px0 + tile.w, py0 + tile.h));
                 let Some(dst) = dst.as_deref_mut() else {
                     continue;
                 };
@@ -1128,16 +1134,10 @@ impl LiveDocument {
         self.layers[idx].overflow = rec.before_overflow;
         self.layers[idx].transform_source = rec.before_source;
         self.layers[idx].thumb_dirty = true;
-        if ux0 < ux1 && uy0 < uy1 {
-            self.mark_layer_changed_rect(
-                &rec.layer_id,
-                ux0 as i32,
-                uy0 as i32,
-                ux1 as i32,
-                uy1 as i32,
-                false,
-            );
+        if !damage.rects().is_empty() {
+            self.mark_layer_regions(&rec.layer_id, &damage, false);
         }
+        tile_pool::recycle(&mut rec.wash_coverage, &mut rec.wash_alpha16);
         self.sync_dirty_from_revision();
         true
     }
@@ -1172,6 +1172,7 @@ impl LiveDocument {
     /// `PixelTiles` undo entry (used when committing a 3D stroke proxy whose undo lives in
     /// `HistoryEntry::Scene3dPaintTiles`).
     pub fn discard_tile_undo(&mut self) {
+        self.finish_reduced_preview();
         if self.brush_preview.is_some() {
             self.end_brush_preview();
         }

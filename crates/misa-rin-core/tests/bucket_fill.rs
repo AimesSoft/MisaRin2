@@ -5,7 +5,7 @@ use misa_rin_core::{
 use misa_rin_protocol::misarin::{
     BlendMode, CanvasCommands, CanvasTool, SwallowColorLineMode, SystemCommands, WorkspaceCommands,
 };
-use std::{f64::consts::TAU, fs, sync::Arc};
+use std::{f64::consts::TAU, fs};
 
 const SIDE: usize = 128;
 const CENTER: f64 = 64.;
@@ -78,7 +78,7 @@ fn with_pencil_circle(pressure: f64, line: u32, check: impl FnOnce(&mut MisaRinE
     let _ = fs::remove_dir_all(dir);
 }
 
-fn pixels(engine: &MisaRinEngine) -> Arc<Vec<u32>> {
+fn pixels(engine: &MisaRinEngine) -> misa_rin_core::document::LayerPixels {
     let shared = engine.shared_core();
     let core = shared.lock().unwrap();
     core.active_doc().selected_layer().unwrap().pixels.clone()

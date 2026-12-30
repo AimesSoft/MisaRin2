@@ -3,6 +3,30 @@
 use super::*;
 
 impl LiveDocument {
+    pub(crate) fn sample_navigator(&mut self) -> (u32, u32, Vec<u8>) {
+        // Small pixel art needs exact straight colors. On larger canvases
+        // accumulate the premultiplied samples before dividing by alpha.
+        if !self.composite_cache_rgba.is_empty()
+            || self.width.max(self.height) <= NAV_THUMB_MAX_SIDE
+        {
+            self.ensure_composite_cache_rgba();
+            sample_rgba_raw_nearest(
+                &self.composite_cache_rgba,
+                self.width,
+                self.height,
+                NAV_THUMB_MAX_SIDE,
+            )
+        } else {
+            self.ensure_display_cache();
+            sample_display::<true>(
+                &self.composite_cache_bgra_premul,
+                self.width,
+                self.height,
+                NAV_THUMB_MAX_SIDE,
+            )
+        }
+    }
+
     /// Immediately render and publish a single layer's thumbnail so newly created blank
     /// transparent layers display a bright checkerboard immediately instead of flashing
     /// a 1×1 placeholder until the async debounce fires.
@@ -14,8 +38,7 @@ impl LiveDocument {
             layer.thumb_dirty = false;
             return;
         }
-        let (raw_w, raw_h, raw_rgba) =
-            sample_argb_raw_nearest(&layer.pixels, self.width, self.height, LAYER_THUMB_MAX_SIDE);
+        let (raw_w, raw_h, raw_rgba) = layer.pixels.thumbnail(self.width, self.height);
         let (fb_w, fb_h, fb_rgba) = render_fallback_thumbnail_from_raw(
             &raw_rgba,
             raw_w,
@@ -45,8 +68,7 @@ impl LiveDocument {
                 continue;
             }
             if layer.thumb_dirty {
-                let (raw_w, raw_h, raw_rgba) =
-                    sample_argb_raw_nearest(&layer.pixels, w, h, LAYER_THUMB_MAX_SIDE);
+                let (raw_w, raw_h, raw_rgba) = layer.pixels.thumbnail(w, h);
                 let (fb_w, fb_h, fb_rgba) = render_fallback_thumbnail_from_raw(
                     &raw_rgba,
                     raw_w,
@@ -66,9 +88,7 @@ impl LiveDocument {
                 layer.thumb_dirty = false;
             }
         }
-        self.ensure_composite_cache_rgba();
-        let (raw_w, raw_h, raw_rgba) =
-            sample_rgba_raw_nearest(&self.composite_cache_rgba, w, h, NAV_THUMB_MAX_SIDE);
+        let (raw_w, raw_h, raw_rgba) = self.sample_navigator();
         let (fb_w, fb_h, fb_rgba) = render_fallback_thumbnail_from_raw(
             &raw_rgba,
             raw_w,
@@ -438,13 +458,35 @@ pub(crate) fn sample_argb_raw_nearest(
     src_h: u32,
     max_side: u32,
 ) -> (u32, u32, Vec<u8>) {
+    sample_argb_rows(pixels, None, src_w, src_h, max_side)
+}
+
+impl LayerPixels {
+    pub(crate) fn thumbnail(&self, w: u32, h: u32) -> (u32, u32, Vec<u8>) {
+        if w.max(h) > LAYER_THUMB_MAX_SIDE
+            && let Some(tiles) = self.tiles(w, h)
+        {
+            sample_argb_rows(&[], Some(tiles), w, h, LAYER_THUMB_MAX_SIDE)
+        } else {
+            sample_argb_raw_nearest(self, w, h, LAYER_THUMB_MAX_SIDE)
+        }
+    }
+}
+
+fn sample_argb_rows(
+    pixels: &[u32],
+    tiles: Option<&sparse_pixels::Tiles>,
+    src_w: u32,
+    src_h: u32,
+    max_side: u32,
+) -> (u32, u32, Vec<u8>) {
     let (dst_w, dst_h) = raw_thumbnail_dimensions_nearest(src_w, src_h, max_side);
     let sw = src_w as usize;
     let sh = src_h as usize;
     let dw = dst_w as usize;
     let dh = dst_h as usize;
     let mut out = vec![0u8; dw * dh * 4];
-    if sw == 0 || sh == 0 || pixels.len() < sw * sh {
+    if sw == 0 || sh == 0 || tiles.is_none() && pixels.len() < sw * sh {
         return (dst_w, dst_h, out);
     }
     if dw == sw && dh == sh {
@@ -458,6 +500,11 @@ pub(crate) fn sample_argb_raw_nearest(
         return (dst_w, dst_h, out);
     }
 
+    let mut scratch = if tiles.is_some() {
+        vec![0; sw]
+    } else {
+        Vec::new()
+    };
     let x_spans = build_box_spans(sw, dw);
     let y_spans = build_box_spans(sh, dh);
     let dw64 = dw as u64;
@@ -484,7 +531,12 @@ pub(crate) fn sample_argb_raw_nearest(
             } else {
                 dh64
             };
-            let src_row = &pixels[sy * sw..(sy + 1) * sw];
+            let src_row = if let Some(t) = tiles {
+                t.row(sy, &mut scratch);
+                &scratch[..]
+            } else {
+                &pixels[sy * sw..(sy + 1) * sw]
+            };
             for (dx, xs) in x_spans.iter().enumerate() {
                 let mut hr = 0u64;
                 let mut hg = 0u64;
@@ -573,6 +625,15 @@ pub(crate) fn sample_rgba_raw_nearest(
     src_h: u32,
     max_side: u32,
 ) -> (u32, u32, Vec<u8>) {
+    sample_display::<false>(src_rgba, src_w, src_h, max_side)
+}
+
+fn sample_display<const BGRA_PREMUL: bool>(
+    src_rgba: &[u8],
+    src_w: u32,
+    src_h: u32,
+    max_side: u32,
+) -> (u32, u32, Vec<u8>) {
     let (dst_w, dst_h) = raw_thumbnail_dimensions_nearest(src_w, src_h, max_side);
     let sw = src_w as usize;
     let sh = src_h as usize;
@@ -581,7 +642,7 @@ pub(crate) fn sample_rgba_raw_nearest(
     if sw == 0 || sh == 0 || src_rgba.len() < sw * sh * 4 {
         return (dst_w, dst_h, vec![0u8; dw * dh * 4]);
     }
-    if dw == sw && dh == sh {
+    if !BGRA_PREMUL && dw == sw && dh == sh {
         return (dst_w, dst_h, src_rgba[..sw * sh * 4].to_vec());
     }
 
@@ -622,11 +683,11 @@ pub(crate) fn sample_rgba_raw_nearest(
                 let o0 = xs.start * 4;
                 let a0 = src_row[o0 + 3] as u64;
                 if a0 != 0 {
-                    let wa = a0 * xs.w_first;
+                    let wa = (if BGRA_PREMUL { 255 } else { a0 }) * xs.w_first;
                     hr += (src_row[o0] as u64) * wa;
                     hg += (src_row[o0 + 1] as u64) * wa;
                     hb += (src_row[o0 + 2] as u64) * wa;
-                    ha += wa;
+                    ha += a0 * xs.w_first;
                 }
 
                 if xs.end > xs.start {
@@ -639,9 +700,10 @@ pub(crate) fn sample_rgba_raw_nearest(
                         for px in mid.chunks_exact(4) {
                             let a = px[3] as u64;
                             if a != 0 {
-                                mr += (px[0] as u64) * a;
-                                mg += (px[1] as u64) * a;
-                                mb += (px[2] as u64) * a;
+                                let alpha = if BGRA_PREMUL { 255 } else { a };
+                                mr += (px[0] as u64) * alpha;
+                                mg += (px[1] as u64) * alpha;
+                                mb += (px[2] as u64) * alpha;
                                 ma += a;
                             }
                         }
@@ -653,11 +715,11 @@ pub(crate) fn sample_rgba_raw_nearest(
                     let o1 = xs.end * 4;
                     let a1 = src_row[o1 + 3] as u64;
                     if a1 != 0 {
-                        let wa = a1 * xs.w_last;
+                        let wa = (if BGRA_PREMUL { 255 } else { a1 }) * xs.w_last;
                         hr += (src_row[o1] as u64) * wa;
                         hg += (src_row[o1 + 1] as u64) * wa;
                         hb += (src_row[o1 + 2] as u64) * wa;
-                        ha += wa;
+                        ha += a1 * xs.w_last;
                     }
                 }
 
@@ -680,9 +742,11 @@ pub(crate) fn sample_rgba_raw_nearest(
                 out[off + 3] = 0;
             } else {
                 let half_a = sum_a / 2;
-                out[off] = ((acc_r[dx] + half_a) / sum_a).min(255) as u8;
+                out[off + if BGRA_PREMUL { 2 } else { 0 }] =
+                    ((acc_r[dx] + half_a) / sum_a).min(255) as u8;
                 out[off + 1] = ((acc_g[dx] + half_a) / sum_a).min(255) as u8;
-                out[off + 2] = ((acc_b[dx] + half_a) / sum_a).min(255) as u8;
+                out[off + if BGRA_PREMUL { 0 } else { 2 }] =
+                    ((acc_b[dx] + half_a) / sum_a).min(255) as u8;
                 out[off + 3] = out_a;
             }
         }

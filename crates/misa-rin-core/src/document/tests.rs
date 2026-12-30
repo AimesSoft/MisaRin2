@@ -12,7 +12,7 @@ fn hover_copy_tracks_the_selected_shared_pixels_without_pinning_them() {
     let discarded = pool.install(|| {
         let mut doc = LiveDocument::new("hover", 4096, 4096, 0);
         assert!(doc.hover_brush_copy().is_none());
-        let original = doc.layers[1].pixels.clone();
+        let original = Arc::clone(&doc.layers[1].pixels);
         let revision = doc.pixel_revision;
         let spare = doc.hover_brush_copy().unwrap();
         assert!(Arc::ptr_eq(&spare, &doc.hover_brush_copy().unwrap()));
@@ -22,8 +22,14 @@ fn hover_copy_tracks_the_selected_shared_pixels_without_pinning_them() {
         assert!(doc.shared_brush.is_none());
 
         doc.selected_layer_id = doc.layers[0].id.clone();
-        let background = doc.layers[0].pixels.clone();
+        // Sharing sparse tiles does not pin a contiguous copy. Hover must
+        // leave them sparse until a consumer actually shares the flat image.
+        let tiled_snapshot = doc.layers[0].pixels.clone();
+        assert!(doc.hover_brush_copy().is_none());
+        assert!(doc.layers[0].pixels.existing_flat().is_none());
+        let background = Arc::clone(&doc.layers[0].pixels);
         let other = doc.hover_brush_copy().unwrap();
+        assert!(tiled_snapshot.existing_flat().is_none());
         assert!(!Arc::ptr_eq(&spare, &other));
         assert!(Arc::ptr_eq(&background, &other.source.upgrade().unwrap()));
         drop(background);

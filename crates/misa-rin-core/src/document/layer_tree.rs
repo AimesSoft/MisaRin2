@@ -375,6 +375,7 @@ impl LiveDocument {
         self.normalize_layer_selection();
         self.layer_selection_anchor_id = Some(layer_id.to_string());
         if self.selected_layer_id != prev_primary {
+            self.compact_inactive_layers();
             self.invalidate_tier_cache();
         }
         !already || self.selected_layer_id != prev_primary
@@ -392,6 +393,7 @@ impl LiveDocument {
         self.selected_layer_ids = vec![layer_id.to_string()];
         self.layer_selection_anchor_id = Some(layer_id.to_string());
         if self.selected_layer_id != prev_primary {
+            self.compact_inactive_layers();
             self.invalidate_tier_cache();
         }
         prev_primary != layer_id
@@ -428,6 +430,7 @@ impl LiveDocument {
             self.layer_selection_anchor_id = Some(self.selected_layer_id.clone());
         }
         if self.selected_layer_id != prev_primary {
+            self.compact_inactive_layers();
             self.invalidate_tier_cache();
         }
         true
@@ -509,6 +512,7 @@ impl LiveDocument {
         self.selected_layer_ids = vec![layer_id.clone()];
         self.layer_selection_anchor_id = Some(layer_id);
         if primary_changed {
+            self.compact_inactive_layers();
             self.invalidate_tier_cache();
         }
         changed
@@ -542,6 +546,7 @@ impl LiveDocument {
             self.layer_selection_anchor_id = Some(layer_id.to_string());
         }
         if self.selected_layer_id != prev_primary {
+            self.compact_inactive_layers();
             self.invalidate_tier_cache();
         }
         true
@@ -589,6 +594,7 @@ impl LiveDocument {
         self.selected_layer_id = layer_id.to_string();
         self.layer_selection_anchor_id = Some(anchor_id);
         if primary_changed {
+            self.compact_inactive_layers();
             self.invalidate_tier_cache();
         }
         changed
@@ -622,6 +628,7 @@ impl LiveDocument {
                 .last()
                 .cloned()
                 .unwrap_or_else(|| self.layers.last().unwrap().id.clone());
+            self.compact_inactive_layers();
             self.invalidate_tier_cache();
         }
         if self.layer_selection_anchor_id.is_none() {

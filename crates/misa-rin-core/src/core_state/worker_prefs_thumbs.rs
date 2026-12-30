@@ -246,8 +246,8 @@ impl ThumbDebouncer {
                     // - Abort & defer 250ms immediately if an active stroke/drag is in progress
                     //   so `layer.pixels` Arc::strong_count NEVER gets bumped to 2 mid-stroke!
                     // - Navigator thumbnail: prefer sampling the presenter-updated
-                    //   `composite_cache_rgba` without compositing under lock; only fall back to
-                    //   `ensure_composite_cache_rgba()` after 2 idle retries (~680ms) if no
+                    //   `composite_cache_bgra_premul` without compositing under lock; only fall back to
+                    //   `sample_navigator()` after 2 idle retries (~680ms) if no
                     //   presenter pulled the dirty rect (e.g. occluded window or headless test)
                     //   so the navigator never stays permanently stale.
                     let snapshot = {
@@ -263,46 +263,24 @@ impl ThumbDebouncer {
                             let w = doc.width;
                             let h = doc.height;
                             let content_rev = doc.thumb_content_revision;
-                            let dirty_layers: Vec<(String, u64, Arc<Vec<u32>>)> = doc
-                                .layers
-                                .iter()
-                                .filter(|l| !l.is_group && l.thumb_dirty)
-                                .map(|l| (l.id.clone(), l.pixel_gen, l.pixels.clone()))
-                                .collect();
+                            let dirty_layers: Vec<(String, u64, crate::document::LayerPixels)> =
+                                doc.layers
+                                    .iter()
+                                    .filter(|l| !l.is_group && l.thumb_dirty)
+                                    .map(|l| (l.id.clone(), l.pixel_gen, l.pixels.clone()))
+                                    .collect();
                             let required =
                                 (w as usize).saturating_mul(h as usize).saturating_mul(4);
                             let nav_needed = content_rev != doc.thumb_synced_revision
                                 || doc.navigator_thumbnail_url.url.is_empty();
                             let (nav_sample, nav_deferred) = if !nav_needed || w == 0 || h == 0 {
                                 (None, false)
-                            } else if !doc.composite_dirty
+                            } else if (!doc.composite_dirty
                                 && doc.dirty_rect.is_none()
-                                && doc.composite_cache_rgba.len() >= required
+                                && doc.composite_cache_bgra_premul.len() >= required)
+                                || (content_rev == last_deferred_rev && defer_retries >= 2)
                             {
-                                (
-                                    Some(sample_rgba_raw_nearest(
-                                        &doc.composite_cache_rgba,
-                                        w,
-                                        h,
-                                        NAV_THUMB_MAX_SIDE,
-                                    )),
-                                    false,
-                                )
-                            } else if content_rev == last_deferred_rev && defer_retries >= 2 {
-                                doc.ensure_composite_cache_rgba();
-                                if doc.composite_cache_rgba.len() >= required {
-                                    (
-                                        Some(sample_rgba_raw_nearest(
-                                            &doc.composite_cache_rgba,
-                                            w,
-                                            h,
-                                            NAV_THUMB_MAX_SIDE,
-                                        )),
-                                        false,
-                                    )
-                                } else {
-                                    (None, false)
-                                }
+                                (Some(doc.sample_navigator()), false)
                             } else {
                                 (None, true)
                             };
@@ -337,8 +315,7 @@ impl ThumbDebouncer {
                     // `Arc::strong_count` returns to 1 as fast as possible.
                     let mut rendered_layers = Vec::with_capacity(dirty_layers.len());
                     for (layer_id, orig_pixel_gen, pixels_arc) in dirty_layers {
-                        let (raw_w, raw_h, raw_rgba) =
-                            sample_argb_raw_nearest(&pixels_arc, w, h, LAYER_THUMB_MAX_SIDE);
+                        let (raw_w, raw_h, raw_rgba) = pixels_arc.thumbnail(w, h);
                         drop(pixels_arc);
                         let (fb_w, fb_h, fb_rgba) = render_fallback_thumbnail_from_raw(
                             &raw_rgba,

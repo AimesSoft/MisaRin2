@@ -364,7 +364,7 @@ fn only_visible_independent_ink_above_the_filter_target_guides_colour() {
         {
             assert!(out.iter().all(|&p| p >> 24 == 255));
         } else {
-            assert!(**out == plain);
+            assert!(out.as_slice() == plain);
         }
         assert!(doc.layers[upper].pixels == ink);
         assert!(doc.cancel_filter());
@@ -372,7 +372,7 @@ fn only_visible_independent_ink_above_the_filter_target_guides_colour() {
     }
     doc.layers.swap(target, upper);
     doc.begin_filter(FilterKind::EdgeSoftening).unwrap();
-    assert!(*doc.layers[upper].pixels == plain);
+    assert!(doc.layers[upper].pixels.as_slice() == plain);
 }
 
 #[test]
@@ -406,7 +406,7 @@ fn softening_ink_first_recovers_the_original_contact_until_an_edit() {
     doc.layers[upper].pixels_mut().fill(0);
     apply(&mut doc, 7);
     let session = &doc.filter_backup.as_ref().unwrap().session;
-    assert!(*doc.layers[target].pixels == apply_filter_pixels(&paint, w, h, session));
+    assert!(doc.layers[target].pixels.as_slice() == apply_filter_pixels(&paint, w, h, session));
     assert!(doc.layers[target].pixels != expected);
 }
 
@@ -453,7 +453,7 @@ fn layered_preview_early_commit_and_action_replay_use_the_same_selection() {
         }
         assert!(pixels(engine) == expected);
         engine.cancel_filter().unwrap();
-        assert!(pixels(engine) == *original);
+        assert!(pixels(engine) == original.as_slice());
 
         engine.begin_filter(FilterKind::EdgeSoftening).unwrap();
         for level in [9, 0, 1, 6] {
@@ -462,7 +462,7 @@ fn layered_preview_early_commit_and_action_replay_use_the_same_selection() {
         engine.commit_filter().unwrap();
         assert!(pixels(engine) == expected);
         engine.undo().unwrap();
-        assert!(pixels(engine) == *original);
+        assert!(pixels(engine) == original.as_slice());
         engine.redo().unwrap();
         assert!(pixels(engine) == expected);
         engine.undo().unwrap();
@@ -477,7 +477,7 @@ fn layered_preview_early_commit_and_action_replay_use_the_same_selection() {
             CommandExecOutcome::Completed
         ));
         let doc = core.active_doc();
-        assert!(*doc.selected_layer().unwrap().pixels == expected);
+        assert!(doc.selected_layer().unwrap().pixels.as_slice() == expected);
         assert!(doc.layers.last().unwrap().pixels == ink);
     });
 }

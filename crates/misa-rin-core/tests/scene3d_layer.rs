@@ -721,7 +721,7 @@ fn scene3d_rin_roundtrip_normal_and_missing_plugin_frozen_fallback() {
         saved_rendered_pixels = {
             let core = engine.shared_core();
             let guard = core.lock().unwrap();
-            (*guard.active_doc().selected_layer().unwrap().pixels).clone()
+            guard.active_doc().selected_layer().unwrap().pixels.to_vec()
         };
 
         engine
@@ -1298,7 +1298,7 @@ fn scene3d_interactive_drag_vsync_coalescing_and_pointer_up_gbuffer_rebuild() {
 fn active_layer_pixels_clone(engine: &MisaRinEngine) -> Vec<u32> {
     let core = engine.shared_core();
     let guard = core.lock().unwrap();
-    (*guard.active_doc().selected_layer().unwrap().pixels).clone()
+    guard.active_doc().selected_layer().unwrap().pixels.to_vec()
 }
 
 fn anime_pose_glb_path() -> PathBuf {

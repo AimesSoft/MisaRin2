@@ -201,8 +201,8 @@ impl SelectionMove {
             edit,
             start: source.pose,
             pose: source.pose,
-            original_pixels: layer.pixels.clone(),
-            preview: layer.pixels.clone(),
+            original_pixels: Arc::clone(&layer.pixels),
+            preview: Arc::clone(&layer.pixels),
             analysis: Analysis::default(),
             region: source.footprint(source.pose, doc.width, doc.height),
         })
@@ -308,7 +308,7 @@ impl SelectionMove {
             layer.retain_masked_edit(&lift.original, &cut, w, h);
             layer.transform_source.take().unwrap().as_ref().clone()
         };
-        let before = layer.pixels.clone();
+        let before = Arc::clone(&layer.pixels);
         layer.set_pixels_arc(self.preview);
         let vectors = lift
             .vectors
@@ -410,7 +410,7 @@ impl SelectionEdit {
             let full =
                 width == w as usize && height == h as usize && mask.iter().all(|&a| a == 255);
             let (coverage, pixels) = if full {
-                (mask.clone(), layer.pixels.clone())
+                (mask.clone(), Arc::clone(&layer.pixels))
             } else {
                 let mut coverage = Vec::with_capacity(width * height);
                 let mut pixels = Vec::with_capacity(width * height);
@@ -455,7 +455,7 @@ impl SelectionEdit {
                 fragment.track_edges(&layer.pixels, mask, w as usize, h as usize);
             }
             let lift = Lift {
-                before: layer.pixels.clone(),
+                before: Arc::clone(&layer.pixels),
                 original,
                 native: scene.as_ref().is_some_and(Painting::only_brushes),
                 scene,

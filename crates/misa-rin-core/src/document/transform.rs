@@ -193,7 +193,7 @@ impl TransformSource {
                 .overflow
                 .as_ref()
                 .map(Raster::from_overflow)
-                .unwrap_or_else(|| Raster::canvas(layer.pixels.clone(), w, h));
+                .unwrap_or_else(|| Raster::canvas(Arc::clone(&layer.pixels), w, h));
             let mut bounds = raster.bounds();
             let hidden = source.painting.as_ref().and_then(|p| p.hidden);
             if let Some(rect) = hidden {
@@ -328,7 +328,7 @@ impl LiveDocument {
         let last_dirty_bounds = source.footprint(source.pose, self.width, self.height);
         self.free_transform = Some(LiveTransformBackup {
             layer_id: layer.id.clone(),
-            original_pixels: layer.pixels.clone(),
+            original_pixels: Arc::clone(&layer.pixels),
             original_overflow: layer.overflow.clone(),
             original_text: layer.text.clone(),
             original_text_box_size: layer.text_box_size,
@@ -522,7 +522,7 @@ impl LiveDocument {
             self.prune_empty_selection_mask();
         }
         let old = &mut pre.layers[idx];
-        old.pixels = ft.original_pixels;
+        old.pixels = ft.original_pixels.into();
         old.overflow = ft.original_overflow;
         old.text = ft.original_text;
         old.text_box_size = ft.original_text_box_size;
@@ -590,7 +590,7 @@ impl MoveWindow {
         }
         Some(Self {
             layer_id: layer.id.clone(),
-            pixels: layer.pixels.clone(),
+            pixels: Arc::clone(&layer.pixels),
             source: TransformSource::prepare(layer, w, h),
             analysis: Analysis::default(),
         })
@@ -658,7 +658,12 @@ impl LiveLayer {
                 dest,
             )
         } else {
-            TransformSource::from_positioned_bitmap(|| self.pixels.clone(), size, (dx, dy), dest)
+            TransformSource::from_positioned_bitmap(
+                || Arc::clone(&self.pixels),
+                size,
+                (dx, dy),
+                dest,
+            )
         }
     }
 

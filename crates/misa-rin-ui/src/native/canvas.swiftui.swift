@@ -19,16 +19,15 @@ private func misarin_bridge_canvas_dimensions(
     _ outH: UnsafeMutablePointer<UInt32>?
 ) -> Int32
 
-@_silgen_name("misarin_bridge_pull_dirty_bgra_premul")
-private func misarin_bridge_pull_dirty_bgra_premul(
+@_silgen_name("misarin_bridge_pull_dirty_bgra_regions")
+private func misarin_bridge_pull_dirty_bgra_regions(
     _ outBuf: UnsafeMutablePointer<UInt8>?,
     _ bufLen: Int,
     _ outW: UnsafeMutablePointer<UInt32>?,
     _ outH: UnsafeMutablePointer<UInt32>?,
-    _ outX: UnsafeMutablePointer<UInt32>?,
-    _ outY: UnsafeMutablePointer<UInt32>?,
-    _ outRw: UnsafeMutablePointer<UInt32>?,
-    _ outRh: UnsafeMutablePointer<UInt32>?,
+    _ regions: UnsafeMutablePointer<UInt32>?,
+    _ regionCapacity: Int,
+    _ regionCount: UnsafeMutablePointer<UInt32>?,
     _ outPixelRev: UnsafeMutablePointer<UInt64>?
 ) -> Int32
 
@@ -3052,6 +3051,7 @@ private final class CanvasSurfaceRenderer {
 
     // Reusable scratch buffer for localized dirty-rect BGRA8 Premul pulls (typically a few KB).
     private var dirtyBuffer: [UInt8] = []
+    private var dirtyRegions = [UInt32](repeating: 0, count: 16 * 4)
     // Software fallback persistent BGRA8 Premul buffer (only allocated if Metal is unavailable).
     private var fallbackBuffer: PersistentPixelBuffer?
     private var jsonBuffer: [UInt8] = []
@@ -3575,25 +3575,18 @@ private final class CanvasSurfaceRenderer {
 
         var outW: UInt32 = 0
         var outH: UInt32 = 0
-        var rx: UInt32 = 0
-        var ry: UInt32 = 0
-        var rw: UInt32 = 0
-        var rh: UInt32 = 0
+        var count: UInt32 = 0
         var outPixRev: UInt64 = pixRev
 
         func pullOnce() -> Int32 {
-            if dirtyBuffer.isEmpty {
-                return misarin_bridge_pull_dirty_bgra_premul(
-                    nil, 0, &outW, &outH, &rx, &ry, &rw, &rh, &outPixRev
-                )
-            }
-            let cap = dirtyBuffer.count
-            return dirtyBuffer.withUnsafeMutableBytes { raw in
-                misarin_bridge_pull_dirty_bgra_premul(
-                    raw.baseAddress?.assumingMemoryBound(to: UInt8.self),
-                    cap,
-                    &outW, &outH, &rx, &ry, &rw, &rh, &outPixRev
-                )
+            dirtyRegions.withUnsafeMutableBufferPointer { rects in
+                dirtyBuffer.withUnsafeMutableBytes { raw in
+                    misarin_bridge_pull_dirty_bgra_regions(
+                        raw.baseAddress?.assumingMemoryBound(to: UInt8.self),
+                        raw.count, &outW, &outH, rects.baseAddress, rects.count / 4,
+                        &count, &outPixRev
+                    )
+                }
             }
         }
 
@@ -3610,7 +3603,7 @@ private final class CanvasSurfaceRenderer {
             lastPixelRevision = outPixRev
             return false
         }
-        guard status > 0, outW > 0, outH > 0, rw > 0, rh > 0 else {
+        guard status > 0, outW > 0, outH > 0, count > 0 else {
             return false
         }
 
@@ -3634,7 +3627,7 @@ private final class CanvasSurfaceRenderer {
                 }
                 status = pullOnce()
             }
-            guard status > 0, outW > 0, outH > 0, rw > 0, rh > 0 else {
+            guard status > 0, outW > 0, outH > 0, count > 0 else {
                 return false
             }
         }
@@ -3644,30 +3637,30 @@ private final class CanvasSurfaceRenderer {
         let isFull = (status == 2)
         let uploaded: Bool = dirtyBuffer.withUnsafeBytes { raw in
             guard let base = raw.baseAddress else { return false }
-            if let metal = metalBackend {
-                return metal.uploadDirty(
-                    bytes: base,
-                    width: finalW,
-                    height: finalH,
-                    x: Int(rx),
-                    y: Int(ry),
-                    rw: Int(rw),
-                    rh: Int(rh),
-                    isFull: isFull
-                )
-            } else {
-                updateFallbackBgraPremul(
-                    bytes: base,
-                    width: finalW,
-                    height: finalH,
-                    x: Int(rx),
-                    y: Int(ry),
-                    rw: Int(rw),
-                    rh: Int(rh),
-                    isFull: isFull
-                )
-                return true
+            var offset = 0
+            for i in 0..<Int(count) {
+                let x = Int(dirtyRegions[i * 4])
+                let y = Int(dirtyRegions[i * 4 + 1])
+                let rw = Int(dirtyRegions[i * 4 + 2])
+                let rh = Int(dirtyRegions[i * 4 + 3])
+                let length = rw * rh * 4
+                guard rw > 0, rh > 0, x + rw <= finalW, y + rh <= finalH,
+                      offset + length <= raw.count else { return false }
+                let bytes = base.advanced(by: offset)
+                if let metal = metalBackend {
+                    guard metal.uploadDirty(
+                        bytes: bytes, width: finalW, height: finalH,
+                        x: x, y: y, rw: rw, rh: rh, isFull: isFull
+                    ) else { return false }
+                } else {
+                    updateFallbackBgraPremul(
+                        bytes: bytes, width: finalW, height: finalH,
+                        x: x, y: y, rw: rw, rh: rh, isFull: isFull
+                    )
+                }
+                offset += length
             }
+            return true
         }
         if uploaded {
             canvasWidth = finalW
@@ -3675,6 +3668,7 @@ private final class CanvasSurfaceRenderer {
             lastPixelRevision = outPixRev
             return true
         }
+        _ = misarin_bridge_invalidate_present()
         return false
     }
 

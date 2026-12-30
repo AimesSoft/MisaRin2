@@ -31,6 +31,7 @@ pub(crate) const DEFAULT_MORPHOLOGY_RADIUS_PX: f64 = 0.10;
 // 32K pixels mid-stroke, where waking Rayon workers can cost more than the
 // entire composite. Keep small patches local, including the proof pass.
 // Full layer-cache builds and filters have separate scheduling decisions.
+#[cfg(not(target_family = "wasm"))]
 fn parallel_dirty_region(width: usize, height: usize) -> bool {
     const MIN_PIXELS: usize = 128 * 1024;
     height >= 32 && width.saturating_mul(height) > MIN_PIXELS
@@ -103,6 +104,7 @@ pub use transform::{LiveTransformBackup, TransformSource};
 
 mod compositor;
 mod compositor_present;
+mod damage;
 mod fill_and_vector;
 mod filters;
 mod history;
@@ -114,11 +116,18 @@ mod painting_stroke;
 mod persistence;
 mod scene3d;
 mod selection;
+mod sparse_pixels;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_incremental;
 mod text_layers;
 mod thumbnails;
+mod tile_pool;
 mod tile_undo;
+
+use damage::{Damage, Updates};
+pub use sparse_pixels::LayerPixels;
 
 use compositor::{
     LayerPixelSource, PreparedLayer, PreparedNode, ThreeTierCompositeCache, blend_normal_fast_argb,
@@ -154,10 +163,12 @@ use selection::SelectionCache;
 pub(crate) use selection::SelectionContours;
 pub use selection::{SelectionPreviewKind, SelectionPreviewOverlay};
 pub use text_layers::ActiveTextPreview;
+#[cfg(test)]
+pub(crate) use thumbnails::sample_argb_raw_nearest;
 pub(crate) use thumbnails::{
     LAYER_THUMB_CHECKER_CELL, LAYER_THUMB_MAX_SIDE, NAV_THUMB_CHECKER_CELL, NAV_THUMB_MAX_SIDE,
-    PROJECT_PREVIEW_MAX_SIDE, render_fallback_thumbnail_from_raw, sample_argb_raw_nearest,
-    sample_rgba_raw_nearest, thumbnail_dimensions_nearest,
+    PROJECT_PREVIEW_MAX_SIDE, render_fallback_thumbnail_from_raw, sample_rgba_raw_nearest,
+    thumbnail_dimensions_nearest,
 };
 #[cfg(test)]
 use thumbnails::{
@@ -247,8 +258,8 @@ pub struct LiveLayer {
     pub parent_id: Option<String>,
     /// UI expand/collapse state for layer groups (always `true` for leaf layers).
     pub expanded: bool,
-    /// Copy-on-write full-canvas ARGB8888 (`0xAARRGGBB`), length = `width * height` (empty for group layers).
-    pub pixels: Arc<Vec<u32>>,
+    /// Copy-on-write ARGB8888. Sparse layers expose the same logical pixel count.
+    pub pixels: LayerPixels,
     /// Optional non-destructive pixel buffer retained across `LayerAdjust` moves when crop-outside is off.
     pub overflow: Option<LayerOverflowBuffer>,
     /// Optional editable manga text payload.
@@ -286,7 +297,7 @@ impl LiveLayer {
             is_group: false,
             parent_id: None,
             expanded: true,
-            pixels: Arc::new(vec![0u32; (width as usize) * (height as usize)]),
+            pixels: Arc::new(vec![0u32; (width as usize) * (height as usize)]).into(),
             overflow: None,
             text: None,
             text_box_size: None,
@@ -314,7 +325,7 @@ impl LiveLayer {
             is_group: true,
             parent_id: None,
             expanded: true,
-            pixels: Arc::new(Vec::new()),
+            pixels: Arc::new(Vec::new()).into(),
             overflow: None,
             text: None,
             text_box_size: None,
@@ -388,11 +399,7 @@ impl LiveLayer {
         self.content_bbox_dirty = true;
         self.transform_source = None;
         self.pixel_gen = alloc_pixel_gen();
-        if let Some(existing) = Arc::get_mut(&mut self.pixels) {
-            *existing = pixels;
-        } else {
-            self.pixels = Arc::new(pixels);
-        }
+        self.pixels = Arc::new(pixels).into();
     }
 
     #[inline]
@@ -400,7 +407,7 @@ impl LiveLayer {
         self.content_bbox_dirty = true;
         self.transform_source = None;
         self.pixel_gen = alloc_pixel_gen();
-        self.pixels = pixels;
+        self.pixels = pixels.into();
     }
 
     /// O(1) conservative expansion of `content_bbox` after a localized additive draw.
@@ -666,6 +673,7 @@ pub struct LiveDocument {
     /// so `write_dirty_bgra_premul_into` becomes a direct memcpy when no proof filter is active.
     pub composite_cache_bgra_premul: Vec<u8>,
     tier_cache: ThreeTierCompositeCache,
+    updates: Updates,
     pub composite_dirty: bool,
     /// Half-open dirty rectangle `(x0, y0, x1, y1)` for incremental partial compositing.
     pub dirty_rect: Option<(u32, u32, u32, u32)>,
@@ -819,6 +827,7 @@ impl LiveDocument {
             composite_cache_rgba: Vec::new(),
             composite_cache_bgra_premul: Vec::new(),
             tier_cache: ThreeTierCompositeCache::default(),
+            updates: Updates::default(),
             composite_dirty: true,
             dirty_rect: Some((0, 0, width, height)),
             recording_dirty_rect: Some((0, 0, width, height)),
@@ -835,6 +844,7 @@ impl LiveDocument {
 
     /// Mark the entire canvas dirty for full recomposition and full GPU present upload.
     pub fn mark_full_dirty(&mut self) {
+        self.updates = Updates::default();
         self.composite_dirty = true;
         self.dirty_rect = Some((0, 0, self.width, self.height));
         self.recording_dirty_rect = self.dirty_rect;
@@ -902,6 +912,7 @@ impl LiveDocument {
     /// Force the GPU presenter to pull a full-canvas frame (e.g. view proof toggle or tab switch)
     /// without discarding the underlying layer composite cache.
     pub fn mark_present_full_dirty(&mut self) {
+        self.updates.present.clear();
         self.present_dirty_rect = Some((0, 0, self.width, self.height));
         self.present_full_dirty = true;
         self.pixel_revision = self.pixel_revision.saturating_add(1);
@@ -926,9 +937,17 @@ impl LiveDocument {
             }
             None => Some((cx0, cy0, cx1, cy1)),
         };
+        let rect = (cx0, cy0, cx1, cy1);
+        if !self.composite_dirty {
+            self.updates.draw.add(rect);
+        }
+        if !self.present_full_dirty {
+            self.updates.present.add(rect);
+        }
         self.dirty_rect = union(self.dirty_rect);
         self.present_dirty_rect = union(self.present_dirty_rect);
         if let Some(preview) = self.brush_preview.as_mut() {
+            preview.regions.add(rect);
             preview.bounds = Some(match preview.bounds {
                 Some((a, b, c, d)) => (a.min(x0), b.min(y0), c.max(x1), d.max(y1)),
                 None => (x0, y0, x1, y1),

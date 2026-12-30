@@ -566,6 +566,57 @@ pub extern "C" fn misarin_bridge_pull_dirty_bgra_premul(
     status
 }
 
+/// The legacy status and size negotiation apply. On success each rectangle
+/// is [x,y,width,height], followed in order by its tightly packed BGRA pixels
+/// in out_buf. Metadata and bytes belong to a single preview transaction.
+///
+/// # Safety
+/// Supply disjoint writable buffers for buf_len bytes and rect_capacity
+/// four-u32 rectangles, plus one aligned scalar per output pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn misarin_bridge_pull_dirty_bgra_regions(
+    out_buf: *mut u8,
+    buf_len: usize,
+    out_w: *mut u32,
+    out_h: *mut u32,
+    rectangles: *mut u32,
+    rect_capacity: usize,
+    out_count: *mut u32,
+    out_pixel_rev: *mut u64,
+) -> i32 {
+    if rectangles.is_null()
+        || rect_capacity == 0
+        || out_w.is_null()
+        || out_h.is_null()
+        || out_count.is_null()
+        || out_pixel_rev.is_null()
+    {
+        return 0;
+    }
+    let Some(core) = active_core() else {
+        return 0;
+    };
+    let mut guard = core.lock().unwrap_or_else(|e| e.into_inner());
+    guard.flush_pending_scene3d_interactive_render();
+    let rev = current_pixel_revision();
+    // SAFETY: the host supplies the aligned, disjoint output spans above.
+    let rects =
+        unsafe { std::slice::from_raw_parts_mut(rectangles.cast::<[u32; 4]>(), rect_capacity) };
+    let output = if out_buf.is_null() || buf_len == 0 {
+        None
+    } else {
+        Some(unsafe { std::slice::from_raw_parts_mut(out_buf, buf_len) })
+    };
+    let (status, w, h, n) = guard.write_canvas_regions(output, rects);
+    unsafe {
+        *out_w = w;
+        *out_h = h;
+        *out_count = n as u32;
+        *out_pixel_rev = rev;
+    }
+    status
+}
+
 // --- Direct Canvas Text Editing C ABI Exports ---
 
 /// Lock-free check whether an interactive canvas text editing session is currently active.

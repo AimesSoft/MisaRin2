@@ -110,6 +110,42 @@ impl CoreState {
         })
     }
 
+    /// All regions see one provisional tail and use consecutive packed rows.
+    /// Return (status, width, height, number of rectangles).
+    pub(crate) fn write_canvas_regions(
+        &mut self,
+        mut output: Option<&mut [u8]>,
+        rects: &mut [[u32; 4]],
+    ) -> (i32, u32, u32, usize) {
+        if rects.is_empty() {
+            return (0, 0, 0, 0);
+        }
+        let tool = self.active_tool.clone();
+        self.with_canvas_preview(|doc| {
+            if let Some(n) = doc.try_pack_bgra(output.as_deref_mut(), rects) {
+                if n <= 0 {
+                    return (n, doc.width, doc.height, 0);
+                }
+                let mut dst = output.unwrap();
+                for &[x, y, w, h] in &rects[..n as usize] {
+                    let (region, rest) = dst.split_at_mut(w as usize * h as usize * 4);
+                    doc.tint_selection::<true>(region, x, y, w, &tool);
+                    dst = rest;
+                }
+                return (1, doc.width, doc.height, n as usize);
+            }
+            let frame = doc.write_dirty_bgra_premul_into(output.as_deref_mut(), false);
+            let (status, w, h, x, y, rw, rh) = frame;
+            if let Some(dst) = output {
+                doc.tint_dirty_frame::<true>(dst, frame, &tool);
+            }
+            if status > 0 {
+                rects[0] = [x, y, rw, rh];
+            }
+            (status, w, h, usize::from(status > 0))
+        })
+    }
+
     #[cfg(any(test, target_family = "wasm"))]
     pub(crate) fn write_canvas_dirty_rgba(
         &mut self,
@@ -131,6 +167,7 @@ impl CoreState {
 
 impl LiveDocument {
     pub(crate) fn mark_selection_present_dirty(&mut self, rect: Rect) {
+        self.updates.present.add(rect);
         self.present_dirty_rect = union_u32_bbox(self.present_dirty_rect, Some(rect));
         if !self.in_brush_preview() {
             crate::native_bridge::bump_present_revision();

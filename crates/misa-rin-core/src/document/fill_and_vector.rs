@@ -355,7 +355,7 @@ impl LiveDocument {
         let patch = flood_fill_patch_with_pattern(
             self.width as i32,
             self.height as i32,
-            (*self.layers[idx].pixels).clone(),
+            self.layers[idx].pixels.to_vec(),
             sample_pixels,
             start_x,
             start_y,

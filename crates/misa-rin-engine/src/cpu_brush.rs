@@ -1,4 +1,5 @@
 mod circle_stamp;
+mod dab_fast;
 mod dab_resources;
 mod dabs_render;
 mod points_and_segments;
@@ -11,6 +12,8 @@ mod spray_and_streamline;
 
 #[cfg(test)]
 mod tests_dabs_and_smudge;
+#[cfg(test)]
+mod tests_fast;
 #[cfg(test)]
 mod tests_stamps;
 #[cfg(test)]
@@ -39,3 +42,11 @@ pub use spray_and_streamline::{
     cpu_brush_apply_streamline, cpu_brush_apply_streamline_samples, cpu_brush_draw_spray,
     cpu_brush_draw_spray_ex, CpuStreamlineResult,
 };
+
+/// Same half-open write boundary as the Wash/BuildUp ellipse rasterizer.
+/// Used before taking undo snapshots so antialiased edges are never omitted.
+pub fn ellipse_dab_rect(d: &BrushDab, width: u32, height: u32) -> Option<(i32, i32, i32, i32)> {
+    let (x0, x1, y0, y1) =
+        dab_resources::dab_bounds(d, true, d.diameter * 0.5 + 2.5, width as i32, height as i32);
+    (x0 <= x1 && y0 <= y1).then(|| (x0, y0, x1 + 1, y1 + 1))
+}

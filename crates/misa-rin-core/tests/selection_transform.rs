@@ -620,7 +620,9 @@ fn move_tool_pointer_preview_cancel_release_and_action_replay_keep_their_target(
         let d = c.active_doc_mut();
         d.selected_layer_mut()
             .unwrap()
-            .set_pixels_arc(expected.selected_layer().unwrap().pixels.clone());
+            .set_pixels_arc(std::sync::Arc::clone(
+                &expected.selected_layer().unwrap().pixels,
+            ));
         d.set_selection_mask_arc(expected.selection_mask.clone());
         d.mark_changed(true);
     }

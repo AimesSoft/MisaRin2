@@ -861,8 +861,7 @@ impl CoreState {
                 continue;
             }
             if layer.thumb_dirty {
-                let (raw_w, raw_h, raw_rgba) =
-                    sample_argb_raw_nearest(&layer.pixels, w, h, LAYER_THUMB_MAX_SIDE);
+                let (raw_w, raw_h, raw_rgba) = layer.pixels.thumbnail(w, h);
                 let (fb_w, fb_h, fb_rgba) = render_fallback_thumbnail_from_raw(
                     &raw_rgba,
                     raw_w,
@@ -886,35 +885,25 @@ impl CoreState {
         let nav_needed = doc.thumb_content_revision != doc.thumb_synced_revision
             || doc.navigator_thumbnail_url.url.is_empty();
         if nav_needed && w > 0 && h > 0 {
-            let required = (w as usize).saturating_mul(h as usize).saturating_mul(4);
-            if doc.composite_dirty
-                || doc.dirty_rect.is_some()
-                || doc.composite_cache_rgba.len() < required
-            {
-                doc.ensure_composite_cache_rgba();
-            }
-            if doc.composite_cache_rgba.len() >= required {
-                let (raw_w, raw_h, raw_rgba) =
-                    sample_rgba_raw_nearest(&doc.composite_cache_rgba, w, h, NAV_THUMB_MAX_SIDE);
-                let (fb_w, fb_h, fb_rgba) = render_fallback_thumbnail_from_raw(
-                    &raw_rgba,
-                    raw_w,
-                    raw_h,
-                    NAV_THUMB_MAX_SIDE,
-                    NAV_THUMB_CHECKER_CELL,
-                );
-                doc.navigator_thumbnail_url = mem_images::put_pixel_thumbnail(
-                    &format!("navigator/{doc_id}"),
-                    &raw_rgba,
-                    raw_w,
-                    raw_h,
-                    &fb_rgba,
-                    fb_w,
-                    fb_h,
-                );
-                doc.thumb_synced_revision = doc.thumb_content_revision;
-                updated = true;
-            }
+            let (raw_w, raw_h, raw_rgba) = doc.sample_navigator();
+            let (fb_w, fb_h, fb_rgba) = render_fallback_thumbnail_from_raw(
+                &raw_rgba,
+                raw_w,
+                raw_h,
+                NAV_THUMB_MAX_SIDE,
+                NAV_THUMB_CHECKER_CELL,
+            );
+            doc.navigator_thumbnail_url = mem_images::put_pixel_thumbnail(
+                &format!("navigator/{doc_id}"),
+                &raw_rgba,
+                raw_w,
+                raw_h,
+                &fb_rgba,
+                fb_w,
+                fb_h,
+            );
+            doc.thumb_synced_revision = doc.thumb_content_revision;
+            updated = true;
         }
         doc.thumb_scheduled_signature = doc.thumb_dirty_signature();
         updated

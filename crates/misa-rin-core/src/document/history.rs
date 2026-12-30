@@ -131,7 +131,7 @@ pub struct LayerHistoryData {
     pub is_group: bool,
     pub parent_id: Option<String>,
     pub expanded: bool,
-    pub pixels: Arc<Vec<u32>>,
+    pub pixels: LayerPixels,
     pub overflow: Option<LayerOverflowBuffer>,
     pub text: Option<RinTextData>,
     pub text_box_size: Option<(f32, f32)>,
@@ -209,7 +209,7 @@ impl LiveDocument {
                         Some(s) if s.painted && s.layer_id == l.id => {
                             let mut pixels = s.source.to_vec();
                             SharedBrush::write_rows(&s.rows, &mut pixels, self.width as usize);
-                            Arc::new(pixels)
+                            Arc::new(pixels).into()
                         }
                         _ => l.pixels.clone(),
                     },
@@ -233,6 +233,17 @@ impl LiveDocument {
     pub fn push_undo(&mut self, history_limit: usize) {
         if self.tile_undo_recorder.is_some() {
             let _ = self.commit_tile_undo(history_limit);
+        }
+        // A structural undo entry can otherwise pin a full working image
+        // after switching to the new layer. Share its immutable tiles too.
+        if self.shared_brush.is_none() && self.active_stroke.is_none() {
+            let (w, h) = (self.width, self.height);
+            if let Some(layer) = self.selected_layer_mut()
+                && !layer.is_group
+                && layer.scene_3d.is_none()
+            {
+                layer.pixels.compact(w, h);
+            }
         }
         let snap = self.capture_snapshot();
         self.push_history_entry(HistoryEntry::Full(snap), history_limit);
@@ -340,10 +351,7 @@ impl LiveDocument {
         if self.layers[idx].pixels.len() < canvas_w.saturating_mul(canvas_h) {
             return Err(delta);
         }
-        let mut ux0 = self.width;
-        let mut uy0 = self.height;
-        let mut ux1 = 0u32;
-        let mut uy1 = 0u32;
+        let mut damage = Damage::default();
         let previous_gen = self.layers[idx].pixel_gen;
         {
             let current = self.layers[idx].transform_source.take();
@@ -356,10 +364,7 @@ impl LiveDocument {
                 }
                 let tw = tile.w.min(self.width - px0) as usize;
                 let th = tile.h.min(self.height - py0) as usize;
-                ux0 = ux0.min(px0);
-                uy0 = uy0.min(py0);
-                ux1 = ux1.max(px0 + tw as u32);
-                uy1 = uy1.max(py0 + th as u32);
+                damage.add((px0, py0, px0 + tw as u32, py0 + th as u32));
                 let tile_stride = tile.w as usize;
                 for row in 0..th {
                     let dst_start = (py0 as usize + row) * canvas_w + (px0 as usize);
@@ -399,19 +404,7 @@ impl LiveDocument {
             self.overlay_revision = self.overlay_revision.saturating_add(1);
         }
 
-        if ux0 < ux1 && uy0 < uy1 {
-            self.mark_layer_changed_rect(
-                &delta.layer_id,
-                ux0 as i32,
-                uy0 as i32,
-                ux1 as i32,
-                uy1 as i32,
-                false,
-            );
-        } else {
-            self.revision = self.revision.saturating_add(1);
-            self.updated_at_micros = now_micros();
-        }
+        self.mark_layer_regions(&delta.layer_id, &damage, false);
         self.sync_dirty_from_revision();
         Ok(delta)
     }
@@ -592,7 +585,7 @@ impl LiveDocument {
             let new_bbox = if !s3d.missing_asset {
                 if need_gbuffer || s3d.gbuffer.is_none() {
                     if let Some((rendered, bbox)) = s3d.render_full(doc_w, doc_h) {
-                        layer.pixels = Arc::new(rendered);
+                        layer.pixels = Arc::new(rendered).into();
                         layer.pixel_gen = alloc_pixel_gen();
                         layer.content_bbox = if bbox.2 > 0 && bbox.3 > 0 {
                             Some((bbox.0, bbox.1, bbox.0 + bbox.2, bbox.1 + bbox.3))
@@ -705,7 +698,7 @@ impl LiveDocument {
                     layer.pixel_gen = alloc_pixel_gen();
                     s3d.recomposite_from_gbuffer(pixels, None)
                 } else if let Some((rendered, bbox)) = s3d.render_full(doc_w, doc_h) {
-                    layer.pixels = Arc::new(rendered);
+                    layer.pixels = Arc::new(rendered).into();
                     layer.pixel_gen = alloc_pixel_gen();
                     layer.content_bbox = if bbox.2 > 0 && bbox.3 > 0 {
                         Some((bbox.0, bbox.1, bbox.0 + bbox.2, bbox.1 + bbox.3))

@@ -992,7 +992,11 @@ impl LiveLayer {
             // A destructive filter changes only the visible page. Its
             // output must not discard the rest of the original drawing.
             let mut scene = Painting::from_source(source, w, h);
-            scene.push(Mark::Page(Raster::canvas(self.pixels.clone(), w, h)), w, h);
+            scene.push(
+                Mark::Page(Raster::canvas(Arc::clone(&self.pixels), w, h)),
+                w,
+                h,
+            );
             self.transform_source = Some(scene.into_source());
         }
     }

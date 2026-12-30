@@ -1,3 +1,4 @@
+use super::dab_fast::{solid_span, Circle, RepeatedTip};
 use crate::brush_math::{
     alpha_darken_wash_alpha, apply_randomness_and_density, update_average_opacity,
     EllipticalTipMask,
@@ -115,6 +116,11 @@ pub fn cpu_brush_draw_dabs_wash_ex<'a>(
         None
     };
     let extra_frames = extras.extra_masks.filter(|f| f.len() > 1);
+    let repeated = if !use_screentone && rgba_tip_view.is_none() && extra_frames.is_none() {
+        RepeatedTip::prepare(dabs, custom_mask_view, aa_level)
+    } else {
+        None
+    };
     let has_any_custom_tip =
         rgba_tip_view.is_some() || extra_frames.is_some() || custom_mask_view.is_some();
     let is_elliptical_tip = brush_shape == 0 && !has_any_custom_tip && !use_screentone;
@@ -125,6 +131,7 @@ pub fn cpu_brush_draw_dabs_wash_ex<'a>(
     let fast_blend = blend_mode == 0 && !alpha_lock;
     let has_per_dab_color = !erase && (dab_colors.is_some() || rgba_tip_view.is_some());
 
+    let mut columns = super::dab_fast::StampColumns::default();
     let tile_size = wash.tile_size().max(1);
     let w_usize = width as usize;
     let w_i32 = width as i32;
@@ -225,14 +232,31 @@ pub fn cpu_brush_draw_dabs_wash_ex<'a>(
         let max_reachable_u16 = (max_reachable_a * 65535.0 + 0.5) as u16;
         let has_rand_or_density = dab.randomness > 1e-6 || dab.density < 1.0 - 1e-6;
 
-        let plain_tip = circle_mask.as_ref().filter(|_| {
-            fast_blend
-                && !has_per_dab_color
-                && !has_rand_or_density
-                && selection.is_none()
-                && masked_tip.is_none()
-                && pattern_ref.is_none()
-        });
+        let plain = fast_blend
+            && !has_per_dab_color
+            && !has_rand_or_density
+            && selection.is_none()
+            && masked_tip.is_none()
+            && pattern_ref.is_none();
+        let plain_tip = circle_mask.as_ref().filter(|_| plain);
+        let stamp = match dab_custom_mask {
+            Some(MaskedCustomMask::TwoChannel(mask))
+                if plain
+                    && !use_screentone
+                    && repeated.is_none()
+                    && general_samples == 1
+                    && dab.rot_sin == 0.
+                    && dab.rot_cos == 1.
+                    && dab.ratio == 1.
+                    && soft_legacy <= EPS
+                    && (10.0..=4096.).contains(&dab.diameter)
+                    && mask.width.max(mask.height) <= 65536 =>
+            {
+                columns.prepare(&mask, dab, min_x, max_x);
+                Some(mask.data)
+            }
+            _ => None,
+        };
         let update_alpha = |alpha: &mut u16, cov: f32, per_dab_color: bool| {
             let old_a16 = *alpha;
             let dst_a = (old_a16 as f32) * (1.0 / 65535.0);
@@ -257,6 +281,12 @@ pub fn cpu_brush_draw_dabs_wash_ex<'a>(
             };
         };
 
+        let circle = if plain_tip.is_some() && !erase && dab_op == 1. && dab_flow == 1. {
+            Circle::new(dab)
+        } else {
+            None
+        };
+        let solid_alpha = (final_stroke_opacity * 255. + 0.5) as u32;
         for y in (min_y as usize)..=(max_y as usize) {
             let py = (y as f32) + 0.5;
             let dy = py - dab.y;
@@ -264,6 +294,22 @@ pub fn cpu_brush_draw_dabs_wash_ex<'a>(
             let row_px = pixels.row(y, w_usize);
             let row_sel = selection.map(|s| &s[row_offset..(y + 1) * w_usize]);
 
+            let (min_x, max_x, solid) = if let Some(c) = &circle {
+                let Some((outer, inner)) = c.spans(dy, min_x, max_x) else {
+                    continue;
+                };
+                (outer.start, outer.end - 1, inner)
+            } else {
+                (min_x, max_x, min_x..min_x)
+            };
+            let stamp_row = if let Some(data) = stamp {
+                let Some(sample) = columns.row(data, dy) else {
+                    continue;
+                };
+                Some(sample)
+            } else {
+                None
+            };
             let ty = (y as u32) / tile_size;
             let ly = ((y as u32) - ty * tile_size) as usize;
             let tx_start = (min_x as u32) / tile_size;
@@ -279,7 +325,37 @@ pub fn cpu_brush_draw_dabs_wash_ex<'a>(
                 // Plain ellipse spans can skip the per-pixel texture, selection
                 // and blend mode dispatch. Both loops use the same wash math.
                 if let Some(mask) = plain_tip {
-                    for x in span_x0..=span_x1 {
+                    let c0 = solid.start.clamp(span_x0, span_x1 + 1);
+                    let c1 = solid.end.clamp(c0, span_x1 + 1);
+                    if c0 < c1 {
+                        // At full flow, coverage one sets the wash accumulator
+                        // to full irrespective of the previous dabs.
+                        let range = (c0 - tile_x0) as usize..(c1 - tile_x0) as usize;
+                        let av = &mut alpha16_row[range.clone()];
+                        let pv = &mut row_px[c0 as usize..c1 as usize];
+                        if solid_alpha == 255 {
+                            // A fully covered pixel may have been painted
+                            // by a previous batch with a different color.
+                            for (a, p) in av.iter_mut().zip(pv) {
+                                if *a != u16::MAX {
+                                    *a = u16::MAX;
+                                    *p = dab_color | 0xff000000;
+                                }
+                            }
+                        } else {
+                            for ((a, p), b) in
+                                av.iter_mut().zip(pv.iter_mut()).zip(&before_row[range])
+                            {
+                                if *a < u16::MAX {
+                                    *a = u16::MAX;
+                                    if solid_alpha > 0 {
+                                        *p = blend_paint_u8(*b, sr, sg, sb, solid_alpha);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    for x in (span_x0..c0).chain(c1..span_x1 + 1) {
                         let lx = (x - tile_x0) as usize;
                         let alpha = &mut alpha16_row[lx];
                         if creamy_alpha_darken
@@ -290,6 +366,24 @@ pub fn cpu_brush_draw_dabs_wash_ex<'a>(
                         }
                         let dx = x as f32 + 0.5 - dab.x;
                         let cov = mask.pixel_coverage(dx, dy, dab.rot_sin, dab.rot_cos);
+                        if cov > 0.0 {
+                            let a = update_alpha(alpha, cov, false);
+                            paint(&mut row_px[x as usize], before_row[lx], a);
+                        }
+                    }
+                    continue;
+                }
+                if let Some(sample) = &stamp_row {
+                    for x in span_x0..=span_x1 {
+                        let lx = (x - tile_x0) as usize;
+                        let alpha = &mut alpha16_row[lx];
+                        if creamy_alpha_darken
+                            && *alpha >= max_reachable_u16
+                            && max_reachable_u16 > 0
+                        {
+                            continue;
+                        }
+                        let cov = sample(x);
                         if cov > 0.0 {
                             let a = update_alpha(alpha, cov, false);
                             paint(&mut row_px[x as usize], before_row[lx], a);
@@ -315,7 +409,9 @@ pub fn cpu_brush_draw_dabs_wash_ex<'a>(
                     let px = (x as f32) + 0.5;
                     let dx = px - dab.x;
 
-                    let (px_color, mut cov) = if let Some(ref tip) = rgba_tip_view {
+                    let (px_color, mut cov) = if let Some(cache) = &repeated {
+                        (dab_color, cache.at(dab, x, y))
+                    } else if let Some(ref tip) = rgba_tip_view {
                         let (rx, ry) = rotate_to_brush_space(dx, dy, dab.rot_sin, dab.rot_cos);
                         let ry_scaled = if dab.ratio > 1e-4 { ry / dab.ratio } else { ry };
                         let (tip_rgb, mut c) = tip.sample(rx, ry_scaled, radius);
@@ -540,7 +636,9 @@ pub fn cpu_brush_draw_dabs_buildup_ex<'a>(
         return false;
     }
     let pixel_count = (width as usize).saturating_mul(height as usize);
-    let mut pixels = pixels.into();
+    let pixels = pixels.into();
+    #[cfg(not(target_family = "wasm"))]
+    let mut pixels = pixels;
     if pixel_count == 0 || !pixels.fits(pixel_count, height) {
         return false;
     }
@@ -571,6 +669,11 @@ pub fn cpu_brush_draw_dabs_buildup_ex<'a>(
         None
     };
     let extra_frames = extras.extra_masks.filter(|f| f.len() > 1);
+    let repeated = if !use_screentone && rgba_tip_view.is_none() && extra_frames.is_none() {
+        RepeatedTip::prepare(dabs, custom_mask_view, aa_level)
+    } else {
+        None
+    };
     let has_any_custom_tip =
         rgba_tip_view.is_some() || extra_frames.is_some() || custom_mask_view.is_some();
     let is_elliptical_tip = brush_shape == 0 && !has_any_custom_tip && !use_screentone;
@@ -584,230 +687,337 @@ pub fn cpu_brush_draw_dabs_buildup_ex<'a>(
     let w_i32 = width as i32;
     let h_i32 = height as i32;
 
-    for (dab_idx, dab) in dabs.iter().enumerate() {
-        if !dab.x.is_finite()
-            || !dab.y.is_finite()
-            || !dab.diameter.is_finite()
-            || dab.diameter <= 0.0
-        {
-            continue;
-        }
-        let dab_alpha =
-            (dab.opacity.clamp(0.0, 1.0) * dab.flow.clamp(0.0, 1.0) * final_stroke_opacity)
-                .clamp(0.0, 1.0);
-        if dab_alpha <= 0.0 {
-            continue;
-        }
-        let dab_color = dab_colors
-            .and_then(|cols| cols.get(dab_idx).copied())
-            .unwrap_or(color_argb);
+    let render = |mut pixels: BrushTarget<'_>, first_y: usize, end_y: usize| {
+        for (dab_idx, dab) in dabs.iter().enumerate() {
+            if !dab.x.is_finite()
+                || !dab.y.is_finite()
+                || !dab.diameter.is_finite()
+                || dab.diameter <= 0.0
+            {
+                continue;
+            }
+            let dab_alpha =
+                (dab.opacity.clamp(0.0, 1.0) * dab.flow.clamp(0.0, 1.0) * final_stroke_opacity)
+                    .clamp(0.0, 1.0);
+            if dab_alpha <= 0.0 {
+                continue;
+            }
+            let dab_color = dab_colors
+                .and_then(|cols| cols.get(dab_idx).copied())
+                .unwrap_or(color_argb);
 
-        let dab_custom_mask: Option<MaskedCustomMask<'_>> = if rgba_tip_view.is_some() {
-            None
-        } else {
-            extra_frames
-                .and_then(|frames| {
-                    let fidx = select_gih_frame_index(
-                        dab_idx,
-                        dab,
-                        frames.len(),
-                        extras.frame_selection_mode,
-                    );
-                    let (fw, fh, fdata) = frames[fidx];
-                    MaskedCustomMask::from_tuple(fw, fh, fdata)
-                })
-                .or_else(|| custom_mask_view.map(MaskedCustomMask::TwoChannel))
-        };
-
-        let radius = dab.diameter * 0.5;
-        let bound = radius + 2.5;
-        let (min_x, max_x, min_y, max_y) = dab_bounds(dab, is_elliptical_tip, bound, w_i32, h_i32);
-        if min_x > max_x || min_y > max_y {
-            continue;
-        }
-        let circle_mask = if is_elliptical_tip {
-            Some(EllipticalTipMask::new(
-                dab.diameter,
-                dab.ratio,
-                dab.hfade,
-                dab.vfade,
-                dab.softness,
-                dab.spikes,
-                aa_edges,
-            ))
-        } else {
-            None
-        };
-        let masked_tip = extras.masked_brush.as_ref().and_then(|tip| {
-            PreparedMaskedTip::new(
-                tip,
-                dab.x,
-                dab.y,
-                dab.diameter,
-                dab.rot_sin,
-                dab.rot_cos,
-                dab.seed,
-                aa_level,
-            )
-        });
-        let general_samples = if is_elliptical_tip {
-            1u32
-        } else {
-            general_samples_for_dab(dab, dab_custom_mask.is_some(), use_screentone, aa_level)
-        };
-        let inv_gen_samples = 1.0 / (general_samples as f32);
-        let total_gen_samples = (general_samples * general_samples) as f32;
-        let soft_legacy = (1.0 - dab.hfade.min(dab.vfade) * dab.softness).clamp(0.0, 1.0);
-        let has_rand_or_density = dab.randomness > 1e-6 || dab.density < 1.0 - 1e-6;
-
-        for y in (min_y as usize)..=(max_y as usize) {
-            let py = (y as f32) + 0.5;
-            let dy = py - dab.y;
-            let row_offset = y * w_usize;
-            let row_px = pixels.row(y, w_usize);
-            let row_sel = selection.map(|s| &s[row_offset..(y + 1) * w_usize]);
-            for x in min_x..=max_x {
-                let xi = x as usize;
-                let selected = selection_alpha(row_sel, xi);
-                if selected == 0.0 {
-                    continue;
-                }
-                let px = (x as f32) + 0.5;
-                let dx = px - dab.x;
-                let (px_color, mut cov) = if let Some(ref tip) = rgba_tip_view {
-                    let (rx, ry) = rotate_to_brush_space(dx, dy, dab.rot_sin, dab.rot_cos);
-                    let ry_scaled = if dab.ratio > 1e-4 { ry / dab.ratio } else { ry };
-                    let (tip_rgb, mut c) = tip.sample(rx, ry_scaled, radius);
-                    if use_screentone && c > 0.0 {
-                        c *= screentone_mask_at(px, py, screentone, aa_level);
-                    }
-                    (tip_rgb, c)
-                } else if let Some(ref mask) = circle_mask {
-                    (
-                        dab_color,
-                        mask.pixel_coverage(dx, dy, dab.rot_sin, dab.rot_cos),
-                    )
-                } else if general_samples == 1 {
-                    let c = if let Some(ref cm) = dab_custom_mask {
-                        let (rx, ry) = rotate_to_brush_space(dx, dy, dab.rot_sin, dab.rot_cos);
-                        let ry_scaled = if dab.ratio > 1e-4 { ry / dab.ratio } else { ry };
-                        cm.sample(rx, ry_scaled, radius, soft_legacy)
-                    } else {
-                        let dist = shape_distance_to_point(
-                            px,
-                            py,
-                            dab.x,
-                            dab.y,
-                            radius,
-                            dab.rot_sin,
-                            dab.rot_cos,
-                            brush_shape,
+            let dab_custom_mask: Option<MaskedCustomMask<'_>> = if rgba_tip_view.is_some() {
+                None
+            } else {
+                extra_frames
+                    .and_then(|frames| {
+                        let fidx = select_gih_frame_index(
+                            dab_idx,
+                            dab,
+                            frames.len(),
+                            extras.frame_selection_mode,
                         );
-                        brush_alpha(dist, radius, soft_legacy, aa_level)
-                    };
-                    let c = if use_screentone {
-                        c * screentone_mask_at(px, py, screentone, aa_level)
-                    } else {
-                        c
-                    };
-                    (dab_color, c)
-                } else {
-                    let mut acc = 0.0f32;
-                    for sy in 0..general_samples {
-                        let oy = (sy as f32 + 0.5) * inv_gen_samples - 0.5;
-                        let sample_y = py + oy;
-                        for sx in 0..general_samples {
-                            let ox = (sx as f32 + 0.5) * inv_gen_samples - 0.5;
-                            let sample_x = px + ox;
-                            let mut c = if let Some(ref cm) = dab_custom_mask {
-                                let (rx, ry) = rotate_to_brush_space(
-                                    sample_x - dab.x,
-                                    sample_y - dab.y,
-                                    dab.rot_sin,
-                                    dab.rot_cos,
-                                );
-                                let ry_scaled = if dab.ratio > 1e-4 { ry / dab.ratio } else { ry };
-                                cm.sample(rx, ry_scaled, radius, soft_legacy)
+                        let (fw, fh, fdata) = frames[fidx];
+                        MaskedCustomMask::from_tuple(fw, fh, fdata)
+                    })
+                    .or_else(|| custom_mask_view.map(MaskedCustomMask::TwoChannel))
+            };
+
+            let radius = dab.diameter * 0.5;
+            let bound = radius + 2.5;
+            let (min_x, max_x, min_y, max_y) =
+                dab_bounds(dab, is_elliptical_tip, bound, w_i32, h_i32);
+            let min_y = min_y.max(first_y as i32);
+            let max_y = max_y.min(end_y as i32 - 1);
+            if min_x > max_x || min_y > max_y {
+                continue;
+            }
+            let circle_mask = if is_elliptical_tip {
+                Some(EllipticalTipMask::new(
+                    dab.diameter,
+                    dab.ratio,
+                    dab.hfade,
+                    dab.vfade,
+                    dab.softness,
+                    dab.spikes,
+                    aa_edges,
+                ))
+            } else {
+                None
+            };
+            let masked_tip = extras.masked_brush.as_ref().and_then(|tip| {
+                PreparedMaskedTip::new(
+                    tip,
+                    dab.x,
+                    dab.y,
+                    dab.diameter,
+                    dab.rot_sin,
+                    dab.rot_cos,
+                    dab.seed,
+                    aa_level,
+                )
+            });
+            let general_samples = if is_elliptical_tip {
+                1u32
+            } else {
+                general_samples_for_dab(dab, dab_custom_mask.is_some(), use_screentone, aa_level)
+            };
+            let inv_gen_samples = 1.0 / (general_samples as f32);
+            let total_gen_samples = (general_samples * general_samples) as f32;
+            let soft_legacy = (1.0 - dab.hfade.min(dab.vfade) * dab.softness).clamp(0.0, 1.0);
+            let has_rand_or_density = dab.randomness > 1e-6 || dab.density < 1.0 - 1e-6;
+
+            let simple_mask = circle_mask.as_ref().filter(|_| {
+                fast_blend
+                    && selection.is_none()
+                    && masked_tip.is_none()
+                    && pattern_ref.is_none()
+                    && !has_rand_or_density
+            });
+            if let Some(mask) = simple_mask {
+                let Some(c) = Circle::new(dab) else {
+                    // Small, tilted and pressure-shaped ellipses have no
+                    // reusable spans. Keep texture dispatch out of this loop.
+                    let (r, g, b) = (
+                        (dab_color >> 16) & 255,
+                        (dab_color >> 8) & 255,
+                        dab_color & 255,
+                    );
+                    for y in min_y as usize..=max_y as usize {
+                        let row = pixels.row(y - first_y, w_usize);
+                        let dy = y as f32 + 0.5 - dab.y;
+                        for x in min_x..=max_x {
+                            let cov = mask.pixel_coverage(
+                                x as f32 + 0.5 - dab.x,
+                                dy,
+                                dab.rot_sin,
+                                dab.rot_cos,
+                            );
+                            let a = (cov * dab_alpha * 255. + 0.5) as u32;
+                            let dst = &mut row[x as usize];
+                            *dst = if erase {
+                                blend_erase_u8(*dst, a)
                             } else {
-                                let dist = shape_distance_to_point(
-                                    sample_x,
-                                    sample_y,
-                                    dab.x,
-                                    dab.y,
-                                    radius,
-                                    dab.rot_sin,
-                                    dab.rot_cos,
-                                    brush_shape,
-                                );
-                                brush_alpha(dist, radius, soft_legacy, aa_level)
+                                blend_paint_u8(*dst, r, g, b, a)
                             };
-                            if use_screentone {
-                                c *= screentone_mask_at(sample_x, sample_y, screentone, aa_level);
-                            }
-                            acc += c;
                         }
                     }
-                    (dab_color, (acc / total_gen_samples).clamp(0.0, 1.0))
+                    continue;
                 };
-                if cov <= 0.0 {
-                    continue;
-                }
-                if let Some(ref mt) = masked_tip {
-                    cov = mt.modulate(cov, px, py);
-                    if cov <= 0.0 {
+                for y in min_y as usize..=max_y as usize {
+                    let dy = y as f32 + 0.5 - dab.y;
+                    let Some((outer, inner)) = c.spans(dy, min_x, max_x) else {
                         continue;
-                    }
-                }
-                if let Some(pat) = pattern_ref {
-                    cov = pat.modulate(cov, px, py);
-                    if cov <= 0.0 {
-                        continue;
-                    }
-                }
-                if has_rand_or_density {
-                    cov = apply_randomness_and_density(
-                        cov,
-                        dab.randomness,
-                        dab.density,
-                        x as u32,
-                        y as u32,
-                        dab.seed,
-                    );
-                    if cov <= 0.0 {
-                        continue;
-                    }
-                }
-                let eff_a = (cov * dab_alpha * selected).clamp(0.0, 1.0);
-                if eff_a <= 0.0 {
-                    continue;
-                }
-                let dst = row_px[xi];
-                row_px[xi] = if fast_blend {
-                    let paint_a = (eff_a * 255.0 + 0.5) as u32;
-                    if paint_a == 0 {
-                        continue;
-                    }
-                    if erase {
-                        blend_erase_u8(dst, paint_a)
-                    } else {
-                        let sr = (px_color >> 16) & 0xff;
-                        let sg = (px_color >> 8) & 0xff;
-                        let sb = px_color & 0xff;
-                        blend_paint_u8(dst, sr, sg, sb, paint_a)
-                    }
-                } else {
-                    composite_brush_pixel(
-                        dst,
-                        px_color,
-                        eff_a,
+                    };
+                    let row = pixels.row(y - first_y, w_usize);
+                    solid_span(
+                        &mut row[inner.start as usize..inner.end as usize],
+                        dab_color,
+                        (dab_alpha * 255. + 0.5) as u32,
                         erase,
-                        blend_mode,
-                        alpha_lock,
-                        row_offset + xi,
-                    )
-                };
+                    );
+                    for x in (outer.start..inner.start).chain(inner.end..outer.end) {
+                        let cov = mask.pixel_coverage(x as f32 + 0.5 - dab.x, dy, 0., 1.);
+                        let a = (cov * dab_alpha * 255. + 0.5) as u32;
+                        let px = &mut row[x as usize];
+                        *px = if erase {
+                            blend_erase_u8(*px, a)
+                        } else {
+                            blend_paint_u8(
+                                *px,
+                                (dab_color >> 16) & 255,
+                                (dab_color >> 8) & 255,
+                                dab_color & 255,
+                                a,
+                            )
+                        };
+                    }
+                }
+                continue;
+            }
+            for y in (min_y as usize)..=(max_y as usize) {
+                let py = (y as f32) + 0.5;
+                let dy = py - dab.y;
+                let row_offset = y * w_usize;
+                let row_px = pixels.row(y - first_y, w_usize);
+                let row_sel = selection.map(|s| &s[row_offset..(y + 1) * w_usize]);
+                for x in min_x..=max_x {
+                    let xi = x as usize;
+                    let selected = selection_alpha(row_sel, xi);
+                    if selected == 0.0 {
+                        continue;
+                    }
+                    let px = (x as f32) + 0.5;
+                    let dx = px - dab.x;
+                    let (px_color, mut cov) = if let Some(cache) = &repeated {
+                        (dab_color, cache.at(dab, x, y))
+                    } else if let Some(ref tip) = rgba_tip_view {
+                        let (rx, ry) = rotate_to_brush_space(dx, dy, dab.rot_sin, dab.rot_cos);
+                        let ry_scaled = if dab.ratio > 1e-4 { ry / dab.ratio } else { ry };
+                        let (tip_rgb, mut c) = tip.sample(rx, ry_scaled, radius);
+                        if use_screentone && c > 0.0 {
+                            c *= screentone_mask_at(px, py, screentone, aa_level);
+                        }
+                        (tip_rgb, c)
+                    } else if let Some(ref mask) = circle_mask {
+                        (
+                            dab_color,
+                            mask.pixel_coverage(dx, dy, dab.rot_sin, dab.rot_cos),
+                        )
+                    } else if general_samples == 1 {
+                        let c = if let Some(ref cm) = dab_custom_mask {
+                            let (rx, ry) = rotate_to_brush_space(dx, dy, dab.rot_sin, dab.rot_cos);
+                            let ry_scaled = if dab.ratio > 1e-4 { ry / dab.ratio } else { ry };
+                            cm.sample(rx, ry_scaled, radius, soft_legacy)
+                        } else {
+                            let dist = shape_distance_to_point(
+                                px,
+                                py,
+                                dab.x,
+                                dab.y,
+                                radius,
+                                dab.rot_sin,
+                                dab.rot_cos,
+                                brush_shape,
+                            );
+                            brush_alpha(dist, radius, soft_legacy, aa_level)
+                        };
+                        let c = if use_screentone {
+                            c * screentone_mask_at(px, py, screentone, aa_level)
+                        } else {
+                            c
+                        };
+                        (dab_color, c)
+                    } else {
+                        let mut acc = 0.0f32;
+                        for sy in 0..general_samples {
+                            let oy = (sy as f32 + 0.5) * inv_gen_samples - 0.5;
+                            let sample_y = py + oy;
+                            for sx in 0..general_samples {
+                                let ox = (sx as f32 + 0.5) * inv_gen_samples - 0.5;
+                                let sample_x = px + ox;
+                                let mut c = if let Some(ref cm) = dab_custom_mask {
+                                    let (rx, ry) = rotate_to_brush_space(
+                                        sample_x - dab.x,
+                                        sample_y - dab.y,
+                                        dab.rot_sin,
+                                        dab.rot_cos,
+                                    );
+                                    let ry_scaled =
+                                        if dab.ratio > 1e-4 { ry / dab.ratio } else { ry };
+                                    cm.sample(rx, ry_scaled, radius, soft_legacy)
+                                } else {
+                                    let dist = shape_distance_to_point(
+                                        sample_x,
+                                        sample_y,
+                                        dab.x,
+                                        dab.y,
+                                        radius,
+                                        dab.rot_sin,
+                                        dab.rot_cos,
+                                        brush_shape,
+                                    );
+                                    brush_alpha(dist, radius, soft_legacy, aa_level)
+                                };
+                                if use_screentone {
+                                    c *= screentone_mask_at(
+                                        sample_x, sample_y, screentone, aa_level,
+                                    );
+                                }
+                                acc += c;
+                            }
+                        }
+                        (dab_color, (acc / total_gen_samples).clamp(0.0, 1.0))
+                    };
+                    if cov <= 0.0 {
+                        continue;
+                    }
+                    if let Some(ref mt) = masked_tip {
+                        cov = mt.modulate(cov, px, py);
+                        if cov <= 0.0 {
+                            continue;
+                        }
+                    }
+                    if let Some(pat) = pattern_ref {
+                        cov = pat.modulate(cov, px, py);
+                        if cov <= 0.0 {
+                            continue;
+                        }
+                    }
+                    if has_rand_or_density {
+                        cov = apply_randomness_and_density(
+                            cov,
+                            dab.randomness,
+                            dab.density,
+                            x as u32,
+                            y as u32,
+                            dab.seed,
+                        );
+                        if cov <= 0.0 {
+                            continue;
+                        }
+                    }
+                    let eff_a = (cov * dab_alpha * selected).clamp(0.0, 1.0);
+                    if eff_a <= 0.0 {
+                        continue;
+                    }
+                    let dst = row_px[xi];
+                    row_px[xi] = if fast_blend {
+                        let paint_a = (eff_a * 255.0 + 0.5) as u32;
+                        if paint_a == 0 {
+                            continue;
+                        }
+                        if erase {
+                            blend_erase_u8(dst, paint_a)
+                        } else {
+                            let sr = (px_color >> 16) & 0xff;
+                            let sg = (px_color >> 8) & 0xff;
+                            let sb = px_color & 0xff;
+                            blend_paint_u8(dst, sr, sg, sb, paint_a)
+                        }
+                    } else {
+                        composite_brush_pixel(
+                            dst,
+                            px_color,
+                            eff_a,
+                            erase,
+                            blend_mode,
+                            alpha_lock,
+                            row_offset + xi,
+                        )
+                    };
+                }
             }
         }
+    };
+    #[cfg(not(target_family = "wasm"))]
+    if let BrushTarget::Direct(buf) = &mut pixels {
+        use rayon::prelude::*;
+        let complex = has_any_custom_tip
+            || use_screentone
+            || extras.masked_brush.is_some()
+            || pattern_ref.is_some();
+        if let Some((range, step, dispatch)) = super::dab_fast::stripes(
+            dabs,
+            w_usize,
+            height as usize,
+            complex,
+            custom_mask_view.is_some() && repeated.is_none() && aa_edges,
+        ) {
+            // Split rows, not dabs. History, selection, dithering, paper and
+            // per-dab seeds all retain absolute canvas coordinates.
+            buf[range.start * w_usize..range.end * w_usize]
+                .par_chunks_mut(step * w_usize)
+                .enumerate()
+                .for_each(|(i, rows)| {
+                    dispatch.started(i);
+                    let start = range.start + i * step;
+                    let end = start + rows.len() / w_usize;
+                    render(BrushTarget::Direct(rows), start, end);
+                });
+            return true;
+        }
     }
+    render(pixels, 0, height as usize);
     true
 }

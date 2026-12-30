@@ -417,7 +417,7 @@ impl LiveDocument {
         let w = self.width;
         let h = self.height;
         let sel_info = self.active_selection_clip_info();
-        let mut clipped_rect: Option<(i32, i32, i32, i32)> = None;
+        let mut regions = Damage::default();
         for chunk in points.chunks_exact(4) {
             let (px, py, raw_r) = (chunk[0], chunk[1], chunk[2]);
             if px.is_finite() && py.is_finite() && raw_r.is_finite() && raw_r > 0.0 {
@@ -429,30 +429,13 @@ impl LiveDocument {
                 else {
                     continue;
                 };
-                let Some((sx0, sy0, sx1, sy1)) = Self::clip_rect_to_selection_info(
-                    w as usize,
-                    h as usize,
-                    sel_info,
-                    px0,
-                    py0,
-                    px1,
-                    py1,
-                    clipped_rect,
-                ) else {
-                    continue;
-                };
-                clipped_rect = Some(match clipped_rect {
-                    Some((rx0, ry0, rx1, ry1)) => {
-                        (rx0.min(sx0), ry0.min(sy0), rx1.max(sx1), ry1.max(sy1))
-                    }
-                    None => (sx0, sy0, sx1, sy1),
-                });
+                regions.add_brush_rect(w, h, sel_info, (px0, py0, px1, py1));
             }
         }
-        let Some((rx0, ry0, rx1, ry1)) = clipped_rect else {
+        let Some((rx0, ry0, rx1, ry1)) = regions.brush_bounds() else {
             return false;
         };
-        self.record_tile_undo_rect(layer_id, rx0, ry0, rx1, ry1);
+        self.record_region_tiles(layer_id, &regions);
         let sel = self.selection_mask.as_deref().map(|m| m.as_slice());
         let ok = {
             let pixels = self.layers[idx].pixels_mut_raw();
@@ -465,7 +448,7 @@ impl LiveDocument {
         if !erase && !alpha_lock && (color_argb >> 24) != 0 {
             self.layers[idx].expand_content_bbox(rx0, ry0, rx1, ry1, w, h);
         }
-        self.mark_layer_changed_rect(layer_id, rx0, ry0, rx1, ry1, true);
+        self.mark_layer_regions(layer_id, &regions, true);
         ok
     }
 
@@ -488,7 +471,7 @@ impl LiveDocument {
         let w = self.width;
         let h = self.height;
         let sel_info = self.active_selection_clip_info();
-        let mut clipped_rect: Option<(i32, i32, i32, i32)> = None;
+        let mut regions = Damage::default();
         for chunk in points.chunks_exact(4) {
             let (px, py, raw_r) = (chunk[0], chunk[1], chunk[2]);
             if px.is_finite() && py.is_finite() && raw_r.is_finite() && raw_r > 0.0 {
@@ -498,30 +481,13 @@ impl LiveDocument {
                 else {
                     continue;
                 };
-                let Some((sx0, sy0, sx1, sy1)) = Self::clip_rect_to_selection_info(
-                    w as usize,
-                    h as usize,
-                    sel_info,
-                    px0,
-                    py0,
-                    px1,
-                    py1,
-                    clipped_rect,
-                ) else {
-                    continue;
-                };
-                clipped_rect = Some(match clipped_rect {
-                    Some((rx0, ry0, rx1, ry1)) => {
-                        (rx0.min(sx0), ry0.min(sy0), rx1.max(sx1), ry1.max(sy1))
-                    }
-                    None => (sx0, sy0, sx1, sy1),
-                });
+                regions.add_brush_rect(w, h, sel_info, (px0, py0, px1, py1));
             }
         }
-        let Some((rx0, ry0, rx1, ry1)) = clipped_rect else {
+        let Some((rx0, ry0, rx1, ry1)) = regions.brush_bounds() else {
             return false;
         };
-        self.record_tile_undo_rect(layer_id, rx0, ry0, rx1, ry1);
+        self.record_region_tiles(layer_id, &regions);
         let sel = self.selection_mask.as_deref().map(|m| m.as_slice());
         let ok = if self
             .tile_undo_recorder
@@ -547,7 +513,7 @@ impl LiveDocument {
         if !erase && !alpha_lock && (color_argb >> 24) != 0 {
             self.layers[idx].expand_content_bbox(rx0, ry0, rx1, ry1, w, h);
         }
-        self.mark_layer_changed_rect(layer_id, rx0, ry0, rx1, ry1, true);
+        self.mark_layer_regions(layer_id, &regions, true);
         ok
     }
 
@@ -570,7 +536,7 @@ impl LiveDocument {
         let w = self.width;
         let h = self.height;
         let sel_info = self.active_selection_clip_info();
-        let mut clipped_rect: Option<(i32, i32, i32, i32)> = None;
+        let mut regions = Damage::default();
         for p in particles {
             if p.x.is_finite() && p.y.is_finite() && p.radius.is_finite() && p.radius > 0.0 {
                 let pad = p.radius.max(0.5) + 2.0;
@@ -579,30 +545,13 @@ impl LiveDocument {
                 else {
                     continue;
                 };
-                let Some((sx0, sy0, sx1, sy1)) = Self::clip_rect_to_selection_info(
-                    w as usize,
-                    h as usize,
-                    sel_info,
-                    px0,
-                    py0,
-                    px1,
-                    py1,
-                    clipped_rect,
-                ) else {
-                    continue;
-                };
-                clipped_rect = Some(match clipped_rect {
-                    Some((rx0, ry0, rx1, ry1)) => {
-                        (rx0.min(sx0), ry0.min(sy0), rx1.max(sx1), ry1.max(sy1))
-                    }
-                    None => (sx0, sy0, sx1, sy1),
-                });
+                regions.add_brush_rect(w, h, sel_info, (px0, py0, px1, py1));
             }
         }
-        let Some((rx0, ry0, rx1, ry1)) = clipped_rect else {
+        let Some((rx0, ry0, rx1, ry1)) = regions.brush_bounds() else {
             return false;
         };
-        self.record_tile_undo_rect(layer_id, rx0, ry0, rx1, ry1);
+        self.record_region_tiles(layer_id, &regions);
         let sel = self.selection_mask.as_deref().map(|m| m.as_slice());
         let ok = {
             let pixels = self.layers[idx].pixels_mut_raw();
@@ -615,7 +564,7 @@ impl LiveDocument {
         if !erase && !alpha_lock {
             self.layers[idx].expand_content_bbox(rx0, ry0, rx1, ry1, w, h);
         }
-        self.mark_layer_changed_rect(layer_id, rx0, ry0, rx1, ry1, true);
+        self.mark_layer_regions(layer_id, &regions, true);
         ok
     }
 }

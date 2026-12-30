@@ -964,6 +964,15 @@ impl<'a, T: AsMut<[u32]> + ?Sized> From<&'a mut T> for BrushTarget<'a> {
 }
 
 impl BrushTarget<'_> {
+    /// Lend the target to one row pass and retain it for the next pickup.
+    pub(super) fn reborrow(&mut self) -> BrushTarget<'_> {
+        match self {
+            Self::Direct(pixels) => BrushTarget::Direct(pixels),
+            Self::TransparentRows(rows) => BrushTarget::TransparentRows(rows),
+            Self::Rows { source, rows } => BrushTarget::Rows { source, rows },
+        }
+    }
+
     /// Keep row coordinates and per-stripe scratch identical for every tip.
     /// Overlays only exist during the first few dabs on a shared buffer.
     #[inline]
@@ -976,13 +985,18 @@ impl BrushTarget<'_> {
         paint: impl Fn(usize, &mut [u32], &mut Vec<usize>) + Sync,
     ) {
         #[cfg(not(target_family = "wasm"))]
-        if y1 - y0 >= 16 && _bounds_width.saturating_mul(y1 - y0) > PARALLEL_BBOX_PIXEL_THRESHOLD {
+        if let Some(dispatch) = (y1 - y0 >= 16
+            && _bounds_width.saturating_mul(y1 - y0) > PARALLEL_BBOX_PIXEL_THRESHOLD)
+            .then(super::dab_fast::Dispatch::begin)
+            .flatten()
+        {
             const STRIPE: usize = 8;
             match &mut self {
                 Self::Direct(pixels) => pixels[y0 * width..y1 * width]
                     .par_chunks_mut(STRIPE * width)
                     .enumerate()
                     .for_each(|(i, stripe)| {
+                        dispatch.started(i);
                         let mut scratch = Vec::new();
                         for (dy, row) in stripe.chunks_exact_mut(width).enumerate() {
                             paint(y0 + i * STRIPE + dy, row, &mut scratch);
@@ -994,6 +1008,7 @@ impl BrushTarget<'_> {
                     .par_chunks_mut(STRIPE)
                     .enumerate()
                     .for_each(|(i, stripe)| {
+                        dispatch.started(i);
                         let mut scratch = Vec::new();
                         for (dy, row) in stripe.iter_mut().enumerate() {
                             let y = y0 + i * STRIPE + dy;
@@ -1005,6 +1020,7 @@ impl BrushTarget<'_> {
                     .par_chunks_mut(STRIPE)
                     .enumerate()
                     .for_each(|(i, stripe)| {
+                        dispatch.started(i);
                         let mut scratch = Vec::new();
                         for (dy, row) in stripe.iter_mut().enumerate() {
                             row.resize(width, 0);

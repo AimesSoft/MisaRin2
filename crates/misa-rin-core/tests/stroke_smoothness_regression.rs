@@ -626,7 +626,7 @@ fn test_pixel_brush_snap_and_undo_redo_zero_regression() {
         let core = engine.shared_core();
         let g = core.lock().unwrap();
         assert_eq!(
-            *g.active_doc().selected_layer().unwrap().pixels,
+            g.active_doc().selected_layer().unwrap().pixels.as_slice(),
             snapshot_before,
             "Undo 必须精确恢复原始空白像素"
         );
@@ -636,7 +636,7 @@ fn test_pixel_brush_snap_and_undo_redo_zero_regression() {
         let core = engine.shared_core();
         let g = core.lock().unwrap();
         assert_eq!(
-            *g.active_doc().selected_layer().unwrap().pixels,
+            g.active_doc().selected_layer().unwrap().pixels.as_slice(),
             snapshot_after,
             "Redo 必须精确恢复像素画笔触"
         );
@@ -719,7 +719,7 @@ fn test_pixel_brush_snap_and_undo_redo_zero_regression() {
         let core = engine.shared_core();
         let g = core.lock().unwrap();
         assert_eq!(
-            *g.active_doc().selected_layer().unwrap().pixels,
+            g.active_doc().selected_layer().unwrap().pixels.as_slice(),
             snapshot_after
         );
     }
@@ -728,7 +728,7 @@ fn test_pixel_brush_snap_and_undo_redo_zero_regression() {
         let core = engine.shared_core();
         let g = core.lock().unwrap();
         assert_eq!(
-            *g.active_doc().selected_layer().unwrap().pixels,
+            g.active_doc().selected_layer().unwrap().pixels.as_slice(),
             after_stylus
         );
     }

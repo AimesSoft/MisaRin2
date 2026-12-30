@@ -47,7 +47,7 @@ impl LiveDocument {
         }
         let original_content_bbox = self.layers[sel_idx].ensure_content_bbox(w, h);
         let layer = &self.layers[sel_idx];
-        let orig = layer.pixels.clone();
+        let orig = Arc::clone(&layer.pixels);
         let orig_overflow = layer.overflow.clone();
         let orig_text = layer.text.clone();
         let orig_text_box_size = layer.text_box_size;
@@ -303,7 +303,7 @@ impl LiveDocument {
         // Save the complete pre-filter state (including overflow & text metadata) into undo stack.
         let mut pre_snap = self.capture_snapshot();
         if let Some(l) = pre_snap.layers.iter_mut().find(|l| l.id == backup.layer_id) {
-            l.pixels = backup.original_pixels;
+            l.pixels = backup.original_pixels.into();
             l.transform_source = backup.original_source;
             l.overflow = backup.original_overflow;
             l.text = backup.original_text;

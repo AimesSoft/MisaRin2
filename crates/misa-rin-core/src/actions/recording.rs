@@ -802,7 +802,10 @@ impl ActionsRuntime {
         true
     }
 
-    pub(super) fn eval_js_script(&self, wrapped_code: String) -> Result<bern::script::Evaluation, String> {
+    pub(super) fn eval_js_script(
+        &self,
+        wrapped_code: String,
+    ) -> Result<bern::script::Evaluation, String> {
         let mut guard = self
             .script_context
             .lock()
@@ -817,4 +820,3 @@ impl ActionsRuntime {
         Ok(ctx.eval(wrapped_code))
     }
 }
-

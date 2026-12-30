@@ -1,11 +1,13 @@
 use super::layout_geometry::{TextLayoutCell, TextLayoutGeometry, TextLayoutLine};
 use super::raster::{RasterizedGlyph, rotate_alpha_90_cw};
-use super::{
-    BOX_DIM_MAX, CanvasTextAlign, CanvasTextData, CanvasTextOrientation, TextEngine,
-};
+use super::{BOX_DIM_MAX, CanvasTextAlign, CanvasTextData, CanvasTextOrientation, TextEngine};
 
 impl TextEngine {
-    pub(super) fn compute_layout(&mut self, data: &CanvasTextData, render_bitmaps: bool) -> PlacedTextLayout {
+    pub(super) fn compute_layout(
+        &mut self,
+        data: &CanvasTextData,
+        render_bitmaps: bool,
+    ) -> PlacedTextLayout {
         let font_size = data.clamped_font_size();
         let line_height_mult = data.clamped_line_height();
         let letter_spacing = data.clamped_letter_spacing();
@@ -738,7 +740,6 @@ pub(super) struct PlacedTextLayout {
     pub(super) decorations: Vec<[f32; 4]>,
 }
 
-
 pub(super) fn is_cjk_or_fullwidth(ch: char) -> bool {
     let c = ch as u32;
     (0x2E80..=0x9FFF).contains(&c)
@@ -790,4 +791,3 @@ pub(super) fn should_rotate_vertical(ch: char) -> bool {
 pub(super) fn is_vertical_corner_punctuation(ch: char) -> bool {
     matches!(ch, '。' | '、' | '，' | '．' | '｡' | '､')
 }
-

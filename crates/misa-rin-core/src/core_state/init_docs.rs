@@ -3,7 +3,6 @@
 use super::*;
 
 impl CoreState {
-
     pub fn initialize(user_root_override: Option<PathBuf>) -> Self {
         mem_images::ensure_registered();
 
@@ -450,12 +449,8 @@ impl CoreState {
             axis_y: default_h as f64 * 0.5,
             radial_count: 6,
         };
-        let bucket_solid_preview_url = render_bucket_texture_preview(
-            "bucket_tex_solid",
-            BucketTextureKind::Solid,
-            7.0,
-            42.0,
-        );
+        let bucket_solid_preview_url =
+            render_bucket_texture_preview("bucket_tex_solid", BucketTextureKind::Solid, 7.0, 42.0);
         let bucket_screentone_preview_url = render_bucket_texture_preview(
             "bucket_tex_screentone",
             BucketTextureKind::Screentone,
@@ -898,10 +893,13 @@ impl CoreState {
                     "Timelapse video export is in progress. Wait for it to finish before closing."
                         .to_string()
                 }
-                "ja" => "タイムラプス動画を書き出し中です。完了してからウィンドウを閉じてください。"
-                    .to_string(),
-                "ko" => "타임랩스 비디오를 내보내는 중입니다. 완료된 후 창을 닫아 주세요."
-                    .to_string(),
+                "ja" => {
+                    "タイムラプス動画を書き出し中です。完了してからウィンドウを閉じてください。"
+                        .to_string()
+                }
+                "ko" => {
+                    "타임랩스 비디오를 내보내는 중입니다. 완료된 후 창을 닫아 주세요.".to_string()
+                }
                 _ => "正在导出作画过程视频，请等待导出完成后再关闭窗口。".to_string(),
             };
         }
@@ -1092,5 +1090,4 @@ impl CoreState {
             ),
         }
     }
-
 }

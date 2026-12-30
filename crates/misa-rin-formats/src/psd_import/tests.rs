@@ -121,11 +121,8 @@ fn truncated_or_corrupt_psd_returns_err_without_panic() {
 #[test]
 fn adjustment_layer_core_math_invert_threshold_posterize_levels_curves_hsl() {
     // 1. Invert
-    let inv = PreparedAdjustment::prepare(
-        &psd::AdjustmentLayerData::Invert,
-        psd::ColorMode::Rgb,
-        None,
-    );
+    let inv =
+        PreparedAdjustment::prepare(&psd::AdjustmentLayerData::Invert, psd::ColorMode::Rgb, None);
     assert_eq!(inv.apply_rgb(10, 100, 255), (245, 155, 0));
 
     // 2. Threshold (RGB & CMYK)

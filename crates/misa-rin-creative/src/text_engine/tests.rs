@@ -39,9 +39,8 @@ fn batch_registration_keeps_system_faces_private_and_in_order() {
     assert_eq!(batch.preferred_latin_ids, individual.preferred_latin_ids);
     assert_eq!(batch.all_face_ids, individual.all_face_ids);
     let mut expected: Vec<_> = batch.db.faces().collect();
-    expected.sort_by_key(|f| {
-        f.style != fontdb::Style::Normal || f.weight != fontdb::Weight::NORMAL
-    });
+    expected
+        .sort_by_key(|f| f.style != fontdb::Style::Normal || f.weight != fontdb::Weight::NORMAL);
     let ids: Vec<_> = expected.iter().map(|f| f.id).collect();
     assert_eq!(batch.all_face_ids, ids);
 }
@@ -434,10 +433,8 @@ fn test_vertical_geometry_hit_test_caret_selection_and_cross_column() {
 
     // 竖排上半格 / 下半格命中测试
     let c0 = &geom.lines[0].cells[0]; // '甲' (0..3)
-    let top_pt =
-        geom.local_to_canvas(c0.rect[0] + c0.rect[2] * 0.5, c0.rect[1] + c0.rect[3] * 0.2);
-    let bot_pt =
-        geom.local_to_canvas(c0.rect[0] + c0.rect[2] * 0.5, c0.rect[1] + c0.rect[3] * 0.8);
+    let top_pt = geom.local_to_canvas(c0.rect[0] + c0.rect[2] * 0.5, c0.rect[1] + c0.rect[3] * 0.2);
+    let bot_pt = geom.local_to_canvas(c0.rect[0] + c0.rect[2] * 0.5, c0.rect[1] + c0.rect[3] * 0.8);
     assert_eq!(geom.hit_test_canvas(top_pt[0], top_pt[1]), 0);
     assert_eq!(geom.hit_test_canvas(bot_pt[0], bot_pt[1]), "甲".len());
 

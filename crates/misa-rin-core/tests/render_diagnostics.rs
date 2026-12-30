@@ -19,7 +19,9 @@ use misa_rin_core::{
         set_presented_fps, set_render_backend_info,
     },
 };
-use misa_rin_protocol::misarin::{SystemCommands, WorkspaceCommands, DialogKind, Engine, PreferenceItemId, PreferencesTab};
+use misa_rin_protocol::misarin::{
+    DialogKind, Engine, PreferenceItemId, PreferencesTab, SystemCommands, WorkspaceCommands,
+};
 
 static TEST_BRIDGE_LOCK: Mutex<()> = Mutex::new(());
 

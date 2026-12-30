@@ -71,22 +71,21 @@ const MAX_ICON_BYTES: usize = 512 * 1024; // 512 KiB
 #[cfg(not(target_family = "wasm"))]
 const ICON_FETCH_CONCURRENCY: usize = 6;
 
-
 mod models;
 mod origins;
+#[cfg(test)]
+mod tests;
 mod transport;
 #[cfg(target_family = "wasm")]
 mod wasm_transport;
-#[cfg(test)]
-mod tests;
 
 pub use models::{
     LocalizedPluginMeta, PluginMediaManifest, StoreBootstrapPayload, StoreIndex, StoreIndexCache,
     StoreListing, StoreMenuManifest, canonical_plugin_locale, parse_plugin_locale,
 };
-pub(crate) use models::{
-    find_localized_field, find_localized_meta, lookup_media_caption_in_meta,
-};
+pub(crate) use models::{find_localized_field, find_localized_meta, lookup_media_caption_in_meta};
+#[cfg(not(target_family = "wasm"))]
+pub(crate) use origins::fetch_store_asset_bytes;
 pub use origins::{
     base_url_from_index, default_desktop_origins, default_web_origins, derive_github_tree_url,
     format_size_label, host_meets_min_version, is_mirror_eligible, is_newer_version,
@@ -96,18 +95,15 @@ pub use origins::{
     set_preferred_origin, sha256_hex, verify_ed25519_signature, verify_index_response_security,
 };
 #[cfg(not(target_family = "wasm"))]
-pub(crate) use origins::fetch_store_asset_bytes;
-pub use transport::{validate_package_bytes, validate_package_bytes_with_sha256};
-#[cfg(not(target_family = "wasm"))]
 pub use transport::post_brush_pack_upload;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) use transport::shared_http_agent;
+pub use transport::{validate_package_bytes, validate_package_bytes_with_sha256};
 
 use origins::{is_official_default_index, record_preferred_origin, resolved_index_url_override};
 #[cfg(not(target_family = "wasm"))]
 use transport::{
-    fetch_verified_package, load_disk_cached_icons, load_disk_index_cache,
-    run_native_store_refresh,
+    fetch_verified_package, load_disk_cached_icons, load_disk_index_cache, run_native_store_refresh,
 };
 #[cfg(target_family = "wasm")]
 use wasm_transport::wasm_fetch_origins_chain;
@@ -558,4 +554,3 @@ impl PluginStoreClient {
             .unwrap_or_else(mem_images::blank_placeholder)
     }
 }
-

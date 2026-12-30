@@ -9,12 +9,12 @@
 //!     and fixed 30px bottom bare-icon CRUD bar)
 //! - iPad Collapsible Dock (`right_inspector_dock`): reuses the exact same panels in a 244px dock.
 
-pub mod dock_layout;
-pub mod color_navigator;
 pub mod brush_reference;
+pub mod color_navigator;
+pub mod dock_layout;
 pub mod layers;
 
-pub use dock_layout::*;
-pub use color_navigator::*;
 pub use brush_reference::*;
+pub use color_navigator::*;
+pub use dock_layout::*;
 pub use layers::*;

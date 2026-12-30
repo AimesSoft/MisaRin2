@@ -3,11 +3,12 @@
 use super::*;
 
 impl LiveDocument {
-
     /// Return the active selection mask and its cached bounding rectangle `[x0, x1) × [y0, y1)`
     /// when a non-empty selection is active, `Some(None)` when a selection mask exists but has no
     /// selected pixels, or `None` when no selection is active.
-    pub(super) fn active_selection_clip_info(&self) -> Option<Option<(&[u8], (i32, i32, i32, i32))>> {
+    pub(super) fn active_selection_clip_info(
+        &self,
+    ) -> Option<Option<(&[u8], (i32, i32, i32, i32))>> {
         let mask = self.selection_mask.as_deref()?;
         let canvas_len = (self.width as usize).saturating_mul(self.height as usize);
         if mask.len() < canvas_len {
@@ -869,5 +870,4 @@ impl LiveDocument {
         self.mark_layer_changed_rect(layer_id, rx0, ry0, rx1, ry1, true);
         ok
     }
-
 }

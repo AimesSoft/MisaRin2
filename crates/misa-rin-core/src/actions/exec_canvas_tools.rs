@@ -282,7 +282,9 @@ pub(super) fn execute_canvas_tool_command(
                 .layer_index(&lid)
                 .is_some_and(|i| core.active_doc().layers[i].locked)
             {
-                return Some(CommandExecOutcome::Failed("当前图层已锁定，无法移动".to_string()));
+                return Some(CommandExecOutcome::Failed(
+                    "当前图层已锁定，无法移动".to_string(),
+                ));
             }
             // Preserve the scope of a recording even when the current
             // document has a different selection (or none at all).
@@ -291,7 +293,9 @@ pub(super) fn execute_canvas_tool_command(
                 if doc.selection_mask.is_none()
                     || !doc.begin_layer_adjust_preview(&lid, crop_outside)
                 {
-                    return Some(CommandExecOutcome::Failed("当前图层没有可移动的选区内容".into()));
+                    return Some(CommandExecOutcome::Failed(
+                        "当前图层没有可移动的选区内容".into(),
+                    ));
                 }
             } else if !doc.begin_whole_layers_adjust_preview(&[lid], crop_outside) {
                 return Some(CommandExecOutcome::Failed("目标图层无法移动".into()));

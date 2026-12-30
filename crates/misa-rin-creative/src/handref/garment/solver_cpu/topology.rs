@@ -694,4 +694,3 @@ pub(crate) fn extract_legacy_edges_and_overlap(
     overlap.sort_unstable();
     (faces, edges, overlap)
 }
-

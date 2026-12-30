@@ -371,7 +371,6 @@ impl AppPreferences {
         self.canvas_backend = CanvasBackend::RustWgpu;
     }
 
-
     /// 从指定文件路径加载偏好设置（不存在时返回默认值）。
     pub fn load_from_path(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref();

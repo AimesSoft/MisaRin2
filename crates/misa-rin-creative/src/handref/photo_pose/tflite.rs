@@ -10,22 +10,18 @@
 //! - Supports demand-driven subgraph pruning via [`TfliteModel::run_selected_outputs`].
 //! - Uses `rayon` row-parallelism on non-WASM targets for `CONV_2D` and `DEPTHWISE_CONV_2D`.
 
-
 mod flatbuffer;
 mod ops;
 #[cfg(test)]
 mod tests;
 
 pub use flatbuffer::f16_to_f32;
-use flatbuffer::{
-    FbReader, expand_sparse_values, parse_op_kind, parse_sparsity_params,
-};
+use flatbuffer::{FbReader, expand_sparse_values, parse_op_kind, parse_sparsity_params};
 #[cfg(test)]
 use flatbuffer::{SparseDimFormat, SparseDimMeta, SparsityParams};
 use ops::{
     exec_add, exec_concat, exec_conv2d, exec_depth_to_space, exec_depthwise_conv2d,
-    exec_fully_connected, exec_max_pool2d, exec_mean, exec_pad, exec_prelu,
-    exec_resize_bilinear,
+    exec_fully_connected, exec_max_pool2d, exec_mean, exec_pad, exec_prelu, exec_resize_bilinear,
 };
 
 /// Supported TFLite tensor data types.

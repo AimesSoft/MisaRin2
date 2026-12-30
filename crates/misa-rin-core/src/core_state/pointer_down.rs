@@ -3,7 +3,6 @@
 use super::*;
 
 impl CoreState {
-
     #[allow(clippy::too_many_arguments)]
     pub(super) fn pointer_down_impl(
         &mut self,
@@ -203,7 +202,6 @@ impl CoreState {
         }
 
         match tool {
-
             CanvasTool::Hand
             | CanvasTool::Rotate
             | CanvasTool::Eyedropper
@@ -253,10 +251,8 @@ impl CoreState {
                     // Selection strokes are independent of layer locks, text and the old mask.
                     (String::new(), false)
                 } else {
-                    let Some((layer_id, locked, is_text)) = self
-                        .active_doc()
-                        .selected_layer_index()
-                        .map(|idx| {
+                    let Some((layer_id, locked, is_text)) =
+                        self.active_doc().selected_layer_index().map(|idx| {
                             let doc = self.active_doc();
                             let l = &doc.layers[idx];
                             (
@@ -581,21 +577,24 @@ impl CoreState {
                         session.scatter_active = true;
                         session.spray_last_pressure = eff_p;
                         session.spray_last_tick_ms = timestamp_ms;
-                        session
-                            .spray_engine
-                            .update_settings(crate::document::default_spray_settings(
+                        session.spray_engine.update_settings(
+                            crate::document::default_spray_settings(
                                 self.prefs.scatter_stroke_width,
-                            ));
+                            ),
+                        );
                         session.last_radius =
                             session.spray_engine.settings().radius_for_pressure(eff_p) as f32;
                         let density_scale =
                             (f64::from(self.prefs.scatter_density) / 45.0).clamp(0.05, 2.8);
-                        let size_scale = (22.0 / f64::from(self.prefs.scatter_particle_size).max(3.0))
-                            .powf(0.72)
-                            .clamp(0.32, 3.2);
+                        let size_scale = (22.0
+                            / f64::from(self.prefs.scatter_particle_size).max(3.0))
+                        .powf(0.72)
+                        .clamp(0.32, 3.2);
                         let base_init = (10.0 * density_scale * size_scale).clamp(1.0, 36.0);
-                        let count =
-                            Self::spray_splatter_count_for_pressure(base_init.round() as usize, eff_p);
+                        let count = Self::spray_splatter_count_for_pressure(
+                            base_init.round() as usize,
+                            eff_p,
+                        );
                         self.emit_scatter(&mut session, count as f64, eff_p);
                     }
                     CanvasTool::Grab => {
@@ -660,5 +659,4 @@ impl CoreState {
             }
         }
     }
-
 }

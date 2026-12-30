@@ -648,4 +648,3 @@ fn moller_trumbore(
         None
     }
 }
-

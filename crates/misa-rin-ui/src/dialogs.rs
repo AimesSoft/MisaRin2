@@ -5,17 +5,17 @@
 //! FontPicker, Filter (12 real-time filters including ColorRange 1–256 quantization),
 //! and Floating Palette Manager.
 
-pub mod document_modals;
+pub mod brush_dynamics;
 pub mod brush_studio;
 pub mod brush_studio_sections;
-pub mod brush_dynamics;
+pub mod document_modals;
 pub mod filter_modals;
 pub mod font_palette_modals;
 
-pub use document_modals::*;
+pub use brush_dynamics::*;
 pub use brush_studio::*;
 pub use brush_studio_sections::*;
-pub use brush_dynamics::*;
+pub use document_modals::*;
 pub use filter_modals::*;
 pub use font_palette_modals::*;
 

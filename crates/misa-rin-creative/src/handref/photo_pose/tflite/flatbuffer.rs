@@ -2,7 +2,11 @@
 
 use super::{Activation, OpKind, Padding};
 
-pub(super) fn parse_op_kind(fb: &FbReader<'_>, code: i32, bopt: Option<usize>) -> Result<OpKind, String> {
+pub(super) fn parse_op_kind(
+    fb: &FbReader<'_>,
+    code: i32,
+    bopt: Option<usize>,
+) -> Result<OpKind, String> {
     let opt = bopt.unwrap_or(0);
     let has_opt = bopt.is_some();
     match code {
@@ -601,7 +605,11 @@ impl<'a> FbReader<'a> {
         Ok(i32::from_le_bytes([s[0], s[1], s[2], s[3]]))
     }
 
-    pub(super) fn field_offset(&self, table: usize, field_idx: usize) -> Result<Option<usize>, String> {
+    pub(super) fn field_offset(
+        &self,
+        table: usize,
+        field_idx: usize,
+    ) -> Result<Option<usize>, String> {
         let vt_rel = self.i32(table)? as isize;
         let vt = (table as isize)
             .checked_sub(vt_rel)

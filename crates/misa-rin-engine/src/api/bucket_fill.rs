@@ -7,9 +7,9 @@ pub use enclose::{enclose_fill_patch, EncloseOptions, EncloseTarget};
 mod gap;
 pub(crate) mod pattern;
 pub use pattern::{
-    BUCKET_PATTERN_DEFAULT_DENSITY, BUCKET_PATTERN_DEFAULT_SIZE, BUCKET_PATTERN_MAX_DENSITY,
-    BUCKET_PATTERN_MAX_SIZE, BUCKET_PATTERN_MIN_DENSITY, BUCKET_PATTERN_MIN_SIZE, BucketPattern,
-    BucketTextureKind, PreparedPattern,
+    BucketPattern, BucketTextureKind, PreparedPattern, BUCKET_PATTERN_DEFAULT_DENSITY,
+    BUCKET_PATTERN_DEFAULT_SIZE, BUCKET_PATTERN_MAX_DENSITY, BUCKET_PATTERN_MAX_SIZE,
+    BUCKET_PATTERN_MIN_DENSITY, BUCKET_PATTERN_MIN_SIZE,
 };
 mod swallow;
 

@@ -24,7 +24,6 @@ pub(super) struct ThreeTierCompositeCache {
 }
 
 impl LiveDocument {
-
     // -------------------------------------------------------------------------
     // Compositing (3-Tier Below/Active/Above Cache + Fast Integer Normal Path)
     // -------------------------------------------------------------------------
@@ -520,7 +519,13 @@ impl LiveDocument {
         self.composite_argb_region(0, 0, self.width as usize, self.height as usize)
     }
 
-    pub(super) fn composite_argb_region(&self, x0: usize, y0: usize, x1: usize, y1: usize) -> Vec<u32> {
+    pub(super) fn composite_argb_region(
+        &self,
+        x0: usize,
+        y0: usize,
+        x1: usize,
+        y1: usize,
+    ) -> Vec<u32> {
         let mut composite = Vec::with_capacity((x1 - x0) * (y1 - y0));
         if self.has_groups() {
             let nodes = self.prepared_visible_nodes();
@@ -541,7 +546,6 @@ impl LiveDocument {
         }
         composite
     }
-
 
     pub fn sample_composite_argb(&self, x: i32, y: i32) -> Option<u32> {
         if x < 0 || y < 0 || x >= self.width as i32 || y >= self.height as i32 {
@@ -886,7 +890,12 @@ pub(super) fn composite_layers_step(
 }
 
 #[inline]
-pub(super) fn composite_pixel_argb(layers: &[PreparedLayer<'_>], x: i32, y: i32, index: usize) -> u32 {
+pub(super) fn composite_pixel_argb(
+    layers: &[PreparedLayer<'_>],
+    x: i32,
+    y: i32,
+    index: usize,
+) -> u32 {
     composite_layers_step(layers, x, y, index, 0, 0).0
 }
 

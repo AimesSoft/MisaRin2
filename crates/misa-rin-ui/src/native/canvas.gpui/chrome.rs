@@ -166,7 +166,11 @@ fn paint_gpu_rect(
     window.paint_quad(gpui::fill(bounds, color));
 }
 
-pub(super) fn paint_gpu_frame(frame: GpuFrame, paint_bounds: Bounds<Pixels>, window: &mut Window) -> bool {
+pub(super) fn paint_gpu_frame(
+    frame: GpuFrame,
+    paint_bounds: Bounds<Pixels>,
+    window: &mut Window,
+) -> bool {
     let GpuFrame {
         image,
         nearest,
@@ -353,4 +357,3 @@ pub(super) fn frame_profile_record(
         }
     });
 }
-

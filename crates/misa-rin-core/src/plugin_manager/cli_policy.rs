@@ -234,4 +234,3 @@ pub fn build_plugin_cli_policy(plugin_id: &str, permissions: &[String]) -> bern:
 
     policy
 }
-

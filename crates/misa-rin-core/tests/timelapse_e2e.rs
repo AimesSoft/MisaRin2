@@ -23,9 +23,10 @@ use misa_rin_formats::timelapse::{
     TimelapseActionCategory, TimelapseActionEvent, TimelapseLayerChangeKind, TimelapseLayerSummary,
 };
 use misa_rin_protocol::misarin::{
-    BlendMode, CanvasTool, CanvasCommands, CreativeCommands, SystemCommands, WorkspaceCommands, DialogKind, Engine, ShapeVariant, TimelapseActionHudPosition,
-    TimelapseAspectRatio, TimelapseDurationPreset, TimelapseLayerHudLayout,
-    TimelapseLayerHudPosition, TimelapseLayerHudScope, TimelapseResolution,
+    BlendMode, CanvasCommands, CanvasTool, CreativeCommands, DialogKind, Engine, ShapeVariant,
+    SystemCommands, TimelapseActionHudPosition, TimelapseAspectRatio, TimelapseDurationPreset,
+    TimelapseLayerHudLayout, TimelapseLayerHudPosition, TimelapseLayerHudScope,
+    TimelapseResolution, WorkspaceCommands,
 };
 
 static BRIDGE_LOCK: Mutex<()> = Mutex::new(());
@@ -1343,11 +1344,20 @@ fn timelapse_hud_uses_system_ui_font_and_avoids_corner_overlap() {
             locale: locale.to_string(),
         };
         let out = compose_timelapse_output_frame(
-            &src_rgba, src_w, src_h, 640, 360, &cfg, &hud, &mut engine, &mut cache,
+            &src_rgba,
+            src_w,
+            src_h,
+            640,
+            360,
+            &cfg,
+            &hud,
+            &mut engine,
+            &mut cache,
         );
         assert_eq!(out.len(), (640 * 360 * 4) as usize);
         assert!(
-            out.chunks_exact(4).any(|p| p[0] < 100 && p[1] < 100 && p[2] < 100),
+            out.chunks_exact(4)
+                .any(|p| p[0] < 100 && p[1] < 100 && p[2] < 100),
             "expected dark HUD surface pixels over bright canvas"
         );
         // 验证左下角操作提示胶囊已自动向右避让出图层 HUD 宽度（x > 130 底部行出现胶囊暗像素）

@@ -9,9 +9,7 @@ use crate::anime_pose::{
     MorphTargetData, evaluate_anime_feature_weights, evaluate_classic_rbf_weights,
     evaluate_grid_6x7_weights, smoothstep,
 };
-use crate::scene3d_morph::{
-    ParametricHeadDeformContext, collect_face_and_feature_morph_weights,
-};
+use crate::scene3d_morph::{ParametricHeadDeformContext, collect_face_and_feature_morph_weights};
 use crate::scene3d_shadow::Scene3dShadowMap;
 
 use super::asset::Scene3dAsset;
@@ -60,7 +58,6 @@ pub(crate) struct PreparedScene3dFrame {
     pub(crate) draw_prims: Vec<PrimDrawData>,
     pub(crate) surface: Option<TransformedSurfaceCache>,
 }
-
 
 #[inline]
 pub(crate) fn material_opacity_alpha_u32(params: &Scene3dRenderParams) -> u32 {
@@ -903,4 +900,3 @@ pub(super) fn prepare_scene3d_frame(
         surface,
     )
 }
-

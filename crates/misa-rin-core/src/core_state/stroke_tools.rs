@@ -3,7 +3,6 @@
 use super::*;
 
 impl CoreState {
-
     pub(super) fn sample_eyedropper_at(&mut self, pos: Point2) -> bool {
         if !pos.x.is_finite() || !pos.y.is_finite() {
             return false;
@@ -223,10 +222,8 @@ impl CoreState {
             );
         }
 
-        let Some((layer_id, is_3d_layer, missing_3d)) = self
-            .active_doc()
-            .selected_layer_index()
-            .and_then(|idx| {
+        let Some((layer_id, is_3d_layer, missing_3d)) =
+            self.active_doc().selected_layer_index().and_then(|idx| {
                 let doc = self.active_doc();
                 let l = &doc.layers[idx];
                 if l.is_group || doc.is_effective_locked(idx) || l.text.is_some() {
@@ -259,8 +256,8 @@ impl CoreState {
             return false;
         }
 
-        let sim_p = self.appearance_tuning.feature_virtual_pressure
-            && self.prefs.simulate_pen_pressure;
+        let sim_p =
+            self.appearance_tuning.feature_virtual_pressure && self.prefs.simulate_pen_pressure;
         let spacing = if sim_p {
             (stroke_width * 0.15).clamp(0.75, 2.5)
         } else {
@@ -838,12 +835,12 @@ impl CoreState {
                 self.draw_spray_particles_sym(layer_id, points, color_argb, softness, erase)
             }
             SprayTexturePreference::Screentone => {
-                let final_pts =
-                    if !self.symmetry.enabled || self.symmetry.mode == SymmetryMode::Off {
-                        points
-                    } else {
-                        expand_spray_particles_with_symmetry(&points, &self.symmetry)
-                    };
+                let final_pts = if !self.symmetry.enabled || self.symmetry.mode == SymmetryMode::Off
+                {
+                    points
+                } else {
+                    expand_spray_particles_with_symmetry(&points, &self.symmetry)
+                };
                 let params = SprayHalftoneParams {
                     spacing: self.prefs.spray_screentone_spacing as f32,
                     angle_deg: f32::from(self.prefs.spray_screentone_angle),
@@ -915,7 +912,8 @@ impl CoreState {
                 .powf(0.72)
                 .clamp(0.32, 3.2);
             let base_count = (8.0 * density_scale * size_scale).clamp(1.0, 36.0);
-            let count = Self::spray_splatter_count_for_pressure(base_count.round() as usize, curr_p);
+            let count =
+                Self::spray_splatter_count_for_pressure(base_count.round() as usize, curr_p);
             let budget = (dist / step).min(3.0) * count as f64;
             return self.emit_scatter(session, budget, curr_p);
         }
@@ -1168,9 +1166,7 @@ impl CoreState {
             SprayTexturePreference::Solid => flow,
             // Screentone accumulates continuous intensity across overlapping dabs;
             // scaling per-dab density ensures a smooth dot-size gradient instead of instant solid saturation.
-            SprayTexturePreference::Screentone => {
-                flow * if is_initial_tap { 0.42 } else { 0.26 }
-            }
+            SprayTexturePreference::Screentone => flow * if is_initial_tap { 0.42 } else { 0.26 },
         }
     }
 
@@ -1291,5 +1287,4 @@ impl CoreState {
         }
         drew
     }
-
 }

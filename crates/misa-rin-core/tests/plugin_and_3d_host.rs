@@ -14,8 +14,9 @@ use misa_rin_core::{
 };
 use misa_rin_protocol::misarin::{
     AnimePoseBakeResolution, AnimePoseCameraPreset, AnimePoseLightingPreset, AnimePoseRenderMode,
-    BakePreset, BakeResolution, BedrockModelKind, CanvasCommands, CreativeCommands, SystemCommands, WorkspaceCommands, CubeExportFormat, CubeMaterialMode,
-    DialogKind, Engine, PluginSource,
+    BakePreset, BakeResolution, BedrockModelKind, CanvasCommands, CreativeCommands,
+    CubeExportFormat, CubeMaterialMode, DialogKind, Engine, PluginSource, SystemCommands,
+    WorkspaceCommands,
 };
 
 static PLUGIN_TEST_LOCK: Mutex<()> = Mutex::new(());

@@ -7,9 +7,7 @@ use crate::stylized_shading::{
 };
 
 use super::asset::Scene3dAsset;
-use super::color_blend::{
-    porter_duff_over_argb, rgba8_to_argb_u32, sample_argb_bilinear_premul,
-};
+use super::color_blend::{porter_duff_over_argb, rgba8_to_argb_u32, sample_argb_bilinear_premul};
 use super::frame_prep::PreparedScene3dFrame;
 use super::raster_binning::{
     SCENE3D_BAND_H, SCENE3D_BAND_SCRATCH, VIS_MISS, VIS_OUTLINE, build_binned_triangles_scaled,
@@ -457,4 +455,3 @@ pub(crate) fn render_stylized_lineart_into_canvas<'a, FA>(
         }
     }
 }
-

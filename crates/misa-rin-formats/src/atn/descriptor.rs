@@ -629,4 +629,3 @@ pub(super) fn parse_action_item(reader: &mut AtnReader<'_>) -> Result<RawAtnItem
         descriptor,
     })
 }
-

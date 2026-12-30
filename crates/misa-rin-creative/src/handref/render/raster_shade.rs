@@ -2,7 +2,6 @@ use glam::{Vec2, Vec3};
 #[cfg(not(target_family = "wasm"))]
 use rayon::prelude::*;
 
-use crate::handref::types::{MeshMaterialKind, RenderMesh};
 use super::camera::{
     CameraBasis, linear_to_srgb, neutral_tone_mapping, smoothstep, srgb_to_linear,
 };
@@ -10,9 +9,8 @@ use super::lighting_shadow::{
     ResolvedLighting, ResolvedMeshMaterial, ShadowMap, env_brdf_approx, sample_room_irradiance,
     sample_room_radiance,
 };
-use super::{
-    FABRIC_ALPHA_LIMIT, NEAR_PLANE, PART_STEP, SAME_SURFACE_ALPHA_EPS, TOON_BASE_SRGB,
-};
+use super::{FABRIC_ALPHA_LIMIT, NEAR_PLANE, PART_STEP, SAME_SURFACE_ALPHA_EPS, TOON_BASE_SRGB};
+use crate::handref::types::{MeshMaterialKind, RenderMesh};
 
 // ───────────────────────────── True 2× SSAA G-Buffer Rasterizer ─────────────────────────────
 

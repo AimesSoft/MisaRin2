@@ -6,9 +6,7 @@ use std::sync::Arc;
 mod source;
 
 pub(super) use source::SourceCanvasCache;
-use source::{
-    MAX_MIP_LEVEL, MipSamplePlan, mip_view_for, resolve_mip_sample_plan,
-};
+use source::{MAX_MIP_LEVEL, MipSamplePlan, mip_view_for, resolve_mip_sample_plan};
 #[cfg(test)]
 use source::{MipView, mip_lod_levels};
 

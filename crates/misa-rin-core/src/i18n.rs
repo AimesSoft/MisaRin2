@@ -173,7 +173,9 @@ pub fn notice_new_canvas_from_clipboard(locale_tag: &str, width: u32, height: u3
         Locale::ZhHans => format!("已从剪贴板创建新画布 ({width} × {height})"),
         Locale::ZhHant => format!("已從剪貼簿建立新畫布 ({width} × {height})"),
         Locale::En => format!("Created new canvas from clipboard ({width} × {height})"),
-        Locale::Ja => format!("クリップボードから新規キャンバスを作成しました ({width} × {height})"),
+        Locale::Ja => {
+            format!("クリップボードから新規キャンバスを作成しました ({width} × {height})")
+        }
         Locale::Ko => format!("클립보드에서 새 캔버스를 만들었습니다 ({width} × {height})"),
     }
 }

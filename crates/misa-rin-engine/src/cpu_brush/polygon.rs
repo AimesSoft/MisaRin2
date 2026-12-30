@@ -50,7 +50,12 @@ pub(super) fn signed_distance_to_polygon(px: f32, py: f32, vertices: &[(f32, f32
 }
 
 #[cfg(test)]
-pub(super) fn polygon_coverage_at_point(px: f32, py: f32, vertices: &[(f32, f32)], feather: f32) -> f32 {
+pub(super) fn polygon_coverage_at_point(
+    px: f32,
+    py: f32,
+    vertices: &[(f32, f32)],
+    feather: f32,
+) -> f32 {
     let signed_distance = signed_distance_to_polygon(px, py, vertices);
     if !signed_distance.is_finite() {
         return 0.0;
@@ -332,7 +337,8 @@ fn fill_axis_aligned_rect_row(
                 let sample_py = py + start + sy as f32 * step;
                 for sx in 0..supersample {
                     let sample_px = px + start + sx as f32 * step;
-                    acc += rect_coverage_at_point(sample_px, sample_py, rx0, ry0, rx1, ry1, feather);
+                    acc +=
+                        rect_coverage_at_point(sample_px, sample_py, rx0, ry0, rx1, ry1, feather);
                 }
             }
             acc * inv_sample_count
@@ -445,9 +451,7 @@ fn fill_polygon_scanline(
         let ix1 = (x_hi - 0.5).ceil() as i32;
         scratch.active.push(ActiveScanEdge { edge_idx, ix0, ix1 });
         if ix1 >= min_px && ix0 <= max_px {
-            scratch
-                .intervals
-                .push((ix0.max(min_px), ix1.min(max_px)));
+            scratch.intervals.push((ix0.max(min_px), ix1.min(max_px)));
         }
     }
 
@@ -455,9 +459,7 @@ fn fill_polygon_scanline(
         return;
     }
 
-    scratch
-        .x_crossings
-        .sort_unstable_by(|a, b| a.total_cmp(b));
+    scratch.x_crossings.sort_unstable_by(|a, b| a.total_cmp(b));
 
     if !scratch.intervals.is_empty() {
         scratch.intervals.sort_unstable_by_key(|&(a, _)| a);
@@ -553,7 +555,9 @@ fn fill_polygon_scanline(
                     for ae in &scratch.active {
                         let e = &edges[ae.edge_idx];
                         if e.max_x >= x_left && (e.ay > sample_py) != (e.by > sample_py) {
-                            scratch.sub_crossings.push(e.ax + (sample_py - e.ay) * e.inv_dy);
+                            scratch
+                                .sub_crossings
+                                .push(e.ax + (sample_py - e.ay) * e.inv_dy);
                         }
                     }
                     for sx in 0..supersample {
@@ -735,8 +739,7 @@ pub extern "C" fn cpu_brush_fill_polygon(
                     let base_y = y0_usize + si * STRIPE;
                     for (dy, row) in stripe.chunks_exact_mut(width_usize).enumerate() {
                         let y = base_y + dy;
-                        let row_sel =
-                            selection.map(|s| &s[y * width_usize..(y + 1) * width_usize]);
+                        let row_sel = selection.map(|s| &s[y * width_usize..(y + 1) * width_usize]);
                         fill_axis_aligned_rect_row(
                             y as i32,
                             row,

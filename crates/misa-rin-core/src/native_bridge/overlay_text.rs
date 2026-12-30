@@ -432,4 +432,3 @@ pub fn text_ime_state() -> Option<(f32, f32, f32, f32, u32, u32, u32, u32)> {
     let mut guard = core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
     guard.text_get_ime_state()
 }
-

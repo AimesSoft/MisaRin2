@@ -272,4 +272,3 @@ pub(super) fn linear_to_srgb_f32(v: f32) -> f32 {
         1.055 * x.powf(1.0 / 2.4) - 0.055
     }
 }
-

@@ -1,8 +1,8 @@
 //! 几何距离、射线穿刺、空间哈希网格、定点累加与坐板碰撞纯函数。
 
 use super::{
-    EDGE_EDGE_BIT, FLAG_CROWDED, FLAG_TANGLED, GRID_HEADERS, GRID_TABLE_SIZE, GapResult,
-    HitResult, MoveVec, PARALLEL_SIN,
+    EDGE_EDGE_BIT, FLAG_CROWDED, FLAG_TANGLED, GRID_HEADERS, GRID_TABLE_SIZE, GapResult, HitResult,
+    MoveVec, PARALLEL_SIN,
 };
 use crate::handref::garment::torso::{BOARD_DEPTH, BOARD_HEIGHT, BOARD_ROUND, BOARD_WIDTH};
 use glam::{IVec3, Vec3, Vec4};
@@ -75,7 +75,13 @@ pub(super) fn next_of_grid(grid: &[AtomicU32], n: u32) -> u32 {
 }
 
 #[inline]
-pub(super) fn in_reach_grid(grid: &[AtomicU32], center: Vec3, cell: IVec3, size: f32, radius: f32) -> bool {
+pub(super) fn in_reach_grid(
+    grid: &[AtomicU32],
+    center: Vec3,
+    cell: IVec3,
+    size: f32,
+    radius: f32,
+) -> bool {
     let cell_center = (cell.as_vec3() + Vec3::splat(0.5)) * size;
     let d = ((center - cell_center).abs() - Vec3::splat(0.5 * size)).max(Vec3::ZERO);
     let max_r = f32::from_bits(grid[GRID_TABLE_SIZE + bucket_of(cell)].load(Ordering::Relaxed));
@@ -198,7 +204,14 @@ pub(super) fn edge_gap(a: Vec3, b: Vec3, p: Vec3, q: Vec3, inside: bool) -> GapR
 }
 
 #[inline]
-pub(super) fn measure_gap(edge_edge: bool, a: Vec3, b: Vec3, c: Vec3, d: Vec3, inside: bool) -> GapResult {
+pub(super) fn measure_gap(
+    edge_edge: bool,
+    a: Vec3,
+    b: Vec3,
+    c: Vec3,
+    d: Vec3,
+    inside: bool,
+) -> GapResult {
     if edge_edge {
         edge_gap(a, b, c, d, inside)
     } else {

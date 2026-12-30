@@ -3,7 +3,6 @@
 use super::*;
 
 impl CoreState {
-
     // -------------------------------------------------------------------------
     // NativeView Pointer & Gesture Event Handling
     // -------------------------------------------------------------------------
@@ -580,12 +579,13 @@ impl CoreState {
         let history_limit = self.prefs.history_limit as usize;
         let brush_params = self.stroke_draw_params(effective_tool == CanvasTool::SelectionPen);
         let primary_color = self.prefs.primary_color;
-        let is_erase_tool =
-            matches!(effective_tool, CanvasTool::Eraser | CanvasTool::IntersectEraser)
-                || (effective_tool != CanvasTool::SelectionPen
-                    && self.prefs.brush_tools_eraser_mode)
-                || (matches!(effective_tool, CanvasTool::Pen | CanvasTool::Shape)
-                    && brush_params.is_eraser);
+        let is_erase_tool = matches!(
+            effective_tool,
+            CanvasTool::Eraser | CanvasTool::IntersectEraser
+        ) || (effective_tool != CanvasTool::SelectionPen
+            && self.prefs.brush_tools_eraser_mode)
+            || (matches!(effective_tool, CanvasTool::Pen | CanvasTool::Shape)
+                && brush_params.is_eraser);
 
         // Pressure source selection ends here. Keep the original pointer identity
         // for shortcuts, erasers and touch policy. Only the raw signal is replaced.
@@ -725,15 +725,16 @@ impl CoreState {
             && matches!(
                 effective_tool,
                 CanvasTool::Pen
-                | CanvasTool::Eraser
-                | CanvasTool::IntersectEraser
-                | CanvasTool::Spray
-                | CanvasTool::Scatter
-                | CanvasTool::Smudge
-                | CanvasTool::Grab
-                | CanvasTool::Liquify
-                | CanvasTool::LayerAdjust
-        ) && !is_overlay_tool;
+                    | CanvasTool::Eraser
+                    | CanvasTool::IntersectEraser
+                    | CanvasTool::Spray
+                    | CanvasTool::Scatter
+                    | CanvasTool::Smudge
+                    | CanvasTool::Grab
+                    | CanvasTool::Liquify
+                    | CanvasTool::LayerAdjust
+            )
+            && !is_overlay_tool;
 
         // Suspend background thumbnail worker during active stroke/drag to prevent
         // mid-stroke `Arc<Vec<u32>>` cloning & WinUI 3 `wake_ui()` stalls.
@@ -1109,5 +1110,4 @@ impl CoreState {
         crate::native_bridge::sync_live_brush_cursor_diameter(self.live_brush_cursor_diameter());
         (changed, should_wake_ui, overlay_changed)
     }
-
 }

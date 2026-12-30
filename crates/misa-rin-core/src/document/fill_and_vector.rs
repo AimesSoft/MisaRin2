@@ -38,7 +38,6 @@ pub struct CurvePenInteractiveState {
 }
 
 impl LiveDocument {
-
     /// Execute solid bucket fill using `misa_rin_engine::api::bucket_fill::flood_fill_patch_with_pattern`.
     #[allow(clippy::too_many_arguments)]
     pub fn apply_bucket_fill(

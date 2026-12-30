@@ -9,18 +9,18 @@
 //!   - Step 4 (Ready): Click-to-edit 7-row final specification table + final living miniature workspace.
 
 pub mod labels;
-pub mod step_welcome_workspace;
-pub mod step_features_ready;
 pub mod mini_workspace;
-pub mod stroke_preview_small;
 pub mod step_brush_feel;
+pub mod step_features_ready;
+pub mod step_welcome_workspace;
+pub mod stroke_preview_small;
 
 pub use labels::*;
-pub use step_welcome_workspace::*;
-pub use step_features_ready::*;
 pub use mini_workspace::*;
-pub use stroke_preview_small::*;
 pub use step_brush_feel::*;
+pub use step_features_ready::*;
+pub use step_welcome_workspace::*;
+pub use stroke_preview_small::*;
 
 use crate::state::StudioDraft;
 use bern::prelude::*;

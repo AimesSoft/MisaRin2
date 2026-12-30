@@ -1,5 +1,5 @@
-use super::chrome::RULER_SIZE;
 use super::CanvasState;
+use super::chrome::RULER_SIZE;
 use bern_gtk::gtk::cairo;
 
 impl CanvasState {

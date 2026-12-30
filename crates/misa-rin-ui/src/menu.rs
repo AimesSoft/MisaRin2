@@ -1233,10 +1233,7 @@ fn command_palette_result_row(
 /// Phone & tablet Command Palette modal exposing every major menu command,
 /// filter, geometry transform, workspace layout, and 3D studio.
 #[component]
-pub fn command_palette_modal(
-    app: misarin::Client,
-    #[session] draft: StudioDraft,
-) -> impl View {
+pub fn command_palette_modal(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
     ui! {
         Modal(width: 520, height: 540) {
             Stack(variant: modal_surface) {

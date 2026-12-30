@@ -594,8 +594,7 @@ fn cube3d_pattern_repeat_scale_gradient_orientation_and_gold_multiface_parity() 
         .find(|m| m.slot == "front")
         .expect("front material");
     assert!(
-        (front_mat.option.repeat_x - expected_rx).abs() < 0.05
-            && front_mat.option.repeat_x > 3.0,
+        (front_mat.option.repeat_x - expected_rx).abs() < 0.05 && front_mat.option.repeat_x > 3.0,
         "front repeat_x should scale by W/H (~{expected_rx:.2}), got {}",
         front_mat.option.repeat_x
     );

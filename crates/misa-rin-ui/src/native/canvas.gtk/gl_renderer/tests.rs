@@ -181,17 +181,8 @@ fn odd_dimensions_preserve_trailing_edge_pixels_and_match_full_rebuild() {
             let off = ((y * w + (w - 1)) * 4) as usize;
             expected[off..off + 4].copy_from_slice(&right_px);
         }
-        let uploads_right = GlCanvasRenderer::update_cpu_mips_dirty(
-            &mut mips,
-            w,
-            h,
-            w - 1,
-            0,
-            1,
-            h,
-            &right_col,
-            1,
-        );
+        let uploads_right =
+            GlCanvasRenderer::update_cpu_mips_dirty(&mut mips, w, h, w - 1, 0, 1, h, &right_col, 1);
         assert!(!uploads_right.is_empty());
 
         // Level 1 rightmost column must reflect the trailing edge pixels (not dropped).

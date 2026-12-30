@@ -1,35 +1,18 @@
 //! Desktop/CSP/Tablet dock column shells and inner tab switchers.
 
 use super::{
-    brush_quick_panel,
-    brush_quick_panel_props,
-    color_palettes_and_recent_section,
-    color_palettes_and_recent_section_props,
-    color_quick_swatches_row,
-    color_quick_swatches_row_props,
-    color_sliders_panel,
-    color_sliders_panel_props,
-    color_wheel_native_view,
-    color_wheel_native_view_props,
-    color_wheel_section,
-    color_wheel_section_props,
-    layers_panel_docked,
-    layers_panel_docked_props,
-    navigator_section,
-    navigator_section_props,
-    reference_and_3d_panel,
-    reference_and_3d_panel_props,
+    brush_quick_panel, brush_quick_panel_props, color_palettes_and_recent_section,
+    color_palettes_and_recent_section_props, color_quick_swatches_row,
+    color_quick_swatches_row_props, color_sliders_panel, color_sliders_panel_props,
+    color_wheel_native_view, color_wheel_native_view_props, color_wheel_section,
+    color_wheel_section_props, layers_panel_docked, layers_panel_docked_props, navigator_section,
+    navigator_section_props, reference_and_3d_panel, reference_and_3d_panel_props,
 };
 use crate::AppWindows;
 use crate::actions_panel::*;
 use crate::sai2_workspace::{docked_tool_options_panel, docked_tool_options_panel_props};
 use crate::state::{
-    CspColorTab,
-    CspLeftTab,
-    CspTabletTab,
-    DesktopInnerTab,
-    InspectorTab,
-    StudioDraft,
+    CspColorTab, CspLeftTab, CspTabletTab, DesktopInnerTab, InspectorTab, StudioDraft,
 };
 use bern::prelude::*;
 use misa_rin_protocol::misarin::{self, CanvasTool};

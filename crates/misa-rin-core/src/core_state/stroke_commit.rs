@@ -3,7 +3,6 @@
 use super::*;
 
 impl CoreState {
-
     pub(super) fn render_session_hollow(
         &mut self,
         session: &ActiveStrokeSession,
@@ -773,5 +772,4 @@ impl CoreState {
             session.stroke_residual = 0.0;
         }
     }
-
 }

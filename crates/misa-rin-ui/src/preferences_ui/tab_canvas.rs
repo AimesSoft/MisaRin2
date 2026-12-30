@@ -1,6 +1,8 @@
 //! Preferences Tab 2: Canvas (presets, dimensions, background, filtering).
 
-use super::{pref_checker_swatch, pref_checker_swatch_props, pref_scrub_track, pref_scrub_track_props};
+use super::{
+    pref_checker_swatch, pref_checker_swatch_props, pref_scrub_track, pref_scrub_track_props,
+};
 use crate::state::StudioDraft;
 use bern::prelude::*;
 use misa_rin_protocol::misarin::{self, CanvasFilterMode, PreferenceItemId};
@@ -139,7 +141,10 @@ pub fn pref_row_canvas_presets(app: misarin::Client, compact: bool) -> impl View
 }
 
 #[component]
-pub fn pref_ctrl_canvas_width_track(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
+pub fn pref_ctrl_canvas_width_track(
+    app: misarin::Client,
+    #[session] draft: StudioDraft,
+) -> impl View {
     ui! {
         Stack(width: 260, height: 28) {
             if draft.pref_width_active {
@@ -261,7 +266,10 @@ pub fn pref_row_canvas_width(app: misarin::Client, compact: bool) -> impl View {
 }
 
 #[component]
-pub fn pref_ctrl_canvas_height_track(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
+pub fn pref_ctrl_canvas_height_track(
+    app: misarin::Client,
+    #[session] draft: StudioDraft,
+) -> impl View {
     ui! {
         Stack(width: 260, height: 28) {
             if draft.pref_height_active {

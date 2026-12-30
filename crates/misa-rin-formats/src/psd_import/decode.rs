@@ -219,7 +219,6 @@ pub(super) fn decode_single_layer(
     })
 }
 
-
 pub(super) fn decode_image_data_section(
     psd: &psd::Psd,
     icc: Option<&PsdIccConverter>,
@@ -661,7 +660,6 @@ pub(super) fn decode_planes_to_rgba(
     Some(bitmap)
 }
 
-
 #[inline]
 pub(super) fn u16_to_u8(v: u16) -> u8 {
     (((v as u32) * 255 + 32767) / 65535) as u8
@@ -966,4 +964,3 @@ pub(super) fn lab_d50_to_srgb_u8(l: f32, a: f32, b: f32) -> (u8, u8, u8) {
         linear_to_srgb_u8(bl),
     )
 }
-

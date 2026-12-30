@@ -1,5 +1,5 @@
-use super::polygon::polygon_coverage_at_point;
 use super::dab_resources::hash_u32;
+use super::polygon::polygon_coverage_at_point;
 use super::primitives::*;
 use super::*;
 
@@ -77,15 +77,11 @@ fn test_rgba_tip_colored_stamp_wash_and_buildup() {
         let bl = buf[(31 * w + 16) as usize];
         let br = buf[(31 * w + 31) as usize];
         assert!(
-            ((tl >> 24) & 0xff) >= 240
-                && ((tl >> 16) & 0xff) >= 240
-                && ((tl >> 8) & 0xff) <= 15,
+            ((tl >> 24) & 0xff) >= 240 && ((tl >> 16) & 0xff) >= 240 && ((tl >> 8) & 0xff) <= 15,
             "{label} TL should be red: {tl:#010x}"
         );
         assert!(
-            ((tr >> 24) & 0xff) >= 240
-                && ((tr >> 8) & 0xff) >= 240
-                && ((tr >> 16) & 0xff) <= 15,
+            ((tr >> 24) & 0xff) >= 240 && ((tr >> 8) & 0xff) >= 240 && ((tr >> 16) & 0xff) <= 15,
             "{label} TR should be green: {tr:#010x}"
         );
         assert!(
@@ -592,7 +588,12 @@ fn optimized_fill_polygon_matches_reference_across_shapes_and_modes() {
     let n = (w * h) as usize;
 
     // 1. Axis-aligned rectangle
-    let rect = vec![(18.3f32, 22.7), (134.2, 22.7), (134.2, 118.4), (18.3, 118.4)];
+    let rect = vec![
+        (18.3f32, 22.7),
+        (134.2, 22.7),
+        (134.2, 118.4),
+        (18.3, 118.4),
+    ];
     // 2. 64-segment ellipse
     let mut ellipse = Vec::with_capacity(64);
     for i in 0..64 {

@@ -531,9 +531,7 @@ fn test_smudge_smearing_smooth_gradient_across_color_boundary() {
         None,
         &mut big_state,
     ));
-    assert!(
-        big_state.width <= MAX_SMUDGE_BUFFER_DIM && big_state.height <= MAX_SMUDGE_BUFFER_DIM
-    );
+    assert!(big_state.width <= MAX_SMUDGE_BUFFER_DIM && big_state.height <= MAX_SMUDGE_BUFFER_DIM);
 }
 
 #[test]

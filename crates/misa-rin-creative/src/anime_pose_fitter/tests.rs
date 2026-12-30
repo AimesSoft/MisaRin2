@@ -1,8 +1,8 @@
 use super::*;
-use glam::Mat4;
 use crate::anime_pose::{ANIME_BONE_DOF_SPECS, AnimePoseRenderParams, render_anime_pose_rgba};
 use crate::anime_pose_ik::AnimeLimbKind;
 use crate::handref::hand::preset_angles;
+use glam::Mat4;
 use std::path::{Path, PathBuf};
 
 const FULL_POSE_TASK_PATH: &str = "/Users/dfsteve/.gemini/antigravity/brain/3c041dc3-7448-4bb2-b98e-452da37bb430/scratch/pose_landmarker_full.task";
@@ -122,8 +122,7 @@ fn synthesize_detected_pose(
 
     let mut world = [Vec3::ZERO; 33];
     let head_ni = asset.find_node_index("head").unwrap();
-    let head_c =
-        wm[head_ni].transform_point3(Vec3::from_array(asset.meta.head_local_offset_gltf));
+    let head_c = wm[head_ni].transform_point3(Vec3::from_array(asset.meta.head_local_offset_gltf));
     let q_head = w_delta("head");
 
     world[LM_NOSE] = head_c + q_head.mul_vec3(Vec3::new(0.0, -0.015, 0.105));
@@ -146,12 +145,9 @@ fn synthesize_detected_pose(
     world[LM_LEFT_PINKY] = world[LM_LEFT_WRIST] + q_hl.mul_vec3(Vec3::new(0.0, -0.08, -0.025));
     world[LM_LEFT_INDEX] = world[LM_LEFT_WRIST] + q_hl.mul_vec3(Vec3::new(0.0, -0.085, 0.025));
     world[LM_LEFT_THUMB] = world[LM_LEFT_WRIST] + q_hl.mul_vec3(Vec3::new(0.0, -0.045, 0.045));
-    world[LM_RIGHT_PINKY] =
-        world[LM_RIGHT_WRIST] + q_hr.mul_vec3(Vec3::new(0.0, -0.08, -0.025));
-    world[LM_RIGHT_INDEX] =
-        world[LM_RIGHT_WRIST] + q_hr.mul_vec3(Vec3::new(0.0, -0.085, 0.025));
-    world[LM_RIGHT_THUMB] =
-        world[LM_RIGHT_WRIST] + q_hr.mul_vec3(Vec3::new(0.0, -0.045, 0.045));
+    world[LM_RIGHT_PINKY] = world[LM_RIGHT_WRIST] + q_hr.mul_vec3(Vec3::new(0.0, -0.08, -0.025));
+    world[LM_RIGHT_INDEX] = world[LM_RIGHT_WRIST] + q_hr.mul_vec3(Vec3::new(0.0, -0.085, 0.025));
+    world[LM_RIGHT_THUMB] = world[LM_RIGHT_WRIST] + q_hr.mul_vec3(Vec3::new(0.0, -0.045, 0.045));
 
     world[LM_LEFT_HIP] = pos("upperLegL");
     world[LM_RIGHT_HIP] = pos("upperLegR");
@@ -163,8 +159,7 @@ fn synthesize_detected_pose(
     let q_fl = w_delta("footL");
     let q_fr = w_delta("footR");
     world[LM_LEFT_HEEL] = world[LM_LEFT_ANKLE] + q_fl.mul_vec3(Vec3::new(0.0, -0.05, -0.035));
-    world[LM_LEFT_FOOT_INDEX] =
-        world[LM_LEFT_ANKLE] + q_fl.mul_vec3(Vec3::new(0.0, -0.05, 0.125));
+    world[LM_LEFT_FOOT_INDEX] = world[LM_LEFT_ANKLE] + q_fl.mul_vec3(Vec3::new(0.0, -0.05, 0.125));
     world[LM_RIGHT_HEEL] = world[LM_RIGHT_ANKLE] + q_fr.mul_vec3(Vec3::new(0.0, -0.05, -0.035));
     world[LM_RIGHT_FOOT_INDEX] =
         world[LM_RIGHT_ANKLE] + q_fr.mul_vec3(Vec3::new(0.0, -0.05, 0.125));
@@ -400,8 +395,7 @@ fn synthetic_low_visibility_occlusion_protects_occluded_limb() {
 
     let mut det = synthesize_detected_pose(&asset, &gt, 0.0, 4.0, 1.1);
     // 模拟左臂被完全遮挡并出现极端噪声坐标（甩到脑后上方）
-    det.world_3d[LM_LEFT_ELBOW] =
-        det.world_3d[LM_LEFT_SHOULDER] + Vec3::new(-0.25, 0.30, -0.35);
+    det.world_3d[LM_LEFT_ELBOW] = det.world_3d[LM_LEFT_SHOULDER] + Vec3::new(-0.25, 0.30, -0.35);
     det.world_3d[LM_LEFT_WRIST] = det.world_3d[LM_LEFT_ELBOW] + Vec3::new(-0.30, -0.10, -0.35);
     for &idx in &[
         LM_LEFT_ELBOW,
@@ -492,8 +486,7 @@ fn e2e_real_model_render_roundtrip_recovers_bent_elbows_and_forward_reach() {
         return;
     };
 
-    let task_bytes =
-        std::fs::read(FULL_POSE_TASK_PATH).expect("read pose_landmarker_full.task");
+    let task_bytes = std::fs::read(FULL_POSE_TASK_PATH).expect("read pose_landmarker_full.task");
     let engine =
         AnimePosePhotoEngine::from_task_bytes(&task_bytes).expect("init AnimePosePhotoEngine");
 
@@ -596,17 +589,9 @@ fn render_free_pose_and_photo_fit_verification_sheets() {
     let pose0 = AnimeCustomPose::from_builtin("stand_natural");
     let mut p0 = base_params.clone();
     p0.custom_pose = Some(pose0.clone());
-    let g0 = crate::anime_pose_ik::build_pose_gizmo_overlay(
-        &asset,
-        &p0,
-        &pose0,
-        Some(6),
-        None,
-        pw,
-        ph,
-    );
-    let t0 =
-        crate::anime_pose::render_anime_pose_studio_rgba(&asset, &p0, pw, ph, None, Some(&g0));
+    let g0 =
+        crate::anime_pose_ik::build_pose_gizmo_overlay(&asset, &p0, &pose0, Some(6), None, pw, ph);
+    let t0 = crate::anime_pose::render_anime_pose_studio_rgba(&asset, &p0, pw, ph, None, Some(&g0));
     blit(&mut sheet1, pw * 4, &t0, 0, 0);
 
     // Panel 1: 左手腕高举双骨 IK（锁骨自动联动）+ 选中左小臂（仅 2 条合法弧，无 Z 轴）
@@ -622,17 +607,9 @@ fn render_free_pose_and_photo_fit_verification_sheets() {
     );
     let mut p1 = base_params.clone();
     p1.custom_pose = Some(pose1.clone());
-    let g1 = crate::anime_pose_ik::build_pose_gizmo_overlay(
-        &asset,
-        &p1,
-        &pose1,
-        Some(7),
-        None,
-        pw,
-        ph,
-    );
-    let t1 =
-        crate::anime_pose::render_anime_pose_studio_rgba(&asset, &p1, pw, ph, None, Some(&g1));
+    let g1 =
+        crate::anime_pose_ik::build_pose_gizmo_overlay(&asset, &p1, &pose1, Some(7), None, pw, ph);
+    let t1 = crate::anime_pose::render_anime_pose_studio_rgba(&asset, &p1, pw, ph, None, Some(&g1));
     blit(&mut sheet1, pw * 4, &t1, pw, 0);
 
     // Panel 2: 骨盆下移 + pin_feet 钉脚自然下蹲 + 选中左小腿（仅 1 条合法屈膝弧）
@@ -658,17 +635,9 @@ fn render_free_pose_and_photo_fit_verification_sheets() {
     );
     let mut p2 = base_params.clone();
     p2.custom_pose = Some(pose2.clone());
-    let g2 = crate::anime_pose_ik::build_pose_gizmo_overlay(
-        &asset,
-        &p2,
-        &pose2,
-        Some(14),
-        None,
-        pw,
-        ph,
-    );
-    let t2 =
-        crate::anime_pose::render_anime_pose_studio_rgba(&asset, &p2, pw, ph, None, Some(&g2));
+    let g2 =
+        crate::anime_pose_ik::build_pose_gizmo_overlay(&asset, &p2, &pose2, Some(14), None, pw, ph);
+    let t2 = crate::anime_pose::render_anime_pose_studio_rgba(&asset, &p2, pw, ph, None, Some(&g2));
     blit(&mut sheet1, pw * 4, &t2, pw * 2, 0);
 
     // Panel 3: 快捷宏组合（重心 S 曲线 + 挺胸 + 看向斜侧镜头）

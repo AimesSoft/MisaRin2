@@ -14,7 +14,6 @@
 //!    按原图是否含抗锯齿自动以硬边或匹配柔化宽度的 smoothstep 裁剪交点边界；
 //!    远离活跃交点的保留线 100% 保持原像素不动，被擦除边及其全部抗锯齿光晕彻底清零。
 
-
 use std::collections::VecDeque;
 
 mod envelope;
@@ -33,8 +32,7 @@ use mask_and_fallback::{
 };
 use skeleton::{
     assign_pixel_owners, build_junction_clusters, build_skeleton_graph,
-    is_inside_incident_cluster_core, prune_false_spurs, prune_redundant_l_corners,
-    zhang_suen_thin,
+    is_inside_incident_cluster_core, prune_false_spurs, prune_redundant_l_corners, zhang_suen_thin,
 };
 
 /// 橡皮擦轨迹采样点（画布像素坐标与半径）。
@@ -129,7 +127,8 @@ pub fn erase_intersecting_lines_in_place(
     selection_mask: Option<&[u8]>,
     alpha_lock: bool,
 ) -> IntersectEraseResult {
-    let plan = plan_intersecting_lines_erase(pixels, width, height, stroke, selection_mask, alpha_lock);
+    let plan =
+        plan_intersecting_lines_erase(pixels, width, height, stroke, selection_mask, alpha_lock);
     for (idx, px) in plan.changes {
         pixels[idx] = px;
     }
@@ -229,9 +228,7 @@ pub fn plan_intersecting_lines_erase(
         if cx == 0 || cy == 0 || cx + 1 == w || cy + 1 == h {
             border_hits += 1;
         }
-        if cc_pixels.len() >= bg_pixel_limit
-            && border_hits >= (w + h)
-        {
+        if cc_pixels.len() >= bg_pixel_limit && border_hits >= (w + h) {
             hit_bg_guard = true;
             break;
         }
@@ -415,17 +412,7 @@ pub fn plan_intersecting_lines_erase(
         let any_alive_edge = edges.iter().any(|e| e.alive);
         if !any_alive_edge && touched_clusters.iter().any(|&t| t) {
             return plan_erase_entire_cc(
-                pixels,
-                width,
-                height,
-                &in_cc,
-                rx0,
-                ry0,
-                rw,
-                rh,
-                sel_mask,
-                has_aa,
-                0,
+                pixels, width, height, &in_cc, rx0, ry0, rw, rh, sel_mask, has_aa, 0,
             );
         }
         return IntersectErasePlan::default();

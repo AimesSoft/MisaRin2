@@ -21,13 +21,13 @@ use serde::{Deserialize, Serialize};
 use crate::document::SavedTile;
 
 pub use codec::{
-    NormalizedMetaExtras, active_feature_scalars, apply_facial_feature_param, argb_slice_to_rgba_vec,
-    attach_anchor_from_str, attach_anchor_to_str, compute_sha256_hex, extract_changed_uv_tiles,
-    feature_part_from_str, feature_part_to_str, feature_side_from_str, feature_side_to_str,
-    gizmo_mode_from_str, gizmo_mode_to_str, guide_mode_from_u8, guide_mode_to_u8, hex_to_rgb_f32,
-    load_or_cache_scene3d_asset, normalize_meta_json_bytes, params_require_gbuffer_rebuild,
-    rgb_f32_to_hex, rgba_slice_to_argb_vec, shading_mode_from_name, shading_mode_from_u8,
-    shading_mode_to_name, shading_mode_to_u8, union_xywh,
+    NormalizedMetaExtras, active_feature_scalars, apply_facial_feature_param,
+    argb_slice_to_rgba_vec, attach_anchor_from_str, attach_anchor_to_str, compute_sha256_hex,
+    extract_changed_uv_tiles, feature_part_from_str, feature_part_to_str, feature_side_from_str,
+    feature_side_to_str, gizmo_mode_from_str, gizmo_mode_to_str, guide_mode_from_u8,
+    guide_mode_to_u8, hex_to_rgb_f32, load_or_cache_scene3d_asset, normalize_meta_json_bytes,
+    params_require_gbuffer_rebuild, rgb_f32_to_hex, rgba_slice_to_argb_vec, shading_mode_from_name,
+    shading_mode_from_u8, shading_mode_to_name, shading_mode_to_u8, union_xywh,
 };
 pub use ops_attachments::{
     compute_scene3d_gizmo_overlay, hit_test_scene3d_gizmo, project_scene3d_world_point,
@@ -64,7 +64,6 @@ pub fn generate_scene3d_template_id() -> String {
         .unwrap_or(0);
     format!("tpl_{micros}_{seq}")
 }
-
 
 #[derive(Clone)]
 pub struct Active3dStrokeProxy {
@@ -119,7 +118,6 @@ pub struct Scene3dSceneNodeRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body_pose_json: Option<String>,
 }
-
 
 fn default_true_node() -> bool {
     true
@@ -286,4 +284,3 @@ pub struct Scene3dLayerState {
     /// 主人头在绑定父级全身人偶时的局部微调变换（默认自动匹配头围比例）。
     pub head_attach_transform: Scene3dNodeTransform,
 }
-

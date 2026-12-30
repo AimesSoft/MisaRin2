@@ -60,7 +60,12 @@ pub(super) fn blit_hud_text(
             let doff = ((oy as usize) * (out_w as usize) + (ox as usize)) * 4;
             blend_over_rgba(
                 &mut out[doff..doff + 4],
-                [bmp.pixels[soff], bmp.pixels[soff + 1], bmp.pixels[soff + 2], sa],
+                [
+                    bmp.pixels[soff],
+                    bmp.pixels[soff + 1],
+                    bmp.pixels[soff + 2],
+                    sa,
+                ],
             );
         }
     }

@@ -101,7 +101,6 @@ pub struct CubeTextFontConvertResult {
     pub json: String,
 }
 
-
 pub fn cube_text_build_scene(
     fonts: Vec<CubeTextFontAsset>,
     global_font_id: String,
@@ -180,4 +179,3 @@ pub fn cube_text_face_has_outline_for_char(bytes: &[u8], face_index: u32, ch: ch
     let mut builder = FaceTypeOutlineBuilder::new(scale);
     face.outline_glyph(glyph_id, &mut builder).is_some() && !builder.commands.trim().is_empty()
 }
-

@@ -3,7 +3,6 @@
 use super::*;
 
 impl CoreState {
-
     // Snapshot Builder for Bern Protocol `State`
     // -------------------------------------------------------------------------
 
@@ -813,9 +812,7 @@ impl CoreState {
         let active_layer_locked = active_layer_doc.map(|l| l.locked).unwrap_or(false);
         let active_layer_alpha_lock = active_layer_doc.map(|l| l.alpha_lock).unwrap_or(false);
         let active_layer_is_group = active_layer_doc.map(|l| l.is_group).unwrap_or(false);
-        let active_layer_is_text = active_layer_doc
-            .map(|l| l.text.is_some())
-            .unwrap_or(false);
+        let active_layer_is_text = active_layer_doc.map(|l| l.text.is_some()).unwrap_or(false);
         let active_layer_is_3d = active_layer_doc
             .map(|l| l.scene_3d.is_some())
             .unwrap_or(false);
@@ -990,8 +987,7 @@ impl CoreState {
                 let sel_ids = doc.effective_selected_layer_ids();
                 if sel_ids.len() > 1 {
                     let expanded = doc.expand_selection_to_subtree_indices(&sel_ids);
-                    !expanded.is_empty()
-                        && expanded.iter().all(|&i| !doc.is_effective_locked(i))
+                    !expanded.is_empty() && expanded.iter().all(|&i| !doc.is_effective_locked(i))
                 } else {
                     doc.selected_layer_index().is_some_and(|idx| {
                         let l = &doc.layers[idx];
@@ -1368,5 +1364,4 @@ impl CoreState {
             runtime_log_notice: String::new(),
         }
     }
-
 }

@@ -345,7 +345,6 @@ fn default_true() -> bool {
     true
 }
 
-
 pub(super) fn validate_plugin_manifest(
     manifest: &PluginManifest,
     expected_store: Option<&StoreListing>,
@@ -384,4 +383,3 @@ pub(super) fn validate_plugin_manifest(
     }
     Ok(())
 }
-

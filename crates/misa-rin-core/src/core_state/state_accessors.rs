@@ -3,7 +3,6 @@
 use super::*;
 
 impl CoreState {
-
     pub fn effective_locale_tag(&self) -> &'static str {
         if let Some(ov) = self.prefs.locale_override {
             return match ov {
@@ -1039,8 +1038,6 @@ impl CoreState {
         changed
     }
 
-
-
     /// Update primary color from continuous HSV sliders without flooding `recent_colors_argb`
     /// or re-running RGB->HSV conversion or text rasterization when the ARGB value is unchanged.
     pub fn set_primary_color_hsv_live(&mut self, h: f64, s: f64, v: f64, alpha: i64) {
@@ -1104,5 +1101,4 @@ impl CoreState {
     // -------------------------------------------------------------------------
     // Live Manga Text Session State Machine (Photoshop-grade Canvas Editing)
     // -------------------------------------------------------------------------
-
 }

@@ -41,7 +41,8 @@ use misa_rin_core::text_editor::{
 };
 use misa_rin_formats::blend::argb_to_rgba;
 use misa_rin_protocol::misarin::{
-    BlendMode, CanvasTool, CanvasCommands, SystemCommands, WorkspaceCommands, Engine, TextAlign, TextOrientation,
+    BlendMode, CanvasCommands, CanvasTool, Engine, SystemCommands, TextAlign, TextOrientation,
+    WorkspaceCommands,
 };
 
 static TEST_LOCK: Mutex<()> = Mutex::new(());

@@ -174,8 +174,8 @@ fn optional_anime_female_6head_glb_loads_and_renders() {
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     let glb_path =
         manifest_dir.join("../../design-demos/anime-pose-lab/assets/anime_female_6head.glb");
-    let meta_path = manifest_dir
-        .join("../../design-demos/anime-pose-lab/assets/anime_female_6head_meta.json");
+    let meta_path =
+        manifest_dir.join("../../design-demos/anime-pose-lab/assets/anime_female_6head_meta.json");
     if !glb_path.exists() {
         return;
     }
@@ -1181,8 +1181,7 @@ fn lineart_without_shade_has_transparent_bg_and_flat_interior_with_ink_contours(
     n0.transform.translation = [-0.28, 0.0, 0.0];
     let mut n1 = crate::scene3d_graph::Scene3dCompositeNode::new(&sphere);
     n1.transform.translation = [0.28, 0.0, 0.0];
-    let graph_out =
-        crate::scene3d_graph::render_scene3d_scene_graph(&[n0, n1], &params, cw, ch);
+    let graph_out = crate::scene3d_graph::render_scene3d_scene_graph(&[n0, n1], &params, cw, ch);
     let graph_ink = graph_out
         .canvas_argb
         .iter()

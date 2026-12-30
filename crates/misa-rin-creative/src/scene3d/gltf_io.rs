@@ -533,4 +533,3 @@ pub(super) fn decode_base64_str(input: &str) -> Result<Vec<u8>, &'static str> {
     }
     Ok(out)
 }
-

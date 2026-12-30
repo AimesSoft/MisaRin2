@@ -14,7 +14,9 @@ mod skeleton;
 #[cfg(test)]
 mod torso_tests;
 
-pub use figure::{LEGS_JSON, LegsJsonContour, figure_for, lower_figure, lower_leg_contours, upper_figure};
+pub use figure::{
+    LEGS_JSON, LegsJsonContour, figure_for, lower_figure, lower_leg_contours, upper_figure,
+};
 pub use gizmo::{
     ARC_STEP, CarriedPoint, GarmentFramingSpec, RING_POINTS, TorsoGizmoHit, TwistRing,
     ViewportProjector, build_torso_gizmo_overlay, distance_to_polyline, dof_arc, drag_joint_or_arc,
@@ -41,10 +43,10 @@ pub use mesh::{
 };
 pub use sdf::{BodyShape, round_cone_sdf, smooth_union};
 pub use skeleton::{
-    BodyHalf, JOINT_ANKLE_L, JOINT_ANKLE_R, JOINT_CHEST, JOINT_ELBOW_L, JOINT_ELBOW_R,
-    JOINT_HIP_L, JOINT_HIP_R, JOINT_KNEE_L, JOINT_KNEE_R, JOINT_NECK, JOINT_PELVIS,
-    JOINT_SHOULDER_L, JOINT_SHOULDER_R, JOINT_TOE_L, JOINT_TOE_R, JOINT_WRIST_L, JOINT_WRIST_R,
-    LOWER_PRESET_IDS, TORSO_CHILD, TORSO_DOFS, TORSO_JOINTS, TORSO_PARENT, TORSO_SCALE,
-    TorsoAngles, TorsoDofSpec, UPPER_PRESET_IDS, joint_side, mirror_rotation, mirror_x,
-    rest_torso_angles, torso_angles_by_preset, torso_pose_from_angles,
+    BodyHalf, JOINT_ANKLE_L, JOINT_ANKLE_R, JOINT_CHEST, JOINT_ELBOW_L, JOINT_ELBOW_R, JOINT_HIP_L,
+    JOINT_HIP_R, JOINT_KNEE_L, JOINT_KNEE_R, JOINT_NECK, JOINT_PELVIS, JOINT_SHOULDER_L,
+    JOINT_SHOULDER_R, JOINT_TOE_L, JOINT_TOE_R, JOINT_WRIST_L, JOINT_WRIST_R, LOWER_PRESET_IDS,
+    TORSO_CHILD, TORSO_DOFS, TORSO_JOINTS, TORSO_PARENT, TORSO_SCALE, TorsoAngles, TorsoDofSpec,
+    UPPER_PRESET_IDS, joint_side, mirror_rotation, mirror_x, rest_torso_angles,
+    torso_angles_by_preset, torso_pose_from_angles,
 };

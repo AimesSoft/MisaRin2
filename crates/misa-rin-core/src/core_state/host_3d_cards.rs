@@ -3,7 +3,6 @@
 use super::*;
 
 impl CoreState {
-
     pub fn schedule_bedrock_card_render(&mut self, card_id: &str) {
         let Some(scene_snapshot) = self.bedrock_scenes.get_mut(card_id).map(|scene| {
             scene.render_gen = scene.render_gen.wrapping_add(1);
@@ -852,5 +851,4 @@ impl CoreState {
         }
         false
     }
-
 }

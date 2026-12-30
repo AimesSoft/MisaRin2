@@ -3,7 +3,6 @@
 use super::*;
 
 impl CoreState {
-
     pub fn refresh_project_lists(&mut self) {
         let (recents, autosaves, total_bytes) = scan_project_lists(&self.project_store);
         if let Some(recents) = recents {
@@ -50,8 +49,6 @@ impl CoreState {
         self.cube3d_state.font_items.clear();
         self.fonts_revision = self.fonts_revision.wrapping_add(1);
     }
-
-
 
     /// Resolve a font argument (either a direct local `.ttf`/`.otf` path or a system
     /// font family name returned by `bern::platform::system_fonts()`) into a file path.
@@ -131,7 +128,6 @@ impl CoreState {
         self.status_notice = format!("已在文件管理器中定位: {path_str}");
         Ok(())
     }
-
 }
 
 // =============================================================================
@@ -354,7 +350,11 @@ pub fn project_lists_metadata_equal(a: &[ProjectRecordInfo], b: &[ProjectRecordI
 }
 
 #[cfg(not(target_family = "wasm"))]
-pub(super) fn summary_to_record(summary: ProjectSummary, file_size: u64, bucket: &str) -> ProjectRecordInfo {
+pub(super) fn summary_to_record(
+    summary: ProjectSummary,
+    file_size: u64,
+    bucket: &str,
+) -> ProjectRecordInfo {
     let slot = format!("project/{bucket}/{}", summary.id);
     let settings_w = summary.settings.width.round().max(0.0) as u32;
     let settings_h = summary.settings.height.round().max(0.0) as u32;

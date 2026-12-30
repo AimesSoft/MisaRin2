@@ -846,7 +846,6 @@ impl CanvasState {
         }
         false
     }
-
 }
 
 pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widget> {
@@ -939,12 +938,8 @@ pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widg
         st.chrome = initial_chrome;
     }
 
-    let im = surface_wiring::setup_ime_and_surfaces(
-        &root,
-        &widgets,
-        &state,
-        backdrop_provider_display,
-    );
+    let im =
+        surface_wiring::setup_ime_and_surfaces(&root, &widgets, &state, backdrop_provider_display);
     stylus_controller::attach_stylus_controller(&root, &widgets, &state, &im);
     drag_touch_gestures::attach_drag_and_touch_gestures(&root, &widgets, &state, &im, &actions);
     hover_scroll_keyboard::attach_hover_scroll_and_keyboard(&root, &widgets, &state, &im);

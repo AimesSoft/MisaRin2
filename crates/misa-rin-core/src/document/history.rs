@@ -105,7 +105,6 @@ pub enum HistoryEntry {
     Scene3dPaintTiles(Scene3dPaintTileDelta),
 }
 
-
 #[derive(Clone)]
 pub struct HistorySnapshot {
     pub width: u32,
@@ -482,7 +481,10 @@ impl LiveDocument {
     }
 
     /// In-place swap a lightweight `PerspectiveDelta` and refresh overlay.
-    pub(super) fn apply_perspective_delta(&mut self, mut delta: PerspectiveDelta) -> PerspectiveDelta {
+    pub(super) fn apply_perspective_delta(
+        &mut self,
+        mut delta: PerspectiveDelta,
+    ) -> PerspectiveDelta {
         std::mem::swap(&mut self.perspective, &mut delta.guide);
         self.perspective.pointer_up();
         self.perspective.reset_lock();
@@ -738,7 +740,6 @@ impl LiveDocument {
         self.sync_dirty_from_revision();
         Ok(delta)
     }
-
 
     pub fn restore_snapshot(&mut self, snap: HistorySnapshot) {
         self.finish_liquify();

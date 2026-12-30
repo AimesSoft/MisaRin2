@@ -686,4 +686,3 @@ pub(super) fn trace_primary_sample(
         }
     }
 }
-

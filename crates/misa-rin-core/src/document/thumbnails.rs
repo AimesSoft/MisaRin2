@@ -3,7 +3,6 @@
 use super::*;
 
 impl LiveDocument {
-
     /// Immediately render and publish a single layer's thumbnail so newly created blank
     /// transparent layers display a bright checkerboard immediately instead of flashing
     /// a 1×1 placeholder until the async debounce fires.
@@ -746,4 +745,3 @@ pub(crate) fn finalize_sampled_rgba_thumbnail(
     }
     apply_thumbnail_border(sampled, dst_w, dst_h);
 }
-

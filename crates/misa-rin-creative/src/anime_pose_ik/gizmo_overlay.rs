@@ -1,6 +1,5 @@
 use glam::Vec2;
 
-use crate::anime_pose::{AnimeCustomPose, AnimePoseAsset, AnimePoseRenderParams};
 use super::gizmo::{
     ANIME_SKELETON_SEGMENTS, AXIS_COLORS_RGB, AnimePoseDragMode, begin_pose_gizmo_drag,
     handle_anchor_world_pos, hit_test_pose_gizmo, point_along, sample_bone_fk_arcs,
@@ -10,6 +9,7 @@ use super::overlay::{
     AnimePoseGizmoOverlay, PoseOverlayCircle, PoseOverlayLine, PoseOverlayPolyline,
 };
 use super::two_bone::AnimeIkHandle;
+use crate::anime_pose::{AnimeCustomPose, AnimePoseAsset, AnimePoseRenderParams};
 
 /// 构建当前姿态与交互状态下的 3D 视口 Gizmo 叠加图元（柔和骨骼线 + 次级关节 + 7 个主控 IK 圆球 + `selected_bone` 合法自由度旋转弧）
 pub fn build_pose_gizmo_overlay(

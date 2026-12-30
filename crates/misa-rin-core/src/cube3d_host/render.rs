@@ -545,7 +545,6 @@ impl Cube3dHost {
         let bytes = self.export_bytes(state, format)?;
         fs::write(output_path, bytes).map_err(|e| e.to_string())
     }
-
 }
 
 fn normalize3(v: [f32; 3]) -> [f32; 3] {
@@ -835,4 +834,3 @@ fn trim_transparent_bounds(rgba: &[u8], width: u32, height: u32) -> Option<(u32,
     }
     Some((tw, th, out))
 }
-

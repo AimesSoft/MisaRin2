@@ -1,7 +1,7 @@
 //! Host 3D primitives, Anime Pose, HandRef, stylus, universal 3D layer / 3D Head V2, timelapse, and command palette commands.
 
-use bern::prelude::*;
 use super::*;
+use bern::prelude::*;
 
 #[commands]
 pub trait CreativeCommands {
@@ -13,21 +13,13 @@ pub trait CreativeCommands {
         import_json_path: String,
     ) -> Result<(), CommandError>;
     /// Force-refresh the active canvas skin texture onto a Bedrock 3D floating card.
-    fn host3d_bedrock_card_refresh_texture(
-        &mut self,
-        card_id: String,
-    ) -> Result<(), CommandError>;
+    fn host3d_bedrock_card_refresh_texture(&mut self, card_id: String) -> Result<(), CommandError>;
     /// Reset a Bedrock 3D floating card's camera (yaw, pitch, zoom).
-    fn host3d_bedrock_card_reset_camera(&mut self, card_id: String)
-    -> Result<(), CommandError>;
+    fn host3d_bedrock_card_reset_camera(&mut self, card_id: String) -> Result<(), CommandError>;
     /// Toggle Single <-> SixView mode on a Bedrock 3D floating card.
-    fn host3d_bedrock_card_toggle_six_view(
-        &mut self,
-        card_id: String,
-    ) -> Result<(), CommandError>;
+    fn host3d_bedrock_card_toggle_six_view(&mut self, card_id: String) -> Result<(), CommandError>;
     /// Open the Bedrock pose/animation picker modal (`DialogKind::BedrockActions`) bound to `card_id`.
-    fn host3d_bedrock_card_open_actions(&mut self, card_id: String)
-    -> Result<(), CommandError>;
+    fn host3d_bedrock_card_open_actions(&mut self, card_id: String) -> Result<(), CommandError>;
     /// Filter Bedrock animations by search query and category (`"all"` | `"static"` | `"dynamic"`).
     #[idempotent]
     fn host3d_bedrock_actions_set_filter(
@@ -36,10 +28,8 @@ pub trait CreativeCommands {
         category: String,
     ) -> Result<(), CommandError>;
     /// Select a Bedrock pose/animation in the actions modal (applies to preview and bound card).
-    fn host3d_bedrock_actions_select(
-        &mut self,
-        animation_name: String,
-    ) -> Result<(), CommandError>;
+    fn host3d_bedrock_actions_select(&mut self, animation_name: String)
+    -> Result<(), CommandError>;
     /// Open the Bedrock offline bake modal (`DialogKind::BedrockBake`) synchronized from `card_id`.
     fn host3d_bedrock_card_open_bake(&mut self, card_id: String) -> Result<(), CommandError>;
     /// Step time-of-day (hours) or animation time during bake preview playback.
@@ -88,13 +78,9 @@ pub trait CreativeCommands {
     fn cube3d_set_fov(&mut self, fov_deg: f64) -> Result<(), CommandError>;
     /// Set preferred export format and update `suggested_export_name` extension accordingly.
     #[idempotent]
-    fn cube3d_set_export_format(
-        &mut self,
-        format: CubeExportFormat,
-    ) -> Result<(), CommandError>;
+    fn cube3d_set_export_format(&mut self, format: CubeExportFormat) -> Result<(), CommandError>;
     /// Set custom image texture file path on the currently active Cube 3D material face and switch mode to `Texture`.
-    fn cube3d_set_active_face_texture_path(&mut self, path: String)
-    -> Result<(), CommandError>;
+    fn cube3d_set_active_face_texture_path(&mut self, path: String) -> Result<(), CommandError>;
 
     // --- Anime Pose & Lighting 3D Reference Plugin Host Primitives ---
     /// Open a floating 3D preview card for the Anime Pose reference model.
@@ -102,18 +88,11 @@ pub trait CreativeCommands {
     /// Open the Anime Pose & Lighting reference studio modal (`DialogKind::AnimePoseStudio`).
     fn host3d_open_anime_pose_studio(&mut self) -> Result<(), CommandError>;
     /// Open the Anime Pose studio modal synchronized from a floating card.
-    fn host3d_anime_pose_card_open_studio(
-        &mut self,
-        card_id: String,
-    ) -> Result<(), CommandError>;
+    fn host3d_anime_pose_card_open_studio(&mut self, card_id: String) -> Result<(), CommandError>;
     /// Cycle to the next built-in pose on an Anime Pose floating card.
-    fn host3d_anime_pose_card_next_pose(&mut self, card_id: String)
-    -> Result<(), CommandError>;
+    fn host3d_anime_pose_card_next_pose(&mut self, card_id: String) -> Result<(), CommandError>;
     /// Reset camera of an Anime Pose floating card.
-    fn host3d_anime_pose_card_reset_camera(
-        &mut self,
-        card_id: String,
-    ) -> Result<(), CommandError>;
+    fn host3d_anime_pose_card_reset_camera(&mut self, card_id: String) -> Result<(), CommandError>;
     /// Switch to a built-in pose by ID from `AnimePoseState::poses`.
     fn host3d_anime_pose_set_pose(&mut self, pose_id: String) -> Result<(), CommandError>;
     /// Apply a built-in hand gesture preset to `"left"`, `"right"`, or `"both"` hands.
@@ -138,10 +117,7 @@ pub trait CreativeCommands {
     ) -> Result<(), CommandError>;
     /// Apply a built-in bust preset (`flat`, `petite`, `standard`, `full`, `voluptuous`, `exaggerated`).
     #[idempotent]
-    fn host3d_anime_pose_set_bust_preset(
-        &mut self,
-        preset_id: String,
-    ) -> Result<(), CommandError>;
+    fn host3d_anime_pose_set_bust_preset(&mut self, preset_id: String) -> Result<(), CommandError>;
     /// Adjust bust size (-1..2), gravity/support feel (0..1), and cleavage gather/spread (-1..1).
     #[idempotent]
     fn host3d_anime_pose_set_bust_params(
@@ -233,10 +209,7 @@ pub trait CreativeCommands {
     ) -> Result<(), CommandError>;
     /// Toggle left-drag camera pan mode in the Anime Pose studio viewport.
     #[idempotent]
-    fn host3d_anime_pose_set_camera_pan_mode(
-        &mut self,
-        enabled: bool,
-    ) -> Result<(), CommandError>;
+    fn host3d_anime_pose_set_camera_pan_mode(&mut self, enabled: bool) -> Result<(), CommandError>;
     /// Set in-plane camera roll angle in degrees (`-180..=180`, clockwise positive) in the Anime Pose studio.
     #[idempotent]
     fn host3d_anime_pose_set_camera_roll(&mut self, roll_deg: f64) -> Result<(), CommandError>;
@@ -264,18 +237,12 @@ pub trait CreativeCommands {
     /// Mirror-flip the entire pose horizontally (left <-> right).
     fn host3d_anime_pose_flip_horizontal(&mut self) -> Result<(), CommandError>;
     /// Copy one side's arm, leg, and hand pose onto the opposite side (`left_to_right`).
-    fn host3d_anime_pose_mirror_side(
-        &mut self,
-        left_to_right: bool,
-    ) -> Result<(), CommandError>;
+    fn host3d_anime_pose_mirror_side(&mut self, left_to_right: bool) -> Result<(), CommandError>;
     /// Reset a body region (`"all"`, `"selected"`, `"torso"`, `"left_arm"`, `"right_arm"`, `"legs"`).
     fn host3d_anime_pose_reset_part(&mut self, part: String) -> Result<(), CommandError>;
     /// Apply non-drifting contrapposto weight-shift S-curve macro (`-100..=100`).
     #[idempotent]
-    fn host3d_anime_pose_set_macro_contrapposto(
-        &mut self,
-        val: f64,
-    ) -> Result<(), CommandError>;
+    fn host3d_anime_pose_set_macro_contrapposto(&mut self, val: f64) -> Result<(), CommandError>;
     /// Apply non-drifting torso arch / forward hunch macro (`-100..=100`).
     #[idempotent]
     fn host3d_anime_pose_set_macro_torso_arch(&mut self, val: f64) -> Result<(), CommandError>;
@@ -288,8 +255,7 @@ pub trait CreativeCommands {
     /// Download official Apache-2.0 MediaPipe `pose_landmarker_full.task` in the background.
     fn host3d_anime_pose_download_pose_model(&mut self) -> Result<(), CommandError>;
     /// Import an offline `pose_landmarker_*.task` (or `.task.gzip`) model file.
-    fn host3d_anime_pose_import_pose_model(&mut self, path: String)
-    -> Result<(), CommandError>;
+    fn host3d_anime_pose_import_pose_model(&mut self, path: String) -> Result<(), CommandError>;
     /// Detect and fit full-body (+ optional hands) 3D pose from a local reference image path.
     fn host3d_anime_pose_fit_photo_path(&mut self, path: String) -> Result<(), CommandError>;
     /// Detect and fit full-body (+ optional hands) 3D pose from the system/app clipboard image.
@@ -318,10 +284,7 @@ pub trait CreativeCommands {
     fn host3d_handref_open_card(&mut self, subject: String) -> Result<(), CommandError>;
     /// Select a torso joint (`0..17`, or `-1` to deselect) for fine-tuning sliders & gizmo arcs.
     #[idempotent]
-    fn host3d_handref_select_torso_joint(
-        &mut self,
-        joint_index: i64,
-    ) -> Result<(), CommandError>;
+    fn host3d_handref_select_torso_joint(&mut self, joint_index: i64) -> Result<(), CommandError>;
     /// Adjust a single torso articulation DOF angle (`index: 0..27`, `value_deg` in degrees).
     #[idempotent]
     fn host3d_handref_set_torso_dof(
@@ -330,22 +293,13 @@ pub trait CreativeCommands {
         value_deg: f64,
     ) -> Result<(), CommandError>;
     /// Cycle shading mode (Skin -> Notan -> LineArt) inside a HandRef floating card.
-    fn host3d_handref_card_cycle_shading(
-        &mut self,
-        card_id: String,
-    ) -> Result<(), CommandError>;
+    fn host3d_handref_card_cycle_shading(&mut self, card_id: String) -> Result<(), CommandError>;
     /// Sync a HandRef floating card snapshot back into the HandRef studio modal and open it.
     fn host3d_handref_card_open_studio(&mut self, card_id: String) -> Result<(), CommandError>;
     /// Bake a HandRef floating card view and insert it into the active canvas as a new layer.
-    fn host3d_handref_card_bake_to_canvas(
-        &mut self,
-        card_id: String,
-    ) -> Result<(), CommandError>;
+    fn host3d_handref_card_bake_to_canvas(&mut self, card_id: String) -> Result<(), CommandError>;
     /// Switch active HandRef subject (`Hands`, `Upper`, `Lower`).
-    fn host3d_handref_set_subject(
-        &mut self,
-        subject: HandRefSubject,
-    ) -> Result<(), CommandError>;
+    fn host3d_handref_set_subject(&mut self, subject: HandRefSubject) -> Result<(), CommandError>;
     /// Switch interactive pointer tool (`Orbit`, `PullCloth`, `FineTuneJoints`).
     #[idempotent]
     fn host3d_handref_set_viewport_tool(
@@ -363,22 +317,15 @@ pub trait CreativeCommands {
     fn host3d_handref_set_camera_fov(&mut self, fov_deg: f64) -> Result<(), CommandError>;
     /// Switch single vs dual hands display mode.
     #[idempotent]
-    fn host3d_handref_set_hands_mode(
-        &mut self,
-        mode: HandRefHandsMode,
-    ) -> Result<(), CommandError>;
+    fn host3d_handref_set_hands_mode(&mut self, mode: HandRefHandsMode)
+    -> Result<(), CommandError>;
     /// Switch which anatomical side is shown in single-hand mode.
     #[idempotent]
-    fn host3d_handref_set_single_side(
-        &mut self,
-        side: HandRefHandSide,
-    ) -> Result<(), CommandError>;
+    fn host3d_handref_set_single_side(&mut self, side: HandRefHandSide)
+    -> Result<(), CommandError>;
     /// Switch which hand side is edited by presets and the 23 DOF sliders.
     #[idempotent]
-    fn host3d_handref_set_edit_side(
-        &mut self,
-        side: HandRefHandSide,
-    ) -> Result<(), CommandError>;
+    fn host3d_handref_set_edit_side(&mut self, side: HandRefHandSide) -> Result<(), CommandError>;
     /// Switch hand geometry style (`Realistic`, `Doll`, `Planar`).
     #[idempotent]
     fn host3d_handref_set_hand_style(
@@ -390,10 +337,7 @@ pub trait CreativeCommands {
     fn host3d_handref_set_boniness(&mut self, boniness: f64) -> Result<(), CommandError>;
     /// Apply one of the 16 built-in hand gesture presets to the active edit hand.
     #[idempotent]
-    fn host3d_handref_apply_hand_preset(
-        &mut self,
-        preset_id: String,
-    ) -> Result<(), CommandError>;
+    fn host3d_handref_apply_hand_preset(&mut self, preset_id: String) -> Result<(), CommandError>;
     /// Adjust a single hand DOF angle (`index: 0..23`, `value_deg` in degrees).
     #[idempotent]
     fn host3d_handref_set_hand_dof(
@@ -442,14 +386,10 @@ pub trait CreativeCommands {
     fn host3d_handref_toggle_shirt_button(&mut self, index: i64) -> Result<(), CommandError>;
     /// Set the full 7-bit unbuttoned bitmask (`0..=127`).
     #[idempotent]
-    fn host3d_handref_set_shirt_unbuttoned_mask(
-        &mut self,
-        mask: i64,
-    ) -> Result<(), CommandError>;
+    fn host3d_handref_set_shirt_unbuttoned_mask(&mut self, mask: i64) -> Result<(), CommandError>;
     /// Set pleated skirt length in centimeters (`30..=85`).
     #[idempotent]
-    fn host3d_handref_set_pleated_length(&mut self, length_cm: f64)
-    -> Result<(), CommandError>;
+    fn host3d_handref_set_pleated_length(&mut self, length_cm: f64) -> Result<(), CommandError>;
     /// Update fabric stiffness (`0.25..=4.0`) and crease sharpness (`0.0..=1.0`).
     #[idempotent]
     fn host3d_handref_set_fabric_tuning(
@@ -473,18 +413,12 @@ pub trait CreativeCommands {
     ) -> Result<(), CommandError>;
     /// Apply an upper or lower torso preset pose (`stand`, `akimbo`, `sit`, `squat`, etc.).
     #[idempotent]
-    fn host3d_handref_apply_torso_preset(
-        &mut self,
-        preset_id: String,
-    ) -> Result<(), CommandError>;
+    fn host3d_handref_apply_torso_preset(&mut self, preset_id: String) -> Result<(), CommandError>;
     /// Rebuild and re-drape the active garment from rest pattern.
     fn host3d_handref_redrape_cloth(&mut self) -> Result<(), CommandError>;
     /// Toggle background cloth physics stepping on/off.
     #[idempotent]
-    fn host3d_handref_set_cloth_sim_running(
-        &mut self,
-        running: bool,
-    ) -> Result<(), CommandError>;
+    fn host3d_handref_set_cloth_sim_running(&mut self, running: bool) -> Result<(), CommandError>;
     /// Advance cloth physics synchronously by `frames` steps (1..=60).
     fn host3d_handref_step_cloth(&mut self, frames: i64) -> Result<(), CommandError>;
     /// Save the current draped garment state as a named archive.
@@ -492,8 +426,7 @@ pub trait CreativeCommands {
     /// Load a previously saved named garment archive.
     fn host3d_handref_load_cloth_archive(&mut self, name: String) -> Result<(), CommandError>;
     /// Delete a named garment archive.
-    fn host3d_handref_delete_cloth_archive(&mut self, name: String)
-    -> Result<(), CommandError>;
+    fn host3d_handref_delete_cloth_archive(&mut self, name: String) -> Result<(), CommandError>;
     /// Switch HandRef shading mode (`Skin`, `Notan`, `LineArt`).
     #[idempotent]
     fn host3d_handref_set_shading_mode(
@@ -515,10 +448,7 @@ pub trait CreativeCommands {
     ) -> Result<(), CommandError>;
     /// Apply one of the 6 HandRef lighting presets (`rembrandt`, `side`, `front`, `top`, `under`, `back`).
     #[idempotent]
-    fn host3d_handref_apply_light_preset(
-        &mut self,
-        preset_id: String,
-    ) -> Result<(), CommandError>;
+    fn host3d_handref_apply_light_preset(&mut self, preset_id: String) -> Result<(), CommandError>;
     /// Adjust custom light direction, intensity, ambient, and rim strength.
     #[idempotent]
     fn host3d_handref_set_light_params(
@@ -671,11 +601,7 @@ pub trait CreativeCommands {
     /// Toggle 3D lighting and shading (turn off for a flat unshaded model).
     fn scene3d_set_shading(&mut self, enabled: bool) -> Result<(), CommandError>;
     /// Toggle anime view-dependent morph correction and configure its strength.
-    fn scene3d_set_view_morph(
-        &mut self,
-        enabled: bool,
-        strength: f64,
-    ) -> Result<(), CommandError>;
+    fn scene3d_set_view_morph(&mut self, enabled: bool, strength: f64) -> Result<(), CommandError>;
     /// Configure 3D guide overlay (`0=Off, 1=StructureLines, 2=ColorPlanes, 3=Both`), opacity and order.
     fn scene3d_set_guide(
         &mut self,
@@ -692,10 +618,7 @@ pub trait CreativeCommands {
     /// Add a new empty UV paint sublayer to the active 3D layer.
     fn scene3d_add_paint_sublayer(&mut self, name: String) -> Result<(), CommandError>;
     /// Select an existing UV paint sublayer on the active 3D layer.
-    fn scene3d_select_paint_sublayer(
-        &mut self,
-        sublayer_id: String,
-    ) -> Result<(), CommandError>;
+    fn scene3d_select_paint_sublayer(&mut self, sublayer_id: String) -> Result<(), CommandError>;
     /// Toggle visibility of a UV paint sublayer on the active 3D layer.
     fn scene3d_toggle_paint_sublayer_visible(
         &mut self,
@@ -714,13 +637,9 @@ pub trait CreativeCommands {
         name: String,
     ) -> Result<(), CommandError>;
     /// Clear all pixels in a UV paint sublayer on the active 3D layer.
-    fn scene3d_clear_paint_sublayer(&mut self, sublayer_id: String)
-    -> Result<(), CommandError>;
+    fn scene3d_clear_paint_sublayer(&mut self, sublayer_id: String) -> Result<(), CommandError>;
     /// Delete a UV paint sublayer (keeping at least one sublayer).
-    fn scene3d_delete_paint_sublayer(
-        &mut self,
-        sublayer_id: String,
-    ) -> Result<(), CommandError>;
+    fn scene3d_delete_paint_sublayer(&mut self, sublayer_id: String) -> Result<(), CommandError>;
     /// Export a UV paint sublayer as a transparent PNG file.
     fn scene3d_export_paint_sublayer_png(
         &mut self,

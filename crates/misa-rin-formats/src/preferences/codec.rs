@@ -510,7 +510,6 @@ impl AppPreferences {
         prefs.canvas_backend = CanvasBackend::RustWgpu;
         prefs
     }
-
 }
 
 fn encode_color_line_color(color: u32) -> u8 {
@@ -538,7 +537,6 @@ fn decode_panel_extent(low: u8, high: u8) -> Option<f64> {
     let raw = u16::from_le_bytes([low, high]);
     if raw == 0 { None } else { Some(raw as f64) }
 }
-
 
 pub(super) fn encode_ratio_byte(value: f64) -> u8 {
     (value.clamp(0.0, 1.0) * 255.0).round().clamp(0.0, 255.0) as u8

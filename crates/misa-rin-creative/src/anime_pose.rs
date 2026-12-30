@@ -29,11 +29,11 @@ mod tests;
 mod tests_render;
 
 pub use asset::AnimePoseAsset;
+pub use lighting::{AnimePoseRenderParams, ResolvedAnimeLighting, resolve_anime_lighting};
 pub(crate) use lighting::{
     build_procedural_face_sdf, evaluate_anime_feature_weights, evaluate_classic_rbf_weights,
     evaluate_grid_6x7_weights, sample_face_sdf, smoothstep,
 };
-pub use lighting::{AnimePoseRenderParams, ResolvedAnimeLighting, resolve_anime_lighting};
 pub use presets::{
     ANIME_BONE_DOF_SPECS, ANIME_POSE_BONE_NAMES, AnimeBodyMorphSpec, AnimeBodyShapeParams,
     AnimeBoneDofSpec, AnimeBuiltinBustPreset, AnimeBuiltinHandPose, AnimeBuiltinPose,
@@ -41,18 +41,16 @@ pub use presets::{
     BUILTIN_ANIME_POSES, find_bone_dof_spec, find_builtin_bust_preset, find_builtin_hand_pose,
     find_builtin_pose,
 };
-pub use render::{render_anime_pose_rgba, render_anime_pose_studio_rgba};
 use render::{
     PrimDrawData, TransformedVert, build_pose_shadow_map, composite_studio_overlays,
     render_pose_frame,
 };
-pub(crate) use rig::{DualQuat, blend_dual_quats, is_rigid_mat4};
+pub use render::{render_anime_pose_rgba, render_anime_pose_studio_rgba};
+use rig::BodySurface;
 #[cfg(test)]
 use rig::populate_body_shape_morph_weights;
-pub use rig::{
-    anatomical_bone_quat, clamp_anatomical_bone_degs, quat_to_anatomical_bone_degs,
-};
-use rig::BodySurface;
+pub(crate) use rig::{DualQuat, blend_dual_quats, is_rigid_mat4};
+pub use rig::{anatomical_bone_quat, clamp_anatomical_bone_degs, quat_to_anatomical_bone_degs};
 #[cfg(test)]
 use rig::{anatomical_joint_quat, populate_hand_finger_rotations};
 pub use studio_preview::AnimePoseStudioRenderer;
@@ -184,7 +182,6 @@ impl AnimeCameraPreset {
         }
     }
 }
-
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct AnimeModelMeta {
@@ -323,7 +320,6 @@ pub(crate) struct MorphTargetData {
     pub(crate) normals: Vec<Vec3>,
 }
 
-
 #[derive(Debug, Clone)]
 struct AnimePrimitive {
     is_head: bool,
@@ -378,4 +374,3 @@ struct FootSoleSample {
     joints: [u16; 4],
     weights: [f32; 4],
 }
-

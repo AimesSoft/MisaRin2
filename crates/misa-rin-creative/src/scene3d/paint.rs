@@ -11,9 +11,7 @@ use super::color_blend::{
 };
 use super::frame_prep::material_opacity_alpha_u32;
 use super::shading::shade_gbuffer_pixel;
-use super::{
-    Scene3dGBuffer, Scene3dProxyMode, Scene3dRenderParams, TransformedPrimitiveCache,
-};
+use super::{Scene3dGBuffer, Scene3dProxyMode, Scene3dRenderParams, TransformedPrimitiveCache};
 
 // ============================================================================
 // 多子层纹理栈与快速重合成
@@ -174,7 +172,6 @@ pub fn composite_paint_sublayers(
     }
 }
 
-
 /// 落笔前将当前激活自绘子层的无光照颜色精确投影到画布，作为橡皮擦/涂抹/液化/混色笔刷的代理底图。
 pub fn project_paint_sublayer_unlit_to_canvas(
     gbuffer: &Scene3dGBuffer,
@@ -305,7 +302,6 @@ pub fn composite_stroke_proxy_with_gbuffer(
         }
     }
 }
-
 
 // ============================================================================
 // 工业级全笔刷 2D -> 3D UV 投影回投
@@ -866,4 +862,3 @@ fn mark_uv_island_coverage(
         }
     }
 }
-

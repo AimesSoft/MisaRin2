@@ -4,25 +4,18 @@ use super::{docked_tool_options_panel, docked_tool_options_panel_props};
 use crate::AppWindows;
 use crate::actions_panel::*;
 use crate::panels::{
-    brush_quick_panel,
-    brush_quick_panel_props,
-    color_palettes_and_recent_section,
-    color_palettes_and_recent_section_props,
-    color_quick_swatches_row,
-    color_quick_swatches_row_props,
-    color_sliders_panel,
-    color_sliders_panel_props,
-    color_wheel_native_view,
-    color_wheel_native_view_props,
-    layers_panel_docked,
-    layers_panel_docked_props,
-    navigator_section,
-    navigator_section_props,
-    reference_and_3d_panel,
+    brush_quick_panel, brush_quick_panel_props, color_palettes_and_recent_section,
+    color_palettes_and_recent_section_props, color_quick_swatches_row,
+    color_quick_swatches_row_props, color_sliders_panel, color_sliders_panel_props,
+    color_wheel_native_view, color_wheel_native_view_props, layers_panel_docked,
+    layers_panel_docked_props, navigator_section, navigator_section_props, reference_and_3d_panel,
     reference_and_3d_panel_props,
 };
 use crate::state::{Sai2StudioTab, Sai2TabletTab, StudioDraft};
-use crate::tool_bar::{fg_bg_transparent_swatch_cluster, fg_bg_transparent_swatch_cluster_props, tool_rail_cell, tool_rail_cell_props};
+use crate::tool_bar::{
+    fg_bg_transparent_swatch_cluster, fg_bg_transparent_swatch_cluster_props, tool_rail_cell,
+    tool_rail_cell_props,
+};
 use bern::prelude::*;
 use misa_rin_protocol::misarin::{self, CanvasTool};
 
@@ -607,4 +600,3 @@ pub fn sai2_tool_grid(app: misarin::Client) -> impl View {
         }
     }
 }
-

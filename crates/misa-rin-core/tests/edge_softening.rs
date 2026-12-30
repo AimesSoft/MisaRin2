@@ -9,7 +9,9 @@ use misa_rin_formats::export::{
     ExportOptions, apply_edge_softening_argb, apply_edge_softening_rgba, decode_bitmap_image,
     export_document,
 };
-use misa_rin_protocol::misarin::{CanvasTool, CanvasCommands, WorkspaceCommands, Engine, FilterKind};
+use misa_rin_protocol::misarin::{
+    CanvasCommands, CanvasTool, Engine, FilterKind, WorkspaceCommands,
+};
 use std::{
     fs,
     time::{Duration, Instant},

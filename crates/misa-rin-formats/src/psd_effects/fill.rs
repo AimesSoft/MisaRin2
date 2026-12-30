@@ -233,4 +233,3 @@ pub(super) fn render_gradient_for_effect(
     }
     out
 }
-

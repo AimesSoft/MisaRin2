@@ -1,7 +1,7 @@
 use glam::{Vec2, Vec3};
 
 use super::asset::Scene3dAsset;
-use super::frame_prep::{PrimDrawData, PreparedScene3dFrame};
+use super::frame_prep::{PreparedScene3dFrame, PrimDrawData};
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct RasterVert {
@@ -192,7 +192,6 @@ pub(crate) fn rasterize_band_visibility_bbox(
     band_pixels
 }
 
-
 #[derive(Clone, Copy)]
 pub(crate) struct BinnedSurfTri {
     pub(crate) p_idx: u32,
@@ -241,7 +240,6 @@ pub(crate) struct BinnedSceneTriangles {
     pub(crate) outline_tris: Vec<BinnedOutlineTri>,
     pub(crate) outline_bins: Vec<Vec<u32>>,
 }
-
 
 /// 单遍预处理全部可见三角形并按 16px Y-band 分桶（支持单资产或多节点场景图索引查找）。
 pub(crate) fn build_binned_triangles_with<'a, F>(
@@ -429,4 +427,3 @@ pub(super) fn build_binned_triangles(
         &asset.primitives[pdata.prim_index].indices
     })
 }
-

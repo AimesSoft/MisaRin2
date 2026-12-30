@@ -3,7 +3,6 @@
 use super::*;
 
 impl CoreState {
-
     /// Import newly extracted palette pack payloads into `self.palette_cards`.
     pub fn import_pending_plugin_palettes(
         &mut self,
@@ -1242,5 +1241,4 @@ impl CoreState {
     }
 
     // -------------------------------------------------------------------------
-
 }

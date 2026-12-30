@@ -53,14 +53,12 @@ fn dirty_output_rect_follows_zoom_pan_and_rotation() {
         Some((14, 0, 46, 31))
     );
 
-    let unrotated =
-        dirty_output_rect(&params(), 100, 100, 10, 40, 60, 10).expect("unrotated rect");
+    let unrotated = dirty_output_rect(&params(), 100, 100, 10, 40, 60, 10).expect("unrotated rect");
     let rotated_p = CompositeParams {
         rotation_deg: 90.0,
         ..params()
     };
-    let rotated =
-        dirty_output_rect(&rotated_p, 100, 100, 10, 40, 60, 10).expect("rotated rect");
+    let rotated = dirty_output_rect(&rotated_p, 100, 100, 10, 40, 60, 10).expect("rotated rect");
     assert!(rotated.0 < rotated.2 && rotated.1 < rotated.3);
     assert!(rotated.2 <= 100 && rotated.3 <= 100);
     let (unrotated_w, unrotated_h) = (unrotated.2 - unrotated.0, unrotated.3 - unrotated.1);
@@ -587,9 +585,7 @@ fn dirty_local_output_rect_keeps_signed_coordinates_for_cache_updates() {
     assert_eq!(dirty_local_output_rect(&p, 512, 512, 0, 0, 0, 10), None);
     assert!(logical_rect_for_output_rect(0, 0, 256, 256, 512.0, 512.0, 512, 512).0 == 0.0);
     assert_eq!(
-        logical_rect_for_local_output_rect(
-            -256, -256, 256, 256, 512.0, 512.0, 512, 512, 0.0, 0.0
-        ),
+        logical_rect_for_local_output_rect(-256, -256, 256, 256, 512.0, 512.0, 512, 512, 0.0, 0.0),
         (-256.0, -256.0, 256.0, 256.0)
     );
 }

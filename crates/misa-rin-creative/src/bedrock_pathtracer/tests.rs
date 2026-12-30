@@ -10,11 +10,9 @@ fn assets_dir() -> PathBuf {
 }
 
 fn load_steve_mesh() -> BedrockModelMesh {
-    let steve = BedrockGeometryModel::from_file(
-        assets_dir().join("bedrock_models/armor_steve.json"),
-        None,
-    )
-    .unwrap();
+    let steve =
+        BedrockGeometryModel::from_file(assets_dir().join("bedrock_models/armor_steve.json"), None)
+            .unwrap();
     build_bedrock_model_mesh(steve)
 }
 
@@ -117,14 +115,9 @@ fn test_progressive_bake_modes_water_reflection_and_shadow_catcher() {
     let mut water_opts = PathTraceOptions::preset_sunrise_water(160, 120);
     water_opts.pitch = -0.24;
     water_opts.yaw = 0.45;
-    let mut water_session = ProgressiveBakeSession::new(
-        &base_mesh,
-        Some(tex),
-        None,
-        cloud_tex.as_ref(),
-        &water_opts,
-    )
-    .unwrap();
+    let mut water_session =
+        ProgressiveBakeSession::new(&base_mesh, Some(tex), None, cloud_tex.as_ref(), &water_opts)
+            .unwrap();
     assert!(water_session.render_samples(8, None));
     assert_eq!(water_session.accumulated_samples(), 8);
     let (w, h, water_rgba) = water_session.resolve_rgba();
@@ -259,8 +252,7 @@ fn test_albedo_demodulation_preserves_pixel_sharp_dual_color_skin() {
         ..Default::default()
     };
 
-    let (w, h, rgba) =
-        render_path_traced_bake(&base_mesh, Some(tex), None, None, &opts).unwrap();
+    let (w, h, rgba) = render_path_traced_bake(&base_mesh, Some(tex), None, None, &opts).unwrap();
 
     // 在躯干中部水平扫描线（y ≈ h/2）上取中轴线左右相邻的色块像素，验证降噪后色相依然清晰分离
     let mid_y = h / 2;
@@ -303,8 +295,7 @@ fn test_multiview_quad_and_six_view_path_traced() {
         samples: 4,
         ..Default::default()
     };
-    let (w, h, rgba) =
-        render_path_traced_bake(&base_mesh, Some(tex), None, None, &opts).unwrap();
+    let (w, h, rgba) = render_path_traced_bake(&base_mesh, Some(tex), None, None, &opts).unwrap();
     assert_eq!((w, h), (160, 240));
     for row in 0..3u32 {
         for col in 0..2u32 {

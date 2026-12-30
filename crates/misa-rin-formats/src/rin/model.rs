@@ -680,4 +680,3 @@ pub struct ProjectSummary {
     pub settings: CanvasSettings,
     pub preview_bytes: Option<Vec<u8>>,
 }
-

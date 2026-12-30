@@ -3,7 +3,6 @@
 use super::*;
 
 impl CoreState {
-
     #[inline]
     pub(super) fn scene3d_proxy_mode_for_tool(
         tool: &CanvasTool,
@@ -141,15 +140,11 @@ impl CoreState {
         is_erase: bool,
         history_limit: usize,
     ) -> bool {
-        let Some((locked, is_text)) = self
-            .active_doc()
-            .selected_layer_index()
-            .map(|idx| {
-                let doc = self.active_doc();
-                let l = &doc.layers[idx];
-                (l.is_group || doc.is_effective_locked(idx), l.text.is_some())
-            })
-        else {
+        let Some((locked, is_text)) = self.active_doc().selected_layer_index().map(|idx| {
+            let doc = self.active_doc();
+            let l = &doc.layers[idx];
+            (l.is_group || doc.is_effective_locked(idx), l.text.is_some())
+        }) else {
             return false;
         };
         if locked {
@@ -229,7 +224,12 @@ impl CoreState {
         filled
     }
 
-    pub(super) fn execute_magic_wand_at(&mut self, pos: Point2, additive: bool, history_limit: usize) -> bool {
+    pub(super) fn execute_magic_wand_at(
+        &mut self,
+        pos: Point2,
+        additive: bool,
+        history_limit: usize,
+    ) -> bool {
         if !pos.x.is_finite() || !pos.y.is_finite() {
             return false;
         }
@@ -286,10 +286,8 @@ impl CoreState {
             doc.mark_overlay_changed();
             return true;
         }
-        let Some((layer_id, locked, is_text)) = self
-            .active_doc()
-            .selected_layer_index()
-            .map(|idx| {
+        let Some((layer_id, locked, is_text)) =
+            self.active_doc().selected_layer_index().map(|idx| {
                 let doc = self.active_doc();
                 let l = &doc.layers[idx];
                 (
@@ -540,10 +538,8 @@ impl CoreState {
         is_erase: bool,
         history_limit: usize,
     ) -> bool {
-        let Some((layer_id, locked, is_text)) = self
-            .active_doc()
-            .selected_layer_index()
-            .map(|idx| {
+        let Some((layer_id, locked, is_text)) =
+            self.active_doc().selected_layer_index().map(|idx| {
                 let doc = self.active_doc();
                 let l = &doc.layers[idx];
                 (
@@ -675,7 +671,10 @@ impl CoreState {
     }
 
     pub fn set_touch_modifier(&mut self, modifier: TouchModifierKind, active: bool) {
-        let in_scene3d_orbit = self.active_doc().selected_layer().is_some_and(|l| l.scene_3d.is_some())
+        let in_scene3d_orbit = self
+            .active_doc()
+            .selected_layer()
+            .is_some_and(|l| l.scene_3d.is_some())
             && self.scene3d_orbit_mode
             && self.active_doc().free_transform.is_none()
             && self.active_doc().filter_backup.is_none();
@@ -760,7 +759,9 @@ impl CoreState {
     }
 
     #[inline]
-    pub(super) fn touch_assist_signature(&self) -> (usize, bool, bool, i64, usize, bool, bool, bool, bool) {
+    pub(super) fn touch_assist_signature(
+        &self,
+    ) -> (usize, bool, bool, i64, usize, bool, bool, bool, bool) {
         let doc = self.active_doc();
         (
             doc.polygon_selection_points.len(),
@@ -794,8 +795,7 @@ impl CoreState {
         doc.mark_overlay_changed();
         if self.actions.is_recording_active() {
             let coords: Vec<[f64; 2]> = pts.iter().map(|p| [p.x, p.y]).collect();
-            let points_json =
-                serde_json::to_string(&coords).unwrap_or_else(|_| "[]".to_string());
+            let points_json = serde_json::to_string(&coords).unwrap_or_else(|_| "[]".to_string());
             self.actions.record_command(
                 "misarin.canvas_select_polygon",
                 json!({
@@ -1160,7 +1160,12 @@ impl CoreState {
         true
     }
 
-    pub(super) fn apply_text_interior_tap(&mut self, pos: Point2, shift: bool, enter_selecting: bool) -> bool {
+    pub(super) fn apply_text_interior_tap(
+        &mut self,
+        pos: Point2,
+        shift: bool,
+        enter_selecting: bool,
+    ) -> bool {
         if !self.text_tool.session_active {
             return false;
         }
@@ -1254,5 +1259,4 @@ impl CoreState {
         self.sync_text_editing_flag();
         true
     }
-
 }

@@ -1,9 +1,11 @@
 use misa_rin_core::{
     MisaRinEngine,
-    core_state::{DEVICE_MOUSE, DEVICE_STYLUS, DEVICE_TOUCH, POINTER_DOWN, POINTER_MOVE, POINTER_UP},
+    core_state::{
+        DEVICE_MOUSE, DEVICE_STYLUS, DEVICE_TOUCH, POINTER_DOWN, POINTER_MOVE, POINTER_UP,
+    },
     mem_images,
 };
-use misa_rin_protocol::misarin::{CanvasTool, CanvasCommands, SystemCommands, WorkspaceCommands};
+use misa_rin_protocol::misarin::{CanvasCommands, CanvasTool, SystemCommands, WorkspaceCommands};
 use std::{
     fs,
     time::{Duration, Instant},
@@ -81,8 +83,28 @@ fn bucket_fill_pointer_refreshes_layer_and_navigator_thumbnails_promptly_with_ho
     let shared = engine.shared_core();
     {
         let mut core = shared.lock().unwrap();
-        core.handle_pointer_event(POINTER_DOWN, 32.0, 32.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 100.0);
-        core.handle_pointer_event(POINTER_UP, 32.0, 32.0, 0.0, 0.0, 0.0, DEVICE_MOUSE, 0, 116.0);
+        core.handle_pointer_event(
+            POINTER_DOWN,
+            32.0,
+            32.0,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            100.0,
+        );
+        core.handle_pointer_event(
+            POINTER_UP,
+            32.0,
+            32.0,
+            0.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            116.0,
+        );
         // Simulate normal canvas frame presentation consuming dirty_rect.
         core.active_doc_mut().ensure_composite_cache_rgba();
     }
@@ -135,8 +157,28 @@ fn bucket_fill_touch_and_headless_navigator_fallback_refresh_without_presenter()
     {
         let shared = engine.shared_core();
         let mut core = shared.lock().unwrap();
-        core.handle_pointer_event(POINTER_DOWN, 20.0, 20.0, 1.0, 0.0, 0.0, DEVICE_TOUCH, 0, 200.0);
-        core.handle_pointer_event(POINTER_UP, 20.0, 20.0, 0.0, 0.0, 0.0, DEVICE_TOUCH, 0, 220.0);
+        core.handle_pointer_event(
+            POINTER_DOWN,
+            20.0,
+            20.0,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_TOUCH,
+            0,
+            200.0,
+        );
+        core.handle_pointer_event(
+            POINTER_UP,
+            20.0,
+            20.0,
+            0.0,
+            0.0,
+            0.0,
+            DEVICE_TOUCH,
+            0,
+            220.0,
+        );
     }
 
     let (new_layer_url, new_nav_url) = wait_for_both_thumbs_updated(
@@ -166,8 +208,28 @@ fn cancelled_action_replay_and_direct_mutations_still_refresh_thumbnails() {
         let shared = engine.shared_core();
         let mut core = shared.lock().unwrap();
         core.actions.is_replaying = true;
-        core.handle_pointer_event(POINTER_DOWN, 32.0, 32.0, 1.0, 0.0, 0.0, DEVICE_STYLUS, 0, 300.0);
-        core.handle_pointer_event(POINTER_UP, 32.0, 32.0, 0.0, 0.0, 0.0, DEVICE_STYLUS, 0, 310.0);
+        core.handle_pointer_event(
+            POINTER_DOWN,
+            32.0,
+            32.0,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_STYLUS,
+            0,
+            300.0,
+        );
+        core.handle_pointer_event(
+            POINTER_UP,
+            32.0,
+            32.0,
+            0.0,
+            0.0,
+            0.0,
+            DEVICE_STYLUS,
+            0,
+            310.0,
+        );
         assert!(core.active_doc().has_pending_thumbnail_update());
     }
 

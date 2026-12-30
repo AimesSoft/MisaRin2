@@ -3,7 +3,6 @@
 use super::*;
 
 impl CoreState {
-
     /// Automatically fit the active document centered inside `(view_w, view_h)` on first open
     /// or canvas dimension change, without overriding any user-initiated zoom/pan/rotate.
     pub fn fit_active_view_to_viewport(&mut self, view_w: f64, view_h: f64) -> bool {
@@ -810,5 +809,4 @@ impl CoreState {
         })
         .to_string()
     }
-
 }

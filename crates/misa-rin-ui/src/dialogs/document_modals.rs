@@ -3,11 +3,7 @@
 use crate::state::StudioDraft;
 use bern::prelude::*;
 use misa_rin_protocol::misarin::{
-    self,
-    AppThemeMode,
-    BitmapExportFormat,
-    CanvasAnchor,
-    ExportModeKind,
+    self, AppThemeMode, BitmapExportFormat, CanvasAnchor, ExportModeKind,
 };
 
 /// 1. About MisaRin2 modal.

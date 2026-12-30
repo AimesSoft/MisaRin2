@@ -16,7 +16,7 @@ use misa_rin_core::{
         set_presented_fps,
     },
 };
-use misa_rin_protocol::misarin::{SystemCommands, WorkspaceCommands, DialogKind, Engine};
+use misa_rin_protocol::misarin::{DialogKind, Engine, SystemCommands, WorkspaceCommands};
 
 static TEST_BRIDGE_LOCK: Mutex<()> = Mutex::new(());
 

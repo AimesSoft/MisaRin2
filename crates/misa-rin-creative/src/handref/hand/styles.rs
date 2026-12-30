@@ -1,16 +1,16 @@
 use glam::{Vec2, Vec3};
 
-use crate::handref::types::{HAND_JOINT_COUNT, HandStyle};
 use super::asset::{HandAsset, INFLUENCES, SkinnedHandMesh, compute_vertex_normals};
 use super::rig::{
-    CHILD, FINGERS, Finger, LONG_FINGERS, PARENT, RestRig, THENAR_JOINT_INDEX,
-    THUMB_METACARPAL, WRIST,
+    CHILD, FINGERS, Finger, LONG_FINGERS, PARENT, RestRig, THENAR_JOINT_INDEX, THUMB_METACARPAL,
+    WRIST,
 };
 use super::sdf::{
     Aabb3, Girth, Metacarpal, SdfPart, blend_skin, eval_palm_skin, measure_girth, merge_parts,
     rest_frame, rigid_part, round_box, round_cone, smooth_intersect, smooth_union, smoothstep,
     triangle_2d,
 };
+use crate::handref::types::{HAND_JOINT_COUNT, HandStyle};
 
 fn bell(distance: f32, width: f32) -> f32 {
     let t = distance / width;

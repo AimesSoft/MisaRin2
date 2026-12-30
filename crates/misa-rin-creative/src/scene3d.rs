@@ -12,7 +12,6 @@
 //!   掠射角柔和衰减、3D 模型空间左右对称 `symmetry_x` 与 2px UV 岛接缝外扩）；
 //! - 3D 相机向 MisaRin2 透视尺（1/2/3 点透视与地平线）的精确数学同步。
 
-
 mod asset;
 mod camera_lights;
 mod color_blend;
@@ -56,8 +55,7 @@ pub(crate) use raster_binning::{
     rasterize_band_visibility,
 };
 pub use render::{
-    recomposite_scene3d_from_gbuffer, render_scene3d_frame,
-    render_scene3d_frame_interactive_into,
+    recomposite_scene3d_from_gbuffer, render_scene3d_frame, render_scene3d_frame_interactive_into,
 };
 pub(crate) use shading::{
     clear_bbox_difference, evaluate_surface_pixel, shade_gbuffer_pixel, shade_surface_components,
@@ -216,7 +214,6 @@ pub(crate) fn needs_material_shadow_map(params: &Scene3dRenderParams, key_enable
 pub(crate) fn should_use_stylized_ssaa(cw: u32, ch: u32) -> bool {
     cw.saturating_mul(2) <= 2560 && ch.saturating_mul(2) <= 2560
 }
-
 
 /// 3D 相机视角预设
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -398,7 +395,6 @@ impl Default for Scene3dHeadInfo {
         }
     }
 }
-
 
 // ============================================================================
 // 相机、渲染参数与紧凑 Surface G-Buffer
@@ -763,4 +759,3 @@ pub struct Scene3dFrameOutput {
     pub canvas_argb: Vec<u32>,
     pub gbuffer: Scene3dGBuffer,
 }
-

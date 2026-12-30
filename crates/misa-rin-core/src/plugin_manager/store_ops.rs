@@ -191,7 +191,6 @@ impl PluginManager {
         Ok(())
     }
 
-
     /// Drain completed background plugin JS hook evaluations and store download jobs.
     pub fn poll_background_work(&mut self) -> PluginPollResult {
         let mut state_changed = self.poll_pending_evals();
@@ -754,4 +753,3 @@ impl PluginManager {
         )
     }
 }
-

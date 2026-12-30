@@ -8,17 +8,19 @@ use std::task::{Context as TaskContext, Poll};
 use misa_rin_protocol::misarin::PluginSource;
 use serde_json::Value;
 
-use crate::{file_io, mem_images};
 use crate::plugin_store::StoreListing;
+use crate::{file_io, mem_images};
 
+#[cfg(target_family = "wasm")]
+use super::WASM_PLUGINS_STATE_KEY;
 use super::cli_policy::build_plugin_cli_policy;
+#[cfg(target_family = "wasm")]
+use super::loader::load_plugin_and_files_from_zip_bytes;
 #[cfg(not(target_family = "wasm"))]
 use super::loader::{
     collect_dir_files_recursive, copy_dir_recursive, find_manifest_in_dir,
     sanitize_archive_rel_path, scan_plugin_dir,
 };
-#[cfg(target_family = "wasm")]
-use super::loader::load_plugin_and_files_from_zip_bytes;
 use super::manifest::{
     ANIME_HEAD_PLUGIN_ID, CLASSIC_HEAD_ACTION, PluginManifest, validate_plugin_manifest,
     visible_head_menu,
@@ -28,8 +30,6 @@ use super::packages::{
     extract_brush_import_from_files, extract_first_kpp_from_bundle_zip,
     extract_palette_import_from_files, render_procedural_palette_icon_rgba, sanitize_brush_pack_id,
 };
-#[cfg(target_family = "wasm")]
-use super::WASM_PLUGINS_STATE_KEY;
 use super::{
     LoadedPlugin, PendingBrushPackageImport, PendingPalettePackageImport, PendingPluginEval,
     PersistedPluginsState, PluginJsRuntime, PluginManager, is_valid_plugin_id,
@@ -908,8 +908,6 @@ impl PluginManager {
             }
         }
     }
-
-
 }
 
 pub(super) fn load_persisted_state(path: &Path) -> PersistedPluginsState {
@@ -949,4 +947,3 @@ pub(super) fn save_persisted_state(path: &Path, state: &PersistedPluginsState) {
         let _ = bern::storage::Store::host().write(WASM_PLUGINS_STATE_KEY, &bytes);
     }
 }
-

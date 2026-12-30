@@ -12,8 +12,8 @@ use misa_rin_core::{
     },
 };
 use misa_rin_protocol::misarin::{
-    BlendMode, CanvasTool, CanvasCommands, SystemCommands, WorkspaceCommands, Engine, SelectionPenMode, SprayMode, StrokeSliderRange,
-    TouchModifierKind,
+    BlendMode, CanvasCommands, CanvasTool, Engine, SelectionPenMode, SprayMode, StrokeSliderRange,
+    SystemCommands, TouchModifierKind, WorkspaceCommands,
 };
 
 static TEST_LOCK: Mutex<()> = Mutex::new(());
@@ -846,7 +846,9 @@ fn touch_context_selection_menu_and_layer_groups_full_lifecycle() {
         assert_eq!(comp[4 * 32 + 4], 0xFF00_FF00);
         assert_eq!(comp[6 * 32 + 6], 0xFF00_00FF);
     }
-    engine.set_layer_visibility(group_id.clone(), false).unwrap();
+    engine
+        .set_layer_visibility(group_id.clone(), false)
+        .unwrap();
     {
         let core = engine.shared_core();
         let guard = core.lock().unwrap();
@@ -860,11 +862,15 @@ fn touch_context_selection_menu_and_layer_groups_full_lifecycle() {
 
     // 4. Collapse/expand group hides descendants in UI summaries & folds selection to group
     engine.select_layer(id_top.clone()).unwrap();
-    engine.toggle_layer_group_expanded(group_id.clone()).unwrap();
+    engine
+        .toggle_layer_group_expanded(group_id.clone())
+        .unwrap();
     let collapsed = engine.state();
     assert_eq!(collapsed.layers.len(), 3); // [Group, L2, BG]
     assert_eq!(collapsed.selected_layer_id, group_id);
-    engine.toggle_layer_group_expanded(group_id.clone()).unwrap();
+    engine
+        .toggle_layer_group_expanded(group_id.clone())
+        .unwrap();
     assert_eq!(engine.state().layers.len(), 5);
 
     // 5. Drag L2 into group & drag L4 out of group via parent header
@@ -940,10 +946,7 @@ fn touch_context_selection_menu_and_layer_groups_full_lifecycle() {
     let rin_bytes = misa_rin_formats::rin::encode(&project_doc).expect("encode rin with groups");
     let decoded_rin =
         misa_rin_formats::rin::decode(&rin_bytes, None).expect("decode rin with groups");
-    assert_eq!(
-        decoded_rin.layers.iter().filter(|l| l.is_group).count(),
-        1
-    );
+    assert_eq!(decoded_rin.layers.iter().filter(|l| l.is_group).count(), 1);
     assert_eq!(
         decoded_rin
             .layers
@@ -953,14 +956,11 @@ fn touch_context_selection_menu_and_layer_groups_full_lifecycle() {
         2
     );
 
-    let psd_bytes =
-        misa_rin_formats::psd_export::export_psd_bytes(&project_doc).expect("export psd with groups");
+    let psd_bytes = misa_rin_formats::psd_export::export_psd_bytes(&project_doc)
+        .expect("export psd with groups");
     let decoded_psd = misa_rin_formats::psd_export::import_psd_bytes(&psd_bytes, Some("psd"))
         .expect("reimport psd with groups");
-    assert_eq!(
-        decoded_psd.layers.iter().filter(|l| l.is_group).count(),
-        1
-    );
+    assert_eq!(decoded_psd.layers.iter().filter(|l| l.is_group).count(), 1);
     assert_eq!(
         decoded_psd
             .layers

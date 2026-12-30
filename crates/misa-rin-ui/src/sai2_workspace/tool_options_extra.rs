@@ -2,19 +2,11 @@
 
 use crate::state::StudioDraft;
 use crate::tool_bar::{
-    bucket_aa_popover,
-    bucket_aa_popover_props,
-    bucket_pattern_density_control,
-    bucket_pattern_density_control_props,
-    bucket_pattern_size_control,
-    bucket_pattern_size_control_props,
-    bucket_texture_picker_trigger,
-    bucket_texture_picker_trigger_props,
-    scrub_tick_track,
-    scrub_tick_track_props,
-    text_size_popover,
-    text_size_popover_props,
-    text_typography_popover,
+    bucket_aa_popover, bucket_aa_popover_props, bucket_pattern_density_control,
+    bucket_pattern_density_control_props, bucket_pattern_size_control,
+    bucket_pattern_size_control_props, bucket_texture_picker_trigger,
+    bucket_texture_picker_trigger_props, scrub_tick_track, scrub_tick_track_props,
+    text_size_popover, text_size_popover_props, text_typography_popover,
     text_typography_popover_props,
 };
 use bern::prelude::*;

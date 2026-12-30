@@ -284,7 +284,13 @@ impl CpuClothSolver {
     }
 
     /// 3×3 联合耦合对称线性方程组解算机织正交各向异性三角形单元（1:1 对齐 `weave.wgsl`）。
-    pub(super) fn solve_weave_group(&mut self, start: usize, count: usize, first: bool, h_scale: f32) {
+    pub(super) fn solve_weave_group(
+        &mut self,
+        start: usize,
+        count: usize,
+        first: bool,
+        h_scale: f32,
+    ) {
         for elem in &mut self.weave_elems[start..start + count] {
             let prev = if first {
                 Vec3::ZERO
@@ -371,7 +377,13 @@ impl CpuClothSolver {
         }
     }
 
-    pub(super) fn sweep_stretch(&mut self, reverse: bool, limit_only: bool, tension: f32, compression: f32) {
+    pub(super) fn sweep_stretch(
+        &mut self,
+        reverse: bool,
+        limit_only: bool,
+        tension: f32,
+        compression: f32,
+    ) {
         let ng = self.edge_groups.len();
         for gi in 0..ng {
             let idx = if reverse { ng - 1 - gi } else { gi };
@@ -422,7 +434,13 @@ impl CpuClothSolver {
         }
     }
 
-    pub(super) fn solve_bend_group(&mut self, start: usize, count: usize, bend_scale: f32, crease: f32) {
+    pub(super) fn solve_bend_group(
+        &mut self,
+        start: usize,
+        count: usize,
+        bend_scale: f32,
+        crease: f32,
+    ) {
         for h in &self.hinges[start..start + count] {
             let (ia, ib, ip, ir) = (h.e0 as usize, h.e1 as usize, h.w0 as usize, h.w1 as usize);
             let a = Vec3::from_array(self.positions[ia]);

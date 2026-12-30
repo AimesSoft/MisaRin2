@@ -4,8 +4,8 @@ mod media_3d;
 
 use super::*;
 use jni_sys::{
-    JNIEnv, jbyte, jbyteArray, jdouble, jdoubleArray, jfloat, jint, jintArray, jlong,
-    jlongArray, jobject, jsize, jstring,
+    JNIEnv, jbyte, jbyteArray, jdouble, jdoubleArray, jfloat, jint, jintArray, jlong, jlongArray,
+    jobject, jsize, jstring,
 };
 
 unsafe fn jni_read_jstring(env: *mut JNIEnv, s: jstring) -> String {
@@ -238,10 +238,7 @@ macro_rules! export_jni_bridge_for_class {
         }
 
         #[unsafe(no_mangle)]
-        pub unsafe extern "system" fn $overlay_fn(
-            env: *mut JNIEnv,
-            _this: jobject,
-        ) -> jbyteArray {
+        pub unsafe extern "system" fn $overlay_fn(env: *mut JNIEnv, _this: jobject) -> jbyteArray {
             unsafe { jni_overlay_json(env) }
         }
 
@@ -251,10 +248,7 @@ macro_rules! export_jni_bridge_for_class {
         }
 
         #[unsafe(no_mangle)]
-        pub unsafe extern "system" fn $pixel_rev_fn(
-            _env: *mut JNIEnv,
-            _this: jobject,
-        ) -> jlong {
+        pub unsafe extern "system" fn $pixel_rev_fn(_env: *mut JNIEnv, _this: jobject) -> jlong {
             misarin_bridge_pixel_revision() as jlong
         }
 
@@ -385,8 +379,7 @@ macro_rules! export_jni_bridge_for_class {
             loc: jint,
             len: jint,
         ) -> jint {
-            misarin_bridge_text_set_selection_utf16(loc.max(0) as u32, len.max(0) as u32)
-                as jint
+            misarin_bridge_text_set_selection_utf16(loc.max(0) as u32, len.max(0) as u32) as jint
         }
 
         #[unsafe(no_mangle)]
@@ -659,10 +652,7 @@ export_jni_pointer_ext_for_class!(
 macro_rules! export_jni_live_brush_cursor_diameter_for_class {
     ($live_diam_fn:ident) => {
         #[unsafe(no_mangle)]
-        pub unsafe extern "system" fn $live_diam_fn(
-            _env: *mut JNIEnv,
-            _this: jobject,
-        ) -> jfloat {
+        pub unsafe extern "system" fn $live_diam_fn(_env: *mut JNIEnv, _this: jobject) -> jfloat {
             misarin_bridge_live_brush_cursor_diameter() as jfloat
         }
     };
@@ -702,8 +692,7 @@ macro_rules! export_jni_curve_editor_for_class {
             channel_bytes: jbyteArray,
             curve_bytes: jbyteArray,
         ) -> jint {
-            let channel =
-                unsafe { jni_read_utf8_bytes(env, channel_bytes) }.unwrap_or_default();
+            let channel = unsafe { jni_read_utf8_bytes(env, channel_bytes) }.unwrap_or_default();
             let curve = unsafe { jni_read_utf8_bytes(env, curve_bytes) }.unwrap_or_default();
             set_brush_curve(&channel, &curve) as jint
         }
@@ -774,4 +763,3 @@ export_jni_color_wheel_for_class!(
 export_jni_color_wheel_for_class!(
     Java_com_misarin_studio_native_1studio_1color_1wheel_MisaRinColorWheelBridge_nativeSetHsv
 );
-

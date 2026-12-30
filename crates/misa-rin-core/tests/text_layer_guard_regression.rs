@@ -15,7 +15,9 @@ use misa_rin_core::{
     core_state::{DEVICE_MOUSE, POINTER_DOWN, POINTER_HOVER, POINTER_MOVE, POINTER_UP},
     native_bridge::{misarin_bridge_pointer_event_ext, misarin_bridge_set_canvas_viewport},
 };
-use misa_rin_protocol::misarin::{CanvasTool, CanvasCommands, WorkspaceCommands, Engine, FilterKind};
+use misa_rin_protocol::misarin::{
+    CanvasCommands, CanvasTool, Engine, FilterKind, WorkspaceCommands,
+};
 
 static TEST_LOCK: Mutex<()> = Mutex::new(());
 

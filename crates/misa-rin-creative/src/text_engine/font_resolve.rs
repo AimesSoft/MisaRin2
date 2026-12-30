@@ -3,11 +3,11 @@ use std::sync::Arc;
 use swash::FontRef;
 use swash::scale::ScaleContext;
 
+use super::TextEngine;
 use super::font_db::{
     CachedFace, PREFERRED_CJK_FAMILIES, PREFERRED_LATIN_FAMILIES, shared_system_font_db,
 };
 use super::layout::is_cjk_or_fullwidth;
-use super::TextEngine;
 
 impl TextEngine {
     /// 使用系统字体库初始化文本引擎。
@@ -133,7 +133,12 @@ impl TextEngine {
                 "Segoe UI",
             ]
         } else if is_zh_hans {
-            &["Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", "SimHei"]
+            &[
+                "Microsoft YaHei UI",
+                "Microsoft YaHei",
+                "Segoe UI",
+                "SimHei",
+            ]
         } else if is_ja {
             &["Yu Gothic UI", "Meiryo UI", "Meiryo", "Segoe UI"]
         } else if is_ko {
@@ -448,7 +453,11 @@ impl TextEngine {
         None
     }
 
-    pub(super) fn primary_metrics(&mut self, requested_id: Option<fontdb::ID>, font_size: f32) -> (f32, f32) {
+    pub(super) fn primary_metrics(
+        &mut self,
+        requested_id: Option<fontdb::ID>,
+        font_size: f32,
+    ) -> (f32, f32) {
         let candidate = requested_id
             .or_else(|| self.preferred_cjk_ids.first().copied())
             .or_else(|| self.preferred_latin_ids.first().copied())
@@ -465,5 +474,4 @@ impl TextEngine {
         }
         (font_size * 0.82, font_size * 0.18)
     }
-
 }

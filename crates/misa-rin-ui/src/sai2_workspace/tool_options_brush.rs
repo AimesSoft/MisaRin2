@@ -1,47 +1,26 @@
 //! Docked tool options router and brush/shape/smudge/selection-pen panels for SAI2 & CSP.
 
 use super::{
-    sai2_bucket_options_panel,
-    sai2_bucket_options_panel_props,
-    sai2_text_options_panel,
-    sai2_text_options_panel_props,
-    sai2_vector_pen_options_panel,
+    sai2_bucket_options_panel, sai2_bucket_options_panel_props, sai2_text_options_panel,
+    sai2_text_options_panel_props, sai2_vector_pen_options_panel,
     sai2_vector_pen_options_panel_props,
 };
 use crate::enclose_fill::{enclose_options_docked, enclose_options_docked_props};
-use crate::spray_scatter::{scatter_options_docked, scatter_options_docked_props, spray_options_docked, spray_options_docked_props};
+use crate::spray_scatter::{
+    scatter_options_docked, scatter_options_docked_props, spray_options_docked,
+    spray_options_docked_props,
+};
 use crate::state::StudioDraft;
 use crate::tool_bar::{
-    brush_size_background,
-    brush_size_background_props,
-    brush_size_readout,
-    brush_size_readout_props,
-    bucket_pattern_density_control,
-    bucket_pattern_density_control_props,
-    bucket_pattern_size_control,
-    bucket_pattern_size_control_props,
-    bucket_texture_picker_trigger,
-    bucket_texture_picker_trigger_props,
-    eraser_size_control,
-    eraser_size_control_props,
-    grab_size_control,
-    grab_size_control_props,
-    lasso_mask_switch,
-    lasso_mask_switch_props,
-    liquify_options_docked,
-    liquify_options_docked_props,
-    pen_size_popover,
-    pen_size_popover_props,
-    rotate_options_inline,
-    rotate_options_inline_props,
-    scrub_tick_track_int,
-    scrub_tick_track_int_props,
-    selection_pen_pressure_switch,
-    selection_pen_pressure_switch_props,
-    streamline_switch,
-    streamline_switch_props,
-    wand_options_inline,
-    wand_options_inline_props,
+    brush_size_background, brush_size_background_props, brush_size_readout,
+    brush_size_readout_props, bucket_pattern_density_control, bucket_pattern_density_control_props,
+    bucket_pattern_size_control, bucket_pattern_size_control_props, bucket_texture_picker_trigger,
+    bucket_texture_picker_trigger_props, eraser_size_control, eraser_size_control_props,
+    grab_size_control, grab_size_control_props, lasso_mask_switch, lasso_mask_switch_props,
+    liquify_options_docked, liquify_options_docked_props, pen_size_popover, pen_size_popover_props,
+    rotate_options_inline, rotate_options_inline_props, scrub_tick_track_int,
+    scrub_tick_track_int_props, selection_pen_pressure_switch, selection_pen_pressure_switch_props,
+    streamline_switch, streamline_switch_props, wand_options_inline, wand_options_inline_props,
 };
 use bern::prelude::*;
 use misa_rin_protocol::misarin::{self, BucketTexture, CanvasTool};

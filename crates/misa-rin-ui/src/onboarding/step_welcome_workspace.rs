@@ -1,14 +1,9 @@
 //! Onboarding Step 0 (Welcome) and Step 1 (Workspace & Shortcuts) with layout glyphs.
 
 use super::{
-    onboarding_feature_count_text,
-    onboarding_feature_count_text_props,
-    onboarding_layout_name,
-    onboarding_layout_name_props,
-    onboarding_mini_workspace,
-    onboarding_mini_workspace_props,
-    onboarding_shortcut_name,
-    onboarding_shortcut_name_props,
+    onboarding_feature_count_text, onboarding_feature_count_text_props, onboarding_layout_name,
+    onboarding_layout_name_props, onboarding_mini_workspace, onboarding_mini_workspace_props,
+    onboarding_shortcut_name, onboarding_shortcut_name_props,
 };
 use crate::state::StudioDraft;
 use bern::prelude::*;

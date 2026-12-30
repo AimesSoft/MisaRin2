@@ -1,7 +1,7 @@
-use glam::Vec3;
-use crate::anime_pose::{AnimeCustomPose, AnimePoseAsset, AnimePoseRenderParams};
 use super::gizmo::sample_bone_fk_arcs;
 use super::*;
+use crate::anime_pose::{AnimeCustomPose, AnimePoseAsset, AnimePoseRenderParams};
+use glam::Vec3;
 
 /// 构造一个带完整 19 根主骨骼层级的轻量合成人偶 GLB，确保无需外部大文件也能 100% 验证 IK/FK/Gizmo/快捷宏
 fn build_synthetic_humanoid_asset() -> AnimePoseAsset {
@@ -245,9 +245,7 @@ fn gizmo_draws_only_legal_dofs_and_blank_click_falls_back_to_orbit() {
     // 3. 点击视口左上角空白背景必须返回 false，让宿主无阻进入左键旋转相机
     let mut state = AnimePoseInteractiveState::new();
     state.selected_bone = Some(6);
-    assert!(
-        !state.handle_viewport_pointer(&asset, &params, &mut pose, 600, 600, 0, 0.03, 0.03)
-    );
+    assert!(!state.handle_viewport_pointer(&asset, &params, &mut pose, 600, 600, 0, 0.03, 0.03));
     // 原选中骨骼保留，方便旋转相机换角度继续调圆弧
     assert_eq!(state.selected_bone, Some(6));
 }
@@ -277,12 +275,8 @@ fn quick_macros_flip_mirror_reset_look_contrapposto_arch_and_ground() {
     let mut mirrored = orig.clone();
     mirror_pose_side(&mut mirrored, true);
     assert_eq!(mirrored.right_hand, mirrored.left_hand);
-    assert!(
-        (mirrored.get_bone("upperArmL")[0] - mirrored.get_bone("upperArmR")[0]).abs() < 1e-4
-    );
-    assert!(
-        (mirrored.get_bone("upperArmL")[2] + mirrored.get_bone("upperArmR")[2]).abs() < 1e-4
-    );
+    assert!((mirrored.get_bone("upperArmL")[0] - mirrored.get_bone("upperArmR")[0]).abs() < 1e-4);
+    assert!((mirrored.get_bone("upperArmL")[2] + mirrored.get_bone("upperArmR")[2]).abs() < 1e-4);
 
     reset_pose_part(&mut mirrored, AnimePoseResetPart::LeftArm);
     assert_eq!(mirrored.get_bone("upperArmL"), [0.0, 0.0, 0.0]);

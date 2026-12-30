@@ -4,7 +4,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use misa_rin_core::MisaRinEngine;
 use misa_rin_protocol::misarin::{
-    SystemCommands, WorkspaceCommands, DialogKind, Engine, PreferencesTab, ShortcutPreset, WorkspaceLayout,
+    DialogKind, Engine, PreferencesTab, ShortcutPreset, SystemCommands, WorkspaceCommands,
+    WorkspaceLayout,
 };
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);

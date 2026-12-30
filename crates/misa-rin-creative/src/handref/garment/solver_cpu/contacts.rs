@@ -3,9 +3,9 @@
 use super::{CONTACT_SLACK, SUPPORT_RANGE};
 use crate::handref::garment::pattern::{ButtonClosure, ClothDrag};
 use crate::handref::garment::torso::{BodyShape, outside_seat};
+use glam::Vec3;
 #[cfg(not(target_family = "wasm"))]
 use rayon::prelude::*;
-use glam::Vec3;
 
 // ============================================================================
 // 3. BodyContacts 连续切平面接触 + lead 法向扫掠补偿 + 地面/凳面 support

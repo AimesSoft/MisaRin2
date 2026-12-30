@@ -1,16 +1,10 @@
 //! Onboarding Step 2 (Optional Features), Step 4 (Ready summary), and 3-segment Erika footer.
 
 use super::{
-    onboarding_feature_count_text,
-    onboarding_feature_count_text_props,
-    onboarding_feature_modules_short,
-    onboarding_feature_modules_short_props,
-    onboarding_layout_name,
-    onboarding_layout_name_props,
-    onboarding_mini_workspace,
-    onboarding_mini_workspace_props,
-    onboarding_shortcut_name,
-    onboarding_shortcut_name_props,
+    onboarding_feature_count_text, onboarding_feature_count_text_props,
+    onboarding_feature_modules_short, onboarding_feature_modules_short_props,
+    onboarding_layout_name, onboarding_layout_name_props, onboarding_mini_workspace,
+    onboarding_mini_workspace_props, onboarding_shortcut_name, onboarding_shortcut_name_props,
 };
 use crate::state::StudioDraft;
 use bern::prelude::*;

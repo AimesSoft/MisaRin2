@@ -1,7 +1,7 @@
 //! Workspace, tabs, dialogs, undo/redo, drawing tools, and brush library commands.
 
-use bern::prelude::*;
 use super::*;
+use bern::prelude::*;
 
 #[commands]
 pub trait WorkspaceCommands {
@@ -18,10 +18,7 @@ pub trait WorkspaceCommands {
     ) -> Result<(), CommandError>;
     /// Switch New Canvas modal preset category filter.
     #[idempotent]
-    fn set_new_canvas_category(
-        &mut self,
-        category: NewCanvasCategory,
-    ) -> Result<(), CommandError>;
+    fn set_new_canvas_category(&mut self, category: NewCanvasCategory) -> Result<(), CommandError>;
     /// Update New Canvas modal document title draft.
     #[idempotent]
     fn set_new_canvas_title(&mut self, title: String) -> Result<(), CommandError>;
@@ -85,11 +82,7 @@ pub trait WorkspaceCommands {
     fn open_onboarding(&mut self) -> Result<(), CommandError>;
     /// Enable or disable an optional feature module (`streamline`, `virtual_pressure`, `palette_area`, `favorite_brushes_area`, `plugins`).
     #[idempotent]
-    fn set_optional_feature(
-        &mut self,
-        feature: String,
-        enabled: bool,
-    ) -> Result<(), CommandError>;
+    fn set_optional_feature(&mut self, feature: String, enabled: bool) -> Result<(), CommandError>;
     /// Apply an optional features preset (`minimal`, `standard`, `all`).
     #[idempotent]
     fn apply_optional_features_preset(&mut self, preset: String) -> Result<(), CommandError>;
@@ -115,11 +108,7 @@ pub trait WorkspaceCommands {
     fn set_pen_size_pos(&mut self, pos: f64) -> Result<(), CommandError>;
 
     /// Continuous diameter track input. The corresponding size command commits on release.
-    fn preview_brush_size_pos(
-        &mut self,
-        tool: CanvasTool,
-        pos: f64,
-    ) -> Result<(), CommandError>;
+    fn preview_brush_size_pos(&mut self, tool: CanvasTool, pos: f64) -> Result<(), CommandError>;
     /// Increment or decrement pen diameter by `delta` px within the active slider range.
     fn step_brush_preset(&mut self, larger: bool) -> Result<(), CommandError>;
     fn set_shortcut_query(&mut self, query: String) -> Result<(), CommandError>;
@@ -148,8 +137,7 @@ pub trait WorkspaceCommands {
     fn step_eraser_size(&mut self, delta: f64) -> Result<(), CommandError>;
     /// Set eraser stroke slider range.
     #[idempotent]
-    fn set_eraser_slider_range(&mut self, range: StrokeSliderRange)
-    -> Result<(), CommandError>;
+    fn set_eraser_slider_range(&mut self, range: StrokeSliderRange) -> Result<(), CommandError>;
     /// Toggle global brush-as-eraser mode.
     #[idempotent]
     fn set_global_eraser_mode(&mut self, enabled: bool) -> Result<(), CommandError>;
@@ -332,11 +320,8 @@ pub trait WorkspaceCommands {
     fn set_liquify_blend_pct(&mut self, pct: f64) -> Result<(), CommandError>;
     /// Set shape variant and solid fill toggle.
     #[idempotent]
-    fn set_shape_params(
-        &mut self,
-        variant: ShapeVariant,
-        filled: bool,
-    ) -> Result<(), CommandError>;
+    fn set_shape_params(&mut self, variant: ShapeVariant, filled: bool)
+    -> Result<(), CommandError>;
     /// Set shape tool drawing origin (top-left corner vs center).
     #[idempotent]
     fn set_shape_origin(&mut self, origin: ShapeOrigin) -> Result<(), CommandError>;
@@ -425,10 +410,7 @@ pub trait WorkspaceCommands {
     fn perspective_pen_clear_anchor(&mut self) -> Result<(), CommandError>;
     /// Configure display policy for the touch-mode top-left canvas quick-action bar.
     #[idempotent]
-    fn set_touch_action_bar_mode(
-        &mut self,
-        mode: TouchActionBarMode,
-    ) -> Result<(), CommandError>;
+    fn set_touch_action_bar_mode(&mut self, mode: TouchActionBarMode) -> Result<(), CommandError>;
     /// Toggle a virtual keyboard modifier (`Shift` / `Alt` / `Ctrl`) for touch/tablet drawing.
     #[idempotent]
     fn set_touch_modifier(
@@ -451,8 +433,7 @@ pub trait WorkspaceCommands {
     fn set_selection_pen_mode(&mut self, mode: SelectionPenMode) -> Result<(), CommandError>;
     /// Toggle pressure sensitivity for the selection pen tool.
     #[idempotent]
-    fn set_selection_pen_pressure_enabled(&mut self, enabled: bool)
-    -> Result<(), CommandError>;
+    fn set_selection_pen_pressure_enabled(&mut self, enabled: bool) -> Result<(), CommandError>;
     /// Toggle semi-transparent selection mask preview/overlay for the lasso tool.
     #[idempotent]
     fn set_lasso_mask_enabled(&mut self, enabled: bool) -> Result<(), CommandError>;
@@ -463,20 +444,12 @@ pub trait WorkspaceCommands {
     /// Toggle whether the eyedropper samples raw layer pixels ignoring blend modes,
     /// layer opacity, and clipping masks.
     #[idempotent]
-    fn set_eyedropper_ignore_layer_effects(
-        &mut self,
-        enabled: bool,
-    ) -> Result<(), CommandError>;
+    fn set_eyedropper_ignore_layer_effects(&mut self, enabled: bool) -> Result<(), CommandError>;
     /// Set whether layer move crops pixels pushed outside canvas bounds.
     #[idempotent]
     fn set_layer_adjust_crop_outside(&mut self, crop: bool) -> Result<(), CommandError>;
     /// Append a control point to the active curve brush path.
-    fn curve_pen_add_point(
-        &mut self,
-        x: f64,
-        y: f64,
-        pressure: f64,
-    ) -> Result<(), CommandError>;
+    fn curve_pen_add_point(&mut self, x: f64, y: f64, pressure: f64) -> Result<(), CommandError>;
     /// Stroke the active curve brush path onto the selected layer with the active brush.
     fn curve_pen_commit(&mut self) -> Result<(), CommandError>;
     /// Clear the active curve brush path without stroking.
@@ -656,8 +629,7 @@ pub trait WorkspaceCommands {
     /// Import a `.mrb`, `.abr`, or `.kpp` brush file from disk.
     fn import_brush_file(&mut self, path: String) -> Result<(), CommandError>;
     /// Export a brush preset to a `.mrb` file on disk.
-    fn export_brush_file(&mut self, brush_id: String, path: String)
-    -> Result<(), CommandError>;
+    fn export_brush_file(&mut self, brush_id: String, path: String) -> Result<(), CommandError>;
     /// Import a custom `.svg` or `.png` brush tip shape.
     fn import_brush_shape_file(&mut self, path: String) -> Result<(), CommandError>;
     /// Import a custom grayscale paper pattern texture image from disk.

@@ -2,8 +2,8 @@ use crate::{FormatError, Result};
 
 use super::io::{
     BigEndianReader, BigEndianWriter, ensure_supported_version, read_limited_block,
-    read_maybe_zlib, read_opt_maybe_zlib, read_opt_string, write_maybe_zlib,
-    write_opt_maybe_zlib, write_opt_string,
+    read_maybe_zlib, read_opt_maybe_zlib, read_opt_string, write_maybe_zlib, write_opt_maybe_zlib,
+    write_opt_string,
 };
 use super::model::{
     CanvasCreationLogic, CanvasLayerBlendMode, CanvasLayerData, CanvasScene3dData,
@@ -816,7 +816,10 @@ fn read_scene_3d_chunk(payload: &[u8], layers: &mut [CanvasLayerData]) -> Result
 const LAYER_GROUPS_CHUNK_TAG: &[u8; 4] = b"LGRP";
 const LAYER_GROUPS_CHUNK_VERSION: u16 = 1;
 
-fn write_layer_groups_chunk(writer: &mut BigEndianWriter, layers: &[CanvasLayerData]) -> Result<()> {
+fn write_layer_groups_chunk(
+    writer: &mut BigEndianWriter,
+    layers: &[CanvasLayerData],
+) -> Result<()> {
     let count = u32::try_from(layers.len())
         .map_err(|_| FormatError::InvalidData("图层数量超出 u32 范围".into()))?;
     let mut payload_writer = BigEndianWriter::new();

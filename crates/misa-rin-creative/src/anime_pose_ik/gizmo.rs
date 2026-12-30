@@ -1,13 +1,13 @@
 use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
 
-use crate::anime_pose::{
-    ANIME_BONE_DOF_SPECS, ANIME_POSE_BONE_NAMES, AnimeCustomPose, AnimePoseAsset,
-    AnimePoseRenderParams, anatomical_bone_quat, quat_to_anatomical_bone_degs,
-};
 use super::pose_ops::{mirror_pose_side, sync_symmetric_bone};
 use super::two_bone::{
     AnimeIkHandle, AnimeLimbKind, compute_limb_pole_angle_deg, node_world_delta_quat,
     project_perp_unit, safe_rotation_arc, solve_limb_two_bone_ik_internal,
+};
+use crate::anime_pose::{
+    ANIME_BONE_DOF_SPECS, ANIME_POSE_BONE_NAMES, AnimeCustomPose, AnimePoseAsset,
+    AnimePoseRenderParams, anatomical_bone_quat, quat_to_anatomical_bone_degs,
 };
 
 // ============================================================================

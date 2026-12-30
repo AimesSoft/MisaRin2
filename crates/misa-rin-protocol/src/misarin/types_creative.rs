@@ -1,7 +1,7 @@
 //! Creative reference & 3D records: Bedrock, Anime Pose, HandRef, and Cube 3D Text.
 
-use bern::prelude::*;
 use super::*;
+use bern::prelude::*;
 
 /// Bedrock pose / loop animation entry.
 #[value]

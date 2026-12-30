@@ -1,8 +1,8 @@
 use super::circle_stamp::{draw_circle_stamps_multi_ex, draw_single_circle_stamp, CircleStamp};
 use super::dab_resources::{composite_brush_pixel, BrushRenderExtras, BrushTarget};
+use super::primitives::*;
 use super::sampled_stamp::draw_points_sampled_ex;
 use super::segment_sampling::BrushPoint;
-use super::primitives::*;
 
 /// Safe Rust spray particle rasterizer supporting all 27 brush blend modes and Alpha Lock.
 #[allow(clippy::too_many_arguments)]

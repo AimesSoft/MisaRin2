@@ -3,11 +3,7 @@
 use crate::state::StudioDraft;
 use bern::prelude::*;
 use misa_rin_protocol::misarin::{
-    self,
-    BrushDragBinding,
-    PreferenceItemId,
-    ShortcutPreset,
-    WorkspaceLayout,
+    self, BrushDragBinding, PreferenceItemId, ShortcutPreset, WorkspaceLayout,
 };
 
 // =============================================================================

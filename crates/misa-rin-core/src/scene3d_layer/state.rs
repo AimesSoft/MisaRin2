@@ -884,6 +884,4 @@ impl Scene3dLayerState {
             }
         }
     }
-
-
 }

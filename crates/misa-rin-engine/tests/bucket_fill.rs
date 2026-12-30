@@ -1,6 +1,6 @@
 use misa_rin_engine::api::bucket_fill::{
-    BucketPattern, BucketTextureKind, flood_fill_in_place, flood_fill_in_place_with_pattern,
-    flood_fill_patch, flood_fill_patch_with_pattern,
+    flood_fill_in_place, flood_fill_in_place_with_pattern, flood_fill_patch,
+    flood_fill_patch_with_pattern, BucketPattern, BucketTextureKind,
 };
 
 const RED: u32 = 0xffff_0000;

@@ -27,7 +27,6 @@ pub(super) struct GlyphJson {
     pub(super) o: Option<String>,
 }
 
-
 pub(super) fn convert_ttf_face_to_font_json(
     bytes: &[u8],
     face_index: u32,
@@ -227,4 +226,3 @@ impl OutlineBuilder for FaceTypeOutlineBuilder {
         self.commands.push_str("z ");
     }
 }
-

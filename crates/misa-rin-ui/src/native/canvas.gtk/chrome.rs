@@ -118,7 +118,12 @@ pub(super) fn normalize_gdk_rotation_deg(raw: f64) -> f64 {
 
 /// Returns `Some((x, y))` when `(x, y)` lies inside the paint area (excluding
 /// the top/left ruler strips and anything outside the widget's bounds).
-pub(super) fn hover_pos_in_paint_area(x: f64, y: f64, width: f64, height: f64) -> Option<(f64, f64)> {
+pub(super) fn hover_pos_in_paint_area(
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+) -> Option<(f64, f64)> {
     if x >= RULER_SIZE && y >= RULER_SIZE && x < width && y < height {
         Some((x, y))
     } else {
@@ -438,7 +443,6 @@ impl CanvasWidgets {
     }
 }
 
-
 pub(super) fn report_gtk_render_backend(
     widget: &impl IsA<gtk::Widget>,
     gl_label: Option<&str>,
@@ -468,7 +472,6 @@ pub(super) fn report_gtk_render_backend(
     native_bridge::set_render_backend_info("Linux", &backend);
 }
 
-
 // Helper: exact GTK4 `GtkGestureStylus` (`stylus_only = true`) predicate.
 // GTK4 stores widget controllers via `g_list_prepend` (LIFO), so `GestureDrag`
 // added after `GestureStylus` runs BEFORE `GestureStylus::down` on the same
@@ -484,4 +487,3 @@ pub(super) fn controller_event_button(ctrl: &impl IsA<gtk::EventController>) -> 
         .map(|b| b.button())
         .unwrap_or(1)
 }
-

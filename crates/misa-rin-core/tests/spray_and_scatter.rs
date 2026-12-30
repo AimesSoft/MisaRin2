@@ -17,7 +17,8 @@ use misa_rin_engine::api::spray_scatter::{
 };
 use misa_rin_formats::export::encode_png_rgba;
 use misa_rin_protocol::misarin::{
-    CanvasTool, CanvasCommands, WorkspaceCommands, Engine, ScatterTexture, SprayMode, SprayTexture, StrokeSliderRange,
+    CanvasCommands, CanvasTool, Engine, ScatterTexture, SprayMode, SprayTexture, StrokeSliderRange,
+    WorkspaceCommands,
 };
 
 static TEST_LOCK: Mutex<()> = Mutex::new(());
@@ -228,13 +229,36 @@ fn scatter_leaf_and_circle_with_color_jitter_and_undo() {
     engine.set_scatter_texture(ScatterTexture::Circle).unwrap();
     engine.set_scatter_particle_size(5.0).unwrap();
     engine.set_scatter_hue_jitter_pos(90.0).unwrap();
-    let _ = misarin_bridge_pointer_event(POINTER_DOWN, 128.0, 128.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 400.0);
+    let _ = misarin_bridge_pointer_event(
+        POINTER_DOWN,
+        128.0,
+        128.0,
+        1.0,
+        0.0,
+        0.0,
+        DEVICE_MOUSE,
+        0,
+        400.0,
+    );
     let mut drew_tick = false;
     for i in 1..=6 {
         drew_tick |= misarin_bridge_spray_tick(400.0 + i as f64 * 40.0) != 0;
     }
-    let _ = misarin_bridge_pointer_event(POINTER_UP, 128.0, 128.0, 0.0, 0.0, 0.0, DEVICE_MOUSE, 0, 700.0);
-    assert!(drew_tick, "scatter should emit continuously during stationary hold");
+    let _ = misarin_bridge_pointer_event(
+        POINTER_UP,
+        128.0,
+        128.0,
+        0.0,
+        0.0,
+        0.0,
+        DEVICE_MOUSE,
+        0,
+        700.0,
+    );
+    assert!(
+        drew_tick,
+        "scatter should emit continuously during stationary hold"
+    );
 
     let _ = fs::remove_dir_all(dir);
 }

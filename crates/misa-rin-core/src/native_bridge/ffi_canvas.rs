@@ -966,4 +966,3 @@ pub extern "C" fn misarin_bridge_ref_eyedrop(
     };
     dispatch_ref_eyedrop(card_id, u, v, commit != 0)
 }
-

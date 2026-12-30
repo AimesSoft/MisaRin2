@@ -3,8 +3,6 @@
 use super::*;
 
 impl CoreState {
-
-
     #[inline]
     pub fn is_text_editing_active(&self) -> bool {
         self.active_tool == CanvasTool::Text && self.text_tool.session_active
@@ -133,8 +131,6 @@ impl CoreState {
         self.text_editor.sync_bounds(&self.text_tool.text);
         self.text_editor.bump_caret_rev();
     }
-
-
 
     /// Splice active IME preedit text into `self.text_tool.text` before commit or hard edit.
     pub(super) fn commit_preedit_into_text(&mut self) -> bool {
@@ -1150,8 +1146,6 @@ impl CoreState {
         ))
     }
 
-
-
     /// Record the main canvas logical viewport size (including rulers) and ruler thickness.
     pub fn set_canvas_viewport(&mut self, view_w: f64, view_h: f64, ruler_px: f64) {
         if !view_w.is_finite() || !view_h.is_finite() || view_w <= 0.0 || view_h <= 0.0 {
@@ -1312,5 +1306,4 @@ impl CoreState {
             g.remaining_ms = g.remaining_ms.max(1600.0);
         }
     }
-
 }

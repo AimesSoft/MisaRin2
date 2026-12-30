@@ -5,7 +5,10 @@ use bern::prelude::*;
 use misa_rin_protocol::misarin::{self, AnimePoseRenderMode};
 
 #[component]
-pub fn anime_pose_pose_camera_panel(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
+pub fn anime_pose_pose_camera_panel(
+    app: misarin::Client,
+    #[session] draft: StudioDraft,
+) -> impl View {
     ui! {
         Column(gap: 10) {
             // 1. 参考图识姿

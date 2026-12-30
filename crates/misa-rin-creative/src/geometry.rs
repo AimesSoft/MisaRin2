@@ -15,12 +15,8 @@ mod shapes;
 #[cfg(test)]
 mod tests;
 
-pub use curve_pen::{
-    CurveControlPoint, CurveInterpolationMode, CurvePenPath, CurveSampledPoint,
-};
-pub use free_transform::{
-    Affine2D, FreeTransformHandle, FreeTransformParams, FreeTransformState,
-};
+pub use curve_pen::{CurveControlPoint, CurveInterpolationMode, CurvePenPath, CurveSampledPoint};
+pub use free_transform::{Affine2D, FreeTransformHandle, FreeTransformParams, FreeTransformState};
 pub use perspective::{
     GuideLineSegment, PerspectiveGuide, PerspectiveGuideMode, PerspectiveHandle,
     PerspectiveSnapResult,

@@ -127,7 +127,10 @@ mod view_color_bridge_tests {
         assert_eq!(pal_a["on_accent"]["dark"], "#181818");
         assert_eq!(pal_a["selection.background"]["dark"], "#424242");
         assert_eq!(pal_a["selection.container"]["dark"], "#424242");
-        assert_eq!(pal_a["selection.on_container"]["dark"], pal_a["selection.foreground"]["dark"]);
+        assert_eq!(
+            pal_a["selection.on_container"]["dark"],
+            pal_a["selection.foreground"]["dark"]
+        );
         assert_eq!(pal_a["selection.foreground"]["dark"], "#F0F0F0");
 
         // Scheme B (0.50 default) exact hex verification
@@ -151,7 +154,10 @@ mod view_color_bridge_tests {
         assert_eq!(pal_b["on_accent"]["dark"], "#1E1E1E");
         assert_eq!(pal_b["selection.background"]["dark"], "#4E4E4E");
         assert_eq!(pal_b["selection.container"]["dark"], "#4E4E4E");
-        assert_eq!(pal_b["selection.on_container"]["dark"], pal_b["selection.foreground"]["dark"]);
+        assert_eq!(
+            pal_b["selection.on_container"]["dark"],
+            pal_b["selection.foreground"]["dark"]
+        );
         assert_eq!(pal_b["selection.foreground"]["dark"], "#F4F4F4");
         assert_eq!(pal_b["surface.canvas"]["light"], "#ECECEF");
         assert_eq!(pal_b["surface.panel"]["light"], "#E5E5E9");
@@ -178,7 +184,10 @@ mod view_color_bridge_tests {
         assert_eq!(pal_c["on_accent"]["dark"], "#222222");
         assert_eq!(pal_c["selection.background"]["dark"], "#5D5D5D");
         assert_eq!(pal_c["selection.container"]["dark"], "#5D5D5D");
-        assert_eq!(pal_c["selection.on_container"]["dark"], pal_c["selection.foreground"]["dark"]);
+        assert_eq!(
+            pal_c["selection.on_container"]["dark"],
+            pal_c["selection.foreground"]["dark"]
+        );
         assert_eq!(pal_c["selection.foreground"]["dark"], "#F8F8F8");
 
         fn hex_luminance(hex: &str) -> f64 {

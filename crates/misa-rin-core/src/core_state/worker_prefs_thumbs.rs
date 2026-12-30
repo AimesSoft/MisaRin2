@@ -251,7 +251,8 @@ impl ThumbDebouncer {
                     //   presenter pulled the dirty rect (e.g. occluded window or headless test)
                     //   so the navigator never stays permanently stale.
                     let snapshot = {
-                        let mut guard = core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
+                        let mut guard =
+                            core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
                         let blocked = worker.stroke_active.load(Ordering::Acquire)
                             || guard.is_thumbnail_worker_blocked();
                         if blocked {
@@ -581,7 +582,12 @@ impl ThumbDebouncer {
 }
 
 /// Downsample an RGBA8 canvas buffer to fit inside `max_side × max_side` for fast 3D skin sampling.
-pub(super) fn downsample_rgba_max_side(src: &[u8], w: u32, h: u32, max_side: u32) -> (u32, u32, Vec<u8>) {
+pub(super) fn downsample_rgba_max_side(
+    src: &[u8],
+    w: u32,
+    h: u32,
+    max_side: u32,
+) -> (u32, u32, Vec<u8>) {
     if w == 0 || h == 0 || (w <= max_side && h <= max_side) {
         return (w, h, src.to_vec());
     }

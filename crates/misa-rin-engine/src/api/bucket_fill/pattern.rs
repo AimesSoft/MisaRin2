@@ -128,7 +128,11 @@ impl PreparedPattern {
             Self::Screentone { radius, spacing } => {
                 if aa_level == 0 {
                     let sd = screentone_signed_distance(px, py, radius, spacing);
-                    if sd <= 0.0 { 1.0 } else { 0.0 }
+                    if sd <= 0.0 {
+                        1.0
+                    } else {
+                        0.0
+                    }
                 } else if radius < 1.5 {
                     // 4x4 subpixel supersampling prevents aliasing on very small dots (1..3 px).
                     let mut sum = 0.0f32;
@@ -154,7 +158,11 @@ impl PreparedPattern {
                 let sd_v = dx - half_line;
                 let sd_h = dy - half_line;
                 if aa_level == 0 {
-                    if sd_v <= 0.0 || sd_h <= 0.0 { 1.0 } else { 0.0 }
+                    if sd_v <= 0.0 || sd_h <= 0.0 {
+                        1.0
+                    } else {
+                        0.0
+                    }
                 } else {
                     let aa_width = 0.75 + (aa_level.min(9) as f32 - 1.0) * 0.08;
                     let cov_v = (0.5 - sd_v / aa_width).clamp(0.0, 1.0);

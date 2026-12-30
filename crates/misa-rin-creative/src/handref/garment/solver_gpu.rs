@@ -34,8 +34,7 @@ use ffi::RawGpuClothHandle;
     target_os = "android"
 ))]
 use ffi::{
-    misarin_gpu_cloth_create_context, misarin_gpu_cloth_upload_mesh,
-    misarin_gpu_cloth_upload_state,
+    misarin_gpu_cloth_create_context, misarin_gpu_cloth_upload_mesh, misarin_gpu_cloth_upload_state,
 };
 use std::collections::HashSet;
 

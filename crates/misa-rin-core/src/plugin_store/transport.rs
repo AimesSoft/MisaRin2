@@ -11,9 +11,11 @@ use aimes_plugin_mirror_client::{self as mirror, StoreOrigin, TrustedFileHashes}
 #[cfg(not(target_family = "wasm"))]
 use crate::native_bridge;
 
+use super::MAX_PACKAGE_BYTES;
+use super::models::StoreListing;
 #[cfg(not(target_family = "wasm"))]
 use super::models::{StoreIndex, StoreIndexCache};
-use super::models::StoreListing;
+use super::origins::sha256_hex;
 #[cfg(not(target_family = "wasm"))]
 use super::origins::{
     base_url_from_index, decode_bootstrap_icons_map, default_desktop_origins, is_allowed_http_url,
@@ -21,12 +23,10 @@ use super::origins::{
     mirror_spec, normalize_origin, read_local_bounded, record_preferred_origin_for_url,
     resolve_effective_sha256, resolve_relative_url, sanitize_cache_filename,
 };
-use super::origins::sha256_hex;
 #[cfg(not(target_family = "wasm"))]
 use super::{
     ICON_FETCH_CONCURRENCY, MAX_ICON_BYTES, MAX_INDEX_BYTES, StoreIconPayload, StoreJobEvent,
 };
-use super::MAX_PACKAGE_BYTES;
 
 #[cfg(not(target_family = "wasm"))]
 static SHARED_HTTP_AGENT: OnceLock<ureq::Agent> = OnceLock::new();
@@ -137,7 +137,11 @@ pub(crate) fn shared_http_agent() -> &'static ureq::Agent {
 }
 
 #[cfg(not(target_family = "wasm"))]
-pub(super) fn fetch_http_bytes(url: &str, timeout_secs: u64, max_bytes: usize) -> Result<Vec<u8>, String> {
+pub(super) fn fetch_http_bytes(
+    url: &str,
+    timeout_secs: u64,
+    max_bytes: usize,
+) -> Result<Vec<u8>, String> {
     let allow_http = is_allowed_http_url(url);
     if url.starts_with("http://") && !allow_http {
         return Err("已禁止未授权的明文 HTTP 请求".to_string());
@@ -205,7 +209,10 @@ fn extract_host_from_url(url: &str) -> &str {
 }
 
 #[cfg(not(target_family = "wasm"))]
-pub(super) fn summarize_candidate_failures(candidates_len: usize, errors: &[(String, String)]) -> String {
+pub(super) fn summarize_candidate_failures(
+    candidates_len: usize,
+    errors: &[(String, String)],
+) -> String {
     if errors.is_empty() {
         return format!("所有下载节点均失败（共尝试 {candidates_len} 个）: 网络不可用");
     }
@@ -277,7 +284,10 @@ fn atomic_write_bytes(path: &Path, bytes: &[u8]) {
 }
 
 #[cfg(not(target_family = "wasm"))]
-pub(super) fn load_disk_index_cache(cache_dir: &Path, expected_key: &str) -> Option<StoreIndexCache> {
+pub(super) fn load_disk_index_cache(
+    cache_dir: &Path,
+    expected_key: &str,
+) -> Option<StoreIndexCache> {
     let raw = std::fs::read(disk_index_cache_path(cache_dir)).ok()?;
     let cache: StoreIndexCache = serde_json::from_slice(&raw).ok()?;
     if cache.cache_key != expected_key {
@@ -683,7 +693,6 @@ pub(super) fn run_native_store_refresh(
 // Web (WASM) async bootstrap / fallback chain with Ed25519 + 304 + localStorage cache
 // ---------------------------------------------------------------------------
 
-
 pub fn validate_package_bytes(bytes: &[u8], listing: &StoreListing) -> Result<(), String> {
     validate_package_bytes_with_sha256(bytes, listing, None)
 }
@@ -829,4 +838,3 @@ pub fn post_brush_pack_upload(url: &str, payload: &serde_json::Value) -> Result<
     }
     Ok(resp_text)
 }
-

@@ -3,7 +3,6 @@
 use super::*;
 
 impl CoreState {
-
     /// Hot-reload 3D plugin hosts (`minecraft-bedrock-3d` & `cube-3d-text`) whenever
     /// plugins are installed, updated, refreshed, or uninstalled at runtime.
     pub fn reload_3d_plugin_hosts(&mut self) {
@@ -76,8 +75,6 @@ impl CoreState {
             }
         }
     }
-
-
 
     /// Obtain a cached downsampled (max 2048px) RGBA texture of the active canvas for Bedrock 3D
     /// real-time preview, rebuilding whenever `(doc.id, doc.revision, doc.pixel_revision)` changes.
@@ -757,8 +754,6 @@ impl CoreState {
         }
     }
 
-
-
     /// Return `true` when `bedrock_state.preview_url` is blank or behind the active canvas revision.
     pub fn bedrock_preview_needs_refresh(&self) -> bool {
         let doc = self.active_doc();
@@ -771,7 +766,6 @@ impl CoreState {
     pub fn cube3d_preview_needs_refresh(&self) -> bool {
         mem_images::is_blank_placeholder(&self.cube3d_state.preview_url)
     }
-
 }
 
 /// Build the 1:1 MisaRin1 floating card header actions for a Minecraft Bedrock 3D card.

@@ -392,8 +392,7 @@ fn queue_clears_on_modal_proximity_cancel_and_bridge_invalidation() {
     st.last_mouse_stroke_view_pos = Some((15.0, 25.0));
     st.pending_mouse_moves
         .push(mouse_pending(POINTER_MOVE, 16.0, 26.0, 0, 2.0, true));
-    let pen_out =
-        PointerDetails::from_sample(sample(StylusDevice::Pen, StylusPhase::ProximityOut));
+    let pen_out = PointerDetails::from_sample(sample(StylusDevice::Pen, StylusPhase::ProximityOut));
     st.dispatch_proximity_cancel(pen_out);
     assert!(st.pending_mouse_moves.is_empty());
     assert_eq!(st.last_mouse_stroke_view_pos, None);
@@ -501,8 +500,7 @@ fn frame_chain_decision_tracks_spray_hover_gesture_and_timeout() {
 
 #[test]
 fn pointer_exit_clears_hover_indicator_and_stops_frame_chain() {
-    let pointer =
-        || PointerDetails::from_sample(sample(StylusDevice::Mouse, StylusPhase::Hover));
+    let pointer = || PointerDetails::from_sample(sample(StylusDevice::Mouse, StylusPhase::Hover));
     let mut st = CanvasState::new();
     st.hover_view_pos = Some((120.0, 90.0));
     st.hover_canvas_pos = Some((240.0, 180.0));
@@ -532,8 +530,7 @@ fn pointer_exit_clears_hover_indicator_and_stops_frame_chain() {
 
 #[test]
 fn pointer_exit_during_drag_clears_indicator_but_preserves_stroke_chain() {
-    let pointer =
-        || PointerDetails::from_sample(sample(StylusDevice::Mouse, StylusPhase::Hover));
+    let pointer = || PointerDetails::from_sample(sample(StylusDevice::Mouse, StylusPhase::Hover));
     let mut st = CanvasState::new();
     st.active_button = Some(MouseButton::Left);
     st.active_drawing = true;
@@ -553,8 +550,7 @@ fn pointer_exit_during_drag_clears_indicator_but_preserves_stroke_chain() {
 
 #[test]
 fn pointer_exit_suppresses_visible_overlay_cursor_until_reentry() {
-    let pointer =
-        || PointerDetails::from_sample(sample(StylusDevice::Mouse, StylusPhase::Hover));
+    let pointer = || PointerDetails::from_sample(sample(StylusDevice::Mouse, StylusPhase::Hover));
     let mut st = brush_cursor_state();
     st.overlay.as_mut().expect("brush overlay").cursor_visible = true;
     let (cursor_visible, fallback) = {
@@ -604,8 +600,7 @@ fn canvas_redraw_falls_back_to_window_refresh_before_first_paint() {
 
 #[test]
 fn canvas_redraw_uses_tracked_notify_only_for_matching_window() {
-    let _: fn(&mut CanvasState, gpui::WindowId, gpui::EntityId) =
-        CanvasState::begin_canvas_frame;
+    let _: fn(&mut CanvasState, gpui::WindowId, gpui::EntityId) = CanvasState::begin_canvas_frame;
     let _: fn(&CanvasState, &mut Window, &mut gpui::App) = CanvasState::request_canvas_redraw;
 
     let mut st = CanvasState::new();

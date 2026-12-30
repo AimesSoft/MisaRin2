@@ -3,7 +3,6 @@
 use super::*;
 
 impl CoreState {
-
     #[allow(clippy::too_many_arguments)]
     pub(super) fn pointer_up_impl(
         &mut self,
@@ -484,14 +483,11 @@ impl CoreState {
                         .active_doc_mut()
                         .perspective
                         .snap_stroke_point(pos, Some(session.anchor_point));
-                    let should_push = session
-                        .intersect_eraser_points
-                        .last()
-                        .is_none_or(|last| {
-                            let dx = end_pt.x as f32 - last.x;
-                            let dy = end_pt.y as f32 - last.y;
-                            dx * dx + dy * dy >= 0.0625
-                        });
+                    let should_push = session.intersect_eraser_points.last().is_none_or(|last| {
+                        let dx = end_pt.x as f32 - last.x;
+                        let dy = end_pt.y as f32 - last.y;
+                        dx * dx + dy * dy >= 0.0625
+                    });
                     if should_push {
                         session.intersect_eraser_points.push(
                             misa_rin_engine::api::intersect_eraser::IntersectErasePoint {
@@ -770,5 +766,4 @@ impl CoreState {
             }
         }
     }
-
 }

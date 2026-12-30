@@ -1,13 +1,9 @@
 //! Unified Brush Studio modal shell and core attribute editor.
 
 use super::{
-    brush_dynamics_editor,
-    brush_dynamics_editor_props,
-    brush_studio_masked_section,
-    brush_studio_masked_section_props,
-    brush_studio_pattern_section,
-    brush_studio_pattern_section_props,
-    brush_studio_preset_sidebar,
+    brush_dynamics_editor, brush_dynamics_editor_props, brush_studio_masked_section,
+    brush_studio_masked_section_props, brush_studio_pattern_section,
+    brush_studio_pattern_section_props, brush_studio_preset_sidebar,
     brush_studio_preset_sidebar_props,
 };
 use crate::plugin_ui::*;

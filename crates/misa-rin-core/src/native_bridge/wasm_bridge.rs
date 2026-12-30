@@ -704,4 +704,3 @@ pub fn read_viewport3d_gpu_packet(viewport_id: &str) -> Option<(u64, Arc<Vec<u8>
         .get(key)
         .cloned()
 }
-

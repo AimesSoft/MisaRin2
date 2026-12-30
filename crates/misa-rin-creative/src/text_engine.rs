@@ -9,7 +9,6 @@
 //! - 完整交互布局几何 (`TextLayoutGeometry`)：命中测试、光标线段、跨行/跨列选区、IME 预编辑下划线、
 //!   8+1 变换控点与 UTF-8/UTF-16/词边界导航辅助函数。
 
-
 mod font_db;
 mod font_resolve;
 mod layout;
@@ -203,7 +202,6 @@ pub struct RenderedTextBitmap {
     pub pixels: Vec<u8>,
 }
 
-
 /// 漫画横竖排文本排版与栅格化引擎。
 pub struct TextEngine {
     db: Arc<fontdb::Database>,
@@ -219,4 +217,3 @@ impl Default for TextEngine {
         Self::new_with_system_fonts()
     }
 }
-

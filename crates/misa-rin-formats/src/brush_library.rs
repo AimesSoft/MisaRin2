@@ -3,7 +3,6 @@
 //! 对照原 Dart `lib/brushes/{brush_preset.dart, brush_package.dart, brush_library.dart,
 //! brush_shape_library.dart, brush_shape_raster.dart, abr_brush_converter.dart}` 1:1 实现。
 
-
 mod abr_convert;
 mod library;
 mod localization;
@@ -39,7 +38,6 @@ pub const DEFAULT_BUILTIN_BRUSH_FILES: &[&str] = &[
 ];
 
 /// 内置基础笔尖形状枚举（索引 0..=3 与 `.mrb` / `app_preferences.rinconfig` 一致）。
-
 pub use abr_convert::{
     AbrConvertedPackage, AbrNativeConversionResult, convert_abr_bytes_to_mrb,
     convert_abr_file_to_mrb,
@@ -51,10 +49,7 @@ pub use localization::{
     builtin_shape_display_name, canonical_ui_locale, clean_imported_brush_name,
 };
 pub use package::{BrushPackageCodec, BrushPackageData};
-pub use preset::{
-    BrushDynamics, BrushPreset, BrushShape, BrushShapeFileType, BrushShapeSource,
-};
+pub use preset::{BrushDynamics, BrushPreset, BrushShape, BrushShapeFileType, BrushShapeSource};
 pub use shape::{
-    BrushShapeDefinition, BrushShapeLibrary, BrushShapeRaster, BrushTipAsset,
-    rasterize_brush_shape,
+    BrushShapeDefinition, BrushShapeLibrary, BrushShapeRaster, BrushTipAsset, rasterize_brush_shape,
 };

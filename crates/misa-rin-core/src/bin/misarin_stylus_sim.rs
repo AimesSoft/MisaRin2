@@ -21,7 +21,7 @@ mod native {
         },
     };
     use misa_rin_formats::export::encode_png_rgba;
-    use misa_rin_protocol::misarin::{CanvasTool, CanvasCommands, WorkspaceCommands};
+    use misa_rin_protocol::misarin::{CanvasCommands, CanvasTool, WorkspaceCommands};
     use serde::{Deserialize, Serialize};
 
     #[derive(Clone, Debug, Deserialize, Serialize)]

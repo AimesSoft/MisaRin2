@@ -3,9 +3,9 @@ use super::chrome::{
     MULTI_FINGER_TAP_MAX_CENTROID_PX, MULTI_FINGER_TAP_MAX_MS, MULTI_FINGER_TAP_MAX_ROTATION_RAD,
     MULTI_FINGER_TAP_MAX_SCALE_DELTA, MULTI_FINGER_TAP_MAX_SPAN_DELTA_PX,
     MULTI_FINGER_TAP_MAX_STAGGER_MS, MULTI_FINGER_TAP_MAX_TRAVEL_PX,
-    MULTI_FINGER_TAP_MIN_SCALE_SPAN_PX, POST_MULTITOUCH_TRANSFORM_COOLDOWN_MS,
-    PendingTap1Finalize, PrevSingleTap, RULER_SIZE, SINGLE_TAP_MAX_MS, SINGLE_TAP_MAX_TRAVEL_PX,
-    SingleTapCandidate, TouchGestureAction, controller_event_is_stylus, hover_pos_in_paint_area,
+    MULTI_FINGER_TAP_MIN_SCALE_SPAN_PX, POST_MULTITOUCH_TRANSFORM_COOLDOWN_MS, PendingTap1Finalize,
+    PrevSingleTap, RULER_SIZE, SINGLE_TAP_MAX_MS, SINGLE_TAP_MAX_TRAVEL_PX, SingleTapCandidate,
+    TouchGestureAction, controller_event_is_stylus, hover_pos_in_paint_area,
     is_instant_commit_touch_tool, touch_event_widget_pos, wrap_angle_rad,
 };
 use super::{Actions, CanvasState};
@@ -980,5 +980,4 @@ pub(super) fn attach_drag_and_touch_gestures(
         });
     }
     root.add_controller(touch_ctrl);
-
 }

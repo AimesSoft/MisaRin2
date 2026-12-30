@@ -18,9 +18,7 @@ pub struct ActiveTextPreview {
     pub dirty_bounds: Option<(i32, i32, i32, i32)>,
 }
 
-
 impl LiveDocument {
-
     // -------------------------------------------------------------------------
     // Manga Horizontal / Vertical Text Layer Rendering & Real-Pixel Live Preview
     // -------------------------------------------------------------------------
@@ -258,7 +256,10 @@ impl LiveDocument {
     }
 
     /// Compute `(origin_x, origin_y, box_width, box_height, rotation_deg)` for a text layer.
-    pub(super) fn text_layer_local_box(&self, layer: &LiveLayer) -> Option<(f64, f64, f64, f64, f64)> {
+    pub(super) fn text_layer_local_box(
+        &self,
+        layer: &LiveLayer,
+    ) -> Option<(f64, f64, f64, f64, f64)> {
         let td = layer.text.as_ref()?;
         let rot = if td.rotation_deg.is_finite() {
             td.rotation_deg as f64

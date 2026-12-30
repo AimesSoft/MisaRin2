@@ -34,8 +34,7 @@ pub use lighting::{
 pub use pipeline::BedrockRenderer;
 pub(crate) use pipeline::{compute_camera_framing, resolve_frame_mesh};
 pub use skybox::{
-    VolumetricCloudParams, composite_volumetric_skybox_parallel,
-    render_volumetric_skybox_parallel,
+    VolumetricCloudParams, composite_volumetric_skybox_parallel, render_volumetric_skybox_parallel,
 };
 
 pub const CAMERA_ZOOM_MIN: f64 = 0.35;
@@ -444,4 +443,3 @@ impl Default for BakeRenderOptions {
         }
     }
 }
-

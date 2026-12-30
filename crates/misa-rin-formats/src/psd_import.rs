@@ -333,4 +333,3 @@ pub fn import_psd(bytes: Vec<u8>) -> Result<PsdDocument, String> {
         layers: out_bottom_up,
     })
 }
-

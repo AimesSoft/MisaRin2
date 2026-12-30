@@ -253,10 +253,8 @@ impl CoreState {
                         history_limit,
                     );
                 }
-                let Some((layer_id, locked, is_text)) = self
-                    .active_doc()
-                    .selected_layer_index()
-                    .map(|idx| {
+                let Some((layer_id, locked, is_text)) =
+                    self.active_doc().selected_layer_index().map(|idx| {
                         let doc = self.active_doc();
                         let l = &doc.layers[idx];
                         (
@@ -849,10 +847,8 @@ impl CoreState {
                 true
             }),
             CanvasTool::Shape => run_tool_handler(|| {
-                let Some((layer_id, locked, is_text)) = self
-                    .active_doc()
-                    .selected_layer_index()
-                    .map(|idx| {
+                let Some((layer_id, locked, is_text)) =
+                    self.active_doc().selected_layer_index().map(|idx| {
                         let doc = self.active_doc();
                         let l = &doc.layers[idx];
                         (

@@ -1,5 +1,9 @@
 /// Compute non-zero alpha bounding box `(min_x, min_y, max_x, max_y)` (half-open).
-pub(super) fn alpha_bbox(alpha: &[f32], width: usize, height: usize) -> (usize, usize, usize, usize) {
+pub(super) fn alpha_bbox(
+    alpha: &[f32],
+    width: usize,
+    height: usize,
+) -> (usize, usize, usize, usize) {
     let mut min_x = width;
     let mut min_y = height;
     let mut max_x = 0usize;

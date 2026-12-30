@@ -556,5 +556,4 @@ pub(super) fn attach_reactive_props_and_tick(
             glib::ControlFlow::Continue
         });
     }
-
 }

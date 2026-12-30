@@ -8,7 +8,6 @@
 //!     unified compact `tool_rail_cell` grid -> active tool options directly beneath tools.
 //!   - Lower scrollable pane: original `brush_quick_panel` with independent vertical scrolling.
 
-
 pub mod layout;
 pub mod tool_options_brush;
 pub mod tool_options_extra;

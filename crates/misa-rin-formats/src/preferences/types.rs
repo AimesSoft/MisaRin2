@@ -454,4 +454,3 @@ impl EncloseFillPreferences {
         self.antialias = self.antialias.min(9);
     }
 }
-

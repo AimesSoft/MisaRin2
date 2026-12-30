@@ -726,10 +726,7 @@ pub fn composite_layers_argb(width: usize, height: usize, layers: &[CanvasLayerD
         },
     }
 
-    fn build_tree<'a>(
-        layers: &'a [CanvasLayerData],
-        parent_id: Option<&str>,
-    ) -> Vec<TreeNode<'a>> {
+    fn build_tree<'a>(layers: &'a [CanvasLayerData], parent_id: Option<&str>) -> Vec<TreeNode<'a>> {
         let mut nodes = Vec::new();
         for layer in layers {
             if layer.parent_id.as_deref() != parent_id {
@@ -745,11 +742,7 @@ pub fn composite_layers_argb(width: usize, height: usize, layers: &[CanvasLayerD
         nodes
     }
 
-    fn render_node_isolated(
-        node: &TreeNode<'_>,
-        width: usize,
-        height: usize,
-    ) -> Vec<u32> {
+    fn render_node_isolated(node: &TreeNode<'_>, width: usize, height: usize) -> Vec<u32> {
         let pixel_count = width * height;
         match node {
             TreeNode::Leaf(l) => build_layer_argb(l, width, height),
@@ -796,12 +789,7 @@ pub fn composite_layers_argb(width: usize, height: usize, layers: &[CanvasLayerD
         (to_byte(out_a) << 24) | (to_byte(out_r) << 16) | (to_byte(out_g) << 8) | to_byte(out_b)
     }
 
-    fn render_siblings_into(
-        nodes: &[TreeNode<'_>],
-        width: usize,
-        height: usize,
-        dst: &mut [u32],
-    ) {
+    fn render_siblings_into(nodes: &[TreeNode<'_>], width: usize, height: usize, dst: &mut [u32]) {
         let pixel_count = width * height;
         let mut i = 0usize;
         while i < nodes.len() {

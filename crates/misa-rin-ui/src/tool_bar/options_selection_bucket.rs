@@ -1,16 +1,9 @@
 //! Inline tool options and popovers for Wand, Selection, Lasso, SelectionPen, VectorPen, and Bucket tools.
 
 use super::{
-    brush_size_background,
-    brush_size_background_props,
-    brush_size_readout,
-    brush_size_readout_props,
-    lasso_mask_switch,
-    lasso_mask_switch_props,
-    scrub_tick_track,
-    scrub_tick_track_props,
-    selection_pen_pressure_switch,
-    selection_pen_pressure_switch_props,
+    brush_size_background, brush_size_background_props, brush_size_readout,
+    brush_size_readout_props, lasso_mask_switch, lasso_mask_switch_props, scrub_tick_track,
+    scrub_tick_track_props, selection_pen_pressure_switch, selection_pen_pressure_switch_props,
 };
 use crate::state::StudioDraft;
 use bern::prelude::*;
@@ -565,7 +558,10 @@ pub fn vector_pen_options_inline(app: misarin::Client) -> impl View {
 
 /// Bucket texture dropdown trigger matching the brush preset dropdown in the top bar & docked panels.
 #[component]
-pub fn bucket_texture_picker_trigger(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
+pub fn bucket_texture_picker_trigger(
+    app: misarin::Client,
+    #[session] draft: StudioDraft,
+) -> impl View {
     ui! {
         Tooltip(
             content: tr! {
@@ -805,7 +801,10 @@ pub fn bucket_texture_popover(app: misarin::Client) -> impl View {
 
 /// Bucket pattern element-size precision scrub track + exact numeric & preset popover (brush-size style).
 #[component]
-pub fn bucket_pattern_size_control(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
+pub fn bucket_pattern_size_control(
+    app: misarin::Client,
+    #[session] draft: StudioDraft,
+) -> impl View {
     ui! {
         Stack(width: 126, height: 28) {
             if draft.scrub_bucket_pat_size_active {
@@ -890,7 +889,10 @@ pub fn bucket_pattern_size_control(app: misarin::Client, #[session] draft: Studi
 
 /// Bucket pattern element-size exact numeric input and quick presets.
 #[component]
-pub fn bucket_pattern_size_popover(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
+pub fn bucket_pattern_size_popover(
+    app: misarin::Client,
+    #[session] draft: StudioDraft,
+) -> impl View {
     ui! {
         Column(gap: 8, padding: 10, width: 224) {
             NumberInput(
@@ -926,7 +928,10 @@ pub fn bucket_pattern_size_popover(app: misarin::Client, #[session] draft: Studi
 
 /// Bucket pattern density precision scrub track + exact numeric & preset popover (brush-size style).
 #[component]
-pub fn bucket_pattern_density_control(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
+pub fn bucket_pattern_density_control(
+    app: misarin::Client,
+    #[session] draft: StudioDraft,
+) -> impl View {
     ui! {
         Stack(width: 126, height: 28) {
             if draft.scrub_bucket_pat_density_active {
@@ -1011,7 +1016,10 @@ pub fn bucket_pattern_density_control(app: misarin::Client, #[session] draft: St
 
 /// Bucket pattern density exact numeric input and quick presets.
 #[component]
-pub fn bucket_pattern_density_popover(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
+pub fn bucket_pattern_density_popover(
+    app: misarin::Client,
+    #[session] draft: StudioDraft,
+) -> impl View {
     ui! {
         Column(gap: 8, padding: 10, width: 224) {
             NumberInput(

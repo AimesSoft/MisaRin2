@@ -534,4 +534,3 @@ pub(super) fn extract_brush_import_from_files(
         brush_count,
     )
 }
-

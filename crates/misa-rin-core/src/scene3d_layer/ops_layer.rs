@@ -1,8 +1,6 @@
 use std::sync::Arc;
 
-use misa_rin_creative::{
-    Scene3dCamera, Scene3dRenderParams, default_scene3d_camera_presets,
-};
+use misa_rin_creative::{Scene3dCamera, Scene3dRenderParams, default_scene3d_camera_presets};
 
 use crate::plugin_manager::{ANIME_HEAD_MODEL, normalize_plugin_asset_rel, supports_scene3d_model};
 
@@ -792,6 +790,4 @@ impl crate::core_state::CoreState {
         self.status_notice = "已将 3D 图层栅格化为普通像素图层".to_string();
         Ok(())
     }
-
-
 }

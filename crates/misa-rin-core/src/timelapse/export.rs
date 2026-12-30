@@ -20,13 +20,13 @@ use misa_rin_protocol::misarin::{TimelapseDurationPreset, TimelapseExportStage};
 
 use crate::file_io;
 
+#[cfg(not(target_family = "wasm"))]
+use super::compact;
 use super::encoder::PlatformMp4Writer;
 use super::hud::{
     HudTextCache, TimelapseHudFrameState, TimelapseRenderConfig, compose_timelapse_output_frame,
     compute_output_dimensions,
 };
-#[cfg(not(target_family = "wasm"))]
-use super::compact;
 use super::{EXPORT_FPS, KEYFRAME_INTERVAL, TimelapseRuntime};
 
 #[derive(Clone, Debug)]
@@ -56,7 +56,6 @@ pub(super) struct ExportJobShared {
     progress: f64,
     finished: Option<Result<ExportJobDone, String>>,
 }
-
 
 impl TimelapseRuntime {
     #[cfg(not(target_family = "wasm"))]
@@ -338,9 +337,7 @@ impl TimelapseRuntime {
                 return TimelapseExportPoll::default();
             };
             let (stage, cur, total, progress, finished) = {
-                let mut s = shared
-                    .lock()
-                    .unwrap_or_else(|poison| poison.into_inner());
+                let mut s = shared.lock().unwrap_or_else(|poison| poison.into_inner());
                 (
                     s.stage.clone(),
                     s.current_frame as i64,
@@ -457,7 +454,6 @@ impl TimelapseRuntime {
             Ok(normalized_target)
         }
     }
-
 }
 
 /// 纯函数：将双轨录像字节流解码、合成 HUD 并编码为 H.264 MP4，逐帧回调进度与阶段。
@@ -651,7 +647,10 @@ pub fn select_output_frame_schedule(
 
 /// 估算导出视频主体动态时长（秒），与 `select_output_frame_schedule` 保持一致，
 /// 用于实时预览播放节奏与时间码显示。
-pub(super) fn estimated_motion_secs(filtered_frames: usize, preset: &TimelapseDurationPreset) -> f64 {
+pub(super) fn estimated_motion_secs(
+    filtered_frames: usize,
+    preset: &TimelapseDurationPreset,
+) -> f64 {
     if filtered_frames == 0 {
         return 0.0;
     }
@@ -680,7 +679,6 @@ pub(super) fn estimated_motion_secs(filtered_frames: usize, preset: &TimelapseDu
     };
     out_frames as f64 / EXPORT_FPS as f64
 }
-
 
 fn apply_meta_for_frame(
     state: &mut TimelapseHudFrameState,
@@ -727,7 +725,6 @@ fn apply_meta_for_frame(
     }
 }
 
-
 /// 将应用沙盒内编码好的临时 MP4 流式写入最终本地路径（原地截断覆写，不先删除目标文件，
 /// 以兼容 iOS/iPadOS `UIDocumentPicker` 单文件安全作用域与外部 FileProvider 占位项，
 /// 同时避免整文件读入内存导致移动端内存峰值过大）。
@@ -762,4 +759,3 @@ fn copy_file_in_place(src: &Path, dst: &Path) -> Result<(), String> {
         .map_err(|e| format!("刷新导出视频数据失败: {e}"))?;
     Ok(())
 }
-

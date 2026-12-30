@@ -891,4 +891,3 @@ fn find_camera_for_pixel(cameras: &[ViewCamera], x: u32, y: u32) -> Option<&View
         .iter()
         .find(|c| x >= c.ox && x < c.ox + c.width && y >= c.oy && y < c.oy + c.height)
 }
-

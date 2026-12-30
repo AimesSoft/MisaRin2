@@ -192,7 +192,6 @@ fn is_batch_supported_extension(file_name: &str) -> bool {
     )
 }
 
-
 pub(super) fn advance_batch_queue(core: &mut CoreState) -> bool {
     let Some(batch_snapshot) = core.actions.active_batch.clone() else {
         return false;
@@ -390,7 +389,10 @@ pub(super) fn finalize_current_batch_item(core: &mut CoreState, play_res: Result
     }
 }
 
-pub(super) fn save_batch_current_doc(core: &mut CoreState, source_url: Option<&str>) -> Result<(), String> {
+pub(super) fn save_batch_current_doc(
+    core: &mut CoreState,
+    source_url: Option<&str>,
+) -> Result<(), String> {
     let target = source_url
         .map(ToString::to_string)
         .or_else(|| core.active_doc().path.clone());
@@ -530,4 +532,3 @@ fn close_batch_tab_if_needed(
         }
     }
 }
-

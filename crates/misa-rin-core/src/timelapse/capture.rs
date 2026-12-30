@@ -18,12 +18,12 @@ use super::recorder;
 #[cfg(target_family = "wasm")]
 use misa_rin_formats::timelapse::{append_encoded_frame, encode_full_frame_zlib};
 
-use super::{
-    ActiveCaptureBuffer, KEYFRAME_INTERVAL, MID_STROKE_MIN_INTERVAL_MS,
-    MINI_THUMB_SIZE, TimelapseRuntime, compact, resolution_from_protocol,
-};
 #[cfg(target_family = "wasm")]
 use super::MAX_TIMELAPSE_FRAMES;
+use super::{
+    ActiveCaptureBuffer, KEYFRAME_INTERVAL, MID_STROKE_MIN_INTERVAL_MS, MINI_THUMB_SIZE,
+    TimelapseRuntime, compact, resolution_from_protocol,
+};
 
 impl TimelapseRuntime {
     /// 若该文档录制开启，重置笔中距离追踪器（落笔时调用）。
@@ -663,7 +663,6 @@ impl TimelapseRuntime {
             }
         }
     }
-
 }
 
 fn build_layer_snapshot_with_diff(
@@ -1013,4 +1012,3 @@ pub fn make_simple_action_event(
         merge_key: merge_key.into(),
     }
 }
-

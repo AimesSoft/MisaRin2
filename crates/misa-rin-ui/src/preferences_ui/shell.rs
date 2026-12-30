@@ -1,20 +1,11 @@
 //! Preferences modal shell, shared scrub/swatch widgets, compact top nav, and directory sidebar.
 
 use super::{
-    preferences_brush_stylus_tab,
-    preferences_brush_stylus_tab_props,
-    preferences_canvas_tab,
-    preferences_canvas_tab_props,
-    preferences_general_tab,
-    preferences_general_tab_props,
-    preferences_runtime_logs_tab,
-    preferences_runtime_logs_tab_props,
-    preferences_search_results,
-    preferences_search_results_props,
-    preferences_shortcuts_tab,
-    preferences_shortcuts_tab_props,
-    preferences_storage_tab,
-    preferences_storage_tab_props,
+    preferences_brush_stylus_tab, preferences_brush_stylus_tab_props, preferences_canvas_tab,
+    preferences_canvas_tab_props, preferences_general_tab, preferences_general_tab_props,
+    preferences_runtime_logs_tab, preferences_runtime_logs_tab_props, preferences_search_results,
+    preferences_search_results_props, preferences_shortcuts_tab, preferences_shortcuts_tab_props,
+    preferences_storage_tab, preferences_storage_tab_props,
 };
 use crate::state::StudioDraft;
 use bern::prelude::*;

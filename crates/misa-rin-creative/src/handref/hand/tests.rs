@@ -1,7 +1,7 @@
-use glam::Vec3;
-use crate::handref::types::{HAND_ANGLE_COUNT, HandStyle, HandsMode};
 use super::presets::HAND_RADIUS;
 use super::*;
+use crate::handref::types::{HAND_ANGLE_COUNT, HandStyle, HandsMode};
+use glam::Vec3;
 use std::path::Path;
 
 const REFERENCE_GLB: &str = "/Users/dfsteve/.gemini/antigravity/brain/64f33b1f-0dc4-4e2a-a15b-b2339011469b/scratch/handref/public/models/hand-right.glb";

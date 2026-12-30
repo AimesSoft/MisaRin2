@@ -2,13 +2,13 @@ use glam::Vec3;
 #[cfg(not(target_family = "wasm"))]
 use rayon::prelude::*;
 
-use crate::handref::types::{
-    FabricFinish, GrayTexture, HandRefLight, MeshMaterialKind, RenderMesh,
-};
 use super::camera::{CameraBasis, srgb_to_linear};
 use super::{
     BASE_LIGHT_DISTANCE, BELT_FINISH, DEFAULT_SHADOW_EXTENT, DEG_TO_RAD, DRESS_FORM_FINISH,
     SKIN_FINISH,
+};
+use crate::handref::types::{
+    FabricFinish, GrayTexture, HandRefLight, MeshMaterialKind, RenderMesh,
 };
 
 // ───────────────────────────── Studio RoomEnvironment IBL & Lighting ─────────────────────────────

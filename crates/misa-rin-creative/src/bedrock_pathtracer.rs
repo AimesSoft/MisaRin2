@@ -9,7 +9,6 @@
 //! - Albedo Demodulation + 3 轮 A-Trous 联合双边保边降噪（MC 皮肤像素块 100% 刀锋锐利）；
 //! - 可分离高斯 HDR Bloom + ACES Filmic 色调映射 + 渐进式 `ProgressiveBakeSession`（支持毫秒级取消）。
 
-
 mod bvh;
 mod environment;
 mod integrator;
@@ -19,7 +18,9 @@ mod session;
 #[cfg(test)]
 mod tests;
 
-use crate::bedrock_renderer::{BakeRenderOptions, CAMERA_ZOOM_MAX, CAMERA_ZOOM_MIN, RenderViewMode};
+use crate::bedrock_renderer::{
+    BakeRenderOptions, CAMERA_ZOOM_MAX, CAMERA_ZOOM_MIN, RenderViewMode,
+};
 use serde::{Deserialize, Serialize};
 use std::f64::consts::FRAC_PI_2;
 
@@ -333,4 +334,3 @@ impl PathTraceOptions {
         self
     }
 }
-

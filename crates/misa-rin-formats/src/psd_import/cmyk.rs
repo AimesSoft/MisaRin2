@@ -355,4 +355,3 @@ fn render_cmyk_siblings_into(
         }
     }
 }
-

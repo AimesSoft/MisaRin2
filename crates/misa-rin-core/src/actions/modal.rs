@@ -230,7 +230,10 @@ pub(super) fn try_enter_modal_dialog(
     }
 }
 
-pub(super) fn extract_filter_params_from_json(kind: &FilterKind, params: &Value) -> (f64, f64, f64, i64) {
+pub(super) fn extract_filter_params_from_json(
+    kind: &FilterKind,
+    params: &Value,
+) -> (f64, f64, f64, i64) {
     let mut p1 = params.get("p1").and_then(Value::as_f64);
     let mut p2 = params.get("p2").and_then(Value::as_f64);
     let mut p3 = params.get("p3").and_then(Value::as_f64);
@@ -340,4 +343,3 @@ pub(super) fn resolve_canvas_resize_dims(cur_w: i64, cur_h: i64, params: &Value)
     };
     (w.clamp(1, 16000), h.clamp(1, 16000))
 }
-

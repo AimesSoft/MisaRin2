@@ -509,7 +509,7 @@ impl CoreState {
         // Temporary hold shortcuts:
         // - Space -> Hand (except while repositioning a VectorPen anchor during drag)
         // - Alt -> Eyedropper (disabled for VectorPen Convert Point, SelectionPen Add/Erase toggle,
-        //   and 3D layer camera orbit/zoom mode where Alt adjusts camera distance)
+        //   Lasso modifiers, and 3D camera orbit/zoom)
         let vector_pen_dragging = self.active_tool == CanvasTool::VectorPen
             && self.active_doc().vector_pen.drag.is_some();
         let active_is_3d_layer = self
@@ -536,7 +536,15 @@ impl CoreState {
         let alt_reserved_by_tool = matches!(
             self.active_tool,
             CanvasTool::VectorPen | CanvasTool::SelectionPen
-        ) || scene3d_camera_mode
+        ) || (self.active_tool == CanvasTool::Lasso
+            && (modifiers & MOD_SECONDARY) == 0
+            && ((modifiers & MOD_SHIFT) != 0
+                || crate::shortcuts::lasso_modifier_bit(&self.shortcut_profile.lasso.add)
+                    == MOD_ALT
+                || crate::shortcuts::lasso_modifier_bit(&self.shortcut_profile.lasso.subtract)
+                    == MOD_ALT
+                || self.active_doc().selection_preview.is_some()))
+            || scene3d_camera_mode
             || color_range_active;
         let effective_tool = if matches!(kind, POINTER_MOVE | POINTER_UP | POINTER_CANCEL)
             && self

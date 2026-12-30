@@ -737,7 +737,12 @@ pub(crate) fn resolve_preference_target(
     locale: &str,
     shortcut_profile: &ShortcutProfile,
 ) -> Option<ResolvedPreferenceTarget> {
-    if let Some(cmd_id) = item_id.strip_prefix(SHORTCUT_ID_PREFIX) {
+    let shortcut_id = if item_id == "shortcuts.lasso_gestures" {
+        Some("tool_lasso")
+    } else {
+        item_id.strip_prefix(SHORTCUT_ID_PREFIX)
+    };
+    if let Some(cmd_id) = shortcut_id {
         let label = shortcut_profile.label_for(cmd_id, locale)?;
         return Some(ResolvedPreferenceTarget::Shortcut {
             shortcut_id: cmd_id.to_string(),

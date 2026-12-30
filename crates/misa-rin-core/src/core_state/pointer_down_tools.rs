@@ -453,9 +453,24 @@ impl CoreState {
                         return true;
                     }
                 }
-                let additive = !painting
-                    && (self.selection_additive || (hardware_modifiers & MOD_SHIFT) != 0)
-                    && self.active_doc().selection_mask.is_some();
+                let mut subtract = false;
+                let mut additive = false;
+                if !painting {
+                    let bindings = &self.shortcut_profile.lasso;
+                    let add_held = hardware_modifiers
+                        & crate::shortcuts::lasso_modifier_bit(&bindings.add)
+                        != 0;
+                    subtract = hardware_modifiers
+                        & crate::shortcuts::lasso_modifier_bit(&bindings.subtract)
+                        != 0;
+                    // Leave the combined gesture available for intersection.
+                    if (add_held && subtract)
+                        || hardware_modifiers & (MOD_SHIFT | MOD_ALT) == (MOD_SHIFT | MOD_ALT)
+                    {
+                        return true;
+                    }
+                    additive = !subtract && (self.selection_additive || add_held);
+                }
                 let fill = !painting && self.prefs.lasso_mask_enabled;
                 {
                     let doc = self.active_doc_mut();
@@ -491,6 +506,7 @@ impl CoreState {
                     false,
                 );
                 session.selection_additive_drag = additive;
+                session.selection_subtract_drag = subtract;
                 if painting {
                     let mut settings = self.prefs.enclose;
                     if modifiers & MOD_SHIFT != 0 {

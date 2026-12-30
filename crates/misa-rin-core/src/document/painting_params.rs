@@ -279,6 +279,7 @@ pub struct ActiveStrokeSession {
     pub drag_origin: Point2,
     pub rotate_anchor_angle: Option<f64>,
     pub selection_additive_drag: bool,
+    pub selection_subtract_drag: bool,
     pub(crate) enclose_settings: Option<misa_rin_formats::preferences::EncloseFillPreferences>,
     pub(crate) cross_fill: Option<Box<misa_rin_engine::api::bucket_fill::CrossFill>>,
     pub selection_pen_erase: bool,

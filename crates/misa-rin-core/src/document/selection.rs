@@ -514,23 +514,10 @@ impl LiveDocument {
             vec![0u8; w * h]
         };
 
-        let mut min_y = f64::INFINITY;
-        let mut max_y = f64::NEG_INFINITY;
-        for p in points {
-            min_y = min_y.min(p.y);
-            max_y = max_y.max(p.y);
-        }
-        let y0 = (min_y.floor() as i32).clamp(0, h as i32 - 1) as usize;
-        let y1 = (max_y.ceil() as i32).clamp(0, h as i32 - 1) as usize;
         let mut any = false;
-        polygon_spans(points, y0..=y1, |y, a, b| {
-            let x_start = a.floor().max(0.0) as i32;
-            let x_end = b.ceil().min(w as f64 - 1.0) as i32;
-            if x_start <= x_end {
-                let row = y * w;
-                mask[row + x_start as usize..=row + x_end as usize].fill(255);
-                any = true;
-            }
+        Self::selection_polygon_spans(points, w, h, |span| {
+            mask[span].fill(255);
+            any = true;
         });
 
         if any || additive {
@@ -540,6 +527,56 @@ impl LiveDocument {
         }
         self.mark_overlay_changed();
         any
+    }
+
+    pub(crate) fn subtract_selection_polygon(
+        &mut self,
+        points: &[Point2],
+        history_limit: usize,
+    ) -> bool {
+        let Some(before) = self.selection_mask.clone() else {
+            return false;
+        };
+        if points.len() < 3 || self.width == 0 || self.height == 0 {
+            return false;
+        }
+        let mut mask = None;
+        Self::selection_polygon_spans(points, self.width as usize, self.height as usize, |span| {
+            if before[span.clone()].iter().any(|&alpha| alpha != 0) {
+                mask.get_or_insert_with(|| (*before).clone())[span].fill(0);
+            }
+        });
+        let Some(mask) = mask else {
+            return false;
+        };
+        self.push_selection_undo(Some(before), history_limit);
+        self.set_selection_mask_owned(mask.iter().any(|&alpha| alpha != 0).then_some(mask));
+        self.mark_overlay_changed();
+        true
+    }
+
+    fn selection_polygon_spans(
+        points: &[Point2],
+        w: usize,
+        h: usize,
+        mut visit: impl FnMut(std::ops::RangeInclusive<usize>),
+    ) {
+        let mut min_y = f64::INFINITY;
+        let mut max_y = f64::NEG_INFINITY;
+        for p in points {
+            min_y = min_y.min(p.y);
+            max_y = max_y.max(p.y);
+        }
+        let y0 = (min_y.floor() as i32).clamp(0, h as i32 - 1) as usize;
+        let y1 = (max_y.ceil() as i32).clamp(0, h as i32 - 1) as usize;
+        polygon_spans(points, y0..=y1, |y, a, b| {
+            let x_start = a.floor().max(0.0) as i32;
+            let x_end = b.ceil().min(w as f64 - 1.0) as i32;
+            if x_start <= x_end {
+                let row = y * w;
+                visit(row + x_start as usize..=row + x_end as usize);
+            }
+        });
     }
 
     // -------------------------------------------------------------------------

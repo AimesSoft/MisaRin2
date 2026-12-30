@@ -15,8 +15,8 @@ use std::sync::Mutex;
 use misa_rin_core::{
     MisaRinEngine,
     core_state::{
-        DEVICE_MOUSE, DEVICE_STYLUS, GESTURE_PINCH_PAN_ROTATE, MOD_CTRL, MOD_SHIFT, POINTER_DOWN,
-        POINTER_HOVER, POINTER_MOVE, POINTER_UP,
+        DEVICE_MOUSE, DEVICE_STYLUS, GESTURE_PINCH_PAN_ROTATE, MOD_ALT, MOD_CTRL, MOD_SHIFT,
+        POINTER_DOWN, POINTER_HOVER, POINTER_MOVE, POINTER_UP,
     },
     native_bridge::{
         misarin_bridge_gesture_at, misarin_bridge_overlay_json, misarin_bridge_overlay_revision,
@@ -24,8 +24,8 @@ use misa_rin_core::{
     },
 };
 use misa_rin_protocol::misarin::{
-    CanvasCommands, CanvasTool, Engine, PerspectiveMode, SelectionShape, ShapeOrigin, ShapeVariant,
-    SprayMode, StrokeSliderRange, WorkspaceCommands,
+    CanvasCommands, CanvasTool, Engine, LassoModifier, PerspectiveMode, SelectionShape,
+    ShapeOrigin, ShapeVariant, SprayMode, StrokeSliderRange, WorkspaceCommands,
 };
 
 static TEST_BRIDGE_LOCK: Mutex<()> = Mutex::new(());
@@ -2111,4 +2111,96 @@ fn test_lasso_freehand_selection_marching_ants_and_mask_toggle() {
     drop(reloaded);
 
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn lasso_subtract_latches_modifier_and_short_jitter_deselects() {
+    let _guard = TEST_BRIDGE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = temp_dir("lasso_subtract");
+    let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+    engine.bind_native_bridge();
+    engine
+        .new_canvas_with_options("Lasso".into(), 128, 128, 0xFFFF_FFFFu32 as i64)
+        .unwrap();
+    engine.select_tool(CanvasTool::Lasso).unwrap();
+    engine.set_view_zoom(0.25).unwrap();
+    assert_eq!(
+        engine.state().preferences.lasso_add_modifier,
+        LassoModifier::Shift
+    );
+    assert_eq!(
+        engine.state().preferences.lasso_subtract_modifier,
+        LassoModifier::Alt
+    );
+
+    let mut time = 100.0;
+    let mut drag = |points: &[(f64, f64)], press_mods, later_mods, step_ms| {
+        for (i, &(x, y)) in points.iter().enumerate() {
+            let (kind, mods) = match i {
+                0 => (POINTER_DOWN, press_mods),
+                i if i + 1 == points.len() => (POINTER_UP, later_mods),
+                _ => (POINTER_MOVE, later_mods),
+            };
+            time += step_ms;
+            misarin_bridge_pointer_event(kind, x, y, 1.0, 0.0, 0.0, DEVICE_MOUSE, mods, time);
+        }
+    };
+    let selection = [
+        (16.0, 16.0),
+        (64.0, 16.0),
+        (64.0, 64.0),
+        (16.0, 64.0),
+        (16.0, 16.0),
+    ];
+    let cut = [
+        (40.0, 8.0),
+        (80.0, 8.0),
+        (80.0, 72.0),
+        (40.0, 72.0),
+        (40.0, 8.0),
+    ];
+    let miss = [(80.0, 80.0), (112.0, 80.0), (112.0, 112.0), (80.0, 80.0)];
+    let jitter = [(96.0, 96.0), (99.0, 96.0), (96.0, 99.0), (96.0, 96.0)];
+    drag(&selection, 0, 0, 8.0);
+    engine.wake();
+    let width = engine.state().selection.bounds_w;
+    let undo = engine.state().undo_count;
+    assert!(width > 0);
+    drag(&cut, MOD_ALT | MOD_SHIFT, MOD_ALT | MOD_SHIFT, 8.0);
+    drag(&miss, MOD_ALT, MOD_ALT, 8.0);
+    drag(&jitter, MOD_ALT, 0, 8.0);
+    engine.wake();
+    assert_eq!(engine.state().selection.bounds_w, width);
+    assert_eq!(engine.state().undo_count, undo);
+
+    drag(&cut, MOD_ALT, 0, 8.0);
+    engine.wake();
+    assert!(engine.state().selection.bounds_w < width);
+    assert!(engine.state().selection.has_selection);
+    assert_eq!(engine.state().undo_count, undo + 1);
+    engine.undo().unwrap();
+    assert_eq!(engine.state().selection.bounds_w, width);
+
+    drag(&jitter, 0, 0, 8.0);
+    engine.wake();
+    assert!(!engine.state().selection.has_selection);
+    drag(&jitter, 0, 0, 110.0);
+    engine.wake();
+    assert!(engine.state().selection.has_selection);
+
+    engine
+        .set_lasso_subtract_modifier(LassoModifier::Shift)
+        .unwrap();
+    assert_eq!(
+        engine.state().preferences.lasso_add_modifier,
+        LassoModifier::Alt
+    );
+    drop(engine);
+    let engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+    assert_eq!(
+        engine.state().preferences.lasso_subtract_modifier,
+        LassoModifier::Shift
+    );
+    drop(engine);
+    let _ = fs::remove_dir_all(dir);
 }

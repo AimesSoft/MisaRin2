@@ -1,6 +1,8 @@
 use crate::core_state::{CoreState, MOD_ALT, MOD_APPLE_HOST, MOD_CTRL, MOD_META, MOD_SHIFT};
 use bern::{CommandError, storage::Store};
-use misa_rin_protocol::misarin::{BrushDragBinding, ShortcutEntry, ShortcutKeys, ShortcutPreset};
+use misa_rin_protocol::misarin::{
+    BrushDragBinding, LassoModifier, ShortcutEntry, ShortcutGesture, ShortcutKeys, ShortcutPreset,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -9,6 +11,118 @@ struct Binding {
     id: &'static str,
     keys: &'static str,
     labels: [&'static str; 5],
+}
+
+const FIXED_COMMANDS: &[Binding] = &[
+    Binding {
+        id: "mb_undo",
+        keys: "cmd+z",
+        labels: ["撤销", "還原", "Undo", "取り消し", "실행 취소"],
+    },
+    Binding {
+        id: "mb_redo",
+        keys: "cmd+shift+z",
+        labels: ["重做", "重做", "Redo", "やり直し", "다시 실행"],
+    },
+    Binding {
+        id: "mb_reset_view",
+        keys: "cmd+0",
+        labels: [
+            "复位视图",
+            "重設檢視",
+            "Reset View",
+            "表示をリセット",
+            "보기 초기화",
+        ],
+    },
+    Binding {
+        id: "canvas_pan",
+        keys: "Space + drag",
+        labels: [
+            "临时平移画布",
+            "暫時平移畫布",
+            "Temporary Canvas Pan",
+            "一時的にキャンバスを移動",
+            "캔버스 임시 이동",
+        ],
+    },
+    Binding {
+        id: "temporary_eyedropper",
+        keys: "Alt / Option",
+        labels: [
+            "临时吸管（视当前工具而定）",
+            "暫時滴管（視工具而定）",
+            "Temporary Eyedropper (tool dependent)",
+            "一時スポイト（ツールによる）",
+            "임시 스포이드(도구에 따라 다름)",
+        ],
+    },
+    Binding {
+        id: "color_range",
+        keys: "",
+        labels: [
+            "色彩范围",
+            "色彩範圍",
+            "Color Range",
+            "色域指定",
+            "색상 범위",
+        ],
+    },
+    Binding {
+        id: "delete_pixels",
+        keys: "Delete",
+        labels: [
+            "清除选区内像素（无选区时清除图层）",
+            "清除選區內像素（無選區時清除圖層）",
+            "Clear Pixels (Layer When No Selection)",
+            "ピクセルを消去（選択なしではレイヤー）",
+            "픽셀 지우기(선택 영역이 없으면 레이어)",
+        ],
+    },
+];
+
+struct Gesture {
+    tools: &'static [&'static str],
+    id: &'static str,
+    keys: &'static str,
+    labels: [&'static str; 5],
+}
+
+macro_rules! gestures {
+    ($( [$($tool:ident),+] $id:ident, $keys:literal, $labels:expr; )*) => {
+        const GESTURES: &[Gesture] = &[$(Gesture {
+            tools: &[$(stringify!($tool)),+], id: stringify!($id), keys: $keys, labels: $labels,
+        },)*];
+    };
+}
+
+gestures! {
+    [tool_lasso] lasso_add, "", ["加选（拖动时按住）", "加選（拖曳時按住）", "Add to Selection (hold while dragging)", "選択範囲に追加（ドラッグ中に押す）", "선택 영역에 추가(드래그 중 누르기)"];
+    [tool_lasso] lasso_subtract, "", ["减选（拖动时按住）", "減選（拖曳時按住）", "Subtract from Selection (hold while dragging)", "選択範囲から除外（ドラッグ中に押す）", "선택 영역에서 빼기(드래그 중 누르기)"];
+    [tool_selection, tool_magic_wand] add_selection, "Shift", ["加选", "加選", "Add to Selection", "選択範囲に追加", "선택 영역에 추가"];
+    [tool_selection_pen] reverse_selection_pen, "Alt / Option", ["临时切换加选／擦除", "暫時切換加選／擦除", "Temporarily Toggle Add / Erase", "追加と消去を一時切替", "추가 / 지우기 임시 전환"];
+    [tool_pen, tool_eraser] draw_line, "Shift + click", ["从上一笔终点画直线", "從上一筆終點畫直線", "Draw Straight Line from Last Endpoint", "前の終点から直線を描く", "이전 끝점에서 직선 그리기"];
+    [tool_shape] constrain_shape, "Shift", ["约束形状", "限制形狀", "Constrain Shape", "形状を制約", "도형 제약"];
+    [tool_enclose_fill] toggle_enclose, "Shift", ["临时切换围住／穿线", "暫時切換圍住／穿線", "Temporarily Toggle Enclose / Cross", "囲いと交差を一時切替", "둘러싸기 / 교차 임시 전환"];
+    [tool_curve_pen] disconnect_curve, "Primary+click", ["断开当前曲线锚点", "斷開目前曲線锚點", "Disconnect Curve Anchor", "曲線アンカーを切断", "곡선 앵커 연결 끊기"];
+    [tool_vector_pen] adjust_anchor, "Primary+drag", ["调整锚点", "調整錨點", "Adjust Anchor", "アンカーを調整", "앵커 조정"];
+    [tool_vector_pen] convert_handle, "Alt / Option", ["转换锚点／断开手柄", "轉換錨點／斷開控制柄", "Convert Anchor / Break Handles", "アンカー変換・ハンドル分離", "앵커 변환 / 핸들 분리"];
+    [tool_vector_pen] path_selection, "Primary+Enter", ["路径转选区", "路徑轉選區", "Convert Path to Selection", "パスを選択範囲に変換", "패스를 선택 영역으로 변환"];
+    [tool_vector_pen] path_add_selection, "Primary+Shift+Enter", ["路径加到选区", "路徑加到選區", "Add Path to Selection", "パスを選択範囲に追加", "패스를 선택 영역에 추가"];
+    [tool_vector_pen] delete_anchor, "Delete", ["删除锚点", "刪除錨點", "Delete Anchor", "アンカーを削除", "앵커 삭제"];
+    [tool_vector_pen] clear_path, "Esc", ["清除路径", "清除路徑", "Clear Path", "パスを消去", "패스 지우기"];
+    [tool_vector_pen, mb_free_transform, color_range] confirm, "Enter", ["确认", "確認", "Confirm", "確定", "확인"];
+    [tool_curve_pen, mb_free_transform, color_range] cancel, "Esc", ["取消", "取消", "Cancel", "キャンセル", "취소"];
+    [color_range] add_sample, "Shift", ["加样", "加樣", "Add Sample", "サンプルを追加", "샘플 추가"];
+    [color_range] subtract_sample, "Alt / Option", ["减样", "減樣", "Subtract Sample", "サンプルを除外", "샘플 빼기"];
+    [tool_text] submit_text, "Primary+Enter", ["提交文本", "提交文字", "Commit Text", "テキストを確定", "텍스트 적용"];
+    [tool_text] cancel_text, "Esc", ["取消文本编辑", "取消文字編輯", "Cancel Text Editing", "テキスト編集をキャンセル", "텍스트 편집 취소"];
+    [tool_text] text_bold, "Primary+B", ["粗体", "粗體", "Bold", "太字", "굵게"];
+    [tool_text] text_italic, "Primary+I", ["斜体", "斜體", "Italic", "斜体", "기울임꼴"];
+    [tool_text] text_underline, "Primary+U", ["下划线", "底線", "Underline", "下線", "밑줄"];
+    [tool_text] text_size, "Primary+Shift+, / .", ["调整字号", "調整字級", "Adjust Font Size", "文字サイズを調整", "글자 크기 조정"];
+    [tool_text] text_spacing, "Primary+Alt+← / →", ["调整字距", "調整字距", "Adjust Letter Spacing", "字間を調整", "자간 조정"];
+    [tool_text] text_line_height, "Primary+Alt+↑ / ↓", ["调整行高", "調整行高", "Adjust Line Height", "行間を調整", "줄 높이 조정"];
 }
 
 macro_rules! bindings {
@@ -93,6 +207,7 @@ const RESERVED_SHORTCUTS: &[&str] = &[
     "return",
     "tab",
     "cmd+return",
+    "cmd+shift+return",
     "cmd+z",
     "cmd+shift+z",
     "cmd+y",
@@ -181,6 +296,39 @@ enum StoredDragBinding {
     Disabled,
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "LassoModifier", rename_all = "snake_case")]
+enum StoredLassoModifier {
+    Shift,
+    Alt,
+    Ctrl,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct LassoBindings {
+    #[serde(with = "StoredLassoModifier")]
+    pub add: LassoModifier,
+    #[serde(with = "StoredLassoModifier")]
+    pub subtract: LassoModifier,
+}
+
+impl Default for LassoBindings {
+    fn default() -> Self {
+        Self {
+            add: LassoModifier::Shift,
+            subtract: LassoModifier::Alt,
+        }
+    }
+}
+
+pub(crate) fn lasso_modifier_bit(modifier: &LassoModifier) -> u32 {
+    match modifier {
+        LassoModifier::Shift => MOD_SHIFT,
+        LassoModifier::Alt => MOD_ALT,
+        LassoModifier::Ctrl => MOD_CTRL,
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ShortcutProfile {
@@ -189,6 +337,8 @@ pub(crate) struct ShortcutProfile {
     overrides: BTreeMap<String, String>,
     #[serde(with = "StoredDragBinding")]
     pub(crate) drag: BrushDragBinding,
+    #[serde(default)]
+    pub(crate) lasso: LassoBindings,
 }
 
 impl Default for ShortcutProfile {
@@ -197,6 +347,7 @@ impl Default for ShortcutProfile {
             preset: StoredShortcutPreset::Photoshop,
             overrides: BTreeMap::new(),
             drag: BrushDragBinding::PrimaryAlt,
+            lasso: LassoBindings::default(),
         }
     }
 }
@@ -245,34 +396,82 @@ impl ShortcutProfile {
         }
     }
 
-    pub(crate) fn entries(&self, locale: &str, query: &str) -> Vec<ShortcutEntry> {
-        let query = query.trim().to_lowercase();
-        let lang = label_index(locale);
+    fn listed_commands() -> impl Iterator<Item = (&'static Binding, bool)> {
         COMMANDS
             .iter()
-            .filter_map(|command| {
-                let default_keys = self.default_keys_for(command.id, command.keys);
-                let keys = self.keys_for(command.id, command.keys);
-                let label = command.labels[lang];
-                (label.to_lowercase().contains(&query) || keys.contains(&query)).then(|| {
-                    ShortcutEntry {
-                        id: command.id.into(),
-                        label: label.into(),
-                        keys: keys.into(),
-                        default_keys: default_keys.into(),
-                        modified: keys != default_keys,
-                    }
-                })
+            .map(|command| (command, true))
+            .chain(FIXED_COMMANDS.iter().map(|command| (command, false)))
+    }
+
+    fn entry(&self, command: &Binding, editable: bool, lang: usize) -> ShortcutEntry {
+        let default_keys = self.default_keys_for(command.id, command.keys);
+        let keys = self.keys_for(command.id, command.keys);
+        let primary = if cfg!(target_vendor = "apple") {
+            "Cmd"
+        } else {
+            "Ctrl"
+        };
+        let gestures: Vec<_> = GESTURES
+            .iter()
+            .filter(|gesture| gesture.tools.contains(&command.id))
+            .map(|gesture| {
+                let modifier = match gesture.id {
+                    "lasso_add" => Some(&self.lasso.add),
+                    "lasso_subtract" => Some(&self.lasso.subtract),
+                    _ => None,
+                };
+                let keys = match modifier {
+                    Some(LassoModifier::Shift) => "Shift".into(),
+                    Some(LassoModifier::Alt) => "Alt / Option".into(),
+                    Some(LassoModifier::Ctrl) => "Ctrl".into(),
+                    None => gesture.keys.replace("Primary", primary),
+                };
+                ShortcutGesture {
+                    id: gesture.id.into(),
+                    label: gesture.labels[lang].into(),
+                    keys,
+                }
             })
+            .collect();
+        ShortcutEntry {
+            id: command.id.into(),
+            label: command.labels[lang].into(),
+            keys: if editable {
+                keys.into()
+            } else {
+                keys.replace("cmd", primary)
+            },
+            default_keys: default_keys.into(),
+            modified: editable && keys != default_keys,
+            editable,
+            has_gestures: !gestures.is_empty(),
+            gestures,
+        }
+    }
+
+    pub(crate) fn entries(&self, locale: &str, query: &str) -> Vec<ShortcutEntry> {
+        let query = query.trim().to_lowercase();
+        if query.is_empty() {
+            let lang = label_index(locale);
+            return Self::listed_commands()
+                .map(|(command, editable)| self.entry(command, editable, lang))
+                .collect();
+        }
+        let tokens = query
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        self.search_multilocale(locale, &query, &tokens)
+            .into_iter()
+            .map(|(_, entry)| entry)
             .collect()
     }
 
     pub(crate) fn label_for(&self, id: &str, locale: &str) -> Option<&'static str> {
         let lang = label_index(locale);
-        COMMANDS
-            .iter()
-            .find(|cmd| cmd.id == id)
-            .map(|cmd| cmd.labels[lang])
+        Self::listed_commands()
+            .find(|(command, _)| command.id == id)
+            .map(|(command, _)| command.labels[lang])
     }
 
     pub(crate) fn search_multilocale(
@@ -282,17 +481,23 @@ impl ShortcutProfile {
         tokens: &[String],
     ) -> Vec<(i32, ShortcutEntry)> {
         let lang = label_index(locale);
-        let mut results: Vec<(i32, usize, ShortcutEntry)> = COMMANDS
-            .iter()
+        let mut results: Vec<(i32, usize, ShortcutEntry)> = Self::listed_commands()
             .enumerate()
-            .filter_map(|(idx, command)| {
-                let default_keys = self.default_keys_for(command.id, command.keys);
-                let keys = self.keys_for(command.id, command.keys);
-                let keys_lower = keys.to_lowercase();
-                let default_keys_lower = default_keys.to_lowercase();
+            .filter_map(|(idx, (command, editable))| {
+                let entry = self.entry(command, editable, lang);
+                let keys_lower = entry.keys.to_lowercase();
+                let default_keys_lower = entry.default_keys.to_lowercase();
                 let local_label = command.labels[lang];
                 let local_lower = local_label.to_lowercase();
                 let all_labels_lower = command.labels.join(" ").to_lowercase();
+                let gesture_labels = GESTURES
+                    .iter()
+                    .filter(|gesture| gesture.tools.contains(&command.id))
+                    .flat_map(|gesture| gesture.labels)
+                    .chain(entry.gestures.iter().map(|gesture| gesture.keys.as_str()))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+                    .to_lowercase();
 
                 let mut score = 0i32;
                 for token in tokens {
@@ -307,6 +512,8 @@ impl ShortcutProfile {
                             || default_keys_lower.contains(token.as_str()))
                     {
                         score += 24;
+                    } else if gesture_labels.contains(token.as_str()) {
+                        score += 20;
                     } else {
                         return None;
                     }
@@ -320,17 +527,7 @@ impl ShortcutProfile {
                     score += 25;
                 }
 
-                Some((
-                    score,
-                    idx,
-                    ShortcutEntry {
-                        id: command.id.into(),
-                        label: local_label.into(),
-                        keys: keys.into(),
-                        default_keys: default_keys.into(),
-                        modified: keys != default_keys,
-                    },
-                ))
+                Some((score, idx, entry))
             })
             .collect();
 
@@ -411,8 +608,7 @@ impl CoreState {
     pub(crate) fn reset_shortcuts(&mut self) -> Result<(), CommandError> {
         let profile = ShortcutProfile {
             preset: self.shortcut_profile.preset,
-            overrides: BTreeMap::new(),
-            drag: BrushDragBinding::PrimaryAlt,
+            ..ShortcutProfile::default()
         };
         self.save_shortcut_profile(profile)
     }
@@ -512,14 +708,29 @@ mod tests {
     ];
 
     #[test]
+    fn gesture_search_returns_editable_parent_and_fixed_commands_remain_read_only() {
+        let profile = ShortcutProfile::default();
+        let entries = profile.entries("zh-Hans", "套索 减选");
+        assert_eq!(entries.len(), 1);
+        let lasso = &entries[0];
+        assert_eq!(lasso.id, "tool_lasso");
+        assert_eq!(lasso.keys, "l");
+        assert!(lasso.editable && lasso.has_gestures);
+        assert_eq!(lasso.gestures[1].keys, "Alt / Option");
+        let undo = profile.entries("en", "undo");
+        assert_eq!(undo[0].id, "mb_undo");
+        assert!(!undo[0].editable);
+        assert!(RESERVED_SHORTCUTS.contains(&"cmd+shift+return"));
+    }
+
+    #[test]
     fn all_four_shortcut_presets_are_valid_conflict_free_and_respect_reserved_keys() {
         assert_eq!(COMMANDS.len(), 60, "expected 60 shortcut commands");
 
         for preset in ALL_PRESETS {
             let profile = ShortcutProfile {
                 preset,
-                overrides: BTreeMap::new(),
-                drag: BrushDragBinding::PrimaryAlt,
+                ..ShortcutProfile::default()
             };
 
             let resolved: Vec<(&'static str, &'static str)> = COMMANDS
@@ -574,8 +785,7 @@ mod tests {
     fn preset_entries_and_modified_flag_follow_active_preset_defaults() {
         let mut profile = ShortcutProfile {
             preset: StoredShortcutPreset::Sai2,
-            overrides: BTreeMap::new(),
-            drag: BrushDragBinding::PrimaryAlt,
+            ..ShortcutProfile::default()
         };
         let entries = profile.entries("en", "");
         let mirror = entries.iter().find(|e| e.id == "mirror").unwrap();

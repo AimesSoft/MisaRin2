@@ -121,6 +121,8 @@ pub trait WorkspaceCommands {
     #[idempotent]
     fn set_shortcut_preset(&mut self, preset: ShortcutPreset) -> Result<(), CommandError>;
     fn set_brush_drag(&mut self, gesture: BrushDragBinding) -> Result<(), CommandError>;
+    fn set_lasso_add_modifier(&mut self, modifier: LassoModifier) -> Result<(), CommandError>;
+    fn set_lasso_subtract_modifier(&mut self, modifier: LassoModifier) -> Result<(), CommandError>;
     fn step_pen_size(&mut self, delta: f64) -> Result<(), CommandError>;
     /// Cycle pen stroke slider range (Compact -> Medium -> Full -> Huge).
     fn cycle_pen_slider_range(&mut self) -> Result<(), CommandError>;

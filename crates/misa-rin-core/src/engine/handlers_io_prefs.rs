@@ -563,6 +563,10 @@ impl MisaRinEngine {
                 locale,
                 &core.shortcut_profile,
             ) {
+                if core.active_dialog != DialogKind::Preferences {
+                    core.capture_preferences_snapshot_if_none();
+                    core.active_dialog = DialogKind::Preferences;
+                }
                 core.preferences_search_query.clear();
                 core.pref_highlight_seq = core.pref_highlight_seq.saturating_add(1);
                 match target {

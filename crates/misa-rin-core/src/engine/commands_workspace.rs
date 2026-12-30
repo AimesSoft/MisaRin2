@@ -204,6 +204,20 @@ impl misarin::WorkspaceCommands for MisaRinEngine {
         self.cmd_set_brush_drag(gesture)
     }
 
+    fn set_lasso_add_modifier(
+        &mut self,
+        modifier: misa_rin_protocol::misarin::LassoModifier,
+    ) -> Result<(), CommandError> {
+        self.cmd_set_lasso_add_modifier(modifier)
+    }
+
+    fn set_lasso_subtract_modifier(
+        &mut self,
+        modifier: misa_rin_protocol::misarin::LassoModifier,
+    ) -> Result<(), CommandError> {
+        self.cmd_set_lasso_subtract_modifier(modifier)
+    }
+
     fn step_pen_size(&mut self, delta: f64) -> Result<(), CommandError> {
         self.cmd_step_pen_size(delta)
     }

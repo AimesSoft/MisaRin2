@@ -165,6 +165,7 @@ impl CoreState {
             drag_origin: start_pt,
             rotate_anchor_angle: None,
             selection_additive_drag: false,
+            selection_subtract_drag: false,
             enclose_settings: None,
             cross_fill: None,
             selection_pen_erase: false,

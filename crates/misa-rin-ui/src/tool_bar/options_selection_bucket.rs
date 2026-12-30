@@ -213,11 +213,11 @@ pub fn lasso_options_inline(app: misarin::Client) -> impl View {
                         "ko" => "선택 영역 추가",
                     },
                     detail: tr! {
-                        "zh-Hans" => "开启后无需按住 Shift 也可多次圈选，并自动合并到现有选区。",
-                        "zh-Hant" => "開啟後無需按住 Shift 也可多次圈選，並自動合併到現有選區。",
-                        "en" => "Add new freehand selections to the existing selection automatically without holding Shift.",
-                        "ja" => "Shift キーを押さずに複数回の投げ縄選択を既存範囲へ追加・結合します。",
-                        "ko" => "Shift 키를 누르지 않고도 새 올가미 선택 영역을 기존 선택에 계속 합칩니다.",
+                        "zh-Hans" => "无需按住加选快捷键，自动把新圈选的范围合并到现有选区。",
+                        "zh-Hant" => "無需按住加選快速鍵，自動把新圈選的範圍合併到現有選區。",
+                        "en" => "Add new freehand selections without holding the add modifier.",
+                        "ja" => "修飾キーを押さずに投げ縄選択を既存範囲へ追加します。",
+                        "ko" => "보조 키를 누르지 않고 기존 선택에 새 영역을 추가합니다.",
                     },
                 ) {
                     Switch(
@@ -253,8 +253,21 @@ pub fn lasso_options_inline(app: misarin::Client) -> impl View {
                         variant: sharp_btn,
                     ) => app.deselect()
                 }
+                lasso_shortcut_button(app: app)
             }
         }
+    }
+}
+
+#[component]
+pub fn lasso_shortcut_button(app: misarin::Client) -> impl View {
+    ui! {
+        Button(
+            id: lasso_shortcuts,
+            label: tr! { "zh-Hans" => "套索快捷键", "zh-Hant" => "套索快速鍵", "en" => "Lasso Shortcuts", "ja" => "投げ縄ショートカット", "ko" => "올가미 단축키" },
+            height: 26,
+            variant: sharp_btn,
+        ) => app.reveal_preference_item("shortcuts.lasso_gestures")
     }
 }
 

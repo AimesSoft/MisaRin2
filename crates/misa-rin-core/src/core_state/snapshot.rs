@@ -1220,6 +1220,8 @@ impl CoreState {
                     shortcut_conflict: self.shortcut_conflict.clone(),
                     shortcut_query: self.shortcut_query.clone(),
                     brush_drag: self.shortcut_profile.drag.clone(),
+                    lasso_add_modifier: self.shortcut_profile.lasso.add.clone(),
+                    lasso_subtract_modifier: self.shortcut_profile.lasso.subtract.clone(),
                     brush_drag_primary_label: if cfg!(target_vendor = "apple") {
                         "⌘ + ⌥".to_string()
                     } else {

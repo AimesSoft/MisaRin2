@@ -317,6 +317,22 @@ impl CanvasState {
                 let _ = cr.stroke();
             }
 
+            for &[x0, y0, x1, y1, width, alpha] in &ov.crop {
+                let (a, b) = self.canvas_to_view(x0, y0, vw, vh);
+                let (c, d) = self.canvas_to_view(x1, y1, vw, vh);
+                let v = if alpha < 0.0 { 0.0 } else { 1.0 };
+                cr.set_source_rgba(v, v, v, alpha.abs());
+                if width == 0.0 {
+                    cr.rectangle(a, b, c - a, d - b);
+                    let _ = cr.fill();
+                } else {
+                    cr.set_line_width(width);
+                    cr.move_to(a, b);
+                    cr.line_to(c, d);
+                    let _ = cr.stroke();
+                }
+            }
+
             // 3f. Free transform quad & handles
             if let Some(corners) = ov.free_transform_corners {
                 let pts: Vec<(f64, f64)> = corners

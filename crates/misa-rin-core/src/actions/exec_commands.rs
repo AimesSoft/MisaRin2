@@ -613,6 +613,16 @@ pub fn execute_action_command(
                 Err(e) => CommandExecOutcome::Failed(e),
             }
         }
+        "misarin.crop_canvas" => {
+            let Ok(spec) = serde_json::from_value(params["frame"].clone()) else {
+                return CommandExecOutcome::Failed("裁剪范围无效".into());
+            };
+            core.cancel_incompatible_canvas_previews();
+            match core.commit_crop_spec(spec, params["delete_pixels"].as_bool().unwrap_or(false)) {
+                Ok(_) => CommandExecOutcome::Completed,
+                Err(e) => CommandExecOutcome::Failed(e),
+            }
+        }
         "misarin.resize_canvas" => {
             let (cur_w, cur_h) = (
                 core.active_doc().width as i64,
@@ -835,6 +845,11 @@ pub fn execute_action_command(
                 .and_then(Value::as_str)
                 .and_then(parse_canvas_tool)
                 .unwrap_or(CanvasTool::Pen);
+            if tool == CanvasTool::Crop {
+                core.begin_crop();
+                return CommandExecOutcome::Completed;
+            }
+            core.cancel_crop();
             if tool != CanvasTool::Eraser {
                 core.previous_non_eraser_tool = tool.clone();
             }

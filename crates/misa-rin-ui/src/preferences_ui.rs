@@ -11,6 +11,7 @@ pub mod tab_general;
 pub mod tab_runtime_logs;
 pub mod tab_shortcuts;
 pub mod tab_storage;
+pub mod tab_toolbar;
 
 pub use search_results::*;
 pub use shell::*;
@@ -20,3 +21,4 @@ pub use tab_general::*;
 pub use tab_runtime_logs::*;
 pub use tab_shortcuts::*;
 pub use tab_storage::*;
+pub use tab_toolbar::*;

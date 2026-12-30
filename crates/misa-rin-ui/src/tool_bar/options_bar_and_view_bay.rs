@@ -2,7 +2,8 @@
 
 use super::{
     bucket_options_inline, bucket_options_inline_props, bucket_texture_picker_trigger,
-    bucket_texture_picker_trigger_props, eraser_options_inline, eraser_options_inline_props,
+    bucket_texture_picker_trigger_props, crop_actions, crop_actions_props, crop_options_inline,
+    crop_options_inline_props, eraser_options_inline, eraser_options_inline_props,
     grab_size_control, grab_size_control_props, lasso_options_inline, lasso_options_inline_props,
     liquify_options_inline, liquify_options_inline_props, pen_options_inline,
     pen_options_inline_props, rotate_options_inline, rotate_options_inline_props,
@@ -193,6 +194,9 @@ pub fn tool_options_bar_inner(
                             CanvasTool::SelectionPen => {
                                 selection_pen_options_inline(app: app)
                             }
+                            CanvasTool::Crop => {
+                                crop_options_inline(app: app)
+                            }
                             CanvasTool::LayerAdjust => {
                                 Row(gap: 8, align: center) {
                                     Tooltip(
@@ -319,7 +323,9 @@ pub fn tool_options_bar_inner(
                 Divider
 
                 // Right zone: 1px hard-bordered View Inspection Bay
-                if compact_bay {
+                if app.crop.active {
+                    crop_actions(app: app)
+                } else if compact_bay {
                     view_inspection_bay_compact(app: app)
                 } else {
                     view_inspection_bay(app: app)

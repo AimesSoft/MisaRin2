@@ -17,7 +17,7 @@ use crate::tool_bar::{
     tool_rail_cell_props,
 };
 use bern::prelude::*;
-use misa_rin_protocol::misarin::{self, CanvasTool};
+use misa_rin_protocol::misarin;
 
 /// SAI2 leftmost column 1: existing `navigator_section` directly above `layers_panel_docked`.
 #[component]
@@ -573,29 +573,9 @@ pub fn sai2_tool_grid(app: misarin::Client) -> impl View {
     ui! {
         Column(gap: 0, padding_x: 8, padding_y: 4) {
             Flow(gap: 2) {
-                tool_rail_cell(app: app, tool: CanvasTool::Selection)
-                tool_rail_cell(app: app, tool: CanvasTool::Lasso)
-                tool_rail_cell(app: app, tool: CanvasTool::MagicWand)
-                tool_rail_cell(app: app, tool: CanvasTool::SelectionPen)
-                tool_rail_cell(app: app, tool: CanvasTool::LayerAdjust)
-                tool_rail_cell(app: app, tool: CanvasTool::Pen)
-                tool_rail_cell(app: app, tool: CanvasTool::PerspectivePen)
-                tool_rail_cell(app: app, tool: CanvasTool::Spray)
-                tool_rail_cell(app: app, tool: CanvasTool::Scatter)
-                tool_rail_cell(app: app, tool: CanvasTool::Smudge)
-                tool_rail_cell(app: app, tool: CanvasTool::Grab)
-                tool_rail_cell(app: app, tool: CanvasTool::Liquify)
-                tool_rail_cell(app: app, tool: CanvasTool::Eraser)
-                tool_rail_cell(app: app, tool: CanvasTool::IntersectEraser)
-                tool_rail_cell(app: app, tool: CanvasTool::Bucket)
-                tool_rail_cell(app: app, tool: CanvasTool::EncloseFill)
-                tool_rail_cell(app: app, tool: CanvasTool::Eyedropper)
-                tool_rail_cell(app: app, tool: CanvasTool::CurvePen)
-                tool_rail_cell(app: app, tool: CanvasTool::VectorPen)
-                tool_rail_cell(app: app, tool: CanvasTool::Shape)
-                tool_rail_cell(app: app, tool: CanvasTool::Text)
-                tool_rail_cell(app: app, tool: CanvasTool::Hand)
-                tool_rail_cell(app: app, tool: CanvasTool::Rotate)
+                ForEach(items: app.toolbar.visible_items, key: id) |item| {
+                    tool_rail_cell(app: app, tool: item.tool)
+                }
             }
         }
     }

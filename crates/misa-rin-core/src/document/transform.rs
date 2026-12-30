@@ -5,6 +5,8 @@
 use super::*;
 use misa_rin_creative::Affine2D;
 
+mod crop;
+pub(crate) use crop::CropSpec;
 mod edits;
 mod ink;
 mod raster;

@@ -100,6 +100,7 @@ mod selection_brush;
 mod selection_display;
 mod transform;
 use selection_brush::{BrushSurface, SelectionBrush};
+pub(crate) use transform::CropSpec;
 pub use transform::{LiveTransformBackup, TransformSource};
 
 mod compositor;

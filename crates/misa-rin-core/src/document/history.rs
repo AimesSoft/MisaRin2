@@ -107,6 +107,8 @@ pub enum HistoryEntry {
 
 #[derive(Clone)]
 pub struct HistorySnapshot {
+    /// The active path follows the change of coordinates on a document crop only.
+    pub(super) crop_path: Option<Box<VectorPenState>>,
     pub width: u32,
     pub height: u32,
     pub layers: Vec<LayerHistoryData>,
@@ -189,6 +191,7 @@ impl LiveDocument {
     pub fn capture_snapshot(&self) -> HistorySnapshot {
         HistorySnapshot {
             width: self.width,
+            crop_path: None,
             height: self.height,
             layers: self
                 .layers
@@ -782,6 +785,9 @@ impl LiveDocument {
         self.normalize_layer_hierarchy();
         self.normalize_layer_selection();
         self.selection_mask = snap.selection_mask;
+        if let Some(path) = snap.crop_path {
+            self.vector_pen = *path;
+        }
         self.perspective = sanitize_perspective_guide(&snap.perspective);
         self.history_revision = snap.revision;
         self.invalidate_selection_cache();
@@ -875,7 +881,10 @@ impl LiveDocument {
         let limit = history_limit.clamp(5, 200);
         let redo_entry = match prev {
             HistoryEntry::Full(snap) => {
-                let current = self.capture_snapshot();
+                let mut current = self.capture_snapshot();
+                if snap.crop_path.is_some() {
+                    current.crop_path = Some(Box::new(self.vector_pen.clone()));
+                }
                 self.restore_snapshot(snap);
                 HistoryEntry::Full(current)
             }
@@ -944,7 +953,10 @@ impl LiveDocument {
         let limit = history_limit.clamp(5, 200);
         let undo_entry = match next {
             HistoryEntry::Full(snap) => {
-                let current = self.capture_snapshot();
+                let mut current = self.capture_snapshot();
+                if snap.crop_path.is_some() {
+                    current.crop_path = Some(Box::new(self.vector_pen.clone()));
+                }
                 self.restore_snapshot(snap);
                 HistoryEntry::Full(current)
             }

@@ -86,6 +86,22 @@ pub trait WorkspaceCommands {
     /// Apply an optional features preset (`minimal`, `standard`, `all`).
     #[idempotent]
     fn apply_optional_features_preset(&mut self, preset: String) -> Result<(), CommandError>;
+    /// Show or hide a tool in the customizable left toolbar.
+    #[idempotent]
+    fn set_toolbar_tool_visible(
+        &mut self,
+        tool_id: String,
+        visible: bool,
+    ) -> Result<(), CommandError>;
+    /// Reorder a tool in the customizable left toolbar from `from_index` to `to_index`.
+    #[idempotent]
+    fn reorder_toolbar_tool(&mut self, from_index: i64, to_index: i64) -> Result<(), CommandError>;
+    /// Apply a left toolbar visibility preset (`minimal`, `standard`, `all`).
+    #[idempotent]
+    fn apply_toolbar_preset(&mut self, preset: String) -> Result<(), CommandError>;
+    /// Restore default left toolbar ordering and make all tools visible.
+    #[idempotent]
+    fn reset_toolbar_config(&mut self) -> Result<(), CommandError>;
     /// Toggle the performance & stroke latency HUD overlay.
     #[idempotent]
     fn set_perf_overlay(&mut self, enabled: bool) -> Result<(), CommandError>;

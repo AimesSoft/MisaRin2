@@ -69,6 +69,11 @@ impl CoreState {
         focal_dx: f64,
         focal_dy: f64,
     ) -> bool {
+        let rotation_rad = if self.crop.is_some() {
+            0.
+        } else {
+            rotation_rad
+        };
         let changed = match kind {
             GESTURE_PINCH_PAN_ROTATE => {
                 let doc = self.active_doc_mut();
@@ -111,11 +116,12 @@ impl CoreState {
             GESTURE_TWO_FINGER_TAP_UNDO => self.perform_undo(),
             GESTURE_THREE_FINGER_TAP_REDO => self.perform_redo(),
             GESTURE_TWO_FINGER_FLICK_RESET => {
+                let crop_rotation = self.crop_view_rotation();
                 let doc = self.active_doc_mut();
                 doc.view_zoom = 1.0;
                 doc.view_pan_x = 0.0;
                 doc.view_pan_y = 0.0;
-                doc.view_rotation_deg = 0.0;
+                doc.view_rotation_deg = crop_rotation;
                 doc.view_user_adjusted = true;
                 self.status_notice = "视图已复位".to_string();
                 true
@@ -682,7 +688,9 @@ impl CoreState {
 
         let active_tool_str = Self::active_tool_id(&self.active_tool);
         let (cursor_center, cursor_diameter, resizing) = self.static_brush_cursor();
-        let cursor_kind_str = if resizing {
+        let cursor_kind_str = if let Some(cursor) = self.crop_cursor() {
+            cursor
+        } else if resizing {
             "brush"
         } else if doc.color_range.is_some()
             && !matches!(self.active_tool, CanvasTool::Hand | CanvasTool::Rotate)
@@ -800,6 +808,8 @@ impl CoreState {
                 "lines": sym_lines,
             },
             "perspective_pen_preview": perspective_pen_preview,
+            "crop": self.crop_overlay(),
+            "crop_extension": self.crop_extension(),
             "free_transform": free_transform,
             "curve_points": curve_points,
             "curve_pen": curve_pen,

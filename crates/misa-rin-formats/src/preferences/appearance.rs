@@ -95,8 +95,97 @@ pub enum TouchActionBarMode {
     Off,
 }
 
+/// 默认左侧工具栏工具顺序（按 5 个逻辑分组排列，共 24 项）。
+pub const DEFAULT_TOOLBAR_TOOL_ORDER: &[&str] = &[
+    // 组 1：选区与移动
+    "selection",
+    "lasso",
+    "magic_wand",
+    "selection_pen",
+    "layer_adjust",
+    "crop",
+    // 组 2：绘制与变形擦除
+    "pen",
+    "perspective_pen",
+    "spray",
+    "scatter",
+    "smudge",
+    "grab",
+    "liquify",
+    "eraser",
+    "intersect_eraser",
+    // 组 3：填色与取色
+    "bucket",
+    "enclose_fill",
+    "eyedropper",
+    // 组 4：矢量形状文本
+    "curve_pen",
+    "vector_pen",
+    "shape",
+    "text",
+    // 组 5：画布导航
+    "hand",
+    "rotate",
+];
+
+/// 工具预设：「精简」（10 项高频基础工具）。
+pub const TOOLBAR_PRESET_MINIMAL_VISIBLE: &[&str] = &[
+    "selection",
+    "lasso",
+    "layer_adjust",
+    "pen",
+    "smudge",
+    "eraser",
+    "bucket",
+    "eyedropper",
+    "hand",
+    "rotate",
+];
+
+/// 工具预设：「常规」（18 项日常插画工具）。
+pub const TOOLBAR_PRESET_STANDARD_VISIBLE: &[&str] = &[
+    "selection",
+    "lasso",
+    "magic_wand",
+    "layer_adjust",
+    "crop",
+    "pen",
+    "spray",
+    "scatter",
+    "smudge",
+    "liquify",
+    "eraser",
+    "bucket",
+    "enclose_fill",
+    "eyedropper",
+    "shape",
+    "text",
+    "hand",
+    "rotate",
+];
+
+/// 返回默认分组索引（0..=4），用于默认顺序下自动在分组边界插入分割线。
+pub fn default_toolbar_tool_group(id: &str) -> u8 {
+    match id {
+        "selection" | "lasso" | "magic_wand" | "selection_pen" | "layer_adjust" | "crop" => 0,
+        "pen" | "perspective_pen" | "spray" | "scatter" | "smudge" | "grab" | "liquify"
+        | "eraser" | "intersect_eraser" => 1,
+        "bucket" | "enclose_fill" | "eyedropper" => 2,
+        "curve_pen" | "vector_pen" | "shape" | "text" => 3,
+        _ => 4,
+    }
+}
+
+/// 返回默认左侧工具栏工具顺序列表。
+pub fn default_toolbar_tool_order() -> Vec<String> {
+    DEFAULT_TOOLBAR_TOOL_ORDER
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect()
+}
+
 /// 独立持久化的外观与扩展精细调优配置（伴生 JSON `appearance_tuning.json`）。
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AppearanceTuning {
     #[serde(default)]
     pub dark_tone: DarkThemeTone,
@@ -143,6 +232,12 @@ pub struct AppearanceTuning {
     /// 触屏画布左上角悬浮快捷操作条显示策略（默认自动跟随触屏设备）。
     #[serde(default)]
     pub touch_action_bar_mode: TouchActionBarMode,
+    /// 左侧工具栏工具显示顺序（按稳定工具 ID 排列；为空或缺失项自动补全默认顺序）。
+    #[serde(default = "default_toolbar_tool_order")]
+    pub toolbar_tool_order: Vec<String>,
+    /// 左侧工具栏隐藏的工具 ID 列表（默认为空，即全部显示；至少保留 1 个可见工具）。
+    #[serde(default)]
+    pub toolbar_hidden_tools: Vec<String>,
 }
 
 fn default_true() -> bool {
@@ -196,6 +291,8 @@ impl Default for AppearanceTuning {
             exit_confirm_mode: ExitConfirmMode::AllCanvases,
             show_tooltips: true,
             touch_action_bar_mode: TouchActionBarMode::Auto,
+            toolbar_tool_order: default_toolbar_tool_order(),
+            toolbar_hidden_tools: Vec::new(),
         }
     }
 }
@@ -243,13 +340,155 @@ impl AppearanceTuning {
         }
     }
 
-    /// 规范化字段（夹紧 `0.0..=1.0`、保留 2 位小数、对齐最近档位）。
+    /// 规范化字段（夹紧 `0.0..=1.0`、保留 2 位小数、对齐最近档位、补齐并校验工具栏配置）。
     pub fn sanitize(&mut self) {
         self.dark_brightness = normalize_dark_brightness(self.dark_brightness);
         self.dark_tone = DarkThemeTone::nearest_for_brightness(self.dark_brightness);
         if self.timelapse_default_resolution > 2 {
             self.timelapse_default_resolution = default_timelapse_resolution();
         }
+        self.sanitize_toolbar();
+    }
+
+    /// 规范化左侧工具栏顺序与隐藏列表：去重、过滤未知 ID、补齐缺失工具，并保底至少保留 1 个可见工具。
+    pub fn sanitize_toolbar(&mut self) {
+        let mut normalized_order = Vec::with_capacity(DEFAULT_TOOLBAR_TOOL_ORDER.len());
+        for id in &self.toolbar_tool_order {
+            if DEFAULT_TOOLBAR_TOOL_ORDER.contains(&id.as_str())
+                && !normalized_order.iter().any(|existing| existing == id)
+            {
+                normalized_order.push(id.clone());
+            }
+        }
+        // Insert the new tool next to Move in pre-crop workspaces.
+        if !normalized_order.iter().any(|id| id == "crop")
+            && let Some(index) = normalized_order.iter().position(|id| id == "layer_adjust")
+        {
+            normalized_order.insert(index + 1, "crop".into());
+        }
+        for &default_id in DEFAULT_TOOLBAR_TOOL_ORDER {
+            if !normalized_order
+                .iter()
+                .any(|existing| existing == default_id)
+            {
+                normalized_order.push(default_id.to_string());
+            }
+        }
+        self.toolbar_tool_order = normalized_order;
+
+        let mut normalized_hidden = Vec::new();
+        for id in &self.toolbar_hidden_tools {
+            if DEFAULT_TOOLBAR_TOOL_ORDER.contains(&id.as_str())
+                && !normalized_hidden.iter().any(|existing| existing == id)
+            {
+                normalized_hidden.push(id.clone());
+            }
+        }
+        // 至少保留 1 个可见工具。
+        if normalized_hidden.len() >= self.toolbar_tool_order.len() {
+            if let Some(first_tool) = self.toolbar_tool_order.first() {
+                normalized_hidden.retain(|id| id != first_tool);
+            }
+        }
+        self.toolbar_hidden_tools = normalized_hidden;
+    }
+
+    /// 判断当前工具栏顺序是否与默认顺序完全一致。
+    pub fn is_default_toolbar_order(&self) -> bool {
+        self.toolbar_tool_order.len() == DEFAULT_TOOLBAR_TOOL_ORDER.len()
+            && self
+                .toolbar_tool_order
+                .iter()
+                .zip(DEFAULT_TOOLBAR_TOOL_ORDER.iter())
+                .all(|(a, b)| a == b)
+    }
+
+    /// 返回当前可见集合对应的预设名称：`"minimal"` / `"standard"` / `"all"` / `"custom"`。
+    pub fn active_toolbar_preset(&self) -> &'static str {
+        if self.toolbar_hidden_tools.is_empty() {
+            return "all";
+        }
+        let matches_visible_set = |visible_set: &[&str]| {
+            let expected_hidden_count = DEFAULT_TOOLBAR_TOOL_ORDER.len() - visible_set.len();
+            self.toolbar_hidden_tools.len() == expected_hidden_count
+                && self
+                    .toolbar_hidden_tools
+                    .iter()
+                    .all(|id| !visible_set.contains(&id.as_str()))
+        };
+        if matches_visible_set(TOOLBAR_PRESET_MINIMAL_VISIBLE) {
+            "minimal"
+        } else if matches_visible_set(TOOLBAR_PRESET_STANDARD_VISIBLE) {
+            "standard"
+        } else {
+            "custom"
+        }
+    }
+
+    /// 设置单个工具在左侧工具栏中的显隐；若尝试隐藏最后一个可见工具则保持不变并返回 `false`。
+    pub fn set_toolbar_tool_visible(&mut self, tool_id: &str, visible: bool) -> bool {
+        self.sanitize_toolbar();
+        if !DEFAULT_TOOLBAR_TOOL_ORDER.contains(&tool_id) {
+            return false;
+        }
+        if visible {
+            let before = self.toolbar_hidden_tools.len();
+            self.toolbar_hidden_tools.retain(|id| id != tool_id);
+            before != self.toolbar_hidden_tools.len()
+        } else {
+            if self.toolbar_hidden_tools.iter().any(|id| id == tool_id) {
+                return false;
+            }
+            let visible_count = self
+                .toolbar_tool_order
+                .len()
+                .saturating_sub(self.toolbar_hidden_tools.len());
+            if visible_count <= 1 {
+                return false;
+            }
+            self.toolbar_hidden_tools.push(tool_id.to_string());
+            true
+        }
+    }
+
+    /// 将工具从 `from_index` 移动到 `to_index`（均为规范化后的 0-based 序号）。
+    pub fn reorder_toolbar_tool(&mut self, from_index: usize, to_index: usize) -> bool {
+        self.sanitize_toolbar();
+        let len = self.toolbar_tool_order.len();
+        if from_index >= len || to_index >= len || from_index == to_index {
+            return false;
+        }
+        let item = self.toolbar_tool_order.remove(from_index);
+        self.toolbar_tool_order.insert(to_index, item);
+        true
+    }
+
+    /// 应用快选预设（`"minimal"` / `"standard"` / `"all"`），仅更新显隐列表、保留用户自定义顺序。
+    pub fn apply_toolbar_preset(&mut self, preset: &str) -> bool {
+        self.sanitize_toolbar();
+        let visible_set: Option<&[&str]> = match preset {
+            "minimal" => Some(TOOLBAR_PRESET_MINIMAL_VISIBLE),
+            "standard" => Some(TOOLBAR_PRESET_STANDARD_VISIBLE),
+            "all" => None,
+            _ => return false,
+        };
+        match visible_set {
+            None => self.toolbar_hidden_tools.clear(),
+            Some(visible) => {
+                self.toolbar_hidden_tools = DEFAULT_TOOLBAR_TOOL_ORDER
+                    .iter()
+                    .filter(|id| !visible.contains(id))
+                    .map(|id| (*id).to_string())
+                    .collect();
+            }
+        }
+        true
+    }
+
+    /// 恢复默认工具栏顺序与全部显示。
+    pub fn reset_toolbar_config(&mut self) {
+        self.toolbar_tool_order = default_toolbar_tool_order();
+        self.toolbar_hidden_tools.clear();
     }
 
     /// 从指定路径读取伴生 JSON；缺失、不可读或内容损坏时安全返回方案 B 默认值。
@@ -272,7 +511,7 @@ impl AppearanceTuning {
 
     /// 保存伴生 JSON 到指定路径（自动创建父目录）。
     pub fn save_to_path(&self, path: impl AsRef<Path>) -> Result<()> {
-        let mut normalized = *self;
+        let mut normalized = self.clone();
         normalized.sanitize();
         let path = path.as_ref();
         if let Some(parent) = path.parent() {

@@ -202,6 +202,44 @@ mod appearance_tuning_tests {
     }
 
     #[test]
+    fn toolbar_config_sanitizes_legacy_duplicates_and_keeps_one_visible() {
+        let mut legacy: AppearanceTuning = serde_json::from_str("{}").unwrap();
+        legacy.sanitize();
+        assert_eq!(
+            legacy.toolbar_tool_order.len(),
+            DEFAULT_TOOLBAR_TOOL_ORDER.len()
+        );
+        assert!(legacy.toolbar_hidden_tools.is_empty());
+        assert!(legacy.is_default_toolbar_order());
+        assert_eq!(legacy.active_toolbar_preset(), "all");
+
+        // Duplicates, unknown IDs, missing tools, and hiding every tool are all sanitized safely.
+        let mut dirty = AppearanceTuning::default();
+        dirty.toolbar_tool_order = vec![
+            "pen".into(),
+            "unknown_tool".into(),
+            "pen".into(),
+            "eraser".into(),
+        ];
+        dirty.toolbar_hidden_tools = DEFAULT_TOOLBAR_TOOL_ORDER
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect();
+        dirty.sanitize();
+        assert_eq!(
+            dirty.toolbar_tool_order.len(),
+            DEFAULT_TOOLBAR_TOOL_ORDER.len()
+        );
+        assert_eq!(dirty.toolbar_tool_order[0], "pen");
+        assert_eq!(dirty.toolbar_tool_order[1], "eraser");
+        assert_eq!(
+            dirty.toolbar_hidden_tools.len(),
+            DEFAULT_TOOLBAR_TOOL_ORDER.len() - 1
+        );
+        assert!(!dirty.toolbar_hidden_tools.contains(&"pen".to_string()));
+    }
+
+    #[test]
     fn pen_stroke_width_and_ratio_byte_roundtrip_exact_without_float_tail() {
         // Specifically guard against 12.0 -> 12.000068945223807 regression.
         assert_eq!(

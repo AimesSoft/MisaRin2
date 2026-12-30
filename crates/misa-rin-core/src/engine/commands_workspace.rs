@@ -133,6 +133,26 @@ impl misarin::WorkspaceCommands for MisaRinEngine {
         self.cmd_apply_optional_features_preset(preset)
     }
 
+    fn set_toolbar_tool_visible(
+        &mut self,
+        tool_id: String,
+        visible: bool,
+    ) -> Result<(), CommandError> {
+        self.cmd_set_toolbar_tool_visible(tool_id, visible)
+    }
+
+    fn reorder_toolbar_tool(&mut self, from_index: i64, to_index: i64) -> Result<(), CommandError> {
+        self.cmd_reorder_toolbar_tool(from_index, to_index)
+    }
+
+    fn apply_toolbar_preset(&mut self, preset: String) -> Result<(), CommandError> {
+        self.cmd_apply_toolbar_preset(preset)
+    }
+
+    fn reset_toolbar_config(&mut self) -> Result<(), CommandError> {
+        self.cmd_reset_toolbar_config()
+    }
+
     fn set_perf_overlay(&mut self, enabled: bool) -> Result<(), CommandError> {
         self.cmd_set_perf_overlay(enabled)
     }

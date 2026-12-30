@@ -461,6 +461,7 @@ pub(super) struct OverlayData {
     pub(super) symmetry_axis: Option<(f64, f64)>,
     pub(super) symmetry_lines: Vec<(f64, f64, f64, f64)>,
     pub(super) perspective_pen_preview: Option<PerspectivePenPreviewData>,
+    pub(super) crop: Vec<[f64; 6]>,
     pub(super) free_transform_corners: Option<[(f64, f64); 4]>,
     pub(super) free_transform_handles: Vec<(f64, f64, bool)>,
     pub(super) curve_points: Vec<(f64, f64)>,
@@ -999,6 +1000,26 @@ impl OverlayData {
             symmetry_axis,
             symmetry_lines,
             perspective_pen_preview,
+            crop: root
+                .get("crop")
+                .and_then(JsonVal::as_arr)
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|row| {
+                    let a = row.as_arr()?;
+                    if a.len() != 6 {
+                        return None;
+                    }
+                    Some([
+                        a[0].as_f64()?,
+                        a[1].as_f64()?,
+                        a[2].as_f64()?,
+                        a[3].as_f64()?,
+                        a[4].as_f64()?,
+                        a[5].as_f64()?,
+                    ])
+                })
+                .collect(),
             free_transform_corners,
             free_transform_handles,
             curve_points,

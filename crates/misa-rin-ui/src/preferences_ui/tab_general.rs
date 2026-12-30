@@ -808,7 +808,6 @@ pub fn pref_seg_optional_features(app: misarin::Client) -> impl View {
                 if !app.features.streamline
                     && !app.features.virtual_pressure
                     && !app.features.palette_area
-                    && !app.features.favorite_brushes_area
                     && !app.features.plugins
                 {
                     Button(
@@ -830,7 +829,6 @@ pub fn pref_seg_optional_features(app: misarin::Client) -> impl View {
                 if app.features.streamline
                     && !app.features.virtual_pressure
                     && app.features.palette_area
-                    && app.features.favorite_brushes_area
                     && !app.features.plugins
                 {
                     Button(
@@ -852,7 +850,6 @@ pub fn pref_seg_optional_features(app: misarin::Client) -> impl View {
                 if app.features.streamline
                     && app.features.virtual_pressure
                     && app.features.palette_area
-                    && app.features.favorite_brushes_area
                     && app.features.plugins
                 {
                     Button(
@@ -912,18 +909,6 @@ pub fn pref_ctrl_feat_palette_area(app: misarin::Client) -> impl View {
 }
 
 #[component]
-pub fn pref_ctrl_feat_favorite_brushes(app: misarin::Client) -> impl View {
-    ui! {
-        Switch(
-            id: pref_feat_favorite_brushes,
-            label: tr! { "zh-Hans" => "常用笔刷区域", "zh-Hant" => "常用筆刷區域", "en" => "Favorite Brushes", "ja" => "常用ブラシ領域", "ko" => "자주 쓰는 브러시 영역" },
-            label_hidden: true,
-            checked: app.features.favorite_brushes_area,
-        ) => app.set_optional_feature("favorite_brushes_area", app.features.favorite_brushes_area)
-    }
-}
-
-#[component]
 pub fn pref_ctrl_feat_plugins(app: misarin::Client) -> impl View {
     ui! {
         Switch(
@@ -966,14 +951,6 @@ pub fn pref_optional_feature_switches(app: misarin::Client, compact: bool) -> im
                 Divider
                 Row(gap: 10, padding_y: 8, align: center) {
                     Text(
-                        content: tr! { "zh-Hans" => "常用笔刷区域", "zh-Hant" => "常用筆刷區域", "en" => "Favorite Brushes", "ja" => "常用ブラシ領域", "ko" => "자주 쓰는 브러시 영역" },
-                    )
-                    Spacer
-                    pref_ctrl_feat_favorite_brushes(app: app)
-                }
-                Divider
-                Row(gap: 10, padding_y: 8, align: center) {
-                    Text(
                         content: tr! { "zh-Hans" => "插件功能", "zh-Hant" => "外掛功能", "en" => "Plugins", "ja" => "プラグイン機能", "ko" => "플러그인 기능" },
                     )
                     Spacer
@@ -1010,17 +987,6 @@ pub fn pref_optional_feature_switches(app: misarin::Client, compact: bool) -> im
                         )
                     }
                     pref_ctrl_feat_palette_area(app: app)
-                    Spacer
-                }
-                Divider
-                Row(gap: 16, padding_y: 8, align: center) {
-                    Stack(width: 156, align: leading) {
-                        Text(
-                            content: tr! { "zh-Hans" => "常用笔刷区域", "zh-Hant" => "常用筆刷區域", "en" => "Favorite Brushes", "ja" => "常用ブラシ領域", "ko" => "자주 쓰는 브러시 영역" },
-                            lines: 1,
-                        )
-                    }
-                    pref_ctrl_feat_favorite_brushes(app: app)
                     Spacer
                 }
                 Divider

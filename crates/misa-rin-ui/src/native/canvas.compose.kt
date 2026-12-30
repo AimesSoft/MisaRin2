@@ -719,6 +719,7 @@ private data class OverlayState(
     val symmetryHasAxis: Boolean = false,
     val symmetryLines: List<SymmetryLineData> = emptyList(),
     val perspectivePenPreview: PerspectivePenPreviewData? = null,
+    val crop: List<DoubleArray> = emptyList(),
     val freeTransformCorners: List<Pair<Double, Double>> = emptyList(),
     val freeTransformHandles: List<Triple<Double, Double, Boolean>> = emptyList(),
     val curvePoints: List<Pair<Double, Double>> = emptyList(),
@@ -1159,6 +1160,14 @@ private class CanvasSurfaceHolder {
 
         val ftCorners = mutableListOf<Pair<Double, Double>>()
         val ftHandles = mutableListOf<Triple<Double, Double, Boolean>>()
+        val crop = mutableListOf<DoubleArray>()
+        json.optJSONArray("crop")?.let { rows ->
+            for (i in 0 until rows.length()) {
+                val item = rows.optJSONArray(i) ?: continue
+                if (item.length() == 6) crop.add(DoubleArray(6) { item.optDouble(it) })
+            }
+        }
+
         val ft = json.optJSONObject("free_transform")
         if (ft != null && ft.optBoolean("active", false)) {
             ftCorners.addAll(parsePt2List(ft.optJSONArray("corners")))
@@ -1357,6 +1366,7 @@ private class CanvasSurfaceHolder {
             symmetryHasAxis = symHasAxis,
             symmetryLines = symLines,
             perspectivePenPreview = perspectivePenPreview,
+            crop = crop,
             freeTransformCorners = ftCorners,
             freeTransformHandles = ftHandles,
             curvePoints = cPts,
@@ -3638,6 +3648,18 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
                 drawCircle(color = lineColor, radius = 6.5f, center = a, style = Stroke(width = 2.2f))
                 drawCircle(color = lineColor, radius = 5.5f, center = s)
                 drawCircle(color = Color.White, radius = 5.5f, center = s, style = Stroke(width = 1.8f))
+            }
+
+            for (item in ov.crop) {
+                val a = holder.canvasToView(item[0], item[1], size, rulerPx)
+                val b = holder.canvasToView(item[2], item[3], size, rulerPx)
+                val color = (if (item[5] < 0.0) Color.Black else Color.White)
+                    .copy(alpha = abs(item[5]).toFloat())
+                if (item[4] == 0.0) {
+                    drawRect(color, topLeft = a, size = Size(b.x - a.x, b.y - a.y))
+                } else {
+                    drawLine(color, a, b, strokeWidth = item[4].toFloat())
+                }
             }
 
             // 6. Free transform quad & handles

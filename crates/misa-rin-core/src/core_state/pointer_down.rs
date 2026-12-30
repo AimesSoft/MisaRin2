@@ -202,6 +202,7 @@ impl CoreState {
         }
 
         match tool {
+            CanvasTool::Crop => false, // Routed by crop_pointer before painting.
             CanvasTool::Hand
             | CanvasTool::Rotate
             | CanvasTool::Eyedropper

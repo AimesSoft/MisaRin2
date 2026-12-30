@@ -167,6 +167,7 @@ pub(crate) fn close_floating_card_window(card_id: &str) {
 }
 
 mod brush_resize;
+mod crop;
 mod handref;
 mod streamline;
 pub(crate) use streamline::LiveStreamline;
@@ -362,6 +363,7 @@ pub struct CoreState {
     pub(crate) shortcut_offer: Option<(String, String)>,
     pub(crate) shortcut_conflict: String,
     pub(crate) shortcut_query: String,
+    pub(crate) crop: Option<crop::CropSession>,
     pub active_tool: CanvasTool,
     pub previous_tool: CanvasTool,
     pub previous_non_eraser_tool: CanvasTool,

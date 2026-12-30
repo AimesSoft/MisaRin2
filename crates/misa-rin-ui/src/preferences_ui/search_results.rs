@@ -21,6 +21,7 @@ use super::{
     pref_row_simulate_pressure, pref_row_simulate_pressure_props, pref_row_stylus_diagnostics,
     pref_row_stylus_diagnostics_props, pref_row_system_dynamic_color,
     pref_row_system_dynamic_color_props, pref_row_theme_mode, pref_row_theme_mode_props,
+    pref_row_toolbar_customize_entry, pref_row_toolbar_customize_entry_props,
     pref_row_touch_action_bar, pref_row_touch_action_bar_props, pref_row_touch_drawing,
     pref_row_touch_drawing_props, pref_shortcut_conflict_banner,
     pref_shortcut_conflict_banner_props, pref_shortcuts_table, pref_shortcuts_table_props,
@@ -168,6 +169,7 @@ pub fn preferences_search_results(
                             PreferenceItemId::StylusDiagnostics => { pref_row_stylus_diagnostics(app: app, compact: compact) }
                             PreferenceItemId::RenderDiagnostics => { pref_row_render_diagnostics(app: app, compact: compact) }
                             PreferenceItemId::RuntimeLogs => { pref_row_runtime_logs_entry(app: app, compact: compact) }
+                            PreferenceItemId::ToolbarCustomize => { pref_row_toolbar_customize_entry(app: app, compact: compact) }
                             PreferenceItemId::None => {}
                             PreferenceItemId::ShortcutCommand => {}
                         }

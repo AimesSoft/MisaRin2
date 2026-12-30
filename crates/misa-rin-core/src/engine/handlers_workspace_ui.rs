@@ -826,21 +826,18 @@ impl MisaRinEngine {
                     core.appearance_tuning.feature_streamline = false;
                     core.appearance_tuning.feature_virtual_pressure = false;
                     core.appearance_tuning.feature_palette_area = false;
-                    core.appearance_tuning.feature_favorite_brushes_area = false;
                     core.appearance_tuning.feature_plugins = false;
                 }
                 "standard" => {
                     core.appearance_tuning.feature_streamline = true;
                     core.appearance_tuning.feature_virtual_pressure = false;
                     core.appearance_tuning.feature_palette_area = true;
-                    core.appearance_tuning.feature_favorite_brushes_area = true;
                     core.appearance_tuning.feature_plugins = false;
                 }
                 "all" => {
                     core.appearance_tuning.feature_streamline = true;
                     core.appearance_tuning.feature_virtual_pressure = true;
                     core.appearance_tuning.feature_palette_area = true;
-                    core.appearance_tuning.feature_favorite_brushes_area = true;
                     core.appearance_tuning.feature_plugins = true;
                 }
                 _ => {
@@ -858,6 +855,64 @@ impl MisaRinEngine {
             }
             core.save_preferences_best_effort();
             core.flush_preferences_sync();
+            Ok(())
+        })
+    }
+
+    pub(super) fn cmd_set_toolbar_tool_visible(
+        &mut self,
+        tool_id: String,
+        visible: bool,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            if !misa_rin_formats::preferences::DEFAULT_TOOLBAR_TOOL_ORDER
+                .contains(&tool_id.as_str())
+            {
+                return Err(CommandError::new("unknown_toolbar_tool", tool_id));
+            }
+            if core
+                .appearance_tuning
+                .set_toolbar_tool_visible(&tool_id, visible)
+            {
+                core.save_preferences_best_effort();
+            }
+            Ok(())
+        })
+    }
+
+    pub(super) fn cmd_reorder_toolbar_tool(
+        &mut self,
+        from_index: i64,
+        to_index: i64,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            if from_index < 0 || to_index < 0 {
+                return Ok(());
+            }
+            if core
+                .appearance_tuning
+                .reorder_toolbar_tool(from_index as usize, to_index as usize)
+            {
+                core.save_preferences_best_effort();
+            }
+            Ok(())
+        })
+    }
+
+    pub(super) fn cmd_apply_toolbar_preset(&mut self, preset: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            if !core.appearance_tuning.apply_toolbar_preset(&preset) {
+                return Err(CommandError::new("unknown_toolbar_preset", preset));
+            }
+            core.save_preferences_best_effort();
+            Ok(())
+        })
+    }
+
+    pub(super) fn cmd_reset_toolbar_config(&mut self) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.appearance_tuning.reset_toolbar_config();
+            core.save_preferences_best_effort();
             Ok(())
         })
     }

@@ -226,432 +226,57 @@ pub fn onboarding_shortcut_name(app: misarin::Client, secondary_emphasis: bool) 
     }
 }
 
-/// Exact `X / 5` enabled optional features counter covering all 32 boolean states.
+/// Exact `X / 4` enabled optional features counter.
 #[component]
 pub fn onboarding_feature_count_text(app: misarin::Client, compact: bool) -> impl View {
     ui! {
-        if app.features.streamline
-            && app.features.virtual_pressure
-            && app.features.palette_area
-            && app.features.favorite_brushes_area
-            && app.features.plugins
-        {
-            if compact {
-                Text(
-                    content: tr! {
-                        "zh-Hans" => "5 / 5 启用",
-                        "zh-Hant" => "5 / 5 啟用",
-                        "en" => "5 / 5 enabled",
-                        "ja" => "5 / 5 有効",
-                        "ko" => "5 / 5 사용"
-                    },
-                    style: callout,
-                    emphasis: secondary,
-                    lines: 1,
-                )
-            } else {
-                Text(
-                    content: tr! {
-                        "zh-Hans" => "已启用 5 / 5 模块",
-                        "zh-Hant" => "已啟用 5 / 5 模組",
-                        "en" => "5 / 5 modules enabled",
-                        "ja" => "5 / 5 モジュール有効",
-                        "ko" => "5 / 5 모듈 사용 중"
-                    },
-                    style: caption,
-                    emphasis: secondary,
-                    lines: 1,
-                )
-            }
-        } else if !app.features.streamline
-            && !app.features.virtual_pressure
-            && !app.features.palette_area
-            && !app.features.favorite_brushes_area
-            && !app.features.plugins
-        {
-            if compact {
-                Text(
-                    content: tr! {
-                        "zh-Hans" => "0 / 5 启用",
-                        "zh-Hant" => "0 / 5 啟用",
-                        "en" => "0 / 5 enabled",
-                        "ja" => "0 / 5 有効",
-                        "ko" => "0 / 5 사용"
-                    },
-                    style: callout,
-                    emphasis: secondary,
-                    lines: 1,
-                )
-            } else {
-                Text(
-                    content: tr! {
-                        "zh-Hans" => "已启用 0 / 5 模块",
-                        "zh-Hant" => "已啟用 0 / 5 模組",
-                        "en" => "0 / 5 modules enabled",
-                        "ja" => "0 / 5 モジュール有効",
-                        "ko" => "0 / 5 모듈 사용 중"
-                    },
-                    style: caption,
-                    emphasis: secondary,
-                    lines: 1,
-                )
-            }
-        } else if (!app.features.streamline
-            && app.features.virtual_pressure
-            && app.features.palette_area
-            && app.features.favorite_brushes_area
-            && app.features.plugins)
-            || (app.features.streamline
-                && !app.features.virtual_pressure
-                && app.features.palette_area
-                && app.features.favorite_brushes_area
-                && app.features.plugins)
-            || (app.features.streamline
-                && app.features.virtual_pressure
-                && !app.features.palette_area
-                && app.features.favorite_brushes_area
-                && app.features.plugins)
-            || (app.features.streamline
-                && app.features.virtual_pressure
-                && app.features.palette_area
-                && !app.features.favorite_brushes_area
-                && app.features.plugins)
-            || (app.features.streamline
-                && app.features.virtual_pressure
-                && app.features.palette_area
-                && app.features.favorite_brushes_area
-                && !app.features.plugins)
-        {
-            if compact {
-                Text(
-                    content: tr! {
-                        "zh-Hans" => "4 / 5 启用",
-                        "zh-Hant" => "4 / 5 啟用",
-                        "en" => "4 / 5 enabled",
-                        "ja" => "4 / 5 有効",
-                        "ko" => "4 / 5 사용"
-                    },
-                    style: callout,
-                    emphasis: secondary,
-                    lines: 1,
-                )
-            } else {
-                Text(
-                    content: tr! {
-                        "zh-Hans" => "已启用 4 / 5 模块",
-                        "zh-Hant" => "已啟用 4 / 5 模組",
-                        "en" => "4 / 5 modules enabled",
-                        "ja" => "4 / 5 モジュール有効",
-                        "ko" => "4 / 5 모듈 사용 중"
-                    },
-                    style: caption,
-                    emphasis: secondary,
-                    lines: 1,
-                )
-            }
-        } else if (app.features.streamline
-            && !app.features.virtual_pressure
-            && !app.features.palette_area
-            && !app.features.favorite_brushes_area
-            && !app.features.plugins)
-            || (!app.features.streamline
-                && app.features.virtual_pressure
-                && !app.features.palette_area
-                && !app.features.favorite_brushes_area
-                && !app.features.plugins)
-            || (!app.features.streamline
-                && !app.features.virtual_pressure
-                && app.features.palette_area
-                && !app.features.favorite_brushes_area
-                && !app.features.plugins)
-            || (!app.features.streamline
-                && !app.features.virtual_pressure
-                && !app.features.palette_area
-                && app.features.favorite_brushes_area
-                && !app.features.plugins)
-            || (!app.features.streamline
-                && !app.features.virtual_pressure
-                && !app.features.palette_area
-                && !app.features.favorite_brushes_area
-                && app.features.plugins)
-        {
-            if compact {
-                Text(
-                    content: tr! {
-                        "zh-Hans" => "1 / 5 启用",
-                        "zh-Hant" => "1 / 5 啟用",
-                        "en" => "1 / 5 enabled",
-                        "ja" => "1 / 5 有効",
-                        "ko" => "1 / 5 사용"
-                    },
-                    style: callout,
-                    emphasis: secondary,
-                    lines: 1,
-                )
-            } else {
-                Text(
-                    content: tr! {
-                        "zh-Hans" => "已启用 1 / 5 模块",
-                        "zh-Hant" => "已啟用 1 / 5 模組",
-                        "en" => "1 / 5 modules enabled",
-                        "ja" => "1 / 5 モジュール有効",
-                        "ko" => "1 / 5 모듈 사용 중"
-                    },
-                    style: caption,
-                    emphasis: secondary,
-                    lines: 1,
-                )
-            }
-        } else if (app.features.streamline
-            && app.features.virtual_pressure
-            && app.features.palette_area)
-            || (app.features.streamline
-                && app.features.virtual_pressure
-                && app.features.favorite_brushes_area)
-            || (app.features.streamline && app.features.virtual_pressure && app.features.plugins)
-            || (app.features.streamline
-                && app.features.palette_area
-                && app.features.favorite_brushes_area)
-            || (app.features.streamline && app.features.palette_area && app.features.plugins)
-            || (app.features.streamline
-                && app.features.favorite_brushes_area
-                && app.features.plugins)
-            || (app.features.virtual_pressure
-                && app.features.palette_area
-                && app.features.favorite_brushes_area)
-            || (app.features.virtual_pressure && app.features.palette_area && app.features.plugins)
-            || (app.features.virtual_pressure
-                && app.features.favorite_brushes_area
-                && app.features.plugins)
-            || (app.features.palette_area
-                && app.features.favorite_brushes_area
-                && app.features.plugins)
-        {
-            if compact {
-                Text(
-                    content: tr! {
-                        "zh-Hans" => "3 / 5 启用",
-                        "zh-Hant" => "3 / 5 啟用",
-                        "en" => "3 / 5 enabled",
-                        "ja" => "3 / 5 有効",
-                        "ko" => "3 / 5 사용"
-                    },
-                    style: callout,
-                    emphasis: secondary,
-                    lines: 1,
-                )
-            } else {
-                Text(
-                    content: tr! {
-                        "zh-Hans" => "已启用 3 / 5 模块",
-                        "zh-Hant" => "已啟用 3 / 5 模組",
-                        "en" => "3 / 5 modules enabled",
-                        "ja" => "3 / 5 モジュール有効",
-                        "ko" => "3 / 5 모듈 사용 중"
-                    },
-                    style: caption,
-                    emphasis: secondary,
-                    lines: 1,
-                )
-            }
+        if compact {
+            Text(
+                content: tr! {
+                    "zh-Hans" => "{c} / 4 启用",
+                    "zh-Hant" => "{c} / 4 啟用",
+                    "en" => "{c} / 4 enabled",
+                    "ja" => "{c} / 4 有効",
+                    "ko" => "{c} / 4 사용";
+                    c: app.features.enabled_count
+                },
+                style: callout,
+                emphasis: secondary,
+                lines: 1,
+            )
         } else {
-            if compact {
-                Text(
-                    content: tr! {
-                        "zh-Hans" => "2 / 5 启用",
-                        "zh-Hant" => "2 / 5 啟用",
-                        "en" => "2 / 5 enabled",
-                        "ja" => "2 / 5 有効",
-                        "ko" => "2 / 5 사용"
-                    },
-                    style: callout,
-                    emphasis: secondary,
-                    lines: 1,
-                )
-            } else {
-                Text(
-                    content: tr! {
-                        "zh-Hans" => "已启用 2 / 5 模块",
-                        "zh-Hant" => "已啟用 2 / 5 模組",
-                        "en" => "2 / 5 modules enabled",
-                        "ja" => "2 / 5 モジュール有効",
-                        "ko" => "2 / 5 모듈 사용 중"
-                    },
-                    style: caption,
-                    emphasis: secondary,
-                    lines: 1,
-                )
-            }
+            Text(
+                content: tr! {
+                    "zh-Hans" => "已启用 {c} / 4 模块",
+                    "zh-Hant" => "已啟用 {c} / 4 模組",
+                    "en" => "{c} / 4 modules enabled",
+                    "ja" => "{c} / 4 モジュール有効",
+                    "ko" => "{c} / 4 모듈 사용 중";
+                    c: app.features.enabled_count
+                },
+                style: caption,
+                emphasis: secondary,
+                lines: 1,
+            )
         }
     }
 }
 
-/// Compact `X / 5 模块` badge covering all 32 optional-feature combinations (for Step 4 summary strip).
 #[component]
 pub fn onboarding_feature_modules_short(app: misarin::Client) -> impl View {
     ui! {
-        if app.features.streamline
-            && app.features.virtual_pressure
-            && app.features.palette_area
-            && app.features.favorite_brushes_area
-            && app.features.plugins
-        {
-            Text(
-                content: tr! {
-                    "zh-Hans" => "5 / 5 模块",
-                    "zh-Hant" => "5 / 5 模組",
-                    "en" => "5 / 5 modules",
-                    "ja" => "5 / 5 モジュール",
-                    "ko" => "5 / 5 모듈"
-                },
-                style: caption,
-                emphasis: secondary,
-                lines: 1,
-            )
-        } else if !app.features.streamline
-            && !app.features.virtual_pressure
-            && !app.features.palette_area
-            && !app.features.favorite_brushes_area
-            && !app.features.plugins
-        {
-            Text(
-                content: tr! {
-                    "zh-Hans" => "0 / 5 模块",
-                    "zh-Hant" => "0 / 5 模組",
-                    "en" => "0 / 5 modules",
-                    "ja" => "0 / 5 モジュール",
-                    "ko" => "0 / 5 모듈"
-                },
-                style: caption,
-                emphasis: secondary,
-                lines: 1,
-            )
-        } else if (!app.features.streamline
-            && app.features.virtual_pressure
-            && app.features.palette_area
-            && app.features.favorite_brushes_area
-            && app.features.plugins)
-            || (app.features.streamline
-                && !app.features.virtual_pressure
-                && app.features.palette_area
-                && app.features.favorite_brushes_area
-                && app.features.plugins)
-            || (app.features.streamline
-                && app.features.virtual_pressure
-                && !app.features.palette_area
-                && app.features.favorite_brushes_area
-                && app.features.plugins)
-            || (app.features.streamline
-                && app.features.virtual_pressure
-                && app.features.palette_area
-                && !app.features.favorite_brushes_area
-                && app.features.plugins)
-            || (app.features.streamline
-                && app.features.virtual_pressure
-                && app.features.palette_area
-                && app.features.favorite_brushes_area
-                && !app.features.plugins)
-        {
-            Text(
-                content: tr! {
-                    "zh-Hans" => "4 / 5 模块",
-                    "zh-Hant" => "4 / 5 模組",
-                    "en" => "4 / 5 modules",
-                    "ja" => "4 / 5 モジュール",
-                    "ko" => "4 / 5 모듈"
-                },
-                style: caption,
-                emphasis: secondary,
-                lines: 1,
-            )
-        } else if (app.features.streamline
-            && !app.features.virtual_pressure
-            && !app.features.palette_area
-            && !app.features.favorite_brushes_area
-            && !app.features.plugins)
-            || (!app.features.streamline
-                && app.features.virtual_pressure
-                && !app.features.palette_area
-                && !app.features.favorite_brushes_area
-                && !app.features.plugins)
-            || (!app.features.streamline
-                && !app.features.virtual_pressure
-                && app.features.palette_area
-                && !app.features.favorite_brushes_area
-                && !app.features.plugins)
-            || (!app.features.streamline
-                && !app.features.virtual_pressure
-                && !app.features.palette_area
-                && app.features.favorite_brushes_area
-                && !app.features.plugins)
-            || (!app.features.streamline
-                && !app.features.virtual_pressure
-                && !app.features.palette_area
-                && !app.features.favorite_brushes_area
-                && app.features.plugins)
-        {
-            Text(
-                content: tr! {
-                    "zh-Hans" => "1 / 5 模块",
-                    "zh-Hant" => "1 / 5 模組",
-                    "en" => "1 / 5 modules",
-                    "ja" => "1 / 5 モジュール",
-                    "ko" => "1 / 5 모듈"
-                },
-                style: caption,
-                emphasis: secondary,
-                lines: 1,
-            )
-        } else if (app.features.streamline
-            && app.features.virtual_pressure
-            && app.features.palette_area)
-            || (app.features.streamline
-                && app.features.virtual_pressure
-                && app.features.favorite_brushes_area)
-            || (app.features.streamline && app.features.virtual_pressure && app.features.plugins)
-            || (app.features.streamline
-                && app.features.palette_area
-                && app.features.favorite_brushes_area)
-            || (app.features.streamline && app.features.palette_area && app.features.plugins)
-            || (app.features.streamline
-                && app.features.favorite_brushes_area
-                && app.features.plugins)
-            || (app.features.virtual_pressure
-                && app.features.palette_area
-                && app.features.favorite_brushes_area)
-            || (app.features.virtual_pressure && app.features.palette_area && app.features.plugins)
-            || (app.features.virtual_pressure
-                && app.features.favorite_brushes_area
-                && app.features.plugins)
-            || (app.features.palette_area
-                && app.features.favorite_brushes_area
-                && app.features.plugins)
-        {
-            Text(
-                content: tr! {
-                    "zh-Hans" => "3 / 5 模块",
-                    "zh-Hant" => "3 / 5 模組",
-                    "en" => "3 / 5 modules",
-                    "ja" => "3 / 5 モジュール",
-                    "ko" => "3 / 5 모듈"
-                },
-                style: caption,
-                emphasis: secondary,
-                lines: 1,
-            )
-        } else {
-            Text(
-                content: tr! {
-                    "zh-Hans" => "2 / 5 模块",
-                    "zh-Hant" => "2 / 5 模組",
-                    "en" => "2 / 5 modules",
-                    "ja" => "2 / 5 モジュール",
-                    "ko" => "2 / 5 모듈"
-                },
-                style: caption,
-                emphasis: secondary,
-                lines: 1,
-            )
-        }
+        Text(
+            content: tr! {
+                "zh-Hans" => "{c}/4 模块",
+                "zh-Hant" => "{c}/4 模組",
+                "en" => "{c}/4 mod",
+                "ja" => "{c}/4 機能",
+                "ko" => "{c}/4 모듈";
+                c: app.features.enabled_count
+            },
+            style: caption,
+            emphasis: secondary,
+            lines: 1,
+        )
     }
 }

@@ -126,6 +126,11 @@ private func misarin_bridge_spray_tick(
     _ timestampMs: Double
 ) -> Int32
 
+@_silgen_name("misarin_bridge_crop_reveal_rgba")
+private func misarin_bridge_crop_reveal_rgba(
+    _ dst: UnsafeMutablePointer<UInt8>?, _ len: Int, _ width: UInt32, _ height: UInt32
+) -> Int32
+
 @_silgen_name("misarin_bridge_fit_view")
 private func misarin_bridge_fit_view(
     _ viewW: Double,
@@ -828,6 +833,18 @@ private struct CanvasOverlayPayload: Decodable, Sendable {
     let perspective: PerspectiveInfo
     let symmetry: SymmetryInfo?
     let perspective_pen_preview: PerspectivePenPreviewInfo?
+    let crop: [[Double]]?
+    struct CropReveal: Decodable, Equatable, Sendable {
+        let x, y, width, height: Double
+        let pixel_width, pixel_height: Int
+        let revision: UInt64
+        let monochrome: Bool
+    }
+    struct CropExtension: Decodable, Sendable {
+        let cx, cy, width, height: Double
+        let reveal: CropReveal?
+    }
+    let crop_extension: CropExtension?
     let free_transform: FreeTransformInfo?
     let curve_points: [CurvePoint]
     let curve_pen: CurvePenInfo?
@@ -3080,6 +3097,8 @@ private final class CanvasSurfaceRenderer {
     var lastPropRevision: Int64 = -1
     private var lastViewportRevision: UInt64 = 0
     private var lastPixelRevision: UInt64 = 0
+    private var cropSource: CanvasOverlayPayload.CropReveal?
+    private var cropImage: CGImage?
     private var lastOverlayRevision: UInt64 = 0
     private(set) var hasActiveOverlayFromBridge: Bool = false
     private(set) var isSprayingFromBridge: Bool = false
@@ -3122,6 +3141,7 @@ private final class CanvasSurfaceRenderer {
         if !ov.selection_polygons.isEmpty { return true }
         if ov.selection_preview != nil { return true }
         if ov.shape_preview != nil { return true }
+        if ov.crop?.isEmpty == false { return true }
         if let ft = ov.free_transform, ft.active, ft.corners.count == 4 { return true }
         if let gz = ov.scene3d_gizmo, gz.active, gz.center.count >= 2 { return true }
         if let pp = ov.perspective_pen_preview, pp.anchor.count >= 2, pp.snapped.count >= 2 {
@@ -3725,6 +3745,10 @@ private final class CanvasSurfaceRenderer {
                 let prevH = canvasHeight
                 let prevMirror = mirrorPreview
 
+                if parsed.crop?.isEmpty != false || parsed.doc_id != overlay?.doc_id {
+                    cropSource = nil
+                    cropImage = nil
+                }
                 overlay = parsed
                 zoom = max(0.05, parsed.view.zoom)
                 panX = parsed.view.pan_x
@@ -3770,6 +3794,9 @@ private final class CanvasSurfaceRenderer {
     /// aligned strictly to the paintable viewport inside the 18px top & left pixel rulers.
     func viewToCanvas(_ point: CGPoint, viewSize: CGSize) -> CGPoint {
         reportViewportSizeIfNeeded(viewSize: viewSize)
+        // A crop drag changes the viewport for every sample, including
+        // multiple pencil samples delivered before the next display frame.
+        if activeTool == "crop" { syncViewportFast() }
         let r = Self.rulerThicknessDouble
         let paintW = max(1.0, Double(viewSize.width) - r)
         let paintH = max(1.0, Double(viewSize.height) - r)
@@ -3809,6 +3836,53 @@ private final class CanvasSurfaceRenderer {
         let vx = r + paintW * 0.5 + panX + (ox * cosR - oy * sinR)
         let vy = r + paintH * 0.5 + panY + (ox * sinR + oy * cosR)
         return CGPoint(x: vx, y: vy)
+    }
+
+    private func loadCropImage(_ source: CanvasOverlayPayload.CropReveal) -> CGImage? {
+        if cropSource == source { return cropImage }
+        let w = source.pixel_width, h = source.pixel_height
+        guard (1...2048).contains(w), (1...2048).contains(h) else { return nil }
+        var bytes = Data(count: w * h * 4)
+        let ok = bytes.withUnsafeMutableBytes { raw in
+            misarin_bridge_crop_reveal_rgba(raw.bindMemory(to: UInt8.self).baseAddress,
+                                            raw.count, UInt32(w), UInt32(h))
+        }
+        guard ok != 0, let provider = CGDataProvider(data: bytes as CFData) else { return nil }
+        cropImage = CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32,
+                            bytesPerRow: w * 4, space: CGColorSpaceCreateDeviceRGB(),
+                            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue),
+                            provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
+        cropSource = source
+        return cropImage
+    }
+
+    /// Only paint the extension. The regular canvas, including its real-time
+    /// Metal presentation and any pixel grid, stays visible at full resolution.
+    private func drawCropExtension(_ ext: CanvasOverlayPayload.CropExtension,
+                                   in ctx: CGContext, viewSize: CGSize, clip: CGRect) {
+        let center = canvasToView(CGPoint(x: ext.cx, y: ext.cy), viewSize: viewSize)
+        let w = ext.width * zoom, h = ext.height * zoom
+        let frame = CGRect(x: center.x - w / 2, y: center.y - h / 2, width: w, height: h)
+        let visible = frame.intersection(clip)
+        guard !visible.isEmpty else { return }
+        ctx.saveGState()
+        defer { ctx.restoreGState() }
+        ctx.clip(to: visible)
+        ctx.beginPath()
+        ctx.addRect(visible)
+        let cw = CGFloat(canvasWidth), ch = CGFloat(canvasHeight)
+        let corners = [CGPoint.zero, CGPoint(x: cw, y: 0), CGPoint(x: cw, y: ch), CGPoint(x: 0, y: ch)]
+        ctx.addLines(between: corners.map { canvasToView($0, viewSize: viewSize) })
+        ctx.closePath()
+        ctx.clip(using: .evenOdd)
+        drawCheckerboard(in: ctx, rect: visible, zoom: 1)
+        if let src = ext.reveal, let image = loadCropImage(src) {
+            let origin = canvasToView(CGPoint(x: src.x, y: src.y), viewSize: viewSize)
+            ctx.translateBy(x: origin.x, y: origin.y)
+            ctx.rotate(by: rotationDeg * .pi / 180)
+            ctx.scaleBy(x: zoom, y: -zoom)
+            ctx.draw(image, in: CGRect(x: 0, y: -src.height, width: src.width, height: src.height))
+        }
     }
 
     /// Draw dynamic vector overlays and the software renderer's grid and border.
@@ -3873,6 +3947,34 @@ private final class CanvasSurfaceRenderer {
             drawVectorPenOverlay(in: ctx, overlay: ov, viewSize: viewSize)
             drawTextHoverOverlay(in: ctx, overlay: ov, viewSize: viewSize)
             drawTextPreviewOverlay(in: ctx, overlay: ov, viewSize: viewSize)
+            if let crop = ov.crop, !crop.isEmpty {
+                if let ext = ov.crop_extension {
+                    drawCropExtension(ext, in: ctx, viewSize: viewSize, clip: paintRect)
+                }
+                ctx.saveGState()
+                ctx.setLineCap(.butt)
+                // Fill the entire shade in one pass. Independent translucent
+                // rectangles otherwise leave hairlines at fractional zoom.
+                ctx.beginPath()
+                for item in crop where item.count == 6 && item[4] == 0 {
+                    let a = canvasToView(CGPoint(x: item[0], y: item[1]), viewSize: viewSize)
+                    let b = canvasToView(CGPoint(x: item[2], y: item[3]), viewSize: viewSize)
+                    ctx.setFillColor(gray: item[5] < 0 ? 0 : 1, alpha: abs(item[5]))
+                    ctx.addRect(CGRect(x: a.x, y: a.y, width: b.x - a.x, height: b.y - a.y).standardized)
+                }
+                ctx.fillPath()
+                for item in crop where item.count == 6 && item[4] > 0 {
+                    let a = canvasToView(CGPoint(x: item[0], y: item[1]), viewSize: viewSize)
+                    let b = canvasToView(CGPoint(x: item[2], y: item[3]), viewSize: viewSize)
+                    ctx.setStrokeColor(gray: item[5] < 0 ? 0 : 1, alpha: abs(item[5]))
+                    ctx.setLineWidth(item[4])
+                    ctx.beginPath()
+                    ctx.move(to: a)
+                    ctx.addLine(to: b)
+                    ctx.strokePath()
+                }
+                ctx.restoreGState()
+            }
         }
 
         ctx.restoreGState() // End paintRect clip
@@ -6278,6 +6380,18 @@ private final class MacCanvasSurfaceView: NSView, NSUserInterfaceValidations {
 
         if middlePanning || toolPanning || toolRotating {
             setVisibleCursor(.closedHand)
+        } else if !spacePressed && renderer.activeTool == "crop" && kind.hasPrefix("resize_") {
+            switch kind {
+            case "resize_ew": setVisibleCursor(.resizeLeftRight)
+            case "resize_ns": setVisibleCursor(.resizeUpDown)
+            default:
+                if #available(macOS 15.0, *) {
+                    let pos: NSCursor.FrameResizePosition = kind == "resize_nwse" ? .topLeft : .topRight
+                    setVisibleCursor(.frameResize(position: pos, directions: .all))
+                } else {
+                    setVisibleCursor(.crosshair)
+                }
+            }
         } else if spacePressed || kind == "hand" || kind == "rotate" {
             setVisibleCursor(.openHand)
         } else if let tp = textPreview, tp.active {

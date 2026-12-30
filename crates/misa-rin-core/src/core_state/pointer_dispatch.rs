@@ -209,7 +209,10 @@ impl CoreState {
         // Ignore touch drawing when disabled (except view pan/hover).
         if device_type == DEVICE_TOUCH
             && !self.prefs.touch_drawing_enabled
-            && !matches!(self.active_tool, CanvasTool::Hand | CanvasTool::Rotate)
+            && !matches!(
+                self.active_tool,
+                CanvasTool::Hand | CanvasTool::Rotate | CanvasTool::Crop
+            )
         {
             return (false, false, false);
         }
@@ -338,6 +341,9 @@ impl CoreState {
         };
         self.stylus_sample_count = self.stylus_sample_count.saturating_add(1);
 
+        if self.crop.is_some() {
+            return self.crop_pointer(kind, Point2::new(x, y), modifiers, timestamp_ms);
+        }
         if let Some(result) =
             self.handle_brush_resize(kind, Point2::new(x, y), device_type, modifiers)
         {

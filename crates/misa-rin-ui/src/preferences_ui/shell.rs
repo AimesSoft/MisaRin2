@@ -5,7 +5,8 @@ use super::{
     preferences_canvas_tab_props, preferences_general_tab, preferences_general_tab_props,
     preferences_runtime_logs_tab, preferences_runtime_logs_tab_props, preferences_search_results,
     preferences_search_results_props, preferences_shortcuts_tab, preferences_shortcuts_tab_props,
-    preferences_storage_tab, preferences_storage_tab_props,
+    preferences_storage_tab, preferences_storage_tab_props, preferences_toolbar_tab,
+    preferences_toolbar_tab_props,
 };
 use crate::state::StudioDraft;
 use bern::prelude::*;
@@ -276,6 +277,11 @@ pub fn preferences_body_stream(app: misarin::Client, compact: bool) -> impl View
                 PreferencesTab::BrushStylus => {
                     preferences_brush_stylus_tab(app: app, compact: compact)
                 }
+                PreferencesTab::Toolbar => {
+                    if compact {
+                        preferences_toolbar_tab(app: app, compact: true)
+                    }
+                }
                 PreferencesTab::Shortcuts => {
                     preferences_shortcuts_tab(app: app, compact: compact)
                 }
@@ -305,6 +311,10 @@ pub fn preferences_expanded_body(app: misarin::Client) -> impl View {
                     && app.preferences.active_tab == PreferencesTab::RuntimeLogs
                 {
                     preferences_runtime_logs_tab(app: app, compact: false)
+                } else if !app.preferences.search_active
+                    && app.preferences.active_tab == PreferencesTab::Toolbar
+                {
+                    preferences_toolbar_tab(app: app, compact: false)
                 } else {
                     ScrollView {
                         if window.medium {
@@ -391,6 +401,7 @@ pub fn preferences_compact_top_nav(app: misarin::Client) -> impl View {
                             pref_compact_tab_general(app: app)
                             pref_compact_tab_canvas(app: app)
                             pref_compact_tab_brush(app: app)
+                            pref_compact_tab_toolbar(app: app)
                             pref_compact_tab_shortcuts(app: app)
                             pref_compact_tab_storage(app: app)
                             pref_compact_tab_logs(app: app)
@@ -536,6 +547,53 @@ pub fn pref_compact_tab_brush(app: misarin::Client) -> impl View {
                             )
                         }
                     } => app.set_preferences_tab(PreferencesTab::BrushStylus)
+                    Stack(width: 28, height: 2) {}
+                }
+            }
+        }
+    }
+}
+
+#[component]
+pub fn pref_compact_tab_toolbar(app: misarin::Client) -> impl View {
+    ui! {
+        if app.preferences.active_tab == PreferencesTab::Toolbar {
+            Stack(variant: pref_nav_row_active, height: 32) {
+                Column(gap: 0, align: center) {
+                    Button(
+                        id: pref_nav_toolbar_on,
+                        label: tr! { "zh-Hans" => "工具栏", "zh-Hant" => "工具列", "en" => "Toolbar", "ja" => "ツールバー", "ko" => "도구 모음" },
+                        height: 30,
+                        variant: pref_nav_btn_active,
+                    ) {
+                        Row(gap: 6, padding_x: 10, padding_y: 0, height: 30, align: center) {
+                            Label(
+                                title: tr! { "zh-Hans" => "工具栏", "zh-Hant" => "工具列", "en" => "Toolbar", "ja" => "ツールバー", "ko" => "도구 모음" },
+                                icon: "assets/icons/sidebar_right.svg",
+                                color: selection.foreground,
+                            )
+                        }
+                    } => app.set_preferences_tab(PreferencesTab::Toolbar)
+                    Stack(variant: active_accent_line, width: 28, height: 2) {}
+                }
+            }
+        } else {
+            Stack(variant: pref_nav_row_idle, height: 32) {
+                Column(gap: 0, align: center) {
+                    Button(
+                        id: pref_nav_toolbar_off,
+                        label: tr! { "zh-Hans" => "工具栏", "zh-Hant" => "工具列", "en" => "Toolbar", "ja" => "ツールバー", "ko" => "도구 모음" },
+                        height: 30,
+                        variant: pref_nav_btn_idle,
+                    ) {
+                        Row(gap: 6, padding_x: 10, padding_y: 0, height: 30, align: center) {
+                            Label(
+                                title: tr! { "zh-Hans" => "工具栏", "zh-Hant" => "工具列", "en" => "Toolbar", "ja" => "ツールバー", "ko" => "도구 모음" },
+                                icon: "assets/icons/sidebar_right.svg",
+                                color: text.secondary,
+                            )
+                        }
+                    } => app.set_preferences_tab(PreferencesTab::Toolbar)
                     Stack(width: 28, height: 2) {}
                 }
             }
@@ -821,6 +879,7 @@ pub fn preferences_sidebar_nav_list(app: misarin::Client) -> impl View {
             pref_nav_tab_general(app: app)
             pref_nav_tab_canvas(app: app)
             pref_nav_tab_brush(app: app)
+            pref_nav_tab_toolbar(app: app)
             pref_nav_tab_shortcuts(app: app)
             pref_nav_tab_storage(app: app)
             pref_nav_tab_logs(app: app)
@@ -975,6 +1034,57 @@ pub fn pref_nav_tab_brush(app: misarin::Client) -> impl View {
                             Spacer
                         }
                     } => app.set_preferences_tab(PreferencesTab::BrushStylus)
+                }
+            }
+        }
+    }
+}
+
+#[component]
+pub fn pref_nav_tab_toolbar(app: misarin::Client) -> impl View {
+    ui! {
+        if app.preferences.active_tab == PreferencesTab::Toolbar {
+            Stack(variant: pref_nav_row_active, width: 196, height: 34) {
+                Row(gap: 0, width: 196, height: 34, align: center) {
+                    Stack(variant: active_accent_line, width: 2, height: 34) {}
+                    Button(
+                        id: pref_nav_toolbar_on,
+                        label: tr! { "zh-Hans" => "工具栏", "zh-Hant" => "工具列", "en" => "Toolbar", "ja" => "ツールバー", "ko" => "도구 모음" },
+                        width: fill,
+                        height: 34,
+                        variant: pref_nav_btn_active,
+                    ) {
+                        Row(gap: 10, padding_x: 12, padding_y: 0, width: 194, height: 34, align: center) {
+                            Label(
+                                title: tr! { "zh-Hans" => "工具栏", "zh-Hant" => "工具列", "en" => "Toolbar", "ja" => "ツールバー", "ko" => "도구 모음" },
+                                icon: "assets/icons/sidebar_right.svg",
+                                color: selection.foreground,
+                            )
+                            Spacer
+                        }
+                    } => app.set_preferences_tab(PreferencesTab::Toolbar)
+                }
+            }
+        } else {
+            Stack(variant: pref_nav_row_idle, width: 196, height: 34) {
+                Row(gap: 0, width: 196, height: 34, align: center) {
+                    Stack(width: 2, height: 34) {}
+                    Button(
+                        id: pref_nav_toolbar_off,
+                        label: tr! { "zh-Hans" => "工具栏", "zh-Hant" => "工具列", "en" => "Toolbar", "ja" => "ツールバー", "ko" => "도구 모음" },
+                        width: fill,
+                        height: 34,
+                        variant: pref_nav_btn_idle,
+                    ) {
+                        Row(gap: 10, padding_x: 12, padding_y: 0, width: 194, height: 34, align: center) {
+                            Label(
+                                title: tr! { "zh-Hans" => "工具栏", "zh-Hant" => "工具列", "en" => "Toolbar", "ja" => "ツールバー", "ko" => "도구 모음" },
+                                icon: "assets/icons/sidebar_right.svg",
+                                color: text.secondary,
+                            )
+                            Spacer
+                        }
+                    } => app.set_preferences_tab(PreferencesTab::Toolbar)
                 }
             }
         }

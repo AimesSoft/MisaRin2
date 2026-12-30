@@ -6,7 +6,7 @@ use bern::prelude::*;
 use misa_rin_protocol::misarin::{self, CanvasTool};
 
 /// Compact single-column left tool rail for PC (`expanded`), 52px wide:
-/// - Tools grouped vertically in crisp 32×32 cells (pure white `#F2F2F5` + black `#0D0D0F` active square)
+/// - Tools ordered and filtered by `app.toolbar.visible_items` (group dividers shown in default order)
 /// - Bottom-anchored overlapping FG/BG color pickers, swap arrow `⇅`, reset D, and checkerboard transparent bar
 #[component(cached)]
 pub fn left_tool_rail(app: misarin::Client) -> impl View {
@@ -15,33 +15,14 @@ pub fn left_tool_rail(app: misarin::Client) -> impl View {
             Column(gap: 4, padding_x: 4, padding_y: 6, align: center) {
                 ScrollView(indicators: hidden) {
                     Column(gap: 2, align: center) {
-                        tool_rail_cell(app: app, tool: CanvasTool::Selection)
-                        tool_rail_cell(app: app, tool: CanvasTool::Lasso)
-                        tool_rail_cell(app: app, tool: CanvasTool::MagicWand)
-                        tool_rail_cell(app: app, tool: CanvasTool::SelectionPen)
-                        tool_rail_cell(app: app, tool: CanvasTool::LayerAdjust)
-                        Divider
-                        tool_rail_cell(app: app, tool: CanvasTool::Pen)
-                        tool_rail_cell(app: app, tool: CanvasTool::PerspectivePen)
-                        tool_rail_cell(app: app, tool: CanvasTool::Spray)
-                        tool_rail_cell(app: app, tool: CanvasTool::Scatter)
-                        tool_rail_cell(app: app, tool: CanvasTool::Smudge)
-                        tool_rail_cell(app: app, tool: CanvasTool::Grab)
-                        tool_rail_cell(app: app, tool: CanvasTool::Liquify)
-                        tool_rail_cell(app: app, tool: CanvasTool::Eraser)
-                        tool_rail_cell(app: app, tool: CanvasTool::IntersectEraser)
-                        Divider
-                        tool_rail_cell(app: app, tool: CanvasTool::Bucket)
-                        tool_rail_cell(app: app, tool: CanvasTool::EncloseFill)
-                        tool_rail_cell(app: app, tool: CanvasTool::Eyedropper)
-                        Divider
-                        tool_rail_cell(app: app, tool: CanvasTool::CurvePen)
-                        tool_rail_cell(app: app, tool: CanvasTool::VectorPen)
-                        tool_rail_cell(app: app, tool: CanvasTool::Shape)
-                        tool_rail_cell(app: app, tool: CanvasTool::Text)
-                        Divider
-                        tool_rail_cell(app: app, tool: CanvasTool::Hand)
-                        tool_rail_cell(app: app, tool: CanvasTool::Rotate)
+                        ForEach(items: app.toolbar.visible_items, key: id) |item| {
+                            Column(gap: 2, align: center) {
+                                tool_rail_cell(app: app, tool: item.tool)
+                                if item.divider_after {
+                                    Divider
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -248,29 +229,9 @@ pub fn tablet_tool_rail(app: misarin::Client) -> impl View {
             Column(gap: 2, padding_x: 3, padding_y: 4, align: center) {
                 ScrollView(indicators: hidden) {
                     Column(gap: 2, align: center) {
-                        tool_rail_cell(app: app, tool: CanvasTool::Selection)
-                        tool_rail_cell(app: app, tool: CanvasTool::Lasso)
-                        tool_rail_cell(app: app, tool: CanvasTool::MagicWand)
-                        tool_rail_cell(app: app, tool: CanvasTool::LayerAdjust)
-                        tool_rail_cell(app: app, tool: CanvasTool::Pen)
-                        tool_rail_cell(app: app, tool: CanvasTool::PerspectivePen)
-                        tool_rail_cell(app: app, tool: CanvasTool::Spray)
-                        tool_rail_cell(app: app, tool: CanvasTool::Scatter)
-                        tool_rail_cell(app: app, tool: CanvasTool::Smudge)
-                        tool_rail_cell(app: app, tool: CanvasTool::Grab)
-                        tool_rail_cell(app: app, tool: CanvasTool::Liquify)
-                        tool_rail_cell(app: app, tool: CanvasTool::CurvePen)
-                        tool_rail_cell(app: app, tool: CanvasTool::VectorPen)
-                        tool_rail_cell(app: app, tool: CanvasTool::Eraser)
-                        tool_rail_cell(app: app, tool: CanvasTool::IntersectEraser)
-                        tool_rail_cell(app: app, tool: CanvasTool::Bucket)
-                        tool_rail_cell(app: app, tool: CanvasTool::EncloseFill)
-                        tool_rail_cell(app: app, tool: CanvasTool::Eyedropper)
-                        tool_rail_cell(app: app, tool: CanvasTool::Shape)
-                        tool_rail_cell(app: app, tool: CanvasTool::SelectionPen)
-                        tool_rail_cell(app: app, tool: CanvasTool::Text)
-                        tool_rail_cell(app: app, tool: CanvasTool::Hand)
-                        tool_rail_cell(app: app, tool: CanvasTool::Rotate)
+                        ForEach(items: app.toolbar.visible_items, key: id) |item| {
+                            tool_rail_cell(app: app, tool: item.tool)
+                        }
                     }
                 }
                 Divider
@@ -340,27 +301,19 @@ pub fn compact_tool_rail(app: misarin::Client, #[session] draft: StudioDraft) ->
             Column(gap: 2, padding_x: 3, padding_y: 4, align: center) {
                 ScrollView(indicators: hidden) {
                     Column(gap: 2, align: center) {
-                        tool_rail_cell(app: app, tool: CanvasTool::Selection)
-                        tool_rail_cell(app: app, tool: CanvasTool::Pen)
-                        tool_rail_cell(app: app, tool: CanvasTool::Spray)
-                        tool_rail_cell(app: app, tool: CanvasTool::Scatter)
-                        tool_rail_cell(app: app, tool: CanvasTool::Smudge)
-                        tool_rail_cell(app: app, tool: CanvasTool::Grab)
-                        tool_rail_cell(app: app, tool: CanvasTool::Eraser)
-                        tool_rail_cell(app: app, tool: CanvasTool::Bucket)
-                        tool_rail_cell(app: app, tool: CanvasTool::EncloseFill)
-                        tool_rail_cell(app: app, tool: CanvasTool::Eyedropper)
-                        tool_rail_cell(app: app, tool: CanvasTool::Hand)
+                        ForEach(items: app.toolbar.compact_visible_items, key: id) |item| {
+                            tool_rail_cell(app: app, tool: item.tool)
+                        }
                     }
                 }
                 Divider
                 Tooltip(
                     content: tr! {
-                        "zh-Hans" => "展开全部 23 种工具",
-                        "zh-Hant" => "展開全部 23 種工具",
-                        "en" => "Show All 23 Tools",
-                        "ja" => "全 23 ツールを表示",
-                        "ko" => "전체 23개 도구 보기",
+                        "zh-Hans" => "展开全部 24 种工具",
+                        "zh-Hant" => "展開全部 24 種工具",
+                        "en" => "Show All 24 Tools",
+                        "ja" => "全 24 ツールを表示",
+                        "ko" => "전체 24개 도구 보기",
                     },
                     detail: tr! {
                         "zh-Hans" => "打开完整工具箱弹层，快速切换到任意绘画、选区与视图工具。",
@@ -373,7 +326,7 @@ pub fn compact_tool_rail(app: misarin::Client, #[session] draft: StudioDraft) ->
                     PopoverButton(
                         id: compact_more_tools,
                         icon: "ellipsis",
-                        label: tr! { "zh-Hans" => "全部 23 工具", "zh-Hant" => "全部 23 工具", "en" => "All 23 Tools", "ja" => "全 23 ツール", "ko" => "전체 23개 도구" },
+                        label: tr! { "zh-Hans" => "全部 24 工具", "zh-Hant" => "全部 24 工具", "en" => "All 24 Tools", "ja" => "全 24 ツール", "ko" => "전체 24개 도구" },
                         prominence: plain,
                         presented: draft.compact_all_tools_open,
                     ) {
@@ -402,6 +355,9 @@ pub fn compact_tool_rail(app: misarin::Client, #[session] draft: StudioDraft) ->
                                     },
                                 ) {
                                     Button(id: ct_v, label: tr! { "zh-Hans" => "图层移动", "zh-Hant" => "圖層移動", "en" => "Move", "ja" => "移動", "ko" => "이동" }, variant: sharp_btn) => app.select_tool(CanvasTool::LayerAdjust)
+                                }
+                                Tooltip(content: tr! { "zh-Hans" => "裁剪画布", "zh-Hant" => "裁剪畫布", "en" => "Crop", "ja" => "切り抜き", "ko" => "캔버스 자르기" }, keys: app.keymap.tool_crop, detail: tr! { "zh-Hans" => "拖动边框调整范围，框内移动画面，框外旋转。双击或回车确认，Esc 取消。", "zh-Hant" => "拖曳邊框調整範圍，框內移動畫面，框外旋轉。按兩下或按 Enter 確認，Esc 取消。", "en" => "Drag the edges to crop, inside to move, or outside to rotate. Double-click or press Enter to apply. Esc cancels.", "ja" => "枠で範囲を調整、内側で移動、外側で回転。ダブルクリックまたは Enter で確定、Esc でキャンセル。", "ko" => "테두리를 드래그해 크기를 조절하고 안쪽에서 이동하거나 바깥쪽에서 회전합니다. 두 번 클릭하거나 Enter로 적용하고 Esc로 취소합니다." }) {
+                                    Button(id: ct_crop, label: tr! { "zh-Hans" => "裁剪画布", "zh-Hant" => "裁剪畫布", "en" => "Crop", "ja" => "切り抜き", "ko" => "캔버스 자르기" }, variant: sharp_btn) => app.select_tool(CanvasTool::Crop)
                                 }
                                 Tooltip(
                                     content: tr! {

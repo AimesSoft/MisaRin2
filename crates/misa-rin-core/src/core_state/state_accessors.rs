@@ -448,7 +448,7 @@ impl CoreState {
     #[inline]
     pub fn has_active_overlay(&self) -> bool {
         let doc = self.active_doc();
-        if doc.has_active_document_overlay() {
+        if self.crop.is_some() || doc.has_active_document_overlay() {
             return true;
         }
         if self.active_tool == CanvasTool::Text {
@@ -626,6 +626,7 @@ impl CoreState {
     pub fn active_tool_id(tool: &CanvasTool) -> &'static str {
         match tool {
             CanvasTool::LayerAdjust => "layer_adjust",
+            CanvasTool::Crop => "crop",
             CanvasTool::Pen => "pen",
             CanvasTool::PerspectivePen => "perspective_pen",
             CanvasTool::Spray => "spray",
@@ -701,6 +702,7 @@ impl CoreState {
             | CanvasTool::Shape
             | CanvasTool::PerspectivePen
             | CanvasTool::CurvePen
+            | CanvasTool::Crop
             | CanvasTool::VectorPen => "crosshair",
         }
     }

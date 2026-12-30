@@ -32,7 +32,7 @@ struct SettingCatalogEntry {
 
 const SHORTCUT_ID_PREFIX: &str = "shortcut:";
 
-const TAB_LABELS: [(PreferencesTab, [&str; 5]); 6] = [
+const TAB_LABELS: [(PreferencesTab, [&str; 5]); 7] = [
     (
         PreferencesTab::General,
         ["常规", "一般", "General", "一般", "일반"],
@@ -50,6 +50,10 @@ const TAB_LABELS: [(PreferencesTab, [&str; 5]); 6] = [
             "ブラシ・筆圧",
             "브러시 및 필압",
         ],
+    ),
+    (
+        PreferencesTab::Toolbar,
+        ["工具栏", "工具列", "Toolbar", "ツールバー", "도구 모음"],
     ),
     (
         PreferencesTab::Shortcuts,
@@ -373,6 +377,20 @@ const SETTING_CATALOG: &[SettingCatalogEntry] = &[
             "사용자 지정 브러시 팁",
         ],
         keywords: "导入自定义笔尖 匯入自訂筆尖 笔刷形状 筆刷形狀 svg png 图片 纹理 import custom brush tip shape texture",
+    },
+    // --- Toolbar ---
+    SettingCatalogEntry {
+        id: "toolbar.customize",
+        item: PreferenceItemId::ToolbarCustomize,
+        tab: PreferencesTab::Toolbar,
+        titles: [
+            "左侧工具栏",
+            "左側工具列",
+            "Left Toolbar",
+            "左ツールバー",
+            "왼쪽 도구 모음",
+        ],
+        keywords: "工具栏 工具列 左侧工具栏 左側工具列 自定义 自訂 显示 顯示 隐藏 隱藏 排序 顺序 順序 位置 拖动 拖曳 预设 預設 精简 常规 全部 恢复默认 toolbar left rail tools order reorder visibility hide show customize ツールバー 並び替え 表示 非表示 도구 모음 순서 표시 숨기기",
     },
     // --- Shortcuts ---
     SettingCatalogEntry {

@@ -1,33 +1,37 @@
-//! Living 420x344 miniature workspace preview reacting to all 3 layouts and 5 feature toggles.
+//! Living 420x344 miniature workspace preview reacting to all 3 layouts, 4 feature toggles, and custom left toolbar items.
 
+use crate::tool_bar::{tool_glyph_icon_10, tool_glyph_icon_10_props};
 use bern::prelude::*;
 use misa_rin_protocol::misarin::{self, WorkspaceLayout};
 
 // =============================================================================
-// Living Miniature Workspace Preview (420×344, True 3-Layout + 5-Feature Live)
+// Living Miniature Workspace Preview (420×344, True 3-Layout + Live Toolbar)
 // =============================================================================
 
 #[component]
-pub fn mini_tool_rail() -> impl View {
+pub fn mini_tool_rail(app: misarin::Client) -> impl View {
     ui! {
         Stack(variant: dock_panel, width: 24, height: 315) {
-            Canvas(width: 24, height: 315) {
-                Shape(kind: rect, fill: surface.panel)
-                // Active Pen tool slot with 2px left white accent bar
-                Shape(kind: rect, x: 3, y: 10, width: 18, height: 18, fill: selection.background)
-                Shape(kind: rect, x: 3, y: 10, width: 2, height: 18, fill: accent)
-                Shape(kind: rect, x: 9, y: 16, width: 7, height: 6, fill: accent, opacity: 0.90)
-                // Secondary tool slots
-                Shape(kind: rect, x: 7, y: 36, width: 10, height: 10, fill: text.secondary, opacity: 0.45)
-                Shape(kind: rect, x: 7, y: 54, width: 10, height: 10, fill: text.secondary, opacity: 0.45)
-                Shape(kind: rect, x: 7, y: 72, width: 10, height: 10, fill: text.secondary, opacity: 0.45)
-                Shape(kind: rect, x: 5, y: 90, width: 14, height: 1, fill: control.border, opacity: 0.55)
-                Shape(kind: rect, x: 7, y: 99, width: 10, height: 10, fill: text.secondary, opacity: 0.40)
-                Shape(kind: rect, x: 7, y: 117, width: 10, height: 10, fill: text.secondary, opacity: 0.40)
-                Shape(kind: rect, x: 7, y: 135, width: 10, height: 10, fill: text.secondary, opacity: 0.40)
-                // Bottom foreground/background monochrome color chips
-                Shape(kind: rect, x: 9, y: 289, width: 10, height: 10, fill: surface.canvas, stroke: control.border, stroke_width: 1)
-                Shape(kind: rect, x: 5, y: 285, width: 10, height: 10, fill: accent, stroke: control.border, stroke_width: 1)
+            Column(gap: 0, padding_x: 2, padding_y: 4, width: 24, height: 315, align: center) {
+                ScrollView(indicators: hidden) {
+                    Column(gap: 1, align: center) {
+                        ForEach(items: app.toolbar.visible_items, key: id) |item| {
+                            Column(gap: 1, align: center) {
+                                Stack(width: 18, height: 15, align: center) {
+                                    tool_glyph_icon_10(tool: item.tool)
+                                }
+                                if item.divider_after {
+                                    Stack(variant: pref_rule_line, width: 12, height: 1) {}
+                                }
+                            }
+                        }
+                    }
+                }
+                Stack(height: 3) {}
+                Canvas(width: 20, height: 22) {
+                    Shape(kind: rect, x: 7, y: 8, width: 10, height: 10, fill: surface.canvas, stroke: control.border, stroke_width: 1)
+                    Shape(kind: rect, x: 3, y: 4, width: 10, height: 10, fill: accent, stroke: control.border, stroke_width: 1)
+                }
             }
         }
     }
@@ -87,32 +91,7 @@ pub fn mini_palette_block(w: f64) -> impl View {
 }
 
 #[component]
-pub fn mini_fav_brushes_block(w: f64) -> impl View {
-    ui! {
-        Column(gap: 4, padding_x: 6, padding_y: 5, width: w, align: leading) {
-            Text(
-                content: tr! { "zh-Hans" => "常用笔刷", "zh-Hant" => "常用筆刷", "en" => "Brushes", "ja" => "ブラシ", "ko" => "브러시" },
-                style: caption2,
-                emphasis: secondary,
-                lines: 1,
-            )
-            Canvas(width: 72, height: 42) {
-                // Active brush row with 2px left accent line
-                Shape(kind: rect, x: 0, y: 0, width: 72, height: 12, fill: selection.background)
-                Shape(kind: rect, x: 0, y: 0, width: 2, height: 12, fill: accent)
-                Shape(kind: rect, x: 7, y: 5, width: 42, height: 2, fill: accent)
-                // Idle brush rows
-                Shape(kind: rect, x: 0, y: 15, width: 72, height: 12, fill: surface.raised)
-                Shape(kind: rect, x: 7, y: 20, width: 34, height: 2, fill: text.secondary, opacity: 0.70)
-                Shape(kind: rect, x: 0, y: 30, width: 72, height: 12, fill: surface.raised)
-                Shape(kind: rect, x: 7, y: 35, width: 46, height: 2, fill: text.secondary, opacity: 0.60)
-            }
-        }
-    }
-}
-
-#[component]
-pub fn mini_sai2_compact_tools_block(w: f64) -> impl View {
+pub fn mini_sai2_compact_tools_block(app: misarin::Client, w: f64) -> impl View {
     ui! {
         Column(gap: 4, padding_x: 6, padding_y: 5, width: w, align: leading) {
             Text(
@@ -121,15 +100,16 @@ pub fn mini_sai2_compact_tools_block(w: f64) -> impl View {
                 emphasis: secondary,
                 lines: 1,
             )
-            Canvas(width: 84, height: 34) {
-                Shape(kind: rect, x: 0, y: 0, width: 19, height: 15, fill: selection.background, stroke: accent, stroke_width: 1)
-                Shape(kind: rect, x: 21, y: 0, width: 19, height: 15, fill: surface.raised, stroke: control.border, stroke_width: 1)
-                Shape(kind: rect, x: 42, y: 0, width: 19, height: 15, fill: surface.raised, stroke: control.border, stroke_width: 1)
-                Shape(kind: rect, x: 63, y: 0, width: 19, height: 15, fill: surface.raised, stroke: control.border, stroke_width: 1)
-                Shape(kind: rect, x: 0, y: 18, width: 19, height: 15, fill: surface.raised, stroke: control.border, stroke_width: 1)
-                Shape(kind: rect, x: 21, y: 18, width: 19, height: 15, fill: surface.raised, stroke: control.border, stroke_width: 1)
-                Shape(kind: rect, x: 42, y: 18, width: 19, height: 15, fill: surface.raised, stroke: control.border, stroke_width: 1)
-                Shape(kind: rect, x: 63, y: 18, width: 19, height: 15, fill: surface.raised, stroke: control.border, stroke_width: 1)
+            Stack(height: 86) {
+                ScrollView(indicators: hidden) {
+                    Flow(gap: 2) {
+                        ForEach(items: app.toolbar.visible_items, key: id) |item| {
+                            Stack(variant: pref_table_frame, width: 16, height: 16, align: center) {
+                                tool_glyph_icon_10(tool: item.tool)
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -160,11 +140,7 @@ pub fn mini_studio_col(app: misarin::Client, show_compact_tools: bool, w: f64) -
                     Divider
                 }
                 if show_compact_tools {
-                    mini_sai2_compact_tools_block(w: w)
-                    Divider
-                }
-                if app.features.favorite_brushes_area {
-                    mini_fav_brushes_block(w: w)
+                    mini_sai2_compact_tools_block(app: app, w: w)
                 }
                 Spacer
             }
@@ -186,10 +162,6 @@ pub fn mini_csp_left_col(app: misarin::Client) -> impl View {
                     )
                 }
                 Divider
-                if app.features.favorite_brushes_area {
-                    mini_fav_brushes_block(w: 90.0)
-                    Divider
-                }
                 Row(width: 90, height: 68, align: center) {
                     Spacer
                     mini_color_wheel_widget()
@@ -361,7 +333,7 @@ pub fn onboarding_mini_workspace(app: misarin::Client) -> impl View {
                     WorkspaceLayout::Floating => {
                         // MisaRin2: Far-left tool rail + Center canvas + Right dual columns (Studio + Layers)
                         Row(gap: 0, width: 418, height: 315, align: top) {
-                            mini_tool_rail()
+                            mini_tool_rail(app: app)
                             Stack(variant: pref_rule_line, width: 1, height: 315) {}
                             mini_canvas_well(w: 221.0)
                             Stack(variant: pref_rule_line, width: 1, height: 315) {}
@@ -371,7 +343,7 @@ pub fn onboarding_mini_workspace(app: misarin::Client) -> impl View {
                         }
                     }
                     WorkspaceLayout::Sai2 => {
-                        // SAI2: Far-left Col 1 (Navigator + Layers) + Inner-left Col 2 (Color/Palette + Compact Tools + Fav Brushes) + Right full-width canvas (ZERO right panels)
+                        // SAI2: Far-left Col 1 (Navigator + Layers) + Inner-left Col 2 (Color/Palette + Compact Tools) + Right full-width canvas
                         Row(gap: 0, width: 418, height: 315, align: top) {
                             mini_layers_col(show_navigator: true, w: 84.0)
                             Stack(variant: pref_rule_line, width: 1, height: 315) {}
@@ -381,9 +353,9 @@ pub fn onboarding_mini_workspace(app: misarin::Client) -> impl View {
                         }
                     }
                     WorkspaceLayout::Csp => {
-                        // CSP: Far-left tool rail + Inner-left Col (Fav Brushes + Color/Palette) + Center canvas + Far-right single Col (Navigator + Large Layers)
+                        // CSP: Far-left tool rail + Inner-left Col (Color/Palette) + Center canvas + Far-right single Col (Navigator + Large Layers)
                         Row(gap: 0, width: 418, height: 315, align: top) {
-                            mini_tool_rail()
+                            mini_tool_rail(app: app)
                             Stack(variant: pref_rule_line, width: 1, height: 315) {}
                             mini_csp_left_col(app: app)
                             Stack(variant: pref_rule_line, width: 1, height: 315) {}

@@ -146,15 +146,15 @@ fn optional_features_presets_persistence_and_runtime_hard_linkage() {
         let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
         engine.complete_onboarding().unwrap();
 
-        // All optional features default to enabled.
+        // All user-configurable optional features default to enabled.
         let f = &engine.state().features;
         assert!(f.streamline);
         assert!(f.virtual_pressure);
         assert!(f.palette_area);
-        assert!(f.favorite_brushes_area);
         assert!(f.plugins);
+        assert_eq!(f.enabled_count, 4);
 
-        // Apply minimal preset -> all disabled.
+        // Apply minimal preset -> 4 configurable modules disabled.
         engine
             .apply_optional_features_preset("minimal".into())
             .unwrap();
@@ -162,8 +162,8 @@ fn optional_features_presets_persistence_and_runtime_hard_linkage() {
         assert!(!f.streamline);
         assert!(!f.virtual_pressure);
         assert!(!f.palette_area);
-        assert!(!f.favorite_brushes_area);
         assert!(!f.plugins);
+        assert_eq!(f.enabled_count, 0);
 
         // Streamline runtime guard: forced off and cannot be enabled while feature is off.
         assert!(!engine.state().brush_options.streamline_enabled);
@@ -250,6 +250,106 @@ fn optional_features_presets_persistence_and_runtime_hard_linkage() {
             .set_workspace_layout(WorkspaceLayout::Floating)
             .unwrap();
         assert_eq!(engine.state().panels.layout, WorkspaceLayout::Floating);
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn customizable_left_toolbar_visibility_reorder_presets_and_rollback() {
+    let dir = temp_test_dir("left_toolbar");
+
+    {
+        let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+        engine.complete_onboarding().unwrap();
+
+        let expected_total = misa_rin_formats::preferences::DEFAULT_TOOLBAR_TOOL_ORDER.len() as i64;
+        let expected_minimal =
+            misa_rin_formats::preferences::TOOLBAR_PRESET_MINIMAL_VISIBLE.len() as i64;
+
+        let tb = &engine.state().toolbar;
+        assert_eq!(tb.total_count, expected_total);
+        assert_eq!(tb.visible_count, expected_total);
+        assert_eq!(tb.active_preset, "all");
+        assert!(tb.is_default_order);
+        assert_eq!(tb.compact_visible_items.len(), 11);
+        // Default order keeps 4 group dividers between the 5 logical groups.
+        let divider_count = tb.visible_items.iter().filter(|i| i.divider_after).count();
+        assert_eq!(divider_count, 4);
+
+        // Apply minimal preset while still in default order -> dividers still adapt cleanly.
+        engine.apply_toolbar_preset("minimal".into()).unwrap();
+        let tb = &engine.state().toolbar;
+        assert_eq!(tb.active_preset, "minimal");
+        assert_eq!(tb.visible_count, expected_minimal);
+        assert!(tb.is_default_order);
+        assert!(tb.visible_items.iter().any(|i| i.divider_after));
+
+        // Reorder: move Pen ("pen") to index 0 -> custom order automatically removes fixed dividers.
+        let pen_idx = tb
+            .items
+            .iter()
+            .position(|i| i.id == "pen")
+            .expect("pen present") as i64;
+        engine.reorder_toolbar_tool(pen_idx, 0).unwrap();
+        let tb = &engine.state().toolbar;
+        assert!(!tb.is_default_order);
+        assert_eq!(tb.items[0].id, "pen");
+        assert_eq!(tb.visible_items[0].id, "pen");
+        assert!(tb.visible_items.iter().all(|i| !i.divider_after));
+
+        // Toggle single tool visibility -> switches preset badge to custom.
+        engine
+            .set_toolbar_tool_visible("perspective_pen".into(), true)
+            .unwrap();
+        let tb = &engine.state().toolbar;
+        assert_eq!(tb.active_preset, "custom");
+        assert_eq!(tb.visible_count, 11);
+
+        // Guard: cannot hide the last remaining visible tool.
+        for item in tb.visible_items.clone() {
+            engine.set_toolbar_tool_visible(item.id, false).unwrap();
+        }
+        let tb = &engine.state().toolbar;
+        assert_eq!(tb.visible_count, 1);
+        assert!(!tb.visible_items[0].can_hide);
+
+        // Invalid tool / preset returns error.
+        assert!(
+            engine
+                .set_toolbar_tool_visible("nonexistent_tool".into(), false)
+                .is_err()
+        );
+        assert!(engine.apply_toolbar_preset("nonexistent".into()).is_err());
+
+        // Restore standard preset and verify Preferences Cancel rollback works for toolbar edits.
+        engine.apply_toolbar_preset("standard".into()).unwrap();
+        assert_eq!(engine.state().toolbar.active_preset, "standard");
+        assert_eq!(engine.state().toolbar.items[0].id, "pen");
+
+        engine.open_dialog(DialogKind::Preferences).unwrap();
+        engine.reset_toolbar_config().unwrap();
+        assert_eq!(engine.state().toolbar.active_preset, "all");
+        assert!(engine.state().toolbar.is_default_order);
+        engine.cancel_preferences().unwrap();
+        assert_eq!(engine.state().toolbar.active_preset, "standard");
+        assert_eq!(engine.state().toolbar.items[0].id, "pen");
+
+        // Flush preferences via closing onboarding / explicit save before reload.
+        engine.open_dialog(DialogKind::Preferences).unwrap();
+        engine.close_dialog().unwrap();
+    }
+
+    // Reload from disk and verify custom order + standard preset survived persistence.
+    {
+        let expected_standard =
+            misa_rin_formats::preferences::TOOLBAR_PRESET_STANDARD_VISIBLE.len() as i64;
+        let engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+        let tb = &engine.state().toolbar;
+        assert_eq!(tb.active_preset, "standard");
+        assert_eq!(tb.items[0].id, "pen");
+        assert!(!tb.is_default_order);
+        assert_eq!(tb.visible_count, expected_standard);
     }
 
     let _ = fs::remove_dir_all(&dir);

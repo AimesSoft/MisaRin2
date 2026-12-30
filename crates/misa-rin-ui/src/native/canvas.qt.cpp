@@ -1290,7 +1290,7 @@ public:
         if (!m_cachedSelectionPath.isEmpty()) return true;
         if (m_selectionPreview.active) return true;
         if (m_shapePreview.active) return true;
-        if (m_freeTransformActive) return true;
+        if (m_freeTransformActive || !m_crop.empty()) return true;
         if (m_perspectivePenPreview.active) return true;
         if (!m_curvePoints.empty() || m_curvePen.active) return true;
         if (m_vectorPen.active) return true;
@@ -4024,6 +4024,15 @@ private:
         }
 
         // Free transform quad & handles
+        m_crop.clear();
+        const auto crop = obj.value(QLatin1String("crop")).toArray();
+        for (const auto& item : crop) {
+            const auto a = item.toArray();
+            if (a.size() == 6) {
+                m_crop.push_back({a[0].toDouble(), a[1].toDouble(), a[2].toDouble(),
+                                  a[3].toDouble(), a[4].toDouble(), a[5].toDouble()});
+            }
+        }
         m_freeTransformActive = false;
         m_freeTransformHandles.clear();
         if (auto ftv = obj.value(QLatin1String("free_transform")); ftv.isObject()) {
@@ -4504,6 +4513,19 @@ private:
         }
 
         // 3. Free transform quad + 10 handles
+        for (auto const& item : m_crop) {
+            const auto a = CanvasToView(item[0], item[1], vw, vh);
+            const auto b = CanvasToView(item[2], item[3], vw, vh);
+            QColor color(item[5] < 0 ? Qt::black : Qt::white);
+            color.setAlphaF(std::abs(item[5]));
+            if (item[4] == 0) {
+                p->fillRect(QRectF(a, b).normalized(), color);
+            } else {
+                p->setPen(QPen(color, item[4], Qt::SolidLine, Qt::FlatCap));
+                p->drawLine(a, b);
+            }
+        }
+
         if (m_freeTransformActive) {
             QPointF vc[4];
             for (int i = 0; i < 4; ++i) {
@@ -5977,6 +5999,7 @@ private:
     SelectionPreview m_selectionPreview;
     ShapePreview m_shapePreview;
     PerspectivePenPreview m_perspectivePenPreview;
+    std::vector<std::array<double, 6>> m_crop;
     bool m_freeTransformActive = false;
     std::array<Pt2, 4> m_freeTransformCorners{};
     std::vector<FtHandle> m_freeTransformHandles;

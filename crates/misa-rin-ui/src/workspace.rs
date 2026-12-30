@@ -222,6 +222,7 @@ pub fn workspace_shortcuts(app: misarin::Client, #[session] draft: StudioDraft) 
             Shortcut(key: app.keymap.tool_smudge, enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::Smudge)
             Shortcut(key: app.keymap.tool_grab, enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::Grab)
             Shortcut(key: app.keymap.tool_liquify, enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::Liquify)
+            Shortcut(key: app.keymap.tool_crop, enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !draft.layer_rename_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::Crop)
             Shortcut(key: app.keymap.tool_curve_pen, enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::CurvePen)
             Shortcut(key: app.keymap.tool_vector_pen, enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::VectorPen)
             Shortcut(key: app.keymap.tool_shape, enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::Shape)
@@ -255,11 +256,21 @@ pub fn workspace_shortcuts(app: misarin::Client, #[session] draft: StudioDraft) 
             Shortcut(key: app.keymap.mb_layer_select_down, enabled: app.layer_count > 1 && app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !draft.layer_rename_open && !app.text_tool.session_active) => app.select_layer_step(-1, false)
             Shortcut(key: app.keymap.mb_layer_extend_up, enabled: app.layer_count > 1 && app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !draft.layer_rename_open && !app.text_tool.session_active) => app.select_layer_step(1, true)
             Shortcut(key: app.keymap.mb_layer_extend_down, enabled: app.layer_count > 1 && app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !draft.layer_rename_open && !app.text_tool.session_active) => app.select_layer_step(-1, true)
-            Shortcut(key: app.keymap.mb_del_layer, enabled: app.can_delete_selected_layers && app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !draft.layer_rename_open && !app.free_transform.active && !app.text_tool.session_active) => app.delete_selected_layers()
+            Shortcut(key: app.keymap.mb_del_layer, enabled: !app.crop.active && app.can_delete_selected_layers && app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !draft.layer_rename_open && !app.free_transform.active && !app.text_tool.session_active) => app.delete_selected_layers()
             Shortcut(key: app.keymap.mb_group_layers, enabled: app.can_group_selected_layers && app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !draft.layer_rename_open && !app.text_tool.session_active) => app.group_selected_layers()
             Shortcut(key: app.keymap.mb_ungroup_layers, enabled: app.can_ungroup_active_layer && app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !draft.layer_rename_open && !app.text_tool.session_active) => app.ungroup_selected_layers()
             Shortcut(key: app.keymap.mb_cmd_pal, enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => draft.command_palette_open.toggle()
 
+            Shortcut(key: "return", enabled: app.crop.active && app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !draft.layer_rename_open && !app.text_tool.session_active) => app.apply_crop()
+            Shortcut(key: "escape", enabled: app.crop.active && app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !draft.layer_rename_open && !app.text_tool.session_active) => app.cancel_crop()
+            Shortcut(key: "left", enabled: app.crop.active && app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !draft.layer_rename_open && !app.text_tool.session_active) => app.nudge_crop(-1, 0)
+            Shortcut(key: "right", enabled: app.crop.active && app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !draft.layer_rename_open && !app.text_tool.session_active) => app.nudge_crop(1, 0)
+            Shortcut(key: "up", enabled: app.crop.active && app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !draft.layer_rename_open && !app.text_tool.session_active) => app.nudge_crop(0, -1)
+            Shortcut(key: "down", enabled: app.crop.active && app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !draft.layer_rename_open && !app.text_tool.session_active) => app.nudge_crop(0, 1)
+            Shortcut(key: "shift+left", enabled: app.crop.active && app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !draft.layer_rename_open && !app.text_tool.session_active) => app.nudge_crop(-10, 0)
+            Shortcut(key: "shift+right", enabled: app.crop.active && app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !draft.layer_rename_open && !app.text_tool.session_active) => app.nudge_crop(10, 0)
+            Shortcut(key: "shift+up", enabled: app.crop.active && app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !draft.layer_rename_open && !app.text_tool.session_active) => app.nudge_crop(0, -10)
+            Shortcut(key: "shift+down", enabled: app.crop.active && app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !draft.layer_rename_open && !app.text_tool.session_active) => app.nudge_crop(0, 10)
             Shortcut(key: "return", enabled: app.free_transform.active && app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.apply_free_transform()
             Shortcut(key: "return", enabled: app.color_range_session.active && app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.commit_color_range_selection()
             Shortcut(key: "escape", enabled: app.active_dialog != DialogKind::None && app.active_dialog != DialogKind::Filter) => app.close_dialog()
@@ -276,8 +287,8 @@ pub fn workspace_shortcuts(app: misarin::Client, #[session] draft: StudioDraft) 
             Shortcut(key: "return", enabled: app.canvas_controls.active_tool == CanvasTool::VectorPen && app.tools.vector_pen_anchor_count > 0 && app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active && !app.free_transform.active && !app.filter_session.active) => app.vector_pen_commit()
             Shortcut(key: "delete", enabled: app.canvas_controls.active_tool == CanvasTool::VectorPen && app.tools.vector_pen_anchor_count > 0 && app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !draft.layer_rename_open && !app.text_tool.session_active && !app.free_transform.active && !app.filter_session.active) => app.vector_pen_delete_anchor()
             Shortcut(key: "escape", enabled: app.canvas_controls.active_tool == CanvasTool::VectorPen && app.tools.vector_pen_anchor_count > 0 && app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active && !app.free_transform.active && !app.filter_session.active) => app.vector_pen_clear()
-            Shortcut(key: "delete", enabled: app.selection.has_selection && app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !draft.layer_rename_open && !app.free_transform.active && !app.text_tool.session_active && !(app.canvas_controls.active_tool == CanvasTool::VectorPen && app.tools.vector_pen_anchor_count > 0)) => app.delete_selection_pixels()
-            Shortcut(key: "delete", enabled: !app.selection.has_selection && app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !draft.layer_rename_open && !app.free_transform.active && app.canvas_controls.active_tool != CanvasTool::Text && !app.text_tool.session_active && !(app.canvas_controls.active_tool == CanvasTool::VectorPen && app.tools.vector_pen_anchor_count > 0)) => app.clear_selected_layers()
+            Shortcut(key: "delete", enabled: !app.crop.active && app.selection.has_selection && app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !draft.layer_rename_open && !app.free_transform.active && !app.text_tool.session_active && !(app.canvas_controls.active_tool == CanvasTool::VectorPen && app.tools.vector_pen_anchor_count > 0)) => app.delete_selection_pixels()
+            Shortcut(key: "delete", enabled: !app.crop.active && !app.selection.has_selection && app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !draft.layer_rename_open && !app.free_transform.active && app.canvas_controls.active_tool != CanvasTool::Text && !app.text_tool.session_active && !(app.canvas_controls.active_tool == CanvasTool::VectorPen && app.tools.vector_pen_anchor_count > 0)) => app.clear_selected_layers()
 
             // Dynamic user-bound Action shortcuts
             ForEach(items: app.actions.shortcut_slots, key: action_id) |slot| {
@@ -1292,23 +1303,27 @@ pub fn micro_status_bar(app: misarin::Client, #[session] draft: StudioDraft) -> 
             Row(gap: 10, padding_x: 10, padding_y: 0, height: 26, align: center) {
                 ScrollView(axis: horizontal, indicators: hidden, wheel: cross, drag_scroll: true, clip: true) {
                     Row(gap: 10, height: 26, align: center) {
-                        Text(
-                            content: tr! {
-                                "zh-Hans" => "{z}× · {w} × {h} px · {deg}°",
-                                "zh-Hant" => "{z}× · {w} × {h} px · {deg}°",
-                                "en" => "{z}× · {w} × {h} px · {deg}°",
-                                "ja" => "{z}× · {w} × {h} px · {deg}°",
-                                "ko" => "{z}× · {w} × {h} px · {deg}°";
-                                z: app.view.zoom,
-                                w: app.canvas_width,
-                                h: app.canvas_height,
-                                deg: app.view.rotation_deg
-                            },
-                            style: code,
-                            font_size: 11,
-                            emphasis: secondary,
-                            lines: 1,
-                        )
+                        if app.crop.active {
+                            Text(content: app.crop.size_label, style: code, font_size: 11, lines: 1)
+                        } else {
+                            Text(
+                                content: tr! {
+                                    "zh-Hans" => "{z}× · {w} × {h} px · {deg}°",
+                                    "zh-Hant" => "{z}× · {w} × {h} px · {deg}°",
+                                    "en" => "{z}× · {w} × {h} px · {deg}°",
+                                    "ja" => "{z}× · {w} × {h} px · {deg}°",
+                                    "ko" => "{z}× · {w} × {h} px · {deg}°";
+                                    z: app.view.zoom,
+                                    w: app.canvas_width,
+                                    h: app.canvas_height,
+                                    deg: app.view.rotation_deg
+                                },
+                                style: code,
+                                font_size: 11,
+                                emphasis: secondary,
+                                lines: 1,
+                            )
+                        }
                         Divider
                         history_status(app: app)
                         Divider

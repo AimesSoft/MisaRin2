@@ -827,6 +827,22 @@ pub struct SelectionState {
     pub bounds_h: i64,
 }
 
+/// Live crop controls. Width and height are the pixel bounds, never resampling inputs.
+#[value]
+pub struct CropViewState {
+    pub active: bool,
+    pub width: i64,
+    pub height: i64,
+    pub ratio: CropRatio,
+    pub ratio_width: i64,
+    pub ratio_height: i64,
+    pub guide: CropGuide,
+    pub straighten: bool,
+    pub delete_pixels: bool,
+    #[content]
+    pub size_label: String,
+}
+
 /// 10-handle free transform interactive state.
 #[value]
 pub struct FreeTransformViewState {

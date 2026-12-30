@@ -855,6 +855,7 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
     SelectionPreview selectionPreview;
     ShapePreview shapePreview;
     PerspectivePenPreview perspectivePenPreview;
+    std::vector<std::array<double, 6>> cropPrimitives;
     bool freeTransformActive = false;
     std::array<Pt2, 4> freeTransformCorners{};
     std::vector<FtHandle> freeTransformHandles;
@@ -3095,6 +3096,18 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
             perspectivePenPreview.valid = ppObj.GetNamedBoolean(L"valid", false);
         }
 
+        cropPrimitives.clear();
+        winrt::Windows::Data::Json::JsonArray cropRows{nullptr};
+        if (TryGetArray(obj, L"crop", cropRows)) {
+            for (uint32_t i = 0; i < cropRows.Size(); ++i) {
+                auto a = cropRows.GetArrayAt(i);
+                if (a.Size() == 6) {
+                    cropPrimitives.push_back({a.GetNumberAt(0), a.GetNumberAt(1), a.GetNumberAt(2),
+                        a.GetNumberAt(3), a.GetNumberAt(4), a.GetNumberAt(5)});
+                }
+            }
+        }
+
         // Free transform quad & handles
         freeTransformActive = false;
         freeTransformHandles.clear();
@@ -4110,6 +4123,18 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
                 auto p1 = CanvasToView(shapePreview.end.x, shapePreview.end.y, vw, vh);
                 solidBrush->SetColor(D2D1::ColorF(rCol, gCol, bCol, (std::max)(0.55f, a * 0.90f)));
                 d2dContext->DrawLine(p0, p1, solidBrush.get(), strokeW, roundStyle);
+            }
+        }
+
+        for (auto const& item : cropPrimitives) {
+            auto a = CanvasToView(item[0], item[1], vw, vh);
+            auto b = CanvasToView(item[2], item[3], vw, vh);
+            const float v = item[5] < 0 ? 0.0f : 1.0f;
+            solidBrush->SetColor(D2D1::ColorF(v, v, v, static_cast<float>(std::abs(item[5]))));
+            if (item[4] == 0) {
+                d2dContext->FillRectangle(D2D1::RectF(a.x, a.y, b.x, b.y), solidBrush.get());
+            } else {
+                d2dContext->DrawLine(a, b, solidBrush.get(), static_cast<float>(item[4]));
             }
         }
 

@@ -125,6 +125,15 @@ pub(super) const CATALOG_WORKSPACE: &[CommandCatalogEntry] = &[
         special_kind: "",
     },
     CommandCatalogEntry {
+        id: "tool.crop",
+        category: PaletteCategory::Tools,
+        titles: ["裁剪画布", "裁剪畫布", "Crop", "切り抜き", "캔버스 자르기"],
+        keywords: "crop tool straighten expand caijian huabu 裁剪 裁切 画布 扩展 拉直",
+        shortcut: |k| k.tool_crop.as_str(),
+        availability: Availability::Always,
+        special_kind: "",
+    },
+    CommandCatalogEntry {
         id: "tool.curve_pen",
         category: PaletteCategory::Tools,
         titles: [

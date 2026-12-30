@@ -410,6 +410,28 @@ pub(super) fn paint_overlay_layers(
         stroke_circle(window, origin, sx, sy, 4.0, 1.3, rgba(1.0, 1.0, 1.0, 0.95));
     }
 
+    for &[x0, y0, x1, y1, width, alpha] in &ov.crop {
+        let (a, b) = st.canvas_to_view(x0, y0, vw, vh);
+        let (c, d) = st.canvas_to_view(x1, y1, vw, vh);
+        let v = if alpha < 0.0 { 0.0 } else { 1.0 };
+        let color = rgba(v, v, v, alpha.abs() as f32);
+        if width == 0.0 {
+            fill_rect(window, origin, a, b, c - a, d - b, color);
+        } else {
+            stroke_line(
+                window,
+                origin,
+                a,
+                b,
+                c,
+                d,
+                width as f32,
+                LineCap::Butt,
+                color,
+            );
+        }
+    }
+
     // 7. Free transform quad & 9 handles
     if let Some(corners) = ov.free_transform_corners {
         let pts: Vec<(f64, f64)> = corners

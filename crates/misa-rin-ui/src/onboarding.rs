@@ -12,6 +12,7 @@ pub mod labels;
 pub mod mini_workspace;
 pub mod step_brush_feel;
 pub mod step_features_ready;
+pub mod step_toolbar;
 pub mod step_welcome_workspace;
 pub mod stroke_preview_small;
 
@@ -19,6 +20,7 @@ pub use labels::*;
 pub use mini_workspace::*;
 pub use step_brush_feel::*;
 pub use step_features_ready::*;
+pub use step_toolbar::*;
 pub use step_welcome_workspace::*;
 pub use stroke_preview_small::*;
 
@@ -57,6 +59,8 @@ pub fn onboarding_modal(app: misarin::Client, #[session] draft: StudioDraft) -> 
                         } else if draft.onboarding_step == 2 {
                             onboarding_step_optional_features(app: app)
                         } else if draft.onboarding_step == 3 {
+                            onboarding_step_toolbar(app: app)
+                        } else if draft.onboarding_step == 4 {
                             onboarding_step_brush_feel(app: app)
                         } else {
                             onboarding_step_ready(app: app)

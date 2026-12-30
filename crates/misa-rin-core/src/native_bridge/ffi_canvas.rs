@@ -83,6 +83,28 @@ pub extern "C" fn misarin_bridge_render_composite_rgba(
     written.min(i32::MAX as usize) as i32
 }
 
+/// Copy the off-page crop preview once per source revision, in straight RGBA8.
+#[unsafe(no_mangle)]
+pub extern "C" fn misarin_bridge_crop_reveal_rgba(
+    out_buf: *mut u8,
+    buf_len: usize,
+    width: u32,
+    height: u32,
+) -> i32 {
+    if out_buf.is_null() {
+        return 0;
+    }
+    let Some(bytes) = crop_reveal_rgba(width, height) else {
+        return 0;
+    };
+    if buf_len < bytes.len() {
+        return 0;
+    }
+    // SAFETY: the caller provided space for at least bytes.len() bytes.
+    unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), out_buf, bytes.len()) };
+    1
+}
+
 /// Dispatch a native pointer / stylus / touch event directly into the painting engine.
 ///
 /// - `kind`: 0=Down, 1=Move, 2=Up, 3=Cancel, 4=Hover

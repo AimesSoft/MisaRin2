@@ -438,6 +438,67 @@ impl misarin::CanvasCommands for MisaRinEngine {
         self.cmd_resize_image(width, height, resample)
     }
 
+    fn set_crop_ratio(&mut self, ratio: misarin::CropRatio) -> Result<(), CommandError> {
+        self.with_core(false, |core| core.edit_crop(|crop| crop.set_ratio(ratio)))
+    }
+
+    fn set_custom_crop_ratio(&mut self, width: i64, height: i64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.edit_crop(|crop| crop.custom_ratio(width, height))
+        })
+    }
+
+    fn set_crop_guide(&mut self, guide: misarin::CropGuide) -> Result<(), CommandError> {
+        self.with_core(false, |core| core.edit_crop(|crop| crop.guide = guide))
+    }
+
+    fn set_crop_width(&mut self, width: i64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.edit_crop(|crop| crop.dimension(true, width))
+        })
+    }
+
+    fn set_crop_height(&mut self, height: i64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.edit_crop(|crop| crop.dimension(false, height))
+        })
+    }
+
+    fn swap_crop_dimensions(&mut self) -> Result<(), CommandError> {
+        self.with_core(false, |core| core.edit_crop(|crop| crop.swap()))
+    }
+
+    fn set_crop_straighten(&mut self, enabled: bool) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.edit_crop(|crop| crop.straighten = enabled)
+        })
+    }
+
+    fn set_crop_delete_pixels(&mut self, enabled: bool) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.edit_crop(|crop| crop.delete_pixels = enabled)
+        })
+    }
+
+    fn nudge_crop(&mut self, dx: i64, dy: i64) -> Result<(), CommandError> {
+        self.with_core(false, |core| core.edit_crop(|crop| crop.nudge(dx, dy)))
+    }
+
+    fn reset_crop(&mut self) -> Result<(), CommandError> {
+        self.with_core(false, |core| core.edit_crop(|crop| crop.reset()))
+    }
+
+    fn apply_crop(&mut self) -> Result<(), CommandError> {
+        self.with_core(true, |core| core.apply_crop())
+    }
+
+    fn cancel_crop(&mut self) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.cancel_crop();
+            Ok(())
+        })
+    }
+
     fn resize_canvas(
         &mut self,
         width: i64,

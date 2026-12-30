@@ -156,6 +156,7 @@ impl CoreState {
 
     /// Cancel active modal/overlay canvas previews incompatible with whole-canvas geometry changes.
     pub fn cancel_incompatible_canvas_previews(&mut self) {
+        self.cancel_crop();
         self.cancel_active_grab();
         if self.text_tool.session_active {
             let _ = self.commit_text_session();
@@ -225,6 +226,9 @@ impl CoreState {
 
     /// Unified Undo coordinator used by `MisaRinEngine::undo`, multi-touch gestures, and `TEXT_ACTION_UNDO`.
     pub fn perform_undo(&mut self) -> bool {
+        if self.cancel_crop() {
+            return true;
+        }
         if self.cancel_active_grab() || self.cancel_selection_move() {
             return true;
         }
@@ -310,6 +314,9 @@ impl CoreState {
 
     /// Unified Redo coordinator used by `MisaRinEngine::redo`, multi-touch gestures, and `TEXT_ACTION_REDO`.
     pub fn perform_redo(&mut self) -> bool {
+        if self.cancel_crop() {
+            return true;
+        }
         if self.cancel_active_grab() || self.cancel_selection_move() {
             return true;
         }

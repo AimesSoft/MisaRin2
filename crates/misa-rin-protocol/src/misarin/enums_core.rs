@@ -51,6 +51,36 @@ pub enum CanvasTool {
     Rotate,
     #[label(tr! { "zh-Hans" => "拖拽", "zh-Hant" => "拖曳", "en" => "Grab Warp", "ja" => "引き伸ばし", "ko" => "당기기" })]
     Grab,
+    #[label(tr! { "zh-Hans" => "裁剪画布", "zh-Hant" => "裁剪畫布", "en" => "Crop", "ja" => "切り抜き", "ko" => "캔버스 자르기" })]
+    Crop,
+}
+
+#[value]
+pub enum CropRatio {
+    #[label(tr! { "zh-Hans" => "自由", "zh-Hant" => "自由", "en" => "Free", "ja" => "自由", "ko" => "자유" })]
+    Free,
+    #[label(tr! { "zh-Hans" => "原始比例", "zh-Hant" => "原始比例", "en" => "Original", "ja" => "元の比率", "ko" => "원본 비율" })]
+    Original,
+    #[label(tr! { "zh-Hans" => "1 : 1", "zh-Hant" => "1 : 1", "en" => "1 : 1", "ja" => "1 : 1", "ko" => "1 : 1" })]
+    Square,
+    #[label(tr! { "zh-Hans" => "4 : 3", "zh-Hant" => "4 : 3", "en" => "4 : 3", "ja" => "4 : 3", "ko" => "4 : 3" })]
+    Photo,
+    #[label(tr! { "zh-Hans" => "16 : 9", "zh-Hant" => "16 : 9", "en" => "16 : 9", "ja" => "16 : 9", "ko" => "16 : 9" })]
+    Wide,
+    #[label(tr! { "zh-Hans" => "自定义", "zh-Hant" => "自訂", "en" => "Custom", "ja" => "カスタム", "ko" => "사용자 지정" })]
+    Custom,
+}
+
+#[value]
+pub enum CropGuide {
+    #[label(tr! { "zh-Hans" => "三分法", "zh-Hant" => "三分法", "en" => "Thirds", "ja" => "三分割法", "ko" => "삼분할" })]
+    Thirds,
+    #[label(tr! { "zh-Hans" => "网格", "zh-Hant" => "格線", "en" => "Grid", "ja" => "グリッド", "ko" => "격자" })]
+    Grid,
+    #[label(tr! { "zh-Hans" => "黄金比例", "zh-Hant" => "黃金比例", "en" => "Golden ratio", "ja" => "黄金比", "ko" => "황금 비율" })]
+    Golden,
+    #[label(tr! { "zh-Hans" => "隐藏", "zh-Hant" => "隱藏", "en" => "None", "ja" => "なし", "ko" => "숨기기" })]
+    Hidden,
 }
 
 /// Workspace dock layout preset.
@@ -672,6 +702,8 @@ pub enum PreferencesTab {
     Canvas,
     #[label(tr! { "zh-Hans" => "笔刷与压感", "zh-Hant" => "筆刷與壓感", "en" => "Brush & Stylus", "ja" => "ブラシ・筆圧", "ko" => "브러시 및 필압" })]
     BrushStylus,
+    #[label(tr! { "zh-Hans" => "工具栏", "zh-Hant" => "工具列", "en" => "Toolbar", "ja" => "ツールバー", "ko" => "도구 모음" })]
+    Toolbar,
     #[label(tr! { "zh-Hans" => "存储与诊断", "zh-Hant" => "儲存與診斷", "en" => "Storage & Diagnostics", "ja" => "ストレージ・診断", "ko" => "저장소 및 진단" })]
     StorageDiagnostics,
     #[label(tr! { "zh-Hans" => "快捷键", "zh-Hant" => "快捷鍵", "en" => "Shortcuts", "ja" => "ショートカット", "ko" => "단축키" })]
@@ -749,6 +781,8 @@ pub enum PreferenceItemId {
     ExitConfirmMode,
     #[label(tr! { "zh-Hans" => "显示悬停提示", "zh-Hant" => "顯示懸停提示", "en" => "Show Hover Tooltips", "ja" => "ホバーツールチップを表示", "ko" => "호버 툴팁 표시" })]
     ShowTooltips,
+    #[label(tr! { "zh-Hans" => "左侧工具栏", "zh-Hant" => "左側工具列", "en" => "Left Toolbar", "ja" => "左ツールバー", "ko" => "왼쪽 도구 모음" })]
+    ToolbarCustomize,
 }
 
 /// Runtime log capture & viewer minimum severity level (`bern::logs::Level`).

@@ -1453,9 +1453,15 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
     } else {
       const kind = state.overlay?.cursor_kind || state.overlay?.cursor?.kind || "brush";
       switch (kind) {
+        case "resize_ew":
+        case "resize_ns":
+        case "resize_nwse":
+        case "resize_nesw":
+          next = kind.slice(7) + "-resize";
+          break;
         case "hand":
         case "rotate":
-          next = "grab";
+          next = state.activeDrawing ? "grabbing" : "grab";
           break;
         case "text":
           next = isHoveringActiveTextBounds()
@@ -1985,6 +1991,59 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
     }
   }
 
+  // Cache one off-page texture per document revision. Dragging the crop
+  // only changes the clip and viewport, never the full-resolution layer data.
+  let cropTexture = null;
+  function drawCropExtension(c, ov, vw, vh, z) {
+    const ext = ov.crop_extension;
+    const [cx, cy] = canvasToView(ext.cx, ext.cy);
+    const x0 = Math.max(0, cx - ext.width * z * 0.5);
+    const y0 = Math.max(0, cy - ext.height * z * 0.5);
+    const x1 = Math.min(vw, cx + ext.width * z * 0.5);
+    const y1 = Math.min(vh, cy + ext.height * z * 0.5);
+    if (x1 <= x0 || y1 <= y0) return;
+    c.save();
+    c.beginPath();
+    c.rect(x0, y0, x1 - x0, y1 - y0);
+    c.clip();
+    c.moveTo(...canvasToView(0, 0));
+    c.lineTo(...canvasToView(state.canvasW, 0));
+    c.lineTo(...canvasToView(state.canvasW, state.canvasH));
+    c.lineTo(...canvasToView(0, state.canvasH));
+    c.closePath();
+    c.clip("evenodd");
+    c.fillStyle = "#fff";
+    c.fillRect(x0, y0, x1 - x0, y1 - y0);
+    c.fillStyle = "#dcdce0";
+    for (let y = y0, row = 0; y < y1; y += 12, row++) {
+      for (let x = x0 + (row % 2) * 12; x < x1; x += 24) c.fillRect(x, y, 12, 12);
+    }
+    const info = ext.reveal;
+    if (info) {
+      const key = JSON.stringify([ov.doc_id, info]);
+      if (cropTexture?.key !== key) {
+        const w = info.pixel_width, h = info.pixel_height;
+        const bytes = getBridge()?.cropRevealRgba?.(w, h);
+        if (bytes?.length === w * h * 4) {
+          const surface = document.createElement("canvas");
+          surface.width = w;
+          surface.height = h;
+          const ctx = surface.getContext("2d");
+          if (ctx) {
+            ctx.putImageData(new ImageData(new Uint8ClampedArray(bytes), w, h), 0, 0);
+            cropTexture = { key, surface };
+          }
+        }
+      }
+      if (cropTexture?.key === key) {
+        c.translate(...canvasToView(info.x, info.y));
+        c.rotate(state.rotationDeg * Math.PI / 180);
+        c.drawImage(cropTexture.surface, 0, 0, info.width * z, info.height * z);
+      }
+    }
+    c.restore();
+  }
+
   function drawOverlays(c, vw, vh) {
     const ov = state.overlay;
     if (!ov) return;
@@ -2272,6 +2331,37 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
       c.lineWidth = 1.3;
       c.stroke();
       c.restore();
+    }
+
+    if (ov.crop?.length) {
+      if (ov.crop_extension) drawCropExtension(c, ov, vw, vh, z);
+      c.save();
+      c.lineCap = "butt";
+      c.setLineDash([]);
+      // Fill adjoining regions once to avoid translucent seams.
+      c.beginPath();
+      for (const [x0, y0, x1, y1, width, alpha] of ov.crop) {
+        if (width !== 0) continue;
+        const [a, b] = canvasToView(x0, y0);
+        const [x, y] = canvasToView(x1, y1);
+        c.globalAlpha = Math.abs(alpha);
+        c.fillStyle = alpha < 0 ? "#000" : "#fff";
+        c.rect(a, b, x - a, y - b);
+      }
+      c.fill();
+      for (const [x0, y0, x1, y1, width, alpha] of ov.crop) {
+        if (width === 0) continue;
+        c.globalAlpha = Math.abs(alpha);
+        c.strokeStyle = alpha < 0 ? "#000" : "#fff";
+        c.lineWidth = width;
+        c.beginPath();
+        c.moveTo(...canvasToView(x0, y0));
+        c.lineTo(...canvasToView(x1, y1));
+        c.stroke();
+      }
+      c.restore();
+    } else {
+      cropTexture = null;
     }
 
     // 3f. Free transform quad & handles
@@ -3999,6 +4089,8 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
         const ev = list[i];
         const [ex, ey] = localPoint(ev);
         state.hoverViewPos = [ex, ey];
+        // Each coalesced crop sample can move or rotate the next viewport.
+        if (activeTool() === "crop") pullViewport(bridge);
         const [cx, cy] = viewToCanvas(ex, ey);
         state.hoverCanvasPos = [cx, cy];
         const info = pointerDeviceInfo(ev, state.activePointerType);
@@ -4381,6 +4473,7 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
           dev !== DEVICE_TOUCH &&
           typeof bridge.isFreehandStrokeActive === "function" &&
           bridge.isFreehandStrokeActive();
+        if (activeTool() === "crop") pullViewport(bridge);
         const [cx, cy] =
           commitOnCancel && savedContactPos ? savedContactPos : viewToCanvas(vx, vy);
         const mods = eventModifiers(e, bridge);

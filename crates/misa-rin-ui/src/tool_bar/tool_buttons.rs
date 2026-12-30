@@ -21,6 +21,15 @@ pub fn tool_rail_cell(app: misarin::Client, tool: CanvasTool) -> impl View {
 pub fn tool_icon_button_active(app: misarin::Client, tool: CanvasTool) -> impl View {
     ui! {
         match tool {
+            CanvasTool::Crop => {
+                Tooltip(
+                    content: tr! { "zh-Hans" => "裁剪画布", "zh-Hant" => "裁剪畫布", "en" => "Crop", "ja" => "切り抜き", "ko" => "캔버스 자르기" },
+                    keys: app.keymap.tool_crop,
+                    detail: tr! { "zh-Hans" => "拖动边框调整范围，框内移动画面，框外旋转。双击或回车确认，Esc 取消。", "zh-Hant" => "拖曳邊框調整範圍，框內移動畫面，框外旋轉。按兩下或按 Enter 確認，Esc 取消。", "en" => "Drag the edges to crop, inside to move, or outside to rotate. Double-click or press Enter to apply. Esc cancels.", "ja" => "枠で範囲を調整、内側で移動、外側で回転。ダブルクリックまたは Enter で確定、Esc でキャンセル。", "ko" => "테두리를 드래그해 크기를 조절하고 안쪽에서 이동하거나 바깥쪽에서 회전합니다. 두 번 클릭하거나 Enter로 적용하고 Esc로 취소합니다." },
+                ) {
+                    IconButton(id: ta_crop, icon: "assets/icons/tool_crop.svg", font_size: 19, height: 32, variant: sharp_tool_active, label: tr! { "zh-Hans" => "裁剪画布", "zh-Hant" => "裁剪畫布", "en" => "Crop", "ja" => "切り抜き", "ko" => "캔버스 자르기" }) => app.select_tool(CanvasTool::Crop)
+                }
+            }
             CanvasTool::LayerAdjust => {
                 Tooltip(
                     content: tr! {
@@ -523,6 +532,15 @@ pub fn tool_icon_button_active(app: misarin::Client, tool: CanvasTool) -> impl V
 pub fn tool_icon_button_idle(app: misarin::Client, tool: CanvasTool) -> impl View {
     ui! {
         match tool {
+            CanvasTool::Crop => {
+                Tooltip(
+                    content: tr! { "zh-Hans" => "裁剪画布", "zh-Hant" => "裁剪畫布", "en" => "Crop", "ja" => "切り抜き", "ko" => "캔버스 자르기" },
+                    keys: app.keymap.tool_crop,
+                    detail: tr! { "zh-Hans" => "拖动边框调整范围，框内移动画面，框外旋转。双击或回车确认，Esc 取消。", "zh-Hant" => "拖曳邊框調整範圍，框內移動畫面，框外旋轉。按兩下或按 Enter 確認，Esc 取消。", "en" => "Drag the edges to crop, inside to move, or outside to rotate. Double-click or press Enter to apply. Esc cancels.", "ja" => "枠で範囲を調整、内側で移動、外側で回転。ダブルクリックまたは Enter で確定、Esc でキャンセル。", "ko" => "테두리를 드래그해 크기를 조절하고 안쪽에서 이동하거나 바깥쪽에서 회전합니다. 두 번 클릭하거나 Enter로 적용하고 Esc로 취소합니다." },
+                ) {
+                    IconButton(id: ti_crop, icon: "assets/icons/tool_crop.svg", font_size: 19, height: 32, prominence: plain, variant: sharp_tool, label: tr! { "zh-Hans" => "裁剪画布", "zh-Hant" => "裁剪畫布", "en" => "Crop", "ja" => "切り抜き", "ko" => "캔버스 자르기" }) => app.select_tool(CanvasTool::Crop)
+                }
+            }
             CanvasTool::LayerAdjust => {
                 Tooltip(
                     content: tr! {

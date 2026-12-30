@@ -368,6 +368,7 @@ pub(crate) fn execute_command_palette_item(
         "tool.smudge" => engine.select_tool(CanvasTool::Smudge),
         "tool.grab" => engine.select_tool(CanvasTool::Grab),
         "tool.liquify" => engine.select_tool(CanvasTool::Liquify),
+        "tool.crop" => engine.select_tool(CanvasTool::Crop),
         "tool.curve_pen" => engine.select_tool(CanvasTool::CurvePen),
         "tool.vector_pen" => engine.select_tool(CanvasTool::VectorPen),
         "tool.shape" => engine.select_tool(CanvasTool::Shape),

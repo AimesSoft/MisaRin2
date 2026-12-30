@@ -111,6 +111,7 @@ pub struct ShortcutKeys {
     #[content]
     pub tool_liquify: String,
     #[content]
+    pub tool_crop: String,
     pub tool_curve_pen: String,
     #[content]
     pub tool_vector_pen: String,
@@ -265,6 +266,42 @@ pub struct OptionalFeaturesState {
     pub favorite_brushes_area: bool,
     pub plugins: bool,
     pub photos_export: bool,
+    /// Number of currently enabled user-configurable optional feature modules (0..=4).
+    pub enabled_count: i64,
+}
+
+/// Single tool entry inside the customizable left toolbar configuration.
+#[value]
+pub struct ToolbarToolItem {
+    #[content]
+    pub id: String,
+    pub tool: CanvasTool,
+    pub visible: bool,
+    pub index: i64,
+    pub prev_index: i64,
+    pub next_index: i64,
+    pub is_first: bool,
+    pub is_last: bool,
+    pub can_hide: bool,
+    pub divider_after: bool,
+}
+
+/// Live state for customizable left toolbar visibility and ordering.
+#[value]
+pub struct ToolbarConfigState {
+    /// All 23 tools in the user's current order (for Preferences reordering & Onboarding checklist).
+    pub items: Vec<ToolbarToolItem>,
+    /// Visible tools only, in the user's current order (for desktop/tablet/SAI2 rails & previews).
+    pub visible_items: Vec<ToolbarToolItem>,
+    /// First up-to-11 visible tools for phone compact rail.
+    pub compact_visible_items: Vec<ToolbarToolItem>,
+    /// True when the current tool ordering matches the default grouping order.
+    pub is_default_order: bool,
+    /// Active visibility preset: `"minimal"`, `"standard"`, `"all"`, or `"custom"`.
+    #[content]
+    pub active_preset: String,
+    pub visible_count: i64,
+    pub total_count: i64,
 }
 
 #[value]

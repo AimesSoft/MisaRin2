@@ -130,6 +130,11 @@ impl MisarinWasmBridge {
         buf
     }
 
+    #[wasm_bindgen(js_name = "cropRevealRgba")]
+    pub fn crop_reveal_rgba(&self, width: u32, height: u32) -> Vec<u8> {
+        super::crop_reveal_rgba(width, height).unwrap_or_default()
+    }
+
     #[wasm_bindgen(js_name = "readViewport")]
     pub fn read_viewport(&self) -> Vec<f64> {
         let Some(vp) = super::read_viewport() else {

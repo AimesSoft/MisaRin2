@@ -403,6 +403,8 @@ pub struct StudioDraft {
     pub layer_move_to: i64,
     pub tab_move_from: i64,
     pub tab_move_to: i64,
+    pub toolbar_move_from: i64,
+    pub toolbar_move_to: i64,
 
     // --- Color hex / palette ---
     pub color_hex_input: String,

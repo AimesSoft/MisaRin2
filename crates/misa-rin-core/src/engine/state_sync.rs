@@ -261,6 +261,7 @@ impl MisaRinEngine {
             let overlay_before = OverlayFingerprint::capture(&guard);
             let viewport_before = ViewportFingerprint::capture(&guard);
             let res = guard.with_selection_display_update(f);
+            guard.sync_crop();
             if res.is_ok() {
                 let doc_switched = guard.active_doc().id != prev_doc_id;
                 #[cfg(not(target_family = "wasm"))]

@@ -281,6 +281,20 @@ pub trait CanvasCommands {
         anchor: CanvasAnchor,
     ) -> Result<(), CommandError>;
 
+    // Interactive document crop. Only Apply changes pixels or history.
+    fn set_crop_ratio(&mut self, ratio: CropRatio) -> Result<(), CommandError>;
+    fn set_custom_crop_ratio(&mut self, width: i64, height: i64) -> Result<(), CommandError>;
+    fn set_crop_guide(&mut self, guide: CropGuide) -> Result<(), CommandError>;
+    fn set_crop_width(&mut self, width: i64) -> Result<(), CommandError>;
+    fn set_crop_height(&mut self, height: i64) -> Result<(), CommandError>;
+    fn swap_crop_dimensions(&mut self) -> Result<(), CommandError>;
+    fn set_crop_straighten(&mut self, enabled: bool) -> Result<(), CommandError>;
+    fn set_crop_delete_pixels(&mut self, enabled: bool) -> Result<(), CommandError>;
+    fn nudge_crop(&mut self, dx: i64, dy: i64) -> Result<(), CommandError>;
+    fn reset_crop(&mut self) -> Result<(), CommandError>;
+    fn apply_crop(&mut self) -> Result<(), CommandError>;
+    fn cancel_crop(&mut self) -> Result<(), CommandError>;
+
     // --- 14 Filters & Cel Algorithms ---
     /// Start a real-time preview session for one of the 12 layer filters.
     fn begin_filter(&mut self, kind: FilterKind) -> Result<(), CommandError>;

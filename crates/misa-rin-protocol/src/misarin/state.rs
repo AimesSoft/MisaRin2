@@ -135,6 +135,7 @@ pub struct State {
     /// Touch-mode contextual quick-action bar & virtual modifier state.
     pub touch_assist: TouchAssistState,
     /// Active 10-handle free transform state.
+    pub crop: CropViewState,
     pub free_transform: FreeTransformViewState,
     /// Real-time filter preview session.
     pub filter_session: FilterSessionState,
@@ -184,6 +185,8 @@ pub struct State {
     pub shortcut_preset: ShortcutPreset,
     /// Optional feature module toggles.
     pub features: OptionalFeaturesState,
+    /// Customizable left toolbar visibility and ordering state.
+    pub toolbar: ToolbarConfigState,
     /// Whether first-run onboarding has been completed or skipped.
     pub onboarding_completed: bool,
     /// Photoshop-style Actions panel, recording, playback, scripting & batch state.

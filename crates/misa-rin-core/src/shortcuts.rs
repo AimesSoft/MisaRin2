@@ -104,6 +104,8 @@ gestures! {
     [tool_pen, tool_eraser] draw_line, "Shift + click", ["从上一笔终点画直线", "從上一筆終點畫直線", "Draw Straight Line from Last Endpoint", "前の終点から直線を描く", "이전 끝점에서 직선 그리기"];
     [tool_shape] constrain_shape, "Shift", ["约束形状", "限制形狀", "Constrain Shape", "形状を制約", "도형 제약"];
     [tool_enclose_fill] toggle_enclose, "Shift", ["临时切换围住／穿线", "暫時切換圍住／穿線", "Temporarily Toggle Enclose / Cross", "囲いと交差を一時切替", "둘러싸기 / 교차 임시 전환"];
+    [tool_crop] crop_ratio, "Shift", ["保持裁剪比例", "保持裁剪比例", "Constrain Crop Ratio", "切り抜きの比率を維持", "자르기 비율 유지"];
+    [tool_crop] crop_center, "Alt / Option", ["从中心裁剪", "從中心裁剪", "Crop From Center", "中心から切り抜く", "중심에서 자르기"];
     [tool_curve_pen] disconnect_curve, "Primary+click", ["断开当前曲线锚点", "斷開目前曲線锚點", "Disconnect Curve Anchor", "曲線アンカーを切断", "곡선 앵커 연결 끊기"];
     [tool_vector_pen] adjust_anchor, "Primary+drag", ["调整锚点", "調整錨點", "Adjust Anchor", "アンカーを調整", "앵커 조정"];
     [tool_vector_pen] convert_handle, "Alt / Option", ["转换锚点／断开手柄", "轉換錨點／斷開控制柄", "Convert Anchor / Break Handles", "アンカー変換・ハンドル分離", "앵커 변환 / 핸들 분리"];
@@ -111,8 +113,8 @@ gestures! {
     [tool_vector_pen] path_add_selection, "Primary+Shift+Enter", ["路径加到选区", "路徑加到選區", "Add Path to Selection", "パスを選択範囲に追加", "패스를 선택 영역에 추가"];
     [tool_vector_pen] delete_anchor, "Delete", ["删除锚点", "刪除錨點", "Delete Anchor", "アンカーを削除", "앵커 삭제"];
     [tool_vector_pen] clear_path, "Esc", ["清除路径", "清除路徑", "Clear Path", "パスを消去", "패스 지우기"];
-    [tool_vector_pen, mb_free_transform, color_range] confirm, "Enter", ["确认", "確認", "Confirm", "確定", "확인"];
-    [tool_curve_pen, mb_free_transform, color_range] cancel, "Esc", ["取消", "取消", "Cancel", "キャンセル", "취소"];
+    [tool_vector_pen, tool_crop, mb_free_transform, color_range] confirm, "Enter", ["确认", "確認", "Confirm", "確定", "확인"];
+    [tool_curve_pen, tool_crop, mb_free_transform, color_range] cancel, "Esc", ["取消", "取消", "Cancel", "キャンセル", "취소"];
     [color_range] add_sample, "Shift", ["加样", "加樣", "Add Sample", "サンプルを追加", "샘플 추가"];
     [color_range] subtract_sample, "Alt / Option", ["减样", "減樣", "Subtract Sample", "サンプルを除外", "샘플 빼기"];
     [tool_text] submit_text, "Primary+Enter", ["提交文本", "提交文字", "Commit Text", "テキストを確定", "텍스트 적용"];
@@ -145,7 +147,8 @@ bindings! {
     tool_smudge, "j", ["涂抹", "塗抹", "Smudge", "指先", "문지르기"];
     tool_grab, "shift+j", ["拖拽", "拖曳", "Grab Warp", "引き伸ばし", "당기기"];
     tool_liquify, "cmd+shift+x", ["液化", "液化", "Liquify", "ゆがみ", "유동화"];
-    tool_curve_pen, "c", ["曲线笔", "曲線筆", "Curve Brush", "曲線ブラシ", "곡선 브러시"];
+    tool_crop, "c", ["裁剪画布", "裁剪畫布", "Crop", "切り抜き", "캔버스 자르기"];
+    tool_curve_pen, "shift+c", ["曲线笔", "曲線筆", "Curve Brush", "曲線ブラシ", "곡선 브러시"];
     tool_vector_pen, "p", ["钢笔", "鋼筆", "Pen Tool", "ペン", "펜 도구"];
     tool_shape, "u", ["形状", "形狀", "Shape", "図形", "도형"];
     tool_eraser, "e", ["橡皮擦", "橡皮擦", "Eraser", "消しゴム", "지우개"];
@@ -243,6 +246,7 @@ impl StoredShortcutPreset {
                 "tool_spray" => "b",
                 "tool_scatter" => "shift+b",
                 "tool_smudge" => "c",
+                "tool_crop" => "shift+c",
                 "tool_curve_pen" => "q",
                 "tool_bucket" => "f",
                 "tool_hand" => "o",
@@ -484,10 +488,27 @@ impl ShortcutProfile {
             .flatten()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
+        profile.preserve_explicit_crop_bindings();
         if profile.lasso.add == profile.lasso.subtract {
             profile.lasso = LassoBindings::default();
         }
         profile
+    }
+
+    fn preserve_explicit_crop_bindings(&mut self) {
+        // A profile created before Crop may already assign C or Shift+C.
+        // Never let new defaults displace the user's explicit bindings.
+        for (id, fallback) in [("tool_crop", "c"), ("tool_curve_pen", "shift+c")] {
+            let key = self.default_keys_for(id, fallback);
+            if !self.overrides.contains_key(id)
+                && self
+                    .overrides
+                    .values()
+                    .any(|v| bern::shortcut::same_keys(v, key, cfg!(target_vendor = "apple")))
+            {
+                self.overrides.insert(id.into(), String::new());
+            }
+        }
     }
 
     pub(crate) fn default_keys_for(
@@ -859,6 +880,7 @@ impl CoreState {
                     .map_err(|e| CommandError::new("invalid_shortcut", e))?;
             }
         }
+        profile.preserve_explicit_crop_bindings();
         for command in COMMANDS {
             let keys = profile.keys_for(command.id, command.keys);
             if let Some((_, name)) = self.shortcut_owner(&profile, keys, command.id) {
@@ -903,8 +925,24 @@ mod tests {
     }
 
     #[test]
+    fn crop_defaults_do_not_displace_existing_custom_bindings() {
+        let mut profile = ShortcutProfile::default();
+        profile
+            .overrides
+            .insert("tool_selection".into(), "c".into());
+        profile
+            .overrides
+            .insert("tool_pen".into(), "shift+c".into());
+        profile.preserve_explicit_crop_bindings();
+        let keys = profile.keys();
+        assert_eq!(keys.tool_selection, "c");
+        assert_eq!(keys.tool_pen, "shift+c");
+        assert!(keys.tool_curve_pen.is_empty() && keys.tool_crop.is_empty());
+    }
+
+    #[test]
     fn all_four_shortcut_presets_are_valid_conflict_free_and_respect_reserved_keys() {
-        assert_eq!(COMMANDS.len(), 60, "expected 60 shortcut commands");
+        assert_eq!(COMMANDS.len(), 61, "expected 61 shortcut commands");
 
         for preset in ALL_PRESETS {
             let profile = ShortcutProfile {

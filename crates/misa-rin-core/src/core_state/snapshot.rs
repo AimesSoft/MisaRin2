@@ -1,6 +1,104 @@
 //! Bern protocol `State` snapshot assembly, ToolSettings projection, and render/performance diagnostics.
 
 use super::*;
+use misa_rin_protocol::misarin::{ToolbarConfigState, ToolbarToolItem};
+
+fn toolbar_id_to_canvas_tool(id: &str) -> Option<CanvasTool> {
+    match id {
+        "selection" => Some(CanvasTool::Selection),
+        "lasso" => Some(CanvasTool::Lasso),
+        "magic_wand" => Some(CanvasTool::MagicWand),
+        "selection_pen" => Some(CanvasTool::SelectionPen),
+        "layer_adjust" => Some(CanvasTool::LayerAdjust),
+        "crop" => Some(CanvasTool::Crop),
+        "pen" => Some(CanvasTool::Pen),
+        "perspective_pen" => Some(CanvasTool::PerspectivePen),
+        "spray" => Some(CanvasTool::Spray),
+        "scatter" => Some(CanvasTool::Scatter),
+        "smudge" => Some(CanvasTool::Smudge),
+        "grab" => Some(CanvasTool::Grab),
+        "liquify" => Some(CanvasTool::Liquify),
+        "eraser" => Some(CanvasTool::Eraser),
+        "intersect_eraser" => Some(CanvasTool::IntersectEraser),
+        "bucket" => Some(CanvasTool::Bucket),
+        "enclose_fill" => Some(CanvasTool::EncloseFill),
+        "eyedropper" => Some(CanvasTool::Eyedropper),
+        "curve_pen" => Some(CanvasTool::CurvePen),
+        "vector_pen" => Some(CanvasTool::VectorPen),
+        "shape" => Some(CanvasTool::Shape),
+        "text" => Some(CanvasTool::Text),
+        "hand" => Some(CanvasTool::Hand),
+        "rotate" => Some(CanvasTool::Rotate),
+        _ => None,
+    }
+}
+
+fn build_toolbar_config_state(tuning: &AppearanceTuning) -> ToolbarConfigState {
+    let mut normalized = tuning.clone();
+    normalized.sanitize_toolbar();
+    let total_len = normalized.toolbar_tool_order.len();
+    let visible_count_usize = total_len.saturating_sub(normalized.toolbar_hidden_tools.len());
+    let is_default_order = normalized.is_default_toolbar_order();
+    let active_preset = normalized.active_toolbar_preset().to_string();
+
+    let mut items = Vec::with_capacity(total_len);
+    let mut visible_items = Vec::with_capacity(visible_count_usize);
+
+    for (idx, id) in normalized.toolbar_tool_order.iter().enumerate() {
+        let Some(tool) = toolbar_id_to_canvas_tool(id) else {
+            continue;
+        };
+        let visible = !normalized.toolbar_hidden_tools.iter().any(|h| h == id);
+        let entry = ToolbarToolItem {
+            id: id.clone(),
+            tool,
+            visible,
+            index: idx as i64,
+            prev_index: idx.saturating_sub(1) as i64,
+            next_index: (idx + 1).min(total_len.saturating_sub(1)) as i64,
+            is_first: idx == 0,
+            is_last: idx + 1 == total_len,
+            can_hide: !visible || visible_count_usize > 1,
+            divider_after: false,
+        };
+        if visible {
+            visible_items.push(entry.clone());
+        }
+        items.push(entry);
+    }
+
+    if is_default_order && visible_items.len() > 1 {
+        for i in 0..(visible_items.len() - 1) {
+            let g_curr =
+                misa_rin_formats::preferences::default_toolbar_tool_group(&visible_items[i].id);
+            let g_next =
+                misa_rin_formats::preferences::default_toolbar_tool_group(&visible_items[i + 1].id);
+            if g_curr != g_next {
+                visible_items[i].divider_after = true;
+            }
+        }
+    }
+
+    let compact_visible_items: Vec<ToolbarToolItem> = visible_items
+        .iter()
+        .take(11)
+        .cloned()
+        .map(|mut item| {
+            item.divider_after = false;
+            item
+        })
+        .collect();
+
+    ToolbarConfigState {
+        visible_count: visible_items.len() as i64,
+        total_count: items.len() as i64,
+        items,
+        visible_items,
+        compact_visible_items,
+        is_default_order,
+        active_preset,
+    }
+}
 
 impl CoreState {
     // Snapshot Builder for Bern Protocol `State`
@@ -779,7 +877,8 @@ impl CoreState {
 
         let (can_undo, can_redo) = if self.text_tool.session_active {
             (text_can_undo, text_can_redo)
-        } else if doc.filter_backup.is_some() || doc.free_transform.is_some() {
+        } else if self.crop.is_some() || doc.filter_backup.is_some() || doc.free_transform.is_some()
+        {
             (true, false)
         } else {
             (
@@ -1064,6 +1163,7 @@ impl CoreState {
                 has_clipboard: self.effective_has_clipboard_image(),
                 clipboard_revision: self.clipboard_revision,
             },
+            crop: self.crop_view(),
             free_transform: doc.free_transform_view(),
             filter_session,
             color_range_session: doc.color_range_session_state(),
@@ -1179,7 +1279,12 @@ impl CoreState {
                 favorite_brushes_area: self.appearance_tuning.feature_favorite_brushes_area,
                 plugins: self.appearance_tuning.feature_plugins,
                 photos_export: cfg!(any(target_os = "ios", target_os = "android")),
+                enabled_count: (self.appearance_tuning.feature_streamline as i64)
+                    + (self.appearance_tuning.feature_virtual_pressure as i64)
+                    + (self.appearance_tuning.feature_palette_area as i64)
+                    + (self.appearance_tuning.feature_plugins as i64),
             },
+            toolbar: build_toolbar_config_state(&self.appearance_tuning),
             onboarding_completed: self.appearance_tuning.onboarding_completed,
             preferences: {
                 let is_prefs_open = self.active_dialog == DialogKind::Preferences;

@@ -334,6 +334,7 @@ impl CanvasState {
             || ov.selection_preview.is_some()
             || ov.shape_preview.is_some()
             || ov.perspective_pen_preview.is_some()
+            || !ov.crop.is_empty()
             || ov.free_transform_corners.is_some()
             || !ov.free_transform_handles.is_empty()
             || !ov.curve_points.is_empty()

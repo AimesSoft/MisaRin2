@@ -42,7 +42,6 @@ pub fn onboarding_step_optional_features(app: misarin::Client) -> impl View {
                         if !app.features.streamline
                             && !app.features.virtual_pressure
                             && !app.features.palette_area
-                            && !app.features.favorite_brushes_area
                             && !app.features.plugins
                         {
                             Button(
@@ -68,7 +67,6 @@ pub fn onboarding_step_optional_features(app: misarin::Client) -> impl View {
                         if app.features.streamline
                             && !app.features.virtual_pressure
                             && app.features.palette_area
-                            && app.features.favorite_brushes_area
                             && !app.features.plugins
                         {
                             Button(
@@ -94,7 +92,6 @@ pub fn onboarding_step_optional_features(app: misarin::Client) -> impl View {
                         if app.features.streamline
                             && app.features.virtual_pressure
                             && app.features.palette_area
-                            && app.features.favorite_brushes_area
                             && app.features.plugins
                         {
                             Button(
@@ -191,31 +188,7 @@ pub fn onboarding_step_optional_features(app: misarin::Client) -> impl View {
                 }
                 Divider
 
-                // 4. Favorite Brushes Area
-                Row(gap: 12, padding_x: 8, padding_y: 0, width: 439, height: 56, align: center) {
-                    Label(
-                        title: tr! { "zh-Hans" => "常用笔刷区域", "zh-Hant" => "常用筆刷區域", "en" => "Favorite Brushes", "ja" => "よく使うブラシ", "ko" => "자주 쓰는 브러시" },
-                        icon: "assets/icons/sliders.svg",
-                        font_size: 15,
-                        color: text.secondary,
-                        display: icon,
-                    )
-                    Text(
-                        content: tr! { "zh-Hans" => "常用笔刷区域", "zh-Hant" => "常用筆刷區域", "en" => "Favorite Brushes", "ja" => "よく使うブラシ", "ko" => "자주 쓰는 브러시" },
-                        style: body,
-                        lines: 1,
-                    )
-                    Spacer
-                    Switch(
-                        id: onb_feat_fav_brushes,
-                        label: tr! { "zh-Hans" => "常用笔刷区域", "zh-Hant" => "常用筆刷區域", "en" => "Favorite Brushes", "ja" => "よく使うブラシ", "ko" => "자주 쓰는 브러시" },
-                        label_hidden: true,
-                        checked: app.features.favorite_brushes_area,
-                    ) => app.set_optional_feature("favorite_brushes_area", app.features.favorite_brushes_area)
-                }
-                Divider
-
-                // 5. Plugins
+                // 4. Plugins
                 Row(gap: 12, padding_x: 8, padding_y: 0, width: 439, height: 56, align: center) {
                     Label(
                         title: tr! { "zh-Hans" => "插件功能", "zh-Hant" => "外掛功能", "en" => "Plugins", "ja" => "プラグイン機能", "ko" => "플러그인 기능" },
@@ -242,42 +215,37 @@ pub fn onboarding_step_optional_features(app: misarin::Client) -> impl View {
 
             Stack(variant: pref_rule_line, width: 1, height: 559) {}
 
-            // Right 464px Live Miniature Preview + 5-Segment Module Meter
+            // Right 464px Live Miniature Preview + 4-Segment Module Meter
             Stack(variant: pref_sidebar_bg, width: 464, height: 559) {
                 Column(gap: 14, padding_x: 22, padding_y: 22, width: 464, height: 559, align: center) {
                     Spacer
                     onboarding_mini_workspace(app: app)
 
-                    // 5-cell module status scale bar
+                    // 4-cell module status scale bar
                     Stack(variant: pref_table_frame, width: 420, height: 42) {
                         Row(gap: 10, padding_x: 12, padding_y: 0, width: 418, height: 40, align: center) {
                             onboarding_feature_count_text(app: app, compact: false)
                             Spacer
-                            Row(gap: 5, align: center) {
+                            Row(gap: 6, align: center) {
                                 if app.features.streamline {
-                                    Stack(variant: active_accent_line, width: 22, height: 5) {}
+                                    Stack(variant: active_accent_line, width: 26, height: 5) {}
                                 } else {
-                                    Stack(variant: text_guard_track, width: 22, height: 5) {}
+                                    Stack(variant: text_guard_track, width: 26, height: 5) {}
                                 }
                                 if app.features.virtual_pressure {
-                                    Stack(variant: active_accent_line, width: 22, height: 5) {}
+                                    Stack(variant: active_accent_line, width: 26, height: 5) {}
                                 } else {
-                                    Stack(variant: text_guard_track, width: 22, height: 5) {}
+                                    Stack(variant: text_guard_track, width: 26, height: 5) {}
                                 }
                                 if app.features.palette_area {
-                                    Stack(variant: active_accent_line, width: 22, height: 5) {}
+                                    Stack(variant: active_accent_line, width: 26, height: 5) {}
                                 } else {
-                                    Stack(variant: text_guard_track, width: 22, height: 5) {}
-                                }
-                                if app.features.favorite_brushes_area {
-                                    Stack(variant: active_accent_line, width: 22, height: 5) {}
-                                } else {
-                                    Stack(variant: text_guard_track, width: 22, height: 5) {}
+                                    Stack(variant: text_guard_track, width: 26, height: 5) {}
                                 }
                                 if app.features.plugins {
-                                    Stack(variant: active_accent_line, width: 22, height: 5) {}
+                                    Stack(variant: active_accent_line, width: 26, height: 5) {}
                                 } else {
-                                    Stack(variant: text_guard_track, width: 22, height: 5) {}
+                                    Stack(variant: text_guard_track, width: 26, height: 5) {}
                                 }
                             }
                         }
@@ -320,10 +288,10 @@ pub fn onboarding_step_ready(app: misarin::Client, #[session] draft: StudioDraft
                     id: onb_spec_layout,
                     label: tr! { "zh-Hans" => "工作区", "zh-Hant" => "工作區", "en" => "Workspace", "ja" => "ワークスペース", "ko" => "작업 영역" },
                     width: fill,
-                    height: 46,
+                    height: 42,
                     variant: pref_search_hit_btn,
                 ) {
-                    Row(gap: 12, padding_x: 8, padding_y: 0, width: 439, height: 46, align: center) {
+                    Row(gap: 12, padding_x: 8, padding_y: 0, width: 439, height: 42, align: center) {
                         Text(content: tr! { "zh-Hans" => "工作区", "zh-Hant" => "工作區", "en" => "Workspace", "ja" => "ワークスペース", "ko" => "작업 영역" }, style: body, emphasis: secondary, lines: 1)
                         Spacer
                         onboarding_layout_name(app: app, secondary_emphasis: false)
@@ -336,10 +304,10 @@ pub fn onboarding_step_ready(app: misarin::Client, #[session] draft: StudioDraft
                     id: onb_spec_shortcut,
                     label: tr! { "zh-Hans" => "快捷键方案", "zh-Hant" => "快捷鍵方案", "en" => "Shortcut Scheme", "ja" => "ショートカット", "ko" => "단축키 구성" },
                     width: fill,
-                    height: 46,
+                    height: 42,
                     variant: pref_search_hit_btn,
                 ) {
-                    Row(gap: 12, padding_x: 8, padding_y: 0, width: 439, height: 46, align: center) {
+                    Row(gap: 12, padding_x: 8, padding_y: 0, width: 439, height: 42, align: center) {
                         Text(content: tr! { "zh-Hans" => "快捷键方案", "zh-Hant" => "快捷鍵方案", "en" => "Shortcut Scheme", "ja" => "ショートカット", "ko" => "단축키 구성" }, style: body, emphasis: secondary, lines: 1)
                         Spacer
                         onboarding_shortcut_name(app: app, secondary_emphasis: false)
@@ -352,10 +320,10 @@ pub fn onboarding_step_ready(app: misarin::Client, #[session] draft: StudioDraft
                     id: onb_spec_features,
                     label: tr! { "zh-Hans" => "可选功能", "zh-Hant" => "可選功能", "en" => "Optional Features", "ja" => "オプション機能", "ko" => "선택 기능" },
                     width: fill,
-                    height: 62,
+                    height: 58,
                     variant: pref_search_hit_btn,
                 ) {
-                    Column(gap: 4, padding_x: 8, padding_y: 8, width: 439, height: 62, align: leading) {
+                    Column(gap: 4, padding_x: 8, padding_y: 7, width: 439, height: 58, align: leading) {
                         Row(gap: 12, width: 423, align: center) {
                             Text(content: tr! { "zh-Hans" => "可选功能", "zh-Hant" => "可選功能", "en" => "Optional Features", "ja" => "オプション機能", "ko" => "선택 기능" }, style: body, emphasis: secondary, lines: 1)
                             Spacer
@@ -384,13 +352,6 @@ pub fn onboarding_step_ready(app: misarin::Client, #[session] draft: StudioDraft
                                     }
                                 }
                             }
-                            if app.features.favorite_brushes_area {
-                                Stack(variant: sharp_tag, height: 18) {
-                                    Row(padding_x: 5, padding_y: 0, height: 18, align: center) {
-                                        Text(content: tr! { "zh-Hans" => "笔刷", "zh-Hant" => "筆刷", "en" => "Brushes", "ja" => "ブラシ", "ko" => "브러시" }, style: caption2, emphasis: secondary, lines: 1)
-                                    }
-                                }
-                            }
                             if app.features.plugins {
                                 Stack(variant: sharp_tag, height: 18) {
                                     Row(padding_x: 5, padding_y: 0, height: 18, align: center) {
@@ -403,15 +364,44 @@ pub fn onboarding_step_ready(app: misarin::Client, #[session] draft: StudioDraft
                 } => draft.onboarding_step.set(2)
                 Divider
 
-                // 4. Streamline Default
+                // 4. Left Toolbar -> Jump to Step 3
+                Button(
+                    id: onb_spec_toolbar,
+                    label: tr! { "zh-Hans" => "左侧工具栏", "zh-Hant" => "左側工具列", "en" => "Left Toolbar", "ja" => "左ツールバー", "ko" => "왼쪽 도구 모음" },
+                    width: fill,
+                    height: 42,
+                    variant: pref_search_hit_btn,
+                ) {
+                    Row(gap: 12, padding_x: 8, padding_y: 0, width: 439, height: 42, align: center) {
+                        Text(content: tr! { "zh-Hans" => "左侧工具栏", "zh-Hant" => "左側工具列", "en" => "Left Toolbar", "ja" => "左ツールバー", "ko" => "왼쪽 도구 모음" }, style: body, emphasis: secondary, lines: 1)
+                        Spacer
+                        Text(
+                            content: tr! {
+                                "zh-Hans" => "{v} / {t} 显示",
+                                "zh-Hant" => "{v} / {t} 顯示",
+                                "en" => "{v} / {t} shown",
+                                "ja" => "{v} / {t} 表示",
+                                "ko" => "{v} / {t} 표시";
+                                v: app.toolbar.visible_count,
+                                t: app.toolbar.total_count
+                            },
+                            style: code,
+                            bold: true,
+                            lines: 1,
+                        )
+                    }
+                } => draft.onboarding_step.set(3)
+                Divider
+
+                // 5. Streamline Default -> Jump to Step 4
                 Button(
                     id: onb_spec_streamline,
                     label: tr! { "zh-Hans" => "流线默认", "zh-Hant" => "流線預設", "en" => "Default Streamline", "ja" => "既定の流線補正", "ko" => "기본 스트림라인" },
                     width: fill,
-                    height: 46,
+                    height: 42,
                     variant: pref_search_hit_btn,
                 ) {
-                    Row(gap: 12, padding_x: 8, padding_y: 0, width: 439, height: 46, align: center) {
+                    Row(gap: 12, padding_x: 8, padding_y: 0, width: 439, height: 42, align: center) {
                         Text(content: tr! { "zh-Hans" => "流线默认", "zh-Hant" => "流線預設", "en" => "Default Streamline", "ja" => "既定の流線補正", "ko" => "기본 스트림라인" }, style: body, emphasis: secondary, lines: 1)
                         Spacer
                         if !app.features.streamline {
@@ -422,18 +412,18 @@ pub fn onboarding_step_ready(app: misarin::Client, #[session] draft: StudioDraft
                             Text(content: tr! { "zh-Hans" => "关闭", "zh-Hant" => "關閉", "en" => "Off", "ja" => "オフ", "ko" => "끔" }, style: callout, emphasis: secondary, lines: 1)
                         }
                     }
-                } => draft.onboarding_step.set(3)
+                } => draft.onboarding_step.set(4)
                 Divider
 
-                // 5. Virtual Pressure Default
+                // 6. Virtual Pressure Default -> Jump to Step 4
                 Button(
                     id: onb_spec_pressure,
                     label: tr! { "zh-Hans" => "虚拟压感默认", "zh-Hant" => "虛擬筆壓預設", "en" => "Default Virtual Pressure", "ja" => "既定の仮想筆圧", "ko" => "기본 가상 필압" },
                     width: fill,
-                    height: 46,
+                    height: 42,
                     variant: pref_search_hit_btn,
                 ) {
-                    Row(gap: 12, padding_x: 8, padding_y: 0, width: 439, height: 46, align: center) {
+                    Row(gap: 12, padding_x: 8, padding_y: 0, width: 439, height: 42, align: center) {
                         Text(content: tr! { "zh-Hans" => "虚拟压感默认", "zh-Hant" => "虛擬筆壓預設", "en" => "Default Virtual Pressure", "ja" => "既定の仮想筆圧", "ko" => "기본 가상 필압" }, style: body, emphasis: secondary, lines: 1)
                         Spacer
                         if !app.features.virtual_pressure {
@@ -444,18 +434,18 @@ pub fn onboarding_step_ready(app: misarin::Client, #[session] draft: StudioDraft
                             Text(content: tr! { "zh-Hans" => "关闭", "zh-Hant" => "關閉", "en" => "Off", "ja" => "オフ", "ko" => "끔" }, style: callout, emphasis: secondary, lines: 1)
                         }
                     }
-                } => draft.onboarding_step.set(3)
+                } => draft.onboarding_step.set(4)
                 Divider
 
-                // 6. Stabilizer
+                // 7. Stabilizer -> Jump to Step 4
                 Button(
                     id: onb_spec_stabilizer,
                     label: tr! { "zh-Hans" => "防抖", "zh-Hant" => "防手震", "en" => "Stabilizer", "ja" => "手ブレ補正", "ko" => "손떨림 보정" },
                     width: fill,
-                    height: 46,
+                    height: 42,
                     variant: pref_search_hit_btn,
                 ) {
-                    Row(gap: 12, padding_x: 8, padding_y: 0, width: 439, height: 46, align: center) {
+                    Row(gap: 12, padding_x: 8, padding_y: 0, width: 439, height: 42, align: center) {
                         Text(content: tr! { "zh-Hans" => "防抖", "zh-Hant" => "防手震", "en" => "Stabilizer", "ja" => "手ブレ補正", "ko" => "손떨림 보정" }, style: body, emphasis: secondary, lines: 1)
                         Spacer
                         Text(
@@ -465,18 +455,18 @@ pub fn onboarding_step_ready(app: misarin::Client, #[session] draft: StudioDraft
                             lines: 1,
                         )
                     }
-                } => draft.onboarding_step.set(3)
+                } => draft.onboarding_step.set(4)
                 Divider
 
-                // 7. Brush Size
+                // 8. Brush Size -> Jump to Step 4
                 Button(
                     id: onb_spec_size,
                     label: tr! { "zh-Hans" => "画笔尺寸", "zh-Hant" => "畫筆尺寸", "en" => "Brush Size", "ja" => "ブラシサイズ", "ko" => "브러시 크기" },
                     width: fill,
-                    height: 46,
+                    height: 42,
                     variant: pref_search_hit_btn,
                 ) {
-                    Row(gap: 12, padding_x: 8, padding_y: 0, width: 439, height: 46, align: center) {
+                    Row(gap: 12, padding_x: 8, padding_y: 0, width: 439, height: 42, align: center) {
                         Text(content: tr! { "zh-Hans" => "画笔尺寸", "zh-Hant" => "畫筆尺寸", "en" => "Brush Size", "ja" => "ブラシサイズ", "ko" => "브러시 크기" }, style: body, emphasis: secondary, lines: 1)
                         Spacer
                         Text(
@@ -493,7 +483,7 @@ pub fn onboarding_step_ready(app: misarin::Client, #[session] draft: StudioDraft
                             lines: 1,
                         )
                     }
-                } => draft.onboarding_step.set(3)
+                } => draft.onboarding_step.set(4)
                 Divider
             }
 
@@ -543,7 +533,7 @@ pub fn onboarding_footer(app: misarin::Client, #[session] draft: StudioDraft) ->
             Row(gap: 0, padding_x: 24, padding_y: 0, width: 960, height: 60, align: center) {
                 // Left segment (fixed 240px slot so center indicators never shift)
                 Row(gap: 0, width: 240, height: 60, align: center) {
-                    if draft.onboarding_step < 4 {
+                    if draft.onboarding_step < 5 {
                         Button(
                             id: onb_footer_skip,
                             label: tr! {
@@ -563,7 +553,7 @@ pub fn onboarding_footer(app: misarin::Client, #[session] draft: StudioDraft) ->
 
                 Spacer
 
-                // Center segment: 5 clickable sharp rectangular step indicators (24×4 active, 8×4 idle)
+                // Center segment: 6 clickable sharp rectangular step indicators (24×4 active, 8×4 idle)
                 Row(gap: 2, height: 60, align: center) {
                     Button(
                         id: onb_dot_0,
@@ -612,7 +602,7 @@ pub fn onboarding_footer(app: misarin::Client, #[session] draft: StudioDraft) ->
 
                     Button(
                         id: onb_dot_3,
-                        label: tr! { "zh-Hans" => "步骤 4：默认笔触", "zh-Hant" => "步驟 4：預設筆觸", "en" => "Step 4: Default Brush", "ja" => "ステップ 4：既定のブラシ", "ko" => "4단계: 기본 브러시" },
+                        label: tr! { "zh-Hans" => "步骤 4：左侧工具栏", "zh-Hant" => "步驟 4：左側工具列", "en" => "Step 4: Left Toolbar", "ja" => "ステップ 4：左ツールバー", "ko" => "4단계: 왼쪽 도구 모음" },
                         height: 26,
                         variant: pref_nav_btn_idle,
                     ) {
@@ -627,7 +617,7 @@ pub fn onboarding_footer(app: misarin::Client, #[session] draft: StudioDraft) ->
 
                     Button(
                         id: onb_dot_4,
-                        label: tr! { "zh-Hans" => "步骤 5：就绪", "zh-Hant" => "步驟 5：就緒", "en" => "Step 5: Ready", "ja" => "ステップ 5：完了", "ko" => "5단계: 완료" },
+                        label: tr! { "zh-Hans" => "步骤 5：默认笔触", "zh-Hant" => "步驟 5：預設筆觸", "en" => "Step 5: Default Brush", "ja" => "ステップ 5：既定のブラシ", "ko" => "5단계: 기본 브러시" },
                         height: 26,
                         variant: pref_nav_btn_idle,
                     ) {
@@ -639,6 +629,21 @@ pub fn onboarding_footer(app: misarin::Client, #[session] draft: StudioDraft) ->
                             }
                         }
                     } => draft.onboarding_step.set(4)
+
+                    Button(
+                        id: onb_dot_5,
+                        label: tr! { "zh-Hans" => "步骤 6：就绪", "zh-Hant" => "步驟 6：就緒", "en" => "Step 6: Ready", "ja" => "ステップ 6：完了", "ko" => "6단계: 완료" },
+                        height: 26,
+                        variant: pref_nav_btn_idle,
+                    ) {
+                        Row(padding_x: 4, padding_y: 11, align: center) {
+                            if draft.onboarding_step == 5 {
+                                Stack(variant: active_accent_line, width: 24, height: 4) {}
+                            } else {
+                                Stack(variant: pref_rule_line, width: 8, height: 4) {}
+                            }
+                        }
+                    } => draft.onboarding_step.set(5)
                 }
 
                 Spacer
@@ -722,6 +727,21 @@ pub fn onboarding_footer(app: misarin::Client, #[session] draft: StudioDraft) ->
                             default_focus: true,
                             variant: sharp_primary,
                         ) => draft.onboarding_step.set(4)
+                    } else if draft.onboarding_step == 4 {
+                        Button(
+                            id: onb_footer_next_4,
+                            label: tr! {
+                                "zh-Hans" => "继续",
+                                "zh-Hant" => "繼續",
+                                "en" => "Continue",
+                                "ja" => "次へ",
+                                "ko" => "계속"
+                            },
+                            height: 34,
+                            prominence: prominent,
+                            default_focus: true,
+                            variant: sharp_primary,
+                        ) => draft.onboarding_step.set(5)
                     } else {
                         Button(
                             id: onb_footer_finish,

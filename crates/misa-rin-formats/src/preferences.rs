@@ -106,7 +106,9 @@ pub use app::{
     AppPreferences, round_ratio, round_stroke_width, round_stroke_width_clamped, round_stylus_curve,
 };
 pub use appearance::{
-    AppearanceTuning, CanvasFilterMode, DarkThemeTone, ExitConfirmMode, TouchActionBarMode,
+    AppearanceTuning, CanvasFilterMode, DEFAULT_TOOLBAR_TOOL_ORDER, DarkThemeTone, ExitConfirmMode,
+    TOOLBAR_PRESET_MINIMAL_VISIBLE, TOOLBAR_PRESET_STANDARD_VISIBLE, TouchActionBarMode,
+    default_toolbar_tool_group, default_toolbar_tool_order,
 };
 pub use types::{
     BucketSwallowColorLineMode, BucketTexturePreference, CanvasBackend, EncloseFillPreferences,

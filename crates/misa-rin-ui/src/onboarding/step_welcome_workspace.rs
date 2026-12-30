@@ -266,10 +266,10 @@ pub fn onboarding_step_welcome(app: misarin::Client, #[session] draft: StudioDra
                         "ko" => "선택 기능"
                     },
                     width: fill,
-                    height: 50,
+                    height: 46,
                     variant: pref_search_hit_btn,
                 ) {
-                    Row(gap: 12, padding_x: 8, padding_y: 0, width: 431, height: 50, align: center) {
+                    Row(gap: 12, padding_x: 8, padding_y: 0, width: 431, height: 46, align: center) {
                         Label(
                             title: tr! {
                                 "zh-Hans" => "可选功能",
@@ -300,7 +300,65 @@ pub fn onboarding_step_welcome(app: misarin::Client, #[session] draft: StudioDra
                 } => draft.onboarding_step.set(2)
                 Divider
 
-                // Row 4: Default Brush -> Jump to Step 3
+                // Row 4: Left Toolbar -> Jump to Step 3
+                Button(
+                    id: onb_ov_toolbar,
+                    label: tr! {
+                        "zh-Hans" => "左侧工具栏",
+                        "zh-Hant" => "左側工具列",
+                        "en" => "Left Toolbar",
+                        "ja" => "左ツールバー",
+                        "ko" => "왼쪽 도구 모음"
+                    },
+                    width: fill,
+                    height: 46,
+                    variant: pref_search_hit_btn,
+                ) {
+                    Row(gap: 12, padding_x: 8, padding_y: 0, width: 431, height: 46, align: center) {
+                        Label(
+                            title: tr! {
+                                "zh-Hans" => "左侧工具栏",
+                                "zh-Hant" => "左側工具列",
+                                "en" => "Left Toolbar",
+                                "ja" => "左ツールバー",
+                                "ko" => "왼쪽 도구 모음"
+                            },
+                            icon: "assets/icons/sliders.svg",
+                            font_size: 15,
+                            color: text.secondary,
+                            display: icon,
+                        )
+                        Text(
+                            content: tr! {
+                                "zh-Hans" => "左侧工具栏",
+                                "zh-Hant" => "左側工具列",
+                                "en" => "Left Toolbar",
+                                "ja" => "左ツールバー",
+                                "ko" => "왼쪽 도구 모음"
+                            },
+                            style: body,
+                            lines: 1,
+                        )
+                        Spacer
+                        Text(
+                            content: tr! {
+                                "zh-Hans" => "{v} / {t} 显示",
+                                "zh-Hant" => "{v} / {t} 顯示",
+                                "en" => "{v} / {t} shown",
+                                "ja" => "{v} / {t} 表示",
+                                "ko" => "{v} / {t} 표시";
+                                v: app.toolbar.visible_count,
+                                t: app.toolbar.total_count
+                            },
+                            style: code,
+                            emphasis: secondary,
+                            lines: 1,
+                        )
+                    }
+                } => draft.onboarding_step.set(3)
+                Divider
+
+                // Row 5: Default Brush -> Jump to Step 4
                 Button(
                     id: onb_ov_brush,
                     label: tr! {
@@ -311,10 +369,10 @@ pub fn onboarding_step_welcome(app: misarin::Client, #[session] draft: StudioDra
                         "ko" => "기본 브러시"
                     },
                     width: fill,
-                    height: 50,
+                    height: 46,
                     variant: pref_search_hit_btn,
                 ) {
-                    Row(gap: 12, padding_x: 8, padding_y: 0, width: 431, height: 50, align: center) {
+                    Row(gap: 12, padding_x: 8, padding_y: 0, width: 431, height: 46, align: center) {
                         Label(
                             title: tr! {
                                 "zh-Hans" => "默认笔触",
@@ -355,7 +413,7 @@ pub fn onboarding_step_welcome(app: misarin::Client, #[session] draft: StudioDra
                             lines: 1,
                         )
                     }
-                } => draft.onboarding_step.set(3)
+                } => draft.onboarding_step.set(4)
                 Divider
 
                 Spacer

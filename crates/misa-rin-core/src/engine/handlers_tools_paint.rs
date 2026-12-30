@@ -63,6 +63,11 @@ impl MisaRinEngine {
 
     pub(super) fn cmd_select_tool(&mut self, tool: CanvasTool) -> Result<(), CommandError> {
         self.with_core(true, |core| {
+            if tool == CanvasTool::Crop {
+                core.begin_crop();
+                return Ok(());
+            }
+            core.cancel_crop();
             if core.active_tool == CanvasTool::Text && tool != CanvasTool::Text {
                 let _ = core.commit_text_session();
                 core.hover_text_layer_id = None;

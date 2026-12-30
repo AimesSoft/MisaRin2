@@ -81,13 +81,14 @@
 - **广泛笔刷格式兼容**：内置 11 支 `.mrb` 笔刷；原生读写 `.mrb`，并支持直接导入 **Photoshop `.abr`**、**Krita `.kpp` / `.bundle`**（含 `.gbr` / `.gih` / `.pat`）与 **MyPaint `.myb`**，商店另提供 275 支免费 CC-0 官方笔刷包。
 
 #### 专业绘图工具箱、可绘制 3D 图层与工作流
-- **全套 22 种内置绘画与辅助工具**：
-  - 选区（`M`）、套索（`L`）、魔棒 (`W`)、独立**选区笔 (`S`)**、图层移动 (`V`)；
+- **全套 24 种内置绘画与辅助工具**：
+  - 选区（`M`）、套索（`L`）、魔棒 (`W`)、独立**选区笔 (`S`)**、图层移动 (`V`)、**裁剪画布 (`C`)**。
+  - 拖动边框或角点裁剪，可向外扩展透明画布。框内移动画面，框外旋转，或用「拉直」沿参照物画线。按住 Shift 保持比例，Alt/Option 从中心调整。双击或回车确认，Esc 取消。默认保留画布外内容，保存为 .rin 后仍可扩回。
   - 画笔 (`B`)、**透视笔 (`Y`)**、喷枪 (`A`，柔和/飞溅粒子)、涂抹 (`J`)、拖拽 (`Shift+J`)、**液化 (`Ctrl/Cmd+Shift+X`)**、橡皮擦 (`E` 及全局透明画笔切换)、交叉线橡皮 (`Shift+E`)、油漆桶 (`G`，含闭合间隙/跨层采样/吞并色线/3D 图层 UV 填色)、吸管 (`I`)；
   - **拖拽** 按住一个点，拖动周围的画面。拖回起点复原，松手定形，一次拖拽可一步撤销。直径 8–500 px，独立于液化。可以在拖拽和液化之间切换，用液化的「恢复」局部刷回原图。
   - **围住涂抹与穿线涂抹（`Shift+G`）** 共用油漆桶旁的工具。在线稿下方选中空白层，先圈住人物铺底，换色后用穿线模式划过发束等区域。可以直接在底色层分色，也可以在线稿与底色之间新建图层。拖动预览，抬笔一次填充，单击只填一块。默认跳过外部背景，已有选区限制落色范围。按住 `Shift` 落笔可临时切换模式，每笔可单独撤销。
   - **间隙** 控制油漆桶连续填充、围住涂抹和穿线涂抹的最大补线距离。两端相向时顺着线头的走势补出曲线，单个线头也可延伸到另一条线。补线只在填色时生效，原线稿保持不变。设为 0 关闭，最大 64 像素。
-  - **曲线笔 (`C`)**、**PS 风格贝塞尔钢笔 (`P`)**（尖角/平滑锚点、手柄调节、Path/Shape 模式与路径转选区/描边/填充）、形状 (`U`)；
+  - **曲线笔 (`Shift+C`)**、**PS 风格贝塞尔钢笔 (`P`)**（尖角/平滑锚点、手柄调节、Path/Shape 模式与路径转选区/描边/填充）、形状 (`U`)；
   - 漫画横竖排可编辑**文字图层 (`T`)**（带光标旁原地定格防误触提示）、抓手 (`H`) 与视图旋转 (`R`)。
 - **图层、可绘制 3D 图层与增量历史**：
   - **`64×64` 分块增量零拷贝 Undo/Redo** 与 `rayon` 多核并行图层合成；
@@ -306,13 +307,14 @@ MisaRin2 also embraces a **lean core + sandboxed plugin ecosystem** architecture
 - **Broad Brush Ecosystem**: Ships with 11 built-in `.mrb` presets, native `.mrb` read/write, and direct import for **Photoshop `.abr`**, **Krita `.kpp` / `.bundle`** (including `.gbr` / `.gih` / `.pat`), and **MyPaint `.myb`**, plus 275 free CC-0 brushes in the official plugin store.
 
 #### Complete Illustration Toolset, Paintable 3D Layers & Workflow
-- **22 Built-In Painting & Utility Tools**:
-  - Selection (`M`), Lasso (`L`), Magic Wand (`W`), dedicated **Selection Pen (`S`)**, Layer Move (`V`);
+- **24 Built-In Painting & Utility Tools**:
+  - Selection (`M`), Lasso (`L`), Magic Wand (`W`), dedicated **Selection Pen (`S`)**, Layer Move (`V`), **Crop (`C`)**.
+  - Drag an edge or corner to crop or extend the canvas. Drag inside to move the image, outside to rotate it, or use Straighten along a reference line. Hold Shift to constrain the ratio or Alt/Option to resize from the center. Double-click or press Enter to apply, Esc to cancel. By default, .rin projects retain off-canvas pixels for later expansion.
   - Brush (`B`), **Perspective Pen (`Y`)**, Spray / Airbrush (`A`, soft & splatter), Smudge (`J`), Grab Warp (`Shift+J`), **Liquify (`Ctrl/Cmd+Shift+X`)**, Eraser (`E`, plus global transparent-brush toggle), Intersect Eraser (`Shift+E`), Bucket Fill (`G`, gap closing, cross-layer sampling, color-line engulfing, and 3D layer UV fill), Eyedropper (`I`);
   - **Grab Warp** pulls the pressed point and its surroundings along with the pointer. Return to the starting point to reset, or release to commit one undoable edit. Its 8–500 px diameter is independent of Liquify. Switch between both tools and use Liquify’s Restore mode to brush back parts of the original layer.
   - **Enclose & Fill and Cross & Fill (`Shift+G`)** share the tool next to Bucket Fill. On a blank layer below the line art, enclose the subject to lay down a base color. Choose another color and drag across regions to preview them on the base layer or a new layer between the base and the line art. Release to fill them in one undoable step, or tap a single region. Cross & Fill skips the exterior by default and respects selections. Hold `Shift` at the start of a stroke to switch modes for that stroke.
   - **Gap** sets the maximum distance for contiguous Bucket Fill, Enclose & Fill and Cross & Fill to bridge a break. The fill follows the directions of facing line ends to fit a curve, or extends a single end to meet another stroke. These temporary boundaries leave the original artwork intact. Set Gap to 0 to disable it or choose up to 64 pixels.
-  - **Curve Pen (`C`)**, **Photoshop-style Bézier Vector Pen (`P`)** (corner/smooth anchors, handle editing, Path/Shape modes, path-to-selection/stroke/fill), Shape (`U`);
+  - **Curve Pen (`Shift+C`)**, **Photoshop-style Bézier Vector Pen (`P`)** (corner/smooth anchors, handle editing, Path/Shape modes, path-to-selection/stroke/fill), Shape (`U`);
   - Editable horizontal/vertical manga **Text Layers (`T`)** with inline cursor lock hints, Hand (`H`), and Rotate View (`R`).
 - **Layers, Paintable 3D Layers & Incremental History**:
   - **`64×64` tile-incremental zero-copy Undo/Redo** with multi-core `rayon` parallel layer compositing;

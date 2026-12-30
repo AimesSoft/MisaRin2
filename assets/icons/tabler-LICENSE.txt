@@ -1,4 +1,4 @@
-Tabler Icons (hand-click and ease-in-out), https://tabler.io/icons
+Tabler Icons (hand-click, ease-in-out and crop), https://tabler.io/icons
 
 MIT License
 

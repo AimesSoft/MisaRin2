@@ -751,6 +751,18 @@ pub(crate) fn wake_ui() {
     wake_engine();
 }
 
+fn crop_reveal_rgba(width: u32, height: u32) -> Option<Vec<u8>> {
+    let core = active_core()?;
+    let guard = core.lock().unwrap_or_else(|poison| poison.into_inner());
+    guard.crop.as_ref()?;
+    let doc = guard.active_doc();
+    let info = doc.crop_reveal()?;
+    if (width, height) != (info.pixel_width, info.pixel_height) {
+        return None;
+    }
+    Some(doc.render_crop_reveal(info))
+}
+
 fn active_core() -> Option<Arc<Mutex<CoreState>>> {
     #[cfg(test)]
     if let Some(core) =

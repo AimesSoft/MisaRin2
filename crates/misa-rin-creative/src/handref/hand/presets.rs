@@ -2,10 +2,6 @@ use glam::{Mat3, Mat4, Quat, Vec3};
 #[cfg(not(target_family = "wasm"))]
 use rayon::prelude::*;
 
-use crate::handref::types::{
-    HAND_JOINT_COUNT, HandRefCamera, HandSide, HandStyle, HandsMode, MeshMaterialKind,
-    RenderMesh,
-};
 use super::asset::{HandAsset, INFLUENCES};
 use super::rig::{
     CENTER_JOINTS, CENTER_RATIO, DEG_TO_RAD, Finger, HandAngles, LANDMARK_JOINTS,
@@ -13,6 +9,9 @@ use super::rig::{
     WRIST, angle_offset, forward_kinematics, pose_from_angles, rest_angles,
 };
 use super::styles::HandBodies;
+use crate::handref::types::{
+    HAND_JOINT_COUNT, HandRefCamera, HandSide, HandStyle, HandsMode, MeshMaterialKind, RenderMesh,
+};
 
 // ───────────────────────────── Parametric Poses & 16 Presets ─────────────────────────────
 

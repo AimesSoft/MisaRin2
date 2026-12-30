@@ -38,7 +38,6 @@ fn format_ps_shortcut(index: u16, shift: bool, command: bool) -> String {
     parts.join("+")
 }
 
-
 fn sanitize_id_fragment(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len().min(32));
     for ch in raw.chars() {

@@ -102,7 +102,8 @@ pub fn halftone_circle_radius(intensity: f32) -> f32 {
         let r_clamped = r.clamp(0.500_001, FRAC_1_SQRT_2 - 1e-6);
         let cos_val = (0.5 / r_clamped).clamp(-1.0, 1.0);
         let theta = cos_val.acos();
-        let seg = r_clamped * r_clamped * theta - 0.5 * (r_clamped * r_clamped - 0.25).max(0.0).sqrt();
+        let seg =
+            r_clamped * r_clamped * theta - 0.5 * (r_clamped * r_clamped - 0.25).max(0.0).sqrt();
         let area = PI * r_clamped * r_clamped - 4.0 * seg;
         let deriv = (2.0 * r_clamped * (PI - 4.0 * theta)).max(1e-4);
         r = (r_clamped - (area - intensity) / deriv).clamp(0.5, FRAC_1_SQRT_2);
@@ -383,11 +384,7 @@ pub fn cpu_brush_draw_spray_halftone_ex<W: BrushWashTileStore>(
                             0xff00_0000 | (color_argb & 0x00ff_ffff)
                         };
                         pixels[dst_idx] = composite_pixel_with_alpha_lock(
-                            base_px,
-                            dot_color,
-                            tone_cov,
-                            erase,
-                            alpha_lock,
+                            base_px, dot_color, tone_cov, erase, alpha_lock,
                         );
                         modified = true;
                     }
@@ -687,8 +684,8 @@ pub fn cpu_brush_draw_scatter_ex(
             ScatterTextureKind::Leaf => Some(leaf_variant_mask(p.variant)),
         };
         // Supersample tiny leaves or thin grass blades to eliminate high-frequency aliasing.
-        let supersample = (kind == ScatterTextureKind::Leaf && radius < 14.0)
-            || (radius * aspect < 2.2);
+        let supersample =
+            (kind == ScatterTextureKind::Leaf && radius < 14.0) || (radius * aspect < 2.2);
 
         for py_i in min_y..=max_y {
             let row = (py_i as usize) * w_usize;
@@ -734,13 +731,8 @@ pub fn cpu_brush_draw_scatter_ex(
                     continue;
                 }
                 let dst = pixels[dst_idx];
-                pixels[dst_idx] = composite_pixel_with_alpha_lock(
-                    dst,
-                    p.color_argb,
-                    eff_cov,
-                    erase,
-                    alpha_lock,
-                );
+                pixels[dst_idx] =
+                    composite_pixel_with_alpha_lock(dst, p.color_argb, eff_cov, erase, alpha_lock);
                 modified = true;
             }
         }

@@ -1,11 +1,11 @@
 use glam::{DVec3, Mat3, Mat4, Quat, Vec2, Vec3};
 
+use super::*;
 use crate::anime_pose::{
     AnimeCustomPose, AnimePoseAsset, anatomical_bone_quat, quat_to_anatomical_bone_degs,
 };
 use crate::anime_pose_ik::{AnimeLimbKind, solve_limb_two_bone_ik};
 use crate::handref::photo_pose::fitter::fit_rotation;
-use super::*;
 
 // ============================================================================
 // 1. 相机方位与俯仰角解耦
@@ -267,7 +267,11 @@ fn project_perp_unit(v: Vec3, axis_unit: Vec3, fallback: Vec3) -> Vec3 {
 }
 
 #[inline]
-pub(super) fn node_world_delta_quat(asset: &AnimePoseAsset, world_mats: &[Mat4], node_idx: usize) -> Quat {
+pub(super) fn node_world_delta_quat(
+    asset: &AnimePoseAsset,
+    world_mats: &[Mat4],
+    node_idx: usize,
+) -> Quat {
     let q_posed = Quat::from_mat4(&world_mats[node_idx]).normalize();
     let q_neutral = asset.node_neutral_world_quat(node_idx);
     (q_posed * q_neutral.conjugate()).normalize()
@@ -822,4 +826,3 @@ fn init_foot_orientation(
         quat_to_anatomical_bone_degs(foot_name, q_blended),
     );
 }
-

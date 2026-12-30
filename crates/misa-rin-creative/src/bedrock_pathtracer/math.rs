@@ -172,4 +172,3 @@ pub(super) fn aces_filmic(x: Vec3) -> Vec3 {
     let e = 0.14;
     ((x * (a * x + b)) / (x * (c * x + d) + e)).clamp(Vec3::ZERO, Vec3::ONE)
 }
-

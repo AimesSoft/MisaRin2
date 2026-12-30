@@ -12,7 +12,10 @@ use misa_rin_protocol::misarin::{
 // =============================================================================
 
 #[component]
-pub fn handref_garment_pose_panel(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
+pub fn handref_garment_pose_panel(
+    app: misarin::Client,
+    #[session] draft: StudioDraft,
+) -> impl View {
     ui! {
         Column(gap: 10) {
             // A. 人台姿势预设 + 分层关节微调（置顶，与视口「调关节」零滚动直连）
@@ -482,7 +485,10 @@ pub fn handref_garment_pose_panel(app: misarin::Client, #[session] draft: Studio
 
 /// 人台分层关节微调面板（上装：躯干 | 左臂 | 右臂；下装：骨盆 | 左腿 | 右腿），双向联动 3D 视口关节弧线 Gizmo。
 #[component]
-pub fn handref_torso_joints_editor(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
+pub fn handref_torso_joints_editor(
+    app: misarin::Client,
+    #[session] draft: StudioDraft,
+) -> impl View {
     ui! {
         Stack(variant: sharp_tag) {
             Column(gap: 8, padding: 8) {
@@ -715,7 +721,11 @@ pub fn handref_torso_joints_editor(app: misarin::Client, #[session] draft: Studi
 
 /// 可点击的人台关节定位标签：点击即选中对应 3D 视口弧线 Gizmo，再次点击取消选中。
 #[component]
-pub fn handref_joint_select_chip(app: misarin::Client, joint_idx: i64, active_joint: i64) -> impl View {
+pub fn handref_joint_select_chip(
+    app: misarin::Client,
+    joint_idx: i64,
+    active_joint: i64,
+) -> impl View {
     ui! {
         if joint_idx == 0 {
             if active_joint == 0 {

@@ -12,9 +12,9 @@ use misa_rin_core::{
     mem_images, native_bridge,
 };
 use misa_rin_protocol::misarin::{
-    BakeAtmosphere, BakeGroundMaterial, BakePreset, BakeQuality, BakeResolution, CanvasCommands, SystemCommands, WorkspaceCommands,
+    BakeAtmosphere, BakeGroundMaterial, BakePreset, BakeQuality, BakeResolution, CanvasCommands,
     CubeMaterialFace, CubeMaterialMode, CubeOverlayKind, DialogKind, Engine, FilterKind,
-    FilterSessionState,
+    FilterSessionState, SystemCommands, WorkspaceCommands,
 };
 
 static ASYNC_PREVIEW_LOCK: Mutex<()> = Mutex::new(());

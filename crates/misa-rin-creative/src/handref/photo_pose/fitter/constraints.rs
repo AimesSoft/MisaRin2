@@ -150,7 +150,12 @@ impl ThumbCollision {
         }
     }
 
-    pub(super) fn write(&mut self, joint_p: &[DVec3; HAND_JOINT_COUNT], out: &mut [f64], start: usize) {
+    pub(super) fn write(
+        &mut self,
+        joint_p: &[DVec3; HAND_JOINT_COUNT],
+        out: &mut [f64],
+        start: usize,
+    ) {
         self.axes.update(joint_p);
         let others = self.axes.capsules.len() - self.thumb_count;
         for i in 0..self.thumb_count {
@@ -213,7 +218,12 @@ impl ThumbContact {
         }
     }
 
-    pub(super) fn write(&mut self, joint_p: &[DVec3; HAND_JOINT_COUNT], out: &mut [f64], start: usize) {
+    pub(super) fn write(
+        &mut self,
+        joint_p: &[DVec3; HAND_JOINT_COUNT],
+        out: &mut [f64],
+        start: usize,
+    ) {
         if self.partners.is_empty() {
             out[start] = 0.0;
             return;

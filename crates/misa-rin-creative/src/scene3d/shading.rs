@@ -4,16 +4,12 @@ use glam::{Vec2, Vec3};
 
 use crate::anime_pose::{DecodedTexture, sample_face_sdf, smoothstep};
 use crate::scene3d_shadow::Scene3dShadowMap;
-use crate::stylized_shading::{
-    STYLIZED_PAPER_SRGB, eval_lineart_toon_shade_srgb, eval_notan_srgb,
-};
+use crate::stylized_shading::{STYLIZED_PAPER_SRGB, eval_lineart_toon_shade_srgb, eval_notan_srgb};
 
 use super::asset::Scene3dAsset;
 use super::camera_lights::ResolvedDualLights;
-use super::color_blend::{
-    blend_rgb_over, pack_argb_f32, porter_duff_over_argb, unpack_argb_f32,
-};
-use super::frame_prep::{PrimDrawData, PreparedScene3dFrame};
+use super::color_blend::{blend_rgb_over, pack_argb_f32, porter_duff_over_argb, unpack_argb_f32};
+use super::frame_prep::{PreparedScene3dFrame, PrimDrawData};
 use super::raster_binning::RasterVert;
 use super::{
     Scene3dGBufferPixel, Scene3dGuideMode, Scene3dRenderParams, Scene3dShadingMode,
@@ -779,7 +775,6 @@ pub(super) fn compute_pixel_guide_argb(
     )
 }
 
-
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn evaluate_guide_argb(
@@ -927,7 +922,6 @@ pub(super) fn evaluate_guide_argb(
     }
 }
 
-
 #[inline]
 pub(crate) fn shade_gbuffer_pixel(
     g: &Scene3dGBufferPixel,
@@ -945,4 +939,3 @@ pub(crate) fn shade_gbuffer_pixel(
         opacity_alpha_u32,
     )
 }
-

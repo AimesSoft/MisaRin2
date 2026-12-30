@@ -1097,4 +1097,3 @@ fn compute_welded_smooth_normals(positions: &[Vec3], normals: &[Vec3]) -> Vec<Ve
         })
         .collect()
 }
-

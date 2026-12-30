@@ -1,7 +1,11 @@
 use std::f32::consts::FRAC_1_SQRT_2;
 
-use super::circle_stamp::{draw_circle_stamps_multi, draw_circle_stamps_multi_ex, draw_single_circle_stamp, CircleStamp};
-use super::dab_resources::{composite_brush_pixel, BrushRenderExtras, BrushTarget, PreparedMaskedTip, PreparedPattern};
+use super::circle_stamp::{
+    draw_circle_stamps_multi, draw_circle_stamps_multi_ex, draw_single_circle_stamp, CircleStamp,
+};
+use super::dab_resources::{
+    composite_brush_pixel, BrushRenderExtras, BrushTarget, PreparedMaskedTip, PreparedPattern,
+};
 use super::primitives::*;
 use super::segment_sampling::{mix32, BrushPoint};
 

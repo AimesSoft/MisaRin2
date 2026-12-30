@@ -84,7 +84,8 @@ jobs:
             pkg-config libdbus-1-dev libssl-dev \
             libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev \
             libfontconfig1-dev libfreetype6-dev \
-            fonts-dejavu-core fonts-noto-cjk
+            fonts-dejavu-core fonts-noto-cjk \
+            ffmpeg
 
       - uses: Swatinem/rust-cache@v2
         with:

@@ -20,7 +20,8 @@ use misa_rin_core::{
     native_bridge::misarin_bridge_spray_tick,
 };
 use misa_rin_protocol::misarin::{
-    CanvasTool, CanvasCommands, WorkspaceCommands, PerspectiveMode, ShapeVariant, SprayMode, StrokeSliderRange, SymmetryMode,
+    CanvasCommands, CanvasTool, PerspectiveMode, ShapeVariant, SprayMode, StrokeSliderRange,
+    SymmetryMode, WorkspaceCommands,
 };
 
 static TEST_LOCK: Mutex<()> = Mutex::new(());
@@ -213,10 +214,7 @@ fn spray_outside_selection_paints_inside_via_radius_drag_and_ticks() {
         inside > 5,
         "scatter held near outside edge must emit particles into selection, got {inside}"
     );
-    assert_eq!(
-        outside, 0,
-        "scatter particles must be clipped to selection"
-    );
+    assert_eq!(outside, 0, "scatter particles must be clipped to selection");
     engine.undo().unwrap();
     assert_eq!(selected_pixels(&engine), before_splatter);
 

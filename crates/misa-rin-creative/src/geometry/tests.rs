@@ -111,12 +111,10 @@ fn test_shape_generator_all_4_variants() {
     let tri_stroke =
         ShapeGenerator::build_stroke_points(start, end, ShapeToolVariant::Triangle, true);
     assert_eq!(tri_stroke.len(), 4);
-    let tri_fill =
-        ShapeGenerator::build_fill_polygon(start, end, ShapeToolVariant::Triangle, true);
+    let tri_fill = ShapeGenerator::build_fill_polygon(start, end, ShapeToolVariant::Triangle, true);
     assert_eq!(tri_fill.len(), 3);
 
-    let line_stroke =
-        ShapeGenerator::build_stroke_points(start, end, ShapeToolVariant::Line, true);
+    let line_stroke = ShapeGenerator::build_stroke_points(start, end, ShapeToolVariant::Line, true);
     assert_eq!(line_stroke.len(), 2);
     let line_quad = ShapeGenerator::build_line_quad(line_stroke[0], line_stroke[1], 4.0);
     assert_eq!(line_quad.len(), 4);
@@ -128,13 +126,8 @@ fn test_shape_generator_center_origin_all_4_variants() {
     let drag = Point2::new(140.0, 100.0);
 
     // Rectangle from center: bounds [60..140] x [60..100]
-    let (rs, re) = ShapeGenerator::resolve_endpoints(
-        center,
-        drag,
-        ShapeToolVariant::Rectangle,
-        false,
-        true,
-    );
+    let (rs, re) =
+        ShapeGenerator::resolve_endpoints(center, drag, ShapeToolVariant::Rectangle, false, true);
     assert_eq!(rs, Point2::new(60.0, 60.0));
     assert_eq!(re, Point2::new(140.0, 100.0));
     let rect_pts = ShapeGenerator::build_fill_polygon(rs, re, ShapeToolVariant::Rectangle, false);
@@ -146,13 +139,8 @@ fn test_shape_generator_center_origin_all_4_variants() {
     assert!((rect_bounds.height() - 40.0).abs() < 1e-6);
 
     // Rectangle from center + Shift (square): half-extent = max(40, 20) = 40 -> 80x80 centered at (100, 80)
-    let (sq_s, sq_e) = ShapeGenerator::resolve_endpoints(
-        center,
-        drag,
-        ShapeToolVariant::Rectangle,
-        true,
-        true,
-    );
+    let (sq_s, sq_e) =
+        ShapeGenerator::resolve_endpoints(center, drag, ShapeToolVariant::Rectangle, true, true);
     assert_eq!(sq_s, Point2::new(60.0, 40.0));
     assert_eq!(sq_e, Point2::new(140.0, 120.0));
     let sq_bounds = Rect2D::from_points(sq_s, sq_e);
@@ -162,13 +150,8 @@ fn test_shape_generator_center_origin_all_4_variants() {
 
     // Ellipse from center + negative quadrant drag: still centered at `center`
     let drag_neg = Point2::new(70.0, 65.0);
-    let (es, ee) = ShapeGenerator::resolve_endpoints(
-        center,
-        drag_neg,
-        ShapeToolVariant::Ellipse,
-        false,
-        true,
-    );
+    let (es, ee) =
+        ShapeGenerator::resolve_endpoints(center, drag_neg, ShapeToolVariant::Ellipse, false, true);
     let ell_pts = ShapeGenerator::build_fill_polygon(es, ee, ShapeToolVariant::Ellipse, false);
     let (mut min_x, mut max_x, mut min_y, mut max_y) = (
         f64::INFINITY,
@@ -188,13 +171,8 @@ fn test_shape_generator_center_origin_all_4_variants() {
     assert!(((max_y - min_y) - 30.0).abs() < 1e-6);
 
     // Triangle from center + Shift (equilateral): bounding box centered at `center`
-    let (ts, te) = ShapeGenerator::resolve_endpoints(
-        center,
-        drag,
-        ShapeToolVariant::Triangle,
-        true,
-        true,
-    );
+    let (ts, te) =
+        ShapeGenerator::resolve_endpoints(center, drag, ShapeToolVariant::Triangle, true, true);
     let tri_bounds = Rect2D::from_points(ts, te);
     assert!((tri_bounds.center().x - center.x).abs() < 1e-6);
     assert!((tri_bounds.center().y - center.y).abs() < 1e-6);
@@ -214,7 +192,10 @@ fn test_shape_generator_center_origin_all_4_variants() {
     );
     assert!(((ls.x + le.x) * 0.5 - center.x).abs() < 1e-6);
     assert!(((ls.y + le.y) * 0.5 - center.y).abs() < 1e-6);
-    assert!((ls.y - le.y).abs() < 1e-6, "near-horizontal line snaps to 0°");
+    assert!(
+        (ls.y - le.y).abs() < 1e-6,
+        "near-horizontal line snaps to 0°"
+    );
 }
 
 #[test]

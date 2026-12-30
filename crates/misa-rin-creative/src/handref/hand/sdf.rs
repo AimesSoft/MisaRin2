@@ -2,9 +2,9 @@ use glam::{Mat3, Mat4, Vec2, Vec3};
 #[cfg(not(target_family = "wasm"))]
 use rayon::prelude::*;
 
-use crate::handref::types::HAND_JOINT_COUNT;
 use super::asset::{HandAsset, SkinnedHandMesh};
 use super::rig::{CHILD, RestRig};
+use crate::handref::types::HAND_JOINT_COUNT;
 
 // ───────────────────────────── Girth Measurement ─────────────────────────────
 
@@ -434,7 +434,11 @@ pub(super) fn distance_to_segment(p: Vec3, a: Vec3, b: Vec3) -> f32 {
     p.distance(a + ab * t)
 }
 
-pub(super) fn eval_palm_skin(p: Vec3, bones: &[Metacarpal; 4], falloff: f32) -> ([u16; 4], [f32; 4]) {
+pub(super) fn eval_palm_skin(
+    p: Vec3,
+    bones: &[Metacarpal; 4],
+    falloff: f32,
+) -> ([u16; 4], [f32; 4]) {
     let mut dists = [0.0f32; 4];
     let mut nearest = f32::INFINITY;
     for i in 0..4 {
@@ -458,7 +462,11 @@ pub(super) fn eval_palm_skin(p: Vec3, bones: &[Metacarpal; 4], falloff: f32) -> 
     (js, ws)
 }
 
-pub(super) fn blend_skin(from: ([u16; 4], [f32; 4]), to_joint: u16, t: f32) -> ([u16; 4], [f32; 4]) {
+pub(super) fn blend_skin(
+    from: ([u16; 4], [f32; 4]),
+    to_joint: u16,
+    t: f32,
+) -> ([u16; 4], [f32; 4]) {
     let mut pairs: Vec<(u16, f32)> = Vec::with_capacity(5);
     let omt = 1.0 - t;
     for k in 0..4 {

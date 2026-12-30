@@ -28,8 +28,8 @@ use misa_rin_core::{
     },
 };
 use misa_rin_protocol::misarin::{
-    BlendMode, CanvasAnchor, CanvasTool, CanvasCommands, SystemCommands, WorkspaceCommands, DialogKind, Engine, FilterKind, PerspectiveMode,
-    ResampleMode, TextAlign, TextOrientation,
+    BlendMode, CanvasAnchor, CanvasCommands, CanvasTool, DialogKind, Engine, FilterKind,
+    PerspectiveMode, ResampleMode, SystemCommands, TextAlign, TextOrientation, WorkspaceCommands,
 };
 
 static UNDO_TEST_LOCK: Mutex<()> = Mutex::new(());

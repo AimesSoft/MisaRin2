@@ -219,7 +219,6 @@ pub fn compute_skybox_palette(
     }
 }
 
-
 #[inline]
 pub(super) fn smoothstep_f64(edge0: f64, edge1: f64, x: f64) -> f64 {
     let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
@@ -241,4 +240,3 @@ pub(super) fn pow01(v: f64, p: f64) -> f64 {
         v.powf(p)
     }
 }
-

@@ -495,4 +495,3 @@ fn eval_bake_clouds_pixel(
 
     (sky * trans + accum).clamp(Vec3::ZERO, Vec3::ONE)
 }
-

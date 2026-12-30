@@ -6,6 +6,7 @@ use serde_json::Value;
 
 use crate::{FormatError, Result};
 
+use super::DEFAULT_BUILTIN_BRUSH_FILES;
 use super::abr_convert::{
     convert_abr_bytes_to_mrb, sanitize_file_id, shape_bytes_equal, unique_id, unique_name,
 };
@@ -16,7 +17,6 @@ use super::localization::{
 use super::package::{BrushPackageCodec, BrushPackageData};
 use super::preset::{BrushPreset, BrushShape};
 use super::shape::BrushShapeLibrary;
-use super::DEFAULT_BUILTIN_BRUSH_FILES;
 
 // ---------------------------------------------------------------------------
 // 笔刷库管理器

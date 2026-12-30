@@ -1,7 +1,7 @@
 //! Project, shortcuts, preferences, timelapse, actions, plugins, text guard, and stylus records.
 
-use bern::prelude::*;
 use super::*;
+use bern::prelude::*;
 
 /// New Canvas modal category filter.
 #[value]

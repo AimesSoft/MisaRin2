@@ -4,12 +4,7 @@ use super::{pref_scrub_track, pref_scrub_track_props};
 use crate::state::StudioDraft;
 use bern::prelude::*;
 use misa_rin_protocol::misarin::{
-    self,
-    AppThemeMode,
-    DarkThemeTone,
-    DialogKind,
-    ExitConfirmMode,
-    PreferenceItemId,
+    self, AppThemeMode, DarkThemeTone, DialogKind, ExitConfirmMode, PreferenceItemId,
 };
 
 // =============================================================================

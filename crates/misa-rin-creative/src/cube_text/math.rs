@@ -33,7 +33,6 @@ pub(super) struct Bounds3D {
     pub(super) max: P3,
 }
 
-
 pub(super) fn compute_bounds3(positions: &[f32]) -> Bounds3D {
     if positions.len() < 3 {
         return Bounds3D {

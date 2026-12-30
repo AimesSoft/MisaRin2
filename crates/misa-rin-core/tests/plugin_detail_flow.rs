@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use misa_rin_core::MisaRinEngine;
-use misa_rin_protocol::misarin::{SystemCommands, Engine, PluginDetailBlockKind};
+use misa_rin_protocol::misarin::{Engine, PluginDetailBlockKind, SystemCommands};
 
 fn make_two_frame_gif_bytes() -> Vec<u8> {
     use std::io::Cursor;

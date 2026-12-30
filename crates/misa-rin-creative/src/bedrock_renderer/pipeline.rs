@@ -8,9 +8,7 @@ use std::borrow::Cow;
 use std::cell::RefCell;
 use std::f64::consts::{FRAC_PI_2, PI};
 
-use super::lighting::{
-    compute_lighting_for_time, compute_skybox_palette, default_light_direction,
-};
+use super::lighting::{compute_lighting_for_time, compute_skybox_palette, default_light_direction};
 use super::rasterizer::{
     apply_ground_distance_fade, apply_shadow_mask, apply_shadow_mask_to_alpha, blur_mask,
     build_ground_mesh, build_self_shadow_map, composite_opaque_background,
@@ -19,8 +17,8 @@ use super::rasterizer::{
 use super::skybox::{VolumetricCloudParams, composite_volumetric_skybox_parallel};
 use super::{
     BakeRenderOptions, BakeRendererPreset, BedrockRenderError, CAMERA_ZOOM_MAX, CAMERA_ZOOM_MIN,
-    CloudNoiseTexture, GRID_VIEW_FILL_RATIO, RealtimeRenderOptions, RenderViewMode,
-    RenderedFrame, Rgba8, SINGLE_VIEW_FILL_RATIO, TextureView, validate_render_dimensions,
+    CloudNoiseTexture, GRID_VIEW_FILL_RATIO, RealtimeRenderOptions, RenderViewMode, RenderedFrame,
+    Rgba8, SINGLE_VIEW_FILL_RATIO, TextureView, validate_render_dimensions,
 };
 
 // ============================================================================
@@ -1052,4 +1050,3 @@ fn render_single_view_buffers(
         }
     })
 }
-

@@ -386,4 +386,3 @@ fn solve_natural_spline_chain(chain: &[CurvePoint], out: &mut Vec<LocalCubicSegm
         });
     }
 }
-

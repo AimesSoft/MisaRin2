@@ -1,7 +1,7 @@
 //! Workspace, brush, layer, 3D scene, selection, transform, filter, view, color, text, and reference records.
 
-use bern::prelude::*;
 use super::*;
+use bern::prelude::*;
 
 /// Summary of an open document tab.
 #[value]

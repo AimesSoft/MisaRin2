@@ -127,11 +127,8 @@ fn pose_scene3d_body_asset_updates_mesh_bones_and_head_info() {
     turned.set_bone("chest", [0.0, 30.0, 0.0]);
     turned.set_bone("neck", [0.0, 24.0, 0.0]);
     turned.set_bone("head", [0.0, 38.0, 0.0]);
-    let posed_scene = pose_asset.pose_scene3d_body_asset(
-        &base_scene,
-        &turned,
-        &AnimeBodyShapeParams::default(),
-    );
+    let posed_scene =
+        pose_asset.pose_scene3d_body_asset(&base_scene, &turned, &AnimeBodyShapeParams::default());
 
     assert_eq!(posed_scene.normalize_center, base_scene.normalize_center);
     assert_eq!(posed_scene.normalize_scale, base_scene.normalize_scale);
@@ -224,12 +221,7 @@ fn build_box_primitive(center: Vec3, half_ext: Vec3, is_head: bool) -> AnimePrim
     }
 }
 
-fn build_sphere_primitive(
-    center: Vec3,
-    radius: f32,
-    stacks: u32,
-    slices: u32,
-) -> AnimePrimitive {
+fn build_sphere_primitive(center: Vec3, radius: f32, stacks: u32, slices: u32) -> AnimePrimitive {
     let mut positions = Vec::new();
     let mut normals = Vec::new();
     let mut uvs = Vec::new();
@@ -631,15 +623,8 @@ fn real_asset_notan_lineart_and_studio_overlays_work() {
     params.right_hand = cp.right_hand;
 
     let (w, h) = (128u32, 160u32);
-    let gizmo = crate::anime_pose_ik::build_pose_gizmo_overlay(
-        &asset,
-        &params,
-        &cp,
-        Some(6),
-        None,
-        w,
-        h,
-    );
+    let gizmo =
+        crate::anime_pose_ik::build_pose_gizmo_overlay(&asset, &params, &cp, Some(6), None, w, h);
     let ref_img = vec![255u8; 32 * 8 * 4];
 
     // Notan + Studio overlay

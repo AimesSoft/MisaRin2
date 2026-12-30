@@ -3,8 +3,8 @@ use std::collections::HashMap;
 use glam::{Mat4, Quat, Vec3};
 use serde_json::Value;
 
-use crate::handref::types::HAND_JOINT_COUNT;
 use super::rig::{HandRefError, RestRig, joint_index};
+use crate::handref::types::HAND_JOINT_COUNT;
 
 // ───────────────────────────── Skinned Hand Asset & GLB Loading ─────────────────────────────
 

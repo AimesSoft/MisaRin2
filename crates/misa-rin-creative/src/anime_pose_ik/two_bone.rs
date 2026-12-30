@@ -213,7 +213,11 @@ impl AnimeLimbKind {
 
 /// 计算节点 `node_idx` 的「世界<-中立」旋转增量 `W_i = Q_i * Q_{i,0}^-1`
 #[inline]
-pub(super) fn node_world_delta_quat(asset: &AnimePoseAsset, world_mats: &[Mat4], node_idx: usize) -> Quat {
+pub(super) fn node_world_delta_quat(
+    asset: &AnimePoseAsset,
+    world_mats: &[Mat4],
+    node_idx: usize,
+) -> Quat {
     let q_posed = Quat::from_mat4(&world_mats[node_idx]).normalize();
     let q_neutral = asset.node_neutral_world_quat(node_idx);
     (q_posed * q_neutral.conjugate()).normalize()

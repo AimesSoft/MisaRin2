@@ -10,7 +10,6 @@ use super::fill::{
     render_gradient_for_effect, render_pattern_rgba, sample_gradient_color, sample_gradient_opacity,
 };
 
-
 pub(super) fn blend_mode_from_bytes(key: [u8; 4]) -> CanvasLayerBlendMode {
     let s = std::str::from_utf8(&key).unwrap_or("norm");
     CanvasLayerBlendMode::from_psd_key(s)
@@ -117,7 +116,6 @@ fn blend_interior_rgba_atop(
         *dst_px = (base_a << 24) | (or << 16) | (og << 8) | ob;
     }
 }
-
 
 /// Apply all interior effects (Pattern/Gradient/Color Overlays, Satin, Inner Glow, Inner Shadow, Inner Bevel)
 /// onto `body_buf` (which holds the straight-alpha RGB + shape alpha).
@@ -714,4 +712,3 @@ pub(crate) fn apply_interior_effects_onto_dst(
         }
     }
 }
-

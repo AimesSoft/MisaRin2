@@ -442,7 +442,6 @@ fn normalize_byte_range(start: usize, end: usize, max_len: usize) -> (usize, usi
     if a <= b { (a, b) } else { (b, a) }
 }
 
-
 // =========================================================================
 // 文本导航与编码偏移纯函数
 // =========================================================================
@@ -641,4 +640,3 @@ pub fn utf8_offset_to_utf16(text: &str, utf8_idx: usize) -> usize {
     let idx = clamp_to_char_boundary_floor(text, utf8_idx);
     text[..idx].encode_utf16().count()
 }
-

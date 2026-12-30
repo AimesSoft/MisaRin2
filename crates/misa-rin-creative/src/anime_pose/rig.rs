@@ -3,15 +3,12 @@ use std::collections::HashMap;
 use glam::{EulerRot, Mat4, Quat, Vec3, Vec4};
 
 use super::lighting::smoothstep;
-use super::presets::{
-    AnimeBodyMorphSpec, AnimeBodyShapeParams, AnimeHandPose, find_bone_dof_spec,
-};
+use super::presets::{AnimeBodyMorphSpec, AnimeBodyShapeParams, AnimeHandPose, find_bone_dof_spec};
 use super::{AnimePoseAsset, AnimePrimitive, MorphTargetData, TransformedVert};
 
 pub(super) fn is_body_morph(name: &str) -> bool {
     name.starts_with("body_") || name.starts_with("morph_body_")
 }
-
 
 /// 以原大体型为基准生成第二段形变。直接外推原始位移会让内侧顶点穿过中线。
 /// 从原形态键的有效区域估算缩放中心，向胸壁平滑衰减，保留原来的重力校正键。
@@ -75,7 +72,11 @@ pub(super) struct BodySurface {
 }
 
 impl BodySurface {
-    pub(super) fn new(positions: &[Vec3], indices: &[u32], morphs: &HashMap<String, MorphTargetData>) -> Self {
+    pub(super) fn new(
+        positions: &[Vec3],
+        indices: &[u32],
+        morphs: &HashMap<String, MorphTargetData>,
+    ) -> Self {
         let mut active = vec![false; positions.len()];
         let mut bust_extent = vec![0.0_f32; positions.len()];
         for (name, morph) in morphs.iter().filter(|(name, _)| is_body_morph(name)) {
@@ -566,7 +567,6 @@ pub(super) fn populate_hand_finger_rotations(
     }
 }
 
-
 /// 计算双臂相对胸腔的抬举系数（0.0=自然下垂/水平，1.0=高举过头伸懒腰），用于模拟抬臂时胸大肌对乳房的轻微提拉
 pub(super) fn compute_upper_arm_lift_factor(
     asset: &AnimePoseAsset,
@@ -698,4 +698,3 @@ pub(crate) fn populate_body_shape_morph_weights(
         }
     }
 }
-

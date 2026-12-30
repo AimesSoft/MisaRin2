@@ -440,4 +440,3 @@ fn normal_at(scene: &CubeTextScene, index: usize) -> P3 {
         z: *scene.normals.get(base + 2).unwrap_or(&1.0) as f64,
     }
 }
-

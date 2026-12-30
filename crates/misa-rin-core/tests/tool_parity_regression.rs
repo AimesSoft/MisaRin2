@@ -24,8 +24,8 @@ use misa_rin_core::{
     },
 };
 use misa_rin_protocol::misarin::{
-    CanvasTool, CanvasCommands, WorkspaceCommands, Engine, PerspectiveMode, SelectionShape, ShapeOrigin, ShapeVariant,
-    SprayMode, StrokeSliderRange,
+    CanvasCommands, CanvasTool, Engine, PerspectiveMode, SelectionShape, ShapeOrigin, ShapeVariant,
+    SprayMode, StrokeSliderRange, WorkspaceCommands,
 };
 
 static TEST_BRIDGE_LOCK: Mutex<()> = Mutex::new(());
@@ -1339,7 +1339,10 @@ fn test_shape_perspective_pen_curve_pen_and_text_parity() {
                 max_y = max_y.max(y);
             }
         }
-        assert!(min_x < max_x && min_y < max_y, "中心模式填充正方形应写入像素");
+        assert!(
+            min_x < max_x && min_y < max_y,
+            "中心模式填充正方形应写入像素"
+        );
         let cx = (min_x + max_x) as f64 * 0.5;
         let cy = (min_y + max_y) as f64 * 0.5;
         assert!(

@@ -12,9 +12,9 @@ use misa_rin_core::{
 };
 use misa_rin_creative::handref::garment::{ViewportProjector, torso};
 use misa_rin_protocol::misarin::{
-    CreativeCommands, SystemCommands, WorkspaceCommands, DialogKind, Engine, HandRefBakeResolution, HandRefGarmentKind, HandRefHandStyle,
-    HandRefHandsMode, HandRefShadingMode, HandRefShirtFit, HandRefShirtSleeve, HandRefSubject,
-    HandRefUpperFigure, HandRefViewportTool,
+    CreativeCommands, DialogKind, Engine, HandRefBakeResolution, HandRefGarmentKind,
+    HandRefHandStyle, HandRefHandsMode, HandRefShadingMode, HandRefShirtFit, HandRefShirtSleeve,
+    HandRefSubject, HandRefUpperFigure, HandRefViewportTool, SystemCommands, WorkspaceCommands,
 };
 
 static HANDREF_TEST_LOCK: Mutex<()> = Mutex::new(());

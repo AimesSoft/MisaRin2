@@ -4,7 +4,9 @@
 
 use crate::state::StudioDraft;
 use bern::prelude::*;
-use misa_rin_protocol::misarin::{self, DialogKind, TimelapseExportStage, TimelapseLayerHudPosition};
+use misa_rin_protocol::misarin::{
+    self, DialogKind, TimelapseExportStage, TimelapseLayerHudPosition,
+};
 
 /// Two-column timelapse preview & export modal:
 /// - Left: large darkroom preview stage + integrated scrubber & icon-only transport deck + recording controls

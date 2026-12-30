@@ -73,7 +73,10 @@ mod appearance_tuning_tests {
         let decoded_v57 = AppPreferences::decode(&legacy_v57);
         assert_eq!(decoded_v57.spray_texture, SprayTexturePreference::Solid);
         assert_eq!(decoded_v57.spray_flow, 100);
-        assert_eq!(decoded_v57.scatter_texture, ScatterTexturePreference::Circle);
+        assert_eq!(
+            decoded_v57.scatter_texture,
+            ScatterTexturePreference::Circle
+        );
         assert_eq!(decoded_v57.scatter_stroke_width, SCATTER_DEFAULT_WIDTH);
         let mut legacy_v55 = encoded_default[..PREFERENCES_V55_BYTE_LEN].to_vec();
         legacy_v55[0] = 55;
@@ -335,7 +338,10 @@ mod appearance_tuning_tests {
 
     #[test]
     fn shape_origin_preference_v55_roundtrip() {
-        for origin in [ShapeOriginPreference::TopLeft, ShapeOriginPreference::Center] {
+        for origin in [
+            ShapeOriginPreference::TopLeft,
+            ShapeOriginPreference::Center,
+        ] {
             let mut prefs = AppPreferences::default();
             prefs.shape_tool_origin = origin;
             let encoded = prefs.encode();

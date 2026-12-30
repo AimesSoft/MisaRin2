@@ -1,5 +1,5 @@
-use crate::handref::types::{OverlayCircle, OverlayLine, OverlayPolyline, ViewportOverlay};
 use super::camera::to_u8;
+use crate::handref::types::{OverlayCircle, OverlayLine, OverlayPolyline, ViewportOverlay};
 
 // ───────────────────────────── Anti-Aliased 2D Overlay Rasterizer ─────────────────────────────
 

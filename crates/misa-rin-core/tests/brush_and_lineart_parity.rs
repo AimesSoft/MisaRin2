@@ -12,8 +12,8 @@ use misa_rin_core::{
     misarin_bridge_pointer_event, misarin_bridge_render_composite_rgba,
 };
 use misa_rin_protocol::misarin::{
-    ActionLabelColor, AppLocale, AppThemeMode, CanvasTool, CanvasCommands, SystemCommands, WorkspaceCommands, DialogKind, Engine,
-    FilterKind, ShapeVariant,
+    ActionLabelColor, AppLocale, AppThemeMode, CanvasCommands, CanvasTool, DialogKind, Engine,
+    FilterKind, ShapeVariant, SystemCommands, WorkspaceCommands,
 };
 
 static BRIDGE_LOCK: Mutex<()> = Mutex::new(());

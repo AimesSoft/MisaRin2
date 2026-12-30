@@ -1,10 +1,10 @@
 use glam::Vec3;
 
-use crate::handref::types::{HandRefCamera, HandRefLight};
 use super::{
     DEFAULT_CAMERA_FILL, DEG_TO_RAD, MAX_CAMERA_DIST, MAX_FOV_DEG, MIN_CAMERA_DIST, MIN_FOV_DEG,
     NEAR_PLANE,
 };
+use crate::handref::types::{HandRefCamera, HandRefLight};
 
 /// Lighting preset descriptor matching HandRef's 6 presets.
 #[derive(Debug, Clone, Copy)]

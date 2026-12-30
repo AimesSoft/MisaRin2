@@ -673,9 +673,8 @@ fn render_real_hand_glb_all_modes() {
             ..Default::default()
         };
         let s = build_hand_meshes(&mut bodies, &c);
-        let cam_s =
-            hand_camera_preset("back-34", &s.primary_frame, s.framing_radius, 35.0, None)
-                .expect("camera");
+        let cam_s = hand_camera_preset("back-34", &s.primary_frame, s.framing_radius, 35.0, None)
+            .expect("camera");
         let sh = HandRefShading {
             mode: HandRefShadingMode::Skin,
             transparent_bg: true,

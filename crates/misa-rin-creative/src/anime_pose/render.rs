@@ -238,7 +238,6 @@ pub(super) struct OutlineVert {
     pub(super) mask: f32,
 }
 
-
 pub(super) struct PrimDrawData {
     pub(super) is_head: bool,
     pub(super) texture_index: Option<usize>,

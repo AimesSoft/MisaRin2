@@ -1,11 +1,11 @@
 use glam::Vec2;
 
+use super::*;
 use crate::anime_pose::AnimeHandPose;
 use crate::anime_pose_detector::DetectedBodyPose;
 use crate::handref::photo_pose::PhotoPoseEngine;
 use crate::handref::photo_pose::fitter::{FittedHand, FitterRig};
 use crate::handref::types::{HAND_ANGLE_COUNT, HandSide};
-use super::*;
 
 // ============================================================================
 // 4. 阶段 3：全身 + 双手五指联合精细拟合（裁剪 ROI + 整图回退 + 23-DOF 映射）
@@ -422,4 +422,3 @@ pub(crate) fn fitted_hand_angles_to_anime_hand_pose(
     )
     .clamped()
 }
-

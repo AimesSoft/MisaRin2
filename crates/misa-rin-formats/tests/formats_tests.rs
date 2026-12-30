@@ -24,8 +24,7 @@ use misa_rin_formats::preferences::{
     AppPreferences, BucketSwallowColorLineMode, COLOR_LINE_PRESETS, EncloseFillPreferences,
     EncloseMode, LocaleOverride, PREFERENCES_V45_BYTE_LEN, PREFERENCES_V52_BYTE_LEN,
     PREFERENCES_V58_BYTE_LEN, PREFERENCES_VERSION, PenStrokeSliderRange, ShapeOriginPreference,
-    SprayMode,
-    StrokePressureProfile, ThemeMode, WorkspaceLayoutPreference,
+    SprayMode, StrokePressureProfile, ThemeMode, WorkspaceLayoutPreference,
 };
 use misa_rin_formats::project_store::{ProjectStore, RecentProjectsIndex};
 use misa_rin_formats::psd_export::{export_psd_bytes, import_psd_bytes};
@@ -511,7 +510,9 @@ fn project_store_structured_rin_naming_and_collision_numbering() {
 
     // 2. 同一文档再次以 path=None 自动保存：命中相同 doc.id，原位更新，不会无休止生成 _2/_3
     custom1.path = None;
-    let saved1_again = store.save_document(&custom1).expect("autosave custom1 again");
+    let saved1_again = store
+        .save_document(&custom1)
+        .expect("autosave custom1 again");
     assert_eq!(
         PathBuf::from(saved1_again.path.as_ref().unwrap()),
         p1,
@@ -562,7 +563,10 @@ fn project_store_structured_rin_naming_and_collision_numbering() {
     );
 
     // 5. 非法文件系统字符过滤与旧乱码检测
-    assert_eq!(sanitize_file_stem("角色:草稿/v1?*最终"), "角色_草稿_v1_最终");
+    assert_eq!(
+        sanitize_file_stem("角色:草稿/v1?*最终"),
+        "角色_草稿_v1_最终"
+    );
     assert_eq!(sanitize_file_stem("CON"), "CON_file");
     assert!(is_default_untitled_title("未命名画布 1"));
     assert!(is_default_untitled_title("Untitled Canvas 2"));
@@ -571,7 +575,9 @@ fn project_store_structured_rin_naming_and_collision_numbering() {
 
     assert!(is_legacy_gibberish_rin_stem("648b7c12a9e04-71f3a2c9__1"));
     assert!(is_legacy_gibberish_rin_stem("648b7c12a9e04-71f3a2c9__"));
-    assert!(is_legacy_gibberish_rin_stem("648b7c12a9e04-71f3a2c9_project"));
+    assert!(is_legacy_gibberish_rin_stem(
+        "648b7c12a9e04-71f3a2c9_project"
+    ));
     assert!(!is_legacy_gibberish_rin_stem("未命名画布1_20261229_0804"));
     assert!(!is_legacy_gibberish_rin_stem("20261229-0804_草稿"));
 

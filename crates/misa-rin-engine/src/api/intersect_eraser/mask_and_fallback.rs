@@ -1,6 +1,4 @@
-use super::{
-    IntersectErasePlan, IntersectErasePoint, IntersectEraseResult, ROI_PADDING,
-};
+use super::{IntersectErasePlan, IntersectErasePoint, IntersectEraseResult, ROI_PADDING};
 
 #[inline]
 pub(super) fn point_hits_stroke(px: f32, py: f32, stroke: &[IntersectErasePoint]) -> bool {
@@ -367,8 +365,10 @@ pub(super) fn build_solid_mask(
                 let r = roi_alpha[i + 1];
                 let u = roi_alpha[i - rw];
                 let d = roi_alpha[i + rw];
-                let is_h_ridge = a >= l && a >= r && (a > l || a > r) && l < core_thresh && r < core_thresh;
-                let is_v_ridge = a >= u && a >= d && (a > u || a > d) && u < core_thresh && d < core_thresh;
+                let is_h_ridge =
+                    a >= l && a >= r && (a > l || a > r) && l < core_thresh && r < core_thresh;
+                let is_v_ridge =
+                    a >= u && a >= d && (a > u || a > d) && u < core_thresh && d < core_thresh;
                 if is_h_ridge || is_v_ridge {
                     solid[i] = 1;
                 }

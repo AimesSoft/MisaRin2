@@ -364,4 +364,3 @@ pub fn apply_randomness_and_density(
     }
     out.clamp(0.0, 1.0)
 }
-

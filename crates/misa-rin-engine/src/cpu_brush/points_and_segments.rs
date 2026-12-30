@@ -1,7 +1,11 @@
 use super::circle_stamp::{draw_circle_stamps_wash_ex, CircleStamp};
-use super::dab_resources::{composite_brush_pixel, BrushRenderExtras, BrushTarget, PreparedMaskedTip, PreparedPattern};
+use super::dab_resources::{
+    composite_brush_pixel, BrushRenderExtras, BrushTarget, PreparedMaskedTip, PreparedPattern,
+};
 use super::primitives::*;
-use super::sampled_stamp::{draw_points_sampled, draw_points_sampled_ex, square_coverage, BoundedPoint};
+use super::sampled_stamp::{
+    draw_points_sampled, draw_points_sampled_ex, square_coverage, BoundedPoint,
+};
 use super::segment_sampling::*;
 
 #[derive(Clone, Copy, Debug)]

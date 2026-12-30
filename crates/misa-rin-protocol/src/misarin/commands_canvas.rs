@@ -1,7 +1,7 @@
 //! Layer system, selection, transform, filters, view, color, text tool, and reference card commands.
 
-use bern::prelude::*;
 use super::*;
+use bern::prelude::*;
 
 #[commands]
 pub trait CanvasCommands {
@@ -133,8 +133,7 @@ pub trait CanvasCommands {
     fn set_selected_layers_alpha_lock(&mut self, alpha_lock: bool) -> Result<(), CommandError>;
     /// Set clipping mask on all currently selected layers in one undoable step.
     #[idempotent]
-    fn set_selected_layers_clipping_mask(&mut self, clipping: bool)
-    -> Result<(), CommandError>;
+    fn set_selected_layers_clipping_mask(&mut self, clipping: bool) -> Result<(), CommandError>;
     /// Rename a layer.
     fn rename_layer(&mut self, layer_id: String, name: String) -> Result<(), CommandError>;
     /// Reorder layers from one stack index to another.
@@ -145,32 +144,20 @@ pub trait CanvasCommands {
     fn fill_layer(&mut self, layer_id: String) -> Result<(), CommandError>;
     /// Toggle or set layer visibility.
     #[idempotent]
-    fn set_layer_visibility(
-        &mut self,
-        layer_id: String,
-        visible: bool,
-    ) -> Result<(), CommandError>;
+    fn set_layer_visibility(&mut self, layer_id: String, visible: bool)
+    -> Result<(), CommandError>;
     /// Set layer opacity (0.0–1.0).
     #[idempotent]
-    fn set_layer_opacity(&mut self, layer_id: String, opacity: f64)
-    -> Result<(), CommandError>;
+    fn set_layer_opacity(&mut self, layer_id: String, opacity: f64) -> Result<(), CommandError>;
     /// Set layer opacity from percentage (`0.0..=100.0`).
     #[idempotent]
-    fn set_layer_opacity_pct(&mut self, layer_id: String, pct: f64)
-    -> Result<(), CommandError>;
+    fn set_layer_opacity_pct(&mut self, layer_id: String, pct: f64) -> Result<(), CommandError>;
     /// Preview layer opacity percentage (`0.0..=100.0`) during continuous slider drag without pushing undo yet.
     #[idempotent]
-    fn preview_layer_opacity_pct(
-        &mut self,
-        layer_id: String,
-        pct: f64,
-    ) -> Result<(), CommandError>;
+    fn preview_layer_opacity_pct(&mut self, layer_id: String, pct: f64)
+    -> Result<(), CommandError>;
     /// Commit a layer opacity drag transaction as a single lightweight undo entry when changed.
-    fn commit_layer_opacity_pct(
-        &mut self,
-        layer_id: String,
-        pct: f64,
-    ) -> Result<(), CommandError>;
+    fn commit_layer_opacity_pct(&mut self, layer_id: String, pct: f64) -> Result<(), CommandError>;
     /// Set one of the 27 blend modes on a layer.
     #[idempotent]
     fn set_layer_blend_mode(
@@ -299,8 +286,7 @@ pub trait CanvasCommands {
     fn begin_filter(&mut self, kind: FilterKind) -> Result<(), CommandError>;
     /// Update filter parameters and immediately re-render live preview on the layer.
     #[idempotent]
-    fn update_filter_params(&mut self, session: FilterSessionState)
-    -> Result<(), CommandError>;
+    fn update_filter_params(&mut self, session: FilterSessionState) -> Result<(), CommandError>;
     /// Set scalar filter parameters and immediately re-render live preview.
     /// LineNarrow and FillExpand use `p1` for the radius in px (legacy: `int_param`).
     #[idempotent]
@@ -386,11 +372,7 @@ pub trait CanvasCommands {
     /// Create a new custom palette card, select it, persist, and reveal the floating palette window.
     fn create_palette_card(&mut self, name: String) -> Result<(), CommandError>;
     /// Rename an existing palette card and persist.
-    fn rename_palette_card(
-        &mut self,
-        card_id: String,
-        name: String,
-    ) -> Result<(), CommandError>;
+    fn rename_palette_card(&mut self, card_id: String, name: String) -> Result<(), CommandError>;
     /// Select an existing palette card as the active palette.
     #[idempotent]
     fn select_palette_card(&mut self, card_id: String) -> Result<(), CommandError>;
@@ -447,12 +429,7 @@ pub trait CanvasCommands {
     ) -> Result<(), CommandError>;
     fn remove_palette_card(&mut self, card_id: String) -> Result<(), CommandError>;
     #[idempotent]
-    fn move_palette_card(
-        &mut self,
-        card_id: String,
-        x: f64,
-        y: f64,
-    ) -> Result<(), CommandError>;
+    fn move_palette_card(&mut self, card_id: String, x: f64, y: f64) -> Result<(), CommandError>;
 
     // --- Manga Horizontal / Vertical Text Tool ---
     #[idempotent]
@@ -549,8 +526,7 @@ pub trait CanvasCommands {
     fn select_reference_card(&mut self, card_id: String) -> Result<(), CommandError>;
     /// Multiply a reference card's zoom by `factor` (clamped to `0.35..=8.0`).
     #[idempotent]
-    fn zoom_reference_card(&mut self, card_id: String, factor: f64)
-    -> Result<(), CommandError>;
+    fn zoom_reference_card(&mut self, card_id: String, factor: f64) -> Result<(), CommandError>;
     /// Reset a reference card's viewport transform (`zoom = 1.0, pan_x = 0.0, pan_y = 0.0`).
     #[idempotent]
     fn reset_reference_card_view(&mut self, card_id: String) -> Result<(), CommandError>;

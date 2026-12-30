@@ -15,7 +15,6 @@
 //! - Cube 3D Art Text generator (multi-object, 7 faces, 18 presets, PNG/GLB/glTF/OBJ/STL)
 //! - File I/O (`.rin`/`.psd`/`.sai2`/PNG/WebP/SVG), autosave manager, 14 dialogs, v45 preferences
 
-
 #[bern::protocol(namespace = "misarin", version = 1)]
 pub mod misarin {
     use bern::prelude::*;

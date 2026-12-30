@@ -9,13 +9,13 @@ pub mod options_bar_and_view_bay;
 pub mod options_brush;
 pub mod options_selection_bucket;
 pub mod options_text_rotate;
-pub mod tool_rails;
 pub mod tool_buttons;
+pub mod tool_rails;
 
 pub use doc_tabs::*;
 pub use options_bar_and_view_bay::*;
 pub use options_brush::*;
 pub use options_selection_bucket::*;
 pub use options_text_rotate::*;
-pub use tool_rails::*;
 pub use tool_buttons::*;
+pub use tool_rails::*;

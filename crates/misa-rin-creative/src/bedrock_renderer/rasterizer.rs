@@ -2,9 +2,7 @@ use crate::bedrock_model::{BedrockMesh, BedrockMeshTriangle};
 use glam::{DMat4, DVec2, DVec3};
 
 use super::lighting::{default_light_direction, smoothstep_f64};
-use super::{
-    LINEAR_TO_SRGB_TABLE_SIZE, Rgba8, SHADOW_DIRECTION_EPSILON, TextureView, color_luts,
-};
+use super::{LINEAR_TO_SRGB_TABLE_SIZE, Rgba8, SHADOW_DIRECTION_EPSILON, TextureView, color_luts};
 
 pub(super) struct SelfShadowMap {
     depth: Vec<f32>,
@@ -1060,7 +1058,13 @@ pub(super) fn rasterize_contact_shadow_mask(
     }
 }
 
-pub(super) fn blur_mask(mask: &mut [u8], scratch: &mut [u8], width: usize, height: usize, radius: usize) {
+pub(super) fn blur_mask(
+    mask: &mut [u8],
+    scratch: &mut [u8],
+    width: usize,
+    height: usize,
+    radius: usize,
+) {
     if radius == 0 || width == 0 || height == 0 {
         return;
     }
@@ -1097,7 +1101,12 @@ pub(super) fn blur_mask(mask: &mut [u8], scratch: &mut [u8], width: usize, heigh
     }
 }
 
-pub(super) fn apply_shadow_mask(color_buffer: &mut [u8], depth_buffer: &[f32], mask: &[u8], strength: f64) {
+pub(super) fn apply_shadow_mask(
+    color_buffer: &mut [u8],
+    depth_buffer: &[f32],
+    mask: &[u8],
+    strength: f64,
+) {
     let s = strength.clamp(0.0, 1.0);
     if s <= 0.0 {
         return;
@@ -1229,9 +1238,7 @@ pub(super) fn composite_opaque_background(rgba: &mut [u8], background: Rgba8) {
     }
 }
 
-
 #[inline]
 fn edge_fn(ax: f64, ay: f64, bx: f64, by: f64, cx: f64, cy: f64) -> f64 {
     (cx - ax) * (by - ay) - (cy - ay) * (bx - ax)
 }
-

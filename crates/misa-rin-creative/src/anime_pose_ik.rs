@@ -20,8 +20,7 @@ pub use overlay::{
 };
 pub use pose_ops::{
     AnimePoseResetPart, apply_auto_ground, apply_contrapposto, apply_look_at_camera,
-    apply_torso_arch, flip_pose_left_right, mirror_pose_side, reset_pose_part,
-    sync_symmetric_bone,
+    apply_torso_arch, flip_pose_left_right, mirror_pose_side, reset_pose_part, sync_symmetric_bone,
 };
 pub use two_bone::{
     AnimeIkHandle, AnimeLimbKind, compute_limb_pole_angle_deg, set_limb_pole_angle_deg,

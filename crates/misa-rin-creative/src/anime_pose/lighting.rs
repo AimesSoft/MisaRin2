@@ -690,4 +690,3 @@ pub(crate) fn sample_face_sdf(sdf: &[f32], size: u32, u: f32, v: f32) -> f32 {
     let y = (v.clamp(0.0, 1.0) * (s - 1.0)) as u32;
     sdf[(y * size + x) as usize]
 }
-

@@ -14,9 +14,7 @@ use super::emit::{
     composite_clipped_siblings_direct, decode_layer_into_padded_argb, fill_artboard_background,
     render_children_into_padded_argb, render_isolated_node_content,
 };
-use super::mask::{
-    apply_mask_plane_to_argb, build_group_mask_plane, build_group_masks_for_fx,
-};
+use super::mask::{apply_mask_plane_to_argb, build_group_mask_plane, build_group_masks_for_fx};
 use super::tree::{
     group_has_effective_mask, is_cmyk_black_blend_mode, layer_has_effective_mask,
     layer_is_adjustment, node_has_visible_content, node_is_clipping, node_is_visible,
@@ -39,7 +37,6 @@ pub(super) fn extract_shape_alpha_f32(argb: &[u32]) -> Vec<f32> {
         .map(|&px| (((px >> 24) & 0xff) as f32) / 255.0)
         .collect()
 }
-
 
 pub(super) fn pad_argb_canvas(src: &[u32], w: usize, h: usize, pad: usize) -> Vec<u32> {
     let pw = w + pad * 2;
@@ -922,4 +919,3 @@ pub(super) fn argb_buf_to_psd_layer(
         expanded: true,
     })
 }
-

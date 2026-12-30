@@ -1,6 +1,8 @@
 //! Inline tool options and popovers for Shape, Pen, Eraser, Spray, Smudge, and Liquify tools.
 
-use super::{scrub_tick_track, scrub_tick_track_props, scrub_tick_track_int, scrub_tick_track_int_props};
+use super::{
+    scrub_tick_track, scrub_tick_track_int, scrub_tick_track_int_props, scrub_tick_track_props,
+};
 use crate::state::StudioDraft;
 use bern::prelude::*;
 use misa_rin_protocol::misarin::{self, CanvasTool, StrokeSliderRange};

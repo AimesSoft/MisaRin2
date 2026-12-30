@@ -664,7 +664,6 @@ pub(super) fn apply_clipped_siblings_atop_masked(
     }
 }
 
-
 #[allow(clippy::too_many_arguments)]
 pub(super) fn composite_clipped_siblings_direct(
     psd: &psd::Psd,
@@ -721,7 +720,6 @@ pub(super) fn composite_clipped_siblings_direct(
         composite_source_normal(dst, &cbuf, opa, fill, mode);
     }
 }
-
 
 pub(super) fn decode_layer_into_padded_argb(
     psd: &psd::Psd,
@@ -881,4 +879,3 @@ pub(super) fn render_children_into_padded_argb(
         }
     }
 }
-

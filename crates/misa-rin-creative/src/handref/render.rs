@@ -24,12 +24,12 @@ use glam::{Vec2, Vec3};
 #[cfg(not(target_family = "wasm"))]
 use rayon::prelude::*;
 
+#[cfg(test)]
+use super::types::MeshMaterialKind;
 use super::types::{
     FabricFinish, HandRefCamera, HandRefLight, HandRefShading, HandRefShadingMode, RenderMesh,
     ViewportOverlay,
 };
-#[cfg(test)]
-use super::types::MeshMaterialKind;
 
 mod camera;
 mod lighting_shadow;
@@ -190,8 +190,6 @@ const SKIN_FINISH: FabricFinish = FabricFinish {
     clearcoat: 0.04,
     clearcoat_roughness: 0.5,
 };
-
-
 
 #[inline]
 fn resolve_supersample_dimensions(width: usize, height: usize) -> (usize, usize, bool) {

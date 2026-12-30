@@ -515,4 +515,3 @@ fn loop_to_path64(points: &[P2]) -> Path64 {
         })
         .collect()
 }
-

@@ -11,8 +11,8 @@ use super::fill::{
     render_gradient_for_effect, render_pattern_rgba, sample_gradient_color, sample_gradient_opacity,
 };
 use super::interior::{
-    apply_interior_effects, blend_mode_from_bytes, composite_matte_color_over, compute_bevel_mattes,
-    pack_argb,
+    apply_interior_effects, blend_mode_from_bytes, composite_matte_color_over,
+    compute_bevel_mattes, pack_argb,
 };
 
 /// Precomputed stroke geometry and RGBA paint buffer for a single `StrokeEffect`.
@@ -185,7 +185,6 @@ fn render_shapeburst_stroke_gradient(
     }
     out
 }
-
 
 /// Composite a complete layer (with its effects, `opacity`, `fill_opacity`, `blend_mode`, and
 /// optional `post_fx_mask` for `lmgm`/`vmgm`) onto `dst` ARGB buffer!

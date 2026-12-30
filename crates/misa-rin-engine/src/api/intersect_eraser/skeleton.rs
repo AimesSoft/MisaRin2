@@ -1,9 +1,7 @@
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, VecDeque};
 
-use super::{
-    GraphEdge, GraphNode, JunctionCluster, OWNER_CLUSTER, OWNER_EDGE, OWNER_NONE,
-};
+use super::{GraphEdge, GraphNode, JunctionCluster, OWNER_CLUSTER, OWNER_EDGE, OWNER_NONE};
 
 /// Zhang-Suen 二值骨架细化（仅在 `1..rw-1, 1..rh-1` 内部执行）。
 pub(super) fn zhang_suen_thin(solid: &[u8], rw: usize, rh: usize) -> Vec<u8> {
@@ -119,10 +117,7 @@ pub(super) fn prune_redundant_l_corners(skel: &mut [u8], rw: usize, rh: usize) {
                 continue;
             }
             // 两邻居互为正交 4-邻域（N+E、E+S、S+W、W+N），则它们本身已 8-相邻，删掉当前点保持连通
-            if (n == 1 && e == 1)
-                || (e == 1 && s == 1)
-                || (s == 1 && w == 1)
-                || (w == 1 && n == 1)
+            if (n == 1 && e == 1) || (e == 1 && s == 1) || (s == 1 && w == 1) || (w == 1 && n == 1)
             {
                 skel[i] = 0;
             }
@@ -164,7 +159,11 @@ fn skeleton_degree(skel: &[u8], i: usize, rw: usize) -> u8 {
 }
 
 /// 从单像素骨架构建拓扑图（`Node` + `Edge`，显式支持自环、多重平行边与纯闭环）。
-pub(super) fn build_skeleton_graph(skel: &[u8], rw: usize, rh: usize) -> (Vec<GraphNode>, Vec<GraphEdge>) {
+pub(super) fn build_skeleton_graph(
+    skel: &[u8],
+    rw: usize,
+    rh: usize,
+) -> (Vec<GraphNode>, Vec<GraphEdge>) {
     let n = rw * rh;
     let mut pixel_node_id = vec![u32::MAX; n];
     let mut nodes: Vec<GraphNode> = Vec::new();
@@ -371,7 +370,12 @@ fn node_center(node: &GraphNode, rw: usize) -> (f32, f32) {
 
 /// 剪除细化产生的假毛刺：仅当端点分支末端完全落入分叉点最大内切圆范围以内（非真实外伸出头）时才剪枝；
 /// 若剪枝后分叉节点度数降为 2，则将剩余两条边平滑合并为一条连续边。
-pub(super) fn prune_false_spurs(nodes: &mut [GraphNode], edges: &mut [GraphEdge], edt: &[f32], rw: usize) {
+pub(super) fn prune_false_spurs(
+    nodes: &mut [GraphNode],
+    edges: &mut [GraphEdge],
+    edt: &[f32],
+    rw: usize,
+) {
     loop {
         let mut changed = false;
 
@@ -400,13 +404,14 @@ pub(super) fn prune_false_spurs(nodes: &mut [GraphNode], edges: &mut [GraphEdge]
             if sn == en {
                 continue;
             }
-            let (j_nid, tip_nid) = if nodes[sn].is_junction && !nodes[en].is_junction && inc[en].len() == 1 {
-                (sn, en)
-            } else if nodes[en].is_junction && !nodes[sn].is_junction && inc[sn].len() == 1 {
-                (en, sn)
-            } else {
-                continue;
-            };
+            let (j_nid, tip_nid) =
+                if nodes[sn].is_junction && !nodes[en].is_junction && inc[en].len() == 1 {
+                    (sn, en)
+                } else if nodes[en].is_junction && !nodes[sn].is_junction && inc[sn].len() == 1 {
+                    (en, sn)
+                } else {
+                    continue;
+                };
             // 分叉节点至少需要保留 2 条其他边
             if inc[j_nid].len() < 3 {
                 continue;

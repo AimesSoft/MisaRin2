@@ -2,9 +2,9 @@
 
 use super::kinematics::{BodyPrimitive, Figure, PrimitiveShape, TorsoFrames, smoothstep};
 use super::skeleton::{
-    BodyHalf, JOINT_ANKLE_L, JOINT_ANKLE_R, JOINT_ELBOW_L, JOINT_ELBOW_R, JOINT_HIP_L,
-    JOINT_HIP_R, JOINT_KNEE_L, JOINT_KNEE_R, JOINT_SHOULDER_L, JOINT_SHOULDER_R, JOINT_WRIST_L,
-    JOINT_WRIST_R, joint_side,
+    BodyHalf, JOINT_ANKLE_L, JOINT_ANKLE_R, JOINT_ELBOW_L, JOINT_ELBOW_R, JOINT_HIP_L, JOINT_HIP_R,
+    JOINT_KNEE_L, JOINT_KNEE_R, JOINT_SHOULDER_L, JOINT_SHOULDER_R, JOINT_WRIST_L, JOINT_WRIST_R,
+    joint_side,
 };
 use crate::handref::types::{HandSide, TORSO_JOINT_COUNT};
 use glam::Vec3;

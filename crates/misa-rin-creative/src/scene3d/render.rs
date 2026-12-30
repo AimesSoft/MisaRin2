@@ -14,9 +14,7 @@ use super::raster_binning::{
 use super::shading::{
     clear_bbox_difference, evaluate_surface_pixel, shade_gbuffer_pixel, shade_surface_components,
 };
-use super::stylized::{
-    render_stylized_lineart_into_canvas, render_stylized_notan_2x_into_canvas,
-};
+use super::stylized::{render_stylized_lineart_into_canvas, render_stylized_notan_2x_into_canvas};
 use super::{
     Scene3dFrameOutput, Scene3dGBuffer, Scene3dGBufferPixel, Scene3dRenderParams,
     Scene3dShadingMode, should_use_stylized_ssaa,
@@ -382,7 +380,6 @@ pub fn render_scene3d_frame_interactive_into(
     prepared.bbox
 }
 
-
 /// 相机未动时，用缓存的紧凑 G-Buffer + 最新 `paint_composited` 微秒级重合成到 `out_canvas_argb`。
 ///
 /// 仅清零并更新 `dirty_canvas_rect`（若为 `None` 则更新全画布，且仅对与 `gbuffer.bbox` 相交区域做着色）。
@@ -491,4 +488,3 @@ pub fn recomposite_scene3d_from_gbuffer(
         }
     }
 }
-

@@ -185,4 +185,3 @@ pub fn directional_spacing(
         sx.min(sy)
     }
 }
-

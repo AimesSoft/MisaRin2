@@ -29,7 +29,6 @@ impl MeshBuilder {
     }
 }
 
-
 pub(super) fn build_scene(
     fonts: Vec<CubeTextFontAsset>,
     global_font_id: String,
@@ -105,7 +104,6 @@ pub(super) fn build_scene(
         warnings,
     })
 }
-
 
 fn append_text_materials(
     text_index: usize,
@@ -191,7 +189,6 @@ fn build_text_mesh(
         }
     }
 }
-
 
 fn extrude_shapes(
     shapes: &[Shape2D],
@@ -680,4 +677,3 @@ impl TextTransform {
         }
     }
 }
-

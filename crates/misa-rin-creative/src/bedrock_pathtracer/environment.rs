@@ -772,4 +772,3 @@ pub(super) fn evaluate_ground_material(
         },
     }
 }
-

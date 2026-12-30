@@ -211,7 +211,12 @@ pub(super) fn brush_alpha(dist: f32, radius: f32, softness: f32, aa_level: u32) 
     (outer - dist) / (outer - inner)
 }
 
-pub(super) fn radial_coverage(distance: f32, radius: f32, feather: f32, antialias_level: u32) -> f32 {
+pub(super) fn radial_coverage(
+    distance: f32,
+    radius: f32,
+    feather: f32,
+    antialias_level: u32,
+) -> f32 {
     if radius <= 0.0 {
         return 0.0;
     }
@@ -307,7 +312,13 @@ pub(super) fn circle_geom_sample_alpha(dist: f32, radius: f32, soft: f32) -> f32
 }
 
 #[inline]
-pub(super) fn supersample_circle_geom_coverage(dx: f32, dy: f32, radius: f32, soft: f32, samples: i32) -> f32 {
+pub(super) fn supersample_circle_geom_coverage(
+    dx: f32,
+    dy: f32,
+    radius: f32,
+    soft: f32,
+    samples: i32,
+) -> f32 {
     let step = 1.0 / samples as f32;
     let start = -0.5 + step * 0.5;
     let mut accum = 0.0f32;

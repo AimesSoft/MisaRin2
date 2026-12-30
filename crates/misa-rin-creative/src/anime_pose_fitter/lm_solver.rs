@@ -2,16 +2,16 @@ use std::collections::{HashMap, HashSet};
 
 use glam::{DMat4, DQuat, DVec2, DVec3, DVec4, EulerRot, Mat4, Quat, Vec3};
 
-use crate::anime_pose::{
-    ANIME_BONE_DOF_SPECS, ANIME_POSE_BONE_NAMES, AnimeCustomPose, AnimePoseAsset,
-    AnimePoseRenderParams,
-};
-use crate::handref::photo_pose::fitter::solve_least_squares;
 use super::init_pose::{
     CameraOrientationEstimate, estimate_head_world_delta, pair_vis_weight,
     relaxed_natural_prior_pose, safe_norm_d, vis_weight,
 };
 use super::*;
+use crate::anime_pose::{
+    ANIME_BONE_DOF_SPECS, ANIME_POSE_BONE_NAMES, AnimeCustomPose, AnimePoseAsset,
+    AnimePoseRenderParams,
+};
+use crate::handref::photo_pose::fitter::solve_least_squares;
 
 // ============================================================================
 // 3. 阶段 2：纯 f64 紧凑正向运动学 + 有界 Levenberg–Marquardt 联合优化
@@ -835,4 +835,3 @@ pub(super) fn refine_pose_with_bounded_lm(
         pose.set_bone(name, degs);
     }
 }
-

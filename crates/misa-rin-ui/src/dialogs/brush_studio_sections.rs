@@ -6,7 +6,10 @@ use misa_rin_protocol::misarin;
 
 /// Brush Studio left sidebar: category filter tabs, search bar, and preset list with live stroke previews.
 #[component]
-pub fn brush_studio_preset_sidebar(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
+pub fn brush_studio_preset_sidebar(
+    app: misarin::Client,
+    #[session] draft: StudioDraft,
+) -> impl View {
     ui! {
         Column(width: 268, gap: 6) {
             Flow(gap: 4) {
@@ -371,7 +374,10 @@ pub fn brush_studio_preset_sidebar(app: misarin::Client, #[session] draft: Studi
 
 /// Brush Studio right pane section: Dual/Masked Brush controls.
 #[component]
-pub fn brush_studio_masked_section(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
+pub fn brush_studio_masked_section(
+    app: misarin::Client,
+    #[session] draft: StudioDraft,
+) -> impl View {
     ui! {
         Section(title: tr! { "zh-Hans" => "双笔尖遮罩", "zh-Hant" => "雙筆尖遮罩", "en" => "Masked Brush", "ja" => "マスクブラシ", "ko" => "마스크 브러시" }) {
             Switch(
@@ -675,7 +681,10 @@ pub fn brush_studio_masked_section(app: misarin::Client, #[session] draft: Studi
 
 /// Brush Studio right pane section: Paper/Pattern Texture controls.
 #[component]
-pub fn brush_studio_pattern_section(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
+pub fn brush_studio_pattern_section(
+    app: misarin::Client,
+    #[session] draft: StudioDraft,
+) -> impl View {
     ui! {
         Section(title: tr! { "zh-Hans" => "纸张纹理", "zh-Hant" => "紙張紋理", "en" => "Pattern Texture", "ja" => "テクスチャ", "ko" => "패턴 텍스처" }) {
             Switch(

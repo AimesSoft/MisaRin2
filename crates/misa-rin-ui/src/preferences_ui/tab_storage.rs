@@ -110,7 +110,10 @@ pub fn pref_row_history_limit(app: misarin::Client, compact: bool) -> impl View 
 }
 
 #[component]
-pub fn pref_ctrl_autosave_threshold(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
+pub fn pref_ctrl_autosave_threshold(
+    app: misarin::Client,
+    #[session] draft: StudioDraft,
+) -> impl View {
     ui! {
         Stack(width: 260, height: 28) {
             if draft.pref_autosave_active {

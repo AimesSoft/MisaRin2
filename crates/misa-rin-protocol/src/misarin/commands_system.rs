@@ -1,7 +1,7 @@
 //! Bedrock 3D, Cube 3D Text, file I/O, preferences, Track B CLI, actions, and plugin commands.
 
-use bern::prelude::*;
 use super::*;
+use bern::prelude::*;
 
 #[commands]
 pub trait SystemCommands {
@@ -10,11 +10,7 @@ pub trait SystemCommands {
     fn import_bedrock_model_json(&mut self, path: String) -> Result<(), CommandError>;
     fn select_bedrock_animation(&mut self, animation_name: String) -> Result<(), CommandError>;
     #[idempotent]
-    fn set_bedrock_playback(
-        &mut self,
-        playing: bool,
-        time_sec: f64,
-    ) -> Result<(), CommandError>;
+    fn set_bedrock_playback(&mut self, playing: bool, time_sec: f64) -> Result<(), CommandError>;
     fn step_bedrock_animation(&mut self, delta_sec: f64) -> Result<(), CommandError>;
     #[idempotent]
     fn set_bedrock_camera(
@@ -26,10 +22,7 @@ pub trait SystemCommands {
     #[idempotent]
     fn set_bedrock_view_mode(&mut self, mode: BedrockViewMode) -> Result<(), CommandError>;
     #[idempotent]
-    fn update_bedrock_bake_options(
-        &mut self,
-        bake: BedrockBakeState,
-    ) -> Result<(), CommandError>;
+    fn update_bedrock_bake_options(&mut self, bake: BedrockBakeState) -> Result<(), CommandError>;
     /// Set scalar Bedrock 3D offline bake options (preset, 24h time, clouds/sky/ground/transparent, brightness/contrast, resolution).
     #[idempotent]
     fn set_bedrock_bake_params(
@@ -81,8 +74,7 @@ pub trait SystemCommands {
     #[idempotent]
     fn cube3d_select_object(&mut self, object_id: String) -> Result<(), CommandError>;
     #[idempotent]
-    fn cube3d_update_object(&mut self, object: CubeTextObjectState)
-    -> Result<(), CommandError>;
+    fn cube3d_update_object(&mut self, object: CubeTextObjectState) -> Result<(), CommandError>;
     #[idempotent]
     fn cube3d_update_material_face(
         &mut self,
@@ -121,10 +113,7 @@ pub trait SystemCommands {
     ) -> Result<(), CommandError>;
     /// Select which of the 7 material faces is currently being edited in the UI.
     #[idempotent]
-    fn cube3d_select_material_face(
-        &mut self,
-        face: CubeMaterialFace,
-    ) -> Result<(), CommandError>;
+    fn cube3d_select_material_face(&mut self, face: CubeMaterialFace) -> Result<(), CommandError>;
     /// Update the active material face's fill mode, color, gradient stops, texture repeat & offset.
     #[idempotent]
     fn cube3d_set_active_face_material(
@@ -146,8 +135,7 @@ pub trait SystemCommands {
         offset_x: f64,
         offset_y: f64,
     ) -> Result<(), CommandError>;
-    fn cube3d_apply_material_preset(&mut self, preset_name: String)
-    -> Result<(), CommandError>;
+    fn cube3d_apply_material_preset(&mut self, preset_name: String) -> Result<(), CommandError>;
     #[idempotent]
     fn cube3d_set_camera(
         &mut self,
@@ -174,8 +162,7 @@ pub trait SystemCommands {
         format: CubeExportFormat,
         output_path: String,
     ) -> Result<(), CommandError>;
-    fn cube3d_export_workspace_json(&mut self, output_path: String)
-    -> Result<(), CommandError>;
+    fn cube3d_export_workspace_json(&mut self, output_path: String) -> Result<(), CommandError>;
     fn cube3d_import_workspace_json(&mut self, input_path: String) -> Result<(), CommandError>;
     fn cube3d_export_material_json(&mut self, output_path: String) -> Result<(), CommandError>;
     fn cube3d_import_material_json(&mut self, input_path: String) -> Result<(), CommandError>;
@@ -195,8 +182,7 @@ pub trait SystemCommands {
     fn confirm_svg_raster_import(&mut self, raster_size_px: i64) -> Result<(), CommandError>;
     /// Update export dialog options.
     #[idempotent]
-    fn update_export_options(&mut self, options: ExportDialogState)
-    -> Result<(), CommandError>;
+    fn update_export_options(&mut self, options: ExportDialogState) -> Result<(), CommandError>;
     /// Set scalar artwork export options (bitmap/vector mode, format, scale, resample, WebP quality/lossless, edge softening 0–9, SVG colors & simplify ε).
     #[idempotent]
     fn set_export_params(
@@ -259,13 +245,9 @@ pub trait SystemCommands {
     #[idempotent]
     fn set_history_limit_track_pos(&mut self, pos: f64) -> Result<(), CommandError>;
     #[idempotent]
-    fn set_autosave_cleanup_threshold(&mut self, threshold_mb: i64)
-    -> Result<(), CommandError>;
+    fn set_autosave_cleanup_threshold(&mut self, threshold_mb: i64) -> Result<(), CommandError>;
     #[idempotent]
-    fn set_autosave_cleanup_threshold_track_pos(
-        &mut self,
-        pos: f64,
-    ) -> Result<(), CommandError>;
+    fn set_autosave_cleanup_threshold_track_pos(&mut self, pos: f64) -> Result<(), CommandError>;
     #[idempotent]
     fn set_default_new_canvas(
         &mut self,
@@ -531,8 +513,7 @@ pub trait SystemCommands {
         label: String,
     ) -> Result<(), CommandError>;
     /// Insert an in-process JavaScript (`bern.cli`) script step into the active action.
-    fn insert_action_script(&mut self, title: String, code: String)
-    -> Result<(), CommandError>;
+    fn insert_action_script(&mut self, title: String, code: String) -> Result<(), CommandError>;
     /// Update message and allow-continue flag on an existing Stop step.
     fn update_action_step_stop(
         &mut self,
@@ -588,11 +569,7 @@ pub trait SystemCommands {
     fn install_store_plugin(&mut self, plugin_id: String) -> Result<(), CommandError>;
     /// Enable or disable an external plugin by id (persists to `plugins_state.json`).
     #[idempotent]
-    fn set_plugin_enabled(
-        &mut self,
-        plugin_id: String,
-        enabled: bool,
-    ) -> Result<(), CommandError>;
+    fn set_plugin_enabled(&mut self, plugin_id: String, enabled: bool) -> Result<(), CommandError>;
     /// Install a third-party external plugin from a `.msr`/`.zip`/`.mrplugin` archive or a directory containing `pack.json`/`plugin.json`.
     fn install_plugin_from_path(&mut self, path: String) -> Result<(), CommandError>;
     /// Uninstall a user-installed external plugin by id (bundled plugins cannot be uninstalled).

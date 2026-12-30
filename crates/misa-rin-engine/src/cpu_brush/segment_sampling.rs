@@ -69,7 +69,11 @@ pub(super) fn stroke_stamp_spacing(radius: f32, spacing: f32) -> f32 {
     (r * 2.0 * s).max(MIN_STAMP_SPACING_PX)
 }
 
-pub(super) fn custom_mask_half_extents(radius: f32, mask_width: u32, mask_height: u32) -> (f32, f32) {
+pub(super) fn custom_mask_half_extents(
+    radius: f32,
+    mask_width: u32,
+    mask_height: u32,
+) -> (f32, f32) {
     let mut r = if radius.is_finite() {
         radius.abs()
     } else {

@@ -1,7 +1,11 @@
 use super::decode::sample_alpha_u8;
 
 /// 将 Photoshop `vmsk`/`vsms` 矢量蒙版（三次贝塞尔子路径 + 布尔运算）栅格化为抗锯齿 8-bit 全画布蒙版。
-pub(super) fn rasterize_vector_mask(vmsk: &psd::VectorMaskData, width: usize, height: usize) -> Vec<u8> {
+pub(super) fn rasterize_vector_mask(
+    vmsk: &psd::VectorMaskData,
+    width: usize,
+    height: usize,
+) -> Vec<u8> {
     let pixel_count = width * height;
     if width == 0 || height == 0 || vmsk.subpaths.is_empty() {
         let init_val: u8 = if vmsk.initial_fill_rule != 0 { 255 } else { 0 };
@@ -829,4 +833,3 @@ fn box_blur_3pass_in_place(plane: &mut [u8], width: usize, height: usize, sigma:
         *dst = v.round().clamp(0.0, 255.0) as u8;
     }
 }
-

@@ -85,7 +85,10 @@ pub(super) fn read_opt_string(reader: &mut BigEndianReader<'_>) -> Result<Option
     }
 }
 
-pub(super) fn write_opt_maybe_zlib(writer: &mut BigEndianWriter, value: Option<&[u8]>) -> Result<()> {
+pub(super) fn write_opt_maybe_zlib(
+    writer: &mut BigEndianWriter,
+    value: Option<&[u8]>,
+) -> Result<()> {
     match value {
         Some(bytes) => {
             writer.write_bool(true);

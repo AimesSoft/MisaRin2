@@ -1,7 +1,7 @@
 //! Read-only async protocol queries.
 
-use bern::prelude::*;
 use super::*;
+use bern::prelude::*;
 
 #[queries]
 pub trait Queries {

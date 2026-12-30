@@ -24,7 +24,8 @@ use misa_rin_core::{
 use misa_rin_engine::cpu_brush::{BrushDab, StampPoint};
 use misa_rin_formats::timelapse::{TL_FLAG_MID_STROKE, parse_meta_jsonl};
 use misa_rin_protocol::misarin::{
-    CanvasTool, CanvasCommands, CreativeCommands, WorkspaceCommands, Engine, SprayMode, StrokeSliderRange, SymmetryMode,
+    CanvasCommands, CanvasTool, CreativeCommands, Engine, SprayMode, StrokeSliderRange,
+    SymmetryMode, WorkspaceCommands,
 };
 
 static BRIDGE_LOCK: Mutex<()> = Mutex::new(());

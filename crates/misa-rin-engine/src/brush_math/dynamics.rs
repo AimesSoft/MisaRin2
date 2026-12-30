@@ -1,9 +1,7 @@
 use std::collections::VecDeque;
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
-use super::{
-    CubicCurve, SPEED_MAX_ALLOWED, SPEED_MIN_TRACKING_DIST, SPEED_VALUE_SMOOTHING,
-};
+use super::{CubicCurve, SPEED_MAX_ALLOWED, SPEED_MIN_TRACKING_DIST, SPEED_VALUE_SMOOTHING};
 
 // ============================================================================
 // 5. Dynamic Input Sensors, Curve Combination & Velocity Smoother
@@ -533,4 +531,3 @@ impl StrokeSpeedSmoother {
         (self.last_speed / SPEED_MAX_ALLOWED).clamp(0.0, 1.0)
     }
 }
-

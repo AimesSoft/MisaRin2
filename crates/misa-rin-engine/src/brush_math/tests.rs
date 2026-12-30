@@ -134,8 +134,7 @@ fn subpixel_hard_tips_keep_their_area_across_pixel_edges() {
             for j in 0..=64 {
                 let x = i as f32 / 64.0;
                 let y = j as f32 / 64.0;
-                let total =
-                    cov(x, y) + cov(x - 1.0, y) + cov(x, y - 1.0) + cov(x - 1.0, y - 1.0);
+                let total = cov(x, y) + cov(x - 1.0, y) + cov(x, y - 1.0) + cov(x - 1.0, y - 1.0);
                 assert!((total - area).abs() < 1e-6);
                 assert_eq!(cov(x, y), cov(-x, -y));
             }

@@ -5,7 +5,9 @@ use misa_rin_core::{
     document::LiveDocument,
 };
 use misa_rin_engine::api::bucket_fill::flood_fill_patch;
-use misa_rin_protocol::misarin::{CanvasTool, CanvasCommands, SystemCommands, WorkspaceCommands, FilterKind, SwallowColorLineMode};
+use misa_rin_protocol::misarin::{
+    CanvasCommands, CanvasTool, FilterKind, SwallowColorLineMode, SystemCommands, WorkspaceCommands,
+};
 use std::sync::Arc;
 
 const COLOR: u32 = 0xffdf3928;

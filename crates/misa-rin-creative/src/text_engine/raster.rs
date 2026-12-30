@@ -294,7 +294,6 @@ impl TextEngine {
             geom,
         ))
     }
-
 }
 
 pub(super) struct RasterizedGlyph {
@@ -305,7 +304,6 @@ pub(super) struct RasterizedGlyph {
     pub(super) height: u32,
     pub(super) alpha: Vec<u8>,
 }
-
 
 fn synth_bold_radius(font_size: f32) -> f32 {
     (font_size * 0.028).clamp(0.6, 3.0)
@@ -534,7 +532,6 @@ fn rotate_rgba_around_pivot(
     (dst_left, dst_top, dst_w, dst_h, dst)
 }
 
-
 /// 将单通道 Alpha 位图顺时针旋转 90°。
 pub(super) fn rotate_alpha_90_cw(src: &[u8], w: u32, h: u32) -> (u32, u32, Vec<u8>) {
     let new_w = h;
@@ -649,4 +646,3 @@ fn composite_fill_and_stroke(
         out_rgba[base + 3] = (out_a * 255.0).round().clamp(0.0, 255.0) as u8;
     }
 }
-

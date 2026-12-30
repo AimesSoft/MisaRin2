@@ -1,19 +1,11 @@
 //! Onboarding Step 3 (Default Brush & Feel) and MD/LG/XL live stroke previews.
 
 use super::{
-    onboarding_brush_reticle,
-    onboarding_brush_reticle_props,
-    onboarding_darkroom_dot_backdrop,
-    onboarding_darkroom_dot_backdrop_props,
-    onboarding_stroke_raw_guide,
-    onboarding_stroke_raw_guide_props,
-    onboarding_stroke_sm,
-    onboarding_stroke_sm_props,
-    onboarding_stroke_xs,
-    onboarding_stroke_xs_props,
-    onboarding_tick_ruler_medium,
-    onboarding_tick_ruler_medium_props,
-    onboarding_tick_ruler_wide,
+    onboarding_brush_reticle, onboarding_brush_reticle_props, onboarding_darkroom_dot_backdrop,
+    onboarding_darkroom_dot_backdrop_props, onboarding_stroke_raw_guide,
+    onboarding_stroke_raw_guide_props, onboarding_stroke_sm, onboarding_stroke_sm_props,
+    onboarding_stroke_xs, onboarding_stroke_xs_props, onboarding_tick_ruler_medium,
+    onboarding_tick_ruler_medium_props, onboarding_tick_ruler_wide,
     onboarding_tick_ruler_wide_props,
 };
 use crate::state::StudioDraft;
@@ -767,7 +759,10 @@ pub fn onboarding_stroke_preview(app: misarin::Client) -> impl View {
 }
 
 #[component]
-pub fn onboarding_step_brush_feel(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
+pub fn onboarding_step_brush_feel(
+    app: misarin::Client,
+    #[session] draft: StudioDraft,
+) -> impl View {
     ui! {
         Row(gap: 0, width: 960, height: 559, align: top) {
             // Left 495px Default Brush Controls

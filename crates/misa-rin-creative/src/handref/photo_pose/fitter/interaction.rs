@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::f64::consts::SQRT_2;
 
 use super::super::super::types::{HAND_ANGLE_COUNT, HAND_JOINT_COUNT, HandSide};
+use super::HandFitter;
 use super::constraints::{
     Capsule, CapsuleAxes, HANDS_CONTACT_REACH, contact_residual, hand_capsules, penetration,
     surface_distance,
@@ -14,7 +15,6 @@ use super::math::{
     mirror_observation, observe_hand, segment_distance, solve_least_squares,
 };
 use super::rig::{FitterRig, OptionalPriors};
-use super::HandFitter;
 
 // ---------------------------------------------------------------------------
 // Dual-hand 60D Joint Interaction Solver (HandInteraction.ts exact parity)

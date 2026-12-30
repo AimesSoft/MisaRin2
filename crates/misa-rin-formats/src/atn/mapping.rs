@@ -930,7 +930,6 @@ fn extract_hue_saturation(desc: Option<&AtnDescriptor>) -> (f64, f64, f64) {
     (0.0, 0.0, 0.0)
 }
 
-
 pub(super) fn format_layer_target(target: &LayerTargetRef) -> String {
     match target {
         LayerTargetRef::Active => "当前图层".to_string(),
@@ -942,4 +941,3 @@ pub(super) fn format_layer_target(target: &LayerTargetRef) -> String {
         LayerTargetRef::ById(id) => format!("图层 #{id}"),
     }
 }
-

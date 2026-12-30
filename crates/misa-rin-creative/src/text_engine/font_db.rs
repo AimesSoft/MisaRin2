@@ -522,4 +522,3 @@ fn font_probe_matches_owned_face_data() {
     }
     assert!(checked || db.faces().next().is_none());
 }
-

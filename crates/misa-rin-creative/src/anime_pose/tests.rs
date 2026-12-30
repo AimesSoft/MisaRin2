@@ -1,5 +1,5 @@
-use glam::Mat4;
 use super::*;
+use glam::Mat4;
 
 #[test]
 fn dqs_preserves_length_under_large_bend_and_antipodal_quats() {
@@ -801,8 +801,7 @@ fn render_bust_and_gravity_contact_sheet() {
     // 图 1：各档胸围对比（第 1 行正面、第 2 行侧前方、第 3 行聚拢/外扩对比）
     let cw = 320u32;
     let ch = 360u32;
-    let mut sheet1 =
-        image::RgbaImage::new(cw * BUILTIN_ANIME_BUST_PRESETS.len() as u32, ch * 3);
+    let mut sheet1 = image::RgbaImage::new(cw * BUILTIN_ANIME_BUST_PRESETS.len() as u32, ch * 3);
     let row_cfgs: Vec<(f32, f32, Option<f32>)> = vec![
         (0.0, 2.0, None),  // 行0：正面
         (52.0, 2.0, None), // 行1：侧面 3/4（最直观展示前凸与水滴轮廓）
@@ -998,4 +997,3 @@ fn render_bust_and_gravity_contact_sheet() {
     profiles.save(&p3).expect("save profiles");
     println!("Wrote {p3}");
 }
-

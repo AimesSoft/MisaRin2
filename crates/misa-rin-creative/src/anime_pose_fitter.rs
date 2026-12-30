@@ -30,12 +30,12 @@ mod lm_solver;
 #[cfg(test)]
 mod tests;
 
+use hand_fit::fit_hands_for_body_pose;
 #[cfg(test)]
 use hand_fit::fitted_hand_angles_to_anime_hand_pose;
-use hand_fit::fit_hands_for_body_pose;
-use init_pose::{build_analytical_initial_pose, estimate_camera_orientation, wrap_deg_180};
 #[cfg(test)]
 use init_pose::node_world_delta_quat;
+use init_pose::{build_analytical_initial_pose, estimate_camera_orientation, wrap_deg_180};
 use lm_solver::refine_pose_with_bounded_lm;
 
 // BlazePose 33 关键点索引常量
@@ -257,4 +257,3 @@ pub fn fit_detected_body_pose_to_anime_rig(
         fitted_hands_count,
     }
 }
-

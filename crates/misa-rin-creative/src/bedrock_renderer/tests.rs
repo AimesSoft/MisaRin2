@@ -26,11 +26,9 @@ fn make_checker_skin_64x64() -> Vec<u8> {
 
 #[test]
 fn test_realtime_zbuffer_single_and_quad_render() {
-    let steve = BedrockGeometryModel::from_file(
-        assets_dir().join("bedrock_models/armor_steve.json"),
-        None,
-    )
-    .unwrap();
+    let steve =
+        BedrockGeometryModel::from_file(assets_dir().join("bedrock_models/armor_steve.json"), None)
+            .unwrap();
     let base_mesh = build_bedrock_model_mesh(steve);
     let skin = make_checker_skin_64x64();
     let tex = TextureView::new(&skin, 64, 64).unwrap();
@@ -76,13 +74,11 @@ fn test_realtime_zbuffer_single_and_quad_render() {
 fn test_cycles_bake_with_volumetric_clouds_shadows_and_png_export() {
     let dir = assets_dir();
     let steve =
-        BedrockGeometryModel::from_file(dir.join("bedrock_models/armor_steve.json"), None)
-            .unwrap();
+        BedrockGeometryModel::from_file(dir.join("bedrock_models/armor_steve.json"), None).unwrap();
     let base_mesh = build_bedrock_model_mesh(steve);
-    let anim_lib = BedrockAnimationLibrary::from_file(
-        dir.join("bedrock_models/dfsteve_armor.animation.json"),
-    )
-    .unwrap();
+    let anim_lib =
+        BedrockAnimationLibrary::from_file(dir.join("bedrock_models/dfsteve_armor.animation.json"))
+            .unwrap();
     let anim = anim_lib
         .animations
         .get("animation.armor.shoot")
@@ -260,8 +256,7 @@ fn test_straight_alpha_compositing_no_white_halo() {
 fn test_bake_six_view_and_transparent_ground_shadow_into_alpha() {
     let dir = assets_dir();
     let steve =
-        BedrockGeometryModel::from_file(dir.join("bedrock_models/armor_steve.json"), None)
-            .unwrap();
+        BedrockGeometryModel::from_file(dir.join("bedrock_models/armor_steve.json"), None).unwrap();
     let base_mesh = build_bedrock_model_mesh(steve);
     let skin = make_checker_skin_64x64();
     let tex = TextureView::new(&skin, 64, 64).unwrap();
@@ -342,11 +337,9 @@ fn test_bake_six_view_and_transparent_ground_shadow_into_alpha() {
 
 #[test]
 fn test_transparent_64x64_skin_outer_layer_alpha_zero_and_uv_v_orientation() {
-    let steve = BedrockGeometryModel::from_file(
-        assets_dir().join("bedrock_models/armor_steve.json"),
-        None,
-    )
-    .unwrap();
+    let steve =
+        BedrockGeometryModel::from_file(assets_dir().join("bedrock_models/armor_steve.json"), None)
+            .unwrap();
     let base_mesh = build_bedrock_model_mesh(steve);
 
     // 透明底 64x64 皮肤画布：所有外层区域（hat [32..64, 0..16]、jacket [16..40, 32..48]、
@@ -436,13 +429,11 @@ fn test_transparent_64x64_skin_outer_layer_alpha_zero_and_uv_v_orientation() {
 fn test_animated_jump_pose_cube_corners_and_six_view_margins() {
     let dir = assets_dir();
     let steve =
-        BedrockGeometryModel::from_file(dir.join("bedrock_models/armor_steve.json"), None)
-            .unwrap();
+        BedrockGeometryModel::from_file(dir.join("bedrock_models/armor_steve.json"), None).unwrap();
     let steve_mesh = build_bedrock_model_mesh(steve);
-    let anim_lib = BedrockAnimationLibrary::from_file(
-        dir.join("bedrock_models/dfsteve_armor.animation.json"),
-    )
-    .unwrap();
+    let anim_lib =
+        BedrockAnimationLibrary::from_file(dir.join("bedrock_models/dfsteve_armor.animation.json"))
+            .unwrap();
     let skin = make_checker_skin_64x64();
     let tex = TextureView::new(&skin, 64, 64).unwrap();
 
@@ -480,8 +471,7 @@ fn test_animated_jump_pose_cube_corners_and_six_view_margins() {
     }
 
     // 2) cube.json 在典型与极端斜视角下四角完整落在视口内
-    let cube =
-        BedrockGeometryModel::from_file(dir.join("bedrock_models/cube.json"), None).unwrap();
+    let cube = BedrockGeometryModel::from_file(dir.join("bedrock_models/cube.json"), None).unwrap();
     let cube_mesh = build_bedrock_model_mesh(cube);
     for (yaw_deg, pitch_deg) in [(35.0f64, -25.0f64), (45.0, -35.26), (-45.0, 35.26)] {
         let frame = BedrockRenderer::render_realtime(

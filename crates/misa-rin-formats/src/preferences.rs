@@ -4,7 +4,6 @@
 //! app_preferences_models.dart, app_preferences_codec.dart, app_preferences_loader.dart,
 //! app_preferences_saver.dart}` 1:1 实现。
 
-
 mod app;
 mod appearance;
 mod codec;
@@ -76,7 +75,6 @@ pub const BUCKET_PATTERN_MIN_DENSITY: u8 = 5;
 pub const BUCKET_PATTERN_MAX_DENSITY: u8 = 95;
 pub const BUCKET_PATTERN_DEFAULT_DENSITY: u8 = 35;
 
-
 pub const MIN_HISTORY_LIMIT: u16 = 5;
 pub const MAX_HISTORY_LIMIT: u16 = 200;
 pub const DEFAULT_HISTORY_LIMIT: u16 = 30;
@@ -103,7 +101,6 @@ pub const DEFAULT_NEW_CANVAS_HEIGHT: u16 = 1080;
 /// 色线固定预设色（红、蓝、绿，ARGB）。
 pub const COLOR_LINE_PRESETS: [u32; 3] = [0xFFFF_0000, 0xFF00_00FF, 0xFF00_FF00];
 pub const DEFAULT_COLOR_LINE_COLOR: u32 = COLOR_LINE_PRESETS[0];
-
 
 pub use app::{
     AppPreferences, round_ratio, round_stroke_width, round_stroke_width_clamped, round_stylus_curve,

@@ -90,7 +90,12 @@ pub(super) fn hash_u32(mut x: u32) -> u32 {
 }
 
 #[inline]
-pub(super) fn select_gih_frame_index(dab_idx: usize, dab: &BrushDab, frame_count: usize, mode: u32) -> usize {
+pub(super) fn select_gih_frame_index(
+    dab_idx: usize,
+    dab: &BrushDab,
+    frame_count: usize,
+    mode: u32,
+) -> usize {
     if frame_count <= 1 {
         return 0;
     }
@@ -338,7 +343,12 @@ pub(super) fn sample_patch_uv(width: u32, height: u32, buf: &[u32], u: f32, v: f
 /// Combine carried smudge pixel (weighted by `w_smudge`) and opaque foreground color
 /// (weighted by `w_color`) in premultiplied space. Returns `(0xFFRRGGBB, out_alpha_0_1)`.
 #[inline]
-pub(super) fn mix_smudge_and_fg(carried_px: u32, fg_argb: u32, w_smudge: f32, w_color: f32) -> (u32, f32) {
+pub(super) fn mix_smudge_and_fg(
+    carried_px: u32,
+    fg_argb: u32,
+    w_smudge: f32,
+    w_color: f32,
+) -> (u32, f32) {
     let ca = ((carried_px >> 24) & 0xff) as f32 * (1.0 / 255.0);
     let a_smudge = w_smudge * ca;
     let out_a = (a_smudge + w_color).clamp(0.0, 1.0);

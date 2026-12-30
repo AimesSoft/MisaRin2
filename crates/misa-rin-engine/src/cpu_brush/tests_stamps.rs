@@ -78,9 +78,7 @@ fn shared_row_stripes_preserve_old_ink_and_absolute_coordinates() {
 fn circle_spans_match_the_pixel_loop_in_stroke_order() {
     for (aa, soft) in [(0, 0.0), (1, 0.0), (2, 0.37), (9, 1.0)] {
         let stamps: Vec<_> = overlapping_points()
-            .filter_map(|p| {
-                CircleStamp::from_point(&p, soft, antialias_feather(aa), aa, 128, 24)
-            })
+            .filter_map(|p| CircleStamp::from_point(&p, soft, antialias_feather(aa), aa, 128, 24))
             .collect();
         let row: Vec<_> = (0..stamps.len()).rev().collect();
         for accumulate in [true, false] {

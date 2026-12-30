@@ -1,7 +1,7 @@
 //! Root `misarin` application state snapshot.
 
-use bern::prelude::*;
 use super::*;
+use bern::prelude::*;
 
 #[state]
 pub struct State {

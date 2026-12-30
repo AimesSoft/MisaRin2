@@ -7,13 +7,16 @@ pub(super) fn rgba8_to_argb_u32(r: u8, g: u8, b: u8, a: u8) -> u32 {
     }
 }
 
-
 // ============================================================================
 // 像素颜色、混合、采样与脏区工具函数
 // ============================================================================
 
 #[inline]
-pub(super) fn clamp_rect_bounds(rect: Option<(u32, u32, u32, u32)>, w: u32, h: u32) -> (u32, u32, u32, u32) {
+pub(super) fn clamp_rect_bounds(
+    rect: Option<(u32, u32, u32, u32)>,
+    w: u32,
+    h: u32,
+) -> (u32, u32, u32, u32) {
     match rect {
         Some((x, y, rw, rh)) => {
             let x0 = x.min(w);
@@ -166,7 +169,13 @@ pub(crate) fn sample_argb_bilinear_premul(buf: &[u32], w: u32, h: u32, u: f32, v
 
 /// 像素坐标空间 ARGB8888 预乘双线性采样
 #[inline]
-pub(super) fn sample_screen_argb_bilinear_premul(buf: &[u32], w: u32, h: u32, fx: f32, fy: f32) -> [f32; 4] {
+pub(super) fn sample_screen_argb_bilinear_premul(
+    buf: &[u32],
+    w: u32,
+    h: u32,
+    fx: f32,
+    fy: f32,
+) -> [f32; 4] {
     let fx = fx.clamp(0.0, (w - 1) as f32);
     let fy = fy.clamp(0.0, (h - 1) as f32);
     let x0 = (fx.floor() as u32).min(w - 1);
@@ -241,4 +250,3 @@ pub(super) fn screen_neighborhood_changed(
         || proxy[i01] != base[i01]
         || proxy[i11] != base[i11]
 }
-

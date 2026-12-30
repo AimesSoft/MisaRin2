@@ -510,7 +510,6 @@ impl AnimePoseAsset {
             face_sdf_size,
         })
     }
-
 }
 
 fn extract_foot_sole_samples(
@@ -583,7 +582,6 @@ fn extract_foot_sole_samples(
     }
     samples
 }
-
 
 // --- GLB 二进制访问器解析辅助 ---
 
@@ -995,4 +993,3 @@ fn read_quat_opt(v: Option<&serde_json::Value>) -> Option<Quat> {
         a[3].as_f64()? as f32,
     ))
 }
-

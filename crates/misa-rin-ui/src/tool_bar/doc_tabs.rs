@@ -1,6 +1,9 @@
 //! Precision scrub tick tracks and desktop/tablet multi-document tab strips.
 
-use super::{view_inspection_bay, view_inspection_bay_props, view_inspection_bay_compact, view_inspection_bay_compact_props};
+use super::{
+    view_inspection_bay, view_inspection_bay_compact, view_inspection_bay_compact_props,
+    view_inspection_bay_props,
+};
 use crate::AppWindows;
 use crate::state::StudioDraft;
 use bern::prelude::*;

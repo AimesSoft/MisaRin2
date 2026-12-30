@@ -4,8 +4,8 @@ use crate::actions::{ActionStep, ActionStepKind, LayerTargetRef};
 
 use super::descriptor::{AtnRefItem, RawAtnItem, format_number};
 use super::mapping::{
-    build_unsupported_step, extract_layer_target, extract_layer_target_from_refs,
-    extract_rgb_argb, format_layer_target, map_ps_blend_mode,
+    build_unsupported_step, extract_layer_target, extract_layer_target_from_refs, extract_rgb_argb,
+    format_layer_target, map_ps_blend_mode,
 };
 
 pub(super) fn map_select_event(step_id: String, item: RawAtnItem) -> ActionStep {
@@ -344,4 +344,3 @@ pub(super) fn map_set_event(step_id: String, item: RawAtnItem) -> ActionStep {
 
     build_unsupported_step(step_id, &item)
 }
-

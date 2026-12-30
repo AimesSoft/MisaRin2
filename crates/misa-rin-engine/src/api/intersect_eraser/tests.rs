@@ -190,8 +190,7 @@ fn oblique_crossings_only_modify_the_hit_arm_and_its_overlap() {
                     radius: 3.5,
                 };
                 let before = buf.clone();
-                let res =
-                    erase_intersecting_lines_in_place(&mut buf, w, w, &[hit], None, false);
+                let res = erase_intersecting_lines_in_place(&mut buf, w, w, &[hit], None, false);
                 assert_eq!(res.erased_edges, 1);
                 // 两线半宽与两侧 AA 边缘沿交角投影，界外不应有任何混合像素。
                 let overlap = (r + arm_r + 1.5) / cross.to_radians().sin();
@@ -312,12 +311,56 @@ fn antialiased_cross_erases_arm_cleanly_and_restores_aa_junction() {
     let (w, h) = (120u32, 120u32);
     let mut expected_kept = vec![0u32; (w * h) as usize];
     // 完整横线 + 下半竖线（作为理想参考）
-    draw_line(&mut expected_kept, w, h, 15.0, 60.0, 105.0, 60.0, 3.0, 0x0010_1010, true);
-    draw_line(&mut expected_kept, w, h, 60.0, 60.0, 60.0, 105.0, 2.5, 0x0010_1010, true);
+    draw_line(
+        &mut expected_kept,
+        w,
+        h,
+        15.0,
+        60.0,
+        105.0,
+        60.0,
+        3.0,
+        0x0010_1010,
+        true,
+    );
+    draw_line(
+        &mut expected_kept,
+        w,
+        h,
+        60.0,
+        60.0,
+        60.0,
+        105.0,
+        2.5,
+        0x0010_1010,
+        true,
+    );
 
     let mut buf = vec![0u32; (w * h) as usize];
-    draw_line(&mut buf, w, h, 15.0, 60.0, 105.0, 60.0, 3.0, 0x0010_1010, true);
-    draw_line(&mut buf, w, h, 60.0, 15.0, 60.0, 105.0, 2.5, 0x0010_1010, true);
+    draw_line(
+        &mut buf,
+        w,
+        h,
+        15.0,
+        60.0,
+        105.0,
+        60.0,
+        3.0,
+        0x0010_1010,
+        true,
+    );
+    draw_line(
+        &mut buf,
+        w,
+        h,
+        60.0,
+        15.0,
+        60.0,
+        105.0,
+        2.5,
+        0x0010_1010,
+        true,
+    );
 
     // 划过上方竖线出头
     let res = erase_intersecting_lines_in_place(
@@ -325,8 +368,16 @@ fn antialiased_cross_erases_arm_cleanly_and_restores_aa_junction() {
         w,
         h,
         &[
-            IntersectErasePoint { x: 52.0, y: 32.0, radius: 4.0 },
-            IntersectErasePoint { x: 68.0, y: 32.0, radius: 4.0 },
+            IntersectErasePoint {
+                x: 52.0,
+                y: 32.0,
+                radius: 4.0,
+            },
+            IntersectErasePoint {
+                x: 68.0,
+                y: 32.0,
+                radius: 4.0,
+            },
         ],
         None,
         false,
@@ -346,7 +397,11 @@ fn antialiased_cross_erases_arm_cleanly_and_restores_aa_junction() {
     }
     // 横线中心线应 100% 完整，无任何缺口
     for x in 18..=102 {
-        assert_eq!(alpha_at(&buf, w, x, 60), 255, "横线中心 x={x} 不得被啃出缺口");
+        assert_eq!(
+            alpha_at(&buf, w, x, 60),
+            255,
+            "横线中心 x={x} 不得被啃出缺口"
+        );
     }
     // 下方支线完整保留
     for y in 62..=100 {
@@ -357,7 +412,8 @@ fn antialiased_cross_erases_arm_cleanly_and_restores_aa_junction() {
     let mut junction_cnt = 0u64;
     for y in 54..66 {
         for x in 52..68 {
-            let da = (alpha_at(&buf, w, x, y) as i32 - alpha_at(&expected_kept, w, x, y) as i32).abs();
+            let da =
+                (alpha_at(&buf, w, x, y) as i32 - alpha_at(&expected_kept, w, x, y) as i32).abs();
             junction_mae += da as u64;
             junction_cnt += 1;
         }
@@ -374,7 +430,18 @@ fn acute_30_deg_thick_cross_merges_junction_and_erases_single_arm() {
     let (w, h) = (180u32, 180u32);
     let mut buf = vec![0u32; (w * h) as usize];
     // 水平粗线 (r=4) 与 30° 斜交粗线 (r=3.5) 交于 (90, 90)
-    draw_line(&mut buf, w, h, 20.0, 90.0, 160.0, 90.0, 4.0, 0x0010_1010, true);
+    draw_line(
+        &mut buf,
+        w,
+        h,
+        20.0,
+        90.0,
+        160.0,
+        90.0,
+        4.0,
+        0x0010_1010,
+        true,
+    );
     let rad = 30.0f32.to_radians();
     let dx = 70.0 * rad.cos();
     let dy = 70.0 * rad.sin();
@@ -406,7 +473,10 @@ fn acute_30_deg_thick_cross_merges_junction_and_erases_single_arm() {
         None,
         false,
     );
-    assert_eq!(res.erased_edges, 1, "30° 粗线斜交应精确只擦除被碰到的 1 条腿");
+    assert_eq!(
+        res.erased_edges, 1,
+        "30° 粗线斜交应精确只擦除被碰到的 1 条腿"
+    );
 
     // 左上被擦除腿应彻底清空
     assert_eq!(alpha_at(&buf, w, hit_x as u32, hit_y as u32), 0);
@@ -414,7 +484,12 @@ fn acute_30_deg_thick_cross_merges_junction_and_erases_single_arm() {
     assert_eq!(alpha_at(&buf, w, 40, 90), 255);
     assert_eq!(alpha_at(&buf, w, 140, 90), 255);
     assert_eq!(
-        alpha_at(&buf, w, (90.0 + dx * 0.65) as u32, (90.0 + dy * 0.65) as u32),
+        alpha_at(
+            &buf,
+            w,
+            (90.0 + dx * 0.65) as u32,
+            (90.0 + dy * 0.65) as u32
+        ),
         255
     );
     // 交点中心水平主干保持完整
@@ -426,10 +501,54 @@ fn hash_grid_middle_segment_erases_between_two_intersections() {
     let (w, h) = (160u32, 160u32);
     let mut buf = vec![0u32; (w * h) as usize];
     // 井字格：两条竖线 x=50, x=110，两条横线 y=50, y=110
-    draw_line(&mut buf, w, h, 50.0, 20.0, 50.0, 140.0, 2.5, 0x0000_0000, true);
-    draw_line(&mut buf, w, h, 110.0, 20.0, 110.0, 140.0, 2.5, 0x0000_0000, true);
-    draw_line(&mut buf, w, h, 20.0, 50.0, 140.0, 50.0, 2.5, 0x0000_0000, true);
-    draw_line(&mut buf, w, h, 20.0, 110.0, 140.0, 110.0, 2.5, 0x0000_0000, true);
+    draw_line(
+        &mut buf,
+        w,
+        h,
+        50.0,
+        20.0,
+        50.0,
+        140.0,
+        2.5,
+        0x0000_0000,
+        true,
+    );
+    draw_line(
+        &mut buf,
+        w,
+        h,
+        110.0,
+        20.0,
+        110.0,
+        140.0,
+        2.5,
+        0x0000_0000,
+        true,
+    );
+    draw_line(
+        &mut buf,
+        w,
+        h,
+        20.0,
+        50.0,
+        140.0,
+        50.0,
+        2.5,
+        0x0000_0000,
+        true,
+    );
+    draw_line(
+        &mut buf,
+        w,
+        h,
+        20.0,
+        110.0,
+        140.0,
+        110.0,
+        2.5,
+        0x0000_0000,
+        true,
+    );
 
     // 擦除上横线中间段 (x=50..110, y=50)
     let res = erase_intersecting_lines_in_place(
@@ -462,7 +581,18 @@ fn single_stroke_sweeps_multiple_overhangs() {
     let (w, h) = (180u32, 120u32);
     let mut buf = vec![0u32; (w * h) as usize];
     // 一条水平基线 + 3 条竖直交叉线
-    draw_line(&mut buf, w, h, 15.0, 60.0, 165.0, 60.0, 2.5, 0x0000_0000, true);
+    draw_line(
+        &mut buf,
+        w,
+        h,
+        15.0,
+        60.0,
+        165.0,
+        60.0,
+        2.5,
+        0x0000_0000,
+        true,
+    );
     for &vx in &[45.0, 90.0, 135.0] {
         draw_line(&mut buf, w, h, vx, 20.0, vx, 100.0, 2.0, 0x0000_0000, true);
     }
@@ -473,8 +603,16 @@ fn single_stroke_sweeps_multiple_overhangs() {
         w,
         h,
         &[
-            IntersectErasePoint { x: 30.0, y: 35.0, radius: 4.0 },
-            IntersectErasePoint { x: 150.0, y: 35.0, radius: 4.0 },
+            IntersectErasePoint {
+                x: 30.0,
+                y: 35.0,
+                radius: 4.0,
+            },
+            IntersectErasePoint {
+                x: 150.0,
+                y: 35.0,
+                radius: 4.0,
+            },
         ],
         None,
         false,
@@ -492,7 +630,18 @@ fn circle_bisected_by_diameter_erases_one_semicircle_only() {
     let (w, h) = (140u32, 140u32);
     let mut buf = vec![0u32; (w * h) as usize];
     draw_circle_ring(&mut buf, w, h, 70.0, 70.0, 40.0, 2.5, true);
-    draw_line(&mut buf, w, h, 20.0, 70.0, 120.0, 70.0, 2.5, 0x0018_1820, true);
+    draw_line(
+        &mut buf,
+        w,
+        h,
+        20.0,
+        70.0,
+        120.0,
+        70.0,
+        2.5,
+        0x0018_1820,
+        true,
+    );
 
     // 擦除上半圆弧 (70, 30)
     let res = erase_intersecting_lines_in_place(
@@ -517,9 +666,31 @@ fn circle_bisected_by_diameter_erases_one_semicircle_only() {
 fn isolated_line_without_intersection_is_erased_completely() {
     let (w, h) = (100u32, 100u32);
     let mut buf = vec![0u32; (w * h) as usize];
-    draw_line(&mut buf, w, h, 15.0, 50.0, 85.0, 50.0, 2.5, 0x0000_0000, true);
+    draw_line(
+        &mut buf,
+        w,
+        h,
+        15.0,
+        50.0,
+        85.0,
+        50.0,
+        2.5,
+        0x0000_0000,
+        true,
+    );
     // 另一条不连通的独立线，绝对不能被误伤
-    draw_line(&mut buf, w, h, 15.0, 80.0, 85.0, 80.0, 2.5, 0x0000_0000, true);
+    draw_line(
+        &mut buf,
+        w,
+        h,
+        15.0,
+        80.0,
+        85.0,
+        80.0,
+        2.5,
+        0x0000_0000,
+        true,
+    );
 
     let res = erase_intersecting_lines_in_place(
         &mut buf,
@@ -544,14 +715,29 @@ fn isolated_line_without_intersection_is_erased_completely() {
 fn respects_selection_mask_and_alpha_lock() {
     let (w, h) = (100u32, 100u32);
     let mut buf = vec![0u32; (w * h) as usize];
-    draw_line(&mut buf, w, h, 10.0, 50.0, 90.0, 50.0, 2.5, 0x0000_0000, true);
+    draw_line(
+        &mut buf,
+        w,
+        h,
+        10.0,
+        50.0,
+        90.0,
+        50.0,
+        2.5,
+        0x0000_0000,
+        true,
+    );
 
     // 1. alpha_lock 必须完全保护
     let locked = erase_intersecting_lines_in_place(
         &mut buf,
         w,
         h,
-        &[IntersectErasePoint { x: 50.0, y: 50.0, radius: 5.0 }],
+        &[IntersectErasePoint {
+            x: 50.0,
+            y: 50.0,
+            radius: 5.0,
+        }],
         None,
         true,
     );
@@ -569,7 +755,11 @@ fn respects_selection_mask_and_alpha_lock() {
         &mut buf,
         w,
         h,
-        &[IntersectErasePoint { x: 30.0, y: 50.0, radius: 5.0 }],
+        &[IntersectErasePoint {
+            x: 30.0,
+            y: 50.0,
+            radius: 5.0,
+        }],
         Some(&mask),
         false,
     );
@@ -596,7 +786,11 @@ fn solid_filled_background_triggers_safe_stroke_fallback() {
     );
     assert!(res.fell_back_to_stroke_erase, "纯白满屏背景应触发安全回退");
     assert_eq!(alpha_at(&buf, w, 60, 60), 0, "笔刷中心应被擦除");
-    assert_eq!(alpha_at(&buf, w, 10, 10), 255, "远离笔刷的背景绝不能被误清空");
+    assert_eq!(
+        alpha_at(&buf, w, 10, 10),
+        255,
+        "远离笔刷的背景绝不能被误清空"
+    );
 }
 
 #[test]
@@ -625,13 +819,21 @@ fn hard_1px_diagonal_45_cross_horizontal_clean() {
     assert!(!res.detected_antialias);
     assert_eq!(res.erased_edges, 1);
     for d in 4..=18 {
-        assert_eq!(alpha_at(&buf, w, d, d), 0, "左上 45° 支线 ({d},{d}) 应彻底擦除");
+        assert_eq!(
+            alpha_at(&buf, w, d, d),
+            0,
+            "左上 45° 支线 ({d},{d}) 应彻底擦除"
+        );
     }
     for x in 4..=36 {
         assert_eq!(alpha_at(&buf, w, x, 20), 255, "水平线 x={x} 应完整保留");
     }
     for d in 21..=36 {
-        assert_eq!(alpha_at(&buf, w, d, d), 255, "右下 45° 支线 ({d},{d}) 应完整保留");
+        assert_eq!(
+            alpha_at(&buf, w, d, d),
+            255,
+            "右下 45° 支线 ({d},{d}) 应完整保留"
+        );
     }
 }
 
@@ -640,9 +842,31 @@ fn thick_line_crossed_by_thin_line_preserves_thick_edge_and_erases_short_overhan
     let (w, h) = (160u32, 160u32);
     let mut buf = vec![0u32; (w * h) as usize];
     // 12px 粗水平线 (r=6) 于 y=80
-    draw_line(&mut buf, w, h, 20.0, 80.0, 140.0, 80.0, 6.0, 0x0010_1010, true);
+    draw_line(
+        &mut buf,
+        w,
+        h,
+        20.0,
+        80.0,
+        140.0,
+        80.0,
+        6.0,
+        0x0010_1010,
+        true,
+    );
     // 3px 细竖线 (r=1.5) 于 x=80，上方仅出头 6px（y=68 到粗线上缘 y=74）
-    draw_line(&mut buf, w, h, 80.0, 68.0, 80.0, 130.0, 1.5, 0x0010_1010, true);
+    draw_line(
+        &mut buf,
+        w,
+        h,
+        80.0,
+        68.0,
+        80.0,
+        130.0,
+        1.5,
+        0x0010_1010,
+        true,
+    );
 
     // 碰触上方短出头 (80, 69)
     let res = erase_intersecting_lines_in_place(
@@ -671,11 +895,33 @@ fn thick_line_crossed_by_thin_line_preserves_thick_edge_and_erases_short_overhan
 fn t_junction_erases_stem_leaving_bar_pristine() {
     let (w, h) = (140u32, 140u32);
     let mut ref_bar = vec![0u32; (w * h) as usize];
-    draw_line(&mut ref_bar, w, h, 20.0, 70.0, 120.0, 70.0, 3.5, 0x0010_1010, true);
+    draw_line(
+        &mut ref_bar,
+        w,
+        h,
+        20.0,
+        70.0,
+        120.0,
+        70.0,
+        3.5,
+        0x0010_1010,
+        true,
+    );
 
     let mut buf = ref_bar.clone();
     // T 字竖支从横线中心 (70, 70) 向下延伸到 (70, 120)
-    draw_line(&mut buf, w, h, 70.0, 70.0, 70.0, 120.0, 3.0, 0x0010_1010, true);
+    draw_line(
+        &mut buf,
+        w,
+        h,
+        70.0,
+        70.0,
+        70.0,
+        120.0,
+        3.0,
+        0x0010_1010,
+        true,
+    );
 
     let res = erase_intersecting_lines_in_place(
         &mut buf,

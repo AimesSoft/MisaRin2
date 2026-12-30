@@ -16,8 +16,8 @@ use misa_rin_core::{
 };
 use misa_rin_protocol::misarin::{
     self, BakePreset, BakeResolution, BedrockModelKind, BedrockViewMode, BitmapExportFormat,
-    BlendMode, CanvasTool, CanvasCommands, SystemCommands, WorkspaceCommands, CubeExportFormat, Engine, ExportModeKind, FilterKind,
-    PerspectiveMode, TextAlign, TextOrientation,
+    BlendMode, CanvasCommands, CanvasTool, CubeExportFormat, Engine, ExportModeKind, FilterKind,
+    PerspectiveMode, SystemCommands, TextAlign, TextOrientation, WorkspaceCommands,
 };
 
 /// Serialize tests that exercise the process-global `native_bridge` symbols.

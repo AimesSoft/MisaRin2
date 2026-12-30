@@ -380,6 +380,8 @@ pub struct StudioDraft {
     pub sai2_outer_split_ratio: f64,
     #[initial(0.56)]
     pub sai2_cols_split_ratio: f64,
+    #[initial(0.60)]
+    pub sai2_studio_vsplit_ratio: f64,
     #[initial(0.90)]
     pub csp_right_split_ratio: f64,
     #[initial(0.10)]

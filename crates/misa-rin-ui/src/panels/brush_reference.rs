@@ -7,10 +7,11 @@ use bern::prelude::*;
 use misa_rin_protocol::misarin::{self, DialogKind, PerspectiveMode};
 
 /// Section 3: Frameless full-bleed Quick Brush Preset List + bare `管理 / 编辑` triggers.
-#[component]
+#[component(cached)]
 pub fn brush_quick_panel(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
     ui! {
-        Column(gap: 0) {
+        Stack {
+            Column(gap: 0) {
             Row(gap: 6, padding_x: 10, padding_y: 6, align: center) {
                 Text(
                     content: tr! { "zh-Hans" => "常用笔刷", "zh-Hant" => "常用筆刷", "en" => "Brushes", "ja" => "常用ブラシ", "ko" => "자주 쓰는 브러시" },
@@ -358,6 +359,7 @@ pub fn brush_quick_panel(app: misarin::Client, #[session] draft: StudioDraft) ->
                         }
                     }
                 }
+            }
             }
             }
         }

@@ -35,9 +35,174 @@ pub fn sai2_nav_layers_column(app: misarin::Client) -> impl View {
     }
 }
 
+/// Desktop SAI2 column 2 single-row tab switcher (`色轮 | 色板 | 参考 | 动作` + Hex readout).
+#[component(cached)]
+pub fn sai2_studio_tab_bar(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
+    ui! {
+        Stack(variant: tab_strip, height: 30) {
+            Row(gap: 6, padding_x: 8, padding_y: 0, height: 30, align: center) {
+                ScrollView(axis: horizontal, indicators: hidden, wheel: cross, drag_scroll: true, clip: true) {
+                    Row(gap: 6, height: 30, align: center) {
+                        Column(gap: 1, align: center) {
+                            if draft.sai2_studio_tab == Sai2StudioTab::Wheel
+                                || (draft.sai2_studio_tab == Sai2StudioTab::Palette && !app.features.palette_area)
+                            {
+                                Button(
+                                    id: sai2_tab_wheel_on,
+                                    label: tr! { "zh-Hans" => "色轮", "zh-Hant" => "色輪", "en" => "Wheel", "ja" => "色環", "ko" => "색상환" },
+                                    height: 24,
+                                    variant: bare_tab_active,
+                                ) {
+                                    Text(
+                                        content: tr! { "zh-Hans" => "色轮", "zh-Hant" => "色輪", "en" => "Wheel", "ja" => "色環", "ko" => "색상환" },
+                                        font_size: 12,
+                                        lines: 1,
+                                    )
+                                } => draft.sai2_studio_tab.set(Sai2StudioTab::Wheel)
+                                Stack(variant: active_accent_line, width: 24, height: 2) {}
+                            } else {
+                                Button(
+                                    id: sai2_tab_wheel_off,
+                                    label: tr! { "zh-Hans" => "色轮", "zh-Hant" => "色輪", "en" => "Wheel", "ja" => "色環", "ko" => "색상환" },
+                                    height: 24,
+                                    variant: bare_tab_idle,
+                                ) {
+                                    Text(
+                                        content: tr! { "zh-Hans" => "色轮", "zh-Hant" => "色輪", "en" => "Wheel", "ja" => "色環", "ko" => "색상환" },
+                                        font_size: 12,
+                                        lines: 1,
+                                    )
+                                } => draft.sai2_studio_tab.set(Sai2StudioTab::Wheel)
+                            }
+                        }
+
+                        if app.features.palette_area {
+                            Column(gap: 1, align: center) {
+                                if draft.sai2_studio_tab == Sai2StudioTab::Palette {
+                                    Button(
+                                        id: sai2_tab_pal_on,
+                                        label: tr! { "zh-Hans" => "色板", "zh-Hant" => "色板", "en" => "Swatch", "ja" => "色見本", "ko" => "팔레트" },
+                                        height: 24,
+                                        variant: bare_tab_active,
+                                    ) {
+                                        Text(
+                                            content: tr! { "zh-Hans" => "色板", "zh-Hant" => "色板", "en" => "Swatch", "ja" => "色見本", "ko" => "팔레트" },
+                                            font_size: 12,
+                                            lines: 1,
+                                        )
+                                    } => draft.sai2_studio_tab.set(Sai2StudioTab::Palette)
+                                    Stack(variant: active_accent_line, width: 24, height: 2) {}
+                                } else {
+                                    Button(
+                                        id: sai2_tab_pal_off,
+                                        label: tr! { "zh-Hans" => "色板", "zh-Hant" => "色板", "en" => "Swatch", "ja" => "色見本", "ko" => "팔레트" },
+                                        height: 24,
+                                        variant: bare_tab_idle,
+                                    ) {
+                                        Text(
+                                            content: tr! { "zh-Hans" => "色板", "zh-Hant" => "色板", "en" => "Swatch", "ja" => "色見本", "ko" => "팔레트" },
+                                            font_size: 12,
+                                            lines: 1,
+                                        )
+                                    } => draft.sai2_studio_tab.set(Sai2StudioTab::Palette)
+                                }
+                            }
+                        }
+
+                        Column(gap: 1, align: center) {
+                            if draft.sai2_studio_tab == Sai2StudioTab::Reference3d {
+                                Button(
+                                    id: sai2_tab_ref3d_on,
+                                    label: tr! { "zh-Hans" => "参考", "zh-Hant" => "參考", "en" => "Ref", "ja" => "資料", "ko" => "참고" },
+                                    height: 24,
+                                    variant: bare_tab_active,
+                                ) {
+                                    Text(
+                                        content: tr! { "zh-Hans" => "参考", "zh-Hant" => "參考", "en" => "Ref", "ja" => "資料", "ko" => "참고" },
+                                        font_size: 12,
+                                        lines: 1,
+                                    )
+                                } => draft.sai2_studio_tab.set(Sai2StudioTab::Reference3d)
+                                Stack(variant: active_accent_line, width: 24, height: 2) {}
+                            } else {
+                                Button(
+                                    id: sai2_tab_ref3d_off,
+                                    label: tr! { "zh-Hans" => "参考", "zh-Hant" => "參考", "en" => "Ref", "ja" => "資料", "ko" => "참고" },
+                                    height: 24,
+                                    variant: bare_tab_idle,
+                                ) {
+                                    Text(
+                                        content: tr! { "zh-Hans" => "参考", "zh-Hant" => "參考", "en" => "Ref", "ja" => "資料", "ko" => "참고" },
+                                        font_size: 12,
+                                        lines: 1,
+                                    )
+                                } => draft.sai2_studio_tab.set(Sai2StudioTab::Reference3d)
+                            }
+                        }
+
+                        Column(gap: 1, align: center) {
+                            if draft.sai2_studio_tab == Sai2StudioTab::Actions {
+                                Button(
+                                    id: sai2_tab_actions_on,
+                                    label: tr! { "zh-Hans" => "动作", "zh-Hant" => "動作", "en" => "Act", "ja" => "動作", "ko" => "액션" },
+                                    height: 24,
+                                    variant: bare_tab_active,
+                                ) {
+                                    Text(
+                                        content: tr! { "zh-Hans" => "动作", "zh-Hant" => "動作", "en" => "Act", "ja" => "動作", "ko" => "액션" },
+                                        font_size: 12,
+                                        lines: 1,
+                                    )
+                                } => draft.sai2_studio_tab.set(Sai2StudioTab::Actions)
+                                Stack(variant: active_accent_line, width: 24, height: 2) {}
+                            } else {
+                                Button(
+                                    id: sai2_tab_actions_off,
+                                    label: tr! { "zh-Hans" => "动作", "zh-Hant" => "動作", "en" => "Act", "ja" => "動作", "ko" => "액션" },
+                                    height: 24,
+                                    variant: bare_tab_idle,
+                                ) {
+                                    Text(
+                                        content: tr! { "zh-Hans" => "动作", "zh-Hant" => "動作", "en" => "Act", "ja" => "動作", "ko" => "액션" },
+                                        font_size: 12,
+                                        lines: 1,
+                                    )
+                                } => draft.sai2_studio_tab.set(Sai2StudioTab::Actions)
+                            }
+                        }
+                    }
+                }
+
+                Text(
+                    content: app.color.primary_hex,
+                    style: code,
+                    font_size: 11,
+                    emphasis: secondary,
+                    lines: 1,
+                )
+            }
+        }
+    }
+}
+
+/// Cached scrollable Reference & 3D tab body shared by desktop and tablet SAI2 docks.
+#[component(cached)]
+pub fn sai2_reference_tab_pane(app: misarin::Client, windows: AppWindows) -> impl View {
+    ui! {
+        Stack {
+            ScrollView(indicators: hidden) {
+                Column(gap: 8, padding: 8) {
+                    reference_and_3d_panel(app: app, windows: windows)
+                }
+            }
+        }
+    }
+}
+
 /// SAI2 left inner column 2:
 /// Single-row switcher (`色轮 | 色板 | 参考 | 动作` + Hex readout), followed by the vertical
-/// 2-pane SAI2 studio stack (top: color + tools + tool options; bottom: scrollable quick brushes).
+/// 2-pane SAI2 studio stack (top: scrollable color + tools + tool options; bottom: scrollable quick brushes).
+/// Heavy child panes are cached individually so canvas redraws hit cache without cross-pane invalidation.
 #[component]
 pub fn sai2_studio_column(
     app: misarin::Client,
@@ -47,149 +212,7 @@ pub fn sai2_studio_column(
     ui! {
         Stack(variant: dock_column) {
             Column(gap: 0) {
-                Stack(variant: tab_strip, height: 30) {
-                    Row(gap: 6, padding_x: 8, padding_y: 0, height: 30, align: center) {
-                        ScrollView(axis: horizontal, indicators: hidden, wheel: cross, drag_scroll: true, clip: true) {
-                            Row(gap: 6, height: 30, align: center) {
-                                Column(gap: 1, align: center) {
-                                    if draft.sai2_studio_tab == Sai2StudioTab::Wheel
-                                        || (draft.sai2_studio_tab == Sai2StudioTab::Palette && !app.features.palette_area)
-                                    {
-                                        Button(
-                                            id: sai2_tab_wheel_on,
-                                            label: tr! { "zh-Hans" => "色轮", "zh-Hant" => "色輪", "en" => "Wheel", "ja" => "色環", "ko" => "색상환" },
-                                            height: 24,
-                                            variant: bare_tab_active,
-                                        ) {
-                                            Text(
-                                                content: tr! { "zh-Hans" => "色轮", "zh-Hant" => "色輪", "en" => "Wheel", "ja" => "色環", "ko" => "색상환" },
-                                                font_size: 12,
-                                                lines: 1,
-                                            )
-                                        } => draft.sai2_studio_tab.set(Sai2StudioTab::Wheel)
-                                        Stack(variant: active_accent_line, width: 24, height: 2) {}
-                                    } else {
-                                        Button(
-                                            id: sai2_tab_wheel_off,
-                                            label: tr! { "zh-Hans" => "色轮", "zh-Hant" => "色輪", "en" => "Wheel", "ja" => "色環", "ko" => "색상환" },
-                                            height: 24,
-                                            variant: bare_tab_idle,
-                                        ) {
-                                            Text(
-                                                content: tr! { "zh-Hans" => "色轮", "zh-Hant" => "色輪", "en" => "Wheel", "ja" => "色環", "ko" => "색상환" },
-                                                font_size: 12,
-                                                lines: 1,
-                                            )
-                                        } => draft.sai2_studio_tab.set(Sai2StudioTab::Wheel)
-                                    }
-                                }
-
-                                if app.features.palette_area {
-                                    Column(gap: 1, align: center) {
-                                        if draft.sai2_studio_tab == Sai2StudioTab::Palette {
-                                            Button(
-                                                id: sai2_tab_pal_on,
-                                                label: tr! { "zh-Hans" => "色板", "zh-Hant" => "色板", "en" => "Swatch", "ja" => "色見本", "ko" => "팔레트" },
-                                                height: 24,
-                                                variant: bare_tab_active,
-                                            ) {
-                                                Text(
-                                                    content: tr! { "zh-Hans" => "色板", "zh-Hant" => "色板", "en" => "Swatch", "ja" => "色見本", "ko" => "팔레트" },
-                                                    font_size: 12,
-                                                    lines: 1,
-                                                )
-                                            } => draft.sai2_studio_tab.set(Sai2StudioTab::Palette)
-                                            Stack(variant: active_accent_line, width: 24, height: 2) {}
-                                        } else {
-                                            Button(
-                                                id: sai2_tab_pal_off,
-                                                label: tr! { "zh-Hans" => "色板", "zh-Hant" => "色板", "en" => "Swatch", "ja" => "色見本", "ko" => "팔레트" },
-                                                height: 24,
-                                                variant: bare_tab_idle,
-                                            ) {
-                                                Text(
-                                                    content: tr! { "zh-Hans" => "色板", "zh-Hant" => "色板", "en" => "Swatch", "ja" => "色見本", "ko" => "팔레트" },
-                                                    font_size: 12,
-                                                    lines: 1,
-                                                )
-                                            } => draft.sai2_studio_tab.set(Sai2StudioTab::Palette)
-                                        }
-                                    }
-                                }
-
-                                Column(gap: 1, align: center) {
-                                    if draft.sai2_studio_tab == Sai2StudioTab::Reference3d {
-                                        Button(
-                                            id: sai2_tab_ref3d_on,
-                                            label: tr! { "zh-Hans" => "参考", "zh-Hant" => "參考", "en" => "Ref", "ja" => "資料", "ko" => "참고" },
-                                            height: 24,
-                                            variant: bare_tab_active,
-                                        ) {
-                                            Text(
-                                                content: tr! { "zh-Hans" => "参考", "zh-Hant" => "參考", "en" => "Ref", "ja" => "資料", "ko" => "참고" },
-                                                font_size: 12,
-                                                lines: 1,
-                                            )
-                                        } => draft.sai2_studio_tab.set(Sai2StudioTab::Reference3d)
-                                        Stack(variant: active_accent_line, width: 24, height: 2) {}
-                                    } else {
-                                        Button(
-                                            id: sai2_tab_ref3d_off,
-                                            label: tr! { "zh-Hans" => "参考", "zh-Hant" => "參考", "en" => "Ref", "ja" => "資料", "ko" => "참고" },
-                                            height: 24,
-                                            variant: bare_tab_idle,
-                                        ) {
-                                            Text(
-                                                content: tr! { "zh-Hans" => "参考", "zh-Hant" => "參考", "en" => "Ref", "ja" => "資料", "ko" => "참고" },
-                                                font_size: 12,
-                                                lines: 1,
-                                            )
-                                        } => draft.sai2_studio_tab.set(Sai2StudioTab::Reference3d)
-                                    }
-                                }
-
-                                Column(gap: 1, align: center) {
-                                    if draft.sai2_studio_tab == Sai2StudioTab::Actions {
-                                        Button(
-                                            id: sai2_tab_actions_on,
-                                            label: tr! { "zh-Hans" => "动作", "zh-Hant" => "動作", "en" => "Act", "ja" => "動作", "ko" => "액션" },
-                                            height: 24,
-                                            variant: bare_tab_active,
-                                        ) {
-                                            Text(
-                                                content: tr! { "zh-Hans" => "动作", "zh-Hant" => "動作", "en" => "Act", "ja" => "動作", "ko" => "액션" },
-                                                font_size: 12,
-                                                lines: 1,
-                                            )
-                                        } => draft.sai2_studio_tab.set(Sai2StudioTab::Actions)
-                                        Stack(variant: active_accent_line, width: 24, height: 2) {}
-                                    } else {
-                                        Button(
-                                            id: sai2_tab_actions_off,
-                                            label: tr! { "zh-Hans" => "动作", "zh-Hant" => "動作", "en" => "Act", "ja" => "動作", "ko" => "액션" },
-                                            height: 24,
-                                            variant: bare_tab_idle,
-                                        ) {
-                                            Text(
-                                                content: tr! { "zh-Hans" => "动作", "zh-Hant" => "動作", "en" => "Act", "ja" => "動作", "ko" => "액션" },
-                                                font_size: 12,
-                                                lines: 1,
-                                            )
-                                        } => draft.sai2_studio_tab.set(Sai2StudioTab::Actions)
-                                    }
-                                }
-                            }
-                        }
-
-                        Text(
-                            content: app.color.primary_hex,
-                            style: code,
-                            font_size: 11,
-                            emphasis: secondary,
-                            lines: 1,
-                        )
-                    }
-                }
+                sai2_studio_tab_bar(app: app)
                 Divider
 
                 match draft.sai2_studio_tab {
@@ -200,14 +223,182 @@ pub fn sai2_studio_column(
                         sai2_studio_body(app: app, windows: windows, show_palette: app.features.palette_area)
                     }
                     Sai2StudioTab::Reference3d => {
-                        ScrollView(indicators: hidden) {
-                            Column(gap: 8, padding: 8) {
-                                reference_and_3d_panel(app: app, windows: windows)
-                            }
-                        }
+                        sai2_reference_tab_pane(app: app, windows: windows)
                     }
                     Sai2StudioTab::Actions => {
                         actions_panel(app: app)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Tablet (`medium`) SAI2 single-row tab switcher (`色轮 | 色板 | 图层 | 参考 | 动作`).
+#[component(cached)]
+pub fn sai2_tablet_tab_bar(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
+    ui! {
+        Stack(variant: tab_strip, height: 30) {
+            ScrollView(axis: horizontal, indicators: hidden, wheel: cross, drag_scroll: true, clip: true) {
+                Row(gap: 4, padding_x: 6, padding_y: 0, height: 30, align: center) {
+                    Column(gap: 1, align: center) {
+                        if draft.sai2_tablet_tab == Sai2TabletTab::Studio
+                            || (draft.sai2_tablet_tab == Sai2TabletTab::Palette && !app.features.palette_area)
+                        {
+                            Button(
+                                id: sai2_tab_t_studio_on,
+                                label: tr! { "zh-Hans" => "色轮", "zh-Hant" => "色輪", "en" => "Wheel", "ja" => "色環", "ko" => "색상환" },
+                                height: 24,
+                                variant: bare_tab_active,
+                            ) {
+                                Text(
+                                    content: tr! { "zh-Hans" => "色轮", "zh-Hant" => "色輪", "en" => "Wheel", "ja" => "色環", "ko" => "색상환" },
+                                    font_size: 12,
+                                    lines: 1,
+                                )
+                            } => draft.sai2_tablet_tab.set(Sai2TabletTab::Studio)
+                            Stack(variant: active_accent_line, width: 24, height: 2) {}
+                        } else {
+                            Button(
+                                id: sai2_tab_t_studio_off,
+                                label: tr! { "zh-Hans" => "色轮", "zh-Hant" => "色輪", "en" => "Wheel", "ja" => "色環", "ko" => "색상환" },
+                                height: 24,
+                                variant: bare_tab_idle,
+                            ) {
+                                Text(
+                                    content: tr! { "zh-Hans" => "色轮", "zh-Hant" => "色輪", "en" => "Wheel", "ja" => "色環", "ko" => "색상환" },
+                                    font_size: 12,
+                                    lines: 1,
+                                )
+                            } => draft.sai2_tablet_tab.set(Sai2TabletTab::Studio)
+                            Stack(width: 24, height: 2) {}
+                        }
+                    }
+                    if app.features.palette_area {
+                        Column(gap: 1, align: center) {
+                            if draft.sai2_tablet_tab == Sai2TabletTab::Palette {
+                                Button(
+                                    id: sai2_tab_t_pal_on,
+                                    label: tr! { "zh-Hans" => "色板", "zh-Hant" => "色板", "en" => "Swatch", "ja" => "色見本", "ko" => "팔레트" },
+                                    height: 24,
+                                    variant: bare_tab_active,
+                                ) {
+                                    Text(
+                                        content: tr! { "zh-Hans" => "色板", "zh-Hant" => "色板", "en" => "Swatch", "ja" => "色見本", "ko" => "팔레트" },
+                                        font_size: 12,
+                                        lines: 1,
+                                    )
+                                } => draft.sai2_tablet_tab.set(Sai2TabletTab::Palette)
+                                Stack(variant: active_accent_line, width: 24, height: 2) {}
+                            } else {
+                                Button(
+                                    id: sai2_tab_t_pal_off,
+                                    label: tr! { "zh-Hans" => "色板", "zh-Hant" => "色板", "en" => "Swatch", "ja" => "色見本", "ko" => "팔레트" },
+                                    height: 24,
+                                    variant: bare_tab_idle,
+                                ) {
+                                    Text(
+                                        content: tr! { "zh-Hans" => "色板", "zh-Hant" => "色板", "en" => "Swatch", "ja" => "色見本", "ko" => "팔레트" },
+                                        font_size: 12,
+                                        lines: 1,
+                                    )
+                                } => draft.sai2_tablet_tab.set(Sai2TabletTab::Palette)
+                                Stack(width: 24, height: 2) {}
+                            }
+                        }
+                    }
+                    Column(gap: 1, align: center) {
+                        if draft.sai2_tablet_tab == Sai2TabletTab::Layers {
+                            Button(
+                                id: sai2_tab_t_layers_on,
+                                label: tr! { "zh-Hans" => "图层", "zh-Hant" => "圖層", "en" => "Layers", "ja" => "レイヤー", "ko" => "레이어" },
+                                height: 24,
+                                variant: bare_tab_active,
+                            ) {
+                                Text(
+                                    content: tr! { "zh-Hans" => "图层", "zh-Hant" => "圖層", "en" => "Layers", "ja" => "レイヤー", "ko" => "레이어" },
+                                    font_size: 12,
+                                    lines: 1,
+                                )
+                            } => draft.sai2_tablet_tab.set(Sai2TabletTab::Layers)
+                            Stack(variant: active_accent_line, width: 24, height: 2) {}
+                        } else {
+                            Button(
+                                id: sai2_tab_t_layers_off,
+                                label: tr! { "zh-Hans" => "图层", "zh-Hant" => "圖層", "en" => "Layers", "ja" => "レイヤー", "ko" => "레이어" },
+                                height: 24,
+                                variant: bare_tab_idle,
+                            ) {
+                                Text(
+                                    content: tr! { "zh-Hans" => "图层", "zh-Hant" => "圖層", "en" => "Layers", "ja" => "レイヤー", "ko" => "레이어" },
+                                    font_size: 12,
+                                    lines: 1,
+                                )
+                            } => draft.sai2_tablet_tab.set(Sai2TabletTab::Layers)
+                            Stack(width: 24, height: 2) {}
+                        }
+                    }
+                    Column(gap: 1, align: center) {
+                        if draft.sai2_tablet_tab == Sai2TabletTab::Reference3d {
+                            Button(
+                                id: sai2_tab_t_ref_on,
+                                label: tr! { "zh-Hans" => "参考", "zh-Hant" => "參考", "en" => "Ref", "ja" => "資料", "ko" => "참고" },
+                                height: 24,
+                                variant: bare_tab_active,
+                            ) {
+                                Text(
+                                    content: tr! { "zh-Hans" => "参考", "zh-Hant" => "參考", "en" => "Ref", "ja" => "資料", "ko" => "참고" },
+                                    font_size: 12,
+                                    lines: 1,
+                                )
+                            } => draft.sai2_tablet_tab.set(Sai2TabletTab::Reference3d)
+                            Stack(variant: active_accent_line, width: 24, height: 2) {}
+                        } else {
+                            Button(
+                                id: sai2_tab_t_ref_off,
+                                label: tr! { "zh-Hans" => "参考", "zh-Hant" => "參考", "en" => "Ref", "ja" => "資料", "ko" => "참고" },
+                                height: 24,
+                                variant: bare_tab_idle,
+                            ) {
+                                Text(
+                                    content: tr! { "zh-Hans" => "参考", "zh-Hant" => "參考", "en" => "Ref", "ja" => "資料", "ko" => "참고" },
+                                    font_size: 12,
+                                    lines: 1,
+                                )
+                            } => draft.sai2_tablet_tab.set(Sai2TabletTab::Reference3d)
+                            Stack(width: 24, height: 2) {}
+                        }
+                    }
+                    Column(gap: 1, align: center) {
+                        if draft.sai2_tablet_tab == Sai2TabletTab::Actions {
+                            Button(
+                                id: sai2_tab_t_act_on,
+                                label: tr! { "zh-Hans" => "动作", "zh-Hant" => "動作", "en" => "Act", "ja" => "動作", "ko" => "액션" },
+                                height: 24,
+                                variant: bare_tab_active,
+                            ) {
+                                Text(
+                                    content: tr! { "zh-Hans" => "动作", "zh-Hant" => "動作", "en" => "Act", "ja" => "動作", "ko" => "액션" },
+                                    font_size: 12,
+                                    lines: 1,
+                                )
+                            } => draft.sai2_tablet_tab.set(Sai2TabletTab::Actions)
+                            Stack(variant: active_accent_line, width: 24, height: 2) {}
+                        } else {
+                            Button(
+                                id: sai2_tab_t_act_off,
+                                label: tr! { "zh-Hans" => "动作", "zh-Hant" => "動作", "en" => "Act", "ja" => "動作", "ko" => "액션" },
+                                height: 24,
+                                variant: bare_tab_idle,
+                            ) {
+                                Text(
+                                    content: tr! { "zh-Hans" => "动作", "zh-Hant" => "動作", "en" => "Act", "ja" => "動作", "ko" => "액션" },
+                                    font_size: 12,
+                                    lines: 1,
+                                )
+                            } => draft.sai2_tablet_tab.set(Sai2TabletTab::Actions)
+                            Stack(width: 24, height: 2) {}
+                        }
                     }
                 }
             }
@@ -226,171 +417,7 @@ pub fn sai2_tablet_left_dock(
     ui! {
         Stack(variant: dock_panel) {
             Column(gap: 0) {
-                Stack(variant: tab_strip, height: 30) {
-                    ScrollView(axis: horizontal, indicators: hidden, wheel: cross, drag_scroll: true, clip: true) {
-                        Row(gap: 4, padding_x: 6, padding_y: 0, height: 30, align: center) {
-                            Column(gap: 1, align: center) {
-                                if draft.sai2_tablet_tab == Sai2TabletTab::Studio
-                                    || (draft.sai2_tablet_tab == Sai2TabletTab::Palette && !app.features.palette_area)
-                                {
-                                    Button(
-                                        id: sai2_tab_t_studio_on,
-                                        label: tr! { "zh-Hans" => "色轮", "zh-Hant" => "色輪", "en" => "Wheel", "ja" => "色環", "ko" => "색상환" },
-                                        height: 24,
-                                        variant: bare_tab_active,
-                                    ) {
-                                        Text(
-                                            content: tr! { "zh-Hans" => "色轮", "zh-Hant" => "色輪", "en" => "Wheel", "ja" => "色環", "ko" => "색상환" },
-                                            font_size: 12,
-                                            lines: 1,
-                                        )
-                                    } => draft.sai2_tablet_tab.set(Sai2TabletTab::Studio)
-                                    Stack(variant: active_accent_line, width: 24, height: 2) {}
-                                } else {
-                                    Button(
-                                        id: sai2_tab_t_studio_off,
-                                        label: tr! { "zh-Hans" => "色轮", "zh-Hant" => "色輪", "en" => "Wheel", "ja" => "色環", "ko" => "색상환" },
-                                        height: 24,
-                                        variant: bare_tab_idle,
-                                    ) {
-                                        Text(
-                                            content: tr! { "zh-Hans" => "色轮", "zh-Hant" => "色輪", "en" => "Wheel", "ja" => "色環", "ko" => "색상환" },
-                                            font_size: 12,
-                                            lines: 1,
-                                        )
-                                    } => draft.sai2_tablet_tab.set(Sai2TabletTab::Studio)
-                                    Stack(width: 24, height: 2) {}
-                                }
-                            }
-                            if app.features.palette_area {
-                                Column(gap: 1, align: center) {
-                                    if draft.sai2_tablet_tab == Sai2TabletTab::Palette {
-                                        Button(
-                                            id: sai2_tab_t_pal_on,
-                                            label: tr! { "zh-Hans" => "色板", "zh-Hant" => "色板", "en" => "Swatch", "ja" => "色見本", "ko" => "팔레트" },
-                                            height: 24,
-                                            variant: bare_tab_active,
-                                        ) {
-                                            Text(
-                                                content: tr! { "zh-Hans" => "色板", "zh-Hant" => "色板", "en" => "Swatch", "ja" => "色見本", "ko" => "팔레트" },
-                                                font_size: 12,
-                                                lines: 1,
-                                            )
-                                        } => draft.sai2_tablet_tab.set(Sai2TabletTab::Palette)
-                                        Stack(variant: active_accent_line, width: 24, height: 2) {}
-                                    } else {
-                                        Button(
-                                            id: sai2_tab_t_pal_off,
-                                            label: tr! { "zh-Hans" => "色板", "zh-Hant" => "色板", "en" => "Swatch", "ja" => "色見本", "ko" => "팔레트" },
-                                            height: 24,
-                                            variant: bare_tab_idle,
-                                        ) {
-                                            Text(
-                                                content: tr! { "zh-Hans" => "色板", "zh-Hant" => "色板", "en" => "Swatch", "ja" => "色見本", "ko" => "팔레트" },
-                                                font_size: 12,
-                                                lines: 1,
-                                            )
-                                        } => draft.sai2_tablet_tab.set(Sai2TabletTab::Palette)
-                                        Stack(width: 24, height: 2) {}
-                                    }
-                                }
-                            }
-                            Column(gap: 1, align: center) {
-                                if draft.sai2_tablet_tab == Sai2TabletTab::Layers {
-                                    Button(
-                                        id: sai2_tab_t_layers_on,
-                                        label: tr! { "zh-Hans" => "图层", "zh-Hant" => "圖層", "en" => "Layers", "ja" => "レイヤー", "ko" => "레이어" },
-                                        height: 24,
-                                        variant: bare_tab_active,
-                                    ) {
-                                        Text(
-                                            content: tr! { "zh-Hans" => "图层", "zh-Hant" => "圖層", "en" => "Layers", "ja" => "レイヤー", "ko" => "레이어" },
-                                            font_size: 12,
-                                            lines: 1,
-                                        )
-                                    } => draft.sai2_tablet_tab.set(Sai2TabletTab::Layers)
-                                    Stack(variant: active_accent_line, width: 24, height: 2) {}
-                                } else {
-                                    Button(
-                                        id: sai2_tab_t_layers_off,
-                                        label: tr! { "zh-Hans" => "图层", "zh-Hant" => "圖層", "en" => "Layers", "ja" => "レイヤー", "ko" => "레이어" },
-                                        height: 24,
-                                        variant: bare_tab_idle,
-                                    ) {
-                                        Text(
-                                            content: tr! { "zh-Hans" => "图层", "zh-Hant" => "圖層", "en" => "Layers", "ja" => "レイヤー", "ko" => "레이어" },
-                                            font_size: 12,
-                                            lines: 1,
-                                        )
-                                    } => draft.sai2_tablet_tab.set(Sai2TabletTab::Layers)
-                                    Stack(width: 24, height: 2) {}
-                                }
-                            }
-                            Column(gap: 1, align: center) {
-                                if draft.sai2_tablet_tab == Sai2TabletTab::Reference3d {
-                                    Button(
-                                        id: sai2_tab_t_ref_on,
-                                        label: tr! { "zh-Hans" => "参考", "zh-Hant" => "參考", "en" => "Ref", "ja" => "資料", "ko" => "참고" },
-                                        height: 24,
-                                        variant: bare_tab_active,
-                                    ) {
-                                        Text(
-                                            content: tr! { "zh-Hans" => "参考", "zh-Hant" => "參考", "en" => "Ref", "ja" => "資料", "ko" => "참고" },
-                                            font_size: 12,
-                                            lines: 1,
-                                        )
-                                    } => draft.sai2_tablet_tab.set(Sai2TabletTab::Reference3d)
-                                    Stack(variant: active_accent_line, width: 24, height: 2) {}
-                                } else {
-                                    Button(
-                                        id: sai2_tab_t_ref_off,
-                                        label: tr! { "zh-Hans" => "参考", "zh-Hant" => "參考", "en" => "Ref", "ja" => "資料", "ko" => "참고" },
-                                        height: 24,
-                                        variant: bare_tab_idle,
-                                    ) {
-                                        Text(
-                                            content: tr! { "zh-Hans" => "参考", "zh-Hant" => "參考", "en" => "Ref", "ja" => "資料", "ko" => "참고" },
-                                            font_size: 12,
-                                            lines: 1,
-                                        )
-                                    } => draft.sai2_tablet_tab.set(Sai2TabletTab::Reference3d)
-                                    Stack(width: 24, height: 2) {}
-                                }
-                            }
-                            Column(gap: 1, align: center) {
-                                if draft.sai2_tablet_tab == Sai2TabletTab::Actions {
-                                    Button(
-                                        id: sai2_tab_t_act_on,
-                                        label: tr! { "zh-Hans" => "动作", "zh-Hant" => "動作", "en" => "Act", "ja" => "動作", "ko" => "액션" },
-                                        height: 24,
-                                        variant: bare_tab_active,
-                                    ) {
-                                        Text(
-                                            content: tr! { "zh-Hans" => "动作", "zh-Hant" => "動作", "en" => "Act", "ja" => "動作", "ko" => "액션" },
-                                            font_size: 12,
-                                            lines: 1,
-                                        )
-                                    } => draft.sai2_tablet_tab.set(Sai2TabletTab::Actions)
-                                    Stack(variant: active_accent_line, width: 24, height: 2) {}
-                                } else {
-                                    Button(
-                                        id: sai2_tab_t_act_off,
-                                        label: tr! { "zh-Hans" => "动作", "zh-Hant" => "動作", "en" => "Act", "ja" => "動作", "ko" => "액션" },
-                                        height: 24,
-                                        variant: bare_tab_idle,
-                                    ) {
-                                        Text(
-                                            content: tr! { "zh-Hans" => "动作", "zh-Hant" => "動作", "en" => "Act", "ja" => "動作", "ko" => "액션" },
-                                            font_size: 12,
-                                            lines: 1,
-                                        )
-                                    } => draft.sai2_tablet_tab.set(Sai2TabletTab::Actions)
-                                    Stack(width: 24, height: 2) {}
-                                }
-                            }
-                        }
-                    }
-                }
+                sai2_tablet_tab_bar(app: app)
                 Divider
 
                 match draft.sai2_tablet_tab {
@@ -404,11 +431,7 @@ pub fn sai2_tablet_left_dock(
                         sai2_nav_layers_column(app: app)
                     }
                     Sai2TabletTab::Reference3d => {
-                        ScrollView(indicators: hidden) {
-                            Column(gap: 8, padding: 8) {
-                                reference_and_3d_panel(app: app, windows: windows)
-                            }
-                        }
+                        sai2_reference_tab_pane(app: app, windows: windows)
                     }
                     Sai2TabletTab::Actions => {
                         actions_panel(app: app)
@@ -419,29 +442,50 @@ pub fn sai2_tablet_left_dock(
     }
 }
 
-/// SAI2 studio column body:
-/// - Upper intrinsic-height stack: Color area (Wheel / bounded scrollable Palettes + Scheme B
-///   swatches/controls on left, FG/BG/Transparent cluster flush-right) -> unified grid ->
-///   active tool options directly beneath tools (ZERO dead space below tool options).
-/// - Lower flexible pane: original `brush_quick_panel` in an independent `ScrollView` taking all
-///   remaining vertical space (when `favorite_brushes_area` is enabled).
-#[component]
-pub fn sai2_studio_body(
+/// Cached scrollable upper pane for SAI2 column 2 (Color Wheel/Palettes + Scheme B swatches/FG-BG +
+/// unified tool grid + active tool options). Kept independently scrollable so tall tool options,
+/// expanded color sliders, or narrow/short viewports never push `brush_quick_panel` out of view.
+#[component(cached)]
+pub fn sai2_studio_upper_pane(
     app: misarin::Client,
     windows: AppWindows,
     show_palette: bool,
 ) -> impl View {
     ui! {
-        if app.features.favorite_brushes_area {
-            Column(gap: 0) {
-                sai2_studio_upper_content(app: app, windows: windows, show_palette: show_palette)
-                Divider
-                brush_quick_panel(app: app)
-            }
-        } else {
+        Stack {
             ScrollView(indicators: hidden) {
                 sai2_studio_upper_content(app: app, windows: windows, show_palette: show_palette)
             }
+        }
+    }
+}
+
+/// SAI2 studio column body:
+/// - When `favorite_brushes_area` is enabled, splits vertically via `sai2_studio_vsplit` into:
+///   - Upper cached scrollable pane (`sai2_studio_upper_pane`): Color area -> tool grid -> active tool options.
+///   - Lower cached scrollable pane (`brush_quick_panel`): Quick brush presets with guaranteed visible height.
+/// - When `favorite_brushes_area` is disabled, `sai2_studio_upper_pane` fills the full column height.
+#[component]
+pub fn sai2_studio_body(
+    app: misarin::Client,
+    windows: AppWindows,
+    show_palette: bool,
+    #[session] draft: StudioDraft,
+) -> impl View {
+    ui! {
+        if app.features.favorite_brushes_area {
+            SplitPane(
+                id: sai2_studio_vsplit,
+                axis: vertical,
+                ratio: draft.sai2_studio_vsplit_ratio,
+                min_first: 180,
+                min_second: 140,
+            ) {
+                sai2_studio_upper_pane(app: app, windows: windows, show_palette: show_palette)
+                brush_quick_panel(app: app)
+            }
+        } else {
+            sai2_studio_upper_pane(app: app, windows: windows, show_palette: show_palette)
         }
     }
 }

@@ -13,7 +13,7 @@ use misa_rin_protocol::misarin::{
 };
 
 /// Main Photoshop-style Actions panel (shared by desktop dock, iPad inspector, and phone sheet).
-#[component]
+#[component(cached)]
 pub fn actions_panel(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
     ui! {
         Stack(variant: dock_column) {

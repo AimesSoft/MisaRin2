@@ -8,10 +8,11 @@ use bern::prelude::*;
 use misa_rin_protocol::misarin::{self, ColorPickerMode};
 
 /// Section 1: Compact Navigator (title + zoom readout + 96px thumbnail + `- [slider] +`).
-#[component]
+#[component(cached)]
 pub fn navigator_section(app: misarin::Client) -> impl View {
     ui! {
-        Column(gap: 6, padding_x: 10, padding_y: 8) {
+        Stack {
+            Column(gap: 6, padding_x: 10, padding_y: 8) {
             Row(gap: 6, align: center) {
                 Text(
                     content: tr! { "zh-Hans" => "导航器", "zh-Hant" => "導覽器", "en" => "Navigator", "ja" => "ナビゲーター", "ko" => "내비게이터" },
@@ -183,6 +184,7 @@ pub fn navigator_section(app: misarin::Client) -> impl View {
                         }
                     )
                 }
+            }
             }
         }
     }

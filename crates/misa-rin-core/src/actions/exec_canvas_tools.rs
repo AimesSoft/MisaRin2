@@ -207,9 +207,13 @@ pub(super) fn execute_canvas_tool_command(
                 Ok(pts) => {
                     if pts.len() >= 3 {
                         let doc = core.active_doc_mut();
-                        let before = doc.selection_mask.clone();
-                        doc.push_selection_undo(before, limit);
-                        doc.set_selection_polygon(&pts, additive);
+                        if params.get("subtract").and_then(Value::as_bool) == Some(true) {
+                            doc.subtract_selection_polygon(&pts, limit);
+                        } else {
+                            let before = doc.selection_mask.clone();
+                            doc.push_selection_undo(before, limit);
+                            doc.set_selection_polygon(&pts, additive);
+                        }
                     }
                     CommandExecOutcome::Completed
                 }

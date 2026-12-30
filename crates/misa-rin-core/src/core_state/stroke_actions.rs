@@ -830,6 +830,7 @@ impl CoreState {
             doc.selection_preview = Some(SelectionPreviewOverlay {
                 shape: SelectionPreviewKind::Polygon,
                 additive,
+                subtract: false,
                 fill: true,
                 start: pts[0],
                 end: last,
@@ -908,6 +909,7 @@ impl CoreState {
             doc.selection_preview = Some(SelectionPreviewOverlay {
                 shape: SelectionPreviewKind::Polygon,
                 additive,
+                subtract: false,
                 fill: true,
                 start: pos,
                 end: pos,
@@ -964,6 +966,7 @@ impl CoreState {
         doc.selection_preview = Some(SelectionPreviewOverlay {
             shape: SelectionPreviewKind::Polygon,
             additive,
+            subtract: false,
             fill: true,
             start: pts[0],
             end: pos,

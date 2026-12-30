@@ -497,6 +497,7 @@ impl CoreState {
             json!({
                 "shape": shape_str,
                 "additive": sp.additive,
+                "subtract": sp.subtract,
                 "fill": sp.fill,
                 "closed": sp.closed,
                 "bounds": [min_x, min_y, max_x, max_y],

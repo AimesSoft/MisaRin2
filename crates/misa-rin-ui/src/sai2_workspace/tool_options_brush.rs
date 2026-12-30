@@ -17,10 +17,11 @@ use crate::tool_bar::{
     bucket_pattern_size_control, bucket_pattern_size_control_props, bucket_texture_picker_trigger,
     bucket_texture_picker_trigger_props, eraser_size_control, eraser_size_control_props,
     grab_size_control, grab_size_control_props, lasso_mask_switch, lasso_mask_switch_props,
-    liquify_options_docked, liquify_options_docked_props, pen_size_popover, pen_size_popover_props,
-    rotate_options_inline, rotate_options_inline_props, scrub_tick_track_int,
-    scrub_tick_track_int_props, selection_pen_pressure_switch, selection_pen_pressure_switch_props,
-    streamline_switch, streamline_switch_props, wand_options_inline, wand_options_inline_props,
+    lasso_shortcut_button, lasso_shortcut_button_props, liquify_options_docked,
+    liquify_options_docked_props, pen_size_popover, pen_size_popover_props, rotate_options_inline,
+    rotate_options_inline_props, scrub_tick_track_int, scrub_tick_track_int_props,
+    selection_pen_pressure_switch, selection_pen_pressure_switch_props, streamline_switch,
+    streamline_switch_props, wand_options_inline, wand_options_inline_props,
 };
 use bern::prelude::*;
 use misa_rin_protocol::misarin::{self, BucketTexture, CanvasTool};
@@ -121,6 +122,7 @@ pub fn docked_tool_options_panel(app: misarin::Client) -> impl View {
                 CanvasTool::Lasso => {
                     Column(gap: 6) {
                         lasso_mask_switch(app: app)
+                        lasso_shortcut_button(app: app)
                         Row(gap: 8, align: center) {
                             Switch(
                                 id: sai2_opt_lasso_add,

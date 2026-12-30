@@ -191,6 +191,34 @@ impl MisaRinEngine {
         })
     }
 
+    pub(super) fn cmd_set_lasso_add_modifier(
+        &mut self,
+        modifier: misa_rin_protocol::misarin::LassoModifier,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let mut profile = core.shortcut_profile.clone();
+            if profile.lasso.subtract == modifier {
+                profile.lasso.subtract = profile.lasso.add.clone();
+            }
+            profile.lasso.add = modifier;
+            core.save_shortcut_profile(profile)
+        })
+    }
+
+    pub(super) fn cmd_set_lasso_subtract_modifier(
+        &mut self,
+        modifier: misa_rin_protocol::misarin::LassoModifier,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let mut profile = core.shortcut_profile.clone();
+            if profile.lasso.add == modifier {
+                profile.lasso.add = profile.lasso.subtract.clone();
+            }
+            profile.lasso.subtract = modifier;
+            core.save_shortcut_profile(profile)
+        })
+    }
+
     pub(super) fn cmd_step_pen_size(&mut self, delta: f64) -> Result<(), CommandError> {
         self.update_brush_size(|core| {
             let (min, max) = core.prefs.pen_stroke_slider_range.bounds();

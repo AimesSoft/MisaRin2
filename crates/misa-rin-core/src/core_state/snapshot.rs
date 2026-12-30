@@ -232,6 +232,7 @@ impl CoreState {
             wand_tolerance_pos: int_to_linear_pos(self.prefs.magic_wand_tolerance, 255),
             selection_shape: self.selection_shape.clone(),
             selection_additive: self.selection_additive,
+            selection_subtract: self.selection_subtract,
             lasso_mask_enabled: self.prefs.lasso_mask_enabled,
             selection_pen_mode: self.selection_pen_mode.clone(),
             selection_pen_size,
@@ -961,6 +962,7 @@ impl CoreState {
                 liquify_blend_pct: tools.liquify_blend_pct,
                 selection_shape: tools.selection_shape.clone(),
                 selection_additive: tools.selection_additive,
+                selection_subtract: tools.selection_subtract,
                 lasso_mask_enabled: tools.lasso_mask_enabled,
                 selection_pen_mode: tools.selection_pen_mode.clone(),
                 selection_pen_pressure_enabled: tools.selection_pen_pressure_enabled,
@@ -1220,6 +1222,23 @@ impl CoreState {
                     shortcut_conflict: self.shortcut_conflict.clone(),
                     shortcut_query: self.shortcut_query.clone(),
                     brush_drag: self.shortcut_profile.drag.clone(),
+                    lasso_add_modifier: self.shortcut_profile.lasso.add.clone(),
+                    lasso_subtract_modifier: self.shortcut_profile.lasso.subtract.clone(),
+                    lasso_shift_label: crate::shortcuts::format_lasso_modifier_label(
+                        &LassoModifier::Shift,
+                        cfg!(target_vendor = "apple"),
+                    )
+                    .to_string(),
+                    lasso_alt_label: crate::shortcuts::format_lasso_modifier_label(
+                        &LassoModifier::Alt,
+                        cfg!(target_vendor = "apple"),
+                    )
+                    .to_string(),
+                    lasso_ctrl_label: crate::shortcuts::format_lasso_modifier_label(
+                        &LassoModifier::Ctrl,
+                        cfg!(target_vendor = "apple"),
+                    )
+                    .to_string(),
                     brush_drag_primary_label: if cfg!(target_vendor = "apple") {
                         "⌘ + ⌥".to_string()
                     } else {

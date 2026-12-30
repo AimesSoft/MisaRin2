@@ -217,6 +217,16 @@ pub struct ShortcutKeys {
 }
 
 #[value]
+pub struct ShortcutGesture {
+    #[content]
+    pub id: String,
+    #[content]
+    pub label: String,
+    #[content]
+    pub keys: String,
+}
+
+#[value]
 pub struct ShortcutEntry {
     #[content]
     pub id: String,
@@ -227,6 +237,10 @@ pub struct ShortcutEntry {
     #[content]
     pub default_keys: String,
     pub modified: bool,
+    pub editable: bool,
+    pub has_gestures: bool,
+    pub gesture_matched: bool,
+    pub gestures: Vec<ShortcutGesture>,
 }
 
 /// Built-in keyboard shortcut scheme preset.
@@ -261,6 +275,16 @@ pub enum BrushDragBinding {
     ShiftAlt,
     #[label(tr! { "zh-Hans" => "关闭", "zh-Hant" => "關閉", "en" => "Off", "ja" => "オフ", "ko" => "끄기" })]
     Disabled,
+}
+
+#[value]
+pub enum LassoModifier {
+    #[label(tr! { "zh-Hans" => "Shift", "zh-Hant" => "Shift", "en" => "Shift", "ja" => "Shift", "ko" => "Shift" })]
+    Shift,
+    #[label(tr! { "zh-Hans" => "Alt / Option", "zh-Hant" => "Alt / Option", "en" => "Alt / Option", "ja" => "Alt / Option", "ko" => "Alt / Option" })]
+    Alt,
+    #[label(tr! { "zh-Hans" => "Ctrl / Control", "zh-Hant" => "Ctrl / Control", "en" => "Ctrl / Control", "ja" => "Ctrl / Control", "ko" => "Ctrl / Control" })]
+    Ctrl,
 }
 
 /// Single entry inside the stylus diagnostics log terminal.
@@ -310,6 +334,14 @@ pub struct PreferencesState {
     #[content]
     pub shortcut_conflict: String,
     pub brush_drag: BrushDragBinding,
+    pub lasso_add_modifier: LassoModifier,
+    pub lasso_subtract_modifier: LassoModifier,
+    #[content]
+    pub lasso_shift_label: String,
+    #[content]
+    pub lasso_alt_label: String,
+    #[content]
+    pub lasso_ctrl_label: String,
     #[content]
     pub brush_drag_primary_label: String,
     #[content]

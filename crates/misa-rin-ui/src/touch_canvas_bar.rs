@@ -378,6 +378,9 @@ fn touch_selection_tool_modifiers_strip(app: misarin::Client) -> impl View {
                     touch_sel_pen_erase_toggle_btn(app: app)
                 } else {
                     touch_additive_toggle_btn(app: app)
+                    if app.canvas_controls.active_tool == CanvasTool::Lasso {
+                        touch_lasso_subtract_toggle_btn(app: app)
+                    }
                     if app.canvas_controls.active_tool == CanvasTool::Selection
                         && (app.brush_options.selection_shape == SelectionShape::Rectangle
                             || app.brush_options.selection_shape == SelectionShape::Ellipse)
@@ -1143,6 +1146,39 @@ fn touch_additive_toggle_btn(app: misarin::Client) -> impl View {
                     lines: 1,
                 )
             } => app.set_selection_additive(true)
+        }
+    }
+}
+
+#[component]
+fn touch_lasso_subtract_toggle_btn(app: misarin::Client) -> impl View {
+    ui! {
+        if app.brush_options.selection_subtract {
+            Button(
+                id: touch_hud_lasso_sub_on,
+                label: tr! { "zh-Hans" => "减选", "zh-Hant" => "減選", "en" => "Subtract", "ja" => "除外", "ko" => "빼기" },
+                height: 28,
+                variant: touch_hud_active,
+            ) {
+                Text(
+                    content: tr! { "zh-Hans" => "减选", "zh-Hant" => "減選", "en" => "Subtract", "ja" => "除外", "ko" => "빼기" },
+                    font_size: 12,
+                    lines: 1,
+                )
+            } => app.set_selection_subtract(false)
+        } else {
+            Button(
+                id: touch_hud_lasso_sub_off,
+                label: tr! { "zh-Hans" => "减选", "zh-Hant" => "減選", "en" => "Subtract", "ja" => "除外", "ko" => "빼기" },
+                height: 28,
+                variant: touch_hud_btn,
+            ) {
+                Text(
+                    content: tr! { "zh-Hans" => "减选", "zh-Hant" => "減選", "en" => "Subtract", "ja" => "除外", "ko" => "빼기" },
+                    font_size: 12,
+                    lines: 1,
+                )
+            } => app.set_selection_subtract(true)
         }
     }
 }

@@ -540,6 +540,7 @@ impl CoreState {
             shape_variant: ShapeVariant::Rectangle,
             selection_shape: SelectionShape::Rectangle,
             selection_additive: false,
+            selection_subtract: false,
             selection_pen_mode: SelectionPenMode::Add,
             selection_pen_size: 24.0,
             vector_pen_mode: VectorPenMode::Path,

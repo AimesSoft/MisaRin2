@@ -3,12 +3,179 @@
 use crate::state::StudioDraft;
 use bern::prelude::*;
 use misa_rin_protocol::misarin::{
-    self, BrushDragBinding, PreferenceItemId, ShortcutPreset, WorkspaceLayout,
+    self, BrushDragBinding, LassoModifier, PreferenceItemId, ShortcutEntry, ShortcutPreset,
+    WorkspaceLayout,
 };
 
 // =============================================================================
 // Reusable Concrete Setting Rows — Tab 4: Shortcuts
 // =============================================================================
+
+#[component]
+fn pref_seg_lasso_add(app: misarin::Client) -> impl View {
+    ui! {
+        Stack(variant: pref_seg_frame, height: 26) {
+            Row(gap: 0, height: 24, align: center) {
+                if app.preferences.lasso_add_modifier == LassoModifier::Shift {
+                    Button(
+                        id: pref_lasso_add_shift_on,
+                        label: app.preferences.lasso_shift_label,
+                        height: 24,
+                        variant: pref_seg_active,
+                    ) => app.set_lasso_add_modifier(LassoModifier::Shift)
+                } else {
+                    Button(
+                        id: pref_lasso_add_shift_off,
+                        label: app.preferences.lasso_shift_label,
+                        height: 24,
+                        prominence: plain,
+                        variant: pref_seg_idle,
+                    ) => app.set_lasso_add_modifier(LassoModifier::Shift)
+                }
+                Stack(variant: pref_rule_line, width: 1, height: 24) {}
+                if app.preferences.lasso_add_modifier == LassoModifier::Alt {
+                    Button(
+                        id: pref_lasso_add_alt_on,
+                        label: app.preferences.lasso_alt_label,
+                        height: 24,
+                        variant: pref_seg_active,
+                    ) => app.set_lasso_add_modifier(LassoModifier::Alt)
+                } else {
+                    Button(
+                        id: pref_lasso_add_alt_off,
+                        label: app.preferences.lasso_alt_label,
+                        height: 24,
+                        prominence: plain,
+                        variant: pref_seg_idle,
+                    ) => app.set_lasso_add_modifier(LassoModifier::Alt)
+                }
+                Stack(variant: pref_rule_line, width: 1, height: 24) {}
+                if app.preferences.lasso_add_modifier == LassoModifier::Ctrl {
+                    Button(
+                        id: pref_lasso_add_ctrl_on,
+                        label: app.preferences.lasso_ctrl_label,
+                        height: 24,
+                        variant: pref_seg_active,
+                    ) => app.set_lasso_add_modifier(LassoModifier::Ctrl)
+                } else {
+                    Button(
+                        id: pref_lasso_add_ctrl_off,
+                        label: app.preferences.lasso_ctrl_label,
+                        height: 24,
+                        prominence: plain,
+                        variant: pref_seg_idle,
+                    ) => app.set_lasso_add_modifier(LassoModifier::Ctrl)
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn pref_seg_lasso_subtract(app: misarin::Client) -> impl View {
+    ui! {
+        Stack(variant: pref_seg_frame, height: 26) {
+            Row(gap: 0, height: 24, align: center) {
+                if app.preferences.lasso_subtract_modifier == LassoModifier::Shift {
+                    Button(
+                        id: pref_lasso_sub_shift_on,
+                        label: app.preferences.lasso_shift_label,
+                        height: 24,
+                        variant: pref_seg_active,
+                    ) => app.set_lasso_subtract_modifier(LassoModifier::Shift)
+                } else {
+                    Button(
+                        id: pref_lasso_sub_shift_off,
+                        label: app.preferences.lasso_shift_label,
+                        height: 24,
+                        prominence: plain,
+                        variant: pref_seg_idle,
+                    ) => app.set_lasso_subtract_modifier(LassoModifier::Shift)
+                }
+                Stack(variant: pref_rule_line, width: 1, height: 24) {}
+                if app.preferences.lasso_subtract_modifier == LassoModifier::Alt {
+                    Button(
+                        id: pref_lasso_sub_alt_on,
+                        label: app.preferences.lasso_alt_label,
+                        height: 24,
+                        variant: pref_seg_active,
+                    ) => app.set_lasso_subtract_modifier(LassoModifier::Alt)
+                } else {
+                    Button(
+                        id: pref_lasso_sub_alt_off,
+                        label: app.preferences.lasso_alt_label,
+                        height: 24,
+                        prominence: plain,
+                        variant: pref_seg_idle,
+                    ) => app.set_lasso_subtract_modifier(LassoModifier::Alt)
+                }
+                Stack(variant: pref_rule_line, width: 1, height: 24) {}
+                if app.preferences.lasso_subtract_modifier == LassoModifier::Ctrl {
+                    Button(
+                        id: pref_lasso_sub_ctrl_on,
+                        label: app.preferences.lasso_ctrl_label,
+                        height: 24,
+                        variant: pref_seg_active,
+                    ) => app.set_lasso_subtract_modifier(LassoModifier::Ctrl)
+                } else {
+                    Button(
+                        id: pref_lasso_sub_ctrl_off,
+                        label: app.preferences.lasso_ctrl_label,
+                        height: 24,
+                        prominence: plain,
+                        variant: pref_seg_idle,
+                    ) => app.set_lasso_subtract_modifier(LassoModifier::Ctrl)
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn pref_shortcut_gestures(app: misarin::Client, entry: ShortcutEntry, compact: bool) -> impl View {
+    ui! {
+        Row(gap: 0) {
+            Stack(width: 22) {}
+            Column(gap: 6, padding_y: 4) {
+                ForEach(items: entry.gestures, key: id) |gesture| {
+                    if gesture.id == "lasso_add" {
+                        if compact {
+                            Column(gap: 4) {
+                                Text(content: gesture.label, emphasis: secondary)
+                                pref_seg_lasso_add(app: app)
+                            }
+                        } else {
+                            Row(gap: 8, align: center) {
+                                Text(content: gesture.label, emphasis: secondary)
+                                Spacer
+                                pref_seg_lasso_add(app: app)
+                            }
+                        }
+                    } else if gesture.id == "lasso_subtract" {
+                        if compact {
+                            Column(gap: 4) {
+                                Text(content: gesture.label, emphasis: secondary)
+                                pref_seg_lasso_subtract(app: app)
+                            }
+                        } else {
+                            Row(gap: 8, align: center) {
+                                Text(content: gesture.label, emphasis: secondary)
+                                Spacer
+                                pref_seg_lasso_subtract(app: app)
+                            }
+                        }
+                    } else {
+                        Row(gap: 8, align: center) {
+                            Text(content: gesture.label, emphasis: secondary)
+                            Spacer
+                            Text(content: gesture.keys, style: code, emphasis: secondary)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
 
 #[component]
 pub fn pref_seg_brush_drag(app: misarin::Client) -> impl View {
@@ -590,56 +757,36 @@ pub fn pref_ctrl_keys_reset(app: misarin::Client) -> impl View {
 }
 
 #[component]
-pub fn pref_shortcuts_table_compact(app: misarin::Client) -> impl View {
+pub fn pref_shortcuts_table(
+    app: misarin::Client,
+    entries: Vec<ShortcutEntry>,
+    compact: bool,
+    #[session] draft: StudioDraft,
+) -> impl View {
     ui! {
         Stack(variant: pref_table_frame) {
             Column(gap: 0) {
-                ForEach(items: app.preferences.shortcut_entries, key: id) |entry| {
+                ForEach(items: entries, key: id) |entry| {
                     Column(gap: 6, padding_x: 10, padding_y: 7) {
-                        Row(gap: 6, align: center) {
-                            if entry.id == app.preferences.highlighted_shortcut_id {
-                                Stack(variant: active_accent_line, width: 3, height: 18) {}
-                                Text(content: entry.label, bold: true, color: accent)
-                            } else {
-                                Text(content: entry.label)
+                        if compact {
+                            pref_shortcut_heading(app: app, entry: entry)
+                            Row(gap: 6, align: center) {
+                                Spacer
+                                pref_shortcut_keys(app: app, entry: entry)
+                            }
+                        } else {
+                            Row(gap: 8, align: center) {
+                                pref_shortcut_heading(app: app, entry: entry)
+                                Spacer
+                                pref_shortcut_keys(app: app, entry: entry)
                             }
                         }
-                        Row(gap: 6, align: center) {
-                            Spacer
-                            ShortcutInput(
-                                id: pref_key_entry,
-                                label: entry.label,
-                                label_hidden: true,
-                                current: entry.keys,
-                                prompt: tr! {
-                                    "zh-Hans" => "按下组合键…",
-                                    "zh-Hant" => "按下組合鍵…",
-                                    "en" => "Press keys…",
-                                    "ja" => "キーを入力…",
-                                    "ko" => "단축키 입력…"
-                                },
-                                empty: tr! {
-                                    "zh-Hans" => "未分配",
-                                    "zh-Hant" => "未指派",
-                                    "en" => "Unassigned",
-                                    "ja" => "未割り当て",
-                                    "ko" => "미할당"
-                                },
-                            ) => app.set_shortcut(entry.id, entry.keys)
-                            if entry.modified {
-                                Button(
-                                    id: pref_restore_key,
-                                    label: tr! {
-                                        "zh-Hans" => "还原",
-                                        "zh-Hant" => "還原",
-                                        "en" => "Reset",
-                                        "ja" => "戻す",
-                                        "ko" => "복원"
-                                    },
-                                    height: 24,
-                                    variant: sharp_micro,
-                                ) => app.set_shortcut(entry.id, entry.default_keys)
-                            }
+                        if entry.has_gestures
+                            && (entry.gesture_matched
+                                || app.preferences.highlighted_shortcut_id == entry.id
+                                || draft.expanded_shortcut_id == entry.id)
+                        {
+                            pref_shortcut_gestures(app: app, entry: entry, compact: compact)
                         }
                     }
                     Divider
@@ -650,55 +797,92 @@ pub fn pref_shortcuts_table_compact(app: misarin::Client) -> impl View {
 }
 
 #[component]
-pub fn pref_shortcuts_table_wide(app: misarin::Client) -> impl View {
+fn pref_shortcut_heading(
+    app: misarin::Client,
+    entry: ShortcutEntry,
+    #[session] draft: StudioDraft,
+) -> impl View {
     ui! {
-        Stack(variant: pref_table_frame) {
-            Column(gap: 0) {
-                ForEach(items: app.preferences.shortcut_entries, key: id) |entry| {
-                    Row(gap: 8, padding_x: 10, padding_y: 5, align: center) {
+        Row(gap: 6, align: center) {
+            if entry.id == app.preferences.highlighted_shortcut_id {
+                Stack(variant: active_accent_line, width: 3, height: 18) {}
+            }
+            if entry.has_gestures {
+                if entry.gesture_matched || entry.id == app.preferences.highlighted_shortcut_id {
+                    Row(gap: 6, align: center) {
+                        Text(content: tr! { "zh-Hans" => "▾", "zh-Hant" => "▾", "en" => "▾", "ja" => "▾", "ko" => "▾" })
                         if entry.id == app.preferences.highlighted_shortcut_id {
-                            Stack(variant: active_accent_line, width: 3, height: 18) {}
                             Text(content: entry.label, bold: true, color: accent, lines: 1)
                         } else {
                             Text(content: entry.label, lines: 1)
                         }
-                        Spacer
-                        ShortcutInput(
-                            id: pref_key_entry,
-                            label: entry.label,
-                            label_hidden: true,
-                            current: entry.keys,
-                            prompt: tr! {
-                                "zh-Hans" => "按下组合键…",
-                                "zh-Hant" => "按下組合鍵…",
-                                "en" => "Press keys…",
-                                "ja" => "キーを入力…",
-                                "ko" => "단축키 입력…"
-                            },
-                            empty: tr! {
-                                "zh-Hans" => "未分配",
-                                "zh-Hant" => "未指派",
-                                "en" => "Unassigned",
-                                "ja" => "未割り当て",
-                                "ko" => "미할당"
-                            },
-                        ) => app.set_shortcut(entry.id, entry.keys)
-                        if entry.modified {
-                            Button(
-                                id: pref_restore_key,
-                                label: tr! {
-                                    "zh-Hans" => "还原",
-                                    "zh-Hant" => "還原",
-                                    "en" => "Reset",
-                                    "ja" => "戻す",
-                                    "ko" => "복원"
-                                },
-                                height: 24,
-                                variant: sharp_micro,
-                            ) => app.set_shortcut(entry.id, entry.default_keys)
-                        }
                     }
-                    Divider
+                } else if draft.expanded_shortcut_id == entry.id {
+                    Button(id: pref_collapse_tool, label: entry.label, variant: pref_search_locate_btn) {
+                        Row(gap: 6, align: center) {
+                            Text(content: tr! { "zh-Hans" => "▾", "zh-Hant" => "▾", "en" => "▾", "ja" => "▾", "ko" => "▾" })
+                            Text(content: entry.label, lines: 1)
+                        }
+                    } => draft.expanded_shortcut_id.set("")
+                } else {
+                    Button(id: pref_expand_tool, label: entry.label, variant: pref_search_locate_btn) {
+                        Row(gap: 6, align: center) {
+                            Text(content: tr! { "zh-Hans" => "▸", "zh-Hant" => "▸", "en" => "▸", "ja" => "▸", "ko" => "▸" })
+                            Text(content: entry.label, lines: 1)
+                        }
+                    } => draft.expanded_shortcut_id.set(entry.id)
+                }
+            } else if entry.id == app.preferences.highlighted_shortcut_id {
+                Text(content: entry.label, bold: true, color: accent, lines: 1)
+            } else {
+                Text(content: entry.label, lines: 1)
+            }
+        }
+    }
+}
+
+#[component]
+fn pref_shortcut_keys(app: misarin::Client, entry: ShortcutEntry) -> impl View {
+    ui! {
+        Row(gap: 6, align: center) {
+            if entry.editable {
+                ShortcutInput(
+                    id: pref_key_entry,
+                    label: entry.label,
+                    label_hidden: true,
+                    current: entry.keys,
+                    prompt: tr! {
+                        "zh-Hans" => "按下组合键…",
+                        "zh-Hant" => "按下組合鍵…",
+                        "en" => "Press keys…",
+                        "ja" => "キーを入力…",
+                        "ko" => "단축키 입력…"
+                    },
+                    empty: tr! {
+                        "zh-Hans" => "未分配",
+                        "zh-Hant" => "未指派",
+                        "en" => "Unassigned",
+                        "ja" => "未割り当て",
+                        "ko" => "미할당"
+                    },
+                ) => app.set_shortcut(entry.id, entry.keys)
+                if entry.modified {
+                    Button(
+                        id: pref_restore_key,
+                        label: tr! {
+                            "zh-Hans" => "还原",
+                            "zh-Hant" => "還原",
+                            "en" => "Reset",
+                            "ja" => "戻す",
+                            "ko" => "복원"
+                        },
+                        height: 24,
+                        variant: sharp_micro,
+                    ) => app.reset_shortcut(entry.id)
+                }
+            } else {
+                if entry.keys != "" {
+                    Text(content: entry.keys, style: code, emphasis: secondary)
                 }
             }
         }
@@ -749,11 +933,11 @@ pub fn preferences_shortcuts_tab(app: misarin::Client, compact: bool) -> impl Vi
                 Stack(height: 8) {}
             }
 
-            if compact {
-                pref_shortcuts_table_compact(app: app)
-            } else {
-                pref_shortcuts_table_wide(app: app)
-            }
+            pref_shortcuts_table(
+                app: app,
+                entries: app.preferences.shortcut_entries,
+                compact: compact,
+            )
         }
     }
 }

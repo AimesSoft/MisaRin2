@@ -156,12 +156,21 @@ impl CanvasState {
                             cr.line_to(vx, vy);
                         }
                         cr.close_path();
-                        cr.set_source_rgba(
-                            138.0 / 255.0,
-                            43.0 / 255.0,
-                            226.0 / 255.0,
-                            85.0 / 255.0,
-                        );
+                        if sp.subtract {
+                            cr.set_source_rgba(
+                                235.0 / 255.0,
+                                68.0 / 255.0,
+                                90.0 / 255.0,
+                                72.0 / 255.0,
+                            );
+                        } else {
+                            cr.set_source_rgba(
+                                138.0 / 255.0,
+                                43.0 / 255.0,
+                                226.0 / 255.0,
+                                85.0 / 255.0,
+                            );
+                        }
                         let _ = cr.fill();
                     }
                     cr.move_to(view_pts[0].0, view_pts[0].1);
@@ -172,7 +181,14 @@ impl CanvasState {
                         cr.close_path();
                     }
                     let is_lasso = sp.shape == "lasso" || !sp.fill;
-                    if is_lasso {
+                    if sp.subtract {
+                        cr.set_line_width(1.35);
+                        cr.set_source_rgba(1.0, 1.0, 1.0, 0.95);
+                        let _ = cr.stroke_preserve();
+                        cr.set_dash(&[6.0, 6.0], self.marching_phase);
+                        cr.set_source_rgba(235.0 / 255.0, 68.0 / 255.0, 90.0 / 255.0, 0.98);
+                        let _ = cr.stroke();
+                    } else if is_lasso {
                         cr.set_line_width(1.25);
                         cr.set_source_rgba(1.0, 1.0, 1.0, 0.95);
                         let _ = cr.stroke_preserve();

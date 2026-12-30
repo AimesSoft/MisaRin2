@@ -406,6 +406,7 @@ impl CoreState {
                     doc.selection_preview = Some(SelectionPreviewOverlay {
                         shape: SelectionPreviewKind::Polygon,
                         additive,
+                        subtract: false,
                         fill: true,
                         start: pts[0],
                         end: *pts.last().unwrap(),

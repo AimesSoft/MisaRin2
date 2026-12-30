@@ -563,6 +563,10 @@ impl MisaRinEngine {
                 locale,
                 &core.shortcut_profile,
             ) {
+                if core.active_dialog != DialogKind::Preferences {
+                    core.capture_preferences_snapshot_if_none();
+                    core.active_dialog = DialogKind::Preferences;
+                }
                 core.preferences_search_query.clear();
                 core.pref_highlight_seq = core.pref_highlight_seq.saturating_add(1);
                 match target {
@@ -1050,6 +1054,7 @@ impl MisaRinEngine {
     pub(super) fn cmd_cancel_preferences(&mut self) -> Result<(), CommandError> {
         self.with_core(false, |core| {
             core.preferences_search_query.clear();
+            core.shortcut_query.clear();
             core.highlighted_pref_item = PreferenceItemId::None;
             core.highlighted_shortcut_id.clear();
             if let Some(snapshot) = core.preferences_snapshot.clone() {

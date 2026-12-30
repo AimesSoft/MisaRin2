@@ -4,8 +4,8 @@ use std::fs;
 
 use misa_rin_protocol::misarin::{
     AppLocale, AppThemeMode, CanvasCommands, CanvasFilterMode, CanvasTool, CreativeCommands,
-    DialogKind, Engine, ExitConfirmMode, PencilAction, PreferenceItemId, PreferencesTab,
-    SystemCommands, TouchActionBarMode, WorkspaceCommands,
+    DialogKind, Engine, ExitConfirmMode, LassoModifier, PencilAction, PreferenceItemId,
+    PreferencesTab, SystemCommands, TouchActionBarMode, WorkspaceCommands,
 };
 use serde_json::{Value, json};
 
@@ -896,6 +896,122 @@ fn touch_action_bar_mode_persist_cancel_reset_and_search() {
             .iter()
             .any(|h| h.item == PreferenceItemId::TouchActionBar)
     );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn lasso_shortcut_preferences_validation_rollback_reset_and_query_cleanup() {
+    let dir = test_temp_dir("lasso-shortcut-prefs");
+    let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+
+    // 1. import_shortcuts rejects identical lasso.add == lasso.subtract.
+    let bad_path = dir.join("bad_shortcuts.json");
+    fs::write(
+        &bad_path,
+        br#"{"preset":"photoshop","overrides":{},"drag":"primary_alt","lasso":{"add":"alt","subtract":"alt"}}"#,
+    )
+    .unwrap();
+    assert!(
+        engine
+            .import_shortcuts(bad_path.to_string_lossy().into_owned())
+            .is_err()
+    );
+    assert_eq!(
+        engine.state().preferences.lasso_add_modifier,
+        LassoModifier::Shift
+    );
+    assert_eq!(
+        engine.state().preferences.lasso_subtract_modifier,
+        LassoModifier::Alt
+    );
+
+    // 2. reveal_preference_item("shortcut:tool_lasso") opens Preferences & highlights tool_lasso.
+    engine
+        .reveal_preference_item("shortcut:tool_lasso".into())
+        .unwrap();
+    assert_eq!(engine.state().active_dialog, DialogKind::Preferences);
+    assert_eq!(
+        engine.state().preferences.active_tab,
+        PreferencesTab::Shortcuts
+    );
+    assert_eq!(
+        engine.state().preferences.highlighted_shortcut_id,
+        "tool_lasso"
+    );
+    assert!(!engine.state().preferences.shortcut_query.is_empty());
+
+    // 3. Modifying lasso bindings inside Preferences and cancelling rolls back & clears shortcut_query.
+    engine.set_lasso_add_modifier(LassoModifier::Ctrl).unwrap();
+    assert_eq!(
+        engine.state().preferences.lasso_add_modifier,
+        LassoModifier::Ctrl
+    );
+    let lasso_entry = engine
+        .state()
+        .preferences
+        .shortcut_entries
+        .iter()
+        .find(|e| e.id == "tool_lasso")
+        .unwrap();
+    assert!(lasso_entry.modified);
+    engine.cancel_preferences().unwrap();
+    assert_eq!(engine.state().active_dialog, DialogKind::None);
+    assert_eq!(
+        engine.state().preferences.lasso_add_modifier,
+        LassoModifier::Shift
+    );
+    assert_eq!(
+        engine.state().preferences.lasso_subtract_modifier,
+        LassoModifier::Alt
+    );
+    assert!(engine.state().preferences.shortcut_query.is_empty());
+
+    // 4. close_dialog also clears shortcut_query, and reset_shortcut("tool_lasso") resets modifiers + key.
+    engine.open_dialog(DialogKind::Preferences).unwrap();
+    engine
+        .set_preferences_tab(PreferencesTab::Shortcuts)
+        .unwrap();
+    engine.set_shortcut_query("套索".into()).unwrap();
+    engine
+        .set_lasso_subtract_modifier(LassoModifier::Ctrl)
+        .unwrap();
+    engine
+        .set_shortcut("tool_lasso".into(), "shift+l".into())
+        .unwrap();
+    let lasso_entry = engine
+        .state()
+        .preferences
+        .shortcut_entries
+        .iter()
+        .find(|e| e.id == "tool_lasso")
+        .unwrap();
+    assert!(lasso_entry.modified);
+    engine.reset_shortcut("tool_lasso".into()).unwrap();
+    assert_eq!(
+        engine.state().preferences.lasso_subtract_modifier,
+        LassoModifier::Alt
+    );
+    assert_eq!(engine.state().keymap.tool_lasso, "l");
+
+    // 5. reset_shortcuts also restores lasso modifiers.
+    engine.set_lasso_add_modifier(LassoModifier::Alt).unwrap();
+    assert_eq!(
+        engine.state().preferences.lasso_subtract_modifier,
+        LassoModifier::Shift
+    );
+    engine.reset_shortcuts().unwrap();
+    assert_eq!(
+        engine.state().preferences.lasso_add_modifier,
+        LassoModifier::Shift
+    );
+    assert_eq!(
+        engine.state().preferences.lasso_subtract_modifier,
+        LassoModifier::Alt
+    );
+
+    engine.close_dialog().unwrap();
+    assert!(engine.state().preferences.shortcut_query.is_empty());
 
     let _ = fs::remove_dir_all(&dir);
 }

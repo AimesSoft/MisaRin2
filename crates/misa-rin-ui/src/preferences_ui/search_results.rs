@@ -23,7 +23,7 @@ use super::{
     pref_row_system_dynamic_color_props, pref_row_theme_mode, pref_row_theme_mode_props,
     pref_row_touch_action_bar, pref_row_touch_action_bar_props, pref_row_touch_drawing,
     pref_row_touch_drawing_props, pref_shortcut_conflict_banner,
-    pref_shortcut_conflict_banner_props,
+    pref_shortcut_conflict_banner_props, pref_shortcuts_table, pref_shortcuts_table_props,
 };
 use crate::state::StudioDraft;
 use bern::prelude::*;
@@ -224,115 +224,11 @@ pub fn preferences_search_results(
                         Stack(height: 8) {}
                     }
 
-                    if compact {
-                        pref_search_shortcuts_table_compact(app: app)
-                    } else {
-                        pref_search_shortcuts_table_wide(app: app)
-                    }
-                }
-            }
-        }
-    }
-}
-
-#[component]
-pub fn pref_search_shortcuts_table_compact(app: misarin::Client) -> impl View {
-    ui! {
-        Stack(variant: pref_table_frame) {
-            Column(gap: 0) {
-                ForEach(items: app.preferences.search_shortcut_entries, key: id) |entry| {
-                    Column(gap: 6, padding_x: 10, padding_y: 7) {
-                        Text(content: entry.label)
-                        Row(gap: 6, align: center) {
-                            Spacer
-                            ShortcutInput(
-                                id: pref_search_key_entry,
-                                label: entry.label,
-                                label_hidden: true,
-                                current: entry.keys,
-                                prompt: tr! {
-                                    "zh-Hans" => "按下组合键…",
-                                    "zh-Hant" => "按下組合鍵…",
-                                    "en" => "Press keys…",
-                                    "ja" => "キーを入力…",
-                                    "ko" => "단축키 입력…"
-                                },
-                                empty: tr! {
-                                    "zh-Hans" => "未分配",
-                                    "zh-Hant" => "未指派",
-                                    "en" => "Unassigned",
-                                    "ja" => "未割り当て",
-                                    "ko" => "미할당"
-                                },
-                            ) => app.set_shortcut(entry.id, entry.keys)
-                            if entry.modified {
-                                Button(
-                                    id: pref_search_restore_key,
-                                    label: tr! {
-                                        "zh-Hans" => "还原",
-                                        "zh-Hant" => "還原",
-                                        "en" => "Reset",
-                                        "ja" => "戻す",
-                                        "ko" => "복원"
-                                    },
-                                    height: 24,
-                                    variant: sharp_micro,
-                                ) => app.set_shortcut(entry.id, entry.default_keys)
-                            }
-                        }
-                    }
-                    Divider
-                }
-            }
-        }
-    }
-}
-
-#[component]
-pub fn pref_search_shortcuts_table_wide(app: misarin::Client) -> impl View {
-    ui! {
-        Stack(variant: pref_table_frame) {
-            Column(gap: 0) {
-                ForEach(items: app.preferences.search_shortcut_entries, key: id) |entry| {
-                    Row(gap: 8, padding_x: 10, padding_y: 5, align: center) {
-                        Text(content: entry.label, lines: 1)
-                        Spacer
-                        ShortcutInput(
-                            id: pref_search_key_entry,
-                            label: entry.label,
-                            label_hidden: true,
-                            current: entry.keys,
-                            prompt: tr! {
-                                "zh-Hans" => "按下组合键…",
-                                "zh-Hant" => "按下組合鍵…",
-                                "en" => "Press keys…",
-                                "ja" => "キーを入力…",
-                                "ko" => "단축키 입력…"
-                            },
-                            empty: tr! {
-                                "zh-Hans" => "未分配",
-                                "zh-Hant" => "未指派",
-                                "en" => "Unassigned",
-                                "ja" => "未割り当て",
-                                "ko" => "미할당"
-                            },
-                        ) => app.set_shortcut(entry.id, entry.keys)
-                        if entry.modified {
-                            Button(
-                                id: pref_search_restore_key,
-                                label: tr! {
-                                    "zh-Hans" => "还原",
-                                    "zh-Hant" => "還原",
-                                    "en" => "Reset",
-                                    "ja" => "戻す",
-                                    "ko" => "복원"
-                                },
-                                height: 24,
-                                variant: sharp_micro,
-                            ) => app.set_shortcut(entry.id, entry.default_keys)
-                        }
-                    }
-                    Divider
+                    pref_shortcuts_table(
+                        app: app,
+                        entries: app.preferences.search_shortcut_entries,
+                        compact: compact,
+                    )
                 }
             }
         }

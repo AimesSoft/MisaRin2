@@ -697,6 +697,7 @@ pub struct StudioDraft {
     pub action_target_set_id: String,
     pub import_shortcut_profile: Option<MediaSource>,
     pub shortcut_import_trigger: i64,
+    pub expanded_shortcut_id: String,
     pub shortcut_profile_path: String,
     pub action_shortcut: String,
     pub action_color: ActionLabelColor,

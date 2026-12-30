@@ -305,6 +305,7 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
         bool active = false;
         std::wstring shape;
         bool additive = true;
+        bool subtract = false;
         bool fill = true;
         bool closed = false;
         double bounds[4] = {0.0, 0.0, 0.0, 0.0};
@@ -3053,6 +3054,7 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
             selectionPreview.active = true;
             selectionPreview.shape = GetStringOr(spObj, L"shape", L"rectangle");
             selectionPreview.additive = spObj.GetNamedBoolean(L"additive", true);
+            selectionPreview.subtract = spObj.GetNamedBoolean(L"subtract", false);
             selectionPreview.fill = spObj.GetNamedBoolean(L"fill", true);
             selectionPreview.closed = spObj.GetNamedBoolean(L"closed", false);
             winrt::Windows::Data::Json::JsonArray bArr{nullptr};
@@ -3940,7 +3942,11 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
                         }
                         sink->EndFigure(D2D1_FIGURE_END_CLOSED);
                         if (SUCCEEDED(sink->Close())) {
-                            solidBrush->SetColor(D2D1::ColorF(138.0f / 255.0f, 43.0f / 255.0f, 226.0f / 255.0f, 85.0f / 255.0f));
+                            if (selectionPreview.subtract) {
+                                solidBrush->SetColor(D2D1::ColorF(235.0f / 255.0f, 68.0f / 255.0f, 90.0f / 255.0f, 72.0f / 255.0f));
+                            } else {
+                                solidBrush->SetColor(D2D1::ColorF(138.0f / 255.0f, 43.0f / 255.0f, 226.0f / 255.0f, 85.0f / 255.0f));
+                            }
                             d2dContext->FillGeometry(fillGeo.get(), solidBrush.get());
                         }
                     }
@@ -3960,10 +3966,15 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
                             if (wrapped < 0.0) wrapped += 10.0;
                             size_t slot = static_cast<size_t>(wrapped * (static_cast<double>(kMarchingDashSlots) / 10.0)) % kMarchingDashSlots;
                             ID2D1StrokeStyle* antDash = selectionDashStrokes[slot] ? selectionDashStrokes[slot].get() : dashStyle;
+                            float const strokeW = selectionPreview.subtract ? 1.35f : 1.25f;
                             solidBrush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.96f));
-                            d2dContext->DrawGeometry(lineGeo.get(), solidBrush.get(), 1.25f);
-                            solidBrush->SetColor(D2D1::ColorF(16.0f / 255.0f, 16.0f / 255.0f, 20.0f / 255.0f, 0.96f));
-                            d2dContext->DrawGeometry(lineGeo.get(), solidBrush.get(), 1.25f, antDash);
+                            d2dContext->DrawGeometry(lineGeo.get(), solidBrush.get(), strokeW);
+                            if (selectionPreview.subtract) {
+                                solidBrush->SetColor(D2D1::ColorF(235.0f / 255.0f, 68.0f / 255.0f, 90.0f / 255.0f, 0.98f));
+                            } else {
+                                solidBrush->SetColor(D2D1::ColorF(16.0f / 255.0f, 16.0f / 255.0f, 20.0f / 255.0f, 0.96f));
+                            }
+                            d2dContext->DrawGeometry(lineGeo.get(), solidBrush.get(), strokeW, antDash);
                         }
                     }
                 }

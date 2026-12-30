@@ -523,36 +523,7 @@ pub(crate) fn normalize_query_token(token: &str) -> String {
 }
 
 fn format_shortcut_display(keys: &str) -> String {
-    let apple = cfg!(target_vendor = "apple");
-    keys.split('+')
-        .map(|part| match part.to_ascii_lowercase().as_str() {
-            "cmd" => {
-                if apple {
-                    "⌘".to_string()
-                } else {
-                    "Ctrl".to_string()
-                }
-            }
-            "ctrl" => "Ctrl".to_string(),
-            "alt" => {
-                if apple {
-                    "⌥".to_string()
-                } else {
-                    "Alt".to_string()
-                }
-            }
-            "shift" => {
-                if apple {
-                    "⇧".to_string()
-                } else {
-                    "Shift".to_string()
-                }
-            }
-            other if other.len() == 1 => other.to_ascii_uppercase(),
-            other => other.to_string(),
-        })
-        .collect::<Vec<_>>()
-        .join(if apple { "" } else { "+" })
+    crate::shortcuts::format_shortcut_display(keys)
 }
 
 fn score_setting(

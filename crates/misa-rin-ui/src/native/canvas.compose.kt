@@ -610,6 +610,7 @@ private object ComposeMotionEventAccessor {
 private data class SelectionPreviewData(
     val shape: String,
     val additive: Boolean,
+    val subtract: Boolean,
     val fill: Boolean,
     val closed: Boolean,
     val bounds: DoubleArray,
@@ -1057,6 +1058,7 @@ private class CanvasSurfaceHolder {
             SelectionPreviewData(
                 shape = sp.optString("shape", "rectangle"),
                 additive = sp.optBoolean("additive", false),
+                subtract = sp.optBoolean("subtract", false),
                 fill = sp.optBoolean("fill", true),
                 closed = sp.optBoolean("closed", true),
                 bounds = parseRect4(sp.optJSONArray("bounds")) ?: doubleArrayOf(0.0, 0.0, 0.0, 0.0),
@@ -3500,7 +3502,10 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
                             }
                             close()
                         }
-                        drawPath(fillPath, color = Color(0x558A2BE2))
+                        drawPath(
+                            fillPath,
+                            color = if (sp.subtract) Color(0x48EB445A) else Color(0x558A2BE2),
+                        )
                     }
                     val path = Path().apply {
                         moveTo(viewPts[0].x, viewPts[0].y)
@@ -3510,7 +3515,17 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
                         if (sp.closed) close()
                     }
                     val isLasso = sp.shape == "lasso" || !sp.fill
-                    if (isLasso) {
+                    if (sp.subtract) {
+                        drawPath(path, color = Color(0xF2FFFFFF), style = Stroke(width = 2.2f))
+                        drawPath(
+                            path,
+                            color = Color(0xFAEB445A),
+                            style = Stroke(
+                                width = 2.2f,
+                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 10f), marchingPhase * 2f),
+                            ),
+                        )
+                    } else if (isLasso) {
                         drawPath(path, color = Color(0xF2FFFFFF), style = Stroke(width = 2.0f))
                         drawPath(
                             path,

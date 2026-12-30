@@ -1,6 +1,8 @@
 use crate::core_state::{CoreState, MOD_ALT, MOD_APPLE_HOST, MOD_CTRL, MOD_META, MOD_SHIFT};
 use bern::{CommandError, storage::Store};
-use misa_rin_protocol::misarin::{BrushDragBinding, ShortcutEntry, ShortcutKeys, ShortcutPreset};
+use misa_rin_protocol::misarin::{
+    BrushDragBinding, LassoModifier, ShortcutEntry, ShortcutGesture, ShortcutKeys, ShortcutPreset,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -9,6 +11,118 @@ struct Binding {
     id: &'static str,
     keys: &'static str,
     labels: [&'static str; 5],
+}
+
+const FIXED_COMMANDS: &[Binding] = &[
+    Binding {
+        id: "mb_undo",
+        keys: "cmd+z",
+        labels: ["撤销", "還原", "Undo", "取り消し", "실행 취소"],
+    },
+    Binding {
+        id: "mb_redo",
+        keys: "cmd+shift+z",
+        labels: ["重做", "重做", "Redo", "やり直し", "다시 실행"],
+    },
+    Binding {
+        id: "mb_reset_view",
+        keys: "cmd+0",
+        labels: [
+            "复位视图",
+            "重設檢視",
+            "Reset View",
+            "表示をリセット",
+            "보기 초기화",
+        ],
+    },
+    Binding {
+        id: "canvas_pan",
+        keys: "Space + drag",
+        labels: [
+            "临时平移画布",
+            "暫時平移畫布",
+            "Temporary Canvas Pan",
+            "一時的にキャンバスを移動",
+            "캔버스 임시 이동",
+        ],
+    },
+    Binding {
+        id: "temporary_eyedropper",
+        keys: "Alt / Option",
+        labels: [
+            "临时吸管（视当前工具而定）",
+            "暫時滴管（視工具而定）",
+            "Temporary Eyedropper (tool dependent)",
+            "一時スポイト（ツールによる）",
+            "임시 스포이드(도구에 따라 다름)",
+        ],
+    },
+    Binding {
+        id: "color_range",
+        keys: "",
+        labels: [
+            "色彩范围",
+            "色彩範圍",
+            "Color Range",
+            "色域指定",
+            "색상 범위",
+        ],
+    },
+    Binding {
+        id: "delete_pixels",
+        keys: "Delete",
+        labels: [
+            "清除选区内像素（无选区时清除图层）",
+            "清除選區內像素（無選區時清除圖層）",
+            "Clear Pixels (Layer When No Selection)",
+            "ピクセルを消去（選択なしではレイヤー）",
+            "픽셀 지우기(선택 영역이 없으면 레이어)",
+        ],
+    },
+];
+
+struct Gesture {
+    tools: &'static [&'static str],
+    id: &'static str,
+    keys: &'static str,
+    labels: [&'static str; 5],
+}
+
+macro_rules! gestures {
+    ($( [$($tool:ident),+] $id:ident, $keys:literal, $labels:expr; )*) => {
+        const GESTURES: &[Gesture] = &[$(Gesture {
+            tools: &[$(stringify!($tool)),+], id: stringify!($id), keys: $keys, labels: $labels,
+        },)*];
+    };
+}
+
+gestures! {
+    [tool_lasso] lasso_add, "", ["加选（拖动时按住）", "加選（拖曳時按住）", "Add to Selection (hold while dragging)", "選択範囲に追加（ドラッグ中に押す）", "선택 영역에 추가(드래그 중 누르기)"];
+    [tool_lasso] lasso_subtract, "", ["减选（拖动时按住）", "減選（拖曳時按住）", "Subtract from Selection (hold while dragging)", "選択範囲から除外（ドラッグ中に押す）", "선택 영역에서 빼기(드래그 중 누르기)"];
+    [tool_selection, tool_magic_wand] add_selection, "Shift", ["加选", "加選", "Add to Selection", "選択範囲に追加", "선택 영역에 추가"];
+    [tool_selection_pen] reverse_selection_pen, "Alt / Option", ["临时切换加选／擦除", "暫時切換加選／擦除", "Temporarily Toggle Add / Erase", "追加と消去を一時切替", "추가 / 지우기 임시 전환"];
+    [tool_pen, tool_eraser] draw_line, "Shift + click", ["从上一笔终点画直线", "從上一筆終點畫直線", "Draw Straight Line from Last Endpoint", "前の終点から直線を描く", "이전 끝점에서 직선 그리기"];
+    [tool_shape] constrain_shape, "Shift", ["约束形状", "限制形狀", "Constrain Shape", "形状を制約", "도형 제약"];
+    [tool_enclose_fill] toggle_enclose, "Shift", ["临时切换围住／穿线", "暫時切換圍住／穿線", "Temporarily Toggle Enclose / Cross", "囲いと交差を一時切替", "둘러싸기 / 교차 임시 전환"];
+    [tool_curve_pen] disconnect_curve, "Primary+click", ["断开当前曲线锚点", "斷開目前曲線锚點", "Disconnect Curve Anchor", "曲線アンカーを切断", "곡선 앵커 연결 끊기"];
+    [tool_vector_pen] adjust_anchor, "Primary+drag", ["调整锚点", "調整錨點", "Adjust Anchor", "アンカーを調整", "앵커 조정"];
+    [tool_vector_pen] convert_handle, "Alt / Option", ["转换锚点／断开手柄", "轉換錨點／斷開控制柄", "Convert Anchor / Break Handles", "アンカー変換・ハンドル分離", "앵커 변환 / 핸들 분리"];
+    [tool_vector_pen] path_selection, "Primary+Enter", ["路径转选区", "路徑轉選區", "Convert Path to Selection", "パスを選択範囲に変換", "패스를 선택 영역으로 변환"];
+    [tool_vector_pen] path_add_selection, "Primary+Shift+Enter", ["路径加到选区", "路徑加到選區", "Add Path to Selection", "パスを選択範囲に追加", "패스를 선택 영역에 추가"];
+    [tool_vector_pen] delete_anchor, "Delete", ["删除锚点", "刪除錨點", "Delete Anchor", "アンカーを削除", "앵커 삭제"];
+    [tool_vector_pen] clear_path, "Esc", ["清除路径", "清除路徑", "Clear Path", "パスを消去", "패스 지우기"];
+    [tool_vector_pen, mb_free_transform, color_range] confirm, "Enter", ["确认", "確認", "Confirm", "確定", "확인"];
+    [tool_curve_pen, mb_free_transform, color_range] cancel, "Esc", ["取消", "取消", "Cancel", "キャンセル", "취소"];
+    [color_range] add_sample, "Shift", ["加样", "加樣", "Add Sample", "サンプルを追加", "샘플 추가"];
+    [color_range] subtract_sample, "Alt / Option", ["减样", "減樣", "Subtract Sample", "サンプルを除外", "샘플 빼기"];
+    [tool_text] submit_text, "Primary+Enter", ["提交文本", "提交文字", "Commit Text", "テキストを確定", "텍스트 적용"];
+    [tool_text] cancel_text, "Esc", ["取消文本编辑", "取消文字編輯", "Cancel Text Editing", "テキスト編集をキャンセル", "텍스트 편집 취소"];
+    [tool_text] text_bold, "Primary+B", ["粗体", "粗體", "Bold", "太字", "굵게"];
+    [tool_text] text_italic, "Primary+I", ["斜体", "斜體", "Italic", "斜体", "기울임꼴"];
+    [tool_text] text_underline, "Primary+U", ["下划线", "底線", "Underline", "下線", "밑줄"];
+    [tool_text] text_size, "Primary+Shift+, / .", ["调整字号", "調整字級", "Adjust Font Size", "文字サイズを調整", "글자 크기 조정"];
+    [tool_text] text_spacing, "Primary+Alt+← / →", ["调整字距", "調整字距", "Adjust Letter Spacing", "字間を調整", "자간 조정"];
+    [tool_text] text_line_height, "Primary+Alt+↑ / ↓", ["调整行高", "調整行高", "Adjust Line Height", "行間を調整", "줄 높이 조정"];
 }
 
 macro_rules! bindings {
@@ -93,6 +207,7 @@ const RESERVED_SHORTCUTS: &[&str] = &[
     "return",
     "tab",
     "cmd+return",
+    "cmd+shift+return",
     "cmd+z",
     "cmd+shift+z",
     "cmd+y",
@@ -181,6 +296,155 @@ enum StoredDragBinding {
     Disabled,
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "LassoModifier", rename_all = "snake_case")]
+enum StoredLassoModifier {
+    Shift,
+    Alt,
+    Ctrl,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct LassoBindings {
+    #[serde(with = "StoredLassoModifier")]
+    pub add: LassoModifier,
+    #[serde(with = "StoredLassoModifier")]
+    pub subtract: LassoModifier,
+}
+
+impl Default for LassoBindings {
+    fn default() -> Self {
+        Self {
+            add: LassoModifier::Shift,
+            subtract: LassoModifier::Alt,
+        }
+    }
+}
+
+pub(crate) fn lasso_modifier_bit(modifier: &LassoModifier) -> u32 {
+    match modifier {
+        LassoModifier::Shift => MOD_SHIFT,
+        LassoModifier::Alt => MOD_ALT,
+        LassoModifier::Ctrl => MOD_CTRL,
+    }
+}
+
+pub(crate) fn format_lasso_modifier_label(modifier: &LassoModifier, apple: bool) -> &'static str {
+    match modifier {
+        LassoModifier::Shift => "Shift",
+        LassoModifier::Alt => {
+            if apple {
+                "⌥ Option"
+            } else {
+                "Alt"
+            }
+        }
+        LassoModifier::Ctrl => {
+            if apple {
+                "⌃ Control"
+            } else {
+                "Ctrl"
+            }
+        }
+    }
+}
+
+fn lasso_modifier_search_terms(modifier: &LassoModifier) -> &'static str {
+    match modifier {
+        LassoModifier::Shift => "shift ⇧",
+        LassoModifier::Alt => "alt option opt ⌥",
+        LassoModifier::Ctrl => "ctrl control ⌃",
+    }
+}
+
+pub(crate) fn format_shortcut_display(keys: &str) -> String {
+    format_shortcut_display_for_host(keys, cfg!(target_vendor = "apple"))
+}
+
+pub(crate) fn format_shortcut_display_for_host(keys: &str, apple: bool) -> String {
+    let trimmed = keys.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if trimmed.eq_ignore_ascii_case("alt / option") {
+        return if apple {
+            "⌥ Option".to_string()
+        } else {
+            "Alt".to_string()
+        };
+    }
+    let has_spaced_plus = trimmed.contains(" + ");
+    let raw_parts: Vec<&str> = trimmed.split('+').map(str::trim).collect();
+    let has_pointer_action = raw_parts
+        .iter()
+        .any(|p| p.eq_ignore_ascii_case("drag") || p.eq_ignore_ascii_case("click"));
+    let spaced_gesture = has_spaced_plus || has_pointer_action;
+    let single_part = raw_parts.len() == 1;
+
+    let formatted: Vec<String> = raw_parts
+        .iter()
+        .map(|&part| match part.to_ascii_lowercase().as_str() {
+            "cmd" | "primary" => {
+                if apple {
+                    "⌘".to_string()
+                } else {
+                    "Ctrl".to_string()
+                }
+            }
+            "ctrl" | "control" => {
+                if apple {
+                    if spaced_gesture || single_part {
+                        "⌃ Control".to_string()
+                    } else {
+                        "⌃".to_string()
+                    }
+                } else {
+                    "Ctrl".to_string()
+                }
+            }
+            "alt" | "option" | "alt / option" => {
+                if apple {
+                    if spaced_gesture || single_part {
+                        "⌥ Option".to_string()
+                    } else {
+                        "⌥".to_string()
+                    }
+                } else {
+                    "Alt".to_string()
+                }
+            }
+            "shift" => {
+                if apple {
+                    if spaced_gesture || single_part {
+                        "Shift".to_string()
+                    } else {
+                        "⇧".to_string()
+                    }
+                } else {
+                    "Shift".to_string()
+                }
+            }
+            "space" => "Space".to_string(),
+            "delete" => "Delete".to_string(),
+            "enter" | "return" => "Enter".to_string(),
+            "esc" | "escape" => "Esc".to_string(),
+            "drag" => "drag".to_string(),
+            "click" => "click".to_string(),
+            other if other.len() == 1 && other.is_ascii() => other.to_ascii_uppercase(),
+            _ => part.to_string(),
+        })
+        .collect();
+
+    let sep = if spaced_gesture {
+        " + "
+    } else if apple {
+        ""
+    } else {
+        "+"
+    };
+    formatted.join(sep)
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ShortcutProfile {
@@ -189,6 +453,8 @@ pub(crate) struct ShortcutProfile {
     overrides: BTreeMap<String, String>,
     #[serde(with = "StoredDragBinding")]
     pub(crate) drag: BrushDragBinding,
+    #[serde(default)]
+    pub(crate) lasso: LassoBindings,
 }
 
 impl Default for ShortcutProfile {
@@ -197,6 +463,7 @@ impl Default for ShortcutProfile {
             preset: StoredShortcutPreset::Photoshop,
             overrides: BTreeMap::new(),
             drag: BrushDragBinding::PrimaryAlt,
+            lasso: LassoBindings::default(),
         }
     }
 }
@@ -211,12 +478,16 @@ fn profile_store(root: &Path) -> Store {
 
 impl ShortcutProfile {
     pub(crate) fn load(root: &Path) -> Self {
-        profile_store(root)
+        let mut profile: Self = profile_store(root)
             .read("shortcuts.json")
             .ok()
             .flatten()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        if profile.lasso.add == profile.lasso.subtract {
+            profile.lasso = LassoBindings::default();
+        }
+        profile
     }
 
     pub(crate) fn default_keys_for(
@@ -245,34 +516,78 @@ impl ShortcutProfile {
         }
     }
 
-    pub(crate) fn entries(&self, locale: &str, query: &str) -> Vec<ShortcutEntry> {
-        let query = query.trim().to_lowercase();
-        let lang = label_index(locale);
+    fn listed_commands() -> impl Iterator<Item = (&'static Binding, bool)> {
         COMMANDS
             .iter()
-            .filter_map(|command| {
-                let default_keys = self.default_keys_for(command.id, command.keys);
-                let keys = self.keys_for(command.id, command.keys);
-                let label = command.labels[lang];
-                (label.to_lowercase().contains(&query) || keys.contains(&query)).then(|| {
-                    ShortcutEntry {
-                        id: command.id.into(),
-                        label: label.into(),
-                        keys: keys.into(),
-                        default_keys: default_keys.into(),
-                        modified: keys != default_keys,
-                    }
-                })
+            .map(|command| (command, true))
+            .chain(FIXED_COMMANDS.iter().map(|command| (command, false)))
+    }
+
+    fn entry(&self, command: &Binding, editable: bool, lang: usize) -> ShortcutEntry {
+        let apple = cfg!(target_vendor = "apple");
+        let default_keys = self.default_keys_for(command.id, command.keys);
+        let keys = self.keys_for(command.id, command.keys);
+        let gestures: Vec<_> = GESTURES
+            .iter()
+            .filter(|gesture| gesture.tools.contains(&command.id))
+            .map(|gesture| {
+                let modifier = match gesture.id {
+                    "lasso_add" => Some(&self.lasso.add),
+                    "lasso_subtract" => Some(&self.lasso.subtract),
+                    _ => None,
+                };
+                let keys = match modifier {
+                    Some(m) => format_lasso_modifier_label(m, apple).into(),
+                    None => format_shortcut_display_for_host(gesture.keys, apple),
+                };
+                ShortcutGesture {
+                    id: gesture.id.into(),
+                    label: gesture.labels[lang].into(),
+                    keys,
+                }
             })
+            .collect();
+        let lasso_modified = command.id == "tool_lasso" && self.lasso != LassoBindings::default();
+        ShortcutEntry {
+            id: command.id.into(),
+            label: command.labels[lang].into(),
+            keys: if editable {
+                keys.into()
+            } else {
+                format_shortcut_display_for_host(keys, apple)
+            },
+            default_keys: default_keys.into(),
+            modified: editable && (keys != default_keys || lasso_modified),
+            editable,
+            has_gestures: !gestures.is_empty(),
+            gesture_matched: false,
+            gestures,
+        }
+    }
+
+    pub(crate) fn entries(&self, locale: &str, query: &str) -> Vec<ShortcutEntry> {
+        let query = query.trim().to_lowercase();
+        if query.is_empty() {
+            let lang = label_index(locale);
+            return Self::listed_commands()
+                .map(|(command, editable)| self.entry(command, editable, lang))
+                .collect();
+        }
+        let tokens = query
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        self.search_multilocale(locale, &query, &tokens)
+            .into_iter()
+            .map(|(_, entry)| entry)
             .collect()
     }
 
     pub(crate) fn label_for(&self, id: &str, locale: &str) -> Option<&'static str> {
         let lang = label_index(locale);
-        COMMANDS
-            .iter()
-            .find(|cmd| cmd.id == id)
-            .map(|cmd| cmd.labels[lang])
+        Self::listed_commands()
+            .find(|(command, _)| command.id == id)
+            .map(|(command, _)| command.labels[lang])
     }
 
     pub(crate) fn search_multilocale(
@@ -282,37 +597,76 @@ impl ShortcutProfile {
         tokens: &[String],
     ) -> Vec<(i32, ShortcutEntry)> {
         let lang = label_index(locale);
-        let mut results: Vec<(i32, usize, ShortcutEntry)> = COMMANDS
-            .iter()
+        let mut results: Vec<(i32, usize, ShortcutEntry)> = Self::listed_commands()
             .enumerate()
-            .filter_map(|(idx, command)| {
-                let default_keys = self.default_keys_for(command.id, command.keys);
-                let keys = self.keys_for(command.id, command.keys);
-                let keys_lower = keys.to_lowercase();
-                let default_keys_lower = default_keys.to_lowercase();
+            .filter_map(|(idx, (command, editable))| {
+                let mut entry = self.entry(command, editable, lang);
+                let canonical_keys_lower = self.keys_for(command.id, command.keys).to_lowercase();
+                let keys_lower = entry.keys.to_lowercase();
                 let local_label = command.labels[lang];
                 let local_lower = local_label.to_lowercase();
                 let all_labels_lower = command.labels.join(" ").to_lowercase();
+                let mut gesture_terms: Vec<&str> = GESTURES
+                    .iter()
+                    .filter(|gesture| gesture.tools.contains(&command.id))
+                    .flat_map(|gesture| {
+                        gesture
+                            .labels
+                            .into_iter()
+                            .chain(std::iter::once(gesture.keys))
+                    })
+                    .chain(entry.gestures.iter().map(|gesture| gesture.keys.as_str()))
+                    .collect();
+                if command.id == "tool_lasso" {
+                    gesture_terms.push(lasso_modifier_search_terms(&self.lasso.add));
+                    gesture_terms.push(lasso_modifier_search_terms(&self.lasso.subtract));
+                }
+                let gesture_labels = gesture_terms.join(" ").to_lowercase();
 
                 let mut score = 0i32;
+                let mut gesture_matched = false;
                 for token in tokens {
-                    if local_lower.contains(token.as_str()) {
+                    let t = token.as_str();
+                    let single_ascii = t.len() == 1 && t.is_ascii();
+                    let exact_key = keys_lower == t || canonical_keys_lower == t;
+                    let key_part_hit = canonical_keys_lower.split('+').any(|part| part.trim() == t);
+                    if single_ascii {
+                        let local_word_hit = if t.bytes().all(|b| b.is_ascii_alphanumeric()) {
+                            local_lower
+                                .split(|c: char| !c.is_alphanumeric())
+                                .any(|w| w.starts_with(t))
+                        } else {
+                            local_lower.contains(t)
+                        };
+                        if exact_key {
+                            score += 60;
+                        } else if key_part_hit {
+                            score += 40;
+                        } else if local_word_hit {
+                            score += 36;
+                        } else {
+                            return None;
+                        }
+                    } else if local_lower.contains(t) {
                         score += 36;
-                    } else if all_labels_lower.contains(token.as_str()) {
+                    } else if all_labels_lower.contains(t) {
                         score += 26;
-                    } else if keys_lower == token.as_str() || default_keys_lower == token.as_str() {
+                    } else if exact_key {
                         score += 50;
-                    } else if token.len() >= 2
-                        && (keys_lower.contains(token.as_str())
-                            || default_keys_lower.contains(token.as_str()))
-                    {
+                    } else if keys_lower.contains(t) || canonical_keys_lower.contains(t) {
                         score += 24;
+                    } else if gesture_labels.contains(t) {
+                        score += 20;
+                        gesture_matched = true;
                     } else {
                         return None;
                     }
                 }
 
-                if local_lower == raw_query_lower || keys_lower == raw_query_lower {
+                if local_lower == raw_query_lower
+                    || keys_lower == raw_query_lower
+                    || canonical_keys_lower == raw_query_lower
+                {
                     score += 100;
                 } else if local_lower.starts_with(raw_query_lower) {
                     score += 45;
@@ -320,17 +674,8 @@ impl ShortcutProfile {
                     score += 25;
                 }
 
-                Some((
-                    score,
-                    idx,
-                    ShortcutEntry {
-                        id: command.id.into(),
-                        label: local_label.into(),
-                        keys: keys.into(),
-                        default_keys: default_keys.into(),
-                        modified: keys != default_keys,
-                    },
-                ))
+                entry.gesture_matched = gesture_matched;
+                Some((score, idx, entry))
             })
             .collect();
 
@@ -411,8 +756,7 @@ impl CoreState {
     pub(crate) fn reset_shortcuts(&mut self) -> Result<(), CommandError> {
         let profile = ShortcutProfile {
             preset: self.shortcut_profile.preset,
-            overrides: BTreeMap::new(),
-            drag: BrushDragBinding::PrimaryAlt,
+            ..ShortcutProfile::default()
         };
         self.save_shortcut_profile(profile)
     }
@@ -429,6 +773,28 @@ impl CoreState {
             ));
         }
         Ok(())
+    }
+
+    pub(crate) fn reset_shortcut(&mut self, id: &str) -> Result<(), CommandError> {
+        let command = COMMANDS
+            .iter()
+            .find(|c| c.id == id)
+            .ok_or_else(|| CommandError::new("unknown_shortcut", id))?;
+        self.shortcut_offer = None;
+        let mut profile = self.shortcut_profile.clone();
+        let default_keys = profile.default_keys_for(command.id, command.keys);
+        if let Some((owner, name)) = self.shortcut_owner(&profile, default_keys, id) {
+            self.shortcut_conflict = format!("{default_keys} · {name}");
+            if !owner.is_empty() {
+                self.shortcut_offer = Some((id.to_string(), default_keys.to_string()));
+            }
+            return Ok(());
+        }
+        profile.overrides.remove(id);
+        if id == "tool_lasso" {
+            profile.lasso = LassoBindings::default();
+        }
+        self.save_shortcut_profile(profile)
     }
 
     pub(crate) fn change_shortcut(
@@ -478,6 +844,12 @@ impl CoreState {
         let bytes = crate::file_io::read_bytes(path)?;
         let mut profile: ShortcutProfile = serde_json::from_slice(&bytes)
             .map_err(|e| CommandError::new("shortcut_profile", e.to_string()))?;
+        if profile.lasso.add == profile.lasso.subtract {
+            return Err(CommandError::new(
+                "invalid_shortcut",
+                "lasso add and subtract modifiers must differ",
+            ));
+        }
         for (id, keys) in &mut profile.overrides {
             if !COMMANDS.iter().any(|cmd| cmd.id == id) {
                 return Err(CommandError::new("unknown_shortcut", id.as_str()));
@@ -512,14 +884,32 @@ mod tests {
     ];
 
     #[test]
+    fn gesture_search_returns_editable_parent_and_fixed_commands_remain_read_only() {
+        let profile = ShortcutProfile::default();
+        let entries = profile.entries("zh-Hans", "套索 减选");
+        assert_eq!(entries.len(), 1);
+        let lasso = &entries[0];
+        assert_eq!(lasso.id, "tool_lasso");
+        assert_eq!(lasso.keys, "l");
+        assert!(lasso.editable && lasso.has_gestures && lasso.gesture_matched);
+        assert_eq!(
+            lasso.gestures[1].keys,
+            format_lasso_modifier_label(&LassoModifier::Alt, cfg!(target_vendor = "apple"))
+        );
+        let undo = profile.entries("en", "undo");
+        assert_eq!(undo[0].id, "mb_undo");
+        assert!(!undo[0].editable);
+        assert!(RESERVED_SHORTCUTS.contains(&"cmd+shift+return"));
+    }
+
+    #[test]
     fn all_four_shortcut_presets_are_valid_conflict_free_and_respect_reserved_keys() {
         assert_eq!(COMMANDS.len(), 60, "expected 60 shortcut commands");
 
         for preset in ALL_PRESETS {
             let profile = ShortcutProfile {
                 preset,
-                overrides: BTreeMap::new(),
-                drag: BrushDragBinding::PrimaryAlt,
+                ..ShortcutProfile::default()
             };
 
             let resolved: Vec<(&'static str, &'static str)> = COMMANDS
@@ -574,8 +964,7 @@ mod tests {
     fn preset_entries_and_modified_flag_follow_active_preset_defaults() {
         let mut profile = ShortcutProfile {
             preset: StoredShortcutPreset::Sai2,
-            overrides: BTreeMap::new(),
-            drag: BrushDragBinding::PrimaryAlt,
+            ..ShortcutProfile::default()
         };
         let entries = profile.entries("en", "");
         let mirror = entries.iter().find(|e| e.id == "mirror").unwrap();
@@ -589,5 +978,90 @@ mod tests {
         assert_eq!(mirror.default_keys, "h");
         assert_eq!(mirror.keys, "f");
         assert!(mirror.modified);
+    }
+
+    #[test]
+    fn format_shortcut_display_preserves_spaced_gestures_and_platform_styles() {
+        assert_eq!(
+            format_shortcut_display_for_host("Space + drag", true),
+            "Space + drag"
+        );
+        assert_eq!(
+            format_shortcut_display_for_host("Space + drag", false),
+            "Space + drag"
+        );
+        assert_eq!(format_shortcut_display_for_host("cmd+z", true), "⌘Z");
+        assert_eq!(format_shortcut_display_for_host("cmd+z", false), "Ctrl+Z");
+        assert_eq!(format_shortcut_display_for_host("cmd+shift+z", true), "⌘⇧Z");
+        assert_eq!(
+            format_shortcut_display_for_host("cmd+shift+z", false),
+            "Ctrl+Shift+Z"
+        );
+        assert_eq!(
+            format_shortcut_display_for_host("Primary+Alt+← / →", true),
+            "⌘⌥← / →"
+        );
+        assert_eq!(
+            format_shortcut_display_for_host("Primary+Alt+← / →", false),
+            "Ctrl+Alt+← / →"
+        );
+        assert_eq!(
+            format_shortcut_display_for_host("Primary+drag", true),
+            "⌘ + drag"
+        );
+        assert_eq!(
+            format_shortcut_display_for_host("Primary+drag", false),
+            "Ctrl + drag"
+        );
+        assert_eq!(
+            format_lasso_modifier_label(&LassoModifier::Ctrl, true),
+            "⌃ Control"
+        );
+        assert_eq!(
+            format_lasso_modifier_label(&LassoModifier::Ctrl, false),
+            "Ctrl"
+        );
+    }
+
+    #[test]
+    fn load_falls_back_when_lasso_modifiers_collide() {
+        let dir = std::env::temp_dir().join(format!(
+            "misarin2-shortcut-invalid-lasso-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bad = br#"{"preset":"photoshop","overrides":{},"drag":"primary_alt","lasso":{"add":"shift","subtract":"shift"}}"#;
+        std::fs::write(dir.join("shortcuts.json"), bad).unwrap();
+        let loaded = ShortcutProfile::load(&dir);
+        assert_eq!(loaded.lasso.add, LassoModifier::Shift);
+        assert_eq!(loaded.lasso.subtract, LassoModifier::Alt);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn single_char_search_avoids_gesture_and_english_noise_and_lasso_modified_tracks_bindings() {
+        let mut profile = ShortcutProfile::default();
+        let l_hits = profile.entries("zh-Hans", "l");
+        assert_eq!(l_hits.len(), 1);
+        assert_eq!(l_hits[0].id, "tool_lasso");
+        assert!(!l_hits[0].gesture_matched);
+        assert!(!l_hits[0].modified);
+
+        let b_hits = profile.entries("zh-Hans", "b");
+        assert_eq!(b_hits.len(), 1);
+        assert_eq!(b_hits[0].id, "tool_pen");
+        assert!(!b_hits[0].gesture_matched);
+
+        profile.lasso.subtract = LassoModifier::Ctrl;
+        let lasso = profile
+            .entries("zh-Hans", "")
+            .into_iter()
+            .find(|e| e.id == "tool_lasso")
+            .unwrap();
+        assert!(lasso.modified);
     }
 }

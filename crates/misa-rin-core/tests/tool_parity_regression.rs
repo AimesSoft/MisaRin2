@@ -15,8 +15,8 @@ use std::sync::Mutex;
 use misa_rin_core::{
     MisaRinEngine,
     core_state::{
-        DEVICE_MOUSE, DEVICE_STYLUS, GESTURE_PINCH_PAN_ROTATE, MOD_ALT, MOD_CTRL, MOD_SHIFT,
-        POINTER_DOWN, POINTER_HOVER, POINTER_MOVE, POINTER_UP,
+        DEVICE_MOUSE, DEVICE_STYLUS, GESTURE_PINCH_PAN_ROTATE, MOD_ALT, MOD_CTRL, MOD_SECONDARY,
+        MOD_SHIFT, MOD_SPACE, POINTER_DOWN, POINTER_HOVER, POINTER_MOVE, POINTER_UP,
     },
     native_bridge::{
         misarin_bridge_gesture_at, misarin_bridge_overlay_json, misarin_bridge_overlay_revision,
@@ -24,8 +24,9 @@ use misa_rin_core::{
     },
 };
 use misa_rin_protocol::misarin::{
-    CanvasCommands, CanvasTool, Engine, LassoModifier, PerspectiveMode, SelectionShape,
-    ShapeOrigin, ShapeVariant, SprayMode, StrokeSliderRange, WorkspaceCommands,
+    ActionLabelColor, CanvasCommands, CanvasTool, Engine, LassoModifier, PerspectiveMode,
+    SelectionShape, ShapeOrigin, ShapeVariant, SprayMode, StrokeSliderRange, SystemCommands,
+    WorkspaceCommands,
 };
 
 static TEST_BRIDGE_LOCK: Mutex<()> = Mutex::new(());
@@ -2201,6 +2202,406 @@ fn lasso_subtract_latches_modifier_and_short_jitter_deselects() {
         engine.state().preferences.lasso_subtract_modifier,
         LassoModifier::Shift
     );
+    drop(engine);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn lasso_review_regressions_touch_eyedropper_space_lock_rebind_high_zoom_and_touch_subtract() {
+    let _guard = TEST_BRIDGE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = temp_dir("lasso_review_regressions");
+    let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+    engine.bind_native_bridge();
+    engine
+        .new_canvas_with_options("LassoReg".into(), 128, 128, 0xFF11_2233u32 as i64)
+        .unwrap();
+    engine
+        .set_primary_color_argb(0xFFFF_0000u32 as i64)
+        .unwrap();
+    engine.select_tool(CanvasTool::Lasso).unwrap();
+
+    // 1. Touch single-shot eyedropper works under Lasso and disarms cleanly without getting stuck.
+    engine.touch_eyedropper_trigger().unwrap();
+    assert!(engine.state().touch_assist.alt_active);
+    misarin_bridge_pointer_event(
+        POINTER_DOWN,
+        32.0,
+        32.0,
+        1.0,
+        0.0,
+        0.0,
+        DEVICE_MOUSE,
+        0,
+        10.0,
+    );
+    misarin_bridge_pointer_event(POINTER_UP, 32.0, 32.0, 0.0, 0.0, 0.0, DEVICE_MOUSE, 0, 20.0);
+    engine.wake();
+    assert_eq!(
+        engine.state().color.primary_argb as u32 & 0x00FF_FFFF,
+        0x0011_2233
+    );
+    assert!(
+        !engine.state().touch_assist.alt_active,
+        "touch_eyedropper_oneshot must disarm after picking under Lasso"
+    );
+
+    // 2. Subtracting with no active selection early-returns without creating a futile preview.
+    assert_eq!(
+        misarin_bridge_pointer_event(
+            POINTER_DOWN,
+            20.0,
+            20.0,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            MOD_ALT,
+            30.0
+        ),
+        0
+    );
+    let ov = read_overlay_json();
+    assert!(
+        ov["selection_preview"].is_null(),
+        "no selection_preview should be emitted when subtracting without an existing selection"
+    );
+
+    // 3. Mid-drag Space or secondary button release must stay locked to Lasso and clear preview.
+    misarin_bridge_pointer_event(
+        POINTER_DOWN,
+        16.0,
+        16.0,
+        1.0,
+        0.0,
+        0.0,
+        DEVICE_MOUSE,
+        0,
+        40.0,
+    );
+    misarin_bridge_pointer_event(
+        POINTER_MOVE,
+        64.0,
+        16.0,
+        1.0,
+        0.0,
+        0.0,
+        DEVICE_MOUSE,
+        MOD_SPACE,
+        50.0,
+    );
+    misarin_bridge_pointer_event(
+        POINTER_MOVE,
+        64.0,
+        64.0,
+        1.0,
+        0.0,
+        0.0,
+        DEVICE_MOUSE,
+        MOD_SPACE,
+        60.0,
+    );
+    misarin_bridge_pointer_event(
+        POINTER_UP,
+        16.0,
+        64.0,
+        0.0,
+        0.0,
+        0.0,
+        DEVICE_MOUSE,
+        MOD_SPACE | MOD_SECONDARY,
+        70.0,
+    );
+    engine.wake();
+    let ov = read_overlay_json();
+    assert!(
+        ov["selection_preview"].is_null(),
+        "selection_preview must not linger when Space/right-click is held on Lasso release"
+    );
+    assert!(engine.state().selection.has_selection);
+    let orig_w = engine.state().selection.bounds_w;
+
+    // 4. Subtract preview carries `subtract: true` in overlay JSON and records "减选" summary.
+    let default_set_id = engine.state().actions.sets[0].id.clone();
+    engine
+        .create_action(
+            default_set_id,
+            "LassoRec".into(),
+            String::new(),
+            ActionLabelColor::None,
+            true,
+        )
+        .unwrap();
+    let rec_action_id = engine.state().actions.selected_action_id.clone();
+    misarin_bridge_pointer_event(
+        POINTER_DOWN,
+        40.0,
+        8.0,
+        1.0,
+        0.0,
+        0.0,
+        DEVICE_MOUSE,
+        MOD_ALT,
+        100.0,
+    );
+    misarin_bridge_pointer_event(
+        POINTER_MOVE,
+        80.0,
+        8.0,
+        1.0,
+        0.0,
+        0.0,
+        DEVICE_MOUSE,
+        MOD_ALT,
+        110.0,
+    );
+    let ov_sub = read_overlay_json();
+    assert_eq!(
+        ov_sub["selection_preview"]["subtract"],
+        serde_json::json!(true)
+    );
+    misarin_bridge_pointer_event(
+        POINTER_MOVE,
+        80.0,
+        72.0,
+        1.0,
+        0.0,
+        0.0,
+        DEVICE_MOUSE,
+        MOD_ALT,
+        120.0,
+    );
+    misarin_bridge_pointer_event(
+        POINTER_UP,
+        40.0,
+        72.0,
+        0.0,
+        0.0,
+        0.0,
+        DEVICE_MOUSE,
+        0,
+        130.0,
+    );
+    engine.wake();
+    assert!(engine.state().selection.bounds_w < orig_w);
+    let recorded_step_id = engine
+        .state()
+        .actions
+        .sets
+        .iter()
+        .flat_map(|s| s.actions.iter())
+        .find(|a| a.id == rec_action_id)
+        .unwrap()
+        .steps
+        .last()
+        .expect("subtract step recorded")
+        .id
+        .clone();
+    engine
+        .toggle_action_step_expanded(rec_action_id.clone(), recorded_step_id.clone())
+        .unwrap();
+    let recorded_step = engine
+        .state()
+        .actions
+        .sets
+        .iter()
+        .flat_map(|s| s.actions.iter())
+        .find(|a| a.id == rec_action_id)
+        .unwrap()
+        .steps
+        .iter()
+        .find(|s| s.id == recorded_step_id)
+        .unwrap()
+        .clone();
+    assert_eq!(recorded_step.name, "套索减选");
+    assert!(
+        recorded_step.details.contains("减选"),
+        "expected subtract details to contain '减选', got: {}",
+        recorded_step.details
+    );
+    engine.stop_action_recording().unwrap();
+
+    // 5. High-zoom slow stationary click (< 1px span) deselects cleanly instead of creating 1x1 mask.
+    engine.set_view_zoom(8.0).unwrap();
+    engine
+        .start_action_recording(rec_action_id.clone())
+        .unwrap();
+    let step_count_before = engine
+        .state()
+        .actions
+        .sets
+        .iter()
+        .flat_map(|s| s.actions.iter())
+        .find(|a| a.id == rec_action_id)
+        .unwrap()
+        .steps
+        .len();
+    misarin_bridge_pointer_event(
+        POINTER_DOWN,
+        20.0,
+        20.0,
+        1.0,
+        0.0,
+        0.0,
+        DEVICE_MOUSE,
+        0,
+        200.0,
+    );
+    misarin_bridge_pointer_event(
+        POINTER_MOVE,
+        20.4,
+        20.1,
+        1.0,
+        0.0,
+        0.0,
+        DEVICE_MOUSE,
+        0,
+        400.0,
+    );
+    misarin_bridge_pointer_event(
+        POINTER_MOVE,
+        20.2,
+        20.4,
+        1.0,
+        0.0,
+        0.0,
+        DEVICE_MOUSE,
+        0,
+        600.0,
+    );
+    misarin_bridge_pointer_event(
+        POINTER_UP,
+        20.0,
+        20.0,
+        0.0,
+        0.0,
+        0.0,
+        DEVICE_MOUSE,
+        0,
+        800.0,
+    );
+    engine.wake();
+    assert!(
+        !engine.state().selection.has_selection,
+        "high-zoom sub-pixel slow click should deselect rather than create a 1x1 selection"
+    );
+    let new_step = &engine
+        .state()
+        .actions
+        .sets
+        .iter()
+        .flat_map(|s| s.actions.iter())
+        .find(|a| a.id == rec_action_id)
+        .unwrap()
+        .steps[step_count_before];
+    assert_eq!(new_step.name, "取消选择");
+    engine.stop_action_recording().unwrap();
+
+    // 6. Rebinding subtract to Ctrl frees Alt for temporary eyedropper and stops hardcoding Shift+Alt.
+    engine.set_view_zoom(1.0).unwrap();
+    engine
+        .set_lasso_subtract_modifier(LassoModifier::Ctrl)
+        .unwrap();
+    // Create a selection first.
+    for (kind, x, y, t) in [
+        (POINTER_DOWN, 16.0, 16.0, 900.0),
+        (POINTER_MOVE, 80.0, 16.0, 910.0),
+        (POINTER_MOVE, 80.0, 80.0, 920.0),
+        (POINTER_UP, 16.0, 80.0, 930.0),
+    ] {
+        misarin_bridge_pointer_event(kind, x, y, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, t);
+    }
+    engine.wake();
+    assert!(engine.state().selection.has_selection);
+    // Shift+Ctrl (the active add+subtract pair) is blocked and returns 0.
+    assert_eq!(
+        misarin_bridge_pointer_event(
+            POINTER_DOWN,
+            24.0,
+            24.0,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            MOD_SHIFT | MOD_CTRL,
+            950.0
+        ),
+        0
+    );
+    // Alt is no longer bound to Lasso, so Alt triggers temporary eyedropper!
+    engine
+        .set_primary_color_argb(0xFF00_FF00u32 as i64)
+        .unwrap();
+    misarin_bridge_pointer_event(
+        POINTER_DOWN,
+        10.0,
+        10.0,
+        1.0,
+        0.0,
+        0.0,
+        DEVICE_MOUSE,
+        MOD_ALT,
+        960.0,
+    );
+    misarin_bridge_pointer_event(
+        POINTER_UP,
+        10.0,
+        10.0,
+        0.0,
+        0.0,
+        0.0,
+        DEVICE_MOUSE,
+        MOD_ALT,
+        970.0,
+    );
+    engine.wake();
+    assert_eq!(
+        engine.state().color.primary_argb as u32 & 0x00FF_FFFF,
+        0x0011_2233
+    );
+
+    // 7. Touch bar subtract toggle is mutually exclusive with additive and subtracts cleanly.
+    engine.set_selection_additive(true).unwrap();
+    assert!(engine.state().brush_options.selection_additive);
+    assert!(!engine.state().brush_options.selection_subtract);
+    engine.set_selection_subtract(true).unwrap();
+    assert!(!engine.state().brush_options.selection_additive);
+    assert!(engine.state().brush_options.selection_subtract);
+    let w_before_touch_sub = engine.state().selection.bounds_w;
+    for (kind, x, y, t) in [
+        (POINTER_DOWN, 50.0, 8.0, 1000.0),
+        (POINTER_MOVE, 96.0, 8.0, 1010.0),
+        (POINTER_MOVE, 96.0, 96.0, 1020.0),
+        (POINTER_UP, 50.0, 96.0, 1030.0),
+    ] {
+        misarin_bridge_pointer_event(kind, x, y, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, t);
+    }
+    engine.wake();
+    assert!(engine.state().selection.bounds_w < w_before_touch_sub);
+    // Touch eyedropper still works while touch subtract toggle is active.
+    engine
+        .set_primary_color_argb(0xFFAA_BBCCu32 as i64)
+        .unwrap();
+    engine.touch_eyedropper_trigger().unwrap();
+    misarin_bridge_pointer_event(
+        POINTER_DOWN,
+        5.0,
+        5.0,
+        1.0,
+        0.0,
+        0.0,
+        DEVICE_MOUSE,
+        0,
+        1050.0,
+    );
+    misarin_bridge_pointer_event(POINTER_UP, 5.0, 5.0, 0.0, 0.0, 0.0, DEVICE_MOUSE, 0, 1060.0);
+    engine.wake();
+    assert_eq!(
+        engine.state().color.primary_argb as u32 & 0x00FF_FFFF,
+        0x0011_2233
+    );
+    assert!(!engine.state().touch_assist.alt_active);
+    assert!(engine.state().brush_options.selection_subtract);
+
     drop(engine);
     let _ = fs::remove_dir_all(dir);
 }

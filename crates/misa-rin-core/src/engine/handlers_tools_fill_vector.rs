@@ -303,6 +303,9 @@ impl MisaRinEngine {
             let shape_changed = core.selection_shape != shape;
             core.selection_shape = shape;
             core.selection_additive = additive;
+            if additive {
+                core.selection_subtract = false;
+            }
             core.selection_pen_size = round_stroke_width_clamped(selection_pen_size, 1.0, 500.0);
             if shape_changed {
                 let doc = core.active_doc_mut();
@@ -322,6 +325,22 @@ impl MisaRinEngine {
     ) -> Result<(), CommandError> {
         self.with_core(false, |core| {
             core.selection_additive = additive;
+            if additive {
+                core.selection_subtract = false;
+            }
+            Ok(())
+        })
+    }
+
+    pub(super) fn cmd_set_selection_subtract(
+        &mut self,
+        subtract: bool,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.selection_subtract = subtract;
+            if subtract {
+                core.selection_additive = false;
+            }
             Ok(())
         })
     }

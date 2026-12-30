@@ -113,6 +113,7 @@ pub trait WorkspaceCommands {
     fn step_brush_preset(&mut self, larger: bool) -> Result<(), CommandError>;
     fn set_shortcut_query(&mut self, query: String) -> Result<(), CommandError>;
     fn set_shortcut(&mut self, id: String, keys: String) -> Result<(), CommandError>;
+    fn reset_shortcut(&mut self, id: String) -> Result<(), CommandError>;
     fn reassign_shortcut(&mut self) -> Result<(), CommandError>;
     fn import_shortcuts(&mut self, path: String) -> Result<(), CommandError>;
     fn export_shortcuts(&mut self, path: String) -> Result<(), CommandError>;
@@ -402,6 +403,9 @@ pub trait WorkspaceCommands {
     /// Toggle additive (multi-select) selection mode without touching other tool parameters.
     #[idempotent]
     fn set_selection_additive(&mut self, additive: bool) -> Result<(), CommandError>;
+    /// Toggle subtractive selection mode for freehand lasso (mutually exclusive with additive).
+    #[idempotent]
+    fn set_selection_subtract(&mut self, subtract: bool) -> Result<(), CommandError>;
     /// Commit an in-progress polygon selection (>= 3 vertices) into the active selection mask.
     fn polygon_selection_commit(&mut self) -> Result<(), CommandError>;
     /// Remove the most recently placed vertex of an in-progress polygon selection.

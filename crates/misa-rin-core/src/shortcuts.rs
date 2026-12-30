@@ -329,6 +329,122 @@ pub(crate) fn lasso_modifier_bit(modifier: &LassoModifier) -> u32 {
     }
 }
 
+pub(crate) fn format_lasso_modifier_label(modifier: &LassoModifier, apple: bool) -> &'static str {
+    match modifier {
+        LassoModifier::Shift => "Shift",
+        LassoModifier::Alt => {
+            if apple {
+                "⌥ Option"
+            } else {
+                "Alt"
+            }
+        }
+        LassoModifier::Ctrl => {
+            if apple {
+                "⌃ Control"
+            } else {
+                "Ctrl"
+            }
+        }
+    }
+}
+
+fn lasso_modifier_search_terms(modifier: &LassoModifier) -> &'static str {
+    match modifier {
+        LassoModifier::Shift => "shift ⇧",
+        LassoModifier::Alt => "alt option opt ⌥",
+        LassoModifier::Ctrl => "ctrl control ⌃",
+    }
+}
+
+pub(crate) fn format_shortcut_display(keys: &str) -> String {
+    format_shortcut_display_for_host(keys, cfg!(target_vendor = "apple"))
+}
+
+pub(crate) fn format_shortcut_display_for_host(keys: &str, apple: bool) -> String {
+    let trimmed = keys.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if trimmed.eq_ignore_ascii_case("alt / option") {
+        return if apple {
+            "⌥ Option".to_string()
+        } else {
+            "Alt".to_string()
+        };
+    }
+    let has_spaced_plus = trimmed.contains(" + ");
+    let raw_parts: Vec<&str> = trimmed.split('+').map(str::trim).collect();
+    let has_pointer_action = raw_parts
+        .iter()
+        .any(|p| p.eq_ignore_ascii_case("drag") || p.eq_ignore_ascii_case("click"));
+    let spaced_gesture = has_spaced_plus || has_pointer_action;
+    let single_part = raw_parts.len() == 1;
+
+    let formatted: Vec<String> = raw_parts
+        .iter()
+        .map(|&part| match part.to_ascii_lowercase().as_str() {
+            "cmd" | "primary" => {
+                if apple {
+                    "⌘".to_string()
+                } else {
+                    "Ctrl".to_string()
+                }
+            }
+            "ctrl" | "control" => {
+                if apple {
+                    if spaced_gesture || single_part {
+                        "⌃ Control".to_string()
+                    } else {
+                        "⌃".to_string()
+                    }
+                } else {
+                    "Ctrl".to_string()
+                }
+            }
+            "alt" | "option" | "alt / option" => {
+                if apple {
+                    if spaced_gesture || single_part {
+                        "⌥ Option".to_string()
+                    } else {
+                        "⌥".to_string()
+                    }
+                } else {
+                    "Alt".to_string()
+                }
+            }
+            "shift" => {
+                if apple {
+                    if spaced_gesture || single_part {
+                        "Shift".to_string()
+                    } else {
+                        "⇧".to_string()
+                    }
+                } else {
+                    "Shift".to_string()
+                }
+            }
+            "space" => "Space".to_string(),
+            "delete" => "Delete".to_string(),
+            "enter" | "return" => "Enter".to_string(),
+            "esc" | "escape" => "Esc".to_string(),
+            "drag" => "drag".to_string(),
+            "click" => "click".to_string(),
+            other if other.len() == 1 && other.is_ascii() => other.to_ascii_uppercase(),
+            _ => part.to_string(),
+        })
+        .collect();
+
+    let sep = if spaced_gesture {
+        " + "
+    } else if apple {
+        ""
+    } else {
+        "+"
+    };
+    formatted.join(sep)
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ShortcutProfile {
@@ -362,12 +478,16 @@ fn profile_store(root: &Path) -> Store {
 
 impl ShortcutProfile {
     pub(crate) fn load(root: &Path) -> Self {
-        profile_store(root)
+        let mut profile: Self = profile_store(root)
             .read("shortcuts.json")
             .ok()
             .flatten()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        if profile.lasso.add == profile.lasso.subtract {
+            profile.lasso = LassoBindings::default();
+        }
+        profile
     }
 
     pub(crate) fn default_keys_for(
@@ -404,13 +524,9 @@ impl ShortcutProfile {
     }
 
     fn entry(&self, command: &Binding, editable: bool, lang: usize) -> ShortcutEntry {
+        let apple = cfg!(target_vendor = "apple");
         let default_keys = self.default_keys_for(command.id, command.keys);
         let keys = self.keys_for(command.id, command.keys);
-        let primary = if cfg!(target_vendor = "apple") {
-            "Cmd"
-        } else {
-            "Ctrl"
-        };
         let gestures: Vec<_> = GESTURES
             .iter()
             .filter(|gesture| gesture.tools.contains(&command.id))
@@ -421,10 +537,8 @@ impl ShortcutProfile {
                     _ => None,
                 };
                 let keys = match modifier {
-                    Some(LassoModifier::Shift) => "Shift".into(),
-                    Some(LassoModifier::Alt) => "Alt / Option".into(),
-                    Some(LassoModifier::Ctrl) => "Ctrl".into(),
-                    None => gesture.keys.replace("Primary", primary),
+                    Some(m) => format_lasso_modifier_label(m, apple).into(),
+                    None => format_shortcut_display_for_host(gesture.keys, apple),
                 };
                 ShortcutGesture {
                     id: gesture.id.into(),
@@ -433,18 +547,20 @@ impl ShortcutProfile {
                 }
             })
             .collect();
+        let lasso_modified = command.id == "tool_lasso" && self.lasso != LassoBindings::default();
         ShortcutEntry {
             id: command.id.into(),
             label: command.labels[lang].into(),
             keys: if editable {
                 keys.into()
             } else {
-                keys.replace("cmd", primary)
+                format_shortcut_display_for_host(keys, apple)
             },
             default_keys: default_keys.into(),
-            modified: editable && keys != default_keys,
+            modified: editable && (keys != default_keys || lasso_modified),
             editable,
             has_gestures: !gestures.is_empty(),
+            gesture_matched: false,
             gestures,
         }
     }
@@ -484,42 +600,73 @@ impl ShortcutProfile {
         let mut results: Vec<(i32, usize, ShortcutEntry)> = Self::listed_commands()
             .enumerate()
             .filter_map(|(idx, (command, editable))| {
-                let entry = self.entry(command, editable, lang);
+                let mut entry = self.entry(command, editable, lang);
+                let canonical_keys_lower = self.keys_for(command.id, command.keys).to_lowercase();
                 let keys_lower = entry.keys.to_lowercase();
-                let default_keys_lower = entry.default_keys.to_lowercase();
                 let local_label = command.labels[lang];
                 let local_lower = local_label.to_lowercase();
                 let all_labels_lower = command.labels.join(" ").to_lowercase();
-                let gesture_labels = GESTURES
+                let mut gesture_terms: Vec<&str> = GESTURES
                     .iter()
                     .filter(|gesture| gesture.tools.contains(&command.id))
-                    .flat_map(|gesture| gesture.labels)
+                    .flat_map(|gesture| {
+                        gesture
+                            .labels
+                            .into_iter()
+                            .chain(std::iter::once(gesture.keys))
+                    })
                     .chain(entry.gestures.iter().map(|gesture| gesture.keys.as_str()))
-                    .collect::<Vec<_>>()
-                    .join(" ")
-                    .to_lowercase();
+                    .collect();
+                if command.id == "tool_lasso" {
+                    gesture_terms.push(lasso_modifier_search_terms(&self.lasso.add));
+                    gesture_terms.push(lasso_modifier_search_terms(&self.lasso.subtract));
+                }
+                let gesture_labels = gesture_terms.join(" ").to_lowercase();
 
                 let mut score = 0i32;
+                let mut gesture_matched = false;
                 for token in tokens {
-                    if local_lower.contains(token.as_str()) {
+                    let t = token.as_str();
+                    let single_ascii = t.len() == 1 && t.is_ascii();
+                    let exact_key = keys_lower == t || canonical_keys_lower == t;
+                    let key_part_hit = canonical_keys_lower.split('+').any(|part| part.trim() == t);
+                    if single_ascii {
+                        let local_word_hit = if t.bytes().all(|b| b.is_ascii_alphanumeric()) {
+                            local_lower
+                                .split(|c: char| !c.is_alphanumeric())
+                                .any(|w| w.starts_with(t))
+                        } else {
+                            local_lower.contains(t)
+                        };
+                        if exact_key {
+                            score += 60;
+                        } else if key_part_hit {
+                            score += 40;
+                        } else if local_word_hit {
+                            score += 36;
+                        } else {
+                            return None;
+                        }
+                    } else if local_lower.contains(t) {
                         score += 36;
-                    } else if all_labels_lower.contains(token.as_str()) {
+                    } else if all_labels_lower.contains(t) {
                         score += 26;
-                    } else if keys_lower == token.as_str() || default_keys_lower == token.as_str() {
+                    } else if exact_key {
                         score += 50;
-                    } else if token.len() >= 2
-                        && (keys_lower.contains(token.as_str())
-                            || default_keys_lower.contains(token.as_str()))
-                    {
+                    } else if keys_lower.contains(t) || canonical_keys_lower.contains(t) {
                         score += 24;
-                    } else if gesture_labels.contains(token.as_str()) {
+                    } else if gesture_labels.contains(t) {
                         score += 20;
+                        gesture_matched = true;
                     } else {
                         return None;
                     }
                 }
 
-                if local_lower == raw_query_lower || keys_lower == raw_query_lower {
+                if local_lower == raw_query_lower
+                    || keys_lower == raw_query_lower
+                    || canonical_keys_lower == raw_query_lower
+                {
                     score += 100;
                 } else if local_lower.starts_with(raw_query_lower) {
                     score += 45;
@@ -527,6 +674,7 @@ impl ShortcutProfile {
                     score += 25;
                 }
 
+                entry.gesture_matched = gesture_matched;
                 Some((score, idx, entry))
             })
             .collect();
@@ -627,6 +775,28 @@ impl CoreState {
         Ok(())
     }
 
+    pub(crate) fn reset_shortcut(&mut self, id: &str) -> Result<(), CommandError> {
+        let command = COMMANDS
+            .iter()
+            .find(|c| c.id == id)
+            .ok_or_else(|| CommandError::new("unknown_shortcut", id))?;
+        self.shortcut_offer = None;
+        let mut profile = self.shortcut_profile.clone();
+        let default_keys = profile.default_keys_for(command.id, command.keys);
+        if let Some((owner, name)) = self.shortcut_owner(&profile, default_keys, id) {
+            self.shortcut_conflict = format!("{default_keys} · {name}");
+            if !owner.is_empty() {
+                self.shortcut_offer = Some((id.to_string(), default_keys.to_string()));
+            }
+            return Ok(());
+        }
+        profile.overrides.remove(id);
+        if id == "tool_lasso" {
+            profile.lasso = LassoBindings::default();
+        }
+        self.save_shortcut_profile(profile)
+    }
+
     pub(crate) fn change_shortcut(
         &mut self,
         id: &str,
@@ -674,6 +844,12 @@ impl CoreState {
         let bytes = crate::file_io::read_bytes(path)?;
         let mut profile: ShortcutProfile = serde_json::from_slice(&bytes)
             .map_err(|e| CommandError::new("shortcut_profile", e.to_string()))?;
+        if profile.lasso.add == profile.lasso.subtract {
+            return Err(CommandError::new(
+                "invalid_shortcut",
+                "lasso add and subtract modifiers must differ",
+            ));
+        }
         for (id, keys) in &mut profile.overrides {
             if !COMMANDS.iter().any(|cmd| cmd.id == id) {
                 return Err(CommandError::new("unknown_shortcut", id.as_str()));
@@ -715,8 +891,11 @@ mod tests {
         let lasso = &entries[0];
         assert_eq!(lasso.id, "tool_lasso");
         assert_eq!(lasso.keys, "l");
-        assert!(lasso.editable && lasso.has_gestures);
-        assert_eq!(lasso.gestures[1].keys, "Alt / Option");
+        assert!(lasso.editable && lasso.has_gestures && lasso.gesture_matched);
+        assert_eq!(
+            lasso.gestures[1].keys,
+            format_lasso_modifier_label(&LassoModifier::Alt, cfg!(target_vendor = "apple"))
+        );
         let undo = profile.entries("en", "undo");
         assert_eq!(undo[0].id, "mb_undo");
         assert!(!undo[0].editable);
@@ -799,5 +978,90 @@ mod tests {
         assert_eq!(mirror.default_keys, "h");
         assert_eq!(mirror.keys, "f");
         assert!(mirror.modified);
+    }
+
+    #[test]
+    fn format_shortcut_display_preserves_spaced_gestures_and_platform_styles() {
+        assert_eq!(
+            format_shortcut_display_for_host("Space + drag", true),
+            "Space + drag"
+        );
+        assert_eq!(
+            format_shortcut_display_for_host("Space + drag", false),
+            "Space + drag"
+        );
+        assert_eq!(format_shortcut_display_for_host("cmd+z", true), "⌘Z");
+        assert_eq!(format_shortcut_display_for_host("cmd+z", false), "Ctrl+Z");
+        assert_eq!(format_shortcut_display_for_host("cmd+shift+z", true), "⌘⇧Z");
+        assert_eq!(
+            format_shortcut_display_for_host("cmd+shift+z", false),
+            "Ctrl+Shift+Z"
+        );
+        assert_eq!(
+            format_shortcut_display_for_host("Primary+Alt+← / →", true),
+            "⌘⌥← / →"
+        );
+        assert_eq!(
+            format_shortcut_display_for_host("Primary+Alt+← / →", false),
+            "Ctrl+Alt+← / →"
+        );
+        assert_eq!(
+            format_shortcut_display_for_host("Primary+drag", true),
+            "⌘ + drag"
+        );
+        assert_eq!(
+            format_shortcut_display_for_host("Primary+drag", false),
+            "Ctrl + drag"
+        );
+        assert_eq!(
+            format_lasso_modifier_label(&LassoModifier::Ctrl, true),
+            "⌃ Control"
+        );
+        assert_eq!(
+            format_lasso_modifier_label(&LassoModifier::Ctrl, false),
+            "Ctrl"
+        );
+    }
+
+    #[test]
+    fn load_falls_back_when_lasso_modifiers_collide() {
+        let dir = std::env::temp_dir().join(format!(
+            "misarin2-shortcut-invalid-lasso-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bad = br#"{"preset":"photoshop","overrides":{},"drag":"primary_alt","lasso":{"add":"shift","subtract":"shift"}}"#;
+        std::fs::write(dir.join("shortcuts.json"), bad).unwrap();
+        let loaded = ShortcutProfile::load(&dir);
+        assert_eq!(loaded.lasso.add, LassoModifier::Shift);
+        assert_eq!(loaded.lasso.subtract, LassoModifier::Alt);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn single_char_search_avoids_gesture_and_english_noise_and_lasso_modified_tracks_bindings() {
+        let mut profile = ShortcutProfile::default();
+        let l_hits = profile.entries("zh-Hans", "l");
+        assert_eq!(l_hits.len(), 1);
+        assert_eq!(l_hits[0].id, "tool_lasso");
+        assert!(!l_hits[0].gesture_matched);
+        assert!(!l_hits[0].modified);
+
+        let b_hits = profile.entries("zh-Hans", "b");
+        assert_eq!(b_hits.len(), 1);
+        assert_eq!(b_hits[0].id, "tool_pen");
+        assert!(!b_hits[0].gesture_matched);
+
+        profile.lasso.subtract = LassoModifier::Ctrl;
+        let lasso = profile
+            .entries("zh-Hans", "")
+            .into_iter()
+            .find(|e| e.id == "tool_lasso")
+            .unwrap();
+        assert!(lasso.modified);
     }
 }

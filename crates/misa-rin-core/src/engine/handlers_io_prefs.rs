@@ -1054,6 +1054,7 @@ impl MisaRinEngine {
     pub(super) fn cmd_cancel_preferences(&mut self) -> Result<(), CommandError> {
         self.with_core(false, |core| {
             core.preferences_search_query.clear();
+            core.shortcut_query.clear();
             core.highlighted_pref_item = PreferenceItemId::None;
             core.highlighted_shortcut_id.clear();
             if let Some(snapshot) = core.preferences_snapshot.clone() {

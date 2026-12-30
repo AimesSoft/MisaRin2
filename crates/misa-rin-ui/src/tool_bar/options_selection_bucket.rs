@@ -267,7 +267,7 @@ pub fn lasso_shortcut_button(app: misarin::Client) -> impl View {
             label: tr! { "zh-Hans" => "套索快捷键", "zh-Hant" => "套索快速鍵", "en" => "Lasso Shortcuts", "ja" => "投げ縄ショートカット", "ko" => "올가미 단축키" },
             height: 26,
             variant: sharp_btn,
-        ) => app.reveal_preference_item("shortcuts.lasso_gestures")
+        ) => app.reveal_preference_item("shortcut:tool_lasso")
     }
 }
 

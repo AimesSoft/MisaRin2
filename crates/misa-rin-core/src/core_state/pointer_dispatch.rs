@@ -414,6 +414,7 @@ impl CoreState {
                 doc.selection_preview = Some(SelectionPreviewOverlay {
                     shape: SelectionPreviewKind::Polygon,
                     additive,
+                    subtract: false,
                     fill: true,
                     start,
                     end: pos,
@@ -533,17 +534,17 @@ impl CoreState {
                                 | CanvasTool::Text
                         ))));
         let color_range_active = self.active_doc().color_range.is_some();
+        let lasso_alt_reserved = self.active_tool == CanvasTool::Lasso
+            && !self.touch_eyedropper_oneshot
+            && (hardware_modifiers & MOD_ALT) != 0
+            && (hardware_modifiers & MOD_SECONDARY) == 0
+            && (crate::shortcuts::lasso_modifier_bit(&self.shortcut_profile.lasso.add) == MOD_ALT
+                || crate::shortcuts::lasso_modifier_bit(&self.shortcut_profile.lasso.subtract)
+                    == MOD_ALT);
         let alt_reserved_by_tool = matches!(
             self.active_tool,
             CanvasTool::VectorPen | CanvasTool::SelectionPen
-        ) || (self.active_tool == CanvasTool::Lasso
-            && (modifiers & MOD_SECONDARY) == 0
-            && ((modifiers & MOD_SHIFT) != 0
-                || crate::shortcuts::lasso_modifier_bit(&self.shortcut_profile.lasso.add)
-                    == MOD_ALT
-                || crate::shortcuts::lasso_modifier_bit(&self.shortcut_profile.lasso.subtract)
-                    == MOD_ALT
-                || self.active_doc().selection_preview.is_some()))
+        ) || lasso_alt_reserved
             || scene3d_camera_mode
             || color_range_active;
         let effective_tool = if matches!(kind, POINTER_MOVE | POINTER_UP | POINTER_CANCEL)
@@ -563,15 +564,17 @@ impl CoreState {
             && matches!(kind, POINTER_MOVE | POINTER_UP | POINTER_CANCEL)
         {
             CanvasTool::SelectionPen
-        } else if self.active_tool == CanvasTool::EncloseFill
-            && matches!(kind, POINTER_MOVE | POINTER_UP | POINTER_CANCEL)
+        } else if matches!(
+            self.active_tool,
+            CanvasTool::Lasso | CanvasTool::EncloseFill
+        ) && matches!(kind, POINTER_MOVE | POINTER_UP | POINTER_CANCEL)
             && self
                 .active_doc()
                 .selection_preview
                 .as_ref()
                 .is_some_and(|p| p.shape == SelectionPreviewKind::Lasso)
         {
-            CanvasTool::EncloseFill
+            self.active_tool.clone()
         } else if (modifiers & MOD_SPACE) != 0 && !vector_pen_dragging {
             CanvasTool::Hand
         } else if (modifiers & MOD_ALT) != 0 && !alt_reserved_by_tool {

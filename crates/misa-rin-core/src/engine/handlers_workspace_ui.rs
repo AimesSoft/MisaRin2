@@ -736,6 +736,7 @@ impl MisaRinEngine {
             if core.active_dialog == DialogKind::Preferences {
                 core.preferences_snapshot = None;
                 core.preferences_search_query.clear();
+                core.shortcut_query.clear();
                 core.highlighted_pref_item = PreferenceItemId::None;
                 core.highlighted_shortcut_id.clear();
                 core.flush_preferences_sync();
@@ -905,6 +906,10 @@ impl MisaRinEngine {
         keys: String,
     ) -> Result<(), CommandError> {
         self.with_core(false, |core| core.change_shortcut(&id, &keys, false))
+    }
+
+    pub(super) fn cmd_reset_shortcut(&mut self, id: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| core.reset_shortcut(&id))
     }
 
     pub(super) fn cmd_reassign_shortcut(&mut self) -> Result<(), CommandError> {

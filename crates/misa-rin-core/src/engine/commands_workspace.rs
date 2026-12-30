@@ -177,6 +177,10 @@ impl misarin::WorkspaceCommands for MisaRinEngine {
         self.cmd_set_shortcut(id, keys)
     }
 
+    fn reset_shortcut(&mut self, id: String) -> Result<(), CommandError> {
+        self.cmd_reset_shortcut(id)
+    }
+
     fn reassign_shortcut(&mut self) -> Result<(), CommandError> {
         self.cmd_reassign_shortcut()
     }
@@ -610,6 +614,10 @@ impl misarin::WorkspaceCommands for MisaRinEngine {
 
     fn set_selection_additive(&mut self, additive: bool) -> Result<(), CommandError> {
         self.cmd_set_selection_additive(additive)
+    }
+
+    fn set_selection_subtract(&mut self, subtract: bool) -> Result<(), CommandError> {
+        self.cmd_set_selection_subtract(subtract)
     }
 
     fn polygon_selection_commit(&mut self) -> Result<(), CommandError> {

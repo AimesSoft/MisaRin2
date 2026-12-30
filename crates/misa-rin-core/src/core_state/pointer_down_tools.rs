@@ -404,6 +404,7 @@ impl CoreState {
                     doc.selection_preview = Some(SelectionPreviewOverlay {
                         shape: SelectionPreviewKind::from(shape),
                         additive,
+                        subtract: false,
                         fill: true,
                         start: pos,
                         end: pos,
@@ -460,16 +461,25 @@ impl CoreState {
                     let add_held = hardware_modifiers
                         & crate::shortcuts::lasso_modifier_bit(&bindings.add)
                         != 0;
-                    subtract = hardware_modifiers
+                    let subtract_held = hardware_modifiers
                         & crate::shortcuts::lasso_modifier_bit(&bindings.subtract)
                         != 0;
-                    // Leave the combined gesture available for intersection.
-                    if (add_held && subtract)
-                        || hardware_modifiers & (MOD_SHIFT | MOD_ALT) == (MOD_SHIFT | MOD_ALT)
-                    {
-                        return true;
+                    // Leave the combined add+subtract gesture available for intersection.
+                    if add_held && subtract_held {
+                        return false;
                     }
-                    additive = !subtract && (self.selection_additive || add_held);
+                    if subtract_held {
+                        subtract = true;
+                    } else if add_held {
+                        additive = true;
+                    } else if self.selection_subtract {
+                        subtract = true;
+                    } else if self.selection_additive {
+                        additive = true;
+                    }
+                    if subtract && self.active_doc().selection_mask.is_none() {
+                        return false;
+                    }
                 }
                 let fill = !painting && self.prefs.lasso_mask_enabled;
                 {
@@ -477,6 +487,7 @@ impl CoreState {
                     doc.selection_preview = Some(SelectionPreviewOverlay {
                         shape: SelectionPreviewKind::Lasso,
                         additive,
+                        subtract,
                         fill,
                         start: pos,
                         end: pos,

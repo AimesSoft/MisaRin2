@@ -708,6 +708,7 @@ private struct CanvasOverlayPayload: Decodable, Sendable {
     struct SelectionPreviewInfo: Decodable, Sendable {
         let shape: String
         let additive: Bool
+        let subtract: Bool?
         let fill: Bool?
         let closed: Bool
         let bounds: [Double]
@@ -4555,6 +4556,7 @@ private final class CanvasSurfaceRenderer {
         }
 
         let shouldFill = sp.fill ?? true
+        let isSubtract = sp.subtract ?? false
         if sp.shape == "lasso" {
             guard rawPts.count >= 2 else {
                 ctx.restoreGState()
@@ -4576,17 +4578,25 @@ private final class CanvasSurfaceRenderer {
                     fillPath.addLine(to: pt)
                 }
                 fillPath.closeSubpath()
-                ctx.setFillColor(red: 138.0 / 255.0, green: 43.0 / 255.0, blue: 226.0 / 255.0, alpha: 85.0 / 255.0)
+                if isSubtract {
+                    ctx.setFillColor(red: 235.0 / 255.0, green: 68.0 / 255.0, blue: 90.0 / 255.0, alpha: 72.0 / 255.0)
+                } else {
+                    ctx.setFillColor(red: 138.0 / 255.0, green: 43.0 / 255.0, blue: 226.0 / 255.0, alpha: 85.0 / 255.0)
+                }
                 ctx.addPath(fillPath)
                 ctx.fillPath(using: .evenOdd)
             }
-            ctx.setLineWidth(1.25)
+            ctx.setLineWidth(isSubtract ? 1.35 : 1.25)
             ctx.setLineDash(phase: 0, lengths: [])
             ctx.setStrokeColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 0.95)
             ctx.addPath(path)
             ctx.strokePath()
 
-            ctx.setStrokeColor(red: 0.05, green: 0.05, blue: 0.08, alpha: 0.95)
+            if isSubtract {
+                ctx.setStrokeColor(red: 235.0 / 255.0, green: 68.0 / 255.0, blue: 90.0 / 255.0, alpha: 0.98)
+            } else {
+                ctx.setStrokeColor(red: 0.05, green: 0.05, blue: 0.08, alpha: 0.95)
+            }
             ctx.setLineDash(phase: marchingPhase, lengths: [6.0, 6.0])
             ctx.addPath(path)
             ctx.strokePath()

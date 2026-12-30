@@ -366,6 +366,7 @@ impl CoreState {
             doc.selection_preview = Some(SelectionPreviewOverlay {
                 shape: SelectionPreviewKind::Polygon,
                 additive,
+                subtract: false,
                 fill: true,
                 start: pts[0],
                 end: pos,
@@ -944,6 +945,7 @@ impl CoreState {
                 doc.selection_preview = Some(SelectionPreviewOverlay {
                     shape: SelectionPreviewKind::from(shape),
                     additive: session.selection_additive_drag,
+                    subtract: false,
                     fill: true,
                     start: session.drag_origin,
                     end,
@@ -988,6 +990,7 @@ impl CoreState {
                     doc.selection_preview = Some(SelectionPreviewOverlay {
                         shape: SelectionPreviewKind::Lasso,
                         additive: session.selection_additive_drag,
+                        subtract: session.selection_subtract_drag,
                         fill,
                         start: Point2::new(p0.x.min(pos.x), p0.y.min(pos.y)),
                         end: Point2::new(p0.x.max(pos.x), p0.y.max(pos.y)),

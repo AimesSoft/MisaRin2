@@ -92,6 +92,7 @@ impl From<SelectionShape> for SelectionPreviewKind {
 pub struct SelectionPreviewOverlay {
     pub shape: SelectionPreviewKind,
     pub additive: bool,
+    pub subtract: bool,
     pub fill: bool,
     pub start: Point2,
     pub end: Point2,

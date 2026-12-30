@@ -2134,6 +2134,7 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
         const viewPts = canvasPts.map((pt) => canvasToView(pt[0], pt[1]));
         const closed = sp.closed !== false;
         const fill = sp.fill !== false;
+        const subtract = sp.subtract === true;
         if (fill && viewPts.length >= 3) {
           c.beginPath();
           c.moveTo(viewPts[0][0], viewPts[0][1]);
@@ -2141,7 +2142,7 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
             c.lineTo(viewPts[i][0], viewPts[i][1]);
           }
           c.closePath();
-          c.fillStyle = "rgba(138, 43, 226, 0.333333)";
+          c.fillStyle = subtract ? "rgba(235, 68, 90, 0.282353)" : "rgba(138, 43, 226, 0.333333)";
           c.fill();
         }
         c.beginPath();
@@ -2151,13 +2152,15 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
         }
         if (closed) c.closePath();
         const isLasso = sp.shape === "lasso" || !fill;
-        c.lineWidth = isLasso ? 1.25 : 1.4;
+        c.lineWidth = subtract ? 1.35 : (isLasso ? 1.25 : 1.4);
         c.setLineDash([]);
-        c.strokeStyle = isLasso ? "rgba(255, 255, 255, 0.95)" : "rgba(255, 255, 255, 0.92)";
+        c.strokeStyle = isLasso || subtract ? "rgba(255, 255, 255, 0.95)" : "rgba(255, 255, 255, 0.92)";
         c.stroke();
-        c.setLineDash(isLasso ? [6, 6] : [5, 5]);
+        c.setLineDash(isLasso || subtract ? [6, 6] : [5, 5]);
         c.lineDashOffset = -state.marchingPhase;
-        c.strokeStyle = isLasso ? "rgba(13, 13, 20, 0.95)" : "rgba(138, 43, 226, 0.98)";
+        c.strokeStyle = subtract
+          ? "rgba(235, 68, 90, 0.98)"
+          : (isLasso ? "rgba(13, 13, 20, 0.95)" : "rgba(138, 43, 226, 0.98)");
         c.stroke();
         c.setLineDash([]);
         c.lineDashOffset = 0;

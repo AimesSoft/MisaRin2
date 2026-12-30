@@ -727,6 +727,7 @@ public:
         bool active = false;
         QString shape;
         bool additive = true;
+        bool subtract = false;
         bool fill = true;
         bool closed = false;
         double bounds[4] = {0.0, 0.0, 0.0, 0.0};
@@ -3981,6 +3982,7 @@ private:
             m_selectionPreview.active = true;
             m_selectionPreview.shape = sp.value(QLatin1String("shape")).toString(QStringLiteral("rectangle"));
             m_selectionPreview.additive = sp.value(QLatin1String("additive")).toBool(true);
+            m_selectionPreview.subtract = sp.value(QLatin1String("subtract")).toBool(false);
             m_selectionPreview.fill = sp.value(QLatin1String("fill")).toBool(true);
             m_selectionPreview.closed = sp.value(QLatin1String("closed")).toBool(false);
             if (auto bv = sp.value(QLatin1String("bounds")); bv.isArray()) {
@@ -4364,7 +4366,7 @@ private:
                     fillPoly.reserve(static_cast<qsizetype>(pts.size()));
                     for (auto const& pt : pts) fillPoly.append(CanvasToView(pt.x, pt.y, vw, vh));
                     p->setPen(Qt::NoPen);
-                    p->setBrush(QColor(138, 43, 226, 85));
+                    p->setBrush(m_selectionPreview.subtract ? QColor(235, 68, 90, 72) : QColor(138, 43, 226, 85));
                     p->drawPolygon(fillPoly);
                 }
                 if (pts.size() >= 2) {
@@ -4376,12 +4378,16 @@ private:
                     if (m_selectionPreview.closed) linePath.closeSubpath();
                     double wrapped = std::fmod(m_marchingPhase, 10.0);
                     if (wrapped < 0.0) wrapped += 10.0;
+                    double const strokeW = m_selectionPreview.subtract ? 1.35 : 1.25;
                     p->setBrush(Qt::NoBrush);
-                    p->setPen(QPen(QColor(255, 255, 255, 245), 1.25));
+                    p->setPen(QPen(QColor(255, 255, 255, 245), strokeW));
                     p->drawPath(linePath);
-                    QPen antPen(QColor(16, 16, 20, 245), 1.25);
-                    antPen.setDashPattern({5.0 / 1.25, 5.0 / 1.25});
-                    antPen.setDashOffset(wrapped / 1.25);
+                    QPen antPen(
+                        m_selectionPreview.subtract ? QColor(235, 68, 90, 250) : QColor(16, 16, 20, 245),
+                        strokeW
+                    );
+                    antPen.setDashPattern({5.0 / strokeW, 5.0 / strokeW});
+                    antPen.setDashOffset(wrapped / strokeW);
                     p->setPen(antPen);
                     p->drawPath(linePath);
                 }

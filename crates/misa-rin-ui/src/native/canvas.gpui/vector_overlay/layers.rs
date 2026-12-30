@@ -229,15 +229,22 @@ pub(super) fn paint_overlay_layers(
                 .map(|&(px, py)| st.canvas_to_view(px, py, vw, vh))
                 .collect();
             if sp.fill && view_pts.len() >= 3 {
-                fill_polygon(
-                    window,
-                    origin,
-                    &view_pts,
-                    rgba(138.0 / 255.0, 43.0 / 255.0, 226.0 / 255.0, 85.0 / 255.0),
-                );
+                let fill_col = if sp.subtract {
+                    rgba(235.0 / 255.0, 68.0 / 255.0, 90.0 / 255.0, 72.0 / 255.0)
+                } else {
+                    rgba(138.0 / 255.0, 43.0 / 255.0, 226.0 / 255.0, 85.0 / 255.0)
+                };
+                fill_polygon(window, origin, &view_pts, fill_col);
             }
             let is_lasso = sp.shape == "lasso" || !sp.fill;
-            let (stroke_w, dash_len, base_col, dash_col) = if is_lasso {
+            let (stroke_w, dash_len, base_col, dash_col) = if sp.subtract {
+                (
+                    1.35,
+                    6.0,
+                    rgba(1.0, 1.0, 1.0, 0.95),
+                    rgba(235.0 / 255.0, 68.0 / 255.0, 90.0 / 255.0, 0.98),
+                )
+            } else if is_lasso {
                 (
                     1.25,
                     6.0,

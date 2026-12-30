@@ -228,7 +228,6 @@ pub fn preferences_search_results(
                         app: app,
                         entries: app.preferences.search_shortcut_entries,
                         compact: compact,
-                        searching: true,
                     )
                 }
             }

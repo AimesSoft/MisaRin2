@@ -626,11 +626,14 @@ impl CoreState {
                     0.0
                 };
                 // Brief clicks tolerate viewport jitter. A deliberate small loop
-                // can still select even when zoomed out.
-                let span = span_x.max(span_y) * self.active_doc().view_zoom;
+                // can still select even when zoomed out, while sub-pixel stationary
+                // clicks at >= 100% zoom still deselect cleanly instead of creating a 1x1 mask.
+                let view_zoom = self.active_doc().view_zoom;
+                let span = span_x.max(span_y) * view_zoom;
                 let elapsed = timestamp_ms - session.last_timestamp_ms;
                 let short_click = (0.0..=250.0).contains(&elapsed) && span < 4.0;
-                if pts.len() < 3 || short_click {
+                let subpixel_click = view_zoom >= 1.0 && span_x < 1.0 && span_y < 1.0;
+                if pts.len() < 3 || short_click || subpixel_click {
                     if !additive && !subtract && self.active_doc().selection_mask.is_some() {
                         let doc = self.active_doc_mut();
                         doc.push_selection_undo(doc.selection_mask.clone(), history_limit);
@@ -666,6 +669,13 @@ impl CoreState {
                     let coords: Vec<[f64; 2]> = pts.iter().map(|p| [p.x, p.y]).collect();
                     let points_json =
                         serde_json::to_string(&coords).unwrap_or_else(|_| "[]".to_string());
+                    let mode_label = if subtract {
+                        "减选"
+                    } else if additive {
+                        "加选"
+                    } else {
+                        "替换"
+                    };
                     self.actions.record_command(
                         "misarin.canvas_select_polygon",
                         json!({
@@ -680,7 +690,7 @@ impl CoreState {
                             "套索选区"
                         },
                         format!("{} 个采样点", pts.len()),
-                        vec![format!("采样点: {}, 累加: {additive}", pts.len())],
+                        vec![format!("采样点: {}, 模式: {mode_label}", pts.len())],
                         false,
                     );
                 }

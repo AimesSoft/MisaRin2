@@ -239,6 +239,7 @@ pub struct ShortcutEntry {
     pub modified: bool,
     pub editable: bool,
     pub has_gestures: bool,
+    pub gesture_matched: bool,
     pub gestures: Vec<ShortcutGesture>,
 }
 
@@ -282,7 +283,7 @@ pub enum LassoModifier {
     Shift,
     #[label(tr! { "zh-Hans" => "Alt / Option", "zh-Hant" => "Alt / Option", "en" => "Alt / Option", "ja" => "Alt / Option", "ko" => "Alt / Option" })]
     Alt,
-    #[label(tr! { "zh-Hans" => "Ctrl", "zh-Hant" => "Ctrl", "en" => "Ctrl", "ja" => "Ctrl", "ko" => "Ctrl" })]
+    #[label(tr! { "zh-Hans" => "Ctrl / Control", "zh-Hant" => "Ctrl / Control", "en" => "Ctrl / Control", "ja" => "Ctrl / Control", "ko" => "Ctrl / Control" })]
     Ctrl,
 }
 
@@ -335,6 +336,12 @@ pub struct PreferencesState {
     pub brush_drag: BrushDragBinding,
     pub lasso_add_modifier: LassoModifier,
     pub lasso_subtract_modifier: LassoModifier,
+    #[content]
+    pub lasso_shift_label: String,
+    #[content]
+    pub lasso_alt_label: String,
+    #[content]
+    pub lasso_ctrl_label: String,
     #[content]
     pub brush_drag_primary_label: String,
     #[content]

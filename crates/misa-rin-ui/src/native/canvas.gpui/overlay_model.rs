@@ -329,6 +329,7 @@ pub(super) struct SelectionPreviewData {
     pub(super) shape: String,
     #[allow(dead_code)]
     pub(super) additive: bool,
+    pub(super) subtract: bool,
     pub(super) fill: bool,
     pub(super) closed: bool,
     pub(super) bounds: [f64; 4],
@@ -520,6 +521,10 @@ impl OverlayData {
                     .get("additive")
                     .and_then(JsonVal::as_bool)
                     .unwrap_or(false);
+                let subtract = sp
+                    .get("subtract")
+                    .and_then(JsonVal::as_bool)
+                    .unwrap_or(false);
                 let fill = sp.get("fill").and_then(JsonVal::as_bool).unwrap_or(true);
                 let closed = sp.get("closed").and_then(JsonVal::as_bool).unwrap_or(true);
                 let bounds = sp
@@ -535,6 +540,7 @@ impl OverlayData {
                 SelectionPreviewData {
                     shape,
                     additive,
+                    subtract,
                     fill,
                     closed,
                     bounds,

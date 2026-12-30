@@ -55,7 +55,7 @@ public:
         m_slots[1].x = kFlowW + kGap;
         m_slots[1].w = kPressureW;
 
-        m_tooltip = CreateBernTooltip(this);
+        m_tooltip = bern::qt::B::CreateBernTooltip(this);
 
         m_animTimer = new QTimer(this);
         m_animTimer->setInterval(16);
@@ -252,15 +252,15 @@ private:
         if (!m_tooltip) return;
         if (m_hoverIdx >= 0 && m_hoverIdx < 2 && m_pressedIdx < 0) {
             auto const& slot = m_slots[m_hoverIdx];
-            ShowBernTooltip(m_tooltip, this, slot.label, slot.hint, QString());
+            bern::qt::B::ShowBernTooltip(m_tooltip, this, slot.label, slot.hint, QString());
         } else {
-            HideBernTooltip(m_tooltip);
+            bern::qt::B::HideBernTooltip(m_tooltip);
         }
     }
 
     void HideTooltip() {
         if (m_tooltip) {
-            HideBernTooltip(m_tooltip);
+            bern::qt::B::HideBernTooltip(m_tooltip);
         }
     }
 

@@ -29,7 +29,7 @@ public:
         setImplicitWidth(kWidth);
         setImplicitHeight(kHeight);
 
-        m_tooltip = CreateBernTooltip(this);
+        m_tooltip = bern::qt::B::CreateBernTooltip(this);
 
         m_animTimer = new QTimer(this);
         m_animTimer->setInterval(16);
@@ -199,15 +199,15 @@ private:
     void SyncTooltip() {
         if (!m_tooltip) return;
         if (m_hovered && !m_pressedDown) {
-            ShowBernTooltip(m_tooltip, this, m_label, m_hint, QString());
+            bern::qt::B::ShowBernTooltip(m_tooltip, this, m_label, m_hint, QString());
         } else {
-            HideBernTooltip(m_tooltip);
+            bern::qt::B::HideBernTooltip(m_tooltip);
         }
     }
 
     void HideTooltip() {
         if (m_tooltip) {
-            HideBernTooltip(m_tooltip);
+            bern::qt::B::HideBernTooltip(m_tooltip);
         }
     }
 

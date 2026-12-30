@@ -23,7 +23,7 @@ public:
         setAcceptHoverEvents(true);
         setCursor(Qt::PointingHandCursor);
 
-        m_tooltip = CreateBernTooltip(this);
+        m_tooltip = bern::qt::B::CreateBernTooltip(this);
     }
 
     void UpdateTooltip(QString const& title, QString const& detail) {
@@ -34,7 +34,7 @@ public:
 protected:
     void hoverEnterEvent(QHoverEvent* event) override {
         if (m_tooltip && !m_dragging && (!m_tooltipTitle.isEmpty() || !m_tooltipDetail.isEmpty())) {
-            ShowBernTooltip(m_tooltip, this, m_tooltipTitle, m_tooltipDetail, QString());
+            bern::qt::B::ShowBernTooltip(m_tooltip, this, m_tooltipTitle, m_tooltipDetail, QString());
         }
         if (event) {
             event->ignore();
@@ -43,7 +43,7 @@ protected:
 
     void hoverLeaveEvent(QHoverEvent* event) override {
         if (m_tooltip) {
-            HideBernTooltip(m_tooltip);
+            bern::qt::B::HideBernTooltip(m_tooltip);
         }
         if (event) {
             event->ignore();
@@ -57,7 +57,7 @@ protected:
         }
         if (event->button() == Qt::RightButton) {
             if (m_tooltip) {
-                HideBernTooltip(m_tooltip);
+                bern::qt::B::HideBernTooltip(m_tooltip);
             }
             event->ignore();
             return;
@@ -67,7 +67,7 @@ protected:
             return;
         }
         if (m_tooltip) {
-            HideBernTooltip(m_tooltip);
+            bern::qt::B::HideBernTooltip(m_tooltip);
         }
         Qt::KeyboardModifiers mods = event->modifiers();
         bool shift = mods.testFlag(Qt::ShiftModifier);

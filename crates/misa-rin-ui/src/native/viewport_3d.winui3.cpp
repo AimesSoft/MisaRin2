@@ -608,7 +608,8 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
         double y = static_cast<double>(pos.Y);
         uint32_t pid = e.Pointer().PointerId();
 
-        if (e.Pointer().PointerDeviceType() == winrt::Windows::Devices::Input::PointerDeviceType::Touch) {
+        auto const ptrDeviceType = e.Pointer().PointerDeviceType();
+        if (ptrDeviceType == decltype(ptrDeviceType)::Touch) {
             state->UpsertTouch(pid, x, y);
             state->root.CapturePointer(e.Pointer());
             if (state->activeTouches.size() >= 2) {
@@ -705,7 +706,8 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
 
     state->root.PointerMoved([state](auto const&, xaml::Input::PointerRoutedEventArgs const& e) {
         uint32_t pid = e.Pointer().PointerId();
-        if (e.Pointer().PointerDeviceType() == winrt::Windows::Devices::Input::PointerDeviceType::Touch
+        auto const ptrDeviceType = e.Pointer().PointerDeviceType();
+        if (ptrDeviceType == decltype(ptrDeviceType)::Touch
             && state->multiTouchActive) {
             auto pos = e.GetCurrentPoint(state->root).Position();
             state->UpsertTouch(pid, static_cast<double>(pos.X), static_cast<double>(pos.Y));
@@ -835,7 +837,8 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
 
     state->root.PointerReleased([state](auto const&, xaml::Input::PointerRoutedEventArgs const& e) {
         uint32_t pid = e.Pointer().PointerId();
-        if (e.Pointer().PointerDeviceType() == winrt::Windows::Devices::Input::PointerDeviceType::Touch) {
+        auto const ptrDeviceType = e.Pointer().PointerDeviceType();
+        if (ptrDeviceType == decltype(ptrDeviceType)::Touch) {
             state->RemoveTouch(pid);
             if (state->multiTouchActive) {
                 if (state->activeTouches.size() < 2) {

@@ -16,7 +16,6 @@ use super::{
 };
 
 impl crate::core_state::CoreState {
-
     pub fn scene3d_set_gizmo_mode(&mut self, mode: &str) {
         self.scene3d_gizmo_mode = gizmo_mode_from_str(mode);
         self.scene3d_gizmo_drag = None;
@@ -733,8 +732,6 @@ impl crate::core_state::CoreState {
         Ok((line_id, tone_id))
     }
 }
-
-
 
 /// 将 3D 世界坐标点按 `Scene3dCamera` 严格匹配光栅化相机矩阵投影到画布像素坐标 `[x, y]`。
 pub fn project_scene3d_world_point(

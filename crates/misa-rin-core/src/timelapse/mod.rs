@@ -41,14 +41,14 @@ use misa_rin_protocol::misarin::{
 };
 
 #[allow(unused_imports)]
-use crate::document::LiveDocument;
-#[allow(unused_imports)]
 use self::capture::{advance_reference, format_byte_size};
 #[cfg(not(target_family = "wasm"))]
 use self::export::ExportJobShared;
 use self::export::estimated_motion_secs;
 use self::hud::{HudTextCache, TimelapseRenderConfig};
 use self::preview::{PreviewSessionCache, format_mm_ss, format_speed_label};
+#[allow(unused_imports)]
+use crate::document::LiveDocument;
 
 pub use self::capture::{make_simple_action_event, make_tool_action_event};
 pub use self::export::{TimelapseExportPoll, TimelapseExportTarget, select_output_frame_schedule};

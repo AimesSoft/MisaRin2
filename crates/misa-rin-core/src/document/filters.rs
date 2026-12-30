@@ -30,7 +30,6 @@ pub struct LiveFilterBackup {
 }
 
 impl LiveDocument {
-
     /// Initialize a live-filter session and lossless backup WITHOUT running the filter synchronously.
     /// Callers driving an async preview worker (`CoreState::begin_filter_async`) schedule the first
     /// preview frame immediately off-thread; synchronous callers can use `begin_filter`.
@@ -332,7 +331,6 @@ impl LiveDocument {
         self.sync_dirty_from_revision();
         true
     }
-
 }
 
 // =============================================================================

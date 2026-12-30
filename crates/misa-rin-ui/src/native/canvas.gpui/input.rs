@@ -35,7 +35,12 @@ pub(super) fn wrap_angle_rad(mut rad: f64) -> f64 {
     rad
 }
 
-pub(super) fn hover_pos_in_paint_area(x: f64, y: f64, width: f64, height: f64) -> Option<(f64, f64)> {
+pub(super) fn hover_pos_in_paint_area(
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+) -> Option<(f64, f64)> {
     if x >= RULER_SIZE && y >= RULER_SIZE && x < width && y < height {
         Some((x, y))
     } else {
@@ -552,4 +557,3 @@ pub(super) fn handle_text_key_down(
     // Swallow bare single-key presses while editing text so global tool shortcuts don't fire
     !mods.control && !mods.platform && !alt
 }
-

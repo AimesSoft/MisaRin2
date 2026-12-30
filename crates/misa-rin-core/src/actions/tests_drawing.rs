@@ -589,9 +589,7 @@ fn canvas_drawing_recording_and_replay_covers_all_tools_and_guards() {
         let red_pixels = layer
             .pixels
             .iter()
-            .filter(|&&px| {
-                (px >> 24) > 128 && ((px >> 16) & 0xff) > 200 && ((px >> 8) & 0xff) < 80
-            })
+            .filter(|&&px| (px >> 24) > 128 && ((px >> 16) & 0xff) > 200 && ((px >> 8) & 0xff) < 80)
             .count();
         assert!(
             red_pixels > 100,
@@ -1050,11 +1048,8 @@ fn large_ai_drawing_action_uses_tile_undo_and_slim_protocol_state() {
         // After an actions mutation, fingerprint changes and state3 rebuilds cleanly.
         g.actions.status_message = "fresh".to_string();
         let mut state2_mut = state2;
-        let state3 = g.build_protocol_state_reusing(
-            Some(&mut state2_mut),
-            &mut fonts_rev,
-            &mut actions_fp,
-        );
+        let state3 =
+            g.build_protocol_state_reusing(Some(&mut state2_mut), &mut fonts_rev, &mut actions_fp);
         assert_eq!(state3.actions.status_message, "fresh");
     }
 

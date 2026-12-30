@@ -34,25 +34,23 @@ use crate::plugin_detail::PluginDetailLoader;
 use crate::plugin_store::{PluginStoreClient, canonical_plugin_locale};
 
 pub use cli_policy::build_plugin_cli_policy;
+pub(crate) use manifest::{ANIME_HEAD_MODEL, ANIME_HEAD_PLUGIN_ID, supports_scene3d_model};
 pub use manifest::{
     PluginManifest, PluginMenuManifest, PluginModelManifest, PluginScene3dModelOption,
     normalize_plugin_asset_rel, normalize_target_menu,
 };
-pub(crate) use manifest::{ANIME_HEAD_MODEL, ANIME_HEAD_PLUGIN_ID, supports_scene3d_model};
 pub use packages::{
     count_brushes_in_bundle_zip, extract_first_kpp_from_bundle_zip,
     render_procedural_palette_icon_rgba, sanitize_brush_pack_id,
 };
-pub(crate) use packages::{
-    extract_palette_import_from_files, is_reserved_non_palette_json_name,
-};
+pub(crate) use packages::{extract_palette_import_from_files, is_reserved_non_palette_json_name};
 
 use install::load_persisted_state;
-use manifest::default_schema_version;
 #[cfg(not(target_family = "wasm"))]
 use loader::collect_dir_files_recursive;
 #[cfg(target_family = "wasm")]
 use loader::load_plugin_and_files_from_zip_bytes;
+use manifest::default_schema_version;
 use packages::extract_brush_import_from_files;
 
 #[cfg(target_family = "wasm")]
@@ -173,7 +171,6 @@ pub fn is_valid_plugin_id(id: &str) -> bool {
         && !trimmed.starts_with('.')
         && !trimmed.contains("..")
 }
-
 
 pub fn default_plugin_modal_state() -> PluginModalState {
     PluginModalState {
@@ -421,7 +418,6 @@ impl PluginManager {
             .map(ToString::to_string)
     }
 
-
     pub fn bundled_plugins_dir(&self) -> &Path {
         &self.bundled_dir
     }
@@ -639,6 +635,4 @@ impl PluginManager {
             (!pending.palette_files.is_empty()).then_some(pending)
         }
     }
-
-
 }

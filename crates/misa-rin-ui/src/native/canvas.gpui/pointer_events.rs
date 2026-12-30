@@ -93,8 +93,7 @@ pub(super) fn register_canvas_pointer_listeners(
                 st.request_canvas_redraw(window, cx);
                 return;
             }
-            if !alt_held && event.button == MouseButton::Left && st.active_tool_is("rotate")
-            {
+            if !alt_held && event.button == MouseButton::Left && st.active_tool_is("rotate") {
                 st.active_button = Some(event.button);
                 st.view_rotating = true;
                 st.clear_pending_rotate();
@@ -210,8 +209,8 @@ pub(super) fn register_canvas_pointer_listeners(
                     } else if was_drawing {
                         st.flush_pending_mouse_moves();
                         st.last_mouse_stroke_view_pos = None;
-                        let (cx_pos, cy_pos) = last_contact
-                            .unwrap_or_else(|| st.view_to_canvas(lx, ly, vw, vh));
+                        let (cx_pos, cy_pos) =
+                            last_contact.unwrap_or_else(|| st.view_to_canvas(lx, ly, vw, vh));
                         let ts = st.now_ms();
                         let mut mods = st.current_modifiers();
                         if active_btn == MouseButton::Right {
@@ -604,8 +603,7 @@ pub(super) fn register_canvas_pointer_listeners(
                     let step = (1.0 + event.delta as f64).clamp(0.5, 2.0);
                     if (step - 1.0).abs() > 1e-5 {
                         let (lx, ly) = local_pos(bounds, event.position);
-                        let (center_x, center_y) =
-                            CanvasState::viewport_paint_center(vw, vh);
+                        let (center_x, center_y) = CanvasState::viewport_paint_center(vw, vh);
                         if native_bridge::dispatch_gesture_at(
                             GESTURE_PINCH_PAN_ROTATE,
                             step,
@@ -625,5 +623,4 @@ pub(super) fn register_canvas_pointer_listeners(
             }
         });
     }
-
 }

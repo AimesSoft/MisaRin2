@@ -3,7 +3,6 @@
 use super::*;
 
 impl CoreState {
-
     // =========================================================================
     // Anime Pose & Lighting 3D Reference Plugin Host Methods
     // =========================================================================
@@ -723,5 +722,4 @@ impl CoreState {
         self.anime_pose_state.bake_status = format!("已导出 PNG ({bw}×{bh})");
         Ok(())
     }
-
 }

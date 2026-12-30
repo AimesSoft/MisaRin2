@@ -1,4 +1,4 @@
-use super::{no_shortcut, Availability, CommandCatalogEntry, PaletteCategory};
+use super::{Availability, CommandCatalogEntry, PaletteCategory, no_shortcut};
 
 pub(super) const CATALOG_WORKSPACE: &[CommandCatalogEntry] = &[
     // =========================================================================

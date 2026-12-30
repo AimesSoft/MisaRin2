@@ -3,7 +3,6 @@
 use super::*;
 
 impl CoreState {
-
     // -------------------------------------------------------------------------
     // Unified Property Drag Transactions & Cross-Layer Undo/Redo Coordinator
     // -------------------------------------------------------------------------
@@ -368,8 +367,6 @@ impl CoreState {
         ok
     }
 
-
-
     // -------------------------------------------------------------------------
     // Async Latest-Wins Live Filter Preview Pipeline
     // -------------------------------------------------------------------------
@@ -528,5 +525,4 @@ impl CoreState {
         }
         cancelled
     }
-
 }

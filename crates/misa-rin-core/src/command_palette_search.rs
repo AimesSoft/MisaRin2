@@ -88,7 +88,6 @@ fn no_shortcut(_: &ShortcutKeys) -> &str {
     ""
 }
 
-
 fn locale_index(locale: &str) -> usize {
     let tag = locale.trim().to_ascii_lowercase();
     if tag.starts_with("zh-hant")

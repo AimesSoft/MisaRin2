@@ -303,10 +303,7 @@ impl ActiveStrokeSession {
     /// These tools consume live contacts and render their own tips. They
     /// never use the pen preset to predict the virtual pressure window.
     pub(crate) fn uses_direct_input(&self) -> bool {
-        self.marker.is_some()
-            || self.liquify.is_some()
-            || self.spray_active
-            || self.scatter_active
+        self.marker.is_some() || self.liquify.is_some() || self.spray_active || self.scatter_active
     }
 
     /// Hollow rendering restores and repaints the whole stroke. Between two

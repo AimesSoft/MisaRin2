@@ -66,9 +66,8 @@ use misa_rin_formats::{
         SCATTER_MIN_ASPECT_RATIO, SCATTER_MIN_DENSITY, SCATTER_MIN_PARTICLE_SIZE,
         SPRAY_SCREENTONE_MAX_SPACING, SPRAY_SCREENTONE_MIN_SPACING, ScatterTexturePreference,
         ShapeOriginPreference, SprayMode as PrefSprayMode, SprayTexturePreference,
-        ThemeMode as PrefThemeMode,
-        TouchActionBarMode as PrefTouchActionBarMode, WorkspaceLayoutPreference, round_ratio,
-        round_stroke_width, round_stroke_width_clamped,
+        ThemeMode as PrefThemeMode, TouchActionBarMode as PrefTouchActionBarMode,
+        WorkspaceLayoutPreference, round_ratio, round_stroke_width, round_stroke_width_clamped,
     },
     project_store::ProjectStore,
     rin::{CanvasTextData as RinTextData, generate_layer_id, generate_project_id},
@@ -87,11 +86,10 @@ use misa_rin_protocol::misarin::{
     PluginModalFieldKind, PluginModalFieldState, PluginModalState, PreferenceItemId,
     PreferencesState, PreferencesTab, ProjectRecordInfo, ReferenceCardInfo, RenderDiag,
     ResampleMode, ScatterTexture, SelectionPenMode, SelectionShape, ShapeOrigin, ShapeVariant,
-    SprayMode, SprayTexture, State,
-    StrokeSliderRange, StylusTelemetry, SwallowColorLineMode, SymmetryMode, SymmetryState,
-    TextAlign, TextLayerGuardState, TextOrientation, TextToolState, ToolSettings,
-    TouchActionBarMode, TouchAssistState, TouchModifierKind, VectorPenMode, ViewTransformState,
-    WorkspaceLayout, WorkspacePanelsState, WorkspaceTabSummary,
+    SprayMode, SprayTexture, State, StrokeSliderRange, StylusTelemetry, SwallowColorLineMode,
+    SymmetryMode, SymmetryState, TextAlign, TextLayerGuardState, TextOrientation, TextToolState,
+    ToolSettings, TouchActionBarMode, TouchAssistState, TouchModifierKind, VectorPenMode,
+    ViewTransformState, WorkspaceLayout, WorkspacePanelsState, WorkspaceTabSummary,
 };
 use serde_json::{Value, json};
 
@@ -114,11 +112,11 @@ use crate::{
         PressureSource, SelectionPreviewKind, SelectionPreviewOverlay, ShapePreviewOverlay,
         blend_from_rin, blend_to_rin, compute_layer_filter_preview, default_spray_settings,
         expand_brush_dabs_with_symmetry, expand_scatter_particles_with_symmetry,
-        expand_spray_particles_with_symmetry,
-        expand_stamp_points_with_symmetry, filter_is_identity, perspective_guide_eq,
-        render_fallback_thumbnail_from_raw, sample_argb_raw_nearest, sample_rgba_raw_nearest,
-        sanitize_perspective_guide, symmetry_guide_lines, symmetry_transform_points,
-        text_align_from_rin, text_align_to_rin, text_orientation_from_rin, text_orientation_to_rin,
+        expand_spray_particles_with_symmetry, expand_stamp_points_with_symmetry,
+        filter_is_identity, perspective_guide_eq, render_fallback_thumbnail_from_raw,
+        sample_argb_raw_nearest, sample_rgba_raw_nearest, sanitize_perspective_guide,
+        symmetry_guide_lines, symmetry_transform_points, text_align_from_rin, text_align_to_rin,
+        text_orientation_from_rin, text_orientation_to_rin,
     },
     file_io,
     handref_host::{
@@ -168,7 +166,6 @@ pub(crate) fn close_floating_card_window(card_id: &str) {
     }
 }
 
-
 mod brush_resize;
 mod handref;
 mod streamline;
@@ -211,6 +208,9 @@ mod tests_misc;
 #[cfg(test)]
 mod tests_touch_commit;
 
+#[cfg(target_family = "wasm")]
+use assets_palettes::WASM_BRUSH_LIBRARY_STORAGE_KEY;
+pub(crate) use assets_palettes::merge_platform_system_fonts;
 pub use assets_palettes::{
     build_palette_swatch, create_palette_card, create_palette_card_from_data,
     create_palette_card_with_entries, create_palette_card_with_entries_and_pack,
@@ -218,20 +218,15 @@ pub use assets_palettes::{
     pick_default_text_font, project_lists_metadata_equal, rebuild_palette_card_swatches,
     scan_project_lists,
 };
-pub(crate) use assets_palettes::merge_platform_system_fonts;
-use assets_palettes::{
-    load_palette_library_cards, merge_system_fonts, palette_card_pack_sub_key,
-};
-#[cfg(target_family = "wasm")]
-use assets_palettes::WASM_BRUSH_LIBRARY_STORAGE_KEY;
+use assets_palettes::{load_palette_library_cards, merge_system_fonts, palette_card_pack_sub_key};
 
+use brush_sync::encode_base64_standard;
+#[cfg(not(target_family = "wasm"))]
+pub use brush_sync::env_external_brush_resources;
 pub use brush_sync::{
     brush_preset_from_info, brush_preset_to_info, brush_shape_from_proto, brush_shape_to_proto,
     collect_external_brush_resources_for_path,
 };
-#[cfg(not(target_family = "wasm"))]
-pub use brush_sync::env_external_brush_resources;
-use brush_sync::encode_base64_standard;
 #[cfg(not(target_family = "wasm"))]
 use brush_sync::{collect_companion_brush_resources, collect_upload_dir_files};
 
@@ -240,17 +235,18 @@ pub use host_bedrock_cube::{
     parse_floating_card_actions_json, parse_plugin_modal_fields_json,
 };
 
+#[cfg(test)]
+use new_canvas_helpers::compute_new_canvas_thumb_size;
 pub use new_canvas_helpers::{
-    VIEW_ZOOM_SLIDER_MAX, VIEW_ZOOM_SLIDER_MIN, _keep_argb_helper, format_stroke_size_label,
+    _keep_argb_helper, VIEW_ZOOM_SLIDER_MAX, VIEW_ZOOM_SLIDER_MIN, format_stroke_size_label,
     int_to_linear_pos, linear_pos_to_int, log_pos_to_size, log_pos_to_zoom, pct_to_ratio,
     ratio_to_pct, size_to_log_pos, step_ratio_by_delta, zoom_to_log_pos,
 };
 pub(crate) use new_canvas_helpers::{
     build_new_canvas_presets, compute_new_canvas_preview_metrics, match_new_canvas_preset_id,
 };
-#[cfg(test)]
-use new_canvas_helpers::compute_new_canvas_thumb_size;
 
+pub(crate) use pref_bridge::liquify_mode_to_pref;
 pub use pref_bridge::{
     argb_to_hex, bucket_density_to_pos, bucket_pos_to_density, bucket_texture_action_tag,
     bucket_texture_from_action_tag, bucket_texture_from_pref, bucket_texture_kind_from_pref,
@@ -267,7 +263,6 @@ pub use pref_bridge::{
     spray_texture_to_pref, swallow_mode_from_pref, swallow_mode_to_pref, theme_from_pref,
     theme_to_pref, touch_action_bar_mode_from_pref, touch_action_bar_mode_to_pref,
 };
-pub(crate) use pref_bridge::liquify_mode_to_pref;
 use pref_bridge::{
     liquify_mode_from_pref, render_active_scatter_texture_preview,
     render_active_spray_texture_preview, render_bucket_texture_preview,
@@ -288,6 +283,7 @@ use stroke_smoother::{
     make_brush_dab_for_session, pchip_radius_slope, sample_brush_dabs_along_chord,
 };
 
+pub(crate) use types::PreferencesSnapshot;
 pub use types::{
     BedrockCardScene, ClipboardPixels, DEVICE_MOUSE, DEVICE_STYLUS, DEVICE_STYLUS_ERASER,
     DEVICE_TOUCH, GESTURE_PENCIL_DOUBLE_TAP, GESTURE_PENCIL_SQUEEZE, GESTURE_PINCH_PAN_ROTATE,
@@ -301,7 +297,6 @@ pub use types::{
     PendingOpacityTransaction, PendingPerspectiveTransaction, PendingTextDraftTransaction,
     ResolvedBrushTip, TextLayerGuardRuntime, altitude_azimuth_to_tilt, tilt_to_altitude_azimuth,
 };
-pub(crate) use types::PreferencesSnapshot;
 use types::{device_type_name, monotonic_now_ms, pointer_kind_name};
 
 pub(crate) use worker_3d_filters::{AnimePoseAsyncWorker, Cube3dAsyncWorker, FilterAsyncWorker};
@@ -312,26 +307,24 @@ pub(crate) use worker_bedrock::BedrockAsyncWorker;
 #[cfg(not(target_family = "wasm"))]
 use worker_bedrock::{BedrockRenderJob, BedrockRenderTarget};
 
-pub use worker_bedrock_bake::apply_atmosphere_to_bake_state;
-pub(crate) use worker_bedrock_bake::{
-    BedrockBakeAsyncWorker, preview_target_samples_for_quality,
-};
-#[cfg(not(target_family = "wasm"))]
-pub(crate) use worker_bedrock_bake::gpu_preview_target_samples_for_quality;
 #[cfg(target_family = "wasm")]
 pub(crate) use worker_bedrock_bake::WasmProgressiveBakeSession;
+pub use worker_bedrock_bake::apply_atmosphere_to_bake_state;
+#[cfg(not(target_family = "wasm"))]
+pub(crate) use worker_bedrock_bake::gpu_preview_target_samples_for_quality;
+pub(crate) use worker_bedrock_bake::{BedrockBakeAsyncWorker, preview_target_samples_for_quality};
 #[cfg(not(target_family = "wasm"))]
 use worker_bedrock_bake::{BedrockBakeJobKind, BedrockBakeRenderJob};
 
-pub use worker_prefs_thumbs::{
-    enqueue_preferences_save, flush_preferences_for_path, migrate_legacy_wasm_stylus_curve,
-};
 pub(crate) use worker_prefs_thumbs::ThumbDebouncer;
 use worker_prefs_thumbs::downsample_rgba_max_side;
 #[cfg(target_family = "wasm")]
 use worker_prefs_thumbs::{
     WASM_APPEARANCE_TUNING_STORAGE_KEY, WASM_PREFERENCES_STORAGE_KEY,
     WASM_STYLUS_CURVE_MIGRATION_KEY,
+};
+pub use worker_prefs_thumbs::{
+    enqueue_preferences_save, flush_preferences_for_path, migrate_legacy_wasm_stylus_curve,
 };
 
 /// Complete mutable core engine state shared between `MisaRinEngine` and `native_bridge`.

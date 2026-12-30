@@ -597,7 +597,6 @@ pub extern "C" fn misarin_pixel_image_copy_rgba(
     1
 }
 
-
 // =============================================================================
 // WebGPU `"MRCL"` Cloth Packet Store (Web Compute -> Host Mesh Readback)
 // =============================================================================
@@ -660,4 +659,3 @@ pub fn dispatch_viewport3d_submit_cloth_positions(
     let mut guard = core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
     guard.host3d_viewport_submit_cloth_positions(viewport_id, positions_xyz)
 }
-

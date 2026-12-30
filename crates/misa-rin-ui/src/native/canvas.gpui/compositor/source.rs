@@ -671,4 +671,3 @@ pub(super) fn mip_view_for<'a>(
         MipView::new(&mip.bgra_premul, mip.width, mip.height, cw, ch)
     }
 }
-

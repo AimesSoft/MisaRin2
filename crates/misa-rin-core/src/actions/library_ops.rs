@@ -14,9 +14,9 @@ use misa_rin_protocol::misarin::{
     BatchProcessState,
 };
 
-use super::codec::{label_color_from_protocol, label_color_to_protocol, playback_mode_to_protocol};
 #[cfg(target_family = "wasm")]
 use super::WASM_ACTIONS_STORAGE_KEY;
+use super::codec::{label_color_from_protocol, label_color_to_protocol, playback_mode_to_protocol};
 use super::{ActionsRuntime, PlaybackPhase, default_modal_prefill, next_action_uid};
 
 impl ActionsRuntime {
@@ -910,5 +910,4 @@ impl ActionsRuntime {
         self.save();
         Ok(())
     }
-
 }

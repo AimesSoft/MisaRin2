@@ -862,8 +862,7 @@ pub fn execute_action_command(
 
         // --- Track B Canvas Tools (delegated to `exec_canvas_tools`) ---
         t if t.starts_with("misarin.canvas_") || t == "misarin.create_or_update_text_layer" => {
-            if let Some(outcome) =
-                execute_canvas_tool_command(core, t, params, layer_target, limit)
+            if let Some(outcome) = execute_canvas_tool_command(core, t, params, layer_target, limit)
             {
                 outcome
             } else {
@@ -1118,4 +1117,3 @@ fn apply_inline_noise(
     core.schedule_thumbnail_refresh();
     Ok(())
 }
-

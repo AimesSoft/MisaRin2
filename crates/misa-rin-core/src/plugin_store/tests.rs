@@ -13,8 +13,7 @@ static TEST_ORIGIN_LOCK: Mutex<()> = Mutex::new(());
 fn mirror_candidates_prioritize_cn_jp_and_sticky_origin() {
     let _guard = TEST_ORIGIN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     set_preferred_origin(None);
-    let official =
-        "https://raw.githubusercontent.com/AimesSoft/misarin2_plugin/main/plugins.json";
+    let official = "https://raw.githubusercontent.com/AimesSoft/misarin2_plugin/main/plugins.json";
     let cands = mirror_candidates(official);
     assert_eq!(cands.len(), 7);
     assert_eq!(cands[0], format!("{CN_MIRROR_ORIGIN}plugins.json"));
@@ -47,8 +46,7 @@ fn mirror_candidates_prioritize_cn_jp_and_sticky_origin() {
     let custom = "https://example.com/plugins.json";
     assert_eq!(mirror_candidates(custom), vec![custom.to_string()]);
 
-    let traversal =
-        "https://raw.githubusercontent.com/AimesSoft/misarin2_plugin/main/../secret";
+    let traversal = "https://raw.githubusercontent.com/AimesSoft/misarin2_plugin/main/../secret";
     assert!(!is_mirror_eligible(traversal));
     assert_eq!(mirror_candidates(traversal), vec![traversal.to_string()]);
 }

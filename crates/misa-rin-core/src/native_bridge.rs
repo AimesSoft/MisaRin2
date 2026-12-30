@@ -69,6 +69,8 @@ static DARK_CANVAS_BG_RGB: AtomicU32 = AtomicU32::new(0x0028_2828);
 static DARK_RULER_BG_RGB: AtomicU32 = AtomicU32::new(0x0032_3232);
 static BRIDGE_EPOCH: OnceLock<MonotonicInstant> = OnceLock::new();
 static GESTURE_UI_SYNC_NEEDED: AtomicBool = AtomicBool::new(false);
+#[cfg(target_os = "android")]
+mod android_jni;
 mod dispatch;
 mod ffi_canvas;
 mod frame_stats;
@@ -78,8 +80,6 @@ mod overlay_text;
 mod process_stats;
 mod selection_geometry;
 mod viewport3d;
-#[cfg(target_os = "android")]
-mod android_jni;
 #[cfg(target_family = "wasm")]
 pub mod wasm_bridge;
 
@@ -764,7 +764,6 @@ fn active_core() -> Option<Arc<Mutex<CoreState>>> {
         .clone()
 }
 
-
 // =============================================================================
 // Android JNI Exports (`canvas.compose.kt` -> `libbern_app.so`)
 // =============================================================================
@@ -783,7 +782,6 @@ pub(crate) fn premultiply_android_canvas(rgba: &mut [u8]) {
         }
     }
 }
-
 
 #[cfg(test)]
 mod perf_bridge_tests {

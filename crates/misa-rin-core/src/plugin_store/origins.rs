@@ -2,7 +2,9 @@ use std::collections::{BTreeMap, HashMap};
 #[cfg(not(target_family = "wasm"))]
 use std::path::{Path, PathBuf};
 
-use aimes_plugin_mirror_client::{self as mirror, BootstrapIconEntry, StoreOrigin, TrustedFileHashes};
+use aimes_plugin_mirror_client::{
+    self as mirror, BootstrapIconEntry, StoreOrigin, TrustedFileHashes,
+};
 
 use super::models::StoreListing;
 #[cfg(not(target_family = "wasm"))]
@@ -127,7 +129,6 @@ pub fn verify_index_response_security(
     let prefixes = allowed_http_prefixes();
     mirror::verify_index_response_security(url, None, body, signature_header, pubkey_hex, &prefixes)
 }
-
 
 pub fn format_size_label(bytes: u64) -> String {
     if bytes == 0 {
@@ -494,7 +495,11 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     mirror::sha256_hex(bytes)
 }
 
-pub(super) fn infer_icon_rel_name(listing: Option<&StoreListing>, path: &str, mime: &str) -> String {
+pub(super) fn infer_icon_rel_name(
+    listing: Option<&StoreListing>,
+    path: &str,
+    mime: &str,
+) -> String {
     if let Some(fname) = path
         .trim()
         .rsplit('/')
@@ -569,4 +574,3 @@ pub(super) fn sanitize_cache_filename(raw: &str) -> String {
 // ---------------------------------------------------------------------------
 // Native (desktop / mobile) HTTP client, disk cache, and bootstrap runner
 // ---------------------------------------------------------------------------
-

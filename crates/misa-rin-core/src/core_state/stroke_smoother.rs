@@ -156,7 +156,13 @@ pub(super) fn pchip_radius_slope(r0: f32, r1: f32, r2: f32, h0: f32, h1: f32) ->
 /// Clamp Hermite endpoint slopes to satisfy the Fritsch-Carlson strict monotonicity guarantee
 /// (zero overshoot, zero negative dip, C1 smooth shoulder transitions).
 #[inline]
-pub(super) fn clamp_monotone_hermite_slopes(r0: f32, r1: f32, h: f32, mut m0: f32, mut m1: f32) -> (f32, f32) {
+pub(super) fn clamp_monotone_hermite_slopes(
+    r0: f32,
+    r1: f32,
+    h: f32,
+    mut m0: f32,
+    mut m1: f32,
+) -> (f32, f32) {
     if h <= 1.0e-4 {
         return (0.0, 0.0);
     }
@@ -241,7 +247,12 @@ pub(super) fn cubic_bezier_length_approx(p0: Point2, p1: Point2, p2: Point2, p3:
     length
 }
 
-pub(super) fn line_intersection_unbounded(a1: Point2, a2: Point2, b1: Point2, b2: Point2) -> Option<Point2> {
+pub(super) fn line_intersection_unbounded(
+    a1: Point2,
+    a2: Point2,
+    b1: Point2,
+    b2: Point2,
+) -> Option<Point2> {
     let r = Point2::new(a2.x - a1.x, a2.y - a1.y);
     let s = Point2::new(b2.x - b1.x, b2.y - b1.y);
     let denom = r.x * s.y - r.y * s.x;
@@ -253,7 +264,12 @@ pub(super) fn line_intersection_unbounded(a1: Point2, a2: Point2, b1: Point2, b2
     Some(Point2::new(a1.x + t * r.x, a1.y + t * r.y))
 }
 
-pub(super) fn line_intersection_bounded(a1: Point2, a2: Point2, b1: Point2, b2: Point2) -> Option<Point2> {
+pub(super) fn line_intersection_bounded(
+    a1: Point2,
+    a2: Point2,
+    b1: Point2,
+    b2: Point2,
+) -> Option<Point2> {
     let r = Point2::new(a2.x - a1.x, a2.y - a1.y);
     let s = Point2::new(b2.x - b1.x, b2.y - b1.y);
     let denom = r.x * s.y - r.y * s.x;

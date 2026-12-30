@@ -68,7 +68,6 @@ impl SelectionCache {
     }
 }
 
-
 /// Shape kind for `SelectionPreviewOverlay`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SelectionPreviewKind {
@@ -112,7 +111,6 @@ pub(crate) struct CopiedSelection {
 }
 
 impl LiveDocument {
-
     /// Execute magic wand selection using `misa_rin_engine::api::bucket_fill::magic_wand_mask`.
     pub fn apply_magic_wand(
         &mut self,

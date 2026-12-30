@@ -166,7 +166,6 @@ impl CubeMaterialsBundle {
     }
 }
 
-
 impl Cube3dHost {
     pub fn export_workspace_json_string(state: &Cube3dTextState) -> Result<String, String> {
         let objects: Vec<Value> = state
@@ -327,7 +326,6 @@ impl Cube3dHost {
     }
 }
 
-
 pub fn default_cube_object(id: &str, content: &str, font_id: &str) -> CubeTextObjectState {
     let default_mats = CubeMaterialsBundle::default_preset();
     CubeTextObjectState {
@@ -383,7 +381,6 @@ pub fn get_face_slot(obj: &CubeTextObjectState, face: &CubeMaterialFace) -> Cube
         CubeMaterialFace::Outline => obj.outline.clone(),
     }
 }
-
 
 fn slot_to_json_value(s: &CubeMaterialSlotJson) -> Value {
     json!({
@@ -488,7 +485,6 @@ pub(super) fn parse_material_json_text(text: &str) -> Result<CubeMaterialsBundle
     })
 }
 
-
 pub(super) fn slot_to_engine(slot: &CubeMaterialSlotState) -> CubeTextMaterialOption {
     let (repeat_x, repeat_y, offset_x, offset_y) = if slot.mode == CubeMaterialMode::Texture {
         let rx = if slot.repeat.is_finite() && slot.repeat.abs() > 1e-6 {
@@ -569,7 +565,6 @@ fn overlay_from_str(s: &str) -> CubeOverlayKind {
     }
 }
 
-
 pub fn parse_color_rgb(raw: &str) -> Option<[u8; 3]> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -642,4 +637,3 @@ pub fn parse_color_rgb(raw: &str) -> Option<[u8; 3]> {
         _ => None,
     }
 }
-

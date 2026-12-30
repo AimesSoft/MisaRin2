@@ -3,7 +3,6 @@
 use super::*;
 
 impl CoreState {
-
     pub(super) fn resolve_active_brush_tip(&mut self) -> Option<ResolvedBrushTip> {
         let sel = self.brush_library.selected_id();
         let shape_id_owned = {
@@ -489,7 +488,6 @@ impl CoreState {
     pub fn drain_and_import_pending_plugin_brushes(&mut self) -> usize {
         self.sync_brush_pack_plugins()
     }
-
 }
 
 pub(super) fn encode_base64_standard(input: &[u8]) -> String {
@@ -517,7 +515,10 @@ pub(super) fn encode_base64_standard(input: &[u8]) -> String {
 }
 
 #[cfg(not(target_family = "wasm"))]
-pub(super) fn scan_external_brush_dir_resources(dir: &Path, resources: &mut PresetExternalResources) {
+pub(super) fn scan_external_brush_dir_resources(
+    dir: &Path,
+    resources: &mut PresetExternalResources,
+) {
     let brushes_dir = dir.join("brushes");
     if let Ok(entries) = std::fs::read_dir(&brushes_dir) {
         for entry in entries.flatten() {
@@ -563,7 +564,10 @@ pub(super) fn scan_external_brush_dir_resources(dir: &Path, resources: &mut Pres
 }
 
 #[cfg(not(target_family = "wasm"))]
-pub(super) fn scan_external_bundle_resources(bundle_path: &Path, resources: &mut PresetExternalResources) {
+pub(super) fn scan_external_bundle_resources(
+    bundle_path: &Path,
+    resources: &mut PresetExternalResources,
+) {
     use std::io::Read;
     let Ok(bytes) = std::fs::read(bundle_path) else {
         return;

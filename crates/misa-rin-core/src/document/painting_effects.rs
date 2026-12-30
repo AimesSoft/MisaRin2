@@ -536,7 +536,8 @@ impl LiveDocument {
             )
         } else {
             let pixels = self.layers[idx].pixels_mut_raw();
-            let mut flat = misa_rin_engine::cpu_brush::FlatBrushWashStore::from_pixels(pixels, w, h);
+            let mut flat =
+                misa_rin_engine::cpu_brush::FlatBrushWashStore::from_pixels(pixels, w, h);
             misa_rin_engine::api::spray_scatter::cpu_brush_draw_spray_halftone_ex(
                 pixels, w, h, &points, color_argb, params, erase, sel, alpha_lock, &mut flat,
             )

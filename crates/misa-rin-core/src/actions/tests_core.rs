@@ -815,4 +815,3 @@ fn fast_recorded_strokes_keep_the_live_stabilizer_timing() {
     drop(engine);
     let _ = std::fs::remove_dir_all(dir);
 }
-

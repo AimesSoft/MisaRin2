@@ -3,7 +3,6 @@
 use super::*;
 
 impl CoreState {
-
     pub(super) fn map_pressure(&self, raw: f64) -> f64 {
         apply_stylus_pressure_curve(raw, 0.0, 1.0, self.prefs.stylus_pressure_curve).unwrap_or(raw)
     }
@@ -34,7 +33,11 @@ impl CoreState {
     }
 
     #[inline]
-    pub(super) fn smudge_params_for_pressure(base_r: f64, base_strength: f64, pressure: f64) -> (f64, f64) {
+    pub(super) fn smudge_params_for_pressure(
+        base_r: f64,
+        base_strength: f64,
+        pressure: f64,
+    ) -> (f64, f64) {
         let p = pressure.clamp(0.0, 1.0);
         let r = (base_r * (0.30 + 0.70 * p)).max(2.0);
         let strength = (base_strength * (0.04 + 0.96 * p.powf(1.6))).clamp(0.0, 1.0);
@@ -473,14 +476,11 @@ impl CoreState {
                         .active_doc_mut()
                         .perspective
                         .snap_stroke_point(pos, Some(session.anchor_point));
-                    let should_push = session
-                        .intersect_eraser_points
-                        .last()
-                        .is_none_or(|last| {
-                            let dx = target.x as f32 - last.x;
-                            let dy = target.y as f32 - last.y;
-                            dx * dx + dy * dy >= 0.25
-                        });
+                    let should_push = session.intersect_eraser_points.last().is_none_or(|last| {
+                        let dx = target.x as f32 - last.x;
+                        let dy = target.y as f32 - last.y;
+                        dx * dx + dy * dy >= 0.25
+                    });
                     if should_push {
                         session.intersect_eraser_points.push(
                             misa_rin_engine::api::intersect_eraser::IntersectErasePoint {
@@ -923,10 +923,7 @@ impl CoreState {
                     false
                 }
             }
-            CanvasTool::Spray
-            | CanvasTool::Scatter
-            | CanvasTool::Smudge
-            | CanvasTool::Liquify => {
+            CanvasTool::Spray | CanvasTool::Scatter | CanvasTool::Smudge | CanvasTool::Liquify => {
                 self.move_direct_tool(&mut session, pos, pressure, timestamp_ms)
             }
             CanvasTool::Selection => {
@@ -1258,5 +1255,4 @@ impl CoreState {
         self.active_doc_mut().active_stroke = Some(session);
         changed
     }
-
 }

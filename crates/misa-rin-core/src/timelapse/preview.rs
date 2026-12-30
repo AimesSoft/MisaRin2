@@ -247,7 +247,6 @@ impl PreviewSessionCache {
     }
 }
 
-
 impl TimelapseRuntime {
     fn ensure_preview_cache(&mut self, doc_id: &str) -> bool {
         let needs_load = match self.preview_cache.as_ref() {
@@ -423,7 +422,6 @@ impl TimelapseRuntime {
         let frame_rendered = self.refresh_preview_frame(doc_id, text_engine);
         progress_changed || frame_rendered
     }
-
 }
 
 pub(super) fn format_mm_ss(total_secs: u32) -> String {
@@ -484,4 +482,3 @@ fn apply_predecoded_meta_for_frame(
         }
     }
 }
-

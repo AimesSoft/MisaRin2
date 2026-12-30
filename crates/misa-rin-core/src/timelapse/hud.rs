@@ -349,24 +349,24 @@ pub fn compose_timelapse_output_frame(
     }
 
     // 1. 绘制极简图层列表 HUD（返回其占用区域供操作提示 HUD 自动避让）
-    let layer_hud_rect =
-        if config.layer_hud_position != TimelapseLayerHudPosition::Off && !hud_state.layers.is_empty()
-        {
-            draw_layer_hud(
-                &mut out,
-                out_w,
-                out_h,
-                sidecar_active,
-                sidecar_w,
-                scale_unit,
-                config,
-                hud_state,
-                text_engine,
-                text_cache,
-            )
-        } else {
-            None
-        };
+    let layer_hud_rect = if config.layer_hud_position != TimelapseLayerHudPosition::Off
+        && !hud_state.layers.is_empty()
+    {
+        draw_layer_hud(
+            &mut out,
+            out_w,
+            out_h,
+            sidecar_active,
+            sidecar_w,
+            scale_unit,
+            config,
+            hud_state,
+            text_engine,
+            text_cache,
+        )
+    } else {
+        None
+    };
 
     // 2. 绘制角落操作提示 HUD（自动按真实字宽贴合胶囊并避让图层 HUD 区域）
     if config.action_hud_position != TimelapseActionHudPosition::Off
@@ -550,12 +550,25 @@ fn draw_layer_hud(
         locale,
         &header_title,
         header_font,
-        [184, 190, 204, (238.0 * alpha_scale).clamp(110.0, 245.0) as u8],
+        [
+            184,
+            190,
+            204,
+            (238.0 * alpha_scale).clamp(110.0, 245.0) as u8,
+        ],
         true,
         (panel_w - pad * 2).max(16),
     ) {
         let ty = panel_y + pad + (header_box_h - bmp.ink_h) / 2;
-        blit_hud_text(out, out_w, out_h, &bmp, panel_x + pad, ty, panel_x + panel_w - pad);
+        blit_hud_text(
+            out,
+            out_w,
+            out_h,
+            &bmp,
+            panel_x + pad,
+            ty,
+            panel_x + panel_w - pad,
+        );
     }
 
     let mut y = panel_y + pad + header_h;
@@ -742,9 +755,19 @@ fn draw_layer_hud(
             let badge_pad_y = (3.0 * su).round().max(2.0) as i32;
             let max_badge_w = (right_edge - text_x - min_name_w - badge_gap).max(28);
             let badge_col = if layer.visible {
-                [242, 245, 252, (245.0 * alpha_scale).clamp(150.0, 250.0) as u8]
+                [
+                    242,
+                    245,
+                    252,
+                    (245.0 * alpha_scale).clamp(150.0, 250.0) as u8,
+                ]
             } else {
-                [198, 204, 216, (220.0 * alpha_scale).clamp(135.0, 230.0) as u8]
+                [
+                    198,
+                    204,
+                    216,
+                    (220.0 * alpha_scale).clamp(135.0, 230.0) as u8,
+                ]
             };
             if let Some(badge_bmp) = text_cache.rasterize_fitting(
                 text_engine,
@@ -765,7 +788,12 @@ fn draw_layer_hud(
                     layer.change_kind,
                     TimelapseLayerChangeKind::BlendMode | TimelapseLayerChangeKind::Opacity
                 ) {
-                    [78, 142, 246, (205.0 * alpha_scale).clamp(120.0, 225.0) as u8]
+                    [
+                        78,
+                        142,
+                        246,
+                        (205.0 * alpha_scale).clamp(120.0, 225.0) as u8,
+                    ]
                 } else {
                     [255, 255, 255, (32.0 * alpha_scale).clamp(18.0, 44.0) as u8]
                 };
@@ -792,9 +820,19 @@ fn draw_layer_hud(
 
         // 图层名称（真实墨水包围盒垂直居中 + 超长自动 `…` 截断）
         let name_col = if layer.visible {
-            [244, 246, 250, (250.0 * alpha_scale).clamp(160.0, 255.0) as u8]
+            [
+                244,
+                246,
+                250,
+                (250.0 * alpha_scale).clamp(160.0, 255.0) as u8,
+            ]
         } else {
-            [184, 190, 202, (220.0 * alpha_scale).clamp(135.0, 230.0) as u8]
+            [
+                184,
+                190,
+                202,
+                (220.0 * alpha_scale).clamp(135.0, 230.0) as u8,
+            ]
         };
         if let Some(name_bmp) = text_cache.rasterize_fitting(
             text_engine,
@@ -868,9 +906,7 @@ fn draw_action_hud(
     let mut base_right = (avail_x + avail_w) as i32 - margin;
 
     // 当图层 HUD 与操作提示 HUD 在悬浮模式下占据同一侧且垂直区域重叠时，自动水平让出图层 HUD 宽度
-    if !sidecar_active
-        && let Some((lx, ly, lw, lh)) = layer_hud_rect
-    {
+    if !sidecar_active && let Some((lx, ly, lw, lh)) = layer_hud_rect {
         let est_stack_h = (count as i32) * min_pill_h + (count.saturating_sub(1) as i32) * pill_gap;
         let stack_y0 = if is_bottom {
             out_h as i32 - margin - est_stack_h
@@ -1177,4 +1213,3 @@ fn short_blend_label(mode: &str) -> &'static str {
         _ => "",
     }
 }
-

@@ -389,4 +389,3 @@ fn paint_canvas_cursor(
         }
     }
 }
-

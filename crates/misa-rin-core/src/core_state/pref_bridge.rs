@@ -309,9 +309,7 @@ pub fn pos_to_scatter_angle(pos: f64) -> i16 {
     } else {
         50.0
     };
-    (-180.0 + (p * 0.01) * 360.0)
-        .round()
-        .clamp(-180.0, 180.0) as i16
+    (-180.0 + (p * 0.01) * 360.0).round().clamp(-180.0, 180.0) as i16
 }
 
 pub fn round_spray_screentone_spacing(spacing: f64) -> f64 {
@@ -337,7 +335,9 @@ pub(super) fn render_spray_texture_preview(
     mem_images::put_rgba(slot, &rgba, W as u32, H as u32)
 }
 
-pub(super) fn render_active_spray_texture_preview(prefs: &AppPreferences) -> bern::media::MediaSource {
+pub(super) fn render_active_spray_texture_preview(
+    prefs: &AppPreferences,
+) -> bern::media::MediaSource {
     let kind = match prefs.spray_texture {
         SprayTexturePreference::Solid => SprayTextureKind::Solid,
         SprayTexturePreference::Screentone => SprayTextureKind::Screentone,
@@ -371,7 +371,9 @@ pub(super) fn render_scatter_texture_preview(
     mem_images::put_rgba(slot, &rgba, W as u32, H as u32)
 }
 
-pub(super) fn render_active_scatter_texture_preview(prefs: &AppPreferences) -> bern::media::MediaSource {
+pub(super) fn render_active_scatter_texture_preview(
+    prefs: &AppPreferences,
+) -> bern::media::MediaSource {
     let kind = scatter_texture_kind_from_pref(prefs.scatter_texture);
     let aspect = (f32::from(prefs.scatter_aspect_ratio) * 0.01).clamp(0.2, 1.0);
     render_scatter_texture_preview(

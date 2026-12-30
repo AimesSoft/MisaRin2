@@ -1,8 +1,8 @@
+use super::CanvasState;
 use super::chrome::{
     CanvasWidgets, RULER_SIZE, controller_event_button, hover_pos_in_paint_area,
     normalize_gdk_rotation_deg, wrap_angle_rad,
 };
-use super::CanvasState;
 use bern_gtk::glib;
 use bern_gtk::gtk::{self, gdk, prelude::*};
 use misa_rin_core::core_state::{
@@ -587,5 +587,4 @@ pub(super) fn attach_stylus_controller(
         });
     }
     root.add_controller(stylus);
-
 }

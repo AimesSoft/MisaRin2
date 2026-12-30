@@ -1,12 +1,12 @@
+use super::CanvasState;
 use super::chrome::{
     CanvasWidgets, hover_pos_in_paint_area, report_gtk_render_backend, wrap_angle_rad,
 };
-use super::CanvasState;
-use bern_gtk::{gio, glib};
 use bern_gtk::gtk::{self, gdk, prelude::*};
+use bern_gtk::{gio, glib};
 use misa_rin_core::core_state::{
-    DEVICE_MOUSE, GESTURE_PINCH_PAN_ROTATE, MOD_ALT, MOD_CTRL, MOD_META, MOD_SHIFT,
-    POINTER_CANCEL, POINTER_HOVER, POINTER_UP,
+    DEVICE_MOUSE, GESTURE_PINCH_PAN_ROTATE, MOD_ALT, MOD_CTRL, MOD_META, MOD_SHIFT, POINTER_CANCEL,
+    POINTER_HOVER, POINTER_UP,
 };
 use misa_rin_core::native_bridge;
 use misa_rin_core::text_editor::{
@@ -964,5 +964,4 @@ pub(super) fn attach_hover_scroll_and_keyboard(
             }
         });
     }
-
 }

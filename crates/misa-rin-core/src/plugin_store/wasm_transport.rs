@@ -11,7 +11,9 @@ use super::origins::{
     decode_bootstrap_icons_map, infer_icon_rel_name, normalize_origin, record_preferred_origin,
     resolve_plugin_asset_url, verify_index_response_security,
 };
-use super::{MAX_BOOTSTRAP_BYTES, MAX_ICON_BYTES, MAX_INDEX_BYTES, StoreIconPayload, StoreJobEvent};
+use super::{
+    MAX_BOOTSTRAP_BYTES, MAX_ICON_BYTES, MAX_INDEX_BYTES, StoreIconPayload, StoreJobEvent,
+};
 
 #[cfg(target_family = "wasm")]
 #[allow(clippy::too_many_arguments)]
@@ -335,5 +337,3 @@ pub(super) fn wasm_fetch_origins_chain(
         },
     );
 }
-
-/// Validate downloaded package bytes against magic header expectations and optional SHA-256.

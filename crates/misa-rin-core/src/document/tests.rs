@@ -105,8 +105,7 @@ fn top_normal_layer_matches_generic_cached_composition_in_both_formats() {
         }
         doc.mark_dirty_rect(x0 as i32, y0 as i32, x1 as i32, y1 as i32);
         doc.ensure_composite_cache_rgba();
-        let layer =
-            LiveDocument::build_prepared_layer(&None, &None, w, h, &doc.layers[1], None);
+        let layer = LiveDocument::build_prepared_layer(&None, &None, w, h, &doc.layers[1], None);
         // The cached path preserves RGB hidden under a transparent base.
         for (i, &background) in doc.tier_cache.below_argb.iter().enumerate() {
             let (argb, _) = composite_single_layer(
@@ -712,8 +711,7 @@ fn nearest_thumbnails_preserve_exact_hard_edge_colors_without_bilinear_blending(
     assert_eq!((nav_rw, nav_rh), (64, 64));
     assert_eq!(&nav_raw[0..4], &COL_A_RGBA);
     let (layer_rw, layer_rh, layer_raw) =
-        mem_images::read_raw_rgba(&doc.layers[0].thumbnail_url.url)
-            .expect("layer raw RGBA cached");
+        mem_images::read_raw_rgba(&doc.layers[0].thumbnail_url.url).expect("layer raw RGBA cached");
     assert_eq!((layer_rw, layer_rh), (64, 64));
     assert_eq!(&layer_raw[0..4], &COL_A_RGBA);
     // Transparent layer keeps alpha=0 in raw RGBA (no baked checkerboard).
@@ -810,8 +808,7 @@ fn downscale_thumbnails_preserve_1px_fine_lines_and_keep_small_pixel_art_exact()
         assert_eq!(&nav_trans[off_d..off_d + 3], &[255, 0, 0]);
     }
 
-    let (tlw, tlh, layer_trans) =
-        sample_argb_raw_nearest(&trans_argb, w, h, LAYER_THUMB_MAX_SIDE);
+    let (tlw, tlh, layer_trans) = sample_argb_raw_nearest(&trans_argb, w, h, LAYER_THUMB_MAX_SIDE);
     assert_eq!((tlw, tlh), (128, 128));
     let mapped_layer_y = horiz_y / 16;
     for x in 0..tlw as usize {
@@ -868,12 +865,10 @@ fn downscale_thumbnails_preserve_1px_fine_lines_and_keep_small_pixel_art_exact()
                 ((a as u32) << 24) | ((r as u32) << 16) | ((g as u32) << 8) | (b as u32);
         }
     }
-    let (srw, srh, s_rgba_out) =
-        sample_rgba_raw_nearest(&small_rgba, 16, 16, NAV_THUMB_MAX_SIDE);
+    let (srw, srh, s_rgba_out) = sample_rgba_raw_nearest(&small_rgba, 16, 16, NAV_THUMB_MAX_SIDE);
     assert_eq!((srw, srh), (16, 16));
     assert_eq!(s_rgba_out, small_rgba);
-    let (slw, slh, s_argb_out) =
-        sample_argb_raw_nearest(&small_argb, 16, 16, LAYER_THUMB_MAX_SIDE);
+    let (slw, slh, s_argb_out) = sample_argb_raw_nearest(&small_argb, 16, 16, LAYER_THUMB_MAX_SIDE);
     assert_eq!((slw, slh), (16, 16));
     assert_eq!(s_argb_out, small_rgba);
 }

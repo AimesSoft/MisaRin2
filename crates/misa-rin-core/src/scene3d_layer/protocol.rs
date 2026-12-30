@@ -13,8 +13,8 @@ use crate::plugin_manager::{PluginScene3dModelOption, normalize_plugin_asset_rel
 
 use super::codec::{
     active_feature_scalars, attach_anchor_to_str, feature_part_to_str, feature_side_to_str,
-    gizmo_mode_to_str, guide_mode_to_u8, rgb_f32_to_hex, round_1dp, round_2dp, shading_mode_to_name,
-    shading_mode_to_u8,
+    gizmo_mode_to_str, guide_mode_to_u8, rgb_f32_to_hex, round_1dp, round_2dp,
+    shading_mode_to_name, shading_mode_to_u8,
 };
 use super::{Scene3dLayerState, Scene3dNodeKind};
 
@@ -415,4 +415,3 @@ pub fn empty_active_scene3d_state(
         camera_presets: Vec::new(),
     }
 }
-

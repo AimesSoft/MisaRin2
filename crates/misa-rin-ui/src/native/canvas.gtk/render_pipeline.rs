@@ -1,8 +1,8 @@
+use super::CanvasState;
 use super::cairo_mip::MAX_CANVAS_MIP_LEVEL;
 use super::chrome::{LeftRulerKey, RULER_SIZE, SyncDirty, TopRulerKey, resolve_canvas_filter_tier};
 use super::gl_crop::resolve_gl_framebuffer_and_dpr;
 use super::overlay_model::OverlayData;
-use super::CanvasState;
 use bern_gtk::gtk::cairo;
 use misa_rin_core::native_bridge;
 use std::time::Instant;
@@ -1220,5 +1220,4 @@ impl CanvasState {
             }
         }
     }
-
 }

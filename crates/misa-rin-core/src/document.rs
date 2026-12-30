@@ -114,26 +114,26 @@ mod painting_stroke;
 mod persistence;
 mod scene3d;
 mod selection;
+#[cfg(test)]
+mod tests;
 mod text_layers;
 mod thumbnails;
 mod tile_undo;
-#[cfg(test)]
-mod tests;
 
 use compositor::{
-    LayerPixelSource, PreparedLayer, PreparedNode, ThreeTierCompositeCache,
-    blend_normal_fast_argb, composite_layers_step, composite_nodes_pixel_argb,
-    composite_pixel_argb, composite_single_layer, div_255_round, write_rgba_and_bgra_premul,
+    LayerPixelSource, PreparedLayer, PreparedNode, ThreeTierCompositeCache, blend_normal_fast_argb,
+    composite_layers_step, composite_nodes_pixel_argb, composite_pixel_argb,
+    composite_single_layer, div_255_round, write_rgba_and_bgra_premul,
 };
 use fill_and_vector::polygon_spans;
 pub use fill_and_vector::{CurvePenInteractiveState, PerspectivePenPreview, ShapePreviewOverlay};
 use filters::SoftenedLayer;
-pub(crate) use filters::{compute_layer_filter_preview, mix_selected_argb};
 pub use filters::{
     FilterRegion, LiveFilterBackup, apply_filter_pixels, apply_filter_pixels_with_meta,
     compute_filter_fast_preview, compute_filter_full_preview, filter_fast_preview_dimensions,
     filter_is_identity, merge_filtered_with_selection, resample_argb_bilinear,
 };
+pub(crate) use filters::{compute_layer_filter_preview, mix_selected_argb};
 pub use history::{
     HistoryEntry, HistorySnapshot, LayerHistoryData, LayerMetaDelta, LayerMetaItem,
     LayerMetaSnapshot, PerspectiveDelta, PixelTileDelta, SavedTile, SelectionDelta, UNDO_TILE_SIZE,
@@ -143,8 +143,8 @@ pub use layer_ops::LayerAdjustPreview;
 pub use painting_params::{
     ActiveStrokeSession, BrushDrawParams, BrushRenderAssets, default_spray_settings,
     expand_brush_dabs_with_symmetry, expand_scatter_particles_with_symmetry,
-    expand_spray_particles_with_symmetry, expand_stamp_points_with_symmetry, symmetry_guide_lines,
-    symmetry_extra_copies_with_rot, symmetry_transform_points,
+    expand_spray_particles_with_symmetry, expand_stamp_points_with_symmetry,
+    symmetry_extra_copies_with_rot, symmetry_guide_lines, symmetry_transform_points,
 };
 pub use persistence::{
     argb_to_rgba_arr, blend_from_rin, blend_to_rin, free_transform_to_view, text_align_from_rin,
@@ -166,8 +166,8 @@ use thumbnails::{
 };
 #[cfg(not(target_family = "wasm"))]
 pub(crate) use tile_undo::BrushCopy;
-use tile_undo::{BrushPreview, SharedBrush, restore_brush_tile};
 pub use tile_undo::StrokeTileRecorder;
+use tile_undo::{BrushPreview, SharedBrush, restore_brush_tile};
 
 /// Clip a half-open integer rectangle to the canvas `[0, w) × [0, h)`.
 /// Returns `None` when the rectangle has no overlap with the canvas.
@@ -833,7 +833,6 @@ impl LiveDocument {
         }
     }
 
-
     /// Mark the entire canvas dirty for full recomposition and full GPU present upload.
     pub fn mark_full_dirty(&mut self) {
         self.composite_dirty = true;
@@ -1082,7 +1081,6 @@ impl LiveDocument {
         let idx = self.selected_layer_index()?;
         self.layers.get_mut(idx)
     }
-
 }
 
 fn apply_flow_to_argb(argb: u32, flow: f64) -> u32 {

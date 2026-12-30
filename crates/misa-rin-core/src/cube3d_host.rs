@@ -14,12 +14,12 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 
+#[cfg(test)]
+use fonts::with_system_entry;
 pub use materials::{
     CubeMaterialSlotJson, CubeMaterialsBundle, apply_face_slot, default_cube_object, get_face_slot,
     parse_color_rgb,
 };
-#[cfg(test)]
-use fonts::with_system_entry;
 
 pub const SYSTEM_FONT_SUFFIX: &str = " [系统]";
 const SMALL_NON_CJK_TTF_LIMIT_BYTES: usize = 512 * 1024;
@@ -92,7 +92,6 @@ struct DecodedTexture {
     rgba: Vec<u8>,
 }
 
-
 #[derive(Clone)]
 struct SystemFontEntry {
     family: String,
@@ -124,4 +123,3 @@ pub struct Cube3dHost {
     material_presets: HashMap<String, CubeMaterialsBundle>,
     material_preset_order: Vec<String>,
 }
-

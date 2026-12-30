@@ -187,7 +187,6 @@ pub(super) fn safe_join(root: &Path, rel: &str) -> Option<PathBuf> {
     Some(root.join(clean))
 }
 
-
 #[cfg(any(target_family = "wasm", test))]
 pub(super) fn load_plugin_from_zip_bytes(
     bytes: &[u8],
@@ -640,9 +639,12 @@ fn discover_plugin_scene3d_models(
         .collect()
 }
 
-
 #[cfg(not(target_family = "wasm"))]
-pub(super) fn collect_dir_files_recursive(root: &Path, dir: &Path, out: &mut Vec<(String, Vec<u8>)>) {
+pub(super) fn collect_dir_files_recursive(
+    root: &Path,
+    dir: &Path,
+    out: &mut Vec<(String, Vec<u8>)>,
+) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
@@ -693,4 +695,3 @@ pub(super) fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
     }
     Ok(())
 }
-

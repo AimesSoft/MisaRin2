@@ -412,7 +412,6 @@ impl WashTileStore for StrokeTileRecorder {
 }
 
 impl LiveDocument {
-
     pub(super) fn shared_brush_source(&self) -> Option<Arc<Vec<u32>>> {
         let layer = self.selected_layer()?;
         if Arc::strong_count(&layer.pixels) <= 1

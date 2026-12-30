@@ -3,7 +3,6 @@
 use super::*;
 
 impl LiveDocument {
-
     // -------------------------------------------------------------------------
     // Layer Grouping Hierarchy & Multi-Selection Helpers
     // -------------------------------------------------------------------------
@@ -331,7 +330,12 @@ impl LiveDocument {
             };
             for &idx in children {
                 if old_layers[idx].is_group {
-                    emit(Some(old_layers[idx].id.as_str()), old_layers, by_parent, out);
+                    emit(
+                        Some(old_layers[idx].id.as_str()),
+                        old_layers,
+                        by_parent,
+                        out,
+                    );
                 }
                 out.push(idx);
             }

@@ -2,9 +2,7 @@
 
 use super::super::*;
 use super::{jni_make_byte_array, jni_read_utf8_bytes};
-use jni_sys::{
-    JNIEnv, jbyteArray, jdouble, jint, jlong, jlongArray, jobject,
-};
+use jni_sys::{JNIEnv, jbyteArray, jdouble, jint, jlong, jlongArray, jobject};
 
 unsafe fn jni_ref_meta(env: *mut JNIEnv, card_id_bytes: jbyteArray) -> jlongArray {
     let card_id = unsafe { jni_read_utf8_bytes(env, card_id_bytes) }.unwrap_or_default();
@@ -67,8 +65,7 @@ macro_rules! export_jni_ref_viewer_for_class {
             pan_x: jdouble,
             pan_y: jdouble,
         ) -> jint {
-            let card_id =
-                unsafe { jni_read_utf8_bytes(env, card_id_bytes) }.unwrap_or_default();
+            let card_id = unsafe { jni_read_utf8_bytes(env, card_id_bytes) }.unwrap_or_default();
             if dispatch_ref_view_update(&card_id, zoom, pan_x, pan_y) {
                 1
             } else {
@@ -85,8 +82,7 @@ macro_rules! export_jni_ref_viewer_for_class {
             v: jdouble,
             commit: jint,
         ) -> jint {
-            let card_id =
-                unsafe { jni_read_utf8_bytes(env, card_id_bytes) }.unwrap_or_default();
+            let card_id = unsafe { jni_read_utf8_bytes(env, card_id_bytes) }.unwrap_or_default();
             dispatch_ref_eyedrop(&card_id, u, v, commit != 0) as jint
         }
     };
@@ -115,8 +111,7 @@ export_jni_ref_viewer_for_class!(
 );
 
 unsafe fn jni_viewport3d_meta(env: *mut JNIEnv, viewport_id_bytes: jbyteArray) -> jlongArray {
-    let viewport_id =
-        unsafe { jni_read_utf8_bytes(env, viewport_id_bytes) }.unwrap_or_default();
+    let viewport_id = unsafe { jni_read_utf8_bytes(env, viewport_id_bytes) }.unwrap_or_default();
     let (w, h, rev) = read_viewport3d_frame(&viewport_id)
         .map(|f| (f.width as jlong, f.height as jlong, f.revision as jlong))
         .unwrap_or((0, 0, 0));
@@ -131,8 +126,7 @@ unsafe fn jni_viewport3d_meta(env: *mut JNIEnv, viewport_id_bytes: jbyteArray) -
 }
 
 unsafe fn jni_viewport3d_rgba(env: *mut JNIEnv, viewport_id_bytes: jbyteArray) -> jbyteArray {
-    let viewport_id =
-        unsafe { jni_read_utf8_bytes(env, viewport_id_bytes) }.unwrap_or_default();
+    let viewport_id = unsafe { jni_read_utf8_bytes(env, viewport_id_bytes) }.unwrap_or_default();
     let Some(frame) = read_viewport3d_frame(&viewport_id) else {
         return unsafe { jni_make_byte_array(env, &[]) };
     };
@@ -502,8 +496,7 @@ macro_rules! export_jni_card_drag_for_class {
             _this: jobject,
             card_id_bytes: jbyteArray,
         ) -> jint {
-            let card_id =
-                unsafe { jni_read_utf8_bytes(env, card_id_bytes) }.unwrap_or_default();
+            let card_id = unsafe { jni_read_utf8_bytes(env, card_id_bytes) }.unwrap_or_default();
             i32::from(dispatch_card_focus(&card_id)) as jint
         }
 
@@ -515,8 +508,7 @@ macro_rules! export_jni_card_drag_for_class {
             dx: jdouble,
             dy: jdouble,
         ) -> jint {
-            let card_id =
-                unsafe { jni_read_utf8_bytes(env, card_id_bytes) }.unwrap_or_default();
+            let card_id = unsafe { jni_read_utf8_bytes(env, card_id_bytes) }.unwrap_or_default();
             i32::from(dispatch_card_drag(&card_id, dx, dy)) as jint
         }
     };

@@ -240,7 +240,6 @@ impl Drop for ActionsRuntime {
     }
 }
 
-
 fn default_modal_prefill() -> ActionModalPrefill {
     ActionModalPrefill {
         revision: 0,
@@ -256,4 +255,3 @@ fn default_modal_prefill() -> ActionModalPrefill {
         export_format: BitmapExportFormat::Png,
     }
 }
-

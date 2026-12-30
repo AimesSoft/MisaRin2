@@ -676,7 +676,6 @@ pub(super) fn with_system_entry<T>(
     })
 }
 
-
 fn discover_cube3d_asset_roots(
     assets_dir: &Path,
     explicit_plugin_dir: Option<&Path>,
@@ -761,4 +760,3 @@ fn read_cube3d_text_asset(
     let _ = (asset_roots, resources, rel);
     None
 }
-

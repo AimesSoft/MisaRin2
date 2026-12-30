@@ -705,7 +705,6 @@ pub(super) fn apply_saved_body_pose_to_scene3d_asset(
     Arc::new(pose_asset.pose_scene3d_body_asset(&base_asset, &payload.pose, &payload.body_shape))
 }
 
-
 /// 判断两组 `Scene3dRenderParams` 的差异是否需要完整重建 Surface G-Buffer（若仅改 `symmetry_x` 或 `guide_above_paint` 则无需重建 G-Buffer）。
 pub fn params_require_gbuffer_rebuild(a: &Scene3dRenderParams, b: &Scene3dRenderParams) -> bool {
     a.camera != b.camera
@@ -852,4 +851,3 @@ pub(super) fn round_2dp(v: f64) -> f64 {
 // ============================================================================
 // CoreState 3D 图层命令与资产解析实现
 // ============================================================================
-

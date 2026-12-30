@@ -3,7 +3,6 @@
 use super::*;
 
 impl CoreState {
-
     /// Resolve a reference image card by `card_id` (or fall back to `active_reference_id` when empty).
     pub fn resolve_reference_card(&self, card_id: &str) -> Option<&LiveReferenceCard> {
         let target_id = if card_id.is_empty() {
@@ -277,7 +276,6 @@ impl CoreState {
         }
         changed
     }
-
 }
 
 pub fn make_layer_from_rgba(
@@ -459,9 +457,7 @@ impl CoreState {
                             (clip.width == decoded.width
                                 && clip.height == decoded.height
                                 && clip.pixels == argb)
-                                .then(|| {
-                                    (clip.origin_x, clip.origin_y, clip.source_doc_id.clone())
-                                })
+                                .then(|| (clip.origin_x, clip.origin_y, clip.source_doc_id.clone()))
                         });
                         if matched_origin.is_none() {
                             self.clipboard = Some(ClipboardPixels {
@@ -564,8 +560,7 @@ impl CoreState {
         let _ = self.commit_text_session();
         let has_transparency = rgba.chunks_exact(4).any(|px| px[3] < 255);
         let title = crate::i18n::clipboard_canvas_title(locale, self.documents.len() + 1);
-        let mut doc =
-            LiveDocument::new_localized(title.clone(), img_w, img_h, 0xFFFF_FFFF, locale);
+        let mut doc = LiveDocument::new_localized(title.clone(), img_w, img_h, 0xFFFF_FFFF, locale);
         if has_transparency {
             if let Some(bg) = doc.layers.first_mut() {
                 bg.visible = false;

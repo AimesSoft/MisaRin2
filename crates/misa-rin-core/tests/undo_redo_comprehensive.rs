@@ -28,7 +28,7 @@ use misa_rin_core::{
     },
 };
 use misa_rin_protocol::misarin::{
-    BlendMode, CanvasAnchor, CanvasTool, Commands, DialogKind, Engine, FilterKind, PerspectiveMode,
+    BlendMode, CanvasAnchor, CanvasTool, CanvasCommands, SystemCommands, WorkspaceCommands, DialogKind, Engine, FilterKind, PerspectiveMode,
     ResampleMode, TextAlign, TextOrientation,
 };
 

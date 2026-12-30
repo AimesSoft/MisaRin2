@@ -10,7 +10,7 @@ use misa_rin_core::{
     native_bridge::current_pixel_revision,
 };
 use misa_rin_creative::Point2;
-use misa_rin_protocol::misarin::{CanvasTool, Commands, SymmetryMode};
+use misa_rin_protocol::misarin::{CanvasTool, CanvasCommands, WorkspaceCommands, SymmetryMode};
 
 static BRIDGE_LOCK: Mutex<()> = Mutex::new(());
 const W: usize = 248;

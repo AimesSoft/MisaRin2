@@ -15,7 +15,7 @@ use misa_rin_core::{
     misarin_bridge_ref_rgba, misarin_bridge_ref_view_update,
 };
 use misa_rin_formats::export::encode_png_rgba;
-use misa_rin_protocol::misarin::{Commands, Engine};
+use misa_rin_protocol::misarin::{CanvasCommands, WorkspaceCommands, Engine};
 
 static REF_BRIDGE_LOCK: Mutex<()> = Mutex::new(());
 

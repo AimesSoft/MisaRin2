@@ -24,7 +24,7 @@ use misa_rin_core::{
     },
 };
 use misa_rin_protocol::misarin::{
-    CanvasTool, Commands, Engine, PerspectiveMode, SelectionShape, ShapeOrigin, ShapeVariant,
+    CanvasTool, CanvasCommands, WorkspaceCommands, Engine, PerspectiveMode, SelectionShape, ShapeOrigin, ShapeVariant,
     SprayMode, StrokeSliderRange,
 };
 

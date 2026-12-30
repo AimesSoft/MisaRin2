@@ -604,7 +604,7 @@ mod tests {
     use crate::core_state::{MOD_ALT, MOD_SHIFT, POINTER_DOWN, POINTER_UP};
     use misa_rin_protocol::misarin::{
         ColorRangeEyedropperMode, ColorRangePreviewMode, ColorRangeSelectMode, ColorRangeThumbView,
-        Commands,
+        CanvasCommands, WorkspaceCommands,
     };
 
     fn argb(r: u8, g: u8, b: u8, a: u8) -> u32 {

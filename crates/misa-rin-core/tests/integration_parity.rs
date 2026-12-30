@@ -16,7 +16,7 @@ use misa_rin_core::{
 };
 use misa_rin_protocol::misarin::{
     self, BakePreset, BakeResolution, BedrockModelKind, BedrockViewMode, BitmapExportFormat,
-    BlendMode, CanvasTool, Commands, CubeExportFormat, Engine, ExportModeKind, FilterKind,
+    BlendMode, CanvasTool, CanvasCommands, SystemCommands, WorkspaceCommands, CubeExportFormat, Engine, ExportModeKind, FilterKind,
     PerspectiveMode, TextAlign, TextOrientation,
 };
 

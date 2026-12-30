@@ -7,7 +7,7 @@ use misa_rin_core::{
     },
 };
 use misa_rin_formats::brush_library::BrushShape;
-use misa_rin_protocol::misarin::{CanvasTool, Commands, SelectionPenMode};
+use misa_rin_protocol::misarin::{CanvasTool, WorkspaceCommands, SelectionPenMode};
 use std::sync::Mutex;
 
 const W: usize = 136;

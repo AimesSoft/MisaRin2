@@ -1,7 +1,7 @@
 use super::*;
 use crate::MisaRinEngine;
 use crate::core_state::{DEVICE_STYLUS, POINTER_CANCEL, POINTER_DOWN, POINTER_MOVE, POINTER_UP};
-use misa_rin_protocol::misarin::Commands;
+use misa_rin_protocol::misarin::WorkspaceCommands;
 use std::time::Duration;
 
 fn sample(x: f64, y: f64, t: f64) -> CubicSmoothSample {

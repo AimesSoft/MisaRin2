@@ -1,5 +1,5 @@
 use misa_rin_core::MisaRinEngine;
-use misa_rin_protocol::misarin::{Commands, Engine};
+use misa_rin_protocol::misarin::{CanvasCommands, WorkspaceCommands, Engine};
 
 fn check_stack(engine: &MisaRinEngine, expected: &[&str], selected: &str) {
     let state = engine.state();

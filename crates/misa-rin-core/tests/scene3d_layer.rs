@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use misa_rin_core::MisaRinEngine;
 use misa_rin_formats::rin;
 use misa_rin_protocol::misarin::{
-    CanvasTool, Commands, Engine, PerspectiveMode, SwallowColorLineMode,
+    CanvasTool, CanvasCommands, CreativeCommands, SystemCommands, WorkspaceCommands, Engine, PerspectiveMode, SwallowColorLineMode,
 };
 
 static SCENE3D_TEST_LOCK: Mutex<()> = Mutex::new(());

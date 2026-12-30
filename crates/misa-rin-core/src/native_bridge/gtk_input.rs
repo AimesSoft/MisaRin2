@@ -358,7 +358,7 @@ mod tests {
             DEVICE_STYLUS_ERASER, MOD_ALT, MOD_CTRL, POINTER_CANCEL, POINTER_DOWN, POINTER_MOVE,
             POINTER_UP,
         };
-        use misa_rin_protocol::misarin::{CanvasTool, Commands};
+        use misa_rin_protocol::misarin::{CanvasTool, WorkspaceCommands as _};
 
         let dir =
             std::env::temp_dir().join(format!("misarin-freehand-flag-test-{}", std::process::id()));

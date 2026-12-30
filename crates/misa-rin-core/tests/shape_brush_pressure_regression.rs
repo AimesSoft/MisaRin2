@@ -12,7 +12,7 @@ use misa_rin_core::{
     core_state::{DEVICE_MOUSE, POINTER_DOWN, POINTER_MOVE, POINTER_UP},
     misarin_bridge_pointer_event,
 };
-use misa_rin_protocol::misarin::{CanvasTool, Commands, ShapeVariant};
+use misa_rin_protocol::misarin::{CanvasTool, CanvasCommands, WorkspaceCommands, ShapeVariant};
 
 static TEST_LOCK: Mutex<()> = Mutex::new(());
 

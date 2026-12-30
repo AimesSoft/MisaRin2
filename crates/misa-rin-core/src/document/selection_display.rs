@@ -269,7 +269,7 @@ mod tests {
     use super::*;
     use crate::MisaRinEngine;
     use crate::native_bridge::premultiply_android_canvas;
-    use misa_rin_protocol::misarin::Commands;
+    use misa_rin_protocol::misarin::{CanvasCommands, WorkspaceCommands};
 
     #[test]
     fn cross_preview_honours_clip_mirror_and_alpha_lock_without_painting() {

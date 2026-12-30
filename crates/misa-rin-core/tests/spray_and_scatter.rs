@@ -17,7 +17,7 @@ use misa_rin_engine::api::spray_scatter::{
 };
 use misa_rin_formats::export::encode_png_rgba;
 use misa_rin_protocol::misarin::{
-    CanvasTool, Commands, Engine, ScatterTexture, SprayMode, SprayTexture, StrokeSliderRange,
+    CanvasTool, CanvasCommands, WorkspaceCommands, Engine, ScatterTexture, SprayMode, SprayTexture, StrokeSliderRange,
 };
 
 static TEST_LOCK: Mutex<()> = Mutex::new(());

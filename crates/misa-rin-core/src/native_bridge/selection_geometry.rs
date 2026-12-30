@@ -130,8 +130,8 @@ mod tests {
     use crate::MisaRinEngine;
     use crate::native_bridge::{misarin_bridge_overlay_metadata_json, overlay_json_string};
     use misa_rin_protocol::misarin::{
-        CanvasTool, ColorRangeEyedropperMode, ColorRangePreviewMode, ColorRangeSelectMode,
-        ColorRangeThumbView, Commands,
+        CanvasCommands as _, CanvasTool, ColorRangeEyedropperMode, ColorRangePreviewMode,
+        ColorRangeSelectMode, ColorRangeThumbView, WorkspaceCommands as _,
     };
 
     fn pull(known: u64, dst: &mut [[f32; 4]]) -> (i32, u64, usize) {

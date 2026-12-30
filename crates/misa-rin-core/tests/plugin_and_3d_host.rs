@@ -14,7 +14,7 @@ use misa_rin_core::{
 };
 use misa_rin_protocol::misarin::{
     AnimePoseBakeResolution, AnimePoseCameraPreset, AnimePoseLightingPreset, AnimePoseRenderMode,
-    BakePreset, BakeResolution, BedrockModelKind, Commands, CubeExportFormat, CubeMaterialMode,
+    BakePreset, BakeResolution, BedrockModelKind, CanvasCommands, CreativeCommands, SystemCommands, WorkspaceCommands, CubeExportFormat, CubeMaterialMode,
     DialogKind, Engine, PluginSource,
 };
 

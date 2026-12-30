@@ -23,7 +23,7 @@ use misa_rin_core::plugin_store::{StoreIndex, sha256_hex, validate_package_bytes
 use misa_rin_formats::PresetExternalResources;
 use misa_rin_formats::preferences::StrokePressureProfile as PrefPressureProfile;
 use misa_rin_protocol::misarin::{
-    AppLocale, CanvasTool, Commands as _, DialogKind, Engine as _, PaletteCardInfo,
+    AppLocale, CanvasTool, CanvasCommands as _, SystemCommands as _, WorkspaceCommands as _, DialogKind, Engine as _, PaletteCardInfo,
 };
 
 fn unique_temp_dir(prefix: &str) -> PathBuf {

@@ -20,7 +20,7 @@ use misa_rin_core::{
     native_bridge::misarin_bridge_spray_tick,
 };
 use misa_rin_protocol::misarin::{
-    CanvasTool, Commands, PerspectiveMode, ShapeVariant, SprayMode, StrokeSliderRange, SymmetryMode,
+    CanvasTool, CanvasCommands, WorkspaceCommands, PerspectiveMode, ShapeVariant, SprayMode, StrokeSliderRange, SymmetryMode,
 };
 
 static TEST_LOCK: Mutex<()> = Mutex::new(());

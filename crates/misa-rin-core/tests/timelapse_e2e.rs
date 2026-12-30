@@ -23,7 +23,7 @@ use misa_rin_formats::timelapse::{
     TimelapseActionCategory, TimelapseActionEvent, TimelapseLayerChangeKind, TimelapseLayerSummary,
 };
 use misa_rin_protocol::misarin::{
-    BlendMode, CanvasTool, Commands, DialogKind, Engine, ShapeVariant, TimelapseActionHudPosition,
+    BlendMode, CanvasTool, CanvasCommands, CreativeCommands, SystemCommands, WorkspaceCommands, DialogKind, Engine, ShapeVariant, TimelapseActionHudPosition,
     TimelapseAspectRatio, TimelapseDurationPreset, TimelapseLayerHudLayout,
     TimelapseLayerHudPosition, TimelapseLayerHudScope, TimelapseResolution,
 };

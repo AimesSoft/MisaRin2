@@ -10,7 +10,7 @@ use misa_rin_core::{
 };
 use misa_rin_formats::actions::ActionStepKind;
 use misa_rin_formats::rin::{decode, encode};
-use misa_rin_protocol::misarin::{ActionLabelColor, CanvasTool, Commands, Engine};
+use misa_rin_protocol::misarin::{ActionLabelColor, CanvasTool, CanvasCommands, SystemCommands, WorkspaceCommands, Engine};
 use std::sync::Arc;
 
 const W: usize = 63;

@@ -29,7 +29,7 @@ use misa_rin_core::{
 use misa_rin_engine::api::cpu_filters::cpu_filters_apply_filter_rgba_bytes;
 use misa_rin_formats::blend::{argb_to_rgba, rgba_to_argb};
 use misa_rin_protocol::misarin::{
-    CanvasTool, Commands, Engine, FilterKind, FilterSessionState, PerspectiveMode,
+    CanvasTool, CanvasCommands, WorkspaceCommands, Engine, FilterKind, FilterSessionState, PerspectiveMode,
     StrokeSliderRange,
 };
 

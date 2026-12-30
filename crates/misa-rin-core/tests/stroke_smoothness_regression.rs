@@ -20,7 +20,7 @@ use misa_rin_creative::{Point2, VelocitySmoother};
 use misa_rin_engine::cpu_brush::{
     StampPoint, cpu_brush_sample_segment_points, cpu_brush_sample_segment_points_with_residual,
 };
-use misa_rin_protocol::misarin::{CanvasTool, Commands};
+use misa_rin_protocol::misarin::{CanvasTool, CanvasCommands, SystemCommands, WorkspaceCommands};
 
 static TEST_LOCK: Mutex<()> = Mutex::new(());
 

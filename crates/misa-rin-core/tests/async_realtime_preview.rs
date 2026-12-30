@@ -12,7 +12,7 @@ use misa_rin_core::{
     mem_images, native_bridge,
 };
 use misa_rin_protocol::misarin::{
-    BakeAtmosphere, BakeGroundMaterial, BakePreset, BakeQuality, BakeResolution, Commands,
+    BakeAtmosphere, BakeGroundMaterial, BakePreset, BakeQuality, BakeResolution, CanvasCommands, SystemCommands, WorkspaceCommands,
     CubeMaterialFace, CubeMaterialMode, CubeOverlayKind, DialogKind, Engine, FilterKind,
     FilterSessionState,
 };

@@ -11,7 +11,7 @@ use misa_rin_formats::{
     preferences::{AppPreferences, EncloseTarget as TargetPref},
 };
 use misa_rin_protocol::misarin::{
-    ActionLabelColor, CanvasTool, Commands, EncloseMode, EncloseTarget,
+    ActionLabelColor, CanvasTool, CanvasCommands, CreativeCommands, SystemCommands, WorkspaceCommands, EncloseMode, EncloseTarget,
 };
 use std::{fs, sync::Arc};
 

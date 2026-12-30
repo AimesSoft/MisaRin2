@@ -12,7 +12,7 @@ use misa_rin_core::{
     },
 };
 use misa_rin_protocol::misarin::{
-    BlendMode, CanvasTool, Commands, Engine, SelectionPenMode, SprayMode, StrokeSliderRange,
+    BlendMode, CanvasTool, CanvasCommands, SystemCommands, WorkspaceCommands, Engine, SelectionPenMode, SprayMode, StrokeSliderRange,
     TouchModifierKind,
 };
 

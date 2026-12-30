@@ -10,7 +10,7 @@ use misa_rin_core::{
     MisaRinEngine,
     core_state::{DEVICE_MOUSE, POINTER_DOWN, POINTER_MOVE, POINTER_UP},
 };
-use misa_rin_protocol::misarin::{CanvasTool, Commands, Engine, StrokeSliderRange};
+use misa_rin_protocol::misarin::{CanvasTool, CanvasCommands, WorkspaceCommands, Engine, StrokeSliderRange};
 
 fn temp_bench_dir(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(

@@ -12,7 +12,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use misa_rin_core::{MisaRinEngine, mem_images};
-use misa_rin_protocol::misarin::{Commands, Engine, PaletteExportFormat, ShapeVariant};
+use misa_rin_protocol::misarin::{CanvasCommands, SystemCommands, WorkspaceCommands, Engine, PaletteExportFormat, ShapeVariant};
 
 fn temp_test_dir(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(

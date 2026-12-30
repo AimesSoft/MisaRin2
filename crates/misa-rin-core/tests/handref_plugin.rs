@@ -12,7 +12,7 @@ use misa_rin_core::{
 };
 use misa_rin_creative::handref::garment::{ViewportProjector, torso};
 use misa_rin_protocol::misarin::{
-    Commands, DialogKind, Engine, HandRefBakeResolution, HandRefGarmentKind, HandRefHandStyle,
+    CreativeCommands, SystemCommands, WorkspaceCommands, DialogKind, Engine, HandRefBakeResolution, HandRefGarmentKind, HandRefHandStyle,
     HandRefHandsMode, HandRefShadingMode, HandRefShirtFit, HandRefShirtSleeve, HandRefSubject,
     HandRefUpperFigure, HandRefViewportTool,
 };

@@ -12,7 +12,7 @@ use misa_rin_core::{
     },
 };
 use misa_rin_creative::{Point2, StrokeStabilizer};
-use misa_rin_protocol::misarin::{CanvasTool, Commands};
+use misa_rin_protocol::misarin::{CanvasTool, WorkspaceCommands};
 use std::{io::Write, sync::Mutex, time::Instant};
 
 // A process has one active native bridge. Keep these canvases isolated even

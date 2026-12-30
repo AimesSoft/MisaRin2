@@ -6,7 +6,7 @@ use misa_rin_core::{
     },
 };
 use misa_rin_creative::Point2;
-use misa_rin_protocol::misarin::{Commands, FilterKind, SwallowColorLineMode};
+use misa_rin_protocol::misarin::{CanvasCommands, WorkspaceCommands, FilterKind, SwallowColorLineMode};
 use serde_json::json;
 
 const RED: u32 = 0xffff_0000;

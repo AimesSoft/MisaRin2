@@ -3,7 +3,7 @@ use misa_rin_core::{
     core_state::{DEVICE_MOUSE, DEVICE_STYLUS, DEVICE_TOUCH, POINTER_DOWN, POINTER_MOVE, POINTER_UP},
     mem_images,
 };
-use misa_rin_protocol::misarin::{CanvasTool, Commands};
+use misa_rin_protocol::misarin::{CanvasTool, CanvasCommands, SystemCommands, WorkspaceCommands};
 use std::{
     fs,
     time::{Duration, Instant},

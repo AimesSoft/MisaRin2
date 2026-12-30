@@ -19,7 +19,7 @@ use misa_rin_core::{
     native_bridge::{misarin_bridge_overlay_json, misarin_bridge_pointer_event_ext},
 };
 use misa_rin_protocol::misarin::{
-    CanvasTool, Commands, Engine, SelectionPenMode, SelectionShape, VectorPenMode,
+    CanvasTool, CanvasCommands, WorkspaceCommands, Engine, SelectionPenMode, SelectionShape, VectorPenMode,
 };
 
 static TEST_LOCK: Mutex<()> = Mutex::new(());

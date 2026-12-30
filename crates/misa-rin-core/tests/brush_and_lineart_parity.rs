@@ -12,7 +12,7 @@ use misa_rin_core::{
     misarin_bridge_pointer_event, misarin_bridge_render_composite_rgba,
 };
 use misa_rin_protocol::misarin::{
-    ActionLabelColor, AppLocale, AppThemeMode, CanvasTool, Commands, DialogKind, Engine,
+    ActionLabelColor, AppLocale, AppThemeMode, CanvasTool, CanvasCommands, SystemCommands, WorkspaceCommands, DialogKind, Engine,
     FilterKind, ShapeVariant,
 };
 

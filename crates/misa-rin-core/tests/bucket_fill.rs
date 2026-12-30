@@ -2,7 +2,7 @@ use misa_rin_core::{
     MisaRinEngine,
     core_state::{DEVICE_STYLUS, DEVICE_TOUCH, POINTER_DOWN, POINTER_MOVE, POINTER_UP},
 };
-use misa_rin_protocol::misarin::{BlendMode, CanvasTool, Commands, SwallowColorLineMode};
+use misa_rin_protocol::misarin::{BlendMode, CanvasTool, CanvasCommands, SystemCommands, WorkspaceCommands, SwallowColorLineMode};
 use std::{f64::consts::TAU, fs, sync::Arc};
 
 const SIDE: usize = 128;

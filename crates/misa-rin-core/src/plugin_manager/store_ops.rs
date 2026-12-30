@@ -12,6 +12,8 @@ use crate::plugin_detail::{DetailFetchRequest, resolve_repository_url};
 use crate::plugin_store::{StoreJobEvent, format_size_label, is_newer_version};
 
 use super::loader::load_icon_bytes_to_slot;
+#[cfg(target_family = "wasm")]
+use super::loader::load_plugin_from_zip_bytes;
 use super::manifest::{
     ANIME_HEAD_PLUGIN_ID, CLASSIC_HEAD_ACTION, normalize_target_menu, visible_head_menu,
 };

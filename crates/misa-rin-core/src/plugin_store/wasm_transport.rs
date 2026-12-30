@@ -1,18 +1,21 @@
-use std::collections::BTreeMap;
+//! Web (WASM) async bootstrap / fallback chain with Ed25519 + 304 + localStorage cache.
+
+use std::collections::{BTreeMap, HashMap};
 use std::sync::mpsc::Sender;
 
-use aimes_plugin_mirror_client::{StoreOrigin, TrustedFileHashes};
+use aimes_plugin_mirror_client::{self as mirror, StoreOrigin, TrustedFileHashes};
 use base64::Engine as _;
 
 use crate::native_bridge;
 
 use super::models::{StoreBootstrapPayload, StoreIndex, StoreIndexCache};
 use super::origins::{
-    decode_bootstrap_icons_map, infer_icon_rel_name, normalize_origin, record_preferred_origin,
-    resolve_plugin_asset_url, verify_index_response_security,
+    base_url_from_index, decode_bootstrap_icons_map, mirror_candidates, normalize_origin,
+    record_preferred_origin, resolve_relative_url, verify_index_response_security,
 };
 use super::{
-    MAX_BOOTSTRAP_BYTES, MAX_ICON_BYTES, MAX_INDEX_BYTES, StoreIconPayload, StoreJobEvent,
+    DEFAULT_STORE_INDEX_URL, MAX_BOOTSTRAP_BYTES, MAX_ICON_BYTES, MAX_INDEX_BYTES, MISARIN_APP_ID,
+    StoreIconPayload, StoreJobEvent,
 };
 
 #[cfg(target_family = "wasm")]

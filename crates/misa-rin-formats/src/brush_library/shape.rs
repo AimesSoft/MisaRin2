@@ -351,19 +351,19 @@ impl BrushShapeLibrary {
             const EMBEDDED_SHAPES: &[(&str, &[u8])] = &[
                 (
                     "circle",
-                    include_bytes!("../../../assets/brush_shapes/circle.svg"),
+                    include_bytes!("../../../../assets/brush_shapes/circle.svg"),
                 ),
                 (
                     "square",
-                    include_bytes!("../../../assets/brush_shapes/square.svg"),
+                    include_bytes!("../../../../assets/brush_shapes/square.svg"),
                 ),
                 (
                     "star",
-                    include_bytes!("../../../assets/brush_shapes/star.svg"),
+                    include_bytes!("../../../../assets/brush_shapes/star.svg"),
                 ),
                 (
                     "triangle",
-                    include_bytes!("../../../assets/brush_shapes/triangle.svg"),
+                    include_bytes!("../../../../assets/brush_shapes/triangle.svg"),
                 ),
             ];
             for &(id, bytes) in EMBEDDED_SHAPES {

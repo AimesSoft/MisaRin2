@@ -109,41 +109,47 @@ impl BrushLibrary {
             const EMBEDDED_BRUSHES: &[(&str, &[u8])] = &[
                 (
                     "pencil.mrb",
-                    include_bytes!("../../../assets/brushes/pencil.mrb"),
+                    include_bytes!("../../../../assets/brushes/pencil.mrb"),
                 ),
-                ("cel.mrb", include_bytes!("../../../assets/brushes/cel.mrb")),
-                ("pen.mrb", include_bytes!("../../../assets/brushes/pen.mrb")),
+                (
+                    "cel.mrb",
+                    include_bytes!("../../../../assets/brushes/cel.mrb"),
+                ),
+                (
+                    "pen.mrb",
+                    include_bytes!("../../../../assets/brushes/pen.mrb"),
+                ),
                 (
                     "sumi_e.mrb",
-                    include_bytes!("../../../assets/brushes/sumi_e.mrb"),
+                    include_bytes!("../../../../assets/brushes/sumi_e.mrb"),
                 ),
                 (
                     "chalk.mrb",
-                    include_bytes!("../../../assets/brushes/chalk.mrb"),
+                    include_bytes!("../../../../assets/brushes/chalk.mrb"),
                 ),
                 (
                     "screentone.mrb",
-                    include_bytes!("../../../assets/brushes/screentone.mrb"),
+                    include_bytes!("../../../../assets/brushes/screentone.mrb"),
                 ),
                 (
                     "pixel.mrb",
-                    include_bytes!("../../../assets/brushes/pixel.mrb"),
+                    include_bytes!("../../../../assets/brushes/pixel.mrb"),
                 ),
                 (
                     "triangle.mrb",
-                    include_bytes!("../../../assets/brushes/triangle.mrb"),
+                    include_bytes!("../../../../assets/brushes/triangle.mrb"),
                 ),
                 (
                     "square.mrb",
-                    include_bytes!("../../../assets/brushes/square.mrb"),
+                    include_bytes!("../../../../assets/brushes/square.mrb"),
                 ),
                 (
                     "star.mrb",
-                    include_bytes!("../../../assets/brushes/star.mrb"),
+                    include_bytes!("../../../../assets/brushes/star.mrb"),
                 ),
                 (
                     "foam.mrb",
-                    include_bytes!("../../../assets/brushes/foam.mrb"),
+                    include_bytes!("../../../../assets/brushes/foam.mrb"),
                 ),
             ];
             for &(file_name, bytes) in EMBEDDED_BRUSHES {

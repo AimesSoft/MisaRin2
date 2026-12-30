@@ -484,7 +484,7 @@ impl PluginStoreClient {
                             error,
                         },
                         Ok((bytes, matched_url)) => {
-                            record_preferred_origin_for_url(&matched_url, &web_origins);
+                            origins::record_preferred_origin_for_url(&matched_url, &web_origins);
                             match validate_package_bytes_with_sha256(
                                 &bytes,
                                 &listing,

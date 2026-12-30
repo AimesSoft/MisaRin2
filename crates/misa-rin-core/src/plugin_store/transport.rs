@@ -5,8 +5,9 @@ use std::path::{Path, PathBuf};
 #[cfg(not(target_family = "wasm"))]
 use std::sync::{OnceLock, mpsc::Sender};
 
+use aimes_plugin_mirror_client as mirror;
 #[cfg(not(target_family = "wasm"))]
-use aimes_plugin_mirror_client::{self as mirror, StoreOrigin, TrustedFileHashes};
+use aimes_plugin_mirror_client::{StoreOrigin, TrustedFileHashes};
 
 #[cfg(not(target_family = "wasm"))]
 use crate::native_bridge;
@@ -689,10 +690,7 @@ pub(super) fn run_native_store_refresh(
     }
 }
 
-// ---------------------------------------------------------------------------
-// Web (WASM) async bootstrap / fallback chain with Ed25519 + 304 + localStorage cache
-// ---------------------------------------------------------------------------
-
+/// Validate downloaded package bytes against magic header expectations and optional SHA-256.
 pub fn validate_package_bytes(bytes: &[u8], listing: &StoreListing) -> Result<(), String> {
     validate_package_bytes_with_sha256(bytes, listing, None)
 }

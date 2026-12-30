@@ -789,7 +789,7 @@ impl MisaRinEngine {
                     .export_video(&doc_id, &path, &mut core.text_engine)
                 {
                     Ok(out_path) => {
-                        let display = file_io::display_name(&out_path);
+                        let display = crate::file_io::display_name(&out_path);
                         core.timelapse.export_status = format!("已导出 {display}");
                         core.status_notice = format!("已导出作画过程视频: {display}");
                         Ok(())

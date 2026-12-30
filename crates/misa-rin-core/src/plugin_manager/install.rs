@@ -14,13 +14,13 @@ use crate::{file_io, mem_images};
 #[cfg(target_family = "wasm")]
 use super::WASM_PLUGINS_STATE_KEY;
 use super::cli_policy::build_plugin_cli_policy;
-#[cfg(target_family = "wasm")]
-use super::loader::load_plugin_and_files_from_zip_bytes;
 #[cfg(not(target_family = "wasm"))]
 use super::loader::{
     collect_dir_files_recursive, copy_dir_recursive, find_manifest_in_dir,
     sanitize_archive_rel_path, scan_plugin_dir,
 };
+#[cfg(target_family = "wasm")]
+use super::loader::{load_plugin_and_files_from_zip_bytes, load_plugin_from_zip_bytes};
 use super::manifest::{
     ANIME_HEAD_PLUGIN_ID, CLASSIC_HEAD_ACTION, PluginManifest, validate_plugin_manifest,
     visible_head_menu,

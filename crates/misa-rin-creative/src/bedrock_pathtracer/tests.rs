@@ -346,3 +346,51 @@ fn bench_pathtracer_release_timing() {
         );
     }
 }
+
+#[cfg(not(target_family = "wasm"))]
+#[test]
+fn gpu_loss_replays_completed_batches_before_cpu_continues() {
+    use crate::gpu_pathtracer::GpuPathTracerContext;
+    let mut gpu = GpuPathTracerContext::new();
+    if gpu.is_none() {
+        assert!(!cfg!(target_os = "macos"));
+        return;
+    }
+    let mesh = load_steve_mesh();
+    let opts = PathTraceOptions::preset_sunrise_water(65, 47);
+    let session = || ProgressiveBakeSession::new(&mesh, None, None, None, &opts).unwrap();
+    let mut fallback = session();
+    let mut reference = session();
+    assert!(fallback.render_samples_with_gpu(&mut gpu, 2, None));
+    assert!(fallback.render_samples_with_gpu(&mut None, 2, None));
+    assert_eq!(fallback.accumulated_samples(), 4);
+    assert!(reference.render_samples(4, None));
+    assert_eq!(fallback.resolve_rgba(), reference.resolve_rgba());
+    // A later device must not replace already accumulated CPU samples.
+    assert!(fallback.render_samples_with_gpu(&mut gpu, 1, None));
+    assert!(reference.render_samples(1, None));
+    assert_eq!(fallback.resolve_rgba(), reference.resolve_rgba());
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[test]
+fn gpu_sessions_can_share_a_worker_without_sharing_samples() {
+    use crate::gpu_pathtracer::GpuPathTracerContext;
+    let mut gpu = GpuPathTracerContext::new();
+    if gpu.is_none() {
+        return;
+    }
+    let mesh = load_steve_mesh();
+    let mut opts = PathTraceOptions::preset_sunrise_water(65, 47);
+    let session =
+        |opt: &PathTraceOptions| ProgressiveBakeSession::new(&mesh, None, None, None, opt).unwrap();
+    let mut first = session(&opts);
+    let mut uninterrupted = session(&opts);
+    opts.yaw += 0.7;
+    let mut other = session(&opts);
+    assert!(first.render_samples_with_gpu(&mut gpu, 1, None));
+    assert!(other.render_samples_with_gpu(&mut gpu, 1, None));
+    assert!(first.render_samples_with_gpu(&mut gpu, 1, None));
+    assert!(uninterrupted.render_samples_with_gpu(&mut gpu, 2, None));
+    assert_eq!(first.resolve_rgba(), uninterrupted.resolve_rgba());
+}

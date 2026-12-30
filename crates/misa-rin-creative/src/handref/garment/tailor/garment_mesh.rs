@@ -1017,7 +1017,7 @@ impl DraftedGarment {
 
 impl TailorTopology {
     /// Converts this 1:1 `DraftedGarment` + `TailorTopology` + `TailorGuards` into `pattern::ClothPattern`
-    /// for seamless execution on `UnifiedClothSolver` (Metal / D3D11 / GL / Rayon CPU).
+    /// for seamless execution on `UnifiedClothSolver` (wgpu / Rayon CPU).
     pub fn to_legacy_cloth_pattern(
         &self,
         sewn: &DraftedGarment,

@@ -766,3 +766,46 @@ fn camera_roll_rotates_image_clockwise_and_keeps_pan_1_to_1() {
     assert!(((p1.x - p0.x) - dx_norm * w).abs() < 0.25);
     assert!(((p1.y - p0.y) - dy_norm * h).abs() < 0.25);
 }
+
+#[cfg(not(target_family = "wasm"))]
+#[test]
+fn wgpu_preview_pose_matches_export_and_preserves_overlays() {
+    let Some(asset) = fixture_asset() else { return };
+    if crate::gpu_viewport::device(4).is_none() {
+        return;
+    }
+    use crate::gpu_viewport::DRAW_COUNT;
+    for mode in [
+        AnimeRenderMode::Cel,
+        AnimeRenderMode::Sketch,
+        AnimeRenderMode::Sculpt,
+        AnimeRenderMode::Notan,
+    ] {
+        let params = AnimePoseRenderParams {
+            render_mode: mode,
+            show_body_guides: true,
+            show_face_guides: true,
+            transparent_bg: true,
+            yaw_deg: 22.,
+            pitch_deg: 11.,
+            ..Default::default()
+        };
+        let before = DRAW_COUNT.get();
+        let cpu = render_anime_pose_rgba(&asset, &params, 413, 511);
+        assert_eq!(
+            before,
+            DRAW_COUNT.get(),
+            "export must not dispatch preview passes"
+        );
+        let gpu = render_anime_pose_studio_rgba(&asset, &params, 413, 511, None, None);
+        assert_eq!(DRAW_COUNT.get(), before + 1);
+        let hits = cpu.chunks_exact(4).filter(|p| p[3] > 0).count();
+        let delta = cpu
+            .chunks_exact(4)
+            .zip(gpu.chunks_exact(4))
+            .filter(|(a, b)| a.iter().zip(b.iter()).any(|(a, b)| a.abs_diff(*b) > 3))
+            .count();
+        eprintln!("pose {mode:?}: {delta} differing pixels over {hits} covered pixels");
+        assert!(hits > 1000 && delta * 100 < hits);
+    }
+}

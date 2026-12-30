@@ -263,6 +263,7 @@ impl crate::core_state::CoreState {
             composited_paint: Arc::new(composited),
             paint_has_pixels,
             gbuffer: None,
+            interactive_preview: false,
             last_rendered_bbox: None,
             depth_scratch: Vec::new(),
             active_proxy: None,

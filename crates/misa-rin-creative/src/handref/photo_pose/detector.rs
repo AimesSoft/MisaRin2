@@ -5,7 +5,7 @@ use std::f32::consts::{FRAC_PI_2, PI};
 use std::io::{Cursor, Read};
 
 use super::super::types::HandSide;
-use super::tflite::TfliteModel;
+use super::tflite::{HandModel, TfliteModel};
 
 const PALM_INPUT_SIZE: usize = 192;
 const LANDMARK_INPUT_SIZE: usize = 224;
@@ -33,8 +33,8 @@ pub struct DetectedHand {
 /// Unpacked MediaPipe `hand_landmarker.task` two-stage detector (`Send + Sync`).
 #[derive(Debug, Clone)]
 pub struct HandLandmarkDetector {
-    palm_model: TfliteModel,
-    landmark_model: TfliteModel,
+    palm_model: HandModel,
+    landmark_model: HandModel,
     anchors: Vec<[f32; 2]>,
     lm_idx: usize,
     presence_idx: usize,
@@ -90,8 +90,8 @@ impl HandLandmarkDetector {
             .ok_or_else(|| "Landmark model missing handedness score output".to_string())?;
 
         Ok(Self {
-            palm_model,
-            landmark_model,
+            palm_model: palm_model.into(),
+            landmark_model: landmark_model.into(),
             anchors: generate_blazepalm_anchors(),
             lm_idx,
             presence_idx,

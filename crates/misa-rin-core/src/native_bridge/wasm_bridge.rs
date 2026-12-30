@@ -467,6 +467,20 @@ impl MisarinWasmBridge {
         js_sys::Uint8Array::from(frame.rgba.as_slice())
     }
 
+    #[wasm_bindgen(js_name = "viewport3dGpuShader")]
+    pub fn viewport3d_gpu_shader(&self, name: &str) -> String {
+        use misa_rin_creative::{gpu_pathtracer, handref::garment};
+        match name {
+            "cloth" => garment::CLOTH_WGSL_SOURCE,
+            "pathtrace" => gpu_pathtracer::PATHTRACE,
+            "atrous" => gpu_pathtracer::ATROUS,
+            "bloom_h" => gpu_pathtracer::BLOOM_H,
+            "tonemap" => gpu_pathtracer::TONEMAP,
+            _ => "",
+        }
+        .to_owned()
+    }
+
     #[wasm_bindgen(js_name = "viewport3dGpuPacketRevision")]
     pub fn viewport3d_gpu_packet_revision(&self, viewport_id: &str) -> u64 {
         super::viewport3d_gpu_packet_revision(viewport_id)

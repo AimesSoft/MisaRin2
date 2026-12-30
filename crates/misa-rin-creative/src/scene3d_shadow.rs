@@ -16,6 +16,17 @@ pub(crate) struct Scene3dShadowMap {
 }
 
 impl Scene3dShadowMap {
+    /// Read-only shadow data for GPU preview sampling (same bias and PCF as CPU).
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn preview_data(&self) -> (Mat4, f32, u32, &[f32]) {
+        (
+            self.light_vp,
+            self.texel_world_size,
+            self.size,
+            &self.depths,
+        )
+    }
+
     /// 基于已变换到世界空间的全部三角形构建默认 512×512 正交 Shadow Map。
     pub(crate) fn build_from_world_bounds_and_tris<I>(
         world_min: Vec3,

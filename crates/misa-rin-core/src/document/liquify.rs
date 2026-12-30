@@ -13,9 +13,14 @@ use std::{
     sync::Arc,
 };
 
+#[cfg(not(target_family = "wasm"))]
+mod gpu;
 mod grab;
 
 const TILE: usize = UNDO_TILE_SIZE as usize;
+// The GPU asks for a CPU resample with this hidden-RGB value. An unchanged
+// original containing the same value is simply sampled again verbatim.
+const RECHECK_PIXEL: u32 = 1;
 
 #[derive(Clone)]
 pub(super) struct Tile {
@@ -276,6 +281,11 @@ pub(crate) struct Dab {
 }
 
 trait Deformation: Sync {
+    #[cfg(not(target_family = "wasm"))]
+    fn as_warp(&self) -> Option<&Warp> {
+        None
+    }
+
     fn transform(&self, field: &Field, pos: Vec2, prior: Vec2) -> Vec2;
 
     fn bands(&self, bounds: [usize; 4]) -> Vec<[usize; 4]> {
@@ -301,6 +311,11 @@ impl Warp {
 }
 
 impl Deformation for Warp {
+    #[cfg(not(target_family = "wasm"))]
+    fn as_warp(&self) -> Option<&Warp> {
+        Some(self)
+    }
+
     #[inline]
     fn transform(&self, field: &Field, pos: Vec2, prior: Vec2) -> Vec2 {
         let q = pos - self.center;
@@ -473,6 +488,15 @@ impl LiveDocument {
         let mut field = field.unwrap_or_else(|| Box::new(Field::new(layer, width, height)));
         let mut output = std::mem::take(&mut field.buffer);
         output.resize(area, Sample::default());
+        let pixels = layer.pixels.as_slice();
+        #[cfg(not(target_family = "wasm"))]
+        let accelerated = area >= 131_072
+            && bands.len() == 1
+            && warp.as_warp().is_some_and(|brush| {
+                gpu::ready() && gpu::deform(&field, pixels, bounds, brush, &mut output).is_some()
+            });
+        #[cfg(target_family = "wasm")]
+        let accelerated = false;
         let mut remaining = output.as_mut_slice();
         let mut rows = Vec::with_capacity((y1 - y0) as usize);
         for &[l, t, r, b] in &bands {
@@ -482,7 +506,6 @@ impl LiveDocument {
                 rows.push((l, y, row));
             }
         }
-        let pixels = layer.pixels.as_slice();
         let selection = self.selection_mask.as_deref();
         let row = |(left, y, out): (usize, usize, &mut [Sample])| {
             let mut changed = false;
@@ -490,6 +513,7 @@ impl LiveDocument {
                 let k = y * width + x;
                 let before = pixels[k];
                 let prior = field.offset(x, y);
+                let projected = *s;
                 *s = Sample {
                     offset: prior,
                     pixel: before,
@@ -499,12 +523,20 @@ impl LiveDocument {
                     continue;
                 }
                 let p = Vec2::new(x as f32, y as f32);
-                let offset = warp.transform(&field, p, prior);
+                let offset = if accelerated {
+                    projected.offset
+                } else {
+                    warp.transform(&field, p, prior)
+                };
                 if offset == prior {
                     continue;
                 }
-                let at = (p + offset).clamp(Vec2::ZERO, field.max_position());
-                let mut color = field.sample(pixels, at);
+                let mut color = if accelerated && projected.pixel != RECHECK_PIXEL {
+                    projected.pixel
+                } else {
+                    let at = (p + offset).clamp(Vec2::ZERO, field.max_position());
+                    field.sample(pixels, at)
+                };
                 if field.alpha_lock {
                     if color >> 24 == 0 {
                         continue;

@@ -2,35 +2,25 @@
 
 use super::UnifiedClothSolver;
 use super::abi::{
-    GPU_CLOTH_FLAG_DIRECTIONAL, GPU_CLOTH_FLAG_DRIVE_GRAB, GPU_CLOTH_FLAG_DRIVE_LIFT,
-    GPU_CLOTH_FLAG_FOLLOW, GPU_CLOTH_FLAG_WOVEN, GPU_CLOTH_GRID_TABLE_SIZE, GpuClothGripItem,
-    GpuClothParams, GpuClothPlane, GpuClothVertexDyn, MIN_CONTACTS, MIN_CROSSINGS,
+    GPU_CLOTH_FLAG_DIRECTIONAL, GPU_CLOTH_FLAG_WOVEN, GPU_CLOTH_GRID_TABLE_SIZE, GpuClothParams,
+    MIN_CONTACTS, MIN_CROSSINGS,
 };
-#[cfg(any(
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "windows",
-    target_os = "linux",
-    target_os = "android"
-))]
-use super::ffi::misarin_gpu_cloth_step;
+use super::abi::{
+    GPU_CLOTH_FLAG_DRIVE_GRAB, GPU_CLOTH_FLAG_DRIVE_LIFT, GPU_CLOTH_FLAG_FOLLOW, GpuClothGripItem,
+    GpuClothPlane, GpuClothVertexDyn,
+};
 use crate::handref::garment::cloth_wgsl::pack_cloth_webgpu_blob;
 use crate::handref::garment::solver_cpu::{
     COMPRESSED_GAP, CONTACT_SLACK, ClothStepInput, DEFAULT_SUBSTEPS, DriveMode, GRAVITY,
-    GRIP_SPEED, GRIP_TRAVEL_LIMIT, INTERNAL_DAMPING, MAX_TRAVEL, PLACKET_GAP, RECOVERY_MAX,
-    RELEASE_FORCE, RELEASE_STEPS, SHANK_LENGTH, SUBSTEP_DT, UNTANGLE_STEP, compute_bend_params,
-    compute_drag, lead_carried_per_substep, support_carried_per_substep,
+    GRIP_TRAVEL_LIMIT, INTERNAL_DAMPING, PLACKET_GAP, RECOVERY_MAX, RELEASE_FORCE, RELEASE_STEPS,
+    SHANK_LENGTH, SUBSTEP_DT, UNTANGLE_STEP, compute_bend_params, compute_drag,
+};
+use crate::handref::garment::solver_cpu::{
+    GRIP_SPEED, MAX_TRAVEL, lead_carried_per_substep, support_carried_per_substep,
 };
 use crate::handref::garment::torso::{
     BOARD_DEPTH, BOARD_HEIGHT, BOARD_WIDTH, STOOL_RADIUS, STOOL_ROUND, STOOL_Z,
 };
-#[cfg(any(
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "windows",
-    target_os = "linux",
-    target_os = "android"
-))]
 use crate::handref::garment::torso::{BOARD_ROUND, BOARD_Z};
 use glam::Vec3;
 use std::f32::consts::SQRT_2;
@@ -72,131 +62,94 @@ impl UnifiedClothSolver {
         gravity: [f32; 3],
         drive: Option<DriveMode>,
     ) {
-        #[cfg(any(
-            target_os = "macos",
-            target_os = "ios",
-            target_os = "windows",
-            target_os = "linux",
-            target_os = "android"
-        ))]
-        if let Some(ref handle) = self.gpu {
-            let n = self.cpu.positions.len();
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(mut handle) = self.gpu.take() {
+            let params = self.prepare_gpu_step(input, gravity, drive);
             let substeps = input.substeps.max(1);
-            let h = (input.dt / substeps as f32).clamp(1e-4, 1.0 / 60.0);
-
-            self.carried_scratch.copy_from_slice(input.carried);
-            if input.has_floor {
-                lead_carried_per_substep(input.planes, &mut self.carried_scratch, substeps);
-                support_carried_per_substep(
-                    &self.cpu.positions,
-                    &mut self.carried_scratch,
-                    substeps,
-                    self.thickness,
-                    input.stool_from,
-                    input.stool_to - input.stool_from,
-                    input.has_board,
-                );
-            }
-
-            let params = self.build_gpu_params(input, gravity, h, substeps, drive);
-            for i in 0..n {
-                self.dyn_scratch[i] = GpuClothVertexDyn {
-                    anchor: input.anchors[i],
-                    backstop: self.backstop[i],
-                    anchor_normal: input.anchor_normals[i],
-                    leash: self.leash[i],
-                    carried: self.carried_scratch[i],
-                    pad0: 0.0,
-                    slide: input.slides[i],
-                    pad1: 0.0,
-                    push: input.push[i],
-                    pad2: 0.0,
-                };
-                let pl = input.planes[i];
-                self.planes_scratch[i] = GpuClothPlane {
-                    normal: pl.normal,
-                    offset: pl.offset,
-                    sweep: pl.sweep,
-                    active: if pl.active { 1.0 } else { 0.0 },
-                };
-            }
-            self.grip_scratch.clear();
-            if drive == Some(DriveMode::Grab) {
-                if let Some(grip) = input.grip {
-                    for &(vi, w) in &grip.items {
-                        self.grip_scratch.push(GpuClothGripItem {
-                            vertex_idx: vi,
-                            weight: w,
-                            pad0: 0,
-                            pad1: 0,
-                        });
-                    }
-                }
-            }
-
             let release_start = self.cpu.release_step();
-            let ok = unsafe {
-                misarin_gpu_cloth_step(
-                    handle.ptr,
-                    &params,
-                    self.dyn_scratch.as_ptr(),
-                    self.planes_scratch.as_ptr(),
-                    if self.grip_scratch.is_empty() {
-                        std::ptr::null()
-                    } else {
-                        self.grip_scratch.as_ptr()
-                    },
-                    self.grip_scratch.len() as u32,
-                    substeps,
-                    self.out_pos_flat.as_mut_ptr(),
-                    self.out_vel_flat.as_mut_ptr(),
-                    self.out_touched_raw.as_mut_ptr(),
-                )
-            };
-
-            if ok != 0 {
-                let finite = self.out_pos_flat.iter().all(|v| v.is_finite())
-                    && self.out_vel_flat.iter().all(|v| v.is_finite());
-                if finite {
-                    for i in 0..n {
-                        self.cpu.positions[i] = [
-                            self.out_pos_flat[i * 3],
-                            self.out_pos_flat[i * 3 + 1],
-                            self.out_pos_flat[i * 3 + 2],
-                        ];
-                        self.cpu.velocities[i] = [
-                            self.out_vel_flat[i * 3],
-                            self.out_vel_flat[i * 3 + 1],
-                            self.out_vel_flat[i * 3 + 2],
-                        ];
-                    }
-                    if !self.gpu_button_pulls.is_empty() && release_start < RELEASE_STEPS {
-                        self.cpu
-                            .set_release_step((release_start + substeps).min(RELEASE_STEPS));
-                    }
-                    self.cpu.apply_gpu_readback_metadata(
-                        input.planes,
-                        &self.out_touched_raw,
-                        input.stool_to,
-                    );
-                    return;
+            if handle.step(self, &params).is_some() {
+                self.gpu = Some(handle);
+                if !self.gpu_button_pulls.is_empty() && release_start < RELEASE_STEPS {
+                    self.cpu
+                        .set_release_step((release_start + substeps).min(RELEASE_STEPS));
                 }
+                self.cpu.apply_gpu_readback_metadata(
+                    input.planes,
+                    &self.out_touched_raw,
+                    input.stool_to,
+                );
+                return;
             }
-            // GPU 步进失败或产出异常时自动回退至 CPU
-            self.gpu = None;
-            self.backend_name = "CPU (Rayon)";
+            log::warn!("布料 GPU 步进失败，从上一完整帧继续 CPU 求解");
         }
-
+        #[cfg(target_family = "wasm")]
+        self.web.invalidate();
         self.cpu.step_with_drive(input, gravity, drive);
     }
 
-    #[cfg(any(
-        target_os = "macos",
-        target_os = "ios",
-        target_os = "windows",
-        target_os = "linux",
-        target_os = "android"
-    ))]
+    pub(super) fn prepare_gpu_step(
+        &mut self,
+        input: &ClothStepInput<'_>,
+        gravity: [f32; 3],
+        drive: Option<DriveMode>,
+    ) -> GpuClothParams {
+        let n = self.cpu.positions.len();
+        let substeps = input.substeps.max(1);
+        let h = (input.dt / substeps as f32).clamp(1e-4, 1.0 / 60.0);
+
+        self.carried_scratch.copy_from_slice(input.carried);
+        if input.has_floor {
+            lead_carried_per_substep(input.planes, &mut self.carried_scratch, substeps);
+            support_carried_per_substep(
+                &self.cpu.positions,
+                &mut self.carried_scratch,
+                substeps,
+                self.thickness,
+                input.stool_from,
+                input.stool_to - input.stool_from,
+                input.has_board,
+            );
+        }
+
+        let params = self.build_gpu_params(input, gravity, h, substeps, drive);
+        for i in 0..n {
+            self.dyn_scratch[i] = GpuClothVertexDyn {
+                anchor: input.anchors[i],
+                backstop: self.backstop[i],
+                anchor_normal: input.anchor_normals[i],
+                leash: self.leash[i],
+                carried: self.carried_scratch[i],
+                pad0: 0.0,
+                slide: input.slides[i],
+                pad1: 0.0,
+                push: input.push[i],
+                pad2: 0.0,
+            };
+            let pl = input.planes[i];
+            self.planes_scratch[i] = GpuClothPlane {
+                normal: pl.normal,
+                offset: pl.offset,
+                sweep: pl.sweep,
+                active: if pl.active { 1.0 } else { 0.0 },
+            };
+        }
+        self.grip_scratch.clear();
+        if drive == Some(DriveMode::Grab) {
+            if let Some(grip) = input.grip {
+                for &(vi, w) in &grip.items {
+                    self.grip_scratch.push(GpuClothGripItem {
+                        vertex_idx: vi,
+                        weight: w,
+                        pad0: 0,
+                        pad1: 0,
+                    });
+                }
+            }
+        }
+
+        params
+    }
+
     fn build_gpu_params(
         &self,
         input: &ClothStepInput<'_>,
@@ -358,7 +311,7 @@ impl UnifiedClothSolver {
         }
     }
 
-    /// 导出第 6 端 WebGPU（`viewport_3d.web.js`）所需的 `"MRCL"` v2 二进制布料拓扑与初始状态包。
+    /// 导出兼容 `MRCL` v2 的二进制布料拓扑与初始状态包。
     pub fn export_webgpu_blob(&self) -> Vec<u8> {
         let n = self.cpu.positions.len();
         let mut pos4 = Vec::with_capacity(n);

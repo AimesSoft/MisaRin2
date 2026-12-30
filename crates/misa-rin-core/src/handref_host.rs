@@ -43,6 +43,10 @@ use misa_rin_protocol::misarin::{
     HandRefState, HandRefSubject, HandRefTorsoDofSlider, HandRefUpperFigure, HandRefViewportTool,
 };
 
+mod cloth;
+pub(crate) use cloth::DisplayedGarment;
+use cloth::InteractiveGarment;
+
 pub const HANDREF_PLUGIN_ID: &str = "handref-3d";
 pub const HANDREF_STUDIO_VIEWPORT_ID: &str = "handref:studio";
 pub const HANDREF_CARD_VIEWPORT_PREFIX: &str = "handref:card:";
@@ -50,7 +54,7 @@ pub const HANDREF_CARD_VIEWPORT_PREFIX: &str = "handref:card:";
 /// 供后台渲染线程使用的自包含单帧渲染快照（零锁渲染）。
 #[derive(Clone)]
 pub struct HandRefRenderScene {
-    pub meshes: Vec<RenderMesh>,
+    pub meshes: Arc<[RenderMesh]>,
     pub camera: HandRefCamera,
     pub light: HandRefLight,
     pub shading: HandRefShading,
@@ -105,7 +109,7 @@ pub struct HandRefCardScene {
     // Garment snapshot (for restoring studio)
     pub garment_archive: Option<ClothArchiveRecord>,
     // Frozen/current meshes ready for fast card orbit & shading & bake
-    pub meshes: Vec<RenderMesh>,
+    pub meshes: Arc<[RenderMesh]>,
 }
 
 impl HandRefCardScene {
@@ -145,7 +149,7 @@ pub struct HandRefHost {
     #[allow(dead_code)]
     custom_leg_mesh: Option<Arc<LegMesh>>,
     last_error: Option<String>,
-    garment: GarmentSession,
+    garment: InteractiveGarment,
     pub right_angles: HandAngles,
     pub left_angles: HandAngles,
     pub right_placement: Option<HandWorldPlacement>,
@@ -172,7 +176,7 @@ impl HandRefHost {
         let models_dir = base_dir.join("models");
         let saves_dir = base_dir.join("saves");
         let relaxed = preset_angles("relaxed").unwrap_or_else(rest_angles);
-        let garment = GarmentSession::new(GarmentBuildConfig::default());
+        let garment = InteractiveGarment::new();
         let default_upper = default_camera_for_subject(&HandRefSubject::Upper);
         let upper_camera = fit_camera_to_points(
             &default_upper,
@@ -347,11 +351,11 @@ impl HandRefHost {
         self.garment.active_backend_name()
     }
 
-    pub fn garment(&self) -> &GarmentSession {
+    pub(crate) fn garment(&self) -> &InteractiveGarment {
         &self.garment
     }
 
-    pub fn garment_mut(&mut self) -> &mut GarmentSession {
+    pub(crate) fn garment_mut(&mut self) -> &mut InteractiveGarment {
         &mut self.garment
     }
 
@@ -401,7 +405,7 @@ impl HandRefHost {
         }
         let eff_aspect = self.last_studio_aspect;
         let matches_half =
-            (*subject == HandRefSubject::Upper) == self.garment.config.kind.is_upper();
+            (*subject == HandRefSubject::Upper) == self.garment.target.config.kind.is_upper();
         if !matches_half {
             return;
         }
@@ -433,8 +437,8 @@ impl HandRefHost {
             HandRefSubject::Upper | HandRefSubject::Lower => {
                 let mut cam = default_camera_for_subject(subject);
                 cam.fov_deg = clamped_fov;
-                let matches_half =
-                    (*subject == HandRefSubject::Upper) == self.garment.config.kind.is_upper();
+                let matches_half = (*subject == HandRefSubject::Upper)
+                    == self.garment.target.config.kind.is_upper();
                 if matches_half {
                     let pts = self.garment.framing_points();
                     if !pts.is_empty() {
@@ -500,7 +504,7 @@ impl HandRefHost {
         true
     }
 
-    /// 确保 `self.garment` 与当前 `state` 所选上/下装及版型选项一致并已完成 `prepare_standing()` 稳态悬垂。
+    /// 将选择的版型提交给物理工作线程，连续切换只保留最新目标。
     pub fn ensure_garment_synced_for_subject(
         &mut self,
         subject: &HandRefSubject,
@@ -518,7 +522,7 @@ impl HandRefHost {
         let desired_unbuttoned =
             (state.shirt_unbuttoned_mask & ((1i64 << SHIRT_BUTTON_COUNT) - 1)) as u8;
 
-        let cur = self.garment.config;
+        let cur = self.garment.target.config;
         let kind_or_shape_changed = cur.kind != target_kind
             || (target_kind.is_upper() && cur.upper_figure != desired_upper_fig)
             || (target_kind == CreativeGarmentKind::Shirt
@@ -547,11 +551,7 @@ impl HandRefHost {
         } else if target_kind == CreativeGarmentKind::Shirt && cur.unbuttoned != desired_unbuttoned
         {
             self.garment.set_unbuttoned_mask(desired_unbuttoned);
-            self.garment.step_frames(12, 1.0 / 60.0);
-        }
-
-        if !self.garment.is_pose_settled() {
-            self.garment.settle_pose_transition(72);
+            self.garment.step_frames(12);
         }
     }
 
@@ -908,9 +908,9 @@ impl HandRefHost {
         let shading = build_shading_from_state(state, transparent_bg);
 
         let (meshes, overlay) = match state.subject {
-            HandRefSubject::Hands => (self.build_hand_scene_meshes(state)?, None),
+            HandRefSubject::Hands => (self.build_hand_scene_meshes(state)?.into(), None),
             HandRefSubject::Upper | HandRefSubject::Lower => {
-                let meshes = self.garment.build_render_meshes();
+                let meshes = self.garment.meshes()?;
                 let ov = if !for_bake && state.viewport_tool == HandRefViewportTool::FineTuneJoints
                 {
                     Some(self.garment.build_gizmo_overlay(&camera, width, height))
@@ -950,11 +950,12 @@ impl HandRefHost {
                 let meshes = self.build_hand_scene_meshes(state)?;
                 let cam = self.camera_for(&subject);
                 let def_cam = hitchcock_fov(&default_camera_for_subject(&subject), fov);
-                (meshes, None, cam, def_cam)
+                (meshes.into(), None, cam, def_cam)
             }
             HandRefSubject::Upper | HandRefSubject::Lower => {
                 // 确保即使从未打开过工作台，也已完成 prepare_standing 稳态悬垂，并按小窗宽高比精准取景
                 self.ensure_garment_synced_for_subject(&subject, state);
+                self.garment.finish();
                 let pts = self.garment.framing_points();
                 let mut cam = self.camera_for(&subject);
                 cam.fov_deg = fov;
@@ -966,7 +967,7 @@ impl HandRefHost {
                         fit_camera_to_points(&def_cam, &pts, card_aspect, DEFAULT_CAMERA_FILL);
                 }
                 (
-                    self.garment.build_render_meshes(),
+                    self.garment.meshes()?,
                     Some(self.garment.save_archive()),
                     cam,
                     def_cam,
@@ -1088,11 +1089,10 @@ impl HandRefHost {
 
         match tool {
             ViewportToolMode::PullCloth => match phase {
-                0 => self.garment.begin_cloth_drag(&cam, w, h, px, py),
+                0 => self.garment.begin_cloth_drag(px / w as f32, py / h as f32),
                 1 => {
                     if self.garment.cloth_drag.is_some() {
                         self.garment.move_cloth_drag(&cam, w, h, px, py);
-                        self.garment.step_frame(1.0 / 60.0);
                         true
                     } else {
                         false
@@ -1112,11 +1112,7 @@ impl HandRefHost {
                 0 => self.garment.begin_joint_drag(&cam, w, h, px, py).is_some(),
                 1 => {
                     if self.garment.active_gizmo_drag.is_some() {
-                        let moved = self.garment.move_joint_drag(&cam, w, h, px, py);
-                        if moved {
-                            self.garment.step_frame(1.0 / 60.0);
-                        }
-                        moved
+                        self.garment.move_joint_drag(&cam, w, h, px, py)
                     } else {
                         false
                     }
@@ -1158,8 +1154,16 @@ impl HandRefHost {
         state.hand_dof_sliders = build_dof_sliders(angles, locale);
     }
 
+    pub(crate) fn sync_torso_to_state(&self, state: &mut HandRefState, locale: &str) {
+        let target = &self.garment.target;
+        state.active_torso_preset_id = target.preset_id.clone().unwrap_or_default();
+        state.selected_torso_joint = target.selected_joint.map(|j| j as i64).unwrap_or(-1);
+        state.torso_dof_sliders =
+            build_torso_dof_sliders(&target.angles, target.config.kind.is_upper(), locale);
+    }
+
     pub fn sync_garment_to_state(&self, state: &mut HandRefState, locale: &str) {
-        let cfg = self.garment.config;
+        let cfg = self.garment.target.config;
         state.active_cloth_backend = self.garment.active_backend_name().to_string();
         state.upper_figure = from_creative_upper_figure(cfg.upper_figure);
         let proto_kind = from_creative_garment_kind(cfg.kind);
@@ -1179,14 +1183,11 @@ impl HandRefHost {
         state.fabric_stiffness_label = format!("×{stiff:.2}");
         state.fabric_sharpness = round_2dp(cfg.tuning.sharpness as f64);
         state.fabric_sharpness_pct = ((cfg.tuning.sharpness as f64) * 100.0).round() as i64;
-        state.wind_speed = round_2dp(self.garment.wind.speed as f64);
-        state.wind_azimuth_deg = round_2dp(self.garment.wind.azimuth_deg as f64);
-        state.wind_held = self.garment.wind.held;
-        state.active_torso_preset_id = self.garment.preset_id.clone().unwrap_or_default();
+        state.wind_speed = round_2dp(self.garment.target.wind.speed as f64);
+        state.wind_azimuth_deg = round_2dp(self.garment.target.wind.azimuth_deg as f64);
+        state.wind_held = self.garment.target.wind.held;
+        self.sync_torso_to_state(state, locale);
         state.torso_presets = torso_preset_items_localized(cfg.kind.is_upper(), locale);
-        state.selected_torso_joint = self.garment.selected_joint.map(|j| j as i64).unwrap_or(-1);
-        state.torso_dof_sliders =
-            build_torso_dof_sliders(&self.garment.angles, cfg.kind.is_upper(), locale);
         let names = self.list_cloth_archives(cfg.kind);
         state.suggested_archive_name = suggest_next_archive_name(cfg.kind, &names, locale);
         state.cloth_archives = names
@@ -1263,7 +1264,7 @@ impl HandRefHost {
 
     pub fn load_cloth_archive(&mut self, name: &str) -> Result<String, String> {
         let clean = sanitize_archive_name(name)?;
-        let kind_id = self.garment.config.kind.id();
+        let kind_id = self.garment.target.config.kind.id();
 
         #[cfg(target_family = "wasm")]
         let record = self
@@ -1289,7 +1290,7 @@ impl HandRefHost {
 
     pub fn delete_cloth_archive(&mut self, name: &str) -> Result<String, String> {
         let clean = sanitize_archive_name(name)?;
-        let kind_id = self.garment.config.kind.id();
+        let kind_id = self.garment.target.config.kind.id();
 
         #[cfg(target_family = "wasm")]
         {

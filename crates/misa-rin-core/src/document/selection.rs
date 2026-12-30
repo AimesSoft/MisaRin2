@@ -229,7 +229,8 @@ impl LiveDocument {
     /// Copy the active layer (or visible descendants when a group layer is selected),
     /// masked by `selection_mask` and cropped tightly to the active selection bounds.
     /// When no selection is active, exports the full canvas dimensions at `(0, 0)`.
-    pub(crate) fn copy_selected_region(&self) -> Option<CopiedSelection> {
+    pub(crate) fn copy_selected_region(&mut self) -> Option<CopiedSelection> {
+        self.finish_3d_previews();
         let sel_idx = self.selected_layer_index()?;
         let layer = &self.layers[sel_idx];
         let cw = self.width as usize;

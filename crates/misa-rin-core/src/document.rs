@@ -107,6 +107,8 @@ mod compositor_present;
 mod damage;
 mod fill_and_vector;
 mod filters;
+#[cfg(not(target_family = "wasm"))]
+mod gpu_pixels;
 mod history;
 mod layer_ops;
 mod layer_tree;

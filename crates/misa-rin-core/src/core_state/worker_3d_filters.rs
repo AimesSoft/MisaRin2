@@ -248,11 +248,13 @@ impl AnimePoseAsyncWorker {
                             job.gizmo_overlay.as_ref(),
                         )
                     } else {
-                        misa_rin_creative::render_anime_pose_rgba(
+                        misa_rin_creative::render_anime_pose_studio_rgba(
                             &job.asset,
                             &job.params,
                             job.width,
                             job.height,
+                            None,
+                            None,
                         )
                     };
                     // 立即写入零拷贝原生 3D 视口缓冲区，不阻塞命令线程、也无需在每次拖拽帧做 PNG 编码。

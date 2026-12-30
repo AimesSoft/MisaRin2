@@ -1,17 +1,14 @@
-//! 全 6 端原生 GPU Compute + CPU 回退双后端 1:1 布料物理求解器封装。
-//!
-//! - macOS / iOS : `Metal` (`native/gpu_cloth_metal.mm`)
-//! - Windows     : `D3D11` (`native/gpu_cloth_d3d11.cpp`, `cs_5_0`, `<= 4` UAVs)
-//! - Linux       : `OpenGL 4.3` (`native/gpu_cloth_gl.c`)
-//! - Android     : `GLES 3.1` (`native/gpu_cloth_gles.c`)
-//! - Web         : `WebGPU` (`cloth_wgsl.rs` `"MRCL"` v2 协议，无 WebGPU 时回退 WASM CPU)
-//! - CPU 回退    : `CPU (Rayon)` (`solver_cpu.rs`)
+//! 原生 wgpu 和浏览器 WebGPU 共享布料求解内核，CPU 求解器保留上一帧完整状态。
 
 mod abi;
-mod ffi;
+mod kernels;
+mod native;
+mod schedule;
 mod step;
 #[cfg(test)]
 mod tests;
+#[cfg(target_family = "wasm")]
+pub(super) mod web;
 
 pub use abi::{
     GPU_CLOTH_FLAG_DIRECTIONAL, GPU_CLOTH_FLAG_DRIVE_GRAB, GPU_CLOTH_FLAG_DRIVE_LIFT,
@@ -19,53 +16,45 @@ pub use abi::{
     GpuClothClosure, GpuClothEdge, GpuClothGripItem, GpuClothGroup, GpuClothHinge, GpuClothParams,
     GpuClothPlane, GpuClothVertexDyn, GpuClothWeaveElement,
 };
-pub use ffi::{is_native_gpu_cloth_available, native_gpu_cloth_backend_name};
 
 use crate::handref::garment::pattern::{ButtonClosure, ClothPattern};
 use crate::handref::garment::solver_cpu::{
     BuiltClothTopology, COMPRESSION_COMPLIANCE, ClothFastener, ClothStateSnapshot, CpuClothSolver,
 };
-use ffi::RawGpuClothHandle;
-#[cfg(any(
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "windows",
-    target_os = "linux",
-    target_os = "android"
-))]
-use ffi::{
-    misarin_gpu_cloth_create_context, misarin_gpu_cloth_upload_mesh, misarin_gpu_cloth_upload_state,
-};
 use std::collections::HashSet;
+
+pub fn is_native_gpu_cloth_available() -> bool {
+    #[cfg(not(target_family = "wasm"))]
+    {
+        native::device().is_some()
+    }
+    #[cfg(target_family = "wasm")]
+    {
+        false
+    }
+}
+
+pub fn native_gpu_cloth_backend_name() -> &'static str {
+    #[cfg(not(target_family = "wasm"))]
+    {
+        native::device().map_or("CPU (Rayon)", |g| g.backend)
+    }
+    #[cfg(target_family = "wasm")]
+    {
+        "WebGPU"
+    }
+}
 
 /// 统一双后端布料求解器：优先原生 GPU Compute，不可用或任意出错时自动无缝回退 Rayon CPU。
 pub struct UnifiedClothSolver {
-    gpu: Option<RawGpuClothHandle>,
+    #[cfg(not(target_family = "wasm"))]
+    gpu: Option<native::Cloth>,
+    #[cfg(target_family = "wasm")]
+    web: web::WebSolver,
     cpu: CpuClothSolver,
-    backend_name: &'static str,
 
     inv_mass: Vec<f32>,
-    #[cfg_attr(
-        not(any(
-            target_os = "macos",
-            target_os = "ios",
-            target_os = "windows",
-            target_os = "linux",
-            target_os = "android"
-        )),
-        allow(dead_code)
-    )]
     leash: Vec<f32>,
-    #[cfg_attr(
-        not(any(
-            target_os = "macos",
-            target_os = "ios",
-            target_os = "windows",
-            target_os = "linux",
-            target_os = "android"
-        )),
-        allow(dead_code)
-    )]
     backstop: Vec<f32>,
     collar_start: u32,
     grounded: bool,
@@ -92,82 +81,10 @@ pub struct UnifiedClothSolver {
     damping: f32,
     self_distance: f32,
 
-    #[cfg_attr(
-        not(any(
-            target_os = "macos",
-            target_os = "ios",
-            target_os = "windows",
-            target_os = "linux",
-            target_os = "android"
-        )),
-        allow(dead_code)
-    )]
     carried_scratch: Vec<[f32; 3]>,
-    #[cfg_attr(
-        not(any(
-            target_os = "macos",
-            target_os = "ios",
-            target_os = "windows",
-            target_os = "linux",
-            target_os = "android"
-        )),
-        allow(dead_code)
-    )]
     dyn_scratch: Vec<GpuClothVertexDyn>,
-    #[cfg_attr(
-        not(any(
-            target_os = "macos",
-            target_os = "ios",
-            target_os = "windows",
-            target_os = "linux",
-            target_os = "android"
-        )),
-        allow(dead_code)
-    )]
     planes_scratch: Vec<GpuClothPlane>,
-    #[cfg_attr(
-        not(any(
-            target_os = "macos",
-            target_os = "ios",
-            target_os = "windows",
-            target_os = "linux",
-            target_os = "android"
-        )),
-        allow(dead_code)
-    )]
     grip_scratch: Vec<GpuClothGripItem>,
-    #[cfg_attr(
-        not(any(
-            target_os = "macos",
-            target_os = "ios",
-            target_os = "windows",
-            target_os = "linux",
-            target_os = "android"
-        )),
-        allow(dead_code)
-    )]
-    out_pos_flat: Vec<f32>,
-    #[cfg_attr(
-        not(any(
-            target_os = "macos",
-            target_os = "ios",
-            target_os = "windows",
-            target_os = "linux",
-            target_os = "android"
-        )),
-        allow(dead_code)
-    )]
-    out_vel_flat: Vec<f32>,
-    #[cfg_attr(
-        not(any(
-            target_os = "macos",
-            target_os = "ios",
-            target_os = "windows",
-            target_os = "linux",
-            target_os = "android"
-        )),
-        allow(dead_code)
-    )]
     out_touched_raw: Vec<u8>,
 }
 
@@ -447,20 +364,13 @@ impl UnifiedClothSolver {
         self_distance: f32,
         prefer_gpu: bool,
     ) -> Self {
-        #[cfg_attr(
-            not(any(
-                target_os = "macos",
-                target_os = "ios",
-                target_os = "windows",
-                target_os = "linux",
-                target_os = "android"
-            )),
-            allow(unused_mut)
-        )]
+        #[cfg_attr(target_family = "wasm", allow(unused_mut))]
         let mut solver = Self {
+            #[cfg(not(target_family = "wasm"))]
             gpu: None,
+            #[cfg(target_family = "wasm")]
+            web: web::WebSolver::new(prefer_gpu),
             cpu,
-            backend_name: "CPU (Rayon)",
             inv_mass,
             leash,
             backstop,
@@ -490,41 +400,33 @@ impl UnifiedClothSolver {
             dyn_scratch: vec![GpuClothVertexDyn::default(); n],
             planes_scratch: vec![GpuClothPlane::default(); n],
             grip_scratch: Vec::new(),
-            out_pos_flat: vec![0.0; n * 3],
-            out_vel_flat: vec![0.0; n * 3],
             out_touched_raw: vec![0u8; n],
         };
 
-        if prefer_gpu && is_native_gpu_cloth_available() {
-            #[cfg(any(
-                target_os = "macos",
-                target_os = "ios",
-                target_os = "windows",
-                target_os = "linux",
-                target_os = "android"
-            ))]
-            {
-                let ptr = unsafe { misarin_gpu_cloth_create_context() };
-                if !ptr.is_null() {
-                    solver.gpu = Some(RawGpuClothHandle { ptr });
-                    if solver.upload_full_mesh_to_gpu() {
-                        solver.backend_name = native_gpu_cloth_backend_name();
-                    } else {
-                        solver.gpu = None;
-                        solver.backend_name = "CPU (Rayon)";
-                    }
-                }
-            }
+        #[cfg(not(target_family = "wasm"))]
+        if prefer_gpu {
+            solver.gpu = native::Cloth::new(&solver);
         }
         solver
     }
 
     pub fn active_backend_name(&self) -> &'static str {
-        self.backend_name
+        if self.is_using_gpu() {
+            native_gpu_cloth_backend_name()
+        } else {
+            "CPU (Rayon)"
+        }
     }
 
     pub fn is_using_gpu(&self) -> bool {
-        self.gpu.is_some()
+        #[cfg(not(target_family = "wasm"))]
+        {
+            self.gpu.is_some()
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            self.web.active
+        }
     }
 
     pub fn positions(&self) -> &[[f32; 3]] {
@@ -605,10 +507,7 @@ impl UnifiedClothSolver {
         self.cpu.sync_legacy_unbuttoned(unbuttoned_mask);
         self.gpu_closures = encode_closures(active_closures);
         self.gpu_button_pulls = encode_pulls(self.cpu.open_pulls_slice());
-        if self.gpu.is_some() && !self.upload_full_mesh_to_gpu() {
-            self.gpu = None;
-            self.backend_name = "CPU (Rayon)";
-        }
+        self.rebuild_gpu_mesh();
     }
 
     /// 当 1:1 `BuiltClothTopology` 模式下解开纽扣集合变化时同步闭合与拨开缓冲。
@@ -624,137 +523,28 @@ impl UnifiedClothSolver {
             .collect();
         self.gpu_closures = encode_closures(&active);
         self.gpu_button_pulls = encode_pulls(self.cpu.open_pulls_slice());
-        if self.gpu.is_some() && !self.upload_full_mesh_to_gpu() {
-            self.gpu = None;
-            self.backend_name = "CPU (Rayon)";
-        }
+        self.rebuild_gpu_mesh();
     }
 
     fn sync_state_only_to_gpu(&mut self) {
-        #[cfg(any(
-            target_os = "macos",
-            target_os = "ios",
-            target_os = "windows",
-            target_os = "linux",
-            target_os = "android"
-        ))]
-        if let Some(ref handle) = self.gpu {
-            let n = self.cpu.positions.len();
-            let mut pos4 = Vec::with_capacity(n * 4);
-            let mut vel4 = Vec::with_capacity(n * 4);
-            for i in 0..n {
-                let p = self.cpu.positions[i];
-                let v = self.cpu.velocities[i];
-                pos4.extend_from_slice(&[p[0], p[1], p[2], self.inv_mass[i]]);
-                vel4.extend_from_slice(&[v[0], v[1], v[2], 0.0]);
-            }
-            let ok = unsafe {
-                misarin_gpu_cloth_upload_state(handle.ptr, pos4.as_ptr(), vel4.as_ptr(), n as u32)
-            };
-            if ok == 0 {
-                self.gpu = None;
-                self.backend_name = "CPU (Rayon)";
-            }
+        #[cfg(target_family = "wasm")]
+        if self.sync_web_state().is_none() {
+            self.web.invalidate();
+        }
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(handle) = &self.gpu
+            && handle.upload_state(self).is_none()
+        {
+            self.gpu = None;
         }
     }
 
-    fn upload_full_mesh_to_gpu(&self) -> bool {
-        #[cfg(any(
-            target_os = "macos",
-            target_os = "ios",
-            target_os = "windows",
-            target_os = "linux",
-            target_os = "android"
-        ))]
-        {
-            let Some(ref handle) = self.gpu else {
-                return false;
-            };
-            let n = self.cpu.positions.len();
-            let mut pos4 = Vec::with_capacity(n * 4);
-            let mut vel4 = Vec::with_capacity(n * 4);
-            for i in 0..n {
-                let p = self.cpu.positions[i];
-                let v = self.cpu.velocities[i];
-                pos4.extend_from_slice(&[p[0], p[1], p[2], self.inv_mass[i]]);
-                vel4.extend_from_slice(&[v[0], v[1], v[2], 0.0]);
-            }
-            let rest_pos = self.cpu.rest_pos_slice();
-            let ok = unsafe {
-                misarin_gpu_cloth_upload_mesh(
-                    handle.ptr,
-                    pos4.as_ptr(),
-                    vel4.as_ptr(),
-                    rest_pos.as_ptr().cast::<f32>(),
-                    n as u32,
-                    if self.gpu_faces.is_empty() {
-                        std::ptr::null()
-                    } else {
-                        self.gpu_faces.as_ptr().cast::<u32>()
-                    },
-                    self.gpu_faces.len() as u32,
-                    if self.gpu_edges.is_empty() {
-                        std::ptr::null()
-                    } else {
-                        self.gpu_edges.as_ptr()
-                    },
-                    self.gpu_edges.len() as u32,
-                    if self.gpu_edge_groups.is_empty() {
-                        std::ptr::null()
-                    } else {
-                        self.gpu_edge_groups.as_ptr()
-                    },
-                    self.gpu_edge_groups.len() as u32,
-                    if self.gpu_hinges.is_empty() {
-                        std::ptr::null()
-                    } else {
-                        self.gpu_hinges.as_ptr()
-                    },
-                    self.gpu_hinges.len() as u32,
-                    if self.gpu_hinge_groups.is_empty() {
-                        std::ptr::null()
-                    } else {
-                        self.gpu_hinge_groups.as_ptr()
-                    },
-                    self.gpu_hinge_groups.len() as u32,
-                    if self.gpu_weave_elements.is_empty() {
-                        std::ptr::null()
-                    } else {
-                        self.gpu_weave_elements.as_ptr()
-                    },
-                    self.gpu_weave_elements.len() as u32,
-                    if self.gpu_weave_groups.is_empty() {
-                        std::ptr::null()
-                    } else {
-                        self.gpu_weave_groups.as_ptr()
-                    },
-                    self.gpu_weave_groups.len() as u32,
-                    if self.gpu_closures.is_empty() {
-                        std::ptr::null()
-                    } else {
-                        self.gpu_closures.as_ptr()
-                    },
-                    self.gpu_closures.len() as u32,
-                    if self.gpu_button_pulls.is_empty() {
-                        std::ptr::null()
-                    } else {
-                        self.gpu_button_pulls.as_ptr()
-                    },
-                    self.gpu_button_pulls.len() as u32,
-                    u32::from(self.grounded),
-                )
-            };
-            ok != 0
-        }
-        #[cfg(not(any(
-            target_os = "macos",
-            target_os = "ios",
-            target_os = "windows",
-            target_os = "linux",
-            target_os = "android"
-        )))]
-        {
-            false
+    fn rebuild_gpu_mesh(&mut self) {
+        #[cfg(target_family = "wasm")]
+        self.web.invalidate();
+        #[cfg(not(target_family = "wasm"))]
+        if self.gpu.take().is_some() {
+            self.gpu = native::Cloth::new(self);
         }
     }
 }

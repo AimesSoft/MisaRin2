@@ -55,6 +55,22 @@ fn rgba_to_bgra_premul(rgba: &[u8]) -> Vec<u8> {
 /// Publish a newly rendered Straight RGBA8 3D viewport frame into the zero-copy frame store.
 /// Returns the monotonically increasing revision for `viewport_id`.
 pub fn publish_viewport3d_rgba(viewport_id: &str, width: u32, height: u32, rgba: Vec<u8>) -> u64 {
+    prepare_viewport3d_rgba(viewport_id, width, height, rgba)
+        .map_or(0, PreparedViewport3dFrame::publish)
+}
+
+/// Complete pixel conversion before locking a worker queue or validating a scene generation.
+pub(crate) struct PreparedViewport3dFrame {
+    key: String,
+    frame: Viewport3dFrame,
+}
+
+pub(crate) fn prepare_viewport3d_rgba(
+    viewport_id: &str,
+    width: u32,
+    height: u32,
+    rgba: Vec<u8>,
+) -> Option<PreparedViewport3dFrame> {
     let key = viewport_id.trim();
     if key.is_empty()
         || width == 0
@@ -64,22 +80,34 @@ pub fn publish_viewport3d_rgba(viewport_id: &str, width: u32, height: u32, rgba:
                 .saturating_mul(height as usize)
                 .saturating_mul(4)
     {
-        return 0;
+        return None;
     }
     let bgra = rgba_to_bgra_premul(&rgba);
-    let rev = NEXT_VIEWPORT3D_REV.fetch_add(1, Ordering::AcqRel);
-    let frame = Viewport3dFrame {
-        width,
-        height,
-        revision: rev,
-        rgba: Arc::new(rgba),
-        bgra_premul: Arc::new(bgra),
-    };
-    viewport3d_store()
-        .write()
-        .unwrap_or_else(|poison| poison.into_inner())
-        .insert(key.to_string(), frame);
-    rev
+    Some(PreparedViewport3dFrame {
+        key: key.to_owned(),
+        frame: Viewport3dFrame {
+            width,
+            height,
+            revision: 0,
+            rgba: Arc::new(rgba),
+            bgra_premul: Arc::new(bgra),
+        },
+    })
+}
+
+impl PreparedViewport3dFrame {
+    pub(crate) fn publish(mut self) -> u64 {
+        let mut store = viewport3d_store()
+            .write()
+            .unwrap_or_else(|poison| poison.into_inner());
+        // Issue the revision in publication order, even with concurrent writers.
+        let rev = NEXT_VIEWPORT3D_REV.fetch_add(1, Ordering::AcqRel);
+        self.frame.revision = rev;
+        let previous = store.insert(self.key, self.frame);
+        drop(store);
+        drop(previous);
+        rev
+    }
 }
 
 /// Remove a closed 3D viewport from the zero-copy frame store.
@@ -88,6 +116,7 @@ pub fn remove_viewport3d(viewport_id: &str) {
     if key.is_empty() {
         return;
     }
+    invalidate_viewport3d_cloth_packet(key);
     viewport3d_store()
         .write()
         .unwrap_or_else(|poison| poison.into_inner())
@@ -621,6 +650,16 @@ pub fn publish_viewport3d_cloth_packet(viewport_id: &str, blob: Vec<u8>) {
         .write()
         .unwrap_or_else(|poison| poison.into_inner())
         .insert(key.to_string(), (rev, Arc::new(blob)));
+}
+
+/// Reject in-flight WebGPU readbacks as soon as their input state is obsolete.
+pub fn invalidate_viewport3d_cloth_packet(viewport_id: &str) {
+    if let Some(store) = VIEWPORT3D_CLOTH_PACKETS.get() {
+        store
+            .write()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .remove(viewport_id.trim());
+    }
 }
 
 pub fn viewport3d_cloth_packet_revision(viewport_id: &str) -> u64 {

@@ -26,26 +26,38 @@ pub fn render_anime_pose_rgba(
 ) -> Vec<u8> {
     let w = out_w.clamp(32, 4096);
     let h = out_h.clamp(32, 4096);
+    render_anime_pose_rgba_internal(asset, params, w, h, false)
+}
+
+fn render_anime_pose_rgba_internal(
+    asset: &AnimePoseAsset,
+    params: &AnimePoseRenderParams,
+    w: u32,
+    h: u32,
+    preview: bool,
+) -> Vec<u8> {
+    let render =
+        |width, height| render_pose_frame_inner(asset, params, width, height, None, preview);
     match params.render_mode {
         AnimeRenderMode::Notan => {
             let use_ss2x = (w * 2 <= 2560 && h * 2 <= 2560)
                 && (params.supersample_2x || (w <= 1024 && h <= 1024));
             if use_ss2x {
-                let hi = render_anime_pose_rgba_internal(asset, params, w * 2, h * 2);
+                let hi = render(w * 2, h * 2);
                 return crate::stylized_shading::downsample_rgba_2x2_premul(&hi, w, h);
             }
-            render_anime_pose_rgba_internal(asset, params, w, h)
+            render(w, h)
         }
         AnimeRenderMode::LineArt => {
             // LineArt 内部统一按 2×（上限 2560）光栅化 StylizedLineSample 并经 premul SSAA 解析输出 (w, h)
-            render_anime_pose_rgba_internal(asset, params, w, h)
+            render(w, h)
         }
         AnimeRenderMode::Cel | AnimeRenderMode::Sketch | AnimeRenderMode::Sculpt => {
             if params.supersample_2x && w <= 2048 && h <= 2048 {
-                let hi = render_anime_pose_rgba_internal(asset, params, w * 2, h * 2);
+                let hi = render(w * 2, h * 2);
                 return downsample_2x_box(&hi, w * 2, h * 2);
             }
-            render_anime_pose_rgba_internal(asset, params, w, h)
+            render(w, h)
         }
     }
 }
@@ -61,7 +73,7 @@ pub fn render_anime_pose_studio_rgba(
 ) -> Vec<u8> {
     let w = out_w.clamp(32, 4096);
     let h = out_h.clamp(32, 4096);
-    let buf = render_anime_pose_rgba(asset, params, w, h);
+    let buf = render_anime_pose_rgba_internal(asset, params, w, h, true);
     composite_studio_overlays(buf, w, h, ref_overlay, gizmo)
 }
 
@@ -280,21 +292,27 @@ pub(super) fn build_pose_shadow_map(
     }
 }
 
-fn render_anime_pose_rgba_internal(
-    asset: &AnimePoseAsset,
-    params: &AnimePoseRenderParams,
-    w: u32,
-    h: u32,
-) -> Vec<u8> {
-    render_pose_frame(asset, params, w, h, None)
-}
-
 pub(super) fn render_pose_frame(
     asset: &AnimePoseAsset,
     params: &AnimePoseRenderParams,
     w: u32,
     h: u32,
     capture: Option<&mut Option<lineart::Relight>>,
+) -> Vec<u8> {
+    render_pose_frame_inner(asset, params, w, h, capture, false)
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[path = "preview.rs"]
+mod preview;
+
+fn render_pose_frame_inner(
+    asset: &AnimePoseAsset,
+    params: &AnimePoseRenderParams,
+    w: u32,
+    h: u32,
+    capture: Option<&mut Option<lineart::Relight>>,
+    _preview: bool,
 ) -> Vec<u8> {
     // 1. 计算相机矩阵
     let aspect = (w as f32) / (h as f32).max(1.0);
@@ -617,6 +635,41 @@ pub(super) fn render_pose_frame(
         None
     };
 
+    let head_fwd_xz = Vec3::new(head_forward.x, 0.0, head_forward.z + 1e-4).normalize_or_zero();
+    let head_right_xz = Vec3::new(head_right.x + 1e-4, 0.0, head_right.z).normalize_or_zero();
+    let light_xz =
+        Vec3::new(lighting.key_dir.x, 0.0, lighting.key_dir.z + 1e-4).normalize_or_zero();
+    let f_dot_l = head_fwd_xz.dot(light_xz).clamp(-1.0, 1.0);
+    let r_dot_l = head_right_xz.dot(light_xz);
+    let light_angle01 = f_dot_l.acos() / PI;
+    let pitch_bias = (-lighting.key_dir.y * 0.16).clamp(-0.18, 0.18);
+    let sdf_edge = light_angle01 + 0.02 + pitch_bias;
+    let guide_ys = asset.meta.face_guide_norm_ys;
+
+    #[cfg(not(target_family = "wasm"))]
+    if _preview
+        && w * h >= 65_536
+        && crate::gpu_viewport::device(4).is_some()
+        && let Some(frame) = preview::draw(
+            asset,
+            params,
+            &draw_prims,
+            (w, h),
+            &lighting,
+            cam_pos,
+            head_world_center,
+            head_forward,
+            body_pivot_world,
+            sdf_edge,
+            r_dot_l,
+            eff_strength,
+            outline_px,
+            shadow_map.as_ref(),
+        )
+    {
+        return frame;
+    }
+
     // 8. 背景初始化（透明或渐变棚拍背景）与常规 / Notan 光栅化
     let mut color_buf = vec![0u8; (w * h * 4) as usize];
     if !params.transparent_bg {
@@ -643,17 +696,6 @@ pub(super) fn render_pose_frame(
     let num_bands = (h + band_h - 1) / band_h;
     let wf = w as f32;
     let hf = h as f32;
-
-    let head_fwd_xz = Vec3::new(head_forward.x, 0.0, head_forward.z + 1e-4).normalize_or_zero();
-    let head_right_xz = Vec3::new(head_right.x + 1e-4, 0.0, head_right.z).normalize_or_zero();
-    let light_xz =
-        Vec3::new(lighting.key_dir.x, 0.0, lighting.key_dir.z + 1e-4).normalize_or_zero();
-    let f_dot_l = head_fwd_xz.dot(light_xz).clamp(-1.0, 1.0);
-    let r_dot_l = head_right_xz.dot(light_xz);
-    let light_angle01 = f_dot_l.acos() / PI;
-    let pitch_bias = (-lighting.key_dir.y * 0.16).clamp(-0.18, 0.18);
-    let sdf_edge = light_angle01 + 0.02 + pitch_bias;
-    let guide_ys = asset.meta.face_guide_norm_ys;
 
     let rasterize_band = |band_idx: u32, band_color: &mut [u8], band_depth: &mut [f32]| {
         let y_start = band_idx * band_h;

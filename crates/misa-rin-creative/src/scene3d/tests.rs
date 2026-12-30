@@ -1291,3 +1291,67 @@ fn legacy_scene3d_render_params_json_deserializes_with_stylized_defaults() {
     assert_eq!(parsed.toon_steps, DEFAULT_LINE_TOON_STEPS);
     assert_eq!(parsed.stylized_params(), StylizedShadingParams::default());
 }
+#[cfg(not(target_family = "wasm"))]
+#[test]
+fn wgpu_preview_scene_matches_materials_paint_and_transparent_edges() {
+    use crate::gpu_viewport::{CPU_ONLY, DRAW_COUNT};
+    if crate::gpu_viewport::device(4).is_none() {
+        return;
+    }
+    let root = plugin_repo_root().join("plugins/anime-head-3d/assets");
+    let Ok(glb) = std::fs::read(root.join("anime_female_head.glb")) else {
+        return;
+    };
+    let meta = std::fs::read(root.join("anime_female_head_meta.json")).ok();
+    let asset = Scene3dAsset::from_glb_bytes(&glb, meta.as_deref()).unwrap();
+    let (cw, ch) = (901, 639);
+    let mut gpu = vec![0u32; cw * ch];
+    let mut cpu = gpu.clone();
+    let paint: Vec<_> = (0..128 * 128)
+        .map(|i| if i % 33 < 16 { 0x8834dDEE } else { 0 })
+        .collect();
+    let mut params = Scene3dRenderParams::default();
+    params.fill_light_enabled = true;
+    params.material.opacity = 0.78;
+    params.material.base_color = [0.8, 0.7, 0.9];
+    for (i, mode) in [
+        Scene3dShadingMode::Cel,
+        Scene3dShadingMode::Sketch,
+        Scene3dShadingMode::Sculpt,
+        Scene3dShadingMode::Shaded,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        params.camera.yaw_deg = i as f32 * 25.;
+        params.shading_mode = mode;
+        let paint = (i > 0).then_some(paint.as_slice());
+        let before = DRAW_COUNT.get();
+        let render = |out: &mut [u32]| {
+            render_scene3d_frame_preview_into(
+                &asset, paint, 128, 128, &params, cw as u32, ch as u32, None, out,
+            )
+        };
+        gpu.fill(0);
+        cpu.fill(0);
+        let bbox = render(&mut gpu);
+        assert_eq!(DRAW_COUNT.get(), before + 1);
+        CPU_ONLY.set(true);
+        let expected = render(&mut cpu);
+        CPU_ONLY.set(false);
+        assert_eq!(expected, bbox);
+        let bad = gpu
+            .iter()
+            .zip(&cpu)
+            .filter(|(a, b)| {
+                a.to_le_bytes()
+                    .iter()
+                    .zip(b.to_le_bytes())
+                    .any(|(a, b)| a.abs_diff(b) > 3)
+            })
+            .count();
+        let hits = cpu.iter().filter(|&&c| c != 0).count();
+        eprintln!("{mode:?} {bad} / {hits} differing pixels");
+        assert!(hits > 1000 && bad * 100 < hits);
+    }
+}

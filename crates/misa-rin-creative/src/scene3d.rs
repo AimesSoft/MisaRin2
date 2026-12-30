@@ -18,6 +18,8 @@ mod color_blend;
 mod frame_prep;
 mod gltf_io;
 mod paint;
+#[cfg(not(target_family = "wasm"))]
+mod preview;
 mod raster_binning;
 mod render;
 mod shading;
@@ -56,6 +58,7 @@ pub(crate) use raster_binning::{
 };
 pub use render::{
     recomposite_scene3d_from_gbuffer, render_scene3d_frame, render_scene3d_frame_interactive_into,
+    render_scene3d_frame_preview_into,
 };
 pub(crate) use shading::{
     clear_bbox_difference, evaluate_surface_pixel, shade_gbuffer_pixel, shade_surface_components,

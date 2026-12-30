@@ -270,6 +270,8 @@ impl LiveDocument {
         let Some(backup) = self.filter_backup.take() else {
             return false;
         };
+        #[cfg(not(target_family = "wasm"))]
+        super::gpu_pixels::finish_slider(&backup.original_pixels);
         if let Some(idx) = self.layer_index(&backup.layer_id) {
             if backup.session.kind == FilterKind::EdgeSoftening
                 && backup.session.edge_softening_level > 0
@@ -319,6 +321,8 @@ impl LiveDocument {
         let Some(backup) = self.filter_backup.take() else {
             return false;
         };
+        #[cfg(not(target_family = "wasm"))]
+        super::gpu_pixels::finish_slider(&backup.original_pixels);
         if let Some(idx) = self.layer_index(&backup.layer_id) {
             self.layers[idx].set_pixels_arc(backup.original_pixels);
             self.layers[idx].transform_source = backup.original_source;
@@ -882,6 +886,41 @@ where
     }
 }
 
+#[inline]
+pub(super) fn adjust_hsv(px: u32, session: &FilterSessionState) -> u32 {
+    let hue_delta = session.hue as f32;
+    let sat_delta = (session.saturation as f32) / 100.0;
+    let val_delta = (session.lightness as f32) / 100.0;
+    let a = px & 0xFF00_0000;
+    if a == 0 {
+        return px;
+    }
+    let r = ((px >> 16) & 0xff) as u8;
+    let g = ((px >> 8) & 0xff) as u8;
+    let b = (px & 0xff) as u8;
+    let (mut hue, mut sat, mut val) = filter_rgb_to_hsv(r, g, b);
+    hue = (hue + hue_delta) % 360.0;
+    if hue < 0.0 {
+        hue += 360.0;
+    }
+    sat = (sat + sat_delta).clamp(0.0, 1.0);
+    val = (val + val_delta).clamp(0.0, 1.0);
+    let (nr, ng, nb) = filter_hsv_to_rgb(hue, sat, val);
+    a | ((nr as u32) << 16) | ((ng as u32) << 8) | (nb as u32)
+}
+
+pub(super) fn brightness_lut(session: &FilterSessionState) -> [u8; 256] {
+    let brightness_offset = (session.brightness as f32) / 100.0 * 255.0;
+    let contrast_factor = (1.0 + (session.contrast as f32) / 100.0).max(0.0);
+    let mut lut = [0u8; 256];
+    for (i, slot) in lut.iter_mut().enumerate() {
+        let adjusted =
+            ((i as f32 - 128.0) * contrast_factor + 128.0 + brightness_offset).clamp(0.0, 255.0);
+        *slot = filter_round_channel(adjusted);
+    }
+    lut
+}
+
 /// Apply a filter with optional `FilterRegion` (`content_bbox`) acceleration and optional
 /// selection mask fusion, returning `(result_argb, optional_color_range_count)`.
 pub fn apply_filter_pixels_with_meta(
@@ -892,41 +931,35 @@ pub fn apply_filter_pixels_with_meta(
     region: FilterRegion,
     selection_mask: Option<&[u8]>,
 ) -> (Vec<u32>, Option<i64>) {
+    #[cfg(not(target_family = "wasm"))]
+    if let Some(pixels) = super::gpu_pixels::filter(src_argb, width, height, session, region, None)
+    {
+        return (
+            merge_filtered_with_selection(src_argb, pixels, width, selection_mask),
+            None,
+        );
+    }
+    apply_filter_cpu(src_argb, width, height, session, region, selection_mask)
+}
+
+pub(super) fn apply_filter_cpu(
+    src_argb: &[u32],
+    width: u32,
+    height: u32,
+    session: &FilterSessionState,
+    region: FilterRegion,
+    selection_mask: Option<&[u8]>,
+) -> (Vec<u32>, Option<i64>) {
     match session.kind {
         FilterKind::HueSaturation => {
-            let hue_delta = session.hue as f32;
-            let sat_delta = (session.saturation as f32) / 100.0;
-            let val_delta = (session.lightness as f32) / 100.0;
             let out =
                 map_argb_region_parallel(src_argb, width, height, region, selection_mask, |px| {
-                    let a = px & 0xFF00_0000;
-                    if a == 0 {
-                        return px;
-                    }
-                    let r = ((px >> 16) & 0xff) as u8;
-                    let g = ((px >> 8) & 0xff) as u8;
-                    let b = (px & 0xff) as u8;
-                    let (mut hue, mut sat, mut val) = filter_rgb_to_hsv(r, g, b);
-                    hue = (hue + hue_delta) % 360.0;
-                    if hue < 0.0 {
-                        hue += 360.0;
-                    }
-                    sat = (sat + sat_delta).clamp(0.0, 1.0);
-                    val = (val + val_delta).clamp(0.0, 1.0);
-                    let (nr, ng, nb) = filter_hsv_to_rgb(hue, sat, val);
-                    a | ((nr as u32) << 16) | ((ng as u32) << 8) | (nb as u32)
+                    adjust_hsv(px, session)
                 });
             (out, None)
         }
         FilterKind::BrightnessContrast => {
-            let brightness_offset = (session.brightness as f32) / 100.0 * 255.0;
-            let contrast_factor = (1.0 + (session.contrast as f32) / 100.0).max(0.0);
-            let mut lut = [0u8; 256];
-            for (i, slot) in lut.iter_mut().enumerate() {
-                let adjusted = ((i as f32 - 128.0) * contrast_factor + 128.0 + brightness_offset)
-                    .clamp(0.0, 255.0);
-                *slot = filter_round_channel(adjusted);
-            }
+            let lut = brightness_lut(session);
             let out =
                 map_argb_region_parallel(src_argb, width, height, region, selection_mask, |px| {
                     let a = px & 0xFF00_0000;
@@ -1151,7 +1184,17 @@ pub(crate) fn compute_layer_filter_preview(
             None,
         );
     }
-    compute_filter_full_preview(orig, width, height, session, content_bbox, selection_mask)
+    let region = FilterRegion::from_content_bbox(content_bbox);
+    #[cfg(not(target_family = "wasm"))]
+    if let Some(pixels) =
+        super::gpu_pixels::filter(orig, width, height, session, region, Some(orig))
+    {
+        return (
+            merge_filtered_with_selection(orig, pixels, width, selection_mask),
+            None,
+        );
+    }
+    apply_filter_cpu(orig, width, height, session, region, selection_mask)
 }
 
 /// 100% full-resolution exact filter evaluation (with `content_bbox` acceleration for per-pixel filters).

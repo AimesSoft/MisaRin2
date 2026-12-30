@@ -121,7 +121,7 @@
 为了保持主程序包体精简与按需扩展，MisaRin2 内置完整的**插件管理器与官方插件商店**（数据源：[AimesSoft/misarin2_plugin](https://github.com/AimesSoft/misarin2_plugin)）：
 
 - **安全沙箱与热重载**：基于 `quickjs-ng`（`bern::script`）运行插件脚本，实行默认拒绝（Deny-by-default）的细粒度权限声明与商店清单权限/SHA-256 强校验；安装、启停、更新后 3D 资产与笔刷库**免重启即时热重载**。
-- **无缝界面融合与 GPU 路径追踪**：插件可将入口精准挂载至参考图面板、文本工具栏、滤镜菜单、可绘制 3D 图层或独立悬浮卡片/模态窗，并可调用宿主原生的 `viewport_3d` 与**四端原生 GPU Compute 路径追踪器**（Metal / D3D11 / EGL+GL4.3 / WebGPU + CPU 回退）。
+- **无缝界面融合与 GPU 路径追踪**：插件可将入口精准挂载至参考图面板、文本工具栏、滤镜菜单、可绘制 3D 图层或独立悬浮卡片/模态窗，并可调用宿主原生的 `viewport_3d` 与**GPU 路径追踪器**（桌面与移动端使用 wgpu，浏览器使用 WebGPU，共用 WGSL 并支持 CPU 回退）。
 - **双节点加速镜像与强验签**：内置日本上游 + 国内下游双节点加速镜像服务（[`server/plugin-mirror`](server/plugin-mirror/deploy/README.md)）与 **7 级镜像回退**，支持单请求 `v1/bootstrap.json` 聚合、**Ed25519 响应签名与 SHA-256 校验**、ETag 缓存与粘性健康源切换；提供支持 **GIF 动图预览与 5 语 Markdown README 渲染**的独立插件详情大窗，支持将本地笔刷打包为 `.msr` 导出/提交，桌面端与 Web 端（`IndexedDB`）均支持持久化。
 
 #### 官方商店代表插件与笔刷包
@@ -133,7 +133,7 @@
 | `anime-head-3d` | **3D 人头绘制参考** | 3D 插件 | 全新推出 | 二次元少女 3D 人头（6×7 视角形变、左右独立 UV），支持 Face Mixer 混血、七大部位五官调节、双光源阴影、同步四视图、全笔刷直绘与一键 LT 线稿网点提取 |
 | `anime-pose-3d` | **二次元人偶与打光参考** | 3D 插件 | 官方旗舰 | 6 头身二次元 3D 参考人偶，支持 DQS 骨骼、30 根手指关节、可独立调节的胸围（6 档预设，支持 −1 至 2 连续调节）、腰围、臀宽、大腿粗细和小腿粗细、7 机位视角、Cel/Sketch/Sculpt 三渲染模式、6 套打光预设与一键烘焙到图层 |
 | `cube-3d-text` | **3D 艺术字生成器** | 3D 插件 | 已迁入插件 | 多对象 3D 像素/矢量艺术字排版、18 套材质预设与自定义贴图、系统字体转换、插入画布及 PNG/GLB/glTF/OBJ/STL 导出 |
-| `minecraft-bedrock-3d` | **Minecraft 3D 参考模型** | 3D 插件 | 已迁入插件 | 画布实时皮肤映射（Steve/Alex/方块/自定义模型）、悬浮 3D 卡片、2×3 六视图、42 组姿势动画与四端原生 GPU 路径追踪光照（含体积云天空）烘焙 |
+| `minecraft-bedrock-3d` | **Minecraft 3D 参考模型** | 3D 插件 | 已迁入插件 | 画布实时皮肤映射（Steve/Alex/方块/自定义模型）、悬浮 3D 卡片、2×3 六视图、42 组姿势动画与[GPU 路径追踪](docs/WGPU.md)光照（含体积云天空）烘焙 |
 | `classic-collection-brushes` | **经典传统媒介笔刷包** | 笔刷包 | 官方 CC-0 | **131 支** KPP 笔刷：炭笔、粉笔、鬃毛刷、像素点绘、排线与自然肌理 |
 | `studio-essentials-brushes` | **现代画室综合笔刷包** | 笔刷包 | 官方 CC-0 | **117 支** KPP 笔刷：铅笔、勾线钢笔、马克笔、喷枪、油画混色、水彩等 |
 | `watercolor-sketch-brushes` | **水彩与素描扩展笔刷包** | 笔刷包 | 官方 CC-0 | **21 支**笔刷（16 KPP + 5 MYB）及配套无缝水彩纸纹理 |
@@ -346,7 +346,7 @@ MisaRin2 also embraces a **lean core + sandboxed plugin ecosystem** architecture
 To keep the core distribution fast and modular, MisaRin2 ships with a built-in **Plugin Manager & Official Plugin Store** (backed by [AimesSoft/misarin2_plugin](https://github.com/AimesSoft/misarin2_plugin)):
 
 - **Sandboxed Runtime & Hot Reload**: Plugin scripts run in a `quickjs-ng` (`bern::script`) sandbox with deny-by-default permission policies, manifest permission verification, and SHA-256 checks. 3D assets and brush libraries **hot-reload instantly without restarting**.
-- **Seamless UI Integration & GPU Path Tracing**: Plugins register entries directly into native slots (Reference panel, Text options bar, Filter menu, paintable 3D layers, floating cards, or modal dialogs) and invoke native host primitives including `viewport_3d` and the **4-backend GPU Compute Path Tracer** (Metal / D3D11 / EGL+GL4.3 / WebGPU + CPU fallback).
+- **Seamless UI Integration & GPU Path Tracing**: Plugins register entries directly into native slots (Reference panel, Text options bar, Filter menu, paintable 3D layers, floating cards, or modal dialogs) and invoke native host primitives including `viewport_3d` and the **GPU path tracer** (wgpu on desktop and mobile, WebGPU in browsers, shared WGSL and CPU fallback).
 - **Accelerated Dual-Node Mirrors & Signature Verification**: Backed by self-hosted Japan upstream + China downstream mirrors ([`server/plugin-mirror`](server/plugin-mirror/deploy/README.md)) and **7-tier mirror fallback**, supporting single-request `v1/bootstrap.json` aggregation, **Ed25519 signature & SHA-256 verification**, ETag caching, and sticky healthy-source routing. Includes a dedicated **Plugin Detail Window** with animated **GIF previews and 5-language Markdown README rendering**, in-app `.msr` packaging, and persistent storage on both desktop and Web (`IndexedDB`).
 
 #### Featured Official Store Plugins & Brush Packs

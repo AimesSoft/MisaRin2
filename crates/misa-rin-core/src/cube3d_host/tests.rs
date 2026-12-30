@@ -431,6 +431,32 @@ fn cube3d_multi_object_independent_overlays_and_sized_export() {
 
     assert_eq!((w1, h1), (240, 120));
     assert_eq!((w2, h2), (240, 120));
+    #[cfg(not(target_family = "wasm"))]
+    if misa_rin_creative::gpu_viewport::device(2).is_some() {
+        use super::render::PREVIEW_DRAWS;
+        let mut large = state_select_left.clone();
+        large.transparent_bg = false;
+        large.camera_yaw_deg = 15.;
+        large.camera_pitch_deg = 12.;
+        for fov in [0., 35.] {
+            large.fov_deg = fov;
+            large.ssaa_2x = fov > 0.;
+            let before = PREVIEW_DRAWS.get();
+            let (_, _, cpu) = host.render_rgba(&large, 513, 251).unwrap();
+            assert_eq!(before, PREVIEW_DRAWS.get());
+            let (_, _, preview) = host.render_preview_rgba(&large, 513, 251).unwrap();
+            assert_eq!(before + 1, PREVIEW_DRAWS.get());
+            let delta = cpu
+                .chunks_exact(4)
+                .zip(preview.chunks_exact(4))
+                .filter(|(a, b)| a.iter().zip(b.iter()).any(|(x, y)| x.abs_diff(*y) > 2))
+                .count();
+            assert!(
+                delta < 500,
+                "{delta} pixels diverge in preview at {fov} degrees"
+            );
+        }
+    }
     // 切换选中对象绝对不能影响各自独立 overlay 的渲染结果
     assert_eq!(
         rgba_sel_left, rgba_sel_right,

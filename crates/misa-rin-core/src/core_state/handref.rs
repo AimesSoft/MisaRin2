@@ -1,12 +1,12 @@
 //! `CoreState` 的 HandRef 3D 宿主集成模块（M1 手部 + M2 照片识手外置模型 + M3 服装物理/存档/多开悬浮窗 + A1 透明底烘焙）。
 
+use std::sync::Arc;
 #[cfg(not(target_family = "wasm"))]
-use std::collections::HashMap;
+use std::sync::atomic::Ordering;
 #[cfg(not(target_family = "wasm"))]
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, Weak};
-#[cfg(not(target_family = "wasm"))]
-use std::sync::{Condvar, mpsc};
+use std::sync::mpsc;
+#[cfg(target_family = "wasm")]
+use std::sync::{Mutex, Weak};
 
 use misa_rin_creative::handref::garment::{
     PLEATED_LENGTH_MAX_CM, PLEATED_LENGTH_MIN_CM, SHIRT_BUTTON_COUNT,
@@ -25,7 +25,6 @@ use super::{
     CoreState, create_reference_card, encode_png_rgba, file_io, make_layer_from_rgba, mem_images,
     open_floating_card_window,
 };
-#[cfg(not(target_family = "wasm"))]
 use crate::handref_host::HandRefRenderScene;
 use crate::handref_host::{
     HANDREF_CARD_VIEWPORT_PREFIX, HANDREF_PLUGIN_ID, HANDREF_STUDIO_VIEWPORT_ID, ImportedModelKind,
@@ -39,241 +38,46 @@ use crate::handref_host::{
 // 后台异步渲染 + 定时唤醒工作线程（零锁光栅化）
 // =============================================================================
 
-#[cfg(not(target_family = "wasm"))]
+mod preview;
+const PREVIEW_IDLE_MS: u32 = 150;
 struct HandRefRenderJob {
     viewport_id: String,
     card_id: Option<String>,
+    subject: HandRefSubject,
     scene: HandRefRenderScene,
+    garment: Option<crate::handref_host::DisplayedGarment>,
     width: u32,
     height: u32,
     generation: u64,
 }
 
 #[cfg(not(target_family = "wasm"))]
-struct HandRefWorkerState {
-    latest_studio: Option<HandRefRenderJob>,
-    latest_cards: HashMap<String, HandRefRenderJob>,
-    shutdown: bool,
-    core: Weak<Mutex<CoreState>>,
-}
-
+mod native_preview;
 #[cfg(not(target_family = "wasm"))]
+pub(crate) use native_preview::HandRefAsyncWorker;
+
+#[cfg(target_family = "wasm")]
+mod web_preview;
+
+#[cfg(target_family = "wasm")]
+#[derive(Default)]
 pub(crate) struct HandRefAsyncWorker {
-    state: Mutex<HandRefWorkerState>,
-    cv: Condvar,
-    cloth_tick_armed: AtomicBool,
+    core: Mutex<Weak<Mutex<CoreState>>>,
 }
 
-#[cfg(not(target_family = "wasm"))]
+#[cfg(target_family = "wasm")]
 impl HandRefAsyncWorker {
     pub(crate) fn new() -> Arc<Self> {
-        let worker = Arc::new(Self {
-            state: Mutex::new(HandRefWorkerState {
-                latest_studio: None,
-                latest_cards: HashMap::new(),
-                shutdown: false,
-                core: Weak::new(),
-            }),
-            cv: Condvar::new(),
-            cloth_tick_armed: AtomicBool::new(false),
-        });
-        let bg = Arc::clone(&worker);
-        let _ = std::thread::Builder::new()
-            .name("misarin-handref".into())
-            .spawn(move || {
-                loop {
-                    let (job_opt, core_arc) = {
-                        let mut guard =
-                            bg.state.lock().unwrap_or_else(|poison| poison.into_inner());
-                        loop {
-                            if guard.shutdown {
-                                return;
-                            }
-                            if let Some(job) = guard.latest_studio.take() {
-                                break (Some(job), guard.core.upgrade());
-                            }
-                            if let Some(first_key) = guard.latest_cards.keys().next().cloned() {
-                                if let Some(job) = guard.latest_cards.remove(&first_key) {
-                                    break (Some(job), guard.core.upgrade());
-                                }
-                            }
-                            if bg.cloth_tick_armed.load(Ordering::Acquire) {
-                                let (g, timeout) = bg
-                                    .cv
-                                    .wait_timeout(guard, std::time::Duration::from_millis(16))
-                                    .unwrap_or_else(|poison| poison.into_inner());
-                                guard = g;
-                                if timeout.timed_out()
-                                    && bg.cloth_tick_armed.swap(false, Ordering::AcqRel)
-                                {
-                                    break (None, guard.core.upgrade());
-                                }
-                            } else {
-                                guard = bg
-                                    .cv
-                                    .wait(guard)
-                                    .unwrap_or_else(|poison| poison.into_inner());
-                            }
-                        }
-                    };
-                    let Some(core_arc) = core_arc else {
-                        continue;
-                    };
-                    let Some(job) = job_opt else {
-                        // 通知宿主引擎推进下一帧布料沉降
-                        crate::native_bridge::wake_ui();
-                        continue;
-                    };
-
-                    let rgba = job.scene.render_rgba(job.width, job.height);
-                    let vp_rev = crate::native_bridge::publish_viewport3d_rgba(
-                        &job.viewport_id,
-                        job.width,
-                        job.height,
-                        rgba,
-                    );
-
-                    if let Some(card_id) = job.card_id {
-                        let need_init_ui = {
-                            let guard =
-                                core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
-                            guard.handref_card_gens.get(&card_id).copied() == Some(job.generation)
-                                && guard
-                                    .floating_cards
-                                    .iter()
-                                    .find(|c| c.id == card_id)
-                                    .is_some_and(|c| {
-                                        c.viewport_revision == 0
-                                            || mem_images::is_blank_placeholder(&c.viewport_url)
-                                    })
-                        };
-                        if need_init_ui {
-                            let png = crate::native_bridge::read_viewport3d_frame(&job.viewport_id)
-                                .and_then(|frame| {
-                                    encode_png_rgba(&frame.rgba, frame.width, frame.height).ok()
-                                });
-                            let mut should_wake = false;
-                            {
-                                let mut guard =
-                                    core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
-                                if guard.handref_card_gens.get(&card_id).copied()
-                                    == Some(job.generation)
-                                {
-                                    if let Some(card) =
-                                        guard.floating_cards.iter_mut().find(|c| c.id == card_id)
-                                    {
-                                        card.viewport_revision = vp_rev as i64;
-                                        if let Some(png) = png {
-                                            let slot = format!("vp3d/{}", job.viewport_id);
-                                            card.viewport_url = mem_images::put_png(&slot, png);
-                                        }
-                                        guard.bridge_mutated = true;
-                                        should_wake = true;
-                                    }
-                                }
-                            }
-                            if should_wake {
-                                crate::native_bridge::wake_ui();
-                            }
-                        }
-                    } else {
-                        let need_init_ui = {
-                            let guard =
-                                core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
-                            guard.handref_studio_gen == job.generation
-                                && (guard.handref_state.studio_viewport_revision == 0
-                                    || mem_images::is_blank_placeholder(
-                                        &guard.handref_state.studio_viewport_url,
-                                    ))
-                        };
-                        if need_init_ui {
-                            let png = crate::native_bridge::read_viewport3d_frame(&job.viewport_id)
-                                .and_then(|frame| {
-                                    encode_png_rgba(&frame.rgba, frame.width, frame.height).ok()
-                                });
-                            let mut should_wake = false;
-                            {
-                                let mut guard =
-                                    core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
-                                if guard.handref_studio_gen == job.generation {
-                                    guard.handref_state.studio_viewport_revision = vp_rev as i64;
-                                    if let Some(png) = png {
-                                        guard.handref_state.studio_viewport_url =
-                                            mem_images::put_png("vp3d/handref_studio", png);
-                                    }
-                                    guard.bridge_mutated = true;
-                                    should_wake = true;
-                                }
-                            }
-                            if should_wake {
-                                crate::native_bridge::wake_ui();
-                            }
-                        }
-                    }
-                }
-            });
-        worker
+        Arc::new(Self::default())
     }
 
     pub(crate) fn attach_core(&self, core: Weak<Mutex<CoreState>>) {
-        let mut guard = self
-            .state
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        guard.core = core;
+        *self.core.lock().unwrap() = core;
     }
 
-    fn enqueue_studio(&self, job: HandRefRenderJob) {
-        {
-            let mut guard = self
-                .state
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner());
-            guard.latest_studio = Some(job);
-        }
-        self.cv.notify_one();
+    fn enqueue(&self, job: HandRefRenderJob) {
+        web_preview::enqueue(job, self.core.lock().unwrap().clone());
     }
-
-    fn enqueue_card(&self, card_id: String, job: HandRefRenderJob) {
-        {
-            let mut guard = self
-                .state
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner());
-            guard.latest_cards.insert(card_id, job);
-        }
-        self.cv.notify_one();
-    }
-
-    pub(crate) fn arm_cloth_tick(&self) {
-        self.cloth_tick_armed.store(true, Ordering::Release);
-        self.cv.notify_one();
-    }
-
-    pub(crate) fn shutdown(&self) {
-        {
-            let mut guard = self
-                .state
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner());
-            guard.shutdown = true;
-        }
-        self.cv.notify_one();
-    }
-}
-
-#[cfg(target_family = "wasm")]
-pub(crate) struct HandRefAsyncWorker;
-
-#[cfg(target_family = "wasm")]
-impl HandRefAsyncWorker {
-    pub(crate) fn new() -> Arc<Self> {
-        Arc::new(Self)
-    }
-
-    pub(crate) fn attach_core(&self, _core: Weak<Mutex<CoreState>>) {}
-
-    pub(crate) fn arm_cloth_tick(&self) {}
 
     pub(crate) fn shutdown(&self) {}
 }
@@ -400,6 +204,8 @@ impl CoreState {
             &self.handref_state,
             subject_override,
         )?;
+        self.handref_state.active_cloth_backend =
+            self.handref_host.active_cloth_backend_name().to_string();
         let shading_mode = scene.shading_mode.clone();
         self.handref_scenes.insert(card_id.clone(), scene);
 
@@ -542,6 +348,11 @@ impl CoreState {
     // -------------------------------------------------------------------------
 
     fn handref_apply_subject_internal(&mut self, subject: HandRefSubject) {
+        if subject != self.handref_state.subject {
+            self.handref_host.garment_mut().cancel_pointer();
+            #[cfg(target_family = "wasm")]
+            crate::native_bridge::invalidate_viewport3d_cloth_packet(HANDREF_STUDIO_VIEWPORT_ID);
+        }
         self.handref_state.subject = subject.clone();
         let locale = self.effective_locale_tag().to_string();
         match subject {
@@ -570,6 +381,9 @@ impl CoreState {
     }
 
     pub fn handref_set_viewport_tool(&mut self, tool: HandRefViewportTool) {
+        if self.handref_state.viewport_tool != tool {
+            self.handref_host.garment_mut().cancel_pointer();
+        }
         self.handref_state.viewport_tool = tool;
         self.render_handref_studio_now();
     }
@@ -848,20 +662,27 @@ impl CoreState {
     // -------------------------------------------------------------------------
 
     pub(crate) fn arm_handref_cloth_settle(&mut self, ticks: u32) {
-        self.handref_cloth_settle_ticks = self.handref_cloth_settle_ticks.max(ticks);
-        self.publish_handref_webgpu_cloth_packet();
-        if self.handref_state.cloth_sim_running
-            && self.handref_state.subject != HandRefSubject::Hands
-        {
-            self.handref_worker.arm_cloth_tick();
-        }
+        self.handref_cloth_settle_ticks = self.handref_cloth_settle_ticks.max(ticks * 2);
+        self.drive_cloth();
     }
 
-    fn publish_handref_webgpu_cloth_packet(&self) {
-        if self.handref_state.subject != HandRefSubject::Hands {
-            let blob = self.handref_host.garment().export_webgpu_blob();
-            crate::native_bridge::publish_viewport3d_cloth_packet(HANDREF_STUDIO_VIEWPORT_ID, blob);
+    fn drive_cloth(&mut self) {
+        if self.handref_state.subject == HandRefSubject::Hands {
+            return;
         }
+        let garment = self.handref_host.garment_mut();
+        let wind = garment.wind();
+        let blowing =
+            self.handref_state.subject == HandRefSubject::Lower && !wind.held && wind.speed > 1e-4;
+        if !garment.pending()
+            && self.handref_state.cloth_sim_running
+            && (self.handref_cloth_settle_ticks > 0 || blowing)
+            && !garment.is_asleep()
+        {
+            self.handref_cloth_settle_ticks = self.handref_cloth_settle_ticks.saturating_sub(1);
+            garment.request_auto_step();
+        }
+        garment.launch();
     }
 
     pub fn handref_set_upper_figure(&mut self, figure: HandRefUpperFigure) {
@@ -914,7 +735,7 @@ impl CoreState {
         self.handref_host
             .garment_mut()
             .toggle_button(index as usize);
-        self.handref_host.garment_mut().step_frames(4, 1.0 / 60.0);
+        self.handref_host.garment_mut().step_frames(4);
         let locale = self.effective_locale_tag().to_string();
         self.handref_host
             .sync_garment_to_state(&mut self.handref_state, &locale);
@@ -926,7 +747,7 @@ impl CoreState {
     pub fn handref_set_shirt_unbuttoned_mask(&mut self, mask: i64) {
         let clamped = (mask & ((1i64 << SHIRT_BUTTON_COUNT) - 1)) as u8;
         self.handref_host.garment_mut().set_unbuttoned_mask(clamped);
-        self.handref_host.garment_mut().step_frames(4, 1.0 / 60.0);
+        self.handref_host.garment_mut().step_frames(4);
         let locale = self.effective_locale_tag().to_string();
         self.handref_host
             .sync_garment_to_state(&mut self.handref_state, &locale);
@@ -982,8 +803,6 @@ impl CoreState {
         if !self.handref_host.garment_mut().set_preset(preset_id) {
             return Err(format!("未知人台预设: {preset_id}"));
         }
-        // 同步走完路由核心段并略作垂顺，确保切姿势首帧立显清晰造型与自然褶皱，后台继续细微沉降
-        self.handref_host.garment_mut().settle_pose_transition(72);
         let locale = self.effective_locale_tag().to_string();
         self.handref_host
             .sync_garment_to_state(&mut self.handref_state, &locale);
@@ -1000,7 +819,7 @@ impl CoreState {
             } else {
                 None
             };
-        self.handref_host.garment_mut().selected_joint = next;
+        self.handref_host.garment_mut().select_joint(next);
         self.handref_state.selected_torso_joint = next.map(|j| j as i64).unwrap_or(-1);
         self.render_handref_studio_now();
     }
@@ -1015,12 +834,11 @@ impl CoreState {
         let rad = (value_deg as f32)
             .to_radians()
             .clamp(dof.min_rad(), dof.max_rad());
-        let mut angles = self.handref_host.garment().target_angles;
+        let mut angles = self.handref_host.garment().angles();
         angles[i] = rad;
         let joint = dof.joint;
-        self.handref_host.garment_mut().selected_joint = Some(joint);
+        self.handref_host.garment_mut().select_joint(Some(joint));
         self.handref_host.garment_mut().set_angles(angles);
-        self.handref_host.garment_mut().step_frames(3, 1.0 / 60.0);
         let locale = self.effective_locale_tag().to_string();
         self.handref_host
             .sync_garment_to_state(&mut self.handref_state, &locale);
@@ -1030,7 +848,7 @@ impl CoreState {
     }
 
     pub fn handref_redrape_cloth(&mut self) {
-        let cfg = self.handref_host.garment().config;
+        let cfg = self.handref_host.garment().config();
         self.handref_host.garment_mut().rebuild_garment(cfg);
         let locale = self.effective_locale_tag().to_string();
         self.handref_host
@@ -1042,6 +860,10 @@ impl CoreState {
 
     pub fn handref_set_cloth_sim_running(&mut self, running: bool) {
         self.handref_state.cloth_sim_running = running;
+        #[cfg(target_family = "wasm")]
+        if !running {
+            crate::native_bridge::invalidate_viewport3d_cloth_packet(HANDREF_STUDIO_VIEWPORT_ID);
+        }
         if running {
             self.arm_handref_cloth_settle(24);
         }
@@ -1049,19 +871,30 @@ impl CoreState {
 
     pub fn handref_step_cloth(&mut self, frames: i64) {
         let n = frames.clamp(1, 60) as usize;
-        self.handref_host.garment_mut().step_frames(n, 1.0 / 60.0);
-        self.publish_handref_webgpu_cloth_packet();
+        self.handref_host.garment_mut().step_frames(n);
         self.render_handref_studio_now();
     }
 
+    fn finish_handref_snapshot(&mut self) {
+        if self.handref_state.subject != HandRefSubject::Hands
+            && self.handref_host.garment().pending()
+        {
+            self.handref_host.garment_mut().finish();
+            self.handref_state.active_cloth_backend =
+                self.handref_host.active_cloth_backend_name().to_string();
+            self.render_handref_studio_now();
+        }
+    }
+
     pub fn handref_save_cloth_archive(&mut self, name: &str) -> Result<(), String> {
+        self.finish_handref_snapshot();
         let effective_name = if name.trim().is_empty() {
             self.handref_state.suggested_archive_name.clone()
         } else {
             name.to_string()
         };
         let saved = self.handref_host.save_cloth_archive(&effective_name)?;
-        let kind = self.handref_host.garment().config.kind;
+        let kind = self.handref_host.garment().config().kind;
         let locale = self.effective_locale_tag().to_string();
         let names = self.handref_host.list_cloth_archives(kind);
         self.handref_state.suggested_archive_name =
@@ -1091,7 +924,7 @@ impl CoreState {
 
     pub fn handref_delete_cloth_archive(&mut self, name: &str) -> Result<(), String> {
         let deleted = self.handref_host.delete_cloth_archive(name)?;
-        let kind = self.handref_host.garment().config.kind;
+        let kind = self.handref_host.garment().config().kind;
         let locale = self.effective_locale_tag().to_string();
         let names = self.handref_host.list_cloth_archives(kind);
         self.handref_state.suggested_archive_name =
@@ -1196,6 +1029,7 @@ impl CoreState {
 
     pub fn handref_bake_to_canvas(&mut self) -> Result<(), String> {
         self.ensure_handref_assets();
+        self.finish_handref_snapshot();
         let (bw, bh) = bake_resolution_px(&self.handref_state.bake_resolution);
         let scene =
             self.handref_host
@@ -1213,6 +1047,7 @@ impl CoreState {
 
     pub fn handref_add_as_reference(&mut self) -> Result<(), String> {
         self.ensure_handref_assets();
+        self.finish_handref_snapshot();
         let (bw, bh) = bake_resolution_px(&self.handref_state.bake_resolution);
         let scene =
             self.handref_host
@@ -1238,6 +1073,7 @@ impl CoreState {
             return Err("导出路径不能为空".to_string());
         }
         self.ensure_handref_assets();
+        self.finish_handref_snapshot();
         let (bw, bh) = bake_resolution_px(&self.handref_state.bake_resolution);
         let scene =
             self.handref_host
@@ -1255,6 +1091,13 @@ impl CoreState {
 
     pub fn render_handref_studio_now(&mut self) {
         self.ensure_handref_assets();
+        if self.handref_state.subject != HandRefSubject::Hands {
+            self.handref_host.garment_mut().launch();
+            if !self.handref_host.garment().frame_matches_target() {
+                self.handref_studio_gen = self.handref_studio_gen.wrapping_add(1);
+                return;
+            }
+        }
         let w = self.handref_studio_viewport_w.clamp(128, 1200);
         let h = self.handref_studio_viewport_h.clamp(128, 1200);
         let scene =
@@ -1271,34 +1114,24 @@ impl CoreState {
         self.handref_state.error_message.clear();
         self.handref_studio_gen = self.handref_studio_gen.wrapping_add(1);
 
-        #[cfg(target_family = "wasm")]
-        {
-            let rgba = scene.render_rgba(w, h);
-            self.handref_state.studio_viewport_url =
-                mem_images::put_rgba("vp3d/handref_studio", &rgba, w, h);
-            let rev = crate::native_bridge::publish_viewport3d_rgba(
-                HANDREF_STUDIO_VIEWPORT_ID,
-                w,
-                h,
-                rgba,
-            );
-            self.handref_state.studio_viewport_revision = rev as i64;
-        }
-        #[cfg(not(target_family = "wasm"))]
-        {
-            self.handref_worker.enqueue_studio(HandRefRenderJob {
-                viewport_id: HANDREF_STUDIO_VIEWPORT_ID.to_string(),
-                card_id: None,
-                scene,
-                width: w,
-                height: h,
-                generation: self.handref_studio_gen,
-            });
-        }
+        self.handref_worker.enqueue(HandRefRenderJob {
+            subject: self.handref_state.subject.clone(),
+            viewport_id: HANDREF_STUDIO_VIEWPORT_ID.to_string(),
+            card_id: None,
+            garment: if self.handref_state.subject == HandRefSubject::Hands {
+                None
+            } else {
+                self.handref_host.garment().for_display(scene.camera, w, h)
+            },
+            scene,
+            width: w,
+            height: h,
+            generation: self.handref_studio_gen,
+        });
     }
 
     pub fn render_handref_card_now(&mut self, card_id: &str) {
-        let Some(scene) = self.handref_scenes.get(card_id).cloned() else {
+        let Some(scene) = self.handref_scenes.get(card_id) else {
             return;
         };
         let w = scene.viewport_width.clamp(128, 960);
@@ -1314,31 +1147,16 @@ impl CoreState {
             *entry
         };
 
-        #[cfg(target_family = "wasm")]
-        {
-            let rgba = render_scene.render_rgba(w, h);
-            let slot = format!("vp3d/{vp_id}");
-            let fallback = mem_images::put_rgba(&slot, &rgba, w, h);
-            let rev = crate::native_bridge::publish_viewport3d_rgba(&vp_id, w, h, rgba);
-            if let Some(card) = self.floating_cards.iter_mut().find(|c| c.id == card_id) {
-                card.viewport_revision = rev as i64;
-                card.viewport_url = fallback;
-            }
-        }
-        #[cfg(not(target_family = "wasm"))]
-        {
-            self.handref_worker.enqueue_card(
-                card_id.to_string(),
-                HandRefRenderJob {
-                    viewport_id: vp_id,
-                    card_id: Some(card_id.to_string()),
-                    scene: render_scene,
-                    width: w,
-                    height: h,
-                    generation: _card_gen,
-                },
-            );
-        }
+        self.handref_worker.enqueue(HandRefRenderJob {
+            subject: scene.subject.clone(),
+            viewport_id: vp_id,
+            card_id: Some(card_id.to_string()),
+            scene: render_scene,
+            garment: None,
+            width: w,
+            height: h,
+            generation: _card_gen,
+        });
     }
 
     /// 供 `native_bridge::dispatch_viewport3d_pointer` 调用：处理人偶 IK/FK Gizmo 与 HandRef 拽布/关节弧线拾取。
@@ -1371,15 +1189,23 @@ impl CoreState {
             modifiers,
         );
         if consumed {
-            if phase == 1 || phase == 2 {
+            if phase != 0 {
                 self.arm_handref_cloth_settle(14);
             }
-            self.render_handref_studio_now();
+            // 拽布只在解算完成时提交新网格。关节覆盖层随指针即时更新。
+            if self.handref_state.viewport_tool == HandRefViewportTool::FineTuneJoints {
+                if phase != 1 {
+                    let locale = self.effective_locale_tag().to_string();
+                    self.handref_host
+                        .sync_torso_to_state(&mut self.handref_state, &locale);
+                }
+                self.render_handref_studio_now();
+            }
         }
         consumed
     }
 
-    /// 接收 Web 端 `viewport_3d.web.js` WebGPU 布料计算回传的顶点位置并刷新工作台视口。
+    /// 兼容外部布料解算器的位置回传，只在工作台无待处理输入时接受。
     pub fn host3d_viewport_submit_cloth_positions(
         &mut self,
         viewport_id: &str,
@@ -1473,30 +1299,20 @@ impl CoreState {
             }
         }
 
-        // 3. 布料平滑后台沉降步进（非阻塞，沉降至静止后自动休眠）
+        // 物理线程提交完成帧后才唤醒；普通沉降只更新视口，无需重建整份 UI 协议。
+        let ready = self.handref_host.garment_mut().poll();
         if self.active_dialog == DialogKind::HandRefStudio
             && self.handref_state.subject != HandRefSubject::Hands
-            && self.handref_state.cloth_sim_running
         {
-            let wind_active = self.handref_state.subject == HandRefSubject::Lower
-                && !self.handref_host.garment().wind.held
-                && self.handref_host.garment().wind.speed > 1e-4;
-            let should_step = (self.handref_cloth_settle_ticks > 0 || wind_active)
-                && !self.handref_host.garment().is_asleep();
-            if should_step {
-                self.handref_host.garment_mut().step_frames(2, 1.0 / 60.0);
-                if self.handref_cloth_settle_ticks > 0 {
-                    self.handref_cloth_settle_ticks =
-                        self.handref_cloth_settle_ticks.saturating_sub(1);
+            if ready {
+                let backend = self.handref_host.active_cloth_backend_name();
+                if self.handref_state.active_cloth_backend != backend {
+                    self.handref_state.active_cloth_backend = backend.to_string();
+                    changed = true;
                 }
                 self.render_handref_studio_now();
-                if (self.handref_cloth_settle_ticks > 0 || wind_active)
-                    && !self.handref_host.garment().is_asleep()
-                {
-                    self.handref_worker.arm_cloth_tick();
-                }
-                changed = true;
             }
+            self.drive_cloth();
         }
 
         changed

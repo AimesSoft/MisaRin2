@@ -128,7 +128,7 @@ fn solver_abi_layouts_and_mrcl_v2_roundtrip() {
 }
 
 #[test]
-fn solver_woven_3x3_orthotropic_cpu_and_metal_gpu_parity() {
+fn solver_woven_3x3_orthotropic_cpu_and_wgpu_parity() {
     let (mut pos, uv, idx) = make_grid_mesh(7, 7, 0.025, [-0.075, 1.20, 0.0]);
     // 让府绸布片初始向 +Z 斜掀 35°，从而在重力下摆动垂落并检验 3×3 机织经纬/剪切刚度与折痕
     for r in 0..7 {
@@ -207,7 +207,9 @@ fn solver_woven_3x3_orthotropic_cpu_and_metal_gpu_parity() {
             has_floor: false,
             self_collision: true,
         };
+        let active = gpu.is_using_gpu();
         gpu.step(&step_in);
+        assert_eq!(gpu.is_using_gpu(), active, "GPU 步进时发生意外回退");
         cpu.step(&step_in);
     }
 
@@ -222,7 +224,7 @@ fn solver_woven_3x3_orthotropic_cpu_and_metal_gpu_parity() {
 }
 
 #[test]
-fn solver_directional_warp_compression_alternating_sweep_cpu_and_metal_gpu_parity() {
+fn solver_directional_warp_compression_alternating_sweep_cpu_and_wgpu_parity() {
     let (pos, uv, idx) = make_grid_mesh(6, 6, 0.025, [-0.06, 1.10, 0.0]);
     let n = pos.len();
     let tri_count = idx.len() / 3;
@@ -290,7 +292,9 @@ fn solver_directional_warp_compression_alternating_sweep_cpu_and_metal_gpu_parit
             has_floor: false,
             self_collision: true,
         };
+        let active = gpu.is_using_gpu();
         gpu.step(&step_in);
+        assert_eq!(gpu.is_using_gpu(), active, "GPU 步进时发生意外回退");
         cpu.step(&step_in);
     }
 
@@ -302,7 +306,7 @@ fn solver_directional_warp_compression_alternating_sweep_cpu_and_metal_gpu_parit
 }
 
 #[test]
-fn solver_release_buttons_opens_placket_cpu_and_metal_gpu_parity() {
+fn solver_release_buttons_opens_placket_cpu_and_wgpu_parity() {
     // 左右两片 3×4 门襟裁片叠合：
     // 右片（扣眼上叠层）z = +0.002，x ∈ [-0.01, 0.03]，外侧边在 x = -0.01 (c=0)，内侧固定在 x = +0.03 (c=2)
     // 左片（纽扣下叠层）z =  0.000，x ∈ [-0.03, 0.01]，内侧固定在 x = -0.03 (c=0)，外侧边在 x = +0.01 (c=2)
@@ -390,7 +394,9 @@ fn solver_release_buttons_opens_placket_cpu_and_metal_gpu_parity() {
             has_floor: false,
             self_collision: true,
         };
+        let active = gpu.is_using_gpu();
         gpu.step_custom_gravity(&step_in, [0.0, 0.0, 0.0], false);
+        assert_eq!(gpu.is_using_gpu(), active, "解扣计算时发生意外回退");
         cpu.step_custom_gravity(&step_in, [0.0, 0.0, 0.0], false);
     }
 
@@ -433,7 +439,9 @@ fn solver_release_buttons_opens_placket_cpu_and_metal_gpu_parity() {
             has_floor: false,
             self_collision: true,
         };
+        let active = gpu.is_using_gpu();
         gpu.step_custom_gravity(&step_in, [0.0, 0.0, 0.0], false);
+        assert_eq!(gpu.is_using_gpu(), active, "解扣计算时发生意外回退");
         cpu.step_custom_gravity(&step_in, [0.0, 0.0, 0.0], false);
     }
     let opened_bot_gap_gpu =
@@ -511,7 +519,9 @@ fn solver_hold_fabric_and_limit_stretch_high_speed_drag_parity() {
             has_floor: false,
             self_collision: true,
         };
+        let active = gpu.is_using_gpu();
         gpu.step(&step_in);
+        assert_eq!(gpu.is_using_gpu(), active, "GPU 步进时发生意外回退");
         cpu.step(&step_in);
     }
 
@@ -625,7 +635,9 @@ fn solver_continuous_self_collision_multilayer_untangle_and_touched_parity() {
             has_floor: true,
             self_collision: true,
         };
+        let active = gpu.is_using_gpu();
         gpu.step(&step_in);
+        assert_eq!(gpu.is_using_gpu(), active, "GPU 步进时发生意外回退");
         cpu.step(&step_in);
     }
 

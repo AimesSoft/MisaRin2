@@ -5,9 +5,9 @@ use misa_rin_creative::{
     DEFAULT_LINE_THRESHOLD_DEG, DEFAULT_LINE_WIDTH, DEFAULT_NOTAN_THRESHOLD, Scene3dAsset,
     Scene3dAttachAnchor, Scene3dCamera, Scene3dCompositeNode, Scene3dNodeTransform,
     Scene3dPaintSublayer, Scene3dRenderParams, Scene3dShadingMode, composite_paint_sublayers,
-    recomposite_scene3d_from_gbuffer, render_scene3d_frame, render_scene3d_frame_interactive_into,
-    render_scene3d_quad_view, render_scene3d_scene_graph,
-    render_scene3d_scene_graph_interactive_into,
+    recomposite_scene3d_from_gbuffer, render_scene3d_frame, render_scene3d_quad_view,
+    render_scene3d_scene_graph, render_scene3d_scene_graph_interactive_into,
+    scene3d::render_scene3d_frame_preview_into,
 };
 use misa_rin_formats::rin::{CanvasScene3dData, CanvasScene3dPaintLayer};
 
@@ -89,6 +89,7 @@ impl Scene3dLayerState {
             composited_paint,
             paint_has_pixels: false,
             gbuffer: None,
+            interactive_preview: false,
             last_rendered_bbox: None,
             depth_scratch: Vec::new(),
             active_proxy: None,
@@ -118,6 +119,7 @@ impl Scene3dLayerState {
             composited_paint: self.composited_paint.clone(),
             paint_has_pixels: self.paint_has_pixels,
             gbuffer: self.gbuffer.clone(),
+            interactive_preview: self.interactive_preview,
             last_rendered_bbox: self.last_rendered_bbox,
             depth_scratch: Vec::new(),
             active_proxy: None,
@@ -373,7 +375,7 @@ impl Scene3dLayerState {
             } else {
                 None
             };
-            render_scene3d_frame_interactive_into(
+            render_scene3d_frame_preview_into(
                 asset,
                 paint_opt,
                 self.paint_width,
@@ -383,7 +385,6 @@ impl Scene3dLayerState {
                 canvas_h,
                 prev_bbox,
                 out_canvas_argb,
-                &mut self.depth_scratch,
             )
         };
         self.last_rendered_bbox = Some(new_bbox);
@@ -697,6 +698,7 @@ impl Scene3dLayerState {
             composited_paint: Arc::new(composited),
             paint_has_pixels,
             gbuffer: None,
+            interactive_preview: false,
             last_rendered_bbox: None,
             depth_scratch: Vec::new(),
             active_proxy: None,

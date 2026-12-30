@@ -1,4 +1,4 @@
-//! Incremental CPU compositing. BGRA is the native presentation surface.
+//! Incremental compositing. BGRA is the native presentation surface.
 //! Allocate straight RGBA only for callers that need it (e.g. recording).
 use super::compositor::{composite_nodes_step, group_prefix_len};
 use super::damage::Region;
@@ -284,8 +284,8 @@ impl LiveDocument {
                             top: tp.bitmap.top + tp.drag_dy,
                         },
                     });
-                let below = &self.tier_cache.below_argb;
-                let clip = &self.tier_cache.below_clip_alpha;
+                #[cfg(not(target_family = "wasm"))]
+                let can_use_gpu = step == 1 && active_layer.is_some() && text.is_none();
                 if self.tier_cache.above_needs_exact_walk {
                     let mut tail: Vec<_> = active_layer.into_iter().chain(text).collect();
                     for l in &self.layers[active_idx + 1..] {
@@ -300,11 +300,35 @@ impl LiveDocument {
                             ));
                         }
                     }
+                    #[cfg(not(target_family = "wasm"))]
+                    if can_use_gpu
+                        && let Some((layer, upper)) = tail.split_first()
+                        && self
+                            .tier_cache
+                            .compose_gpu(layer, upper, patch.rect, patch.bgra, patch.rgba)
+                            .is_some()
+                    {
+                        return;
+                    }
+                    let below = &self.tier_cache.below_argb;
+                    let clip = &self.tier_cache.below_clip_alpha;
                     patch.paint(|x, y, i| {
                         composite_layers_step(&tail, x as i32, y as i32, i, below[i], clip[i]).0
                     });
                     return;
                 }
+                #[cfg(not(target_family = "wasm"))]
+                if can_use_gpu
+                    && let Some(layer) = &active_layer
+                    && self
+                        .tier_cache
+                        .compose_gpu(layer, &[], patch.rect, patch.bgra, patch.rgba)
+                        .is_some()
+                {
+                    return;
+                }
+                let below = &self.tier_cache.below_argb;
+                let clip = &self.tier_cache.below_clip_alpha;
                 let above = self.tier_cache.above_argb.as_deref();
                 if let Some(PreparedLayer {
                     opacity_u8,
@@ -830,6 +854,10 @@ impl LiveDocument {
     }
 
     pub fn ensure_composite_rgba(&mut self, apply_view_proof: bool) -> Vec<u8> {
+        // Unproofed copies feed clipboard PNG, reference cards and MC bake textures.
+        if !apply_view_proof {
+            self.finish_3d_previews();
+        }
         self.ensure_composite_cache_rgba();
         let mut out = vec![0u8; self.composite_cache_rgba.len()];
         self.write_composite_rgba_into(&mut out, apply_view_proof);

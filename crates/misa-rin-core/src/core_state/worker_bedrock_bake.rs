@@ -103,6 +103,9 @@ fn render_bedrock_bake_job_rgba(
                 // 多视图内部对每一小格自动按防 TDR 分批，避免重复渲染各子格
                 session.render_samples_with_gpu(gpu_ctx, total_spp, None);
             }
+            if let Some(context) = gpu_ctx {
+                context.release_large_frame();
+            }
             return Ok(session.resolve_rgba());
         }
     }

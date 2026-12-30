@@ -11,6 +11,8 @@
 //! - Uses `rayon` row-parallelism on non-WASM targets for `CONV_2D` and `DEPTHWISE_CONV_2D`.
 
 mod flatbuffer;
+#[cfg(not(target_family = "wasm"))]
+mod gpu;
 mod ops;
 #[cfg(test)]
 mod tests;
@@ -23,6 +25,40 @@ use ops::{
     exec_add, exec_concat, exec_conv2d, exec_depth_to_space, exec_depthwise_conv2d,
     exec_fully_connected, exec_max_pool2d, exec_mean, exec_pad, exec_prelu, exec_resize_bilinear,
 };
+
+/// Keep the regular TFLite API (including pruned inference) CPU-only. Only the
+/// two hand detector stages opt into native acceleration, after model validation.
+#[derive(Debug, Clone)]
+pub(super) struct HandModel {
+    cpu: TfliteModel,
+    #[cfg(not(target_family = "wasm"))]
+    graph: std::sync::Arc<std::sync::OnceLock<Option<std::sync::Mutex<gpu::Graph>>>>,
+}
+
+impl From<TfliteModel> for HandModel {
+    fn from(cpu: TfliteModel) -> Self {
+        Self {
+            cpu,
+            #[cfg(not(target_family = "wasm"))]
+            graph: Default::default(),
+        }
+    }
+}
+
+impl HandModel {
+    pub(super) fn invoke(&self, input: &[f32]) -> Result<Vec<Vec<f32>>, String> {
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(graph) = self
+            .graph
+            .get_or_init(|| gpu::Graph::new(&self.cpu).map(std::sync::Mutex::new))
+            && let Ok(mut graph) = graph.lock()
+            && let Some(result) = graph.run(&self.cpu, input)
+        {
+            return Ok(result);
+        }
+        self.cpu.invoke(input)
+    }
+}
 
 /// Supported TFLite tensor data types.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

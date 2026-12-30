@@ -15,13 +15,15 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::f32::consts::{PI, TAU};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use glam::{Mat4, Quat, Vec3};
 use spade::{ConstrainedDelaunayTriangulation, Point2, Triangulation as SpadeTriangulation};
 
 use crate::handref::garment::archive::FabricTuning;
-use crate::handref::garment::pattern::{ClothPattern as LegacyClothPattern, GarmentBuildConfig};
+use crate::handref::garment::pattern::{
+    ClothDrag, ClothPattern as LegacyClothPattern, GarmentBuildConfig,
+};
 use crate::handref::garment::torso::{
     BodyShape, Figure, TORSO_SCALE, TorsoFrames, ViewportProjector, compute_vertex_normals,
 };
@@ -36,7 +38,7 @@ use super::garment_mesh::{
 use super::placket_waist::{BUTTON_RADIUS, BUTTON_THICKNESS, SHANK_RADIUS};
 use super::seam_texture::{RasterizedSeamTexture, build_seam_texture};
 use super::specs::{BELT_FINISH, TailorFabric, finish_for, tuned_fabric};
-use super::surface::ClothSurface;
+use super::surface::{ClothSurface, SurfacePickWeights};
 use super::trims_belt::GarmentPartMaterial;
 
 /// Button hover offset along cloth normal (`DressedForm.ts:397`).
@@ -562,6 +564,7 @@ pub struct TailoredRig {
 
     // Precomputed static display buffers & indices
     cloth_indices: Vec<u32>,
+    pick_topology: OnceLock<Arc<PickTopology>>,
     /// Number of indices in `cloth_indices` that belong to solver-pickable cloth + `CollarFit`
     /// (excludes rigid LBS Coat collar triangles, which act as self-occluders in `pick_cloth`).
     pickable_index_len: usize,
@@ -778,6 +781,7 @@ impl TailoredRig {
             seam_texture,
             source_map,
             cloth_indices,
+            pick_topology: OnceLock::new(),
             pickable_index_len,
             cloth_uvs_norm,
             cloth_part_ids,
@@ -1107,6 +1111,34 @@ impl TailoredRig {
         self.build_dressed_render_meshes()
     }
 
+    /// Capture just the solver data needed to pick the matching display meshes.
+    /// Vertex remapping and sewn collar bindings stay fixed for the lifetime of a pattern.
+    pub fn pick_snapshot(&self) -> ClothPickSnapshot {
+        let topology = self.pick_topology.get_or_init(|| {
+            let mut collar = Vec::new();
+            if let Some(fit) = &self.collar_fit {
+                for v in 0..fit.positions.len() {
+                    let mut weights = [(0, 0.0); 4];
+                    let mut entries = weights.iter_mut();
+                    fit.influences(v, &mut |i, w| *entries.next().unwrap() = (i, w));
+                    collar.push(weights);
+                }
+            }
+            Arc::new(PickTopology {
+                source_map: self.source_map.clone(),
+                collar,
+                pickable_index_len: self.pickable_index_len,
+                vertex_count: self.display_cloth_positions_body.len(),
+            })
+        });
+        ClothPickSnapshot {
+            figure: self.garment.figure,
+            topology: Arc::clone(topology),
+            weights: self.surface.pick_weights.clone(),
+            solver_positions: self.latest_solver_positions.clone(),
+        }
+    }
+
     /// Ray-picks the visible cloth surface from screen pixel `(px, py)` (`DressedForm.pickCloth` + `ClothSimulation.bindGrip`).
     pub fn pick_cloth_screen(
         &self,
@@ -1137,82 +1169,35 @@ impl TailoredRig {
         }
         let figure = self.garment.figure;
 
-        // 1. Find closest occluder hit distance in Body Space.
-        let mut closest_occluder_t = f32::INFINITY;
-
-        // External scene occluders (mannequin, stool, floor) are in Scene Space (`scale = TORSO_SCALE`).
         let ray_origin_scene = (ray_origin_body - figure.center) * TORSO_SCALE;
-        for occ in occluders_scene {
-            for tri in occ.indices.chunks_exact(3) {
-                let a = Vec3::from_array(occ.positions[tri[0] as usize]);
-                let b = Vec3::from_array(occ.positions[tri[1] as usize]);
-                let c = Vec3::from_array(occ.positions[tri[2] as usize]);
-                if let Some((t_scene, _)) =
-                    ray_intersect_triangle_both_sides(ray_origin_scene, dir_body, a, b, c)
-                {
-                    let t_body = t_scene / TORSO_SCALE;
-                    if t_body < closest_occluder_t {
-                        closest_occluder_t = t_body;
-                    }
-                }
+        let mut limit =
+            occlusion_distance(ray_origin_scene, dir_body, occluders_scene.iter()) / TORSO_SCALE;
+        if let Some(belt) = &self.belt_fit {
+            if let Some(hit) = nearest_triangle(
+                ray_origin_body,
+                dir_body,
+                &belt.positions,
+                &belt.mesh.index,
+                limit,
+            ) {
+                limit = hit.distance;
             }
         }
 
-        // Belt occludes cloth underneath (`DressedForm.ts:164`: `hit.face.materialIndex === 0`).
-        if let Some(ref bf) = self.belt_fit {
-            for tri in bf.mesh.index.chunks_exact(3) {
-                let a = Vec3::from_array(bf.positions[tri[0] as usize]);
-                let b = Vec3::from_array(bf.positions[tri[1] as usize]);
-                let c = Vec3::from_array(bf.positions[tri[2] as usize]);
-                if let Some((t_body, _)) =
-                    ray_intersect_triangle_both_sides(ray_origin_body, dir_body, a, b, c)
-                {
-                    if t_body < closest_occluder_t {
-                        closest_occluder_t = t_body;
-                    }
-                }
-            }
-        }
-
-        // Rigid Coat collar (`pickable_index_len .. cloth_indices.len()`) also occludes cloth underneath.
-        for tri in self.cloth_indices[self.pickable_index_len..].chunks_exact(3) {
-            let a = Vec3::from_array(self.display_cloth_positions_body[tri[0] as usize]);
-            let b = Vec3::from_array(self.display_cloth_positions_body[tri[1] as usize]);
-            let c = Vec3::from_array(self.display_cloth_positions_body[tri[2] as usize]);
-            if let Some((t_body, _)) =
-                ray_intersect_triangle_both_sides(ray_origin_body, dir_body, a, b, c)
-            {
-                if t_body < closest_occluder_t {
-                    closest_occluder_t = t_body;
-                }
-            }
-        }
-
-        // 2. Find closest pickable cloth / Shirt `CollarFit` triangle hit.
-        let mut best_t = closest_occluder_t;
-        let mut best_hit: Option<(usize, [u32; 3], [f32; 3])> = None;
-
-        for (tri_idx, tri) in self.cloth_indices[..self.pickable_index_len]
-            .chunks_exact(3)
-            .enumerate()
-        {
-            let ia = tri[0];
-            let ib = tri[1];
-            let ic = tri[2];
-            let a = Vec3::from_array(self.display_cloth_positions_body[ia as usize]);
-            let b = Vec3::from_array(self.display_cloth_positions_body[ib as usize]);
-            let c = Vec3::from_array(self.display_cloth_positions_body[ic as usize]);
-            if let Some((t_body, bary)) =
-                ray_intersect_triangle_both_sides(ray_origin_body, dir_body, a, b, c)
-            {
-                if t_body < best_t {
-                    best_t = t_body;
-                    best_hit = Some((tri_idx, [ia, ib, ic], bary));
-                }
-            }
-        }
-
-        let (triangle_index, display_vertices, barycentric) = best_hit?;
+        let hit = visible_cloth(
+            ray_origin_body,
+            dir_body,
+            &self.display_cloth_positions_body,
+            &self.cloth_indices,
+            self.pickable_index_len,
+            limit,
+        )?;
+        let TriangleHit {
+            triangle_index,
+            display_vertices,
+            barycentric,
+            distance: best_t,
+        } = hit;
         let point_body_v = ray_origin_body + dir_body * best_t;
         let na = Vec3::from_array(self.display_cloth_normals_body[display_vertices[0] as usize]);
         let nb = Vec3::from_array(self.display_cloth_normals_body[display_vertices[1] as usize]);
@@ -1220,39 +1205,14 @@ impl TailoredRig {
         let normal_body_v =
             (na * barycentric[0] + nb * barycentric[1] + nc * barycentric[2]).normalize_or(Vec3::Z);
 
-        // 3. Map display vertices + barycentric weights back to solver vertices (`ClothSimulation.bindGrip`).
-        let mut points: BTreeMap<u32, f32> = BTreeMap::new();
-        for (corner, &disp_v) in display_vertices.iter().enumerate() {
-            let bw = barycentric[corner];
-            if bw <= 0.0 {
-                continue;
-            }
-            let dv = disp_v as usize;
-            let mut add = |solver_v: u32, w: f32| {
-                let contrib = bw * w;
-                if contrib.abs() > 1e-8 {
-                    *points.entry(solver_v).or_insert(0.0) += contrib;
+        let (solver_influences, grip_origin) =
+            hit.bind_grip(&self.latest_solver_positions, |dv, add| {
+                if let Some(&v) = self.source_map.get(dv) {
+                    self.surface.influences(v as usize, add);
+                } else if let Some(cf) = &self.collar_fit {
+                    cf.influences(dv - self.source_map.len(), add);
                 }
-            };
-            if dv < self.source_map.len() {
-                self.surface
-                    .influences(self.source_map[dv] as usize, &mut add);
-            } else if let Some(ref cf) = self.collar_fit {
-                cf.influences(dv - self.source_map.len(), &mut add);
-            }
-        }
-
-        let solver_influences: Vec<(u32, f32)> = points
-            .into_iter()
-            .filter(|&(_, w)| w.abs() > 1e-7)
-            .collect();
-
-        let mut grip_origin = Vec3::ZERO;
-        for &(sv, w) in &solver_influences {
-            if let Some(&sp) = self.latest_solver_positions.get(sv as usize) {
-                grip_origin += Vec3::from_array(sp) * w;
-            }
-        }
+            });
 
         let point_body = point_body_v.to_array();
         Some(ClothPickHit {
@@ -1267,6 +1227,177 @@ impl TailoredRig {
             grip_origin_body: grip_origin.to_array(),
         })
     }
+}
+
+#[derive(Debug)]
+struct PickTopology {
+    source_map: Vec<u32>,
+    collar: Vec<[(u32, f32); 4]>,
+    pickable_index_len: usize,
+    vertex_count: usize,
+}
+
+/// Immutable grip data for one displayed frame. Scene meshes are already owned by the renderer.
+#[derive(Debug, Clone)]
+pub struct ClothPickSnapshot {
+    figure: &'static Figure,
+    topology: Arc<PickTopology>,
+    weights: SurfacePickWeights,
+    solver_positions: Vec<[f32; 3]>,
+}
+
+impl ClothPickSnapshot {
+    /// Pick against the full scene produced by `GarmentSession::build_render_meshes`
+    /// for this frame. Only the resulting drag uses body-space coordinates.
+    pub fn pick(
+        &self,
+        camera: &HandRefCamera,
+        w: u32,
+        h: u32,
+        px: f32,
+        py: f32,
+        scene: &[RenderMesh],
+    ) -> Option<ClothDrag> {
+        let cloth = scene
+            .iter()
+            .find(|m| m.material == MeshMaterialKind::Fabric)?;
+        let map = &self.topology;
+        if cloth.positions.len() != map.vertex_count {
+            return None;
+        }
+
+        let proj = ViewportProjector::from_camera(camera, w, h);
+        let (body_origin, dir) = proj.unproject_body_ray(self.figure, px, py);
+        let origin = (body_origin - self.figure.center) * TORSO_SCALE;
+        // The mannequin, props and belt occlude cloth. Buttons are part of the grip surface.
+        let occluders = scene.iter().filter(|m| {
+            matches!(
+                m.material,
+                MeshMaterialKind::Mannequin | MeshMaterialKind::Prop
+            ) || m.part_id == BELT_MESH_PART_ID
+        });
+        let limit = occlusion_distance(origin, dir, occluders);
+        let hit = visible_cloth(
+            origin,
+            dir,
+            &cloth.positions,
+            &cloth.indices,
+            map.pickable_index_len,
+            limit,
+        )?;
+        let (items, goal) = hit.bind_grip(&self.solver_positions, |dv, add| {
+            if let Some(&v) = map.source_map.get(dv) {
+                self.weights.influences(v as usize, add);
+            } else if let Some(weights) = map.collar.get(dv - map.source_map.len()) {
+                for &(v, weight) in weights {
+                    add(v, weight);
+                }
+            }
+        });
+        (!items.is_empty()).then_some(ClothDrag {
+            items,
+            goal,
+            plane_origin: body_origin + dir * (hit.distance / TORSO_SCALE),
+        })
+    }
+}
+
+struct TriangleHit {
+    triangle_index: usize,
+    display_vertices: [u32; 3],
+    barycentric: [f32; 3],
+    distance: f32,
+}
+
+impl TriangleHit {
+    // Accumulate identical solver vertices before applying the original weight cutoffs.
+    fn bind_grip(
+        &self,
+        positions: &[[f32; 3]],
+        mut influences: impl FnMut(usize, &mut dyn FnMut(u32, f32)),
+    ) -> (Vec<(u32, f32)>, Vec3) {
+        let mut points: BTreeMap<u32, f32> = BTreeMap::new();
+        for (&vertex, &bw) in self.display_vertices.iter().zip(&self.barycentric) {
+            if bw > 0.0 {
+                influences(vertex as usize, &mut |v, weight| {
+                    let contribution = bw * weight;
+                    if contribution.abs() > 1e-8 {
+                        *points.entry(v).or_insert(0.0) += contribution;
+                    }
+                });
+            }
+        }
+        let items: Vec<_> = points
+            .into_iter()
+            .filter(|&(_, w)| w.abs() > 1e-7)
+            .collect();
+        let mut goal = Vec3::ZERO;
+        for &(v, weight) in &items {
+            if let Some(&p) = positions.get(v as usize) {
+                goal += Vec3::from_array(p) * weight;
+            }
+        }
+        (items, goal)
+    }
+}
+
+fn occlusion_distance<'a>(
+    origin: Vec3,
+    dir: Vec3,
+    occluders: impl Iterator<Item = &'a RenderMesh>,
+) -> f32 {
+    let mut limit = f32::INFINITY;
+    for mesh in occluders {
+        if let Some(hit) = nearest_triangle(origin, dir, &mesh.positions, &mesh.indices, limit) {
+            limit = hit.distance;
+        }
+    }
+    limit
+}
+
+fn visible_cloth(
+    origin: Vec3,
+    dir: Vec3,
+    positions: &[[f32; 3]],
+    indices: &[u32],
+    pickable_index_len: usize,
+    mut limit: f32,
+) -> Option<TriangleHit> {
+    // Rigid coat collars share the fabric mesh but occlude the pickable portion.
+    let (fabric, rigid) = indices.split_at_checked(pickable_index_len)?;
+    if let Some(collar) = nearest_triangle(origin, dir, positions, rigid, limit) {
+        limit = collar.distance;
+    }
+    nearest_triangle(origin, dir, positions, fabric, limit)
+}
+
+fn nearest_triangle(
+    origin: Vec3,
+    dir: Vec3,
+    positions: &[[f32; 3]],
+    indices: &[u32],
+    mut limit: f32,
+) -> Option<TriangleHit> {
+    let mut best = None;
+    for (triangle_index, tri) in indices.chunks_exact(3).enumerate() {
+        let a = Vec3::from_array(positions[tri[0] as usize]);
+        let b = Vec3::from_array(positions[tri[1] as usize]);
+        let c = Vec3::from_array(positions[tri[2] as usize]);
+        if let Some((distance, barycentric)) =
+            ray_intersect_triangle_both_sides(origin, dir, a, b, c)
+        {
+            if distance < limit {
+                limit = distance;
+                best = Some(TriangleHit {
+                    triangle_index,
+                    display_vertices: [tri[0], tri[1], tri[2]],
+                    barycentric,
+                    distance,
+                });
+            }
+        }
+    }
+    best
 }
 
 // ============================================================================

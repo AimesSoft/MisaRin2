@@ -231,6 +231,8 @@ impl LiveDocument {
     }
 
     pub fn push_undo(&mut self, history_limit: usize) {
+        // Rasterize, duplicate and merge snapshot the layers before consuming their pixels.
+        self.finish_3d_previews();
         if self.tile_undo_recorder.is_some() {
             let _ = self.commit_tile_undo(history_limit);
         }

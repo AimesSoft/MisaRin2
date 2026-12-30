@@ -29,9 +29,10 @@ pub use cut::{
 };
 pub use dressed::{
     BELT_MESH_PART_ID, BUTTON_BEVEL, BUTTON_COLOR, BUTTON_LIFT, BUTTON_PART_ID, CLOTH_COLOR,
-    COLLAR_LINE_PART_ID, ClothPickHit, DEFAULT_COMPRESSION_COMPLIANCE, DEFAULT_SUBSTEP_DT,
-    FABRIC_PART_ID, HORN_COLOR, LEATHER_COLOR, SEAM_BUMP_SCALE, SkinnedSolverAnchors,
-    TailorLinearBlendSkin, TailoredRig, body_to_scene_point, scene_to_body_point,
+    COLLAR_LINE_PART_ID, ClothPickHit, ClothPickSnapshot, DEFAULT_COMPRESSION_COMPLIANCE,
+    DEFAULT_SUBSTEP_DT, FABRIC_PART_ID, HORN_COLOR, LEATHER_COLOR, SEAM_BUMP_SCALE,
+    SkinnedSolverAnchors, TailorLinearBlendSkin, TailoredRig, body_to_scene_point,
+    scene_to_body_point,
 };
 pub use garment_mesh::{
     BACKSTOP_DEPTH, BUTTON_MASS, DraftedGarment, FOLD_STIFFNESS, FOLD_YIELD, Lap, NO_BACKSTOP,
@@ -85,6 +86,62 @@ mod tests {
     use crate::handref::types::{GarmentKind, HandRefCamera, ShirtFit, ShirtSleeve, UpperFigure};
 
     use super::*;
+
+    #[test]
+    fn pick_snapshot_matches_live_solver_after_frame_advance() {
+        use crate::handref::garment::GarmentSession;
+        use crate::handref::render::{DEFAULT_CAMERA_FILL, fit_camera_to_points};
+        use crate::handref::types::MeshMaterialKind;
+
+        let mut session = GarmentSession::new(GarmentBuildConfig::default());
+        for kind in [GarmentKind::Shirt, GarmentKind::Pleated] {
+            if session.config.kind != kind {
+                session.set_garment_kind(kind);
+            }
+            let scene = session.build_render_meshes();
+            let fabric_index = scene
+                .iter()
+                .position(|mesh| mesh.material == MeshMaterialKind::Fabric)
+                .unwrap();
+            let snapshot = session.rig().pick_snapshot();
+            let cam = fit_camera_to_points(
+                &HandRefCamera {
+                    eye: [0.5, 0.15, 0.8],
+                    target: [0.0; 3],
+                    up: [0.0, 1.0, 0.0],
+                    fov_deg: 35.0,
+                },
+                &session.framing_points(),
+                1200.0 / 980.0,
+                DEFAULT_CAMERA_FILL,
+            );
+            let expected = session
+                .rig()
+                .pick_cloth_screen(&cam, 1200, 980, 600.0, 490.0, &scene[..fabric_index])
+                .expect("正面应命中布料");
+            // 推进物理后仍需按当时显示的网格和折痕权重拾取。
+            session.step_frames(2, 1.0 / 60.0);
+            let drag = snapshot
+                .pick(&cam, 1200, 980, 600.0, 490.0, &scene)
+                .unwrap();
+            assert!(
+                drag.plane_origin
+                    .distance(Vec3::from_array(expected.point_body))
+                    < 1e-4
+            );
+            assert!(
+                drag.goal
+                    .distance(Vec3::from_array(expected.grip_origin_body))
+                    < 1e-4
+            );
+            let mut delta: HashMap<u32, f32> = expected.solver_influences.into_iter().collect();
+            for (vertex, weight) in drag.items {
+                *delta.entry(vertex).or_default() -= weight;
+            }
+            assert!(delta.values().all(|d| d.abs() < 1e-3), "{kind:?} {delta:?}");
+            assert!(snapshot.pick(&cam, 1200, 980, 5.0, 5.0, &scene).is_none());
+        }
+    }
 
     fn make_config(
         kind: GarmentKind,

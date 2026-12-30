@@ -60,7 +60,7 @@ pub struct ProgressiveBakeSession {
     // 原生 GPU Compute 路径追踪惰性缓存
     gpu_packet: Option<GpuPathTraceScenePacket>,
     gpu_rgba: Option<Vec<u8>>,
-    gpu_accum_reset_needed: bool,
+    gpu_batch: u64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -129,20 +129,20 @@ impl ProgressiveBakeSession {
             extent: extent as f32,
             bevel_width,
             ray_eps,
-            diffuse_sum: vec![[0.0; 3]; n],
-            specular_sum: vec![[0.0; 3]; n],
-            albedo_sum: vec![[0.0; 3]; n],
-            normal_sum: vec![[0.0; 3]; n],
-            depth_sum: vec![0.0; n],
-            alpha_sum: vec![0.0; n],
-            shadow_catch_sum: vec![0.0; n],
+            diffuse_sum: Vec::new(),
+            specular_sum: Vec::new(),
+            albedo_sum: Vec::new(),
+            normal_sum: Vec::new(),
+            depth_sum: Vec::new(),
+            alpha_sum: Vec::new(),
+            shadow_catch_sum: Vec::new(),
             surface_tag: vec![SURFACE_TAG_SKY; n],
-            albedo_counts: vec![0; n],
-            sample_counts: vec![0; n],
+            albedo_counts: Vec::new(),
+            sample_counts: Vec::new(),
             completed_samples: 0,
             gpu_packet: None,
             gpu_rgba: None,
-            gpu_accum_reset_needed: true,
+            gpu_batch: 0,
         })
     }
 
@@ -162,13 +162,17 @@ impl ProgressiveBakeSession {
         if batch_spp == 0 {
             return true;
         }
-        if let Some(ctx) = gpu.as_mut() {
+        // Once CPU accumulation is live, keep it authoritative for this session.
+        if self.sample_counts.is_empty()
+            && let Some(ctx) = gpu.as_mut()
+        {
+            let before = self.completed_samples;
             match self.render_samples_on_gpu_ctx(ctx, batch_spp, cancel) {
                 GpuBatchOutcome::Completed => return true,
                 GpuBatchOutcome::Cancelled => return false,
                 GpuBatchOutcome::Failed => {
-                    self.gpu_rgba = None;
-                    self.gpu_accum_reset_needed = true;
+                    self.completed_samples = before;
+                    ctx.release_large_frame();
                 }
             }
         }
@@ -205,11 +209,13 @@ impl ProgressiveBakeSession {
             .map_or(1, GpuPathTraceScenePacket::sub_view_count);
 
         if sub_view_count <= 1 {
-            let prev_samples = self.completed_samples;
-            let mut offset = if self.gpu_accum_reset_needed {
-                0
-            } else {
+            // A worker may reuse this device for an export or a different
+            // preview between two batches, even with identical scene hashes.
+            let target = self.completed_samples.saturating_add(batch_spp);
+            let mut offset = if self.gpu_batch != 0 && ctx.last_batch() == self.gpu_batch {
                 self.completed_samples
+            } else {
+                0
             };
             let max_step = gpu_safe_batch_spp(self.width as u32, self.height as u32);
             let required_bytes = self.width * self.height * 4;
@@ -219,17 +225,16 @@ impl ProgressiveBakeSession {
                 .filter(|buf| buf.len() == required_bytes)
                 .unwrap_or_else(|| vec![0u8; required_bytes]);
 
-            let mut remaining = batch_spp;
-            let mut completed_any = false;
+            let mut remaining = target - offset;
             while remaining > 0 {
                 if is_cancelled(cancel) {
-                    if completed_any {
+                    if self.completed_samples > 0 {
                         self.gpu_rgba = Some(rgba_buf);
                     }
                     return GpuBatchOutcome::Cancelled;
                 }
                 let step = max_step.min(remaining);
-                let reset_accum = offset == 0 || self.gpu_accum_reset_needed;
+                let reset_accum = offset == 0;
                 let mut uniforms = self.gpu_packet.as_ref().unwrap().uniforms;
                 uniforms.width = self.width as u32;
                 uniforms.height = self.height as u32;
@@ -239,19 +244,13 @@ impl ProgressiveBakeSession {
                 uniforms.reset_accum = u32::from(reset_accum);
 
                 if !ctx.render_batch(&uniforms, &mut rgba_buf) {
-                    if self.sample_counts.iter().all(|&c| c == 0) {
-                        self.completed_samples = prev_samples;
-                    }
-                    self.gpu_rgba = None;
-                    self.gpu_accum_reset_needed = true;
                     return GpuBatchOutcome::Failed;
                 }
 
                 offset = offset.saturating_add(step);
                 self.completed_samples = offset;
-                self.gpu_accum_reset_needed = false;
+                self.gpu_batch = ctx.last_batch();
                 remaining = remaining.saturating_sub(step);
-                completed_any = true;
             }
 
             self.gpu_rgba = Some(rgba_buf);
@@ -323,17 +322,37 @@ impl ProgressiveBakeSession {
         );
         self.completed_samples = target_total_spp;
         self.gpu_rgba = Some(frame_rgba);
-        self.gpu_accum_reset_needed = true;
+        self.gpu_batch = 0;
         GpuBatchOutcome::Completed
     }
 
     /// 累积渲染 `batch_spp` 轮路径追踪样本；若中途 `cancel` 置位则立即停止并返回 `false`。
     pub fn render_samples(&mut self, batch_spp: u32, cancel: Option<&AtomicBool>) -> bool {
+        if is_cancelled(cancel) {
+            return false;
+        }
         if batch_spp == 0 {
-            return !is_cancelled(cancel);
+            return true;
         }
         self.gpu_rgba = None;
-        self.gpu_accum_reset_needed = true;
+        self.gpu_packet = None;
+        self.gpu_batch = 0;
+        // GPU readback is tone-mapped and cannot seed the linear CPU sums.
+        // Allocate them only on first CPU use, replaying all earlier samples.
+        let mut batch_spp = batch_spp;
+        if self.sample_counts.is_empty() {
+            batch_spp = batch_spp.saturating_add(std::mem::take(&mut self.completed_samples));
+            let n = self.width * self.height;
+            self.diffuse_sum.resize(n, [0.; 3]);
+            self.specular_sum.resize(n, [0.; 3]);
+            self.albedo_sum.resize(n, [0.; 3]);
+            self.normal_sum.resize(n, [0.; 3]);
+            self.depth_sum.resize(n, 0.);
+            self.alpha_sum.resize(n, 0.);
+            self.shadow_catch_sum.resize(n, 0.);
+            self.albedo_counts.resize(n, 0);
+            self.sample_counts.resize(n, 0);
+        }
 
         let width = self.width;
         let opts = self.options;
@@ -593,8 +612,7 @@ impl ProgressiveBakeSession {
         let mut alpha_buf = vec![0.0f32; n];
         let mut shadow_buf = vec![0.0f32; n];
 
-        for i in 0..n {
-            let cnt = self.sample_counts[i];
+        for (i, &cnt) in self.sample_counts.iter().enumerate() {
             if cnt == 0 {
                 continue;
             }
@@ -741,10 +759,9 @@ pub fn render_path_traced_bake(
     let target_spp = session.options.samples;
     let rendered_on_gpu = if target_spp > 0 {
         try_with_shared_gpu_context(|ctx| {
-            matches!(
-                session.render_samples_on_gpu_ctx(ctx, target_spp, None),
-                GpuBatchOutcome::Completed
-            )
+            let result = session.render_samples_on_gpu_ctx(ctx, target_spp, None);
+            ctx.release_large_frame();
+            matches!(result, GpuBatchOutcome::Completed)
         })
         .unwrap_or(false)
     } else {
@@ -752,7 +769,7 @@ pub fn render_path_traced_bake(
     };
     if !rendered_on_gpu {
         session.gpu_rgba = None;
-        session.gpu_accum_reset_needed = true;
+        session.gpu_batch = 0;
         session.completed_samples = 0;
         session.render_samples(target_spp, None);
     }

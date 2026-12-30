@@ -525,6 +525,10 @@ fn handref_plugin_end_to_end_m1_m2_m3_and_transparent_baking() {
         .host3d_handref_set_viewport_tool(HandRefViewportTool::PullCloth)
         .unwrap();
 
+    // 版型在后台重建，首张新衣服发布后才可以按它的网格拾取。
+    let old_revision = native_bridge::viewport3d_revision("handref:studio");
+    wait_viewport_frame_after(&mut engine, "handref:studio", old_revision);
+
     // 空白角落必须返回 0（交给原生端回退 Orbit）
     assert_eq!(
         misarin_bridge_viewport3d_pointer(vp_studio.as_ptr(), vp_studio.len(), 0, 0.02, 0.02, 0, 0),
@@ -723,5 +727,158 @@ fn handref_plugin_end_to_end_m1_m2_m3_and_transparent_baking() {
         "禁用 handref-3d 插件后应清理全部悬浮小窗"
     );
 
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cold_garment_studio_publishes_requested_skirt_without_an_export_or_input_tick() {
+    use misa_rin_core::handref_host::HANDREF_STUDIO_VIEWPORT_ID as VP;
+    use misa_rin_creative::handref::{GarmentKind, garment::ClothArchiveRecord};
+
+    let _guard = HANDREF_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = temp_dir("first-skirt");
+    let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+    engine.bind_native_bridge();
+    engine.wake();
+    assert!(engine.state().handref.active_cloth_backend.is_empty());
+    let revision = native_bridge::viewport3d_revision(VP);
+    let start = Instant::now();
+    engine.host3d_handref_open_studio("lower".into()).unwrap();
+    engine.host3d_handref_set_cloth_sim_running(false).unwrap();
+    engine
+        .host3d_handref_set_garment_kind(HandRefGarmentKind::Pleated)
+        .unwrap();
+    engine.host3d_handref_set_pleated_length(62.0).unwrap();
+    assert!(native_bridge::dispatch_viewport3d_resize(VP, 512, 512));
+    let submitted = start.elapsed();
+    // Only wake the engine. A synchronous save here would mask a missing
+    // worker wakeup or a paused dressing sequence that never completes.
+    assert!(wait_until(&mut engine, Duration::from_secs(40), |e| {
+        !e.state().handref.active_cloth_backend.is_empty()
+            && native_bridge::viewport3d_revision(VP) > revision
+    }));
+    eprintln!(
+        "首次下装请求提交 {submitted:?}，视口首帧 {:?}",
+        start.elapsed()
+    );
+    let frame = native_bridge::read_viewport3d_frame(VP).unwrap();
+    assert_eq!((frame.width, frame.height), (512, 512));
+    assert!(frame.rgba.chunks_exact(4).any(|p| p != &frame.rgba[..4]));
+    engine
+        .host3d_handref_save_cloth_archive("first".into())
+        .unwrap();
+    let json = fs::read_to_string(dir.join("plugins/handref/saves/pleated/first.json")).unwrap();
+    let saved = ClothArchiveRecord::from_json(&json).unwrap();
+    assert_eq!(saved.options.kind, GarmentKind::Pleated);
+    assert_eq!(saved.options.pleated_length_cm, 62);
+    drop(engine);
+    native_bridge::remove_viewport3d(VP);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn garment_orbit_refines_to_export_and_archive_uses_latest_length() {
+    use misa_rin_core::handref_host::HANDREF_STUDIO_VIEWPORT_ID as VP;
+    use misa_rin_creative::handref::{GarmentKind, garment::ClothArchiveRecord};
+
+    let _guard = HANDREF_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = temp_dir("garment-preview");
+    let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+    engine.bind_native_bridge();
+    let initial_revision = native_bridge::viewport3d_revision(VP);
+    engine.host3d_handref_open_studio("upper".into()).unwrap();
+    engine.host3d_handref_set_cloth_sim_running(false).unwrap();
+    assert!(native_bridge::dispatch_viewport3d_resize(VP, 512, 512));
+    engine
+        .host3d_handref_set_bake_options(HandRefBakeResolution::R512, true)
+        .unwrap();
+
+    // 拖动期间可以有多张中间帧。等最终画面逐字节匹配带背景的同尺寸导出，
+    // 不依赖 GPU 是否可用、空闲延迟或具体发布帧数。
+    let wait_for_still = |engine: &mut MisaRinEngine, after: u64| {
+        let png = dir.join("still.png");
+        engine
+            .host3d_handref_export_png(png.to_string_lossy().into_owned())
+            .unwrap();
+        let expected = image::open(png).unwrap().to_rgba8();
+        assert_eq!(expected.dimensions(), (512, 512));
+        let mut revision = after;
+        let matched = wait_until(engine, Duration::from_secs(20), |_| {
+            let Some(frame) = native_bridge::read_viewport3d_frame(VP) else {
+                return false;
+            };
+            revision = frame.revision;
+            revision > after
+                && (frame.width, frame.height) == expected.dimensions()
+                && frame.rgba.as_slice() == expected.as_raw().as_slice()
+        });
+        assert!(
+            matched,
+            "静帧未匹配导出图，起始版本 {after}，当前版本 {revision}"
+        );
+        (revision, expected)
+    };
+    let (start_rev, start) = wait_for_still(&mut engine, initial_revision);
+    assert!(!engine.state().handref.active_cloth_backend.is_empty());
+    for _ in 0..48 {
+        assert_eq!(
+            misarin_bridge_viewport3d_orbit(VP.as_ptr(), VP.len(), 1.0, -0.2),
+            1
+        );
+    }
+    let (orbit_rev, rotated) = wait_for_still(&mut engine, start_rev);
+    assert!(start != rotated, "连续旋转后相机应离开初始角度");
+
+    // 在暂停自动模拟时拉动布料，连续事件之间不调用 wake。松手后立即导出，
+    // 应用最后一次拖动，并且后台的旧图不能覆盖最终布形。
+    assert_eq!(misarin_bridge_viewport3d_reset(VP.as_ptr(), VP.len()), 1);
+    engine
+        .host3d_handref_set_viewport_tool(HandRefViewportTool::PullCloth)
+        .unwrap();
+    let (reset_rev, before_pull) = wait_for_still(&mut engine, orbit_rev);
+    let pointer = |phase, u, v| {
+        assert_eq!(
+            misarin_bridge_viewport3d_pointer(VP.as_ptr(), VP.len(), phase, u, v, 0, 0),
+            1
+        );
+    };
+    pointer(0, 0.5, 0.5);
+    let mut elapsed = [Duration::ZERO; 100];
+    for (i, time) in elapsed.iter_mut().enumerate() {
+        let start = Instant::now();
+        pointer(1, 0.5 + i as f64 * 0.001, 0.5 - i as f64 * 0.0004);
+        *time = start.elapsed();
+    }
+    pointer(2, 0.599, 0.4604);
+    elapsed.sort_unstable();
+    eprintln!(
+        "拖布移动事件中位数 {:?}，P95 {:?}",
+        elapsed[50], elapsed[94]
+    );
+    let (pull_rev, pulled) = wait_for_still(&mut engine, reset_rev);
+    assert!(
+        before_pull != pulled,
+        "暂停模拟时，快速拖动并松手仍应改变布形"
+    );
+
+    // 连续修改后立即保存，存档必须包含最后一次请求对应的已完成布形。
+    engine
+        .host3d_handref_set_garment_kind(HandRefGarmentKind::Pleated)
+        .unwrap();
+    for cm in [43.0, 60.0, 74.0, 51.0, 67.0] {
+        engine.host3d_handref_set_pleated_length(cm).unwrap();
+    }
+    engine
+        .host3d_handref_save_cloth_archive("latest".into())
+        .unwrap();
+    let json = fs::read_to_string(dir.join("plugins/handref/saves/pleated/latest.json")).unwrap();
+    let saved = ClothArchiveRecord::from_json(&json).unwrap();
+    assert_eq!(saved.options.kind, GarmentKind::Pleated);
+    assert_eq!(saved.options.pleated_length_cm, 67);
+    let _ = wait_for_still(&mut engine, pull_rev);
+    assert_eq!(engine.state().handref.pleated_length_int, 67);
+
+    drop(engine);
+    native_bridge::remove_viewport3d(VP);
     let _ = fs::remove_dir_all(&dir);
 }

@@ -10,7 +10,7 @@ use super::{Activation, Padding};
 // ---------------------------------------------------------------------------
 
 #[inline]
-fn compute_pad_before(
+pub(super) fn compute_pad_before(
     padding: Padding,
     in_size: usize,
     filter_size: usize,

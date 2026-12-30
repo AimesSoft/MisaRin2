@@ -234,6 +234,61 @@ pub fn render_scene3d_frame_interactive_into(
     out_canvas_argb: &mut [u32],
     _depth_scratch: &mut Vec<f32>,
 ) -> (u32, u32, u32, u32) {
+    render_interactive(
+        asset,
+        paint_composited,
+        tex_w,
+        tex_h,
+        params,
+        canvas_w,
+        canvas_h,
+        prev_bbox,
+        out_canvas_argb,
+        false,
+    )
+}
+
+/// 单节点拖拽预览。硬件光栅化允许轮廓边缘的亚像素差异，
+/// 结束拖拽后仍由完整渲染重建可拾取的 G-Buffer。
+#[allow(clippy::too_many_arguments)]
+pub fn render_scene3d_frame_preview_into(
+    asset: &Scene3dAsset,
+    paint_composited: Option<&[u32]>,
+    tex_w: u32,
+    tex_h: u32,
+    params: &Scene3dRenderParams,
+    canvas_w: u32,
+    canvas_h: u32,
+    prev_bbox: Option<(u32, u32, u32, u32)>,
+    out_canvas_argb: &mut [u32],
+) -> (u32, u32, u32, u32) {
+    render_interactive(
+        asset,
+        paint_composited,
+        tex_w,
+        tex_h,
+        params,
+        canvas_w,
+        canvas_h,
+        prev_bbox,
+        out_canvas_argb,
+        true,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_interactive(
+    asset: &Scene3dAsset,
+    paint_composited: Option<&[u32]>,
+    tex_w: u32,
+    tex_h: u32,
+    params: &Scene3dRenderParams,
+    canvas_w: u32,
+    canvas_h: u32,
+    prev_bbox: Option<(u32, u32, u32, u32)>,
+    out_canvas_argb: &mut [u32],
+    _preview: bool,
+) -> (u32, u32, u32, u32) {
     let cw = canvas_w.max(1);
     let ch = canvas_h.max(1);
     let total = (cw as usize).saturating_mul(ch as usize);
@@ -279,6 +334,23 @@ pub fn render_scene3d_frame_interactive_into(
     let cw_usize = cw as usize;
     let bw_usize = bw as usize;
     let bx0_usize = bx0 as usize;
+
+    #[cfg(not(target_family = "wasm"))]
+    if _preview
+        && super::preview::draw(
+            asset,
+            params,
+            &prepared,
+            &binned,
+            paint_valid,
+            (tex_w, tex_h),
+            cw,
+            out_canvas_argb,
+        )
+        .is_some()
+    {
+        return prepared.bbox;
+    }
 
     let rasterize_band_direct = |band_idx: u32, band_canvas: &mut [u32]| {
         SCENE3D_BAND_SCRATCH.with(|cell| {

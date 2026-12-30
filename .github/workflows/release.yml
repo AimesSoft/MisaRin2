@@ -103,9 +103,14 @@ jobs:
             libfontconfig1-dev libfreetype6-dev
 
       # iOS simulator + device Rust targets for iPadOS (.ipa) builds.
-      - name: iPadOS Rust targets
+      - name: iPadOS Rust targets and IPA compression
         if: matrix.target == 'ios'
-        run: rustup target add aarch64-apple-ios-sim aarch64-apple-ios
+        run: |
+          rustup target add aarch64-apple-ios-sim aarch64-apple-ios
+          if ! command -v 7zz >/dev/null; then
+            brew install sevenzip
+          fi
+          command -v 7zz
 
       # WebAssembly target, host dbus/pkg-config for bern-cli, matching wasm-bindgen CLI,
       # and modern Binaryen (Ubuntu 24.04 apt ships legacy binaryen 108 which emits obsolete
@@ -264,6 +269,7 @@ jobs:
                 ;;
             esac
             if [[ "${{ matrix.target }}" == "ios" && "$f" == *-ios.ipa ]]; then
+              python3 tools/thin_ipad.py "$f"
               mv "$f" "${f%-ios.ipa}-ipad.ipa"
               renamed=$((renamed + 1))
             fi
@@ -282,6 +288,21 @@ jobs:
             echo "::error::Expected platform packages were not found to rename"
             exit 1
           fi
+
+      - name: Report download sizes
+        shell: bash
+        run: |
+          echo '| Download | Bytes | MB |' >> "$GITHUB_STEP_SUMMARY"
+          echo '| --- | ---: | ---: |' >> "$GITHUB_STEP_SUMMARY"
+          for file in target/bern/dist/*; do
+            [ -f "$file" ] || continue
+            bytes=$(wc -c < "$file" | tr -d '[:space:]')
+            printf '| %s | %d | %d.%06d |\n' "${file##*/}" "$bytes" \
+              "$((bytes / 1000000))" "$((bytes % 1000000))" >> "$GITHUB_STEP_SUMMARY"
+            if [ "$bytes" -ge 20000000 ]; then
+              echo "::warning::${file##*/} is $bytes bytes. Target is below 20 MB."
+            fi
+          done
 
       - uses: actions/upload-artifact@v4
         with:

@@ -271,6 +271,8 @@ pub struct Scene3dLayerState {
     pub paint_has_pixels: bool,
     /// 当前视角/光照/轮廓/参考线对应的紧凑 Surface G-Buffer。
     pub gbuffer: Option<Arc<Scene3dGBuffer>>,
+    /// 当前图层像素是拖拽预览。单独跟踪，避免把未加载缓存的正常图层当成预览。
+    pub(crate) interactive_preview: bool,
     /// 最近一次渲染（完整或交互快速渲染）产生的模型屏幕包围盒 `(x, y, w, h)`。
     pub last_rendered_bbox: Option<(u32, u32, u32, u32)>,
     /// 交互快速渲染复用的紧凑深度缓冲（避免每帧堆分配；不进历史快照）。

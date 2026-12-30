@@ -5,11 +5,16 @@ use misa_rin_engine::api::line_art::LineArt;
 use std::collections::HashMap;
 
 mod faces;
+#[cfg(not(target_family = "wasm"))]
+mod gpu;
 
 /// Only the active gesture owns these caches. A clipped page replacement
 /// and the retained off-page source may be different rasters.
 #[derive(Clone, Default)]
-pub(super) struct Analysis(Arc<Mutex<HashMap<usize, Arc<LineArt>>>>);
+pub(super) struct Analysis(
+    Arc<Mutex<HashMap<usize, Arc<LineArt>>>>,
+    #[cfg(not(target_family = "wasm"))] Arc<Mutex<Option<gpu::Input>>>,
+);
 
 impl Analysis {
     fn get(&self, r: &Raster) -> Arc<LineArt> {
@@ -137,9 +142,30 @@ impl Raster {
         };
         if replace || expand || !art.surface_is_clear {
             let plane = if expand { &self.pixels } else { &art.surface };
+            #[cfg(not(target_family = "wasm"))]
+            let surface = if (r - l) as usize * (b - t) as usize >= 262_144 && gpu::ready() {
+                gpu::sample(analysis, plane, &art, (w, h), target.rect, inv, replace)
+            } else {
+                None
+            };
             target.rows(&mut band, |row, x, y, edge| {
                 let start = inv.transform_point(Point2::new(x as f64 + 0.5, y as f64 + 0.5));
+                #[cfg(not(target_family = "wasm"))]
+                let projected = surface
+                    .as_ref()
+                    .map(|buf| &buf[(y - t as usize) * row.len()..]);
                 for (k, out) in row.iter_mut().enumerate() {
+                    #[cfg(not(target_family = "wasm"))]
+                    if let Some(projected) = projected {
+                        match projected[k] {
+                            gpu::OUTSIDE => continue,
+                            gpu::RECHECK => {}
+                            pixel => {
+                                *out = pixel;
+                                continue;
+                            }
+                        }
+                    }
                     let sx = start.x + k as f64 * inv.a - 0.5;
                     let sy = start.y + k as f64 * inv.b - 0.5;
                     if sx <= -1. || sy <= -1. || sx >= w as f64 || sy >= h as f64 {

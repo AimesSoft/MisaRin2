@@ -14,12 +14,12 @@ pub(super) const MIN_CONTACTS: u32 = 1 << 17;
 pub(super) const MIN_CROSSINGS: u32 = 1 << 12;
 
 // ============================================================================
-// 1. 与 native/gpu_cloth_abi.h 100% 逐字节锁死的 #[repr(C)] 结构
+// 1. 与 cloth.wgsl 对应的 #[repr(C)] 结构
 // ============================================================================
 
 /// 256 bytes = 16 × float4
 #[repr(C)]
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(bytemuck::Pod, bytemuck::Zeroable, Debug, Clone, Copy, Default)]
 pub struct GpuClothParams {
     pub gravity: [f32; 3],
     pub h: f32,
@@ -100,7 +100,7 @@ pub struct GpuClothParams {
 
 /// 32 bytes = 2 × float4
 #[repr(C)]
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(bytemuck::Pod, bytemuck::Zeroable, Debug, Clone, Copy, Default)]
 pub struct GpuClothEdge {
     pub v0: u32,
     pub v1: u32,
@@ -114,7 +114,7 @@ pub struct GpuClothEdge {
 
 /// 32 bytes = 2 × float4
 #[repr(C)]
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(bytemuck::Pod, bytemuck::Zeroable, Debug, Clone, Copy, Default)]
 pub struct GpuClothHinge {
     pub e0: u32,
     pub e1: u32,
@@ -128,7 +128,7 @@ pub struct GpuClothHinge {
 
 /// 64 bytes = 4 × float4（机织正交各向异性三角形单元，对齐 `weave.wgsl` `Element`）
 #[repr(C)]
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(bytemuck::Pod, bytemuck::Zeroable, Debug, Clone, Copy, Default)]
 pub struct GpuClothWeaveElement {
     pub v0: u32,
     pub v1: u32,
@@ -143,7 +143,7 @@ pub struct GpuClothWeaveElement {
 
 /// 32 bytes = 2 × float4
 #[repr(C)]
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(bytemuck::Pod, bytemuck::Zeroable, Debug, Clone, Copy, Default)]
 pub struct GpuClothClosure {
     pub button_v: u32,
     pub eye_v: u32,
@@ -157,7 +157,7 @@ pub struct GpuClothClosure {
 
 /// 16 bytes = 1 × uint4（已解开纽扣拨开对，对齐 `button.wgsl` `pulls`）
 #[repr(C)]
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(bytemuck::Pod, bytemuck::Zeroable, Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct GpuClothButtonPull {
     pub eye_v: u32,
     pub button_v: u32,
@@ -167,7 +167,7 @@ pub struct GpuClothButtonPull {
 
 /// 32 bytes = 2 × float4
 #[repr(C)]
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(bytemuck::Pod, bytemuck::Zeroable, Debug, Clone, Copy, Default)]
 pub struct GpuClothPlane {
     pub normal: [f32; 3],
     pub offset: f32,
@@ -177,7 +177,7 @@ pub struct GpuClothPlane {
 
 /// 16 bytes = 1 × float4
 #[repr(C)]
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(bytemuck::Pod, bytemuck::Zeroable, Debug, Clone, Copy, Default)]
 pub struct GpuClothGroup {
     pub start: u32,
     pub count: u32,
@@ -187,7 +187,7 @@ pub struct GpuClothGroup {
 
 /// 80 bytes = 5 × float4
 #[repr(C)]
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(bytemuck::Pod, bytemuck::Zeroable, Debug, Clone, Copy, Default)]
 pub struct GpuClothVertexDyn {
     pub anchor: [f32; 3],
     pub backstop: f32,
@@ -203,7 +203,7 @@ pub struct GpuClothVertexDyn {
 
 /// 16 bytes = 1 × float4
 #[repr(C)]
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(bytemuck::Pod, bytemuck::Zeroable, Debug, Clone, Copy, Default)]
 pub struct GpuClothGripItem {
     pub vertex_idx: u32,
     pub weight: f32,

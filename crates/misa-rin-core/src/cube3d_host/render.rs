@@ -10,6 +10,11 @@ use misa_rin_protocol::misarin::{Cube3dTextState, CubeExportFormat, CubeOverlayK
 use super::materials::{parse_color_rgb, parse_material_text_index};
 use super::{CUBE3D_MAX_PIXELS, CUBE3D_MAX_SIDE_PX, Cube3dHost, DecodedTexture};
 
+#[cfg(all(test, not(target_family = "wasm")))]
+thread_local! {
+    pub(super) static PREVIEW_DRAWS: std::cell::Cell<usize> = const {std::cell::Cell::new(0)};
+}
+
 impl Cube3dHost {
     /// Software-rasterize the Cube 3D Text scene into Straight RGBA8 (supports 2×2 SSAA,
     /// transparent background, trim, textures, per-object overlays, and custom sizes).
@@ -31,7 +36,7 @@ impl Cube3dHost {
         height: u32,
         for_preview: bool,
     ) -> Result<(u32, u32, Vec<u8>), String> {
-        self.render_rgba_inner(state, width, height, for_preview)
+        self.render_rgba_inner(state, width, height, for_preview, for_preview)
     }
 
     /// Zero-copy preview RGBA8 frame (composites darkroom checkerboard when `transparent_bg`
@@ -53,7 +58,7 @@ impl Cube3dHost {
         width: u32,
         height: u32,
     ) -> Result<Vec<u8>, String> {
-        let (w, h, rgba) = self.render_rgba_inner(state, width, height, true)?;
+        let (w, h, rgba) = self.render_preview_rgba(state, width, height)?;
         encode_png_rgba(&rgba, w, h).map_err(|e| e.to_string())
     }
 
@@ -86,6 +91,7 @@ impl Cube3dHost {
         width: u32,
         height: u32,
         for_preview: bool,
+        _try_gpu: bool,
     ) -> Result<(u32, u32, Vec<u8>), String> {
         if width == 0 || height == 0 || width > CUBE3D_MAX_SIDE_PX || height > CUBE3D_MAX_SIDE_PX {
             return Err(format!(
@@ -120,11 +126,19 @@ impl Cube3dHost {
         } else {
             [20u8, 20, 24, 255]
         };
-        let mut color_buf = vec![0u8; rw * rh * 4];
+        #[cfg(not(target_family = "wasm"))]
+        let gpu =
+            _try_gpu && rw * rh >= 65_536 && misa_rin_creative::gpu_viewport::device(2).is_some();
+        #[cfg(target_family = "wasm")]
+        let gpu = false;
+        #[cfg(not(target_family = "wasm"))]
+        let mut vertices = Vec::new();
+        let cpu_pixels = if gpu { 0 } else { rw * rh };
+        let mut color_buf = vec![0u8; cpu_pixels * 4];
         for px in color_buf.chunks_exact_mut(4) {
             px.copy_from_slice(&bg);
         }
-        let mut z_buf = vec![f32::INFINITY; rw * rh];
+        let mut z_buf = vec![f32::INFINITY; cpu_pixels];
 
         // Pre-decode & cache textures and per-object overlays indexed by scene material index.
         let material_textures: Vec<Option<Arc<DecodedTexture>>> = scene
@@ -322,6 +336,32 @@ impl Cube3dHost {
                 compute_overlay_shade(ndl_key, ndl_fill, ndh, ndv, tri_overlay)
             };
 
+            #[cfg(not(target_family = "wasm"))]
+            if gpu {
+                // Preserve the CPU camera, inverted hull, face selection and overlay lighting.
+                // Clip-space W delegates perspective-correct UVs and occlusion to the rasterizer.
+                let material = mat_usize.min(scene.materials.len()) as f32;
+                for ([x, y, z], u, v) in [(p0, u0, v0), (p1, u1, v1), (p2, u2, v2)] {
+                    let (depth, w) = if is_ortho {
+                        (z / (cam_dist + extent), 1.)
+                    } else {
+                        (z - extent * 0.05, z)
+                    };
+                    vertices.push([
+                        [
+                            (2. * x / rw as f32 - 1.) * w,
+                            (1. - 2. * y / rh as f32) * w,
+                            depth,
+                            w,
+                        ],
+                        [u, v, shade.0, shade.1],
+                        [material, 0., 0., 0.],
+                        [0.; 4],
+                    ]);
+                }
+                continue;
+            }
+
             let inv_z0 = 1.0 / p0[2];
             let inv_z1 = 1.0 / p1[2];
             let inv_z2 = 1.0 / p2[2];
@@ -377,6 +417,21 @@ impl Cube3dHost {
             }
         }
 
+        #[cfg(not(target_family = "wasm"))]
+        if gpu {
+            let Some(rgba) = draw_preview(
+                (rw as u32, rh as u32),
+                bg,
+                &vertices,
+                &scene.materials,
+                &material_textures,
+            ) else {
+                return self.render_rgba_inner(state, width, height, for_preview, false);
+            };
+            #[cfg(test)]
+            PREVIEW_DRAWS.set(PREVIEW_DRAWS.get() + 1);
+            color_buf = rgba;
+        }
         let (mut out_w, mut out_h, mut out_rgba) = if ssaa == 2 {
             let dw = (rw / 2) as u32;
             let dh = (rh / 2) as u32;
@@ -598,6 +653,102 @@ fn compute_overlay_shade(
     }
 }
 
+fn texture_transform(opt: &CubeTextMaterialOption) -> [f32; 4] {
+    let rx = if opt.repeat_x.is_finite() && opt.repeat_x.abs() > 1e-6 {
+        opt.repeat_x
+    } else if opt.repeat.is_finite() && opt.repeat.abs() > 1e-6 {
+        opt.repeat
+    } else {
+        1.0
+    };
+    let ry = if opt.repeat_y.is_finite() && opt.repeat_y.abs() > 1e-6 {
+        opt.repeat_y
+    } else if opt.repeat.is_finite() && opt.repeat.abs() > 1e-6 {
+        opt.repeat
+    } else {
+        1.0
+    };
+    let ox = if opt.offset_x.is_finite() {
+        opt.offset_x
+    } else if opt.offset.is_finite() {
+        opt.offset
+    } else {
+        0.0
+    };
+    let oy = if opt.offset_y.is_finite() {
+        opt.offset_y
+    } else {
+        0.0
+    };
+    [rx, ry, ox, oy]
+}
+
+fn gradient_transform(opt: &CubeTextMaterialOption) -> (f32, f32) {
+    let repeat = if opt.repeat.is_finite() && opt.repeat > 0.0 {
+        opt.repeat.max(0.01)
+    } else {
+        1.0
+    };
+    let offset = if opt.offset.is_finite() {
+        opt.offset
+    } else {
+        0.0
+    };
+    (repeat, offset)
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn draw_preview(
+    size: (u32, u32),
+    bg: [u8; 4],
+    vertices: &[misa_rin_creative::gpu_viewport::Vertex],
+    materials: &[misa_rin_creative::cube_text::CubeTextSceneMaterial],
+    textures: &[Option<Arc<DecodedTexture>>],
+) -> Option<Vec<u8>> {
+    use misa_rin_creative::{gpu_compute::bytemuck, gpu_viewport::Raster};
+    static RASTER: Raster = Raster::new(include_str!("preview.wgsl"));
+    let mut pixels = Vec::new();
+    let mut atlas = HashMap::new();
+    let mut descriptors = Vec::with_capacity(materials.len() + 1);
+    let rgb = |[r, g, b]: [u8; 3]| u32::from_le_bytes([r, g, b, 0]);
+    let fallback = rgb([230; 3]);
+    for (mat, texture) in materials.iter().zip(textures) {
+        let opt = &mat.option;
+        let base = parse_color_rgb(&opt.color).map_or(fallback, rgb);
+        let mut info = [base, 0, 0, 0];
+        let mut transform = [0.; 4];
+        if opt.mode.eq_ignore_ascii_case("gradient") {
+            info[0] = rgb(parse_color_rgb(&opt.color_gradual_start).unwrap_or([220; 3]));
+            info[1] = rgb(parse_color_rgb(&opt.color_gradual_end).unwrap_or([120; 3]));
+            info[3] = u32::MAX;
+            let (repeat, offset) = gradient_transform(opt);
+            transform = [repeat, offset, 0., 0.];
+        } else if let Some(tex) = texture.as_ref().filter(|t| t.width > 0 && t.height > 0) {
+            let key = Arc::as_ptr(tex);
+            let start = if let Some(&offset) = atlas.get(&key) {
+                offset
+            } else {
+                let offset = u32::try_from(pixels.len() / 4).ok()?;
+                let bytes = tex.width as usize * tex.height as usize * 4;
+                pixels.extend_from_slice(tex.rgba.get(..bytes)?);
+                atlas.insert(key, offset);
+                offset
+            };
+            info = [base, start, tex.width, tex.height];
+            transform = texture_transform(opt);
+        }
+        descriptors.push([info, transform.map(f32::to_bits)]);
+    }
+    descriptors.push([[fallback, 0, 0, 0], [0; 4]]);
+    RASTER.draw(
+        size,
+        bg,
+        vertices,
+        None,
+        &[bytemuck::cast_slice(&descriptors), &pixels],
+    )
+}
+
 pub(super) fn sample_material_rgb(
     opt: Option<&CubeTextMaterialOption>,
     tex: Option<&DecodedTexture>,
@@ -611,32 +762,7 @@ pub(super) fn sample_material_rgb(
         let fallback = parse_color_rgb(&opt.color).unwrap_or([230, 230, 230]);
         if let Some(tex) = tex {
             if tex.width > 0 && tex.height > 0 {
-                let rx = if opt.repeat_x.is_finite() && opt.repeat_x.abs() > 1e-6 {
-                    opt.repeat_x
-                } else if opt.repeat.is_finite() && opt.repeat.abs() > 1e-6 {
-                    opt.repeat
-                } else {
-                    1.0
-                };
-                let ry = if opt.repeat_y.is_finite() && opt.repeat_y.abs() > 1e-6 {
-                    opt.repeat_y
-                } else if opt.repeat.is_finite() && opt.repeat.abs() > 1e-6 {
-                    opt.repeat
-                } else {
-                    1.0
-                };
-                let ox = if opt.offset_x.is_finite() {
-                    opt.offset_x
-                } else if opt.offset.is_finite() {
-                    opt.offset
-                } else {
-                    0.0
-                };
-                let oy = if opt.offset_y.is_finite() {
-                    opt.offset_y
-                } else {
-                    0.0
-                };
+                let [rx, ry, ox, oy] = texture_transform(opt);
                 // Match WebGL/Three.js `RepeatWrapping` + `NearestFilter` + `flipY = true`:
                 // v=0 maps to bottom row (height - 1), v=1 wraps seamlessly to top row (0)
                 // without an integer-boundary jump onto row 0 at v=0.
@@ -672,16 +798,7 @@ pub(super) fn sample_material_rgb(
     if opt.mode.eq_ignore_ascii_case("gradient") {
         let a = parse_color_rgb(&opt.color_gradual_start).unwrap_or([220, 220, 220]);
         let b = parse_color_rgb(&opt.color_gradual_end).unwrap_or([120, 120, 120]);
-        let repeat = if opt.repeat.is_finite() && opt.repeat > 0.0 {
-            opt.repeat.max(0.01)
-        } else {
-            1.0
-        };
-        let offset = if opt.offset.is_finite() {
-            opt.offset
-        } else {
-            0.0
-        };
+        let (repeat, offset) = gradient_transform(opt);
         // Match Three.js `CanvasTexture` linear gradient (top=start at v=1, bottom=end at v=0)
         // with `ClampToEdgeWrapping` (never wrapping back across v=1 or offset bounds).
         let v_tex = (v * repeat + offset).clamp(0.0, 1.0);

@@ -142,6 +142,12 @@ fn build_solver_for_topo(topo: &BuiltClothTopology, prefer_gpu: bool) -> Unified
     }
 }
 
+/// 一次穿衣过程的进度。每次仅推进一个物理帧，允许宿主在两帧之间替换版型。
+pub struct Dressing {
+    approaching: usize,
+    resting: usize,
+}
+
 /// HandRef M3 服装与人台高层状态机（1:1 对齐 `ClothSimulation.ts` + `DressedForm.ts` + `GarmentController.ts`）。
 pub struct GarmentSession {
     pub config: GarmentBuildConfig,
@@ -173,17 +179,118 @@ pub struct GarmentSession {
     push_buf: Vec<[f32; 3]>,
     carried_sub_buf: Vec<[f32; 3]>,
     prefer_gpu: bool,
+    #[cfg(target_family = "wasm")]
+    web: Option<WebStep>,
+    #[cfg(target_family = "wasm")]
+    web_wake: Option<fn()>,
+}
+
+#[cfg(target_family = "wasm")]
+struct WebStep {
+    ticket: solver_gpu::web::Ticket,
+    interactive: bool,
+    anchors: tailor::SkinnedSolverAnchors,
+    grip: Option<ClothDrag>,
+    dt: f32,
+    substeps: u32,
+    stool_from: f32,
 }
 
 impl GarmentSession {
-    /// 按指定服装配置初始化会话，自动选择原生 GPU（Metal/D3D11/GL4.3/GLES3.1）或 Rayon CPU，
+    /// Only build the requested pattern. The studio advances dressing one
+    /// step at a time and publishes the mesh once the standing pose is ready.
+    pub fn begin_studio(config: GarmentBuildConfig) -> (Self, Dressing) {
+        let mut s = Self::from_pattern(config, true);
+        let progress = s.begin_dressing();
+        (s, progress)
+    }
+}
+
+#[cfg(target_family = "wasm")]
+impl GarmentSession {
+    pub fn dress_interactive_web(&mut self, progress: &mut Dressing, wake: fn()) -> bool {
+        debug_assert!(self.web.is_none());
+        self.web_wake = Some(wake);
+        let done = self.dress_frame(progress);
+        self.web_wake = None;
+        done
+    }
+
+    pub async fn prepare_web_gpu() {
+        solver_gpu::web::prepare().await;
+    }
+    pub fn step_interactive_web(&mut self, dt: f32, wake: fn()) {
+        debug_assert!(self.web.is_none());
+        self.web_wake = Some(wake);
+        self.step_frame(dt);
+        self.web_wake = None;
+    }
+
+    pub fn web_step_pending(&self) -> bool {
+        self.web.is_some()
+    }
+
+    /// A synchronous archive or bake can force completion. On a pending
+    /// readback, replay exactly this step on CPU using the original anchors.
+    pub fn poll_web_step(&mut self, force: bool) -> bool {
+        if !force
+            && self
+                .web
+                .as_ref()
+                .is_some_and(|pending| !pending.ticket.ready())
+        {
+            return false;
+        }
+        let Some(pending) = self.web.take() else {
+            return true;
+        };
+        let step = ClothStepInput {
+            dt: pending.dt,
+            substeps: pending.substeps,
+            anchors: &pending.anchors.position,
+            anchor_normals: &pending.anchors.normal,
+            carried: &self.carried_sub_buf,
+            slides: &pending.anchors.slide,
+            push: &self.push_buf,
+            planes: &self.contacts.planes,
+            active_closures: &[],
+            grip: pending.grip.as_ref(),
+            stool_from: pending.stool_from,
+            stool_to: self.frames.stool,
+            has_board: self.frames.board,
+            has_floor: self.figure().grounded,
+            self_collision: true,
+        };
+        self.solver.complete_web(&step, pending.ticket);
+        self.rest_detector.observe(self.solver.positions());
+        if !pending.interactive {
+            return true;
+        }
+        self.rig.update(
+            self.solver.positions(),
+            &self.body,
+            &self.frames,
+            self.solver.touched_masks(),
+        );
+        true
+    }
+}
+
+impl GarmentSession {
+    /// 按指定服装配置初始化会话，自动选择原生 GPU（wgpu）或 Rayon CPU，
     /// 并执行完整的 `prepare_standing()` 渐进穿衣与站姿悬垂松弛。
     pub fn new(config: GarmentBuildConfig) -> Self {
         Self::new_with_backend(config, true)
     }
 
     /// 指定是否优先使用原生 GPU Compute（测试中可用于强制 CPU 对照）。
-    pub fn new_with_backend(mut config: GarmentBuildConfig, prefer_gpu: bool) -> Self {
+    pub fn new_with_backend(config: GarmentBuildConfig, prefer_gpu: bool) -> Self {
+        let mut session = Self::from_pattern(config, prefer_gpu);
+        session.prepare_standing();
+        session
+    }
+
+    fn from_pattern(mut config: GarmentBuildConfig, prefer_gpu: bool) -> Self {
         config.pleated_length_cm = config
             .pleated_length_cm
             .clamp(PLEATED_LENGTH_MIN_CM, PLEATED_LENGTH_MAX_CM);
@@ -216,7 +323,7 @@ impl GarmentSession {
         );
         let n = rig.sewn_mesh.positions.len();
 
-        let mut session = Self {
+        Self {
             config,
             preset_id: Some(default_preset.to_string()),
             seat_preset_id: None,
@@ -245,9 +352,11 @@ impl GarmentSession {
             push_buf: vec![[0.0; 3]; n],
             carried_sub_buf: vec![[0.0; 3]; n],
             prefer_gpu,
-        };
-        session.prepare_standing();
-        session
+            #[cfg(target_family = "wasm")]
+            web: None,
+            #[cfg(target_family = "wasm")]
+            web_wake: None,
+        }
     }
 
     pub fn active_backend_name(&self) -> &'static str {
@@ -300,6 +409,13 @@ impl GarmentSession {
     /// 从版型绑定姿态（双肩外展 `40°`、双髋外展 `9°`）按 `BODY_SPEED = 2.0 m/s` 渐进走回自然站姿，
     /// 静置松弛垂顺后清零速度、更新 1 阶 Loop 细分曲面与辅料，并保存 `standing_snapshot` 供后续切换姿势瞬时复用。
     pub fn prepare_standing(&mut self) {
+        let mut progress = self.begin_dressing();
+        while !self.dress_frame(&mut progress) {}
+        self.restore_target_pose();
+    }
+
+    fn begin_dressing(&mut self) -> Dressing {
+        self.standing_snapshot = None;
         let figure = self.figure();
         let pattern_pose = self.rig.sewn_mesh.pattern_frames.clone();
         self.body = self.rig.create_body_shape();
@@ -321,21 +437,40 @@ impl GarmentSession {
         self.driven_prev = false;
         self.rest_detector.wake();
 
-        for _ in 0..MAX_DRESSING_FRAMES {
-            self.advance_physics_step(1.0 / 60.0, false);
-            if self.body.travel_to(&standing) <= BODY_REST
-                && (self.frames.stool - standing.stool).abs() <= BODY_REST
-            {
-                break;
-            }
+        Dressing {
+            approaching: MAX_DRESSING_FRAMES,
+            resting: STANDING_SETTLE_FRAMES,
         }
+    }
 
-        // 在站姿下静置松弛，让袖口、衣摆、翻领与百褶自然垂顺
-        for _ in 0..STANDING_SETTLE_FRAMES {
+    /// 返回 true 时，站立布形已就绪，可切换至目标姿势。
+    pub fn dress_frame(&mut self, progress: &mut Dressing) -> bool {
+        if progress.approaching > 0 {
+            self.advance_physics_step(1.0 / 60.0, false);
+            progress.approaching -= 1;
+            if self.body.travel_to(&self.standing_frames) <= BODY_REST
+                && (self.frames.stool - self.standing_frames.stool).abs() <= BODY_REST
+            {
+                progress.approaching = 0;
+            }
+            return false;
+        }
+        if progress.resting > 0 {
             self.rest_detector.wake();
             self.advance_physics_step(1.0 / 60.0, false);
+            progress.resting -= 1;
+            if progress.resting > 0 {
+                return false;
+            }
+            #[cfg(target_family = "wasm")]
+            if self.web_step_pending() {
+                return false;
+            }
+        } else if self.standing_snapshot.is_some() {
+            return true;
         }
 
+        let standing = self.standing_frames.clone();
         // 清零穿衣过程残余速度，与后续从站姿快照出发的起点完全一致
         self.frames = standing.clone();
         self.body.set_pose(&standing);
@@ -356,6 +491,16 @@ impl GarmentSession {
         );
         self.standing_snapshot = Some(self.solver.save_standing());
 
+        self.goal_frames = standing;
+        self.route.clear();
+        self.route.push(self.goal_frames.clone());
+        self.rest_detector = RestDetector::new();
+        true
+    }
+
+    fn restore_target_pose(&mut self) {
+        let figure = self.figure();
+        let standing_ang = tailor::standing_angles(figure);
         // 若当前目标姿态并非默认站姿（例如在 akimbo 或 sit 状态下切换尺码/裙长/解扣重建），自动从站姿快照路由并步进到位
         let wants_non_standing = self.target_angles != standing_ang || self.seat.is_some();
         if wants_non_standing {
@@ -373,10 +518,6 @@ impl GarmentSession {
         } else {
             self.angles = standing_ang;
             self.target_angles = standing_ang;
-            self.goal_frames = standing;
-            self.route.clear();
-            self.route.push(self.goal_frames.clone());
-            self.rest_detector = RestDetector::new();
         }
     }
 
@@ -407,7 +548,14 @@ impl GarmentSession {
     }
 
     /// 切换服装款式 / 上下装 / 体型 / 衬衫版型 / 百褶裙长，自动重建 1:1 纸样、求解器并执行 `prepare_standing()`。
-    pub fn rebuild_garment(&mut self, mut new_config: GarmentBuildConfig) {
+    pub fn rebuild_garment(&mut self, new_config: GarmentBuildConfig) {
+        let mut progress = self.begin_rebuild(new_config);
+        while !self.dress_frame(&mut progress) {}
+        self.restore_target_pose();
+    }
+
+    /// 交互宿主以小步推进穿衣，不在一次输入回调中做完全部松弛和姿态过渡。
+    pub fn begin_rebuild(&mut self, mut new_config: GarmentBuildConfig) -> Dressing {
         new_config.pleated_length_cm = new_config
             .pleated_length_cm
             .clamp(PLEATED_LENGTH_MIN_CM, PLEATED_LENGTH_MAX_CM);
@@ -443,7 +591,7 @@ impl GarmentSession {
         self.carried_sub_buf = vec![[0.0; 3]; n];
         self.cloth_drag = None;
         self.active_gizmo_drag = None;
-        self.prepare_standing();
+        self.begin_dressing()
     }
 
     pub fn set_garment_kind(&mut self, kind: GarmentKind) {
@@ -815,6 +963,22 @@ impl GarmentSession {
             has_floor: figure.grounded,
             self_collision: true,
         };
+        #[cfg(target_family = "wasm")]
+        if let Some(wake) = self.web_wake
+            && let Some(ticket) = self.solver.submit_web(&step_in, wake)
+        {
+            self.web = Some(WebStep {
+                ticket,
+                interactive: use_user_forces,
+                anchors: pulled,
+                grip: active_grip.cloned(),
+                dt: duration,
+                substeps,
+                stool_from: prev_frames.stool,
+            });
+            self.frames = next_frames;
+            return false;
+        }
         self.solver.step(&step_in);
         self.frames = next_frames;
         self.rest_detector.observe(self.solver.positions());
@@ -1017,7 +1181,12 @@ impl GarmentSession {
         meshes
     }
 
-    /// 生成关节/骨骼/选中关节极限弧线覆盖层，交由 `render.rs` 光栅化。
+    /// 当前帧的人台外形，供异步预览的关节覆盖层定位。
+    pub fn body_shape(&self) -> &BodyShape {
+        &self.body
+    }
+
+    /// 生成关节/骨骼/选中关节极限弧线覆盖层。
     pub fn build_gizmo_overlay(
         &self,
         camera: &HandRefCamera,
@@ -1262,12 +1431,15 @@ mod tests {
 
     #[test]
     #[cfg(target_os = "windows")]
-    fn d3d11_gpu_backend_available_on_windows() {
+    fn wgpu_backend_available_on_windows() {
         assert!(
             is_native_gpu_cloth_available(),
-            "Windows 硬件 GPU 机上 D3D11 GPU Compute 布料后端应可用"
+            "Windows 硬件 GPU 机上 wgpu 布料计算后端应可用"
         );
-        assert_eq!(native_gpu_cloth_backend_name(), "D3D11");
+        assert!(matches!(
+            native_gpu_cloth_backend_name(),
+            "DX12" | "Vulkan" | "OpenGL"
+        ));
     }
 
     #[test]
@@ -1300,11 +1472,11 @@ mod tests {
             }
             #[cfg(target_os = "windows")]
             {
-                assert!(
-                    gpu_sess.is_using_gpu(),
-                    "{kind:?} 应在 Windows 上启用 D3D11 GPU"
+                assert!(gpu_sess.is_using_gpu(), "{kind:?} 应在 Windows 上启用 wgpu");
+                assert_eq!(
+                    gpu_sess.active_backend_name(),
+                    native_gpu_cloth_backend_name()
                 );
-                assert_eq!(gpu_sess.active_backend_name(), "D3D11");
             }
             assert_eq!(cpu_sess.active_backend_name(), "CPU (Rayon)");
 
@@ -1324,7 +1496,13 @@ mod tests {
                 cpu_sess.set_wind(w);
             }
 
+            let started_on_gpu = gpu_sess.is_using_gpu();
             gpu_sess.step_frames(18, 1.0 / 60.0);
+            assert_eq!(
+                gpu_sess.is_using_gpu(),
+                started_on_gpu,
+                "{kind:?} 求解中途退回 CPU"
+            );
             cpu_sess.step_frames(18, 1.0 / 60.0);
 
             assert_positions_healthy(gpu_sess.cloth_positions(), &format!("{kind:?}-GPU"));

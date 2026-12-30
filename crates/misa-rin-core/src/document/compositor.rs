@@ -1,6 +1,10 @@
 //! Three-tier (`Below / Active / Above`) composite cache, pixel blending kernels, and sampling.
 
 use super::*;
+
+#[cfg(not(target_family = "wasm"))]
+mod gpu;
+
 /// Three-tier active-layer composite cache (`Below / Active / Above`).
 ///
 /// Rebuilt lazily when the active layer selection, layer stack ordering, or non-active layers
@@ -8,6 +12,8 @@ use super::*;
 /// filter previews, and live text previews on the active layer.
 #[derive(Default)]
 pub(super) struct ThreeTierCompositeCache {
+    #[cfg(not(target_family = "wasm"))]
+    gpu: Option<gpu::Stack>,
     pub(super) valid: bool,
     pub(super) active_layer_id: String,
     pub(super) width: u32,
@@ -309,6 +315,10 @@ impl LiveDocument {
     /// Returns the index of `selected_layer_id` if the tier cache is ready to use.
     pub(super) fn ensure_tier_cache(&mut self) -> Option<usize> {
         if self.has_groups() {
+            #[cfg(not(target_family = "wasm"))]
+            {
+                self.tier_cache.gpu = None;
+            }
             return None;
         }
         let active_idx = self.selected_layer_index()?;
@@ -320,6 +330,10 @@ impl LiveDocument {
         }
         // Only engage tier caching when there is at least one other layer to amortize.
         if self.layers.len() < 2 {
+            #[cfg(not(target_family = "wasm"))]
+            {
+                self.tier_cache.gpu = None;
+            }
             self.tier_cache.valid = false;
             return None;
         }
@@ -335,6 +349,10 @@ impl LiveDocument {
             return Some(active_idx);
         }
 
+        #[cfg(not(target_family = "wasm"))]
+        {
+            self.tier_cache.gpu = None;
+        }
         // Build `below` cache for layers `[0..active_idx)`.
         let below_prepared: Vec<PreparedLayer<'_>> = self.layers[..active_idx]
             .iter()

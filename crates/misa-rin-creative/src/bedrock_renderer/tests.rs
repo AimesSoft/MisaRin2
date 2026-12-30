@@ -546,3 +546,50 @@ fn test_animated_jump_pose_cube_corners_and_six_view_margins() {
         }
     }
 }
+
+#[cfg(not(target_family = "wasm"))]
+#[test]
+fn wgpu_preview_bedrock_matches_cpu_including_cutouts_and_ground() {
+    use crate::gpu_viewport::{CPU_ONLY, DRAW_COUNT};
+    if crate::gpu_viewport::device(3).is_none() {
+        return;
+    }
+    let mesh = build_bedrock_model_mesh(
+        BedrockGeometryModel::from_file(assets_dir().join("bedrock_models/armor_steve.json"), None)
+            .unwrap(),
+    );
+    let mut skin = make_checker_skin_64x64();
+    for p in skin.chunks_exact_mut(4).step_by(7) {
+        p[3] = 0;
+    }
+    let tex = TextureView::new(&skin, 64, 64).unwrap();
+    for ground in [true, false] {
+        let opts = RealtimeRenderOptions {
+            width: 511,
+            height: 393,
+            yaw: 0.43,
+            pitch: 0.24,
+            show_ground: ground,
+            ..Default::default()
+        };
+        let run = || {
+            BedrockRenderer::render_realtime(&mesh, Some(tex), None, &opts)
+                .unwrap()
+                .rgba
+        };
+        let before = DRAW_COUNT.get();
+        CPU_ONLY.set(true);
+        let cpu = run();
+        CPU_ONLY.set(false);
+        assert_eq!(before, DRAW_COUNT.get());
+        let gpu = run();
+        assert_eq!(DRAW_COUNT.get(), before + 1);
+        let delta = cpu
+            .chunks_exact(4)
+            .zip(gpu.chunks_exact(4))
+            .filter(|(a, b)| a.iter().zip(b.iter()).any(|(a, b)| a.abs_diff(*b) > 1))
+            .count();
+        eprintln!("MC ground {ground}: {delta} differing pixels");
+        assert!(delta * 1000 < cpu.len() / 4);
+    }
+}

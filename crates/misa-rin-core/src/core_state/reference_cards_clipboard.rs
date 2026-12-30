@@ -414,7 +414,7 @@ impl CoreState {
     /// both the OS system clipboard (best-effort) and the internal pixel cache.
     pub fn copy_selection_to_clipboard(&mut self) -> Result<(u32, u32), CommandError> {
         let (doc_id, region) = {
-            let doc = self.active_doc();
+            let doc = self.active_doc_mut();
             let Some(region) = doc.copy_selected_region() else {
                 return Err(CommandError::new("not_found", "没有选中的图层"));
             };

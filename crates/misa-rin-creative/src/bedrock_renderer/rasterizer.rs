@@ -320,6 +320,7 @@ pub(super) fn rasterize_mesh(
     self_shadow_bias: f64,
     self_shadow_slope_bias: f64,
     self_shadow_pcf_radius: i32,
+    #[cfg(not(target_family = "wasm"))] mut preview: Option<&mut Vec<crate::gpu_viewport::Vertex>>,
 ) {
     if mesh.triangles.is_empty() || width == 0 || height == 0 {
         return;
@@ -575,6 +576,31 @@ pub(super) fn rasterize_mesh(
 
             let area = edge_fn(x0, y0, x1, y1, x2, y2);
             if area == 0.0 {
+                continue;
+            }
+            #[cfg(not(target_family = "wasm"))]
+            if let Some(out) = preview.as_deref_mut() {
+                let (tw, th) = texture
+                    .filter(|_| has_texture)
+                    .map_or((0, 0), |tex| (tex.width, tex.height));
+                let [r, g, b, a] = untextured_base_color.0;
+                let lit = (tri_amb + tri_sun)
+                    .as_vec3()
+                    .extend(u16::from_le_bytes([r, g]) as f32);
+                let spec = tri_spec.as_vec3().extend(u16::from_le_bytes([b, a]) as f32);
+                for v in [va, vb, vc] {
+                    out.push([
+                        [
+                            (v.x * camera_distance * scale / center_x) as f32,
+                            (v.y * camera_distance * scale / center_y) as f32,
+                            (v.z - near_plane) as f32,
+                            v.z as f32,
+                        ],
+                        [v.u as f32, v.v as f32, tw as f32, th as f32],
+                        lit.to_array(),
+                        spec.to_array(),
+                    ]);
+                }
                 continue;
             }
             let sign = if area > 0.0 { 1.0 } else { -1.0 };
@@ -1241,4 +1267,33 @@ pub(super) fn composite_opaque_background(rgba: &mut [u8], background: Rgba8) {
 #[inline]
 fn edge_fn(ax: f64, ay: f64, bx: f64, by: f64, cx: f64, cy: f64) -> f64 {
     (cx - ax) * (by - ay) - (cy - ay) * (bx - ax)
+}
+
+#[cfg(not(target_family = "wasm"))]
+pub(super) fn draw_preview(
+    w: u32,
+    h: u32,
+    vertices: &[crate::gpu_viewport::Vertex],
+    texture: Option<TextureView<'_>>,
+) -> Option<Vec<u8>> {
+    use crate::gpu_viewport::Raster;
+    static RASTER: Raster = Raster::new(include_str!("preview.wgsl"));
+    let lut = color_luts();
+    let skin = match texture {
+        Some(tex) => tex
+            .rgba
+            .get(..tex.width as usize * tex.height as usize * 4)?,
+        None => &[0; 4],
+    };
+    RASTER.draw(
+        (w, h),
+        [0; 4],
+        vertices,
+        None,
+        &[
+            skin,
+            bytemuck::cast_slice(&lut.srgb_to_linear),
+            &lut.linear_to_srgb,
+        ],
+    )
 }

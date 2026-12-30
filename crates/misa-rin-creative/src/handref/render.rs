@@ -32,6 +32,7 @@ use super::types::{
 };
 
 mod camera;
+pub mod gpu;
 mod lighting_shadow;
 mod overlay;
 mod raster_shade;

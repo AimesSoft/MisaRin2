@@ -95,6 +95,8 @@ impl MisaRinEngine {
     pub fn with_user_data_dir(user_data_dir: Option<PathBuf>) -> Self {
         let _ = bern::logs::install_log_bridge();
         native_bridge::set_waker(bern::wake::waker());
+        #[cfg(not(target_family = "wasm"))]
+        misa_rin_creative::gpu_compute::warm_up();
         let core = CoreState::initialize(user_data_dir);
         let mut fonts_revision = 0;
         let mut actions_fp = 0;

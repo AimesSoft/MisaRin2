@@ -122,6 +122,23 @@ impl LiveDocument {
         Some((line_id, tone_id))
     }
 
+    /// 保存、复制及结构编辑可以发生在抬笔前。仅恢复真正写入过预览的图层，
+    /// 保留缺失模型的冻结位图及正在绘制的屏幕代理。
+    pub(super) fn finish_3d_previews(&mut self) {
+        for idx in 0..self.layers.len() {
+            let layer = &self.layers[idx];
+            if layer.scene_3d.as_ref().is_some_and(|s| {
+                s.interactive_preview
+                    && !s.missing_asset
+                    && s.asset.is_some()
+                    && s.active_proxy.is_none()
+            }) {
+                let id = layer.id.clone();
+                self.rerender_3d_layer_full(&id, false);
+            }
+        }
+    }
+
     /// 完整重渲染指定 3D 图层（当相机/光照/描边/参考线/视角形变变化时调用），并返回前后 bbox 并集。
     pub fn rerender_3d_layer_full(&mut self, layer_id: &str, bump_dirty: bool) -> bool {
         let Some(idx) = self.layer_index(layer_id) else {
@@ -143,6 +160,7 @@ impl LiveDocument {
             let Some((rendered, new_bbox)) = s3d.render_full(doc_w, doc_h) else {
                 return false;
             };
+            s3d.interactive_preview = false;
             layer.pixels = Arc::new(rendered).into();
             layer.pixel_gen = alloc_pixel_gen();
             layer.content_bbox = if new_bbox.2 > 0 && new_bbox.3 > 0 {
@@ -214,6 +232,7 @@ impl LiveDocument {
             else {
                 return false;
             };
+            s3d.interactive_preview = true;
             layer.pixel_gen = alloc_pixel_gen();
             layer.content_bbox = if new_bbox.2 > 0 && new_bbox.3 > 0 {
                 Some((
@@ -265,6 +284,7 @@ impl LiveDocument {
                 layer.pixel_gen = alloc_pixel_gen();
                 s3d.recomposite_from_gbuffer(pixels, None)
             } else if let Some((rendered, bbox)) = s3d.render_full(doc_w, doc_h) {
+                s3d.interactive_preview = false;
                 layer.pixels = Arc::new(rendered).into();
                 layer.content_bbox = if bbox.2 > 0 && bbox.3 > 0 {
                     Some((bbox.0, bbox.1, bbox.0 + bbox.2, bbox.1 + bbox.3))
@@ -389,6 +409,7 @@ impl LiveDocument {
             .is_none_or(|g| g.surface.primitives.is_empty())
         {
             if let Some((rendered, bbox)) = s3d.render_full(doc_w, doc_h) {
+                s3d.interactive_preview = false;
                 layer.pixels = Arc::new(rendered).into();
                 layer.pixel_gen = alloc_pixel_gen();
                 layer.content_bbox = if bbox.2 > 0 && bbox.3 > 0 {
@@ -643,4 +664,85 @@ impl LiveDocument {
         }
         true
     }
+}
+
+#[cfg(test)]
+#[test]
+fn scene3d_preview_is_finalized_for_save_export_copy_and_rasterize() {
+    // One self-contained triangle, so CI needs neither a plugin nor a GPU.
+    let mut json = br#"{
+        "asset":{"version":"2.0"},"nodes":[{"mesh":0}],
+        "meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],
+        "buffers":[{"byteLength":36}],
+        "bufferViews":[{"buffer":0,"byteLength":36}],
+        "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}]
+    }"#
+    .to_vec();
+    json.resize(json.len().next_multiple_of(4), b' ');
+    let mut glb = Vec::new();
+    for word in [
+        0x46546c67u32,
+        2,
+        64 + json.len() as u32,
+        json.len() as u32,
+        0x4e4f534a,
+    ] {
+        glb.extend(word.to_le_bytes());
+    }
+    glb.extend(json);
+    glb.extend(36u32.to_le_bytes());
+    glb.extend(0x004e4942u32.to_le_bytes());
+    for value in [-1f32, -1., 0., 1., -1., 0., 0., 1., 0.] {
+        glb.extend(value.to_le_bytes());
+    }
+    let asset = misa_rin_creative::Scene3dAsset::from_glb_bytes(&glb, None).unwrap();
+    let state = Scene3dLayerState::new_with_asset(
+        Arc::new(asset),
+        "triangle".into(),
+        None,
+        None,
+        None,
+        "triangle".into(),
+        Some(Arc::new(glb)),
+        None,
+        256,
+        &[],
+    );
+    let mut doc = LiveDocument::new("preview", 96, 96, 0);
+    let id = doc.insert_3d_layer("preview", state, 8);
+    let idx = doc.layer_index(&id).unwrap();
+    let full = doc.layers[idx].pixels.to_vec();
+    let surface = full.iter().position(|&c| c != 0).expect("visible triangle");
+    let rgba = argb_to_rgba(&full);
+    let composite = doc.ensure_composite_rgba(false);
+    let preview = |doc: &mut LiveDocument| {
+        assert!(doc.rerender_3d_layer_interactive(&id, false));
+        // Force a difference even when a software renderer produced the preview.
+        doc.layers[idx].pixels_mut()[surface] = 0xffff00ff;
+        doc.mark_changed(false);
+        doc.ensure_composite_cache_rgba();
+        assert_ne!(doc.composite_cache_rgba, composite);
+    };
+
+    preview(&mut doc);
+    let saved = doc.to_project_document();
+    assert_eq!(saved.layers[idx].bitmap.as_ref().unwrap(), &rgba);
+    preview(&mut doc);
+    let exported = doc.export_document_view();
+    assert_eq!(exported.layers[idx].bitmap.as_ref().unwrap(), &rgba);
+    preview(&mut doc);
+    assert_eq!(doc.copy_selected_region().unwrap().pixels, full);
+    preview(&mut doc);
+    assert_eq!(doc.ensure_composite_rgba(false), composite);
+
+    // An absent G-buffer alone must not trigger another render or overwrite pixels.
+    doc.layers[idx].scene_3d.as_mut().unwrap().gbuffer = None;
+    let generation = doc.layers[idx].pixel_gen;
+    let _ = doc.to_project_document();
+    assert_eq!(doc.layers[idx].pixel_gen, generation);
+
+    preview(&mut doc);
+    doc.rasterize_3d_layer(&id, 8).unwrap();
+    assert!(doc.layers[idx].scene_3d.is_none());
+    assert_eq!(doc.layers[idx].pixels.as_slice(), full.as_slice());
 }

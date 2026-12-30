@@ -1,8 +1,4 @@
-//! 原生四端 GPU 路径追踪引擎（macOS Metal / Windows Direct3D 11 / Linux EGL+GL 4.3 Compute / Web WebGPU）
-//! 的统一 C ABI 内存镜像、场景打包层与安全上下文封装。
-//!
-//! 内存布局与 `crates/misa-rin-creative/native/gpu_pt_abi.h` 逐字节对应，
-//! 所有结构体按 16 字节对齐并通过编译期大小/偏移静态断言强校验。
+//! 原生 wgpu 和浏览器 WebGPU 共用的路径追踪场景、WGSL 和 MRPT 内存布局。
 
 use crate::bedrock_pathtracer::{
     BvhNode, GroundMaterialKind, PathTraceOptions, ProgressiveBakeSession, PtTriangle,
@@ -12,10 +8,21 @@ use crate::bedrock_renderer::{
     CAMERA_ZOOM_MAX, CAMERA_ZOOM_MIN, GRID_VIEW_FILL_RATIO, RenderViewMode, SINGLE_VIEW_FILL_RATIO,
 };
 use std::f64::consts::FRAC_PI_2;
-use std::ffi::c_void;
 use std::mem::{offset_of, size_of};
-use std::slice;
 use std::sync::{Mutex, OnceLock};
+
+macro_rules! shader {
+    ($file:literal) => {
+        concat!(
+            include_str!("gpu_pathtracer/common.wgsl"),
+            include_str!(concat!("gpu_pathtracer/", $file, ".wgsl"))
+        )
+    };
+}
+pub const PATHTRACE: &str = shader!("pathtrace");
+pub const ATROUS: &str = shader!("atrous");
+pub const BLOOM_H: &str = shader!("bloom_h");
+pub const TONEMAP: &str = shader!("tonemap");
 
 /// BVH 节点 `right_or_count` 最高位：置位表示叶节点，低 31 位为叶三角形数量；未置位表示内部节点，低 31 位为右子节点下标。
 pub const GPU_BVH_LEAF_FLAG: u32 = 0x8000_0000;
@@ -40,12 +47,12 @@ pub const GPU_SCENE_BLOB_VERSION: u32 = 1;
 pub const GPU_SCENE_BLOB_HEADER_BYTES: usize = 64;
 
 // ============================================================================
-// 1. 与 native/gpu_pt_abi.h 100% 逐字节一致的 #[repr(C)] 共享结构
+// 1. 与 native/common.wgsl 100% 逐字节一致的 #[repr(C)] 共享结构
 // ============================================================================
 
 /// 扁平 BVH 节点（32 bytes = 2 × float4）。
 #[repr(C)]
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct GpuBvhNode {
     pub bmin: [f32; 3],
     /// 内部节点：左子节点下标；叶节点：首个三角形下标。
@@ -57,7 +64,7 @@ pub struct GpuBvhNode {
 
 /// 路径追踪三角形（112 bytes = 7 × float4）。
 #[repr(C)]
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct GpuTriangle {
     pub p0: [f32; 3],
     pub u0: f32,
@@ -83,7 +90,7 @@ pub struct GpuTriangle {
 
 /// NEE 方向性面积光源（32 bytes = 2 × float4）。
 #[repr(C)]
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct GpuAreaLight {
     pub dir: [f32; 3],
     pub angular_radius: f32,
@@ -101,7 +108,7 @@ pub struct GpuAreaLight {
 /// pinhole_dir = normalize(cam_right * sx + cam_up * sy + cam_forward)
 /// ```
 #[repr(C)]
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct GpuPathTraceUniforms {
     pub width: u32,
     pub height: u32,
@@ -164,7 +171,7 @@ pub struct GpuPathTraceUniforms {
     pub lights: [GpuAreaLight; GPU_MAX_AREA_LIGHTS],
 }
 
-// 编译期严格校验大小与 16 字节分组偏移量，与 native/gpu_pt_abi.h 逐字节锁死
+// 编译期严格校验大小与 16 字节分组偏移量，与 common.wgsl 的布局一致
 const _: () = assert!(size_of::<GpuBvhNode>() == 32);
 const _: () = assert!(size_of::<GpuTriangle>() == 112);
 const _: () = assert!(size_of::<GpuAreaLight>() == 32);
@@ -253,15 +260,14 @@ impl GpuTriangle {
 }
 
 impl GpuPathTraceUniforms {
-    /// 零拷贝字节视图（304 bytes，供 WebGPU / C FFI 直接读取）。
+    /// 零拷贝字节视图（304 bytes，供 WebGPU / wgpu 直接读取）。
     #[inline]
     pub fn as_bytes(&self) -> &[u8] {
-        // SAFETY: GpuPathTraceUniforms 是 #[repr(C)] 纯标量 POD 结构，无隐式未初始化填充字节。
-        unsafe { slice::from_raw_parts((self as *const Self).cast::<u8>(), size_of::<Self>()) }
+        bytemuck::bytes_of(self)
     }
 }
 
-/// 将 `GroundMaterialKind` 编码为 `gpu_pt_abi.h` 中定义的 `uint32_t` 常量。
+/// 将 `GroundMaterialKind` 编码为 `common.wgsl` 中定义的 `uint32_t` 常量。
 #[inline]
 pub fn encode_ground_material(kind: GroundMaterialKind) -> u32 {
     match kind {
@@ -273,7 +279,7 @@ pub fn encode_ground_material(kind: GroundMaterialKind) -> u32 {
     }
 }
 
-/// 将 `SkyEnvironmentKind` 编码为 `gpu_pt_abi.h` 中定义的 `uint32_t` 常量。
+/// 将 `SkyEnvironmentKind` 编码为 `common.wgsl` 中定义的 `uint32_t` 常量。
 #[inline]
 pub fn encode_sky_mode(kind: SkyEnvironmentKind) -> u32 {
     match kind {
@@ -335,7 +341,7 @@ impl GpuSubViewCamera {
     }
 }
 
-/// 已打包完毕、可直接上传至 4 端原生 GPU 或 WebGPU 的完整场景快照。
+/// 已打包完毕、可直接上传至 原生 GPU 或 WebGPU 的完整场景快照。
 #[derive(Debug, Clone)]
 pub struct GpuPathTraceScenePacket {
     pub uniforms: GpuPathTraceUniforms,
@@ -761,13 +767,8 @@ fn align_up_16(n: usize) -> usize {
 }
 
 #[inline]
-fn pod_slice_as_bytes<T: Copy>(data: &[T]) -> &[u8] {
-    let byte_len = data.len().saturating_mul(size_of::<T>());
-    if byte_len == 0 {
-        return &[];
-    }
-    // SAFETY: 仅用于 crate 内部无隐式填充的 #[repr(C)] POD 类型或基本数值类型。
-    unsafe { slice::from_raw_parts(data.as_ptr().cast::<u8>(), byte_len) }
+fn pod_slice_as_bytes<T: bytemuck::Pod>(data: &[T]) -> &[u8] {
+    bytemuck::cast_slice(data)
 }
 
 // ============================================================================
@@ -820,314 +821,36 @@ fn compute_env_hash(
 }
 
 // ============================================================================
-// 4. 条件编译原生 C ABI 绑定与安全上下文 GpuPathTracerContext
-// ============================================================================
-
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
-mod native_ffi {
-    use super::{GpuBvhNode, GpuPathTraceUniforms, GpuTriangle};
-    use std::ffi::{CStr, c_char, c_void};
-
-    unsafe extern "C" {
-        fn misarin_gpu_pt_is_available() -> i32;
-        fn misarin_gpu_pt_backend_name() -> *const c_char;
-        fn misarin_gpu_pt_create_context() -> *mut c_void;
-        fn misarin_gpu_pt_destroy_context(ctx: *mut c_void);
-        fn misarin_gpu_pt_upload_scene(
-            ctx: *mut c_void,
-            nodes: *const GpuBvhNode,
-            node_count: u32,
-            tris: *const GpuTriangle,
-            tri_count: u32,
-            skin_rgba: *const u8,
-            skin_w: u32,
-            skin_h: u32,
-            env_rgba32f: *const f32,
-            env_w: u32,
-            env_h: u32,
-            scene_hash: u64,
-            env_hash: u64,
-        ) -> i32;
-        fn misarin_gpu_pt_render_batch(
-            ctx: *mut c_void,
-            uniforms: *const GpuPathTraceUniforms,
-            out_rgba8: *mut u8,
-            out_bytes: u32,
-        ) -> i32;
-    }
-
-    #[inline]
-    pub(super) fn is_available() -> bool {
-        // SAFETY: 纯查询函数，无指针参数。
-        unsafe { misarin_gpu_pt_is_available() != 0 }
-    }
-
-    #[inline]
-    pub(super) fn backend_name() -> &'static str {
-        // SAFETY: 后端返回静态生命周期只读以 NUL 结尾的 ASCII 字符串常量。
-        unsafe {
-            let ptr = misarin_gpu_pt_backend_name();
-            if ptr.is_null() {
-                "None"
-            } else {
-                CStr::from_ptr(ptr).to_str().unwrap_or("None")
-            }
-        }
-    }
-
-    #[inline]
-    pub(super) fn create_context() -> *mut c_void {
-        // SAFETY: 分配并返回独立后端上下文句柄，失败返回 null。
-        unsafe { misarin_gpu_pt_create_context() }
-    }
-
-    #[inline]
-    pub(super) unsafe fn destroy_context(ctx: *mut c_void) {
-        if !ctx.is_null() {
-            // SAFETY: 由调用方保证 ctx 是 create_context 返回且仅释放一次的有效句柄。
-            unsafe { misarin_gpu_pt_destroy_context(ctx) };
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    #[inline]
-    pub(super) unsafe fn upload_scene(
-        ctx: *mut c_void,
-        nodes: *const GpuBvhNode,
-        node_count: u32,
-        tris: *const GpuTriangle,
-        tri_count: u32,
-        skin_rgba: *const u8,
-        skin_w: u32,
-        skin_h: u32,
-        env_rgba32f: *const f32,
-        env_w: u32,
-        env_h: u32,
-        scene_hash: u64,
-        env_hash: u64,
-    ) -> bool {
-        // SAFETY: 所有指针与计数均已在 Rust 外层校验边界，ctx 由 &mut self 独占访问。
-        unsafe {
-            misarin_gpu_pt_upload_scene(
-                ctx,
-                nodes,
-                node_count,
-                tris,
-                tri_count,
-                skin_rgba,
-                skin_w,
-                skin_h,
-                env_rgba32f,
-                env_w,
-                env_h,
-                scene_hash,
-                env_hash,
-            ) != 0
-        }
-    }
-
-    #[inline]
-    pub(super) unsafe fn render_batch(
-        ctx: *mut c_void,
-        uniforms: *const GpuPathTraceUniforms,
-        out_rgba8: *mut u8,
-        out_bytes: u32,
-    ) -> bool {
-        // SAFETY: uniforms 与 out_rgba8 边界已在 Rust 外层严格校验，ctx 由 &mut self 独占访问。
-        unsafe { misarin_gpu_pt_render_batch(ctx, uniforms, out_rgba8, out_bytes) != 0 }
-    }
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
-mod native_ffi {
-    use super::{GpuBvhNode, GpuPathTraceUniforms, GpuTriangle};
-    use std::ffi::c_void;
-    use std::ptr;
-
-    #[inline]
-    pub(super) fn is_available() -> bool {
-        false
-    }
-
-    #[inline]
-    pub(super) fn backend_name() -> &'static str {
-        "None"
-    }
-
-    #[inline]
-    pub(super) fn create_context() -> *mut c_void {
-        ptr::null_mut()
-    }
-
-    #[inline]
-    pub(super) unsafe fn destroy_context(_ctx: *mut c_void) {}
-
-    #[allow(clippy::too_many_arguments)]
-    #[inline]
-    pub(super) unsafe fn upload_scene(
-        _ctx: *mut c_void,
-        _nodes: *const GpuBvhNode,
-        _node_count: u32,
-        _tris: *const GpuTriangle,
-        _tri_count: u32,
-        _skin_rgba: *const u8,
-        _skin_w: u32,
-        _skin_h: u32,
-        _env_rgba32f: *const f32,
-        _env_w: u32,
-        _env_h: u32,
-        _scene_hash: u64,
-        _env_hash: u64,
-    ) -> bool {
-        false
-    }
-
-    #[inline]
-    pub(super) unsafe fn render_batch(
-        _ctx: *mut c_void,
-        _uniforms: *const GpuPathTraceUniforms,
-        _out_rgba8: *mut u8,
-        _out_bytes: u32,
-    ) -> bool {
-        false
-    }
-}
-
-/// 线程间可安全移交（`Send`）的原生 GPU 路径追踪上下文句柄，离开作用域时自动释放底层 GPU 资源。
+// Browser WebGPU is driven asynchronously by the viewport via MRPT.
+// A synchronous native handle must never be created on the JS event loop.
+#[cfg(not(target_family = "wasm"))]
+mod native;
+#[cfg(not(target_family = "wasm"))]
+pub use native::GpuPathTracerContext;
+#[cfg(target_family = "wasm")]
 pub struct GpuPathTracerContext {
-    raw: *mut c_void,
+    _private: (),
 }
-
-// SAFETY: 每个 GpuPathTracerContext 独占其底层原生上下文句柄，且所有可变操作均通过 &mut self 串行访问。
-unsafe impl Send for GpuPathTracerContext {}
-
+#[cfg(target_family = "wasm")]
 impl GpuPathTracerContext {
-    /// 查询当前平台原生 GPU 路径追踪后端是否可用。
-    #[inline]
     pub fn is_available() -> bool {
-        native_ffi::is_available()
+        false
     }
-
-    /// 返回当前编译链接的原生 GPU 后端名称（`"Metal"` / `"Direct3D11"` / `"OpenGL43"` / `"None"`）。
-    #[inline]
     pub fn backend_name() -> &'static str {
-        native_ffi::backend_name()
+        "WebGPU"
     }
-
-    /// 创建独立的原生 GPU 路径追踪上下文；若硬件不支持或初始化失败返回 `None`。
     pub fn new() -> Option<Self> {
-        let raw = native_ffi::create_context();
-        if raw.is_null() {
-            None
-        } else {
-            Some(Self { raw })
-        }
+        None
     }
-
-    /// 上传场景 BVH、三角形、皮肤纹理与 HDR 环境贴图至 GPU（相同 `scene_hash`/`env_hash` 由后端自动跳过重复上传）。
-    pub fn upload_scene(&mut self, packet: &GpuPathTraceScenePacket) -> bool {
-        if self.raw.is_null() {
-            return false;
-        }
-        let Ok(node_count) = u32::try_from(packet.bvh_nodes.len()) else {
-            return false;
-        };
-        let Ok(tri_count) = u32::try_from(packet.triangles.len()) else {
-            return false;
-        };
-
-        let expected_skin_bytes = (packet.skin_width as usize)
-            .checked_mul(packet.skin_height as usize)
-            .and_then(|n| n.checked_mul(4));
-        if expected_skin_bytes.is_none_or(|need| packet.skin_rgba.len() < need) {
-            return false;
-        }
-
-        let expected_env_floats = (packet.env_width as usize)
-            .checked_mul(packet.env_height as usize)
-            .and_then(|n| n.checked_mul(4));
-        if expected_env_floats.is_none_or(|need| packet.env_rgba32f.len() < need) {
-            return false;
-        }
-
-        let nodes_ptr = if node_count == 0 {
-            std::ptr::null()
-        } else {
-            packet.bvh_nodes.as_ptr()
-        };
-        let tris_ptr = if tri_count == 0 {
-            std::ptr::null()
-        } else {
-            packet.triangles.as_ptr()
-        };
-        let skin_ptr = if packet.skin_rgba.is_empty() {
-            std::ptr::null()
-        } else {
-            packet.skin_rgba.as_ptr()
-        };
-        let env_ptr = if packet.env_rgba32f.is_empty() {
-            std::ptr::null()
-        } else {
-            packet.env_rgba32f.as_ptr()
-        };
-
-        // SAFETY: 所有指针均与传入计数严格匹配且 self.raw 有效。
-        unsafe {
-            native_ffi::upload_scene(
-                self.raw,
-                nodes_ptr,
-                node_count,
-                tris_ptr,
-                tri_count,
-                skin_ptr,
-                packet.skin_width,
-                packet.skin_height,
-                env_ptr,
-                packet.env_width,
-                packet.env_height,
-                packet.scene_hash,
-                packet.env_hash,
-            )
-        }
+    pub(crate) fn last_batch(&self) -> u64 {
+        0
     }
-
-    /// 执行一批次 GPU 蒙特卡洛路径追踪采样，并将后处理结果写回直通 RGBA8 缓冲 `out_rgba`。
-    pub fn render_batch(&mut self, uniforms: &GpuPathTraceUniforms, out_rgba: &mut [u8]) -> bool {
-        if self.raw.is_null() || uniforms.width == 0 || uniforms.height == 0 {
-            return false;
-        }
-        let Some(required_bytes) = (uniforms.width as usize)
-            .checked_mul(uniforms.height as usize)
-            .and_then(|n| n.checked_mul(4))
-        else {
-            return false;
-        };
-        if out_rgba.len() < required_bytes {
-            return false;
-        }
-        let Ok(out_bytes_u32) = u32::try_from(required_bytes) else {
-            return false;
-        };
-
-        // SAFETY: out_rgba 至少包含 required_bytes 字节且 self.raw 有效。
-        unsafe {
-            native_ffi::render_batch(
-                self.raw,
-                uniforms as *const GpuPathTraceUniforms,
-                out_rgba.as_mut_ptr(),
-                out_bytes_u32,
-            )
-        }
+    pub fn release_large_frame(&mut self) {}
+    pub fn upload_scene(&mut self, _: &GpuPathTraceScenePacket) -> bool {
+        false
     }
-}
-
-impl Drop for GpuPathTracerContext {
-    fn drop(&mut self) {
-        if !self.raw.is_null() {
-            // SAFETY: self.raw 仅在 Drop 中释放一次。
-            unsafe { native_ffi::destroy_context(self.raw) };
-            self.raw = std::ptr::null_mut();
-        }
+    pub fn render_batch(&mut self, _: &GpuPathTraceUniforms, _: &mut [u8]) -> bool {
+        false
     }
 }
 
@@ -1146,7 +869,7 @@ pub fn gpu_safe_batch_spp(width: u32, height: u32) -> u32 {
 
 /// 在进程级共享 `GpuPathTracerContext` 上执行回调 `f`。
 ///
-/// - 首次调用时惰性探测 `GpuPathTracerContext::is_available()` 并创建单个底层 Metal/D3D11/GL 上下文；
+/// - 首次调用时惰性探测 `GpuPathTracerContext::is_available()` 并创建共享 wgpu 上下文；
 /// - 此后复用已编译的 Compute Pipeline 与显存池（离线导出/插入画布 0ms 冷启动）；
 /// - 若当前平台不支持或驱动初始化失败，则缓存 `None` 并立即返回 `None`，由调用方无缝回退 CPU 路径追踪。
 pub fn try_with_shared_gpu_context<R>(f: impl FnOnce(&mut GpuPathTracerContext) -> R) -> Option<R> {
@@ -1183,7 +906,7 @@ mod tests {
     }
 
     #[test]
-    fn test_gpu_abi_struct_layout_and_native_stub() {
+    fn test_gpu_layout_and_compute_backend() {
         assert_eq!(size_of::<GpuBvhNode>(), 32);
         assert_eq!(size_of::<GpuTriangle>(), 112);
         assert_eq!(size_of::<GpuAreaLight>(), 32);
@@ -1191,12 +914,13 @@ mod tests {
 
         #[cfg(target_os = "macos")]
         assert_eq!(GpuPathTracerContext::backend_name(), "Metal");
-        #[cfg(target_os = "windows")]
-        assert_eq!(GpuPathTracerContext::backend_name(), "Direct3D11");
-        #[cfg(target_os = "linux")]
-        assert_eq!(GpuPathTracerContext::backend_name(), "OpenGL43");
-
-        // Wave 1 占位期返回 false / None，待 Wave 2 填充完整 GPU Compute 实现
+        #[cfg(not(target_family = "wasm"))]
+        if GpuPathTracerContext::is_available() {
+            assert_eq!(
+                GpuPathTracerContext::backend_name(),
+                crate::gpu_compute::shared().unwrap().backend
+            );
+        }
         if !GpuPathTracerContext::is_available() {
             assert!(GpuPathTracerContext::new().is_none());
         }
@@ -1363,16 +1087,16 @@ mod tests {
                 GpuPathTracerContext::is_available(),
                 "macOS Metal GPU path tracer should be available"
             );
-            let reused_ok = try_with_shared_gpu_context(|ctx| !ctx.raw.is_null()).unwrap_or(false);
+            let reused_ok = try_with_shared_gpu_context(|_| true).unwrap_or(false);
             assert!(
                 reused_ok,
                 "shared GPU context pool should lazily initialize"
             );
-            let second_ok = try_with_shared_gpu_context(|ctx| !ctx.raw.is_null()).unwrap_or(false);
+            let second_ok = try_with_shared_gpu_context(|_| true).unwrap_or(false);
             assert!(second_ok, "shared GPU context pool should reuse context");
         }
 
-        // 1) 单视图 WaterMirror：验证 render_path_traced_bake（在有 GPU 时走 Metal/D3D11/GL）无黑屏且水面有清晰倒影变化
+        // 1) 单视图 WaterMirror：验证 render_path_traced_bake（在有 GPU 时走 wgpu）无黑屏且水面有清晰倒影变化
         let mut water_opts = PathTraceOptions::preset_sunrise_water(256, 144);
         water_opts.pitch = -0.24;
         water_opts.yaw = 0.45;

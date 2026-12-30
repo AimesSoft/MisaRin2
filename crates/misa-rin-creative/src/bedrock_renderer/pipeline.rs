@@ -29,7 +29,7 @@ use super::{
 pub struct BedrockRenderer;
 
 impl BedrockRenderer {
-    /// 实时 CPU Z-Buffer 渲染，直接返回直通 RGBA8 `(width, height, pixels)`，无需 PNG 编码。
+    /// 实时 Z-Buffer 渲染，直接返回直通 RGBA8 `(width, height, pixels)`，无需 PNG 编码。
     pub fn render_realtime_rgba(
         base_model: &BedrockModelMesh,
         texture: Option<TextureView<'_>>,
@@ -85,7 +85,7 @@ impl BedrockRenderer {
         )
     }
 
-    /// 实时 CPU Z-Buffer 渲染（支持单视图 / 四视图 / 六视图、动画帧采样与画布 RGBA 贴图映射）。
+    /// 实时 Z-Buffer 渲染（支持单视图 / 四视图 / 六视图、动画帧采样与画布 RGBA 贴图映射）。
     pub fn render_realtime(
         base_model: &BedrockModelMesh,
         texture: Option<TextureView<'_>>,
@@ -106,6 +106,7 @@ impl BedrockRenderer {
                     texture,
                     options.width,
                     options.height,
+                    true,
                     &SceneRenderParams {
                         yaw: options.yaw,
                         pitch,
@@ -347,8 +348,9 @@ impl BedrockRenderer {
                 let mut params = scene_params;
                 params.yaw = view_yaw;
                 params.pitch = view_pitch;
-                let mut frame =
-                    render_single_view_buffers(base_model, &mesh, texture, view_w, view_h, &params);
+                let mut frame = render_single_view_buffers(
+                    base_model, &mesh, texture, view_w, view_h, false, &params,
+                );
 
                 if !options.transparent_background {
                     let normal_bg = Rgba8::from_hex(if options.is_dark_theme {
@@ -573,6 +575,7 @@ fn render_grid_views(
             texture,
             cell_w,
             cell_h,
+            true,
             &SceneRenderParams {
                 yaw: vyaw,
                 pitch: vpitch,
@@ -794,6 +797,7 @@ fn render_single_view_buffers(
     texture: Option<TextureView<'_>>,
     width: u32,
     height: u32,
+    _preview: bool,
     params: &SceneRenderParams,
 ) -> RenderedFrame {
     let w = width as usize;
@@ -816,7 +820,15 @@ fn render_single_view_buffers(
         };
     }
 
-    RENDER_SCRATCH.with(|scratch_cell| {
+    #[cfg(not(target_family = "wasm"))]
+    let gpu = _preview && pixel_count >= 65_536 && crate::gpu_viewport::device(3).is_some();
+    #[cfg(target_family = "wasm")]
+    let gpu = false;
+    // Reuse the existing double-precision clipping and per-face lighting on both
+    // paths. If a GPU batch fails, replay this frame once into CPU buffers.
+    let rendered = RENDER_SCRATCH.with(|scratch_cell| {
+        #[cfg(not(target_family = "wasm"))]
+        let mut vertices = gpu.then(Vec::new);
         let mut scratch = scratch_cell.borrow_mut();
         let RenderScratchBuffers {
             color_buffer,
@@ -825,15 +837,12 @@ fn render_single_view_buffers(
             shadow_scratch,
         } = &mut *scratch;
 
-        if color_buffer.len() != color_bytes {
+        if !gpu {
             color_buffer.resize(color_bytes, 0);
-        }
-        color_buffer.fill(0);
-
-        if depth_buffer.len() != pixel_count {
+            color_buffer.fill(0);
             depth_buffer.resize(pixel_count, 0.0);
+            depth_buffer.fill(0.0);
         }
-        depth_buffer.fill(0.0);
 
         let extent_scalar = framing.extent;
         let model_y_offset = if params.show_ground && params.align_model_to_ground {
@@ -900,6 +909,8 @@ fn render_single_view_buffers(
                 0.02,
                 0.03,
                 0,
+                #[cfg(not(target_family = "wasm"))]
+                vertices.as_mut(),
             );
 
             if params.show_ground_shadow {
@@ -1015,7 +1026,19 @@ fn render_single_view_buffers(
             params.self_shadow_bias,
             params.self_shadow_slope_bias,
             params.self_shadow_pcf_radius,
+            #[cfg(not(target_family = "wasm"))]
+            vertices.as_mut(),
         );
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(vertices) = vertices {
+            return super::rasterizer::draw_preview(width, height, &vertices, texture).map(
+                |rgba| RenderedFrame {
+                    width,
+                    height,
+                    rgba,
+                },
+            );
+        }
 
         // 4. 屏幕空间接触阴影
         if params.enable_contact_shadow && params.contact_shadow_strength > 0.0 {
@@ -1043,10 +1066,13 @@ fn render_single_view_buffers(
             );
         }
 
-        RenderedFrame {
+        Some(RenderedFrame {
             width,
             height,
             rgba: color_buffer.clone(),
-        }
+        })
+    });
+    rendered.unwrap_or_else(|| {
+        render_single_view_buffers(base_model, mesh, texture, width, height, false, params)
     })
 }

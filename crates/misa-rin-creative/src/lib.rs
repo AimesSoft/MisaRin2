@@ -9,7 +9,10 @@ pub mod bedrock_pathtracer;
 pub mod bedrock_renderer;
 pub mod cube_text;
 pub mod geometry;
+pub mod gpu_compute;
 pub mod gpu_pathtracer;
+#[cfg(not(target_family = "wasm"))]
+pub mod gpu_viewport;
 pub mod handref;
 pub mod scene3d;
 pub mod scene3d_graph;

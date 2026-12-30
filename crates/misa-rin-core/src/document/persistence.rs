@@ -209,6 +209,7 @@ impl LiveDocument {
     }
 
     fn project_document(&mut self, editable: bool) -> ProjectDocument {
+        self.finish_3d_previews();
         if self.shared_brush.as_ref().is_some_and(|s| s.painted) {
             self.finish_shared_brush();
         }

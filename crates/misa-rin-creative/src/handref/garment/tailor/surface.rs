@@ -9,6 +9,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::f32::consts::PI;
+use std::sync::Arc;
 
 use glam::Vec3;
 
@@ -557,7 +558,7 @@ impl Headroom {
 #[derive(Debug, Clone)]
 pub struct FoldedSurface {
     coarse_count: usize,
-    hinges: Vec<[u32; 4]>,
+    hinges: Arc<[[u32; 4]]>,
     smooth: Vec<f32>,
 }
 
@@ -565,14 +566,14 @@ impl FoldedSurface {
     fn new(coarse_count: usize, fine_count: usize, hinges: Vec<[u32; 4]>) -> Self {
         Self {
             coarse_count,
-            hinges,
+            hinges: hinges.into(),
             smooth: vec![1.0; fine_count],
         }
     }
 
     fn constrain(&mut self, coarse: &[[f32; 3]], loop_sub: &Subdivision, out: &mut [[f32; 3]]) {
         self.smooth[..self.coarse_count].fill(1.0);
-        for &[a, b, p, q] in &self.hinges {
+        for &[a, b, p, q] in self.hinges.iter() {
             let pa = Vec3::from_array(coarse[a as usize]);
             let ab = Vec3::from_array(coarse[b as usize]) - pa;
             let ap = Vec3::from_array(coarse[p as usize]) - pa;
@@ -622,6 +623,43 @@ struct Filling {
     curvature: Vec<f32>,
 }
 
+/// The stencil and hinge list never change. A frame snapshot copies only fold blends.
+#[derive(Debug, Clone)]
+pub(super) struct SurfacePickWeights {
+    loop_sub: Arc<Subdivision>,
+    folded: Option<FoldedSurface>,
+}
+
+impl SurfacePickWeights {
+    /// Maps a subdivided 3D vertex `v` back to coarse solver vertices & weights (`ClothSurface.ts:100-113`).
+    pub fn influences(&self, v: usize, add: &mut dyn FnMut(u32, f32)) {
+        let blend = self
+            .folded
+            .as_ref()
+            .and_then(|f| f.smooth.get(v).copied())
+            .unwrap_or(1.0);
+        if let Some(ref f) = self.folded {
+            if blend < 1.0 {
+                if v < f.coarse_count {
+                    add(v as u32, 1.0 - blend);
+                } else {
+                    let s0 = self.loop_sub.start[v] as usize;
+                    add(self.loop_sub.source[s0], 0.5 * (1.0 - blend));
+                    add(self.loop_sub.source[s0 + 1], 0.5 * (1.0 - blend));
+                }
+            }
+        }
+        if blend == 0.0 {
+            return;
+        }
+        let s0 = self.loop_sub.start[v] as usize;
+        let s1 = self.loop_sub.start[v + 1] as usize;
+        for k in s0..s1 {
+            add(self.loop_sub.source[k], self.loop_sub.weight[k] * blend);
+        }
+    }
+}
+
 /// 1:1 `ClothSurface` (`src/garment/ClothSurface.ts`).
 #[derive(Debug, Clone)]
 pub struct ClothSurface {
@@ -632,8 +670,7 @@ pub struct ClothSurface {
     pub skin_joints: Vec<[u16; 4]>,
     pub skin_weights: Vec<[f32; 4]>,
 
-    loop_sub: Subdivision,
-    folded: Option<FoldedSurface>,
+    pub(super) pick_weights: SurfacePickWeights,
     filling: Option<Filling>,
     normal_index: Vec<u32>,
     cloth_index: Vec<u32>,
@@ -761,8 +798,10 @@ impl ClothSurface {
             normals: vec![[0.0; 3]; normal_count],
             skin_joints,
             skin_weights,
-            loop_sub,
-            folded,
+            pick_weights: SurfacePickWeights {
+                loop_sub: Arc::new(loop_sub),
+                folded,
+            },
             filling,
             normal_index,
             cloth_index: garment.index.clone(),
@@ -773,42 +812,19 @@ impl ClothSurface {
 
     #[inline]
     pub fn index(&self) -> &[u32] {
-        &self.loop_sub.index
+        &self.pick_weights.loop_sub.index
     }
 
-    /// Maps a subdivided 3D vertex `v` back to coarse solver vertices & weights (`ClothSurface.ts:100-113`).
+    /// Maps a subdivided 3D vertex to the current solver vertices and weights.
     pub fn influences(&self, v: usize, add: &mut dyn FnMut(u32, f32)) {
-        let blend = self
-            .folded
-            .as_ref()
-            .and_then(|f| f.smooth.get(v).copied())
-            .unwrap_or(1.0);
-        if let Some(ref f) = self.folded {
-            if blend < 1.0 {
-                if v < f.coarse_count {
-                    add(v as u32, 1.0 - blend);
-                } else {
-                    let s0 = self.loop_sub.start[v] as usize;
-                    add(self.loop_sub.source[s0], 0.5 * (1.0 - blend));
-                    add(self.loop_sub.source[s0 + 1], 0.5 * (1.0 - blend));
-                }
-            }
-        }
-        if blend == 0.0 {
-            return;
-        }
-        let s0 = self.loop_sub.start[v] as usize;
-        let s1 = self.loop_sub.start[v + 1] as usize;
-        for k in s0..s1 {
-            add(self.loop_sub.source[k], self.loop_sub.weight[k] * blend);
-        }
+        self.pick_weights.influences(v, add);
     }
 
     /// 1:1 `foldIds` (`ClothSurface.ts:123-138`): returns per-cut-vertex fold region IDs starting at `first_id`,
     /// or empty `Vec` when there are no split hard-crease normals.
     pub fn fold_ids(&self, first_id: f32) -> Vec<f32> {
         let normal_count = self.normals.len();
-        if normal_count == self.loop_sub.count {
+        if normal_count == self.pick_weights.loop_sub.count {
             return Vec::new();
         }
         let regions = normal_regions(&self.normal_index, normal_count);
@@ -839,20 +855,28 @@ impl ClothSurface {
     ) {
         if let Some(ref mut spread) = self.spread {
             let n = spread.len();
-            refine_3d(&self.loop_sub, &bodice_positions[..n], spread);
+            refine_3d(&self.pick_weights.loop_sub, &bodice_positions[..n], spread);
             for i in 0..n {
                 for k in 0..3 {
                     spread[i][k] = 2.0 * bodice_positions[i][k] - spread[i][k];
                 }
             }
-            refine_3d(&self.loop_sub, spread, &mut self.positions);
+            refine_3d(&self.pick_weights.loop_sub, spread, &mut self.positions);
         } else {
-            refine_3d(&self.loop_sub, bodice_positions, &mut self.positions);
+            refine_3d(
+                &self.pick_weights.loop_sub,
+                bodice_positions,
+                &mut self.positions,
+            );
         }
 
         self.clear_body(body, touching);
-        if let Some(ref mut folded) = self.folded {
-            folded.constrain(bodice_positions, &self.loop_sub, &mut self.positions);
+        if let Some(ref mut folded) = self.pick_weights.folded {
+            folded.constrain(
+                bodice_positions,
+                &self.pick_weights.loop_sub,
+                &mut self.positions,
+            );
         }
         if has_board && stool_top > 0.0 {
             self.clear_board(stool_top);
@@ -860,7 +884,7 @@ impl ClothSurface {
 
         compute_grouped_normals(
             &self.positions,
-            &self.loop_sub.index,
+            &self.pick_weights.loop_sub.index,
             &self.normal_index,
             &mut self.normals,
         );
@@ -869,7 +893,7 @@ impl ClothSurface {
             self.puff(bodice_positions);
             compute_grouped_normals(
                 &self.positions,
-                &self.loop_sub.index,
+                &self.pick_weights.loop_sub.index,
                 &self.normal_index,
                 &mut self.normals,
             );
@@ -877,12 +901,12 @@ impl ClothSurface {
     }
 
     fn clear_body(&mut self, body: &BodyShape, touching: &[u32]) {
-        for v in 0..self.loop_sub.count {
+        for v in 0..self.pick_weights.loop_sub.count {
             let mut parts = 0u32;
-            let s0 = self.loop_sub.start[v] as usize;
-            let s1 = self.loop_sub.start[v + 1] as usize;
+            let s0 = self.pick_weights.loop_sub.start[v] as usize;
+            let s1 = self.pick_weights.loop_sub.start[v + 1] as usize;
             for k in s0..s1 {
-                let src = self.loop_sub.source[k] as usize;
+                let src = self.pick_weights.loop_sub.source[k] as usize;
                 if let Some(&mask) = touching.get(src) {
                     parts |= mask;
                 }
@@ -956,7 +980,7 @@ impl ClothSurface {
         }
         let high = top + self.thickness;
         let low = top - BOARD_HEIGHT - self.thickness;
-        for tri in self.loop_sub.index.chunks_exact(3) {
+        for tri in self.pick_weights.loop_sub.index.chunks_exact(3) {
             let i = tri[0] as usize;
             let j = tri[1] as usize;
             let k = tri[2] as usize;
@@ -991,7 +1015,7 @@ impl ClothSurface {
             .coarse
             .measure(cloth, &filling.cloth_normals, |_| true);
 
-        let loop_sub = &self.loop_sub;
+        let loop_sub = &self.pick_weights.loop_sub;
         let height = &filling.height;
         let coarse_curv = &filling.coarse.curvature;
         // Down jackets have no pressed folds, so `normals.len() == loop_sub.count`.
@@ -1007,7 +1031,7 @@ impl ClothSurface {
         });
 
         filling.curvature.fill(0.0);
-        for tri in self.loop_sub.index.chunks_exact(3) {
+        for tri in self.pick_weights.loop_sub.index.chunks_exact(3) {
             let a = tri[0] as usize;
             let b = tri[1] as usize;
             let c = tri[2] as usize;
@@ -1020,7 +1044,7 @@ impl ClothSurface {
             filling.curvature[c] = filling.curvature[c].max(sharpest);
         }
 
-        for v in 0..self.loop_sub.count {
+        for v in 0..self.pick_weights.loop_sub.count {
             let h = filling.height[v];
             let ratio = (h * filling.curvature[v]) / ROOM_SHARE;
             let lift = h / (1.0 + ratio.powi(4)).powf(0.25);

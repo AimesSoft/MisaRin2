@@ -158,6 +158,115 @@ fn group_prefix_matches_fresh_recursive_blending() {
 }
 
 #[test]
+fn group_opacity_change_updates_dirty_rect_and_incremental_caches() {
+    let (w, h) = (96, 64);
+    let mut doc = LiveDocument::new("group_opacity", w, h, 0xffff_ffff);
+    doc.layers.pop(); // remove default blank layer
+
+    let outer = LiveLayer::new_group("outer");
+    let inner = LiveLayer::new_group("inner");
+    let mut child_a = LiveLayer::blank("child_a", w, h);
+    child_a.parent_id = Some(outer.id.clone());
+    for y in 4..12 {
+        for x in 6..18 {
+            child_a.pixels_mut()[(y * w + x) as usize] = 0xffff_0000;
+        }
+    }
+    let mut child_b = LiveLayer::blank("child_b", w, h);
+    child_b.parent_id = Some(inner.id.clone());
+    for y in 20..30 {
+        for x in 40..52 {
+            child_b.pixels_mut()[(y * w + x) as usize] = 0xff00_00ff;
+        }
+    }
+    let mut hidden_child = LiveLayer::blank("hidden_child", w, h);
+    hidden_child.parent_id = Some(outer.id.clone());
+    hidden_child.visible = false;
+    hidden_child.pixels_mut()[(60 * w + 90) as usize] = 0xff00_ff00;
+
+    let mut inner_group = inner;
+    inner_group.parent_id = Some(outer.id.clone());
+    let outer_id = outer.id.clone();
+    let child_a_id = child_a.id.clone();
+    doc.layers
+        .extend([child_a, child_b, inner_group, hidden_child, outer]);
+    doc.set_single_selected_layer(outer_id.clone());
+    doc.mark_changed(false);
+
+    let mut bgra_buf = vec![0u8; (w * h * 4) as usize];
+    assert_eq!(
+        doc.write_dirty_bgra_premul_into(Some(&mut bgra_buf), false)
+            .0,
+        2
+    );
+    assert_eq!(
+        doc.ensure_composite_rgba(false),
+        argb_to_rgba(&doc.composite_argb())
+    );
+
+    for blend in [BlendMode::PassThrough, BlendMode::Normal] {
+        let outer_idx = doc.layer_index(&outer_id).unwrap();
+        doc.layers[outer_idx].blend_mode = blend;
+        doc.mark_changed(false);
+        doc.write_dirty_bgra_premul_into(Some(&mut bgra_buf), false);
+
+        for opacity in [0.5, 0.0, 0.25, 1.0] {
+            let prev_pixel_rev = doc.pixel_revision;
+            let prev_thumb_rev = doc.thumb_content_revision;
+            let outer_idx = doc.layer_index(&outer_id).unwrap();
+            doc.layers[outer_idx].opacity = opacity;
+            doc.mark_layer_opacity_changed(&outer_id, true);
+
+            // Tight union of visible descendants: [6, 4, 18, 12) U [40, 20, 52, 30) = [6, 4, 52, 30).
+            // Hidden child at (90, 60) must not expand the dirty rect.
+            assert_eq!(doc.dirty_rect, Some((6, 4, 52, 30)));
+            assert_eq!(doc.present_dirty_rect, Some((6, 4, 52, 30)));
+            assert!(doc.pixel_revision > prev_pixel_rev);
+            assert!(doc.thumb_content_revision > prev_thumb_rev);
+
+            let (status, _, _, _, _, _, _) =
+                doc.write_dirty_bgra_premul_into(Some(&mut bgra_buf), false);
+            assert!(status > 0, "group opacity change must trigger presenter update");
+            let expected = argb_to_rgba(&doc.composite_argb());
+            assert_eq!(doc.ensure_composite_rgba(false), expected);
+        }
+    }
+
+    // Adjusting a non-selected group's opacity (while a child is selected) must invalidate tier_cache
+    // and keep incremental compositing identical to fresh compositing.
+    doc.set_single_selected_layer(child_a_id);
+    doc.mark_changed(false);
+    doc.write_dirty_bgra_premul_into(Some(&mut bgra_buf), false);
+    let outer_idx = doc.layer_index(&outer_id).unwrap();
+    doc.layers[outer_idx].blend_mode = BlendMode::PassThrough;
+    doc.layers[outer_idx].opacity = 0.4;
+    doc.mark_layer_opacity_changed(&outer_id, true);
+    assert!(doc.write_dirty_bgra_premul_into(Some(&mut bgra_buf), false).0 > 0);
+    assert_eq!(
+        doc.ensure_composite_rgba(false),
+        argb_to_rgba(&doc.composite_argb())
+    );
+
+    // PassThrough group followed by a clipping_mask sibling must also stay exact across opacity changes.
+    let mut clipped_above = LiveLayer::filled("clipped_above", w, h, 0xff00_aa44);
+    clipped_above.clipping_mask = true;
+    doc.layers.push(clipped_above);
+    doc.set_single_selected_layer(outer_id.clone());
+    doc.mark_changed(false);
+    doc.write_dirty_bgra_premul_into(Some(&mut bgra_buf), false);
+    for opacity in [1.0, 0.5, 0.0, 1.0] {
+        let outer_idx = doc.layer_index(&outer_id).unwrap();
+        doc.layers[outer_idx].opacity = opacity;
+        doc.mark_layer_opacity_changed(&outer_id, true);
+        assert!(doc.write_dirty_bgra_premul_into(Some(&mut bgra_buf), false).0 > 0);
+        assert_eq!(
+            doc.ensure_composite_rgba(false),
+            argb_to_rgba(&doc.composite_argb())
+        );
+    }
+}
+
+#[test]
 fn sparse_layer_round_trip_and_snapshot_ownership() {
     let (w, h) = (1025, 530);
     let mut doc = LiveDocument::new("legacy", w, h, 0xffeeeeee);

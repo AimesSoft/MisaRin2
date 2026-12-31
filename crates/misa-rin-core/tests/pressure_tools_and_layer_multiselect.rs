@@ -860,6 +860,106 @@ fn touch_context_selection_menu_and_layer_groups_full_lifecycle() {
     }
     engine.set_layer_visibility(group_id.clone(), true).unwrap();
 
+    // 3b. Group opacity preview, commit, undo & redo must update incremental composite/present caches
+    {
+        let core = engine.shared_core();
+        let mut guard = core.lock().unwrap();
+        let doc = guard.active_doc_mut();
+        let mut bgra = vec![0u8; 32 * 32 * 4];
+        doc.write_dirty_bgra_premul_into(Some(&mut bgra), true);
+        let expected_full = doc.composite_argb();
+        let rgba_full = doc.ensure_composite_rgba(false).to_vec();
+        assert_eq!(rgba_full[(2 * 32 + 2) * 4..][..4], [255, 0, 0, 255]);
+        assert_eq!(expected_full[2 * 32 + 2], 0xFFFF_0000);
+    }
+    let prev_rev = {
+        let core = engine.shared_core();
+        let guard = core.lock().unwrap();
+        guard.active_doc().pixel_revision
+    };
+    engine
+        .preview_layer_opacity_pct(group_id.clone(), 50.0)
+        .unwrap();
+    {
+        let core = engine.shared_core();
+        let mut guard = core.lock().unwrap();
+        let doc = guard.active_doc_mut();
+        assert!(
+            doc.pixel_revision > prev_rev,
+            "preview_layer_opacity_pct on group must bump pixel_revision"
+        );
+        let mut bgra = vec![0u8; 32 * 32 * 4];
+        assert!(
+            doc.write_dirty_bgra_premul_into(Some(&mut bgra), false).0 > 0,
+            "preview_layer_opacity_pct on group must dirty presenter"
+        );
+        let expected = doc.composite_argb();
+        let rgba = doc.ensure_composite_rgba(false).to_vec();
+        // Red (255,0,0) over White (255,255,255) at 50% -> ~(255, 127, 127, 255)
+        let r_px = &rgba[(2 * 32 + 2) * 4..][..4];
+        assert_eq!(r_px[0], 255);
+        assert!(
+            (r_px[1] as i32 - 127).abs() <= 1 && (r_px[2] as i32 - 127).abs() <= 1,
+            "expected ~50% blended red pixel, got {r_px:?}"
+        );
+        // Green (0,255,0) over White (255,255,255) at 50% -> ~(127, 255, 127, 255)
+        let g_px = &rgba[(4 * 32 + 4) * 4..][..4];
+        assert_eq!(g_px[1], 255);
+        assert!(
+            (g_px[0] as i32 - 127).abs() <= 1 && (g_px[2] as i32 - 127).abs() <= 1,
+            "expected ~50% blended green pixel, got {g_px:?}"
+        );
+        // Outside group: blue at (6,6) must remain solid blue
+        assert_eq!(&rgba[(6 * 32 + 6) * 4..][..4], &[0, 0, 255, 255]);
+        assert_eq!(
+            rgba[(2 * 32 + 2) * 4],
+            ((expected[2 * 32 + 2] >> 16) & 0xff) as u8
+        );
+        assert_eq!(
+            rgba[(2 * 32 + 2) * 4 + 1],
+            ((expected[2 * 32 + 2] >> 8) & 0xff) as u8
+        );
+    }
+    engine
+        .commit_layer_opacity_pct(group_id.clone(), 50.0)
+        .unwrap();
+    engine.undo().unwrap();
+    {
+        let core = engine.shared_core();
+        let mut guard = core.lock().unwrap();
+        let doc = guard.active_doc_mut();
+        let mut bgra = vec![0u8; 32 * 32 * 4];
+        assert!(
+            doc.write_dirty_bgra_premul_into(Some(&mut bgra), false).0 > 0,
+            "undo of group opacity must dirty presenter"
+        );
+        let rgba = doc.ensure_composite_rgba(false).to_vec();
+        assert_eq!(&rgba[(2 * 32 + 2) * 4..][..4], &[255, 0, 0, 255]);
+        assert_eq!(&rgba[(4 * 32 + 4) * 4..][..4], &[0, 255, 0, 255]);
+    }
+    engine.redo().unwrap();
+    {
+        let core = engine.shared_core();
+        let mut guard = core.lock().unwrap();
+        let doc = guard.active_doc_mut();
+        let mut bgra = vec![0u8; 32 * 32 * 4];
+        assert!(
+            doc.write_dirty_bgra_premul_into(Some(&mut bgra), false).0 > 0,
+            "redo of group opacity must dirty presenter"
+        );
+        let rgba = doc.ensure_composite_rgba(false).to_vec();
+        assert!((rgba[(2 * 32 + 2) * 4 + 1] as i32 - 127).abs() <= 1);
+    }
+    engine.set_layer_opacity(group_id.clone(), 1.0).unwrap();
+    {
+        let core = engine.shared_core();
+        let mut guard = core.lock().unwrap();
+        let doc = guard.active_doc_mut();
+        let rgba = doc.ensure_composite_rgba(false).to_vec();
+        assert_eq!(&rgba[(2 * 32 + 2) * 4..][..4], &[255, 0, 0, 255]);
+        assert_eq!(&rgba[(4 * 32 + 4) * 4..][..4], &[0, 255, 0, 255]);
+    }
+
     // 4. Collapse/expand group hides descendants in UI summaries & folds selection to group
     engine.select_layer(id_top.clone()).unwrap();
     engine

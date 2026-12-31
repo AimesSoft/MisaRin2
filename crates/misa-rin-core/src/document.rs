@@ -1005,23 +1005,76 @@ impl LiveDocument {
         }
     }
 
+    /// Whether a visible layer with `clipping_mask == true` immediately follows `idx`
+    /// (directly among its siblings, or after enclosing visible `PassThrough` ancestors),
+    /// so changing `idx`'s `clip_mask` output can affect pixels outside `idx`'s own bounds.
+    fn has_visible_clipped_sibling_above(&self, idx: usize) -> bool {
+        let mut cur_idx = idx;
+        let mut guard = 0usize;
+        while guard < 64 {
+            guard += 1;
+            let parent_id = self.layers[cur_idx].parent_id.as_deref();
+            for sibling in &self.layers[cur_idx + 1..] {
+                if sibling.parent_id.as_deref() != parent_id || !sibling.visible {
+                    continue;
+                }
+                if sibling.clipping_mask {
+                    return true;
+                }
+                break;
+            }
+            let Some(pid) = parent_id else {
+                break;
+            };
+            let Some(pidx) = self.layer_index(pid) else {
+                break;
+            };
+            if !self.layers[pidx].visible
+                || !self.layers[pidx].is_group
+                || self.layers[pidx].blend_mode != BlendMode::PassThrough
+            {
+                break;
+            }
+            cur_idx = pidx;
+        }
+        false
+    }
+
     /// Record an opacity change on `layer_id` using its non-transparent `content_bbox`
-    /// so non-fullscreen layers only re-composite their tight content rectangle instead of
-    /// marking the entire canvas dirty.
+    /// (or the union of visible descendant `content_bbox`es for a layer group) so
+    /// non-fullscreen layers and groups only re-composite their tight content rectangle
+    /// instead of marking the entire canvas dirty.
     pub fn mark_layer_opacity_changed(&mut self, layer_id: &str, mark_dirty: bool) {
         let Some(idx) = self.layer_index(layer_id) else {
             return;
         };
-        let has_preview_on_layer = self
-            .layer_adjust_preview
-            .as_ref()
-            .is_some_and(|adj| adj.layer_id == layer_id)
-            || self
-                .active_text_preview
-                .as_ref()
-                .and_then(|tp| tp.editing_layer_id.as_deref())
-                .is_some_and(|id| id == layer_id);
         let is_selected = self.selected_layer_id == layer_id;
+        let is_group = self.layers[idx].is_group;
+        let affected_indices = self.subtree_indices(idx);
+
+        let has_preview_on_layer = affected_indices.iter().any(|&i| {
+            let cid = self.layers[i].id.as_str();
+            self.layer_adjust_preview
+                .as_ref()
+                .is_some_and(|adj| adj.layer_id == cid || adj.layer_ids.iter().any(|id| id == cid))
+                || self.active_text_preview.as_ref().is_some_and(|tp| {
+                    tp.editing_layer_id.as_deref() == Some(cid)
+                        || (tp.editing_layer_id.is_none()
+                            && is_group
+                            && i != idx
+                            && self.selected_layer_id == cid)
+                })
+                || self.layers[i]
+                    .scene_3d
+                    .as_ref()
+                    .is_some_and(|s| s.active_proxy.is_some())
+                || self
+                    .shared_brush
+                    .as_ref()
+                    .is_some_and(|sb| sb.layer_id == cid)
+        }) || (is_group
+            && self.layers[idx].blend_mode == BlendMode::PassThrough
+            && self.has_visible_clipped_sibling_above(idx));
 
         if has_preview_on_layer {
             if is_selected {
@@ -1034,7 +1087,33 @@ impl LiveDocument {
 
         let w = self.width;
         let h = self.height;
-        let bbox = self.layers[idx].ensure_content_bbox(w, h);
+        let bbox = if is_group {
+            if self.is_effective_visible(idx) {
+                let mut union_bbox: Option<(u32, u32, u32, u32)> = None;
+                for c_idx in affected_indices {
+                    if c_idx == idx
+                        || self.layers[c_idx].is_group
+                        || !self.is_effective_visible(c_idx)
+                    {
+                        continue;
+                    }
+                    if let Some((cx0, cy0, cx1, cy1)) = self.layers[c_idx].ensure_content_bbox(w, h)
+                    {
+                        union_bbox = match union_bbox {
+                            Some((ax0, ay0, ax1, ay1)) => {
+                                Some((ax0.min(cx0), ay0.min(cy0), ax1.max(cx1), ay1.max(cy1)))
+                            }
+                            None => Some((cx0, cy0, cx1, cy1)),
+                        };
+                    }
+                }
+                union_bbox
+            } else {
+                None
+            }
+        } else {
+            self.layers[idx].ensure_content_bbox(w, h)
+        };
         if !is_selected {
             self.invalidate_tier_cache();
         }

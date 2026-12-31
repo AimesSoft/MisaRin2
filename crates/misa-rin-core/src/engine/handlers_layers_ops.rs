@@ -825,11 +825,12 @@ impl MisaRinEngine {
                     false
                 } else {
                     let multi = before_items.len() > 1;
+                    let first_id = before_items[0].layer_id.clone();
                     doc.push_layers_meta_undo(before_items, limit);
                     if multi {
                         doc.mark_changed(true);
                     } else {
-                        doc.mark_layer_opacity_changed(&layer_id, true);
+                        doc.mark_layer_opacity_changed(&first_id, true);
                     }
                     doc.sync_dirty_from_revision();
                     true
@@ -992,13 +993,13 @@ impl MisaRinEngine {
                         .collect()
                 };
                 let mut changed_items = Vec::new();
-                let mut any_live_changed = false;
+                let mut live_changed_ids = Vec::new();
                 for item in initial_items {
                     if let Some(idx) = doc.layer_index(&item.layer_id) {
                         let prev_live = doc.layers[idx].opacity;
                         doc.layers[idx].opacity = ratio;
                         if (prev_live - ratio).abs() > 1e-6 {
-                            any_live_changed = true;
+                            live_changed_ids.push(item.layer_id.clone());
                         }
                         if (item.meta.opacity - ratio).abs() > 1e-6 {
                             changed_items.push(item);
@@ -1007,16 +1008,20 @@ impl MisaRinEngine {
                 }
                 if !changed_items.is_empty() {
                     let multi = changed_items.len() > 1;
+                    let first_id = changed_items[0].layer_id.clone();
+                    let single_matching_live = !multi
+                        && (live_changed_ids.is_empty()
+                            || (live_changed_ids.len() == 1 && live_changed_ids[0] == first_id));
                     doc.push_layers_meta_undo(changed_items, limit);
-                    if multi {
-                        doc.mark_changed(true);
+                    if single_matching_live {
+                        doc.mark_layer_opacity_changed(&first_id, true);
                     } else {
-                        doc.mark_layer_opacity_changed(&layer_id, true);
+                        doc.mark_changed(true);
                     }
                     doc.sync_dirty_from_revision();
                     true
                 } else {
-                    if any_live_changed {
+                    if !live_changed_ids.is_empty() {
                         doc.mark_changed(false);
                     }
                     doc.sync_dirty_from_revision();

@@ -226,7 +226,10 @@ fn group_opacity_change_updates_dirty_rect_and_incremental_caches() {
 
             let (status, _, _, _, _, _, _) =
                 doc.write_dirty_bgra_premul_into(Some(&mut bgra_buf), false);
-            assert!(status > 0, "group opacity change must trigger presenter update");
+            assert!(
+                status > 0,
+                "group opacity change must trigger presenter update"
+            );
             let expected = argb_to_rgba(&doc.composite_argb());
             assert_eq!(doc.ensure_composite_rgba(false), expected);
         }
@@ -241,7 +244,11 @@ fn group_opacity_change_updates_dirty_rect_and_incremental_caches() {
     doc.layers[outer_idx].blend_mode = BlendMode::PassThrough;
     doc.layers[outer_idx].opacity = 0.4;
     doc.mark_layer_opacity_changed(&outer_id, true);
-    assert!(doc.write_dirty_bgra_premul_into(Some(&mut bgra_buf), false).0 > 0);
+    assert!(
+        doc.write_dirty_bgra_premul_into(Some(&mut bgra_buf), false)
+            .0
+            > 0
+    );
     assert_eq!(
         doc.ensure_composite_rgba(false),
         argb_to_rgba(&doc.composite_argb())
@@ -258,7 +265,11 @@ fn group_opacity_change_updates_dirty_rect_and_incremental_caches() {
         let outer_idx = doc.layer_index(&outer_id).unwrap();
         doc.layers[outer_idx].opacity = opacity;
         doc.mark_layer_opacity_changed(&outer_id, true);
-        assert!(doc.write_dirty_bgra_premul_into(Some(&mut bgra_buf), false).0 > 0);
+        assert!(
+            doc.write_dirty_bgra_premul_into(Some(&mut bgra_buf), false)
+                .0
+                > 0
+        );
         assert_eq!(
             doc.ensure_composite_rgba(false),
             argb_to_rgba(&doc.composite_argb())

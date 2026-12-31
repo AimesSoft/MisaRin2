@@ -794,11 +794,11 @@ pub fn preferences_sidebar(app: misarin::Client) -> impl View {
                 Row(padding_x: 14, padding_y: 8, width: 196, align: center) {
                     Text(
                         content: tr! {
-                            "zh-Hans" => "MisaRin2 0.7.7",
-                            "zh-Hant" => "MisaRin2 0.7.7",
-                            "en" => "MisaRin2 0.7.7",
-                            "ja" => "MisaRin2 0.7.7",
-                            "ko" => "MisaRin2 0.7.7"
+                            "zh-Hans" => "MisaRin2 0.8.0",
+                            "zh-Hant" => "MisaRin2 0.8.0",
+                            "en" => "MisaRin2 0.8.0",
+                            "ja" => "MisaRin2 0.8.0",
+                            "ko" => "MisaRin2 0.8.0"
                         },
                         style: code,
                         emphasis: secondary,

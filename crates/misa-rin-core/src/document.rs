@@ -1052,29 +1052,28 @@ impl LiveDocument {
         let is_group = self.layers[idx].is_group;
         let affected_indices = self.subtree_indices(idx);
 
-        let has_preview_on_layer = affected_indices.iter().any(|&i| {
-            let cid = self.layers[i].id.as_str();
-            self.layer_adjust_preview
-                .as_ref()
-                .is_some_and(|adj| adj.layer_id == cid || adj.layer_ids.iter().any(|id| id == cid))
-                || self.active_text_preview.as_ref().is_some_and(|tp| {
+        let has_preview_on_layer =
+            affected_indices.iter().any(|&i| {
+                let cid = self.layers[i].id.as_str();
+                self.layer_adjust_preview.as_ref().is_some_and(|adj| {
+                    adj.layer_id == cid || adj.layer_ids.iter().any(|id| id == cid)
+                }) || self.active_text_preview.as_ref().is_some_and(|tp| {
                     tp.editing_layer_id.as_deref() == Some(cid)
                         || (tp.editing_layer_id.is_none()
                             && is_group
                             && i != idx
                             && self.selected_layer_id == cid)
-                })
-                || self.layers[i]
+                }) || self.layers[i]
                     .scene_3d
                     .as_ref()
                     .is_some_and(|s| s.active_proxy.is_some())
-                || self
-                    .shared_brush
-                    .as_ref()
-                    .is_some_and(|sb| sb.layer_id == cid)
-        }) || (is_group
-            && self.layers[idx].blend_mode == BlendMode::PassThrough
-            && self.has_visible_clipped_sibling_above(idx));
+                    || self
+                        .shared_brush
+                        .as_ref()
+                        .is_some_and(|sb| sb.layer_id == cid)
+            }) || (is_group
+                && self.layers[idx].blend_mode == BlendMode::PassThrough
+                && self.has_visible_clipped_sibling_above(idx));
 
         if has_preview_on_layer {
             if is_selected {

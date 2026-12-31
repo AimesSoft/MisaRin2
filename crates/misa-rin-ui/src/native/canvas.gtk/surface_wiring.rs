@@ -25,7 +25,7 @@ pub(super) fn setup_ime_and_surfaces(
     // 0. GTK4 IMMulticontext for direct in-canvas IME (Fcitx5 / IBus / Wayland text-input)
     let im = gtk::IMMulticontext::new();
     im.set_use_preedit(true);
-    im.set_client_widget(Some(&root));
+    im.set_client_widget(Some(root));
     {
         let state = state.clone();
         let widgets_c = widgets.clone();

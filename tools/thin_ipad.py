@@ -13,13 +13,27 @@ def run(*args):
     subprocess.run(args, check=True)
 
 
-def renditions(catalog: Path):
+PAD_IDIOMS = frozenset({"pad", "universal"})
+
+
+def asset_rows(catalog: Path):
     rows = json.loads(subprocess.check_output(["xcrun", "assetutil", "--info", catalog]))
-    # The catalog header has a build timestamp. Compare the actual renditions.
+    return [r for r in rows if "AssetType" in r]
+
+
+def pad_renditions(rows):
+    # The catalog header has a build timestamp. Compare only iPad and universal renditions.
     return sorted(
         json.dumps(r, sort_keys=True)
         for r in rows
-        if "AssetType" in r and r.get("Idiom") != "phone"
+        if r.get("Idiom") in PAD_IDIOMS
+    )
+
+
+def summarize_row(row: dict) -> str:
+    return (
+        f"{row.get('Name', '?')} [{row.get('AssetType', '?')}] "
+        f"idiom={row.get('Idiom')} scale={row.get('Scale')} size={row.get('SizeOnDisk')}"
     )
 
 
@@ -43,10 +57,35 @@ def thin(ipa: Path):
         run("xcrun", "assetutil", "--idiom", "pad", "--output", filtered, catalog)
         run("xcrun", "assetutil", "--validate-file", filtered)
         if filtered.stat().st_size < catalog.stat().st_size:
-            if renditions(catalog) != renditions(filtered):
-                raise RuntimeError("iPad 或通用资源发生了变化，保留原包")
-            filtered.replace(catalog)
-            run("codesign", "--force", "--sign", "-", "--preserve-metadata=entitlements", app)
+            orig_rows = asset_rows(catalog)
+            filt_rows = asset_rows(filtered)
+            orig_pad = pad_renditions(orig_rows)
+            filt_pad = pad_renditions(filt_rows)
+            if orig_pad != filt_pad:
+                orig_set = set(orig_pad)
+                filt_set = set(filt_pad)
+                print("警告：iPad 或通用资源存在差异，保留原始 Assets.car：")
+                for item in sorted(orig_set - filt_set):
+                    print(f"  - 原包独有: {summarize_row(json.loads(item))}")
+                for item in sorted(filt_set - orig_set):
+                    print(f"  + 瘦身后新增: {summarize_row(json.loads(item))}")
+            else:
+                removed = [r for r in orig_rows if r.get("Idiom") not in PAD_IDIOMS]
+                print(
+                    f"Assets.car 瘦身 {catalog.stat().st_size:,} → {filtered.stat().st_size:,} 字节"
+                    f"（移除 {len(removed)} 个非 iPad 资源）"
+                )
+                for row in removed:
+                    print(f"  - 移除: {summarize_row(row)}")
+                filtered.replace(catalog)
+                run(
+                    "codesign",
+                    "--force",
+                    "--sign",
+                    "-",
+                    "--preserve-metadata=entitlements",
+                    app,
+                )
         run("codesign", "--verify", "--strict", app)
         result = root / "ipad.ipa"
         # Keep the IPA a regular Deflate ZIP on both local and CI machines.

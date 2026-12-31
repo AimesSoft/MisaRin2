@@ -20,6 +20,8 @@ impl TextEngine {
             preferred_latin_ids: Vec::new(),
             all_face_ids: Vec::new(),
             scale_ctx: ScaleContext::new(),
+            #[cfg(any(target_os = "macos", target_os = "ios"))]
+            apple_ct: super::apple_ct::AppleCtCache::default(),
         };
         engine.rebuild_fallback_lists();
         engine
@@ -34,6 +36,8 @@ impl TextEngine {
             preferred_latin_ids: Vec::new(),
             all_face_ids: Vec::new(),
             scale_ctx: ScaleContext::new(),
+            #[cfg(any(target_os = "macos", target_os = "ios"))]
+            apple_ct: super::apple_ct::AppleCtCache::default(),
         }
     }
 
@@ -54,6 +58,24 @@ impl TextEngine {
             db.load_font_data(bytes);
         }
         self.rebuild_fallback_lists();
+    }
+
+    /// 按磁盘路径批量注册字体文件（零整文件内存拷贝，并保留路径供 Apple CoreText 直接读取 `hvgl` 字体）。
+    #[cfg(not(target_family = "wasm"))]
+    pub fn add_font_files(&mut self, paths: impl IntoIterator<Item = std::path::PathBuf>) {
+        let mut paths = paths.into_iter();
+        let Some(first) = paths.next() else {
+            return;
+        };
+        let db = Arc::make_mut(&mut self.db);
+        let before = db.faces().count();
+        let _ = db.load_font_file(&first);
+        for path in paths {
+            let _ = db.load_font_file(&path);
+        }
+        if db.faces().count() != before {
+            self.rebuild_fallback_lists();
+        }
     }
 
     /// 列出已加载的去重字体家族名称。
@@ -94,8 +116,10 @@ impl TextEngine {
             &[
                 "PingFang SC",
                 "Hiragino Sans GB",
+                "Hiragino Sans",
                 "STHeiti",
                 ".SF NS",
+                ".SFUI",
                 "System Font",
             ]
         } else if is_ja {
@@ -344,19 +368,52 @@ impl TextEngine {
         if let Some(cached) = self.face_cache.get(&id) {
             return Some(cached.clone());
         }
-        let loaded = self.db.with_face_data(id, |bytes, index| CachedFace {
-            data: Arc::new(bytes.to_vec()),
+        let (data, index) = self
+            .db
+            .with_face_data(id, |bytes, index| (Arc::new(bytes.to_vec()), index))?;
+        let has_swash_outlines = FontRef::from_index(&data, index as usize)
+            .map(|font| self.scale_ctx.builder(font).build().has_outlines())
+            .unwrap_or(false);
+        let loaded = CachedFace {
+            data,
             index,
-        })?;
+            has_swash_outlines,
+        };
         self.face_cache.insert(id, loaded.clone());
         Some(loaded)
     }
 
+    fn is_last_resort_face(&self, id: fontdb::ID) -> bool {
+        let Some(face) = self.db.face(id) else {
+            return false;
+        };
+        face.families.iter().any(|(name, _)| {
+            let trimmed = name.trim();
+            trimmed.eq_ignore_ascii_case("LastResort")
+                || trimmed.eq_ignore_ascii_case("Last Resort")
+        })
+    }
+
     fn try_face_glyph(&mut self, id: fontdb::ID, ch: char) -> Option<(fontdb::ID, u16)> {
         let cached = self.load_face_data(id)?;
-        let font = FontRef::from_index(&cached.data, cached.index as usize)?;
-        let gid = font.charmap().map(ch);
-        if gid != 0 { Some((id, gid)) } else { None }
+        if cached.has_swash_outlines {
+            let font = FontRef::from_index(&cached.data, cached.index as usize)?;
+            let gid = font.charmap().map(ch);
+            return if gid != 0 { Some((id, gid)) } else { None };
+        }
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        {
+            if !self.apple_ct.can_rasterize_face(&self.db, id, &cached.data) {
+                return None;
+            }
+            let gid = self.apple_ct.has_char(&self.db, id, &cached.data, ch)?;
+            Some((id, gid))
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+        {
+            let _ = ch;
+            None
+        }
     }
 
     /// 尝试为回退字体寻找同家族中匹配的真粗体/真斜体面，否则保留原面并标记合成标志。
@@ -439,10 +496,10 @@ impl TextEngine {
             }
         }
 
-        // 最后兜底扫描系统字体库中的其余字体（限制扫描前 160 个常规面避免极端耗时）
+        // 最后兜底扫描系统字体库中的其余字体（跳过 LastResort，限制扫描前 160 个常规面避免极端耗时）
         let scan_ids: Vec<fontdb::ID> = self.all_face_ids.iter().take(160).copied().collect();
         for id in scan_ids {
-            if Some(id) == requested_id {
+            if Some(id) == requested_id || self.is_last_resort_face(id) {
                 continue;
             }
             if let Some((fid, gid)) = self.try_face_glyph(id, ch) {

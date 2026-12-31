@@ -9,6 +9,9 @@ use std::sync::{Arc, OnceLock};
 pub(super) struct CachedFace {
     pub(super) data: Arc<Vec<u8>>,
     pub(super) index: u32,
+    /// 该字体面是否包含 `swash` 可直接解析的标准矢量轮廓（`glyf` / `CFF ` / `CFF2`）。
+    /// iOS 18+ / macOS 15+ 的 `PingFangUI.ttc` 等 `hvgl` 字体此项为 `false`，需转交 Apple CoreText。
+    pub(super) has_swash_outlines: bool,
 }
 
 /// 进程级共享系统字体数据库（避免反复扫描系统目录）。
@@ -261,12 +264,30 @@ pub(super) fn shared_system_font_db() -> Arc<fontdb::Database> {
                 let mut db = fontdb::Database::new();
                 db.load_system_fonts();
                 #[cfg(target_os = "ios")]
-                for dir in [
-                    "/System/Library/Fonts/Core",
-                    "/System/Library/Fonts/CoreUI",
-                    "/System/Library/Fonts/CoreAddition",
-                ] {
-                    db.load_fonts_dir(dir);
+                {
+                    for dir in [
+                        "/System/Library/Fonts/Core",
+                        "/System/Library/Fonts/CoreUI",
+                        "/System/Library/Fonts/CoreAddition",
+                        "/System/Library/Fonts/LanguageSupport",
+                        "/System/Library/PrivateFrameworks/FontServices.framework/CorePrivate",
+                    ] {
+                        db.load_fonts_dir(dir);
+                    }
+                    // 若真机沙盒限制目录遍历但允许按已知路径读取系统字体，补载 PingFang 主字体文件。
+                    let has_pingfang = db.faces().any(|f| {
+                        f.families
+                            .iter()
+                            .any(|(n, _)| n.eq_ignore_ascii_case("PingFang SC"))
+                    });
+                    if !has_pingfang {
+                        for path in [
+                            "/System/Library/PrivateFrameworks/FontServices.framework/CorePrivate/PingFangUI.ttc",
+                            "/System/Library/Fonts/LanguageSupport/PingFang.ttc",
+                        ] {
+                            let _ = db.load_font_file(path);
+                        }
+                    }
                 }
                 db
             };

@@ -187,8 +187,9 @@ impl TextEngine {
                 let glyph = if let Some((fid, gid, s_bold, s_italic)) =
                     self.resolve_glyph_face_styled(ch, requested, data.bold, data.italic)
                 {
-                    self.rasterize_glyph(
+                    self.rasterize_glyph_for_char(
                         fid,
+                        Some(ch),
                         gid,
                         font_size,
                         data.antialias,
@@ -551,8 +552,9 @@ impl TextEngine {
                     let rendered = if let Some((fid, gid, s_bold, s_italic)) =
                         self.resolve_glyph_face_styled(ch, requested, data.bold, data.italic)
                     {
-                        self.rasterize_glyph(
+                        self.rasterize_glyph_for_char(
                             fid,
+                            Some(ch),
                             gid,
                             font_size,
                             data.antialias,

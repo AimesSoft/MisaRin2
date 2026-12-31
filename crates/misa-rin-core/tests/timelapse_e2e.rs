@@ -1376,3 +1376,152 @@ fn timelapse_hud_uses_system_ui_font_and_avoids_corner_overlap() {
         );
     }
 }
+
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[test]
+fn timelapse_hud_renders_visible_text_pixels_with_ios_hvgl_pingfang() {
+    use misa_rin_creative::text_engine::TextEngine;
+
+    let find_hvgl = || -> Option<std::path::PathBuf> {
+        let volumes = std::path::Path::new("/Library/Developer/CoreSimulator/Volumes");
+        for entry in std::fs::read_dir(volumes).ok()?.flatten() {
+            let profiles = entry
+                .path()
+                .join("Library/Developer/CoreSimulator/Profiles/Runtimes");
+            let Ok(runtimes) = std::fs::read_dir(profiles) else {
+                continue;
+            };
+            for rt in runtimes.flatten() {
+                let candidate = rt.path().join(
+                    "Contents/Resources/RuntimeRoot/System/Library/PrivateFrameworks/FontServices.framework/CorePrivate/PingFangUI.ttc",
+                );
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+        None
+    };
+
+    let Some(pf_path) = find_hvgl() else {
+        return;
+    };
+
+    let mut engine = TextEngine::new_empty();
+    engine.add_font_files([pf_path]);
+    assert_eq!(engine.system_ui_font_family("zh-Hans"), "PingFang SC");
+
+    // 纯黑 720p 画布，分别用含 iOS hvgl PingFangUI.ttc 的引擎与无字体空引擎合成，
+    // 精确量化图层 HUD 与角落操作胶囊中真实绘制出的可见文字像素。
+    let out_w = 1280u32;
+    let out_h = 720u32;
+    let mut src_rgba = vec![0u8; (out_w * out_h * 4) as usize];
+    for px in src_rgba.chunks_exact_mut(4) {
+        px[3] = 255;
+    }
+
+    let mut hud = TimelapseHudFrameState::default();
+    hud.layers = vec![
+        TimelapseLayerSummary {
+            id: "l1".into(),
+            name: "线稿图层 01".into(),
+            visible: true,
+            opacity: 0.75,
+            blend_mode: "Multiply".into(),
+            clipping_mask: false,
+            is_active: true,
+            is_3d: false,
+            is_text: false,
+            change_kind: TimelapseLayerChangeKind::None,
+        },
+        TimelapseLayerSummary {
+            id: "l2".into(),
+            name: "上色背景层".into(),
+            visible: true,
+            opacity: 1.0,
+            blend_mode: "Normal".into(),
+            clipping_mask: false,
+            is_active: false,
+            is_3d: false,
+            is_text: false,
+            change_kind: TimelapseLayerChangeKind::None,
+        },
+    ];
+    hud.recent_actions = vec![(
+        TimelapseActionEvent {
+            category: TimelapseActionCategory::Tool,
+            title: "圆珠笔".into(),
+            detail: "18 px".into(),
+            color_argb: Some(0xFF40_80FF),
+            merge_key: "tool:pen".into(),
+        },
+        0,
+    )];
+
+    let cfg = TimelapseRenderConfig {
+        export_resolution: TimelapseResolution::P720,
+        aspect_ratio: TimelapseAspectRatio::Landscape16x9,
+        layer_hud_position: TimelapseLayerHudPosition::Right,
+        layer_hud_layout: TimelapseLayerHudLayout::Overlay,
+        layer_hud_scope: TimelapseLayerHudScope::Focused,
+        layer_hud_opacity: 0.9,
+        action_hud_position: TimelapseActionHudPosition::BottomLeft,
+        locale: "zh-Hans".to_string(),
+    };
+
+    let mut cache = HudTextCache::default();
+    let out = compose_timelapse_output_frame(
+        &src_rgba,
+        out_w,
+        out_h,
+        out_w,
+        out_h,
+        &cfg,
+        &hud,
+        &mut engine,
+        &mut cache,
+    );
+
+    let mut empty_engine = TextEngine::new_empty();
+    let mut empty_cache = HudTextCache::default();
+    let baseline = compose_timelapse_output_frame(
+        &src_rgba,
+        out_w,
+        out_h,
+        out_w,
+        out_h,
+        &cfg,
+        &hud,
+        &mut empty_engine,
+        &mut empty_cache,
+    );
+
+    // 统计与无字体基线相比新增的明亮文字像素（分别检查右半画面图层 HUD 与左下半画面操作胶囊）
+    let count_text_diff_in_rect = |x0: u32, y0: u32, x1: u32, y1: u32| -> usize {
+        let mut n = 0usize;
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let off = ((y * out_w + x) * 4) as usize;
+                let dr = out[off].saturating_sub(baseline[off]);
+                let dg = out[off + 1].saturating_sub(baseline[off + 1]);
+                let db = out[off + 2].saturating_sub(baseline[off + 2]);
+                if dr >= 80 && dg >= 80 && db >= 80 {
+                    n += 1;
+                }
+            }
+        }
+        n
+    };
+
+    let layer_text_px = count_text_diff_in_rect(out_w / 2, 0, out_w, out_h);
+    let action_text_px = count_text_diff_in_rect(0, out_h / 2, out_w / 2, out_h);
+
+    assert!(
+        layer_text_px > 400,
+        "expected substantial visible layer HUD text pixels with iOS hvgl PingFangUI.ttc, got {layer_text_px}"
+    );
+    assert!(
+        action_text_px > 200,
+        "expected substantial visible action pill text pixels with iOS hvgl PingFangUI.ttc, got {action_text_px}"
+    );
+}

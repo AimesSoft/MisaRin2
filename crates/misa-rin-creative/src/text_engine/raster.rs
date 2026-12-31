@@ -6,6 +6,7 @@ use super::layout_geometry::TextLayoutGeometry;
 use super::{CanvasTextData, RenderedTextBitmap, SYNTH_ITALIC_SHEAR, TextEngine, TextEngineError};
 
 impl TextEngine {
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub(super) fn rasterize_glyph(
         &mut self,
@@ -17,7 +18,61 @@ impl TextEngine {
         synth_italic: bool,
         render_bitmap: bool,
     ) -> Option<RasterizedGlyph> {
+        self.rasterize_glyph_for_char(
+            face_id,
+            None,
+            glyph_id,
+            font_size,
+            antialias,
+            synth_bold,
+            synth_italic,
+            render_bitmap,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn rasterize_glyph_for_char(
+        &mut self,
+        face_id: fontdb::ID,
+        ch: Option<char>,
+        glyph_id: u16,
+        font_size: f32,
+        antialias: bool,
+        synth_bold: bool,
+        synth_italic: bool,
+        render_bitmap: bool,
+    ) -> Option<RasterizedGlyph> {
         let cached = self.load_face_data(face_id)?;
+        if !cached.has_swash_outlines {
+            #[cfg(any(target_os = "macos", target_os = "ios"))]
+            {
+                return self.apple_ct.rasterize_glyph(
+                    &self.db,
+                    face_id,
+                    &cached.data,
+                    ch,
+                    glyph_id,
+                    font_size,
+                    antialias,
+                    synth_bold,
+                    synth_italic,
+                    render_bitmap,
+                );
+            }
+            #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+            {
+                let _ = (
+                    ch,
+                    glyph_id,
+                    font_size,
+                    antialias,
+                    synth_bold,
+                    synth_italic,
+                    render_bitmap,
+                );
+                return None;
+            }
+        }
         let font = FontRef::from_index(&cached.data, cached.index as usize)?;
         let mut advance = font
             .glyph_metrics(&[])
@@ -305,7 +360,7 @@ pub(super) struct RasterizedGlyph {
     pub(super) alpha: Vec<u8>,
 }
 
-fn synth_bold_radius(font_size: f32) -> f32 {
+pub(super) fn synth_bold_radius(font_size: f32) -> f32 {
     (font_size * 0.028).clamp(0.6, 3.0)
 }
 

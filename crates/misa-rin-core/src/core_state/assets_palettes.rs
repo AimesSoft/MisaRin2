@@ -225,11 +225,14 @@ pub(super) fn merge_system_fonts(
         by_key.entry(key).or_insert_with(|| trimmed.to_string());
     }
 
-    let mut loaded_extra = 0usize;
-    let extras = platform_fonts.into_iter().filter_map(|sf| {
+    let mut seen_paths = std::collections::HashSet::new();
+    let mut priority_paths: Vec<PathBuf> = Vec::new();
+    let mut regular_paths: Vec<PathBuf> = Vec::new();
+
+    for sf in platform_fonts {
         let trimmed = sf.family.trim();
         if is_hidden_system_font_family(trimmed) {
-            return None;
+            continue;
         }
         let key = trimmed.to_lowercase();
         by_key
@@ -242,17 +245,38 @@ pub(super) fn merge_system_fonts(
                 font_paths.insert(trimmed.to_string(), pb.clone());
                 font_paths.insert(key.clone(), pb.clone());
             }
-            if !fontdb_lower.contains(&key) && loaded_extra < 64 && pb.is_file() {
-                if let Ok(bytes) = std::fs::read(&pb) {
-                    fontdb_lower.insert(key);
-                    loaded_extra += 1;
-                    return Some(bytes);
+            if !fontdb_lower.contains(&key) && pb.is_file() {
+                fontdb_lower.insert(key.clone());
+                if seen_paths.insert(pb.clone()) {
+                    let is_priority = key.contains("pingfang")
+                        || key.contains("hiragino")
+                        || key.contains("heiti")
+                        || key.contains("yahei")
+                        || key.contains("noto sans")
+                        || key.contains("source han")
+                        || key.contains("segoe ui")
+                        || key.contains("helvetica")
+                        || key.contains("apple sd gothic");
+                    if is_priority {
+                        priority_paths.push(pb);
+                    } else if regular_paths.len() < 64 {
+                        regular_paths.push(pb);
+                    }
                 }
             }
         }
-        None
-    });
-    text_engine.add_font_batch(extras);
+    }
+
+    priority_paths.extend(regular_paths);
+    #[cfg(not(target_family = "wasm"))]
+    text_engine.add_font_files(priority_paths);
+    #[cfg(target_family = "wasm")]
+    {
+        let extras = priority_paths
+            .into_iter()
+            .filter_map(|pb| std::fs::read(&pb).ok());
+        text_engine.add_font_batch(extras);
+    }
 
     (by_key.into_values().collect(), font_paths)
 }

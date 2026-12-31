@@ -634,3 +634,204 @@ fn test_synthetic_italic_bold_empty_engine_and_wrap_edge_cases() {
     assert_eq!(parsed.rotation_deg, 0.0);
     assert_eq!(parsed.box_height, None);
 }
+
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+fn find_ios_simulator_hvgl_pingfang() -> Option<std::path::PathBuf> {
+    let volumes = std::path::Path::new("/Library/Developer/CoreSimulator/Volumes");
+    let entries = std::fs::read_dir(volumes).ok()?;
+    for entry in entries.flatten() {
+        let profiles = entry
+            .path()
+            .join("Library/Developer/CoreSimulator/Profiles/Runtimes");
+        let Ok(runtimes) = std::fs::read_dir(profiles) else {
+            continue;
+        };
+        for rt in runtimes.flatten() {
+            let candidate = rt.path().join(
+                "Contents/Resources/RuntimeRoot/System/Library/PrivateFrameworks/FontServices.framework/CorePrivate/PingFangUI.ttc",
+            );
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[test]
+fn apple_ct_matches_swash_orientation_and_baseline() {
+    let mut engine = TextEngine::new_with_system_fonts();
+    let (fid, _, _) = engine
+        .query_family_styled("Helvetica Neue", false, false)
+        .or_else(|| engine.query_family_styled("Helvetica", false, false))
+        .or_else(|| engine.query_family_styled("Arial", false, false))
+        .expect("expected a standard Latin font on Apple platform");
+    let cached = engine.load_face_data(fid).expect("load face data");
+    assert!(
+        cached.has_swash_outlines,
+        "standard Latin font should have swash outlines"
+    );
+
+    let font_size = 48.0;
+    for ch in ['A', 'p', 'b', 'g'] {
+        let (_, gid) = engine
+            .resolve_glyph_face_styled(ch, Some((fid, false, false)), false, false)
+            .map(|(id, g, _, _)| (id, g))
+            .expect("resolve glyph");
+        let swash_g = engine
+            .rasterize_glyph(fid, gid, font_size, true, false, false, true)
+            .expect("swash glyph");
+        let ct_g = engine
+            .apple_ct
+            .rasterize_glyph(
+                &engine.db,
+                fid,
+                &cached.data,
+                Some(ch),
+                gid,
+                font_size,
+                true,
+                false,
+                false,
+                true,
+            )
+            .expect("CoreText glyph");
+
+        assert!(ct_g.width > 0 && ct_g.height > 0);
+        let swash_nz = swash_g.alpha.iter().filter(|&&a| a > 0).count();
+        let ct_nz = ct_g.alpha.iter().filter(|&&a| a > 0).count();
+        assert!(ct_nz > swash_nz / 3 && ct_nz < swash_nz * 3);
+        assert!(
+            (ct_g.advance - swash_g.advance).abs() <= 2.5,
+            "advance mismatch for '{ch}': ct={} swash={}",
+            ct_g.advance,
+            swash_g.advance
+        );
+
+        // 检查墨水在相对基线坐标系中的垂直重心，确保无上下翻转或基线错位
+        let centroid_y_above_baseline = |g: &super::raster::RasterizedGlyph| -> f64 {
+            let mut sum_y = 0.0f64;
+            let mut sum_a = 0.0f64;
+            for row in 0..g.height as usize {
+                let y_above = (g.top as f64) - (row as f64 + 0.5);
+                for col in 0..g.width as usize {
+                    let a = g.alpha[row * g.width as usize + col] as f64;
+                    sum_y += y_above * a;
+                    sum_a += a;
+                }
+            }
+            sum_y / sum_a.max(1.0)
+        };
+        let swash_cy = centroid_y_above_baseline(&swash_g);
+        let ct_cy = centroid_y_above_baseline(&ct_g);
+        assert!(
+            (ct_cy - swash_cy).abs() <= 3.0,
+            "vertical centroid mismatch for '{ch}': ct={ct_cy:.2} swash={swash_cy:.2}"
+        );
+    }
+
+    // 验证合成斜体倾斜方向：顶部重心 X > 底部重心 X（与 swash 一致）
+    let (_, gid_i) = engine
+        .resolve_glyph_face_styled('I', Some((fid, false, false)), false, false)
+        .map(|(id, g, _, _)| (id, g))
+        .expect("resolve 'I'");
+    let ct_italic = engine
+        .apple_ct
+        .rasterize_glyph(
+            &engine.db,
+            fid,
+            &cached.data,
+            Some('I'),
+            gid_i,
+            64.0,
+            true,
+            false,
+            true,
+            true,
+        )
+        .expect("CoreText italic 'I'");
+    let top_rows = (ct_italic.height as usize / 3).max(1);
+    let bot_start = (ct_italic.height as usize * 2 / 3).min(ct_italic.height as usize - 1);
+    let mean_x = |rows: std::ops::Range<usize>| -> f64 {
+        let mut sx = 0.0;
+        let mut sa = 0.0;
+        for r in rows {
+            for c in 0..ct_italic.width as usize {
+                let a = ct_italic.alpha[r * ct_italic.width as usize + c] as f64;
+                sx += (c as f64) * a;
+                sa += a;
+            }
+        }
+        sx / sa.max(1.0)
+    };
+    assert!(
+        mean_x(0..top_rows) > mean_x(bot_start..ct_italic.height as usize) + 1.5,
+        "CoreText italic should slant top to the right"
+    );
+}
+
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[test]
+fn apple_hvgl_pingfang_ui_renders_visible_cjk_and_latin() {
+    let Some(pf_path) = find_ios_simulator_hvgl_pingfang() else {
+        return;
+    };
+
+    let mut engine = TextEngine::new_empty();
+    engine.add_font_files([pf_path]);
+    assert_eq!(engine.system_ui_font_family("zh-Hans"), "PingFang SC");
+
+    let (pf_id, _, _) = engine
+        .query_family_styled("PingFang SC", false, false)
+        .expect("PingFang SC should exist in PingFangUI.ttc");
+    let face = engine.load_face_data(pf_id).expect("load PingFangUI face");
+    assert!(
+        !face.has_swash_outlines,
+        "iOS 18+/26+ PingFangUI.ttc uses hvgl and should lack swash outlines"
+    );
+
+    let regular_data = CanvasTextData {
+        text: "图层 · 3 正片叠底 65% Brush".to_string(),
+        font_family: "PingFang SC".to_string(),
+        font_size: 24.0,
+        color: [255, 255, 255, 255],
+        antialias: true,
+        ..Default::default()
+    };
+    let regular_bmp = engine
+        .rasterize(&regular_data)
+        .expect("hvgl PingFang SC regular rasterize");
+    let regular_nz = count_nonzero_alpha(&regular_bmp);
+    assert!(
+        regular_nz > 800,
+        "expected visible CJK + Latin ink pixels from hvgl PingFangUI.ttc, got {regular_nz}"
+    );
+
+    let mut bold_data = regular_data.clone();
+    bold_data.bold = true;
+    let bold_bmp = engine
+        .rasterize(&bold_data)
+        .expect("hvgl PingFang SC bold rasterize");
+    assert!(
+        sum_alpha(&bold_bmp) > sum_alpha(&regular_bmp),
+        "bold hvgl PingFang SC should have heavier ink than regular"
+    );
+
+    // 验证逐个常用简体字与 ASCII 字符均有可见墨水（防止局部缺字或隐形）
+    for sample in ["图", "层", "滤", "笔", "A", "9", "%"] {
+        let one = CanvasTextData {
+            text: sample.to_string(),
+            font_family: "PingFang SC".to_string(),
+            font_size: 20.0,
+            color: [255, 255, 255, 255],
+            antialias: true,
+            ..Default::default()
+        };
+        let bmp = engine.rasterize(&one).expect("single glyph rasterize");
+        assert!(
+            count_nonzero_alpha(&bmp) > 15,
+            "character '{sample}' rendered invisible with hvgl PingFangUI.ttc"
+        );
+    }
+}

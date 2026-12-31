@@ -9,6 +9,8 @@
 //! - 完整交互布局几何 (`TextLayoutGeometry`)：命中测试、光标线段、跨行/跨列选区、IME 预编辑下划线、
 //!   8+1 变换控点与 UTF-8/UTF-16/词边界导航辅助函数。
 
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+mod apple_ct;
 mod font_db;
 mod font_resolve;
 mod layout;
@@ -210,6 +212,8 @@ pub struct TextEngine {
     preferred_latin_ids: Vec<fontdb::ID>,
     all_face_ids: Vec<fontdb::ID>,
     scale_ctx: ScaleContext,
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    apple_ct: apple_ct::AppleCtCache,
 }
 
 impl Default for TextEngine {

@@ -766,7 +766,7 @@ pub struct StudioDraft {
     #[initial(17.13)]
     pub pref_height_draft: f64,
     pub pref_height_active: bool,
-    #[initial(32.56)]
+    #[initial(254.0)]
     pub pref_history_draft: f64,
     pub pref_history_active: bool,
     #[initial(20.73)]

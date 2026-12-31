@@ -1376,10 +1376,14 @@ impl CoreState {
                     canvas_filter_mode_code: self.appearance_tuning.canvas_filter_mode.as_code(),
                     runtime_palette_json: self.effective_runtime_palette_json(),
                     history_limit: self.prefs.history_limit as i64,
-                    history_limit_track_pos: (((self.prefs.history_limit as f64 - 5.0)
-                        / (200.0 - 5.0))
-                        .clamp(0.0, 1.0)
-                        * 254.0),
+                    history_limit_track_pos: if self.prefs.history_limit
+                        == misa_rin_formats::preferences::HISTORY_LIMIT_AUTO
+                    {
+                        254.0
+                    } else {
+                        ((self.prefs.history_limit as f64 - 5.0) / (200.0 - 5.0)).clamp(0.0, 1.0)
+                            * 254.0
+                    },
                     autosave_cleanup_threshold_mb: self.prefs.auto_save_cleanup_threshold_mb as i64,
                     autosave_threshold_track_pos: (((self.prefs.auto_save_cleanup_threshold_mb
                         as f64

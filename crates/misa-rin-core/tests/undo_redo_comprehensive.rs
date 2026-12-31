@@ -1308,3 +1308,122 @@ fn test_set_history_limit_trims_immediately_and_low_level_history_invariants() {
     let _ = lid;
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_auto_history_budget_dual_gate_shared_arc_and_multi_doc_eviction() {
+    let _guard = UNDO_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = temp_dir("auto_history_budget");
+    let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+
+    // Default preference is Auto (0) with track position at max (254.0).
+    assert_eq!(engine.state().preferences.history_limit, 0);
+    assert!((engine.state().preferences.history_limit_track_pos - 254.0).abs() < 1e-6);
+
+    // Light edits in Auto mode exceed the legacy 30-step cap and can reach up to 200 steps.
+    engine
+        .new_canvas_with_options("自动撤回上限".into(), 64, 64, 0xFFFF_FFFFu32 as i64)
+        .unwrap();
+    let layer_id = engine.state().selected_layer_id.clone();
+    for i in 1..=45 {
+        engine
+            .rename_layer(layer_id.clone(), format!("步 {i}"))
+            .unwrap();
+    }
+    assert_eq!(
+        engine.state().undo_count,
+        45,
+        "自动模式下轻量操作应突破旧 30 步上限"
+    );
+
+    // Switching to manual 10 trims immediately; switching back to Auto (0) persists cleanly.
+    engine.set_history_limit(10).unwrap();
+    assert_eq!(engine.state().preferences.history_limit, 10);
+    assert_eq!(engine.state().undo_count, 10);
+    engine.set_history_limit(0).unwrap();
+    assert_eq!(engine.state().preferences.history_limit, 0);
+
+    // Direct dual-gate budget test on LiveDocument:
+    // 256×256 ARGB layer = 256 KiB per unique full snapshot.
+    let mut doc = LiveDocument::new("预算测试", 256, 256, 0xFFFF_FFFF);
+    let layer_bytes = 256 * 256 * 4;
+    // Push 12 unique full-layer modifications (~3 MiB extra RAM).
+    for i in 0..12u32 {
+        doc.push_undo(0);
+        let px = doc.selected_layer_mut().unwrap().pixels_mut();
+        px.fill(0xFF00_0000 | (i + 1));
+    }
+    assert_eq!(doc.undo_stack.len(), 12);
+    let extra_before = doc.history_extra_memory_bytes();
+    assert!(
+        extra_before >= 11 * layer_bytes,
+        "每步独立全量像素应被真实计入历史内存 (got {extra_before})"
+    );
+
+    // Apply a tight byte budget (~1.1 MiB, min_steps = 5): should trim to keep <= budget
+    // (roughly 4–5 steps, never below min_steps = 5).
+    let tight = misa_rin_core::document::history_budget::AutoHistoryBudget {
+        max_steps: 200,
+        min_steps: 5,
+        max_bytes: layer_bytes * 4 + 64 * 1024,
+    };
+    doc.trim_undo_stack_with_budget(tight);
+    assert_eq!(
+        doc.undo_stack.len(),
+        5,
+        "超出字节预算时应淘汰最老重快照，同时守住 min_steps 保底"
+    );
+
+    // Shared-Arc deduplication: pushing Full snapshots without modifying layer pixels must NOT
+    // double-charge layer pixel memory.
+    let mut shared_doc = LiveDocument::new("共享Arc测试", 256, 256, 0xFFFF_FFFF);
+    for _ in 0..20 {
+        shared_doc.push_undo(0);
+    }
+    let shared_extra = shared_doc.history_extra_memory_bytes();
+    assert!(
+        shared_extra < layer_bytes / 2,
+        "未改像素的 Full 快照共享 Arc，不应重复计费 (got {shared_extra}, layer_bytes {layer_bytes})"
+    );
+
+    // Multi-document global budget prioritizes active doc and trims background docs first.
+    {
+        let core = engine.shared_core();
+        let mut g = core.lock().unwrap();
+        let mut bg = LiveDocument::new("后台文档", 256, 256, 0xFFFF_FFFF);
+        for i in 0..15u32 {
+            bg.push_undo(0);
+            bg.selected_layer_mut()
+                .unwrap()
+                .pixels_mut()
+                .fill(0xFF10_0000 | i);
+        }
+        let mut fg = LiveDocument::new("前台文档", 256, 256, 0xFFFF_FFFF);
+        for i in 0..10u32 {
+            fg.push_undo(0);
+            fg.selected_layer_mut()
+                .unwrap()
+                .pixels_mut()
+                .fill(0xFF20_0000 | i);
+        }
+        g.documents = vec![bg, fg];
+        g.active_doc_index = 1;
+        // Budget enough for ~14 layers total (< 25 layers currently held).
+        g.enforce_auto_history_global_budget_with_bytes(layer_bytes * 14);
+        let bg_len = g.documents[0].undo_stack.len();
+        let fg_len = g.documents[1].undo_stack.len();
+        assert!(
+            bg_len < 15,
+            "总预算吃紧时后台文档历史应优先被裁剪 (bg_len={bg_len})"
+        );
+        assert!(
+            bg_len >= 5,
+            "后台文档仍应保留保底步数 (bg_len={bg_len})"
+        );
+        assert!(
+            fg_len >= bg_len,
+            "前台活跃文档应优先保留更多历史 (fg_len={fg_len}, bg_len={bg_len})"
+        );
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}

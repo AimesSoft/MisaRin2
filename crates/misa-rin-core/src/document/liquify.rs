@@ -78,7 +78,12 @@ impl Field {
         // Revisions increase monotonically, even on a new branch after undo.
         self.history.retain(|(rev, _)| *rev <= before);
         self.history.push_back((after, patch));
-        while self.history.len() > limit.clamp(5, 200) {
+        let max_len = if limit == misa_rin_formats::preferences::HISTORY_LIMIT_AUTO as usize {
+            super::history_budget::AUTO_HISTORY_MAX_STEPS
+        } else {
+            limit.clamp(5, 200)
+        };
+        while self.history.len() > max_len {
             self.history.pop_front();
         }
     }

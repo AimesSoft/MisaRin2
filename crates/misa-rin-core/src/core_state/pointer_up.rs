@@ -762,6 +762,7 @@ impl CoreState {
                     session.tile_undo_active,
                     history_limit,
                 );
+                self.enforce_auto_history_global_budget();
                 self.schedule_thumbnail_refresh();
                 true
             }

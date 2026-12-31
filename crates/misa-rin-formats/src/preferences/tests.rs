@@ -436,4 +436,39 @@ mod appearance_tuning_tests {
         assert_eq!(decoded.scatter_lightness_jitter, 28);
         assert_eq!(decoded.scatter_aspect_ratio, 45);
     }
+
+    #[test]
+    fn default_history_limit_is_auto_and_legacy_30_migrates() {
+        assert_eq!(DEFAULT_HISTORY_LIMIT, HISTORY_LIMIT_AUTO);
+        assert_eq!(AppPreferences::default().history_limit, HISTORY_LIMIT_AUTO);
+
+        // v59 roundtrips auto (0) and explicit manual values including 30.
+        let auto_bytes = AppPreferences::default().encode();
+        assert_eq!(auto_bytes[0], PREFERENCES_VERSION);
+        assert_eq!(auto_bytes.len(), PREFERENCES_V59_BYTE_LEN);
+        assert_eq!(
+            AppPreferences::decode(&auto_bytes).history_limit,
+            HISTORY_LIMIT_AUTO
+        );
+
+        let mut manual_30 = AppPreferences::default();
+        manual_30.history_limit = 30;
+        let manual_30_bytes = manual_30.encode();
+        assert_eq!(AppPreferences::decode(&manual_30_bytes).history_limit, 30);
+
+        // v58 (and older) storing the legacy default 30 auto-migrates to HISTORY_LIMIT_AUTO.
+        let mut legacy_v58_default = manual_30_bytes.clone();
+        legacy_v58_default[0] = 58;
+        assert_eq!(
+            AppPreferences::decode(&legacy_v58_default).history_limit,
+            HISTORY_LIMIT_AUTO
+        );
+
+        // v58 storing a user-customized value (e.g., 75) stays untouched.
+        let mut manual_75 = AppPreferences::default();
+        manual_75.history_limit = 75;
+        let mut legacy_v58_custom = manual_75.encode();
+        legacy_v58_custom[0] = 58;
+        assert_eq!(AppPreferences::decode(&legacy_v58_custom).history_limit, 75);
+    }
 }

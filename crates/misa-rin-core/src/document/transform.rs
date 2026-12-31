@@ -627,6 +627,24 @@ impl MoveWindow {
     }
 }
 
+impl TransformSource {
+    pub(super) fn record_seen(&self, seen: &mut std::collections::HashSet<usize>) {
+        if let Some(frame) = &self.frame {
+            seen.insert(Arc::as_ptr(&frame.raster.pixels) as usize);
+        }
+    }
+
+    pub(super) fn account_memory(&self, seen: &mut std::collections::HashSet<usize>) -> usize {
+        if let Some(frame) = &self.frame {
+            let ptr = Arc::as_ptr(&frame.raster.pixels) as usize;
+            if seen.insert(ptr) {
+                return frame.raster.pixels.len() * std::mem::size_of::<u32>();
+            }
+        }
+        0
+    }
+}
+
 impl LiveLayer {
     /// A legacy bitmap can leave the page through the move tool or a
     /// canvas size change before its first free transform. Keep the same

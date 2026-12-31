@@ -3,6 +3,7 @@
 //! A legacy slice read can expand a layer, but a cold layer and snapshots
 //! share the tiles and do not retain each other's expanded copy.
 use super::*;
+use std::collections::HashSet;
 use std::ops::{Deref, DerefMut};
 use std::sync::OnceLock;
 
@@ -75,6 +76,17 @@ impl Tiles {
         self.data[(y / SIDE) * self.cols + x / SIDE]
             .as_ref()
             .map_or(0, |tile| tile[(y % SIDE) * SIDE + x % SIDE])
+    }
+
+    pub(super) fn memory_bytes(&self) -> usize {
+        let dir_bytes = self.data.len() * std::mem::size_of::<Option<Box<[u32]>>>();
+        let tile_bytes: usize = self
+            .data
+            .iter()
+            .filter_map(|t| t.as_ref())
+            .map(|t| t.len() * std::mem::size_of::<u32>())
+            .sum();
+        dir_bytes + tile_bytes
     }
 
     pub(super) fn row(&self, y: usize, dst: &mut [u32]) {
@@ -166,6 +178,51 @@ impl DerefMut for LayerPixels {
     }
 }
 impl LayerPixels {
+    /// Register currently held pixel buffer pointers as already live (so history accounting
+    /// does not charge shared `Arc` buffers retained by the active document).
+    pub(super) fn record_seen(&self, seen: &mut HashSet<usize>) {
+        match &self.0 {
+            Storage::Flat { pixels, .. } => {
+                seen.insert(Arc::as_ptr(pixels) as usize);
+            }
+            Storage::Sparse { tiles, flat } => {
+                seen.insert(Arc::as_ptr(tiles) as usize);
+                if let Some(expanded) = flat.get() {
+                    seen.insert(Arc::as_ptr(expanded) as usize);
+                }
+            }
+        }
+    }
+
+    /// Estimate additional RAM owned by this `LayerPixels` without expanding sparse tiles,
+    /// deduplicating shared `Arc` buffers against `seen`.
+    pub(super) fn account_memory(&self, seen: &mut HashSet<usize>) -> usize {
+        match &self.0 {
+            Storage::Flat { pixels, .. } => {
+                let ptr = Arc::as_ptr(pixels) as usize;
+                if seen.insert(ptr) {
+                    pixels.len() * std::mem::size_of::<u32>()
+                } else {
+                    0
+                }
+            }
+            Storage::Sparse { tiles, flat } => {
+                let mut total = 0usize;
+                let tiles_ptr = Arc::as_ptr(tiles) as usize;
+                if seen.insert(tiles_ptr) {
+                    total += tiles.memory_bytes();
+                }
+                if let Some(expanded) = flat.get() {
+                    let flat_ptr = Arc::as_ptr(expanded) as usize;
+                    if seen.insert(flat_ptr) {
+                        total += expanded.len() * std::mem::size_of::<u32>();
+                    }
+                }
+                total
+            }
+        }
+    }
+
     /// A shared tile directory alone never needs a speculative full-size copy.
     pub(super) fn existing_flat(&self) -> Option<&Arc<Vec<u32>>> {
         match &self.0 {

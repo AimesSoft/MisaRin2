@@ -1,5 +1,10 @@
 //! Undo/Redo history data model, tile/metadata deltas, and snapshot restoration.
 
+use std::collections::HashSet;
+
+use misa_rin_formats::preferences::HISTORY_LIMIT_AUTO;
+
+use super::history_budget::{AutoHistoryBudget, auto_history_budget_for_canvas};
 use super::*;
 
 /// Tile edge length (in pixels) for incremental pixel-stroke undo deltas (64×64 = 16 KB/tile).
@@ -165,8 +170,235 @@ impl LiveDocument {
         self.dirty = false;
     }
 
+    /// Record pixel / mask `Arc` pointers currently owned by the active document so history
+    /// memory accounting only charges allocations retained exclusively by undo/redo entries.
+    fn record_live_history_ptrs(&self, seen: &mut HashSet<usize>) {
+        for layer in &self.layers {
+            layer.pixels.record_seen(seen);
+            if let Some(ov) = &layer.overflow {
+                seen.insert(Arc::as_ptr(&ov.pixels) as usize);
+            }
+            if let Some(ts) = &layer.transform_source {
+                ts.record_seen(seen);
+            }
+            if let Some(s3d) = &layer.scene_3d {
+                seen.insert(Arc::as_ptr(&s3d.composited_paint) as usize);
+                for sub in &s3d.paint_layers {
+                    seen.insert(Arc::as_ptr(&sub.pixels) as usize);
+                }
+            }
+        }
+        if let Some(mask) = &self.selection_mask {
+            seen.insert(Arc::as_ptr(mask) as usize);
+        }
+    }
+
+    /// Estimate additional RAM retained by a single `HistoryEntry`, deduplicating shared `Arc`
+    /// buffers against `seen`.
+    fn account_history_entry_bytes(entry: &HistoryEntry, seen: &mut HashSet<usize>) -> usize {
+        const META_ENTRY_OVERHEAD: usize = 1024;
+        match entry {
+            HistoryEntry::Full(snap) => {
+                let mut total = META_ENTRY_OVERHEAD;
+                for layer in &snap.layers {
+                    total += layer.pixels.account_memory(seen);
+                    if let Some(ov) = &layer.overflow {
+                        let ptr = Arc::as_ptr(&ov.pixels) as usize;
+                        if seen.insert(ptr) {
+                            total += ov.pixels.len() * std::mem::size_of::<u32>();
+                        }
+                    }
+                    if let Some(ts) = &layer.transform_source {
+                        total += ts.account_memory(seen);
+                    }
+                    if let Some(s3d) = &layer.scene_3d {
+                        let comp_ptr = Arc::as_ptr(&s3d.composited_paint) as usize;
+                        if seen.insert(comp_ptr) {
+                            total += s3d.composited_paint.len() * std::mem::size_of::<u32>();
+                        }
+                        for sub in &s3d.paint_layers {
+                            let sub_ptr = Arc::as_ptr(&sub.pixels) as usize;
+                            if seen.insert(sub_ptr) {
+                                total += sub.pixels.len() * std::mem::size_of::<u32>();
+                            }
+                        }
+                    }
+                }
+                if let Some(mask) = &snap.selection_mask {
+                    let ptr = Arc::as_ptr(mask) as usize;
+                    if seen.insert(ptr) {
+                        total += mask.len();
+                    }
+                }
+                total
+            }
+            HistoryEntry::PixelTiles(delta) => {
+                let mut total = META_ENTRY_OVERHEAD;
+                for tile in &delta.tiles {
+                    total += tile.pixels.len() * std::mem::size_of::<u32>();
+                }
+                if let Some(ov) = &delta.overflow {
+                    let ptr = Arc::as_ptr(&ov.pixels) as usize;
+                    if seen.insert(ptr) {
+                        total += ov.pixels.len() * std::mem::size_of::<u32>();
+                    }
+                }
+                if let Some(ts) = &delta.transform_source {
+                    total += ts.account_memory(seen);
+                }
+                total
+            }
+            HistoryEntry::Selection(delta) => {
+                let mut total = META_ENTRY_OVERHEAD;
+                if let Some(mask) = &delta.selection_mask {
+                    let ptr = Arc::as_ptr(mask) as usize;
+                    if seen.insert(ptr) {
+                        total += mask.len();
+                    }
+                }
+                total
+            }
+            HistoryEntry::Scene3dPaintTiles(delta) => {
+                let tile_bytes: usize = delta
+                    .tiles
+                    .iter()
+                    .map(|t| t.pixels.len() * std::mem::size_of::<u32>())
+                    .sum();
+                META_ENTRY_OVERHEAD + tile_bytes
+            }
+            HistoryEntry::LayerMeta(_)
+            | HistoryEntry::Perspective(_)
+            | HistoryEntry::Scene3dMeta(_) => META_ENTRY_OVERHEAD,
+        }
+    }
+
+    /// Estimate total extra RAM currently retained by this document's undo + redo stacks.
+    pub fn history_extra_memory_bytes(&self) -> usize {
+        let mut seen = HashSet::new();
+        self.record_live_history_ptrs(&mut seen);
+        let undo_bytes: usize = self
+            .undo_stack
+            .iter()
+            .rev()
+            .map(|e| Self::account_history_entry_bytes(e, &mut seen))
+            .sum();
+        let redo_bytes: usize = self
+            .redo_stack
+            .iter()
+            .rev()
+            .map(|e| Self::account_history_entry_bytes(e, &mut seen))
+            .sum();
+        undo_bytes.saturating_add(redo_bytes)
+    }
+
+    /// Trim `undo_stack` using the dual-gate automatic budget (step ceiling + byte ceiling,
+    /// keeping at least `budget.min_steps` recent entries).
+    pub fn trim_undo_stack_with_budget(&mut self, budget: AutoHistoryBudget) {
+        while self.undo_stack.len() > budget.max_steps {
+            self.undo_stack.pop_front();
+        }
+        if self.undo_stack.len() <= budget.min_steps {
+            return;
+        }
+        let mut seen = HashSet::new();
+        self.record_live_history_ptrs(&mut seen);
+        let mut used_bytes = 0usize;
+        let mut keep = 0usize;
+        for entry in self.undo_stack.iter().rev() {
+            let entry_bytes = Self::account_history_entry_bytes(entry, &mut seen);
+            if keep >= budget.min_steps && used_bytes.saturating_add(entry_bytes) > budget.max_bytes
+            {
+                break;
+            }
+            used_bytes = used_bytes.saturating_add(entry_bytes);
+            keep += 1;
+        }
+        let excess = self.undo_stack.len().saturating_sub(keep);
+        for _ in 0..excess {
+            self.undo_stack.pop_front();
+        }
+    }
+
+    /// Trim `redo_stack` using the dual-gate automatic budget.
+    fn trim_redo_stack_with_budget(&mut self, budget: AutoHistoryBudget) {
+        if self.redo_stack.len() > budget.max_steps {
+            let excess = self.redo_stack.len() - budget.max_steps;
+            self.redo_stack.drain(0..excess);
+        }
+        if self.redo_stack.len() <= budget.min_steps {
+            return;
+        }
+        let mut seen = HashSet::new();
+        self.record_live_history_ptrs(&mut seen);
+        let mut used_bytes = 0usize;
+        let mut keep = 0usize;
+        for entry in self.redo_stack.iter().rev() {
+            let entry_bytes = Self::account_history_entry_bytes(entry, &mut seen);
+            if keep >= budget.min_steps && used_bytes.saturating_add(entry_bytes) > budget.max_bytes
+            {
+                break;
+            }
+            used_bytes = used_bytes.saturating_add(entry_bytes);
+            keep += 1;
+        }
+        let excess = self.redo_stack.len().saturating_sub(keep);
+        if excess > 0 {
+            self.redo_stack.drain(0..excess);
+        }
+    }
+
+    /// Trim both `undo_stack` and `redo_stack` together against a single byte budget,
+    /// prioritizing `undo_stack` first and then allocating remaining headroom to `redo_stack`.
+    pub fn trim_history_with_budget(&mut self, budget: AutoHistoryBudget) {
+        while self.undo_stack.len() > budget.max_steps {
+            self.undo_stack.pop_front();
+        }
+        if self.redo_stack.len() > budget.max_steps {
+            let excess = self.redo_stack.len() - budget.max_steps;
+            self.redo_stack.drain(0..excess);
+        }
+        let mut seen = HashSet::new();
+        self.record_live_history_ptrs(&mut seen);
+        let mut used_bytes = 0usize;
+        let mut keep_undo = 0usize;
+        for entry in self.undo_stack.iter().rev() {
+            let entry_bytes = Self::account_history_entry_bytes(entry, &mut seen);
+            if keep_undo >= budget.min_steps
+                && used_bytes.saturating_add(entry_bytes) > budget.max_bytes
+            {
+                break;
+            }
+            used_bytes = used_bytes.saturating_add(entry_bytes);
+            keep_undo += 1;
+        }
+        let undo_excess = self.undo_stack.len().saturating_sub(keep_undo);
+        for _ in 0..undo_excess {
+            self.undo_stack.pop_front();
+        }
+
+        let mut keep_redo = 0usize;
+        for entry in self.redo_stack.iter().rev() {
+            let entry_bytes = Self::account_history_entry_bytes(entry, &mut seen);
+            if used_bytes.saturating_add(entry_bytes) > budget.max_bytes {
+                break;
+            }
+            used_bytes = used_bytes.saturating_add(entry_bytes);
+            keep_redo += 1;
+        }
+        let redo_excess = self.redo_stack.len().saturating_sub(keep_redo);
+        if redo_excess > 0 {
+            self.redo_stack.drain(0..redo_excess);
+        }
+    }
+
     /// Immediately trim existing undo/redo stacks to match a new `history_limit`.
+    /// When `history_limit == 0` (`HISTORY_LIMIT_AUTO`), applies the dynamic RAM + canvas budget.
     pub fn trim_history(&mut self, history_limit: usize) {
+        if history_limit == HISTORY_LIMIT_AUTO as usize {
+            let budget = auto_history_budget_for_canvas(self.width, self.height);
+            self.trim_history_with_budget(budget);
+            return;
+        }
         let limit = history_limit.clamp(5, 200);
         while self.undo_stack.len() > limit {
             self.undo_stack.pop_front();
@@ -178,13 +410,18 @@ impl LiveDocument {
     }
 
     pub(super) fn push_history_entry(&mut self, entry: HistoryEntry, history_limit: usize) {
-        let limit = history_limit.clamp(5, 200);
         self.history_revision = self.alloc_history_revision();
         self.undo_stack.push_back(entry);
-        while self.undo_stack.len() > limit {
-            self.undo_stack.pop_front();
-        }
         self.redo_stack.clear();
+        if history_limit == HISTORY_LIMIT_AUTO as usize {
+            let budget = auto_history_budget_for_canvas(self.width, self.height);
+            self.trim_undo_stack_with_budget(budget);
+        } else {
+            let limit = history_limit.clamp(5, 200);
+            while self.undo_stack.len() > limit {
+                self.undo_stack.pop_front();
+            }
+        }
         self.sync_dirty_from_revision();
     }
 
@@ -878,7 +1115,6 @@ impl LiveDocument {
         let Some(prev) = self.undo_stack.pop_back() else {
             return false;
         };
-        let limit = history_limit.clamp(5, 200);
         let redo_entry = match prev {
             HistoryEntry::Full(snap) => {
                 let mut current = self.capture_snapshot();
@@ -932,9 +1168,15 @@ impl LiveDocument {
             }
         };
         self.redo_stack.push(redo_entry);
-        if self.redo_stack.len() > limit {
-            let excess = self.redo_stack.len() - limit;
-            self.redo_stack.drain(0..excess);
+        if history_limit == HISTORY_LIMIT_AUTO as usize {
+            let budget = auto_history_budget_for_canvas(self.width, self.height);
+            self.trim_redo_stack_with_budget(budget);
+        } else {
+            let limit = history_limit.clamp(5, 200);
+            if self.redo_stack.len() > limit {
+                let excess = self.redo_stack.len() - limit;
+                self.redo_stack.drain(0..excess);
+            }
         }
         true
     }
@@ -950,7 +1192,6 @@ impl LiveDocument {
         let Some(next) = self.redo_stack.pop() else {
             return false;
         };
-        let limit = history_limit.clamp(5, 200);
         let undo_entry = match next {
             HistoryEntry::Full(snap) => {
                 let mut current = self.capture_snapshot();
@@ -1001,8 +1242,14 @@ impl LiveDocument {
             }
         };
         self.undo_stack.push_back(undo_entry);
-        while self.undo_stack.len() > limit {
-            self.undo_stack.pop_front();
+        if history_limit == HISTORY_LIMIT_AUTO as usize {
+            let budget = auto_history_budget_for_canvas(self.width, self.height);
+            self.trim_undo_stack_with_budget(budget);
+        } else {
+            let limit = history_limit.clamp(5, 200);
+            while self.undo_stack.len() > limit {
+                self.undo_stack.pop_front();
+            }
         }
         true
     }

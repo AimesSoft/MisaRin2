@@ -431,7 +431,7 @@ const SETTING_CATALOG: &[SettingCatalogEntry] = &[
             "取り消し上限",
             "실행 취소 한도",
         ],
-        keywords: "历史与自动保存 歷史與自動儲存 撤销 還原 撤回 重做 历史记录 步数 内存 undo redo history limit steps memory",
+        keywords: "历史与自动保存 歷史與自動儲存 撤销 還原 撤回 重做 历史记录 步数 内存 自动 自動 undo redo history limit steps memory auto",
     },
     SettingCatalogEntry {
         id: "storage.autosave_threshold",

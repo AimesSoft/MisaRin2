@@ -111,6 +111,7 @@ mod filters;
 #[cfg(not(target_family = "wasm"))]
 mod gpu_pixels;
 mod history;
+pub mod history_budget;
 mod layer_ops;
 mod layer_tree;
 mod painting_effects;

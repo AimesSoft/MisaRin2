@@ -1,7 +1,7 @@
 use crate::brush_library::BrushShape;
 
 use super::app::{
-    clamp_autosave_threshold_mb, clamp_finite, clamp_history_limit, decode_new_canvas_dimension,
+    clamp_autosave_threshold_mb, clamp_finite, decode_history_limit, decode_new_canvas_dimension,
     round_bucket_pattern_size,
 };
 use super::*;
@@ -297,7 +297,8 @@ impl AppPreferences {
         if version >= 10 && bytes.len() >= 14 {
             prefs.bucket_sample_all_layers = bytes[1] != 0;
             prefs.bucket_contiguous = bytes[2] != 0;
-            prefs.history_limit = clamp_history_limit(u16::from_le_bytes([bytes[3], bytes[4]]));
+            prefs.history_limit =
+                decode_history_limit(version, u16::from_le_bytes([bytes[3], bytes[4]]));
             prefs.theme_mode = ThemeMode::from_u8(bytes[5]);
             prefs.pen_stroke_width =
                 decode_pen_stroke_width_v10(u16::from_le_bytes([bytes[6], bytes[7]]));
@@ -473,7 +474,8 @@ impl AppPreferences {
             prefs.bucket_contiguous = bytes[2] != 0;
         }
         if version >= 2 && bytes.len() >= 5 {
-            prefs.history_limit = clamp_history_limit(u16::from_le_bytes([bytes[3], bytes[4]]));
+            prefs.history_limit =
+                decode_history_limit(version, u16::from_le_bytes([bytes[3], bytes[4]]));
         }
         if version >= 3 && bytes.len() >= 6 {
             prefs.theme_mode = ThemeMode::from_u8(bytes[5]);

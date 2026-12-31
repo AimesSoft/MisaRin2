@@ -12,49 +12,97 @@ use misa_rin_protocol::misarin::{self, PreferenceItemId, TimelapseResolution};
 #[component]
 pub fn pref_ctrl_history_limit(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
     ui! {
-        Stack(width: 260, height: 28) {
-            if draft.pref_history_active {
-                Stack(variant: scrub_box_active, width: 260, height: 28) {}
-            } else {
-                Stack(variant: scrub_box, width: 260, height: 28) {}
-            }
-            Swipe(
-                id: pref_hist_limit,
-                label: tr! { "zh-Hans" => "撤销上限", "zh-Hant" => "還原上限", "en" => "Undo Limit", "ja" => "取り消し上限", "ko" => "실행 취소 한도" },
-                value: draft.pref_history_draft,
-                min: 0.0,
-                max: 254.0,
-                axis: horizontal,
-                track: true,
-                continuous: true,
-                active: draft.pref_history_active,
-            ) {
-                Stack(width: 260, height: 28) {
-                    Positioned(x: 2, y: 1, width: draft.pref_history_draft, height: 20) {
-                        Canvas {
-                            Shape(kind: rect, fill: accent, opacity: 0.14)
+        Flow(gap: 8) {
+            Stack(width: 260, height: 28) {
+                if draft.pref_history_active {
+                    Stack(variant: scrub_box_active, width: 260, height: 28) {}
+                } else {
+                    Stack(variant: scrub_box, width: 260, height: 28) {}
+                }
+                Swipe(
+                    id: pref_hist_limit,
+                    label: tr! { "zh-Hans" => "撤销上限", "zh-Hant" => "還原上限", "en" => "Undo Limit", "ja" => "取り消し上限", "ko" => "실행 취소 한도" },
+                    value: draft.pref_history_draft,
+                    min: 0.0,
+                    max: 254.0,
+                    axis: horizontal,
+                    track: true,
+                    continuous: true,
+                    active: draft.pref_history_active,
+                ) {
+                    Stack(width: 260, height: 28) {
+                        Positioned(x: 2, y: 1, width: draft.pref_history_draft, height: 20) {
+                            Canvas {
+                                Shape(kind: rect, fill: accent, opacity: 0.14)
+                            }
+                        }
+                        Column(gap: 0, width: 258, height: 26, align: center) {
+                            Row(gap: 6, padding_x: 8, padding_y: 0, width: 258, height: 18, align: center) {
+                                Spacer
+                                if app.preferences.history_limit == 0 {
+                                    Text(
+                                        content: tr! {
+                                            "zh-Hans" => "自动",
+                                            "zh-Hant" => "自動",
+                                            "en" => "Auto",
+                                            "ja" => "自動",
+                                            "ko" => "자동"
+                                        },
+                                        style: code,
+                                        lines: 1,
+                                    )
+                                } else {
+                                    Text(
+                                        content: tr! {
+                                            "zh-Hans" => "{v}",
+                                            "zh-Hant" => "{v}",
+                                            "en" => "{v}",
+                                            "ja" => "{v}",
+                                            "ko" => "{v}";
+                                            v: app.preferences.history_limit
+                                        },
+                                        style: code,
+                                        lines: 1,
+                                    )
+                                }
+                            }
+                            pref_scrub_track(pos: draft.pref_history_draft)
                         }
                     }
-                    Column(gap: 0, width: 258, height: 26, align: center) {
-                        Row(gap: 6, padding_x: 8, padding_y: 0, width: 258, height: 18, align: center) {
-                            Spacer
-                            Text(
-                                content: tr! {
-                                    "zh-Hans" => "{v}",
-                                    "zh-Hant" => "{v}",
-                                    "en" => "{v}",
-                                    "ja" => "{v}",
-                                    "ko" => "{v}";
-                                    v: app.preferences.history_limit
-                                },
-                                style: code,
-                                lines: 1,
-                            )
-                        }
-                        pref_scrub_track(pos: draft.pref_history_draft)
+                } => app.set_history_limit_track_pos(draft.pref_history_draft)
+            }
+            Stack(variant: pref_seg_frame, height: 28) {
+                Row(gap: 0, height: 26, align: center) {
+                    if app.preferences.history_limit == 0 {
+                        Button(
+                            id: pref_hist_auto_on,
+                            label: tr! {
+                                "zh-Hans" => "自动",
+                                "zh-Hant" => "自動",
+                                "en" => "Auto",
+                                "ja" => "自動",
+                                "ko" => "자동"
+                            },
+                            height: 26,
+                            variant: pref_seg_active,
+                        ) => app.set_history_limit(0)
+                    } else {
+                        Button(
+                            id: pref_hist_auto_off,
+                            label: tr! {
+                                "zh-Hans" => "自动",
+                                "zh-Hant" => "自動",
+                                "en" => "Auto",
+                                "ja" => "自動",
+                                "ko" => "자동"
+                            },
+                            height: 26,
+                            prominence: plain,
+                            variant: pref_seg_idle,
+                        ) => app.set_history_limit(0)
                     }
                 }
-            } => app.set_history_limit_track_pos(draft.pref_history_draft)
+            }
         }
     }
 }

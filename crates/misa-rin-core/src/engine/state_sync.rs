@@ -279,9 +279,13 @@ impl MisaRinEngine {
                     guard.dismiss_text_layer_guard();
                     guard.invalidate_filter_jobs();
                     guard.requeue_active_filter_if_pending();
+                    guard.enforce_auto_history_global_budget();
                     guard.active_doc_mut().mark_present_full_dirty();
                 } else {
                     let cur_history_rev = guard.active_doc().history_revision;
+                    if cur_history_rev != prev_history_rev {
+                        guard.enforce_auto_history_global_budget();
+                    }
                     let cur_layer_count = guard.active_doc().layers.len();
                     let cur_selected_layer_id = guard.active_doc().selected_layer_id.clone();
                     let cur_sel_layer_props = guard.active_doc().selected_layer().map(|l| {

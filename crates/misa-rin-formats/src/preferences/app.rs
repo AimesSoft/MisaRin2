@@ -395,7 +395,19 @@ impl AppPreferences {
 }
 
 pub(super) fn clamp_history_limit(v: u16) -> u16 {
-    v.clamp(MIN_HISTORY_LIMIT, MAX_HISTORY_LIMIT)
+    if v == HISTORY_LIMIT_AUTO {
+        HISTORY_LIMIT_AUTO
+    } else {
+        v.clamp(MIN_HISTORY_LIMIT, MAX_HISTORY_LIMIT)
+    }
+}
+
+pub(super) fn decode_history_limit(version: u8, raw: u16) -> u16 {
+    if version < 59 && raw == LEGACY_DEFAULT_HISTORY_LIMIT {
+        HISTORY_LIMIT_AUTO
+    } else {
+        clamp_history_limit(raw)
+    }
 }
 
 pub(super) fn decode_new_canvas_dimension(v: u16, fallback: u16) -> u16 {

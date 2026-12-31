@@ -1,4 +1,4 @@
-//! `app_preferences.rinconfig` v58 二进制偏好设置持久化（向后兼容 v1–v57）。
+//! `app_preferences.rinconfig` v59 二进制偏好设置持久化（向后兼容 v1–v58）。
 //!
 //! 对照原 Dart `lib/app/preferences/{app_preferences.dart, app_preferences_defaults.dart,
 //! app_preferences_models.dart, app_preferences_codec.dart, app_preferences_loader.dart,
@@ -18,7 +18,7 @@ pub const PREFERENCES_FILE_NAME: &str = "app_preferences.rinconfig";
 /// 外观调优伴生 JSON 文件名（独立于 v45 75 字节二进制布局）。
 pub const APPEARANCE_TUNING_FILE_NAME: &str = "appearance_tuning.json";
 /// 当前偏好设置二进制格式版本。
-pub const PREFERENCES_VERSION: u8 = 58;
+pub const PREFERENCES_VERSION: u8 = 59;
 /// v45 编码后的固定字节长度（历史兼容常量）。
 pub const PREFERENCES_V45_BYTE_LEN: usize = 75;
 /// v46 编码后的固定字节长度（历史兼容常量）。
@@ -47,6 +47,8 @@ pub const PREFERENCES_V56_BYTE_LEN: usize = 98;
 pub const PREFERENCES_V57_BYTE_LEN: usize = 100;
 /// v58 追加喷枪纹理/流量/硬度/网点纸参数与独立散布工具全套参数。
 pub const PREFERENCES_V58_BYTE_LEN: usize = 121;
+/// v59 保持 121 字节定长布局，并将 `history_limit == 0` 定义为自动内存预算模式（迁移 v1–v58 默认值 30）。
+pub const PREFERENCES_V59_BYTE_LEN: usize = PREFERENCES_V58_BYTE_LEN;
 
 pub const SPRAY_SCREENTONE_MIN_SPACING: f64 = 4.0;
 pub const SPRAY_SCREENTONE_MAX_SPACING: f64 = 64.0;
@@ -75,9 +77,13 @@ pub const BUCKET_PATTERN_MIN_DENSITY: u8 = 5;
 pub const BUCKET_PATTERN_MAX_DENSITY: u8 = 95;
 pub const BUCKET_PATTERN_DEFAULT_DENSITY: u8 = 35;
 
+/// `history_limit == 0` 表示自动模式（按设备内存与画布尺寸动态分配撤销步数）。
+pub const HISTORY_LIMIT_AUTO: u16 = 0;
 pub const MIN_HISTORY_LIMIT: u16 = 5;
 pub const MAX_HISTORY_LIMIT: u16 = 200;
-pub const DEFAULT_HISTORY_LIMIT: u16 = 30;
+pub const DEFAULT_HISTORY_LIMIT: u16 = HISTORY_LIMIT_AUTO;
+/// v1–v58 旧版默认撤销步数，用于老配置文件自动升级到自动模式。
+pub const LEGACY_DEFAULT_HISTORY_LIMIT: u16 = 30;
 
 pub const PEN_STROKE_MIN: f64 = 1.0;
 pub const PEN_STROKE_MAX: f64 = 5000.0;

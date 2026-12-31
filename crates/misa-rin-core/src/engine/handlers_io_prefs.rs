@@ -691,10 +691,20 @@ impl MisaRinEngine {
 
     pub(super) fn cmd_set_history_limit(&mut self, limit: i64) -> Result<(), CommandError> {
         self.with_core(false, |core| {
-            let clamped = limit.clamp(5, 200) as u16;
+            let clamped = if limit <= 0 {
+                misa_rin_formats::preferences::HISTORY_LIMIT_AUTO
+            } else {
+                limit.clamp(
+                    misa_rin_formats::preferences::MIN_HISTORY_LIMIT as i64,
+                    misa_rin_formats::preferences::MAX_HISTORY_LIMIT as i64,
+                ) as u16
+            };
             core.prefs.history_limit = clamped;
             for doc in &mut core.documents {
                 doc.trim_history(clamped as usize);
+            }
+            if clamped == misa_rin_formats::preferences::HISTORY_LIMIT_AUTO {
+                core.enforce_auto_history_global_budget();
             }
             core.save_preferences_best_effort();
             Ok(())

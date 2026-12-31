@@ -443,6 +443,71 @@ impl CoreState {
         &mut self.documents[idx]
     }
 
+    /// When automatic history mode is active and multiple documents are open, keep combined
+    /// undo/redo memory across all open documents within the host's global budget.
+    pub fn enforce_auto_history_global_budget(&mut self) {
+        if self.prefs.history_limit != misa_rin_formats::preferences::HISTORY_LIMIT_AUTO
+            || self.documents.len() <= 1
+        {
+            return;
+        }
+        let global_budget = crate::document::history_budget::global_auto_history_budget_bytes();
+        self.enforce_auto_history_global_budget_with_bytes(global_budget);
+    }
+
+    /// Enforce a combined automatic history byte budget across all open documents,
+    /// trimming background tabs first while respecting each document's safety floor.
+    pub fn enforce_auto_history_global_budget_with_bytes(&mut self, global_budget: usize) {
+        if self.documents.len() <= 1 {
+            return;
+        }
+        let total_used: usize = self
+            .documents
+            .iter()
+            .map(|d| d.history_extra_memory_bytes())
+            .sum();
+        if total_used <= global_budget {
+            return;
+        }
+
+        let active_idx = self
+            .active_doc_index
+            .min(self.documents.len().saturating_sub(1));
+        let active_used = self.documents[active_idx].history_extra_memory_bytes();
+        let bg_count = self.documents.len() - 1;
+        let active_cap = global_budget.saturating_mul(7) / 10;
+        let bg_total_allowance = global_budget.saturating_sub(active_used.min(active_cap));
+        let bg_per_doc = (bg_total_allowance / bg_count).max(1);
+
+        for (idx, doc) in self.documents.iter_mut().enumerate() {
+            if idx == active_idx {
+                continue;
+            }
+            let budget = crate::document::history_budget::compute_auto_history_budget_with_bytes(
+                bg_per_doc as u64,
+                doc.width,
+                doc.height,
+            );
+            doc.trim_history_with_budget(budget);
+        }
+
+        let bg_remaining: usize = self
+            .documents
+            .iter()
+            .enumerate()
+            .filter(|(idx, _)| *idx != active_idx)
+            .map(|(_, d)| d.history_extra_memory_bytes())
+            .sum();
+        let active_allowance = global_budget.saturating_sub(bg_remaining).max(1);
+        let active_doc = &mut self.documents[active_idx];
+        let active_budget = crate::document::history_budget::compute_auto_history_budget_with_bytes(
+            active_allowance as u64,
+            active_doc.width,
+            active_doc.height,
+        );
+        active_doc.trim_history_with_budget(active_budget);
+    }
+
     /// O(1) check whether any dynamic canvas overlay is active (selection, visible perspective
     /// guide, free transform, curve pen, shape preview, text preview, or text hover highlight).
     #[inline]

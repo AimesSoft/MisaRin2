@@ -63,6 +63,7 @@ impl MisaRinEngine {
 
     pub(super) fn cmd_select_tool(&mut self, tool: CanvasTool) -> Result<(), CommandError> {
         self.with_core(true, |core| {
+            core.cancel_bucket_drag_session();
             if tool == CanvasTool::Crop {
                 core.begin_crop();
                 return Ok(());

@@ -560,6 +560,12 @@ pub struct StudioDraft {
     #[initial(33.33)]
     pub scrub_bucket_pat_density: f64,
     pub scrub_bucket_pat_density_active: bool,
+    #[initial(64.0)]
+    pub scrub_bucket_plaid_tile_size: f64,
+    pub scrub_bucket_plaid_tile_size_active: bool,
+    #[initial(0.0)]
+    pub scrub_bucket_plaid_angle: f64,
+    pub scrub_bucket_plaid_angle_active: bool,
     #[initial(31.25)]
     pub scrub_enclose_gap: f64,
     pub scrub_enclose_gap_active: bool,
@@ -680,6 +686,13 @@ pub struct StudioDraft {
     pub bucket_pat_density_pop_open: bool,
     #[initial(35.0)]
     pub bucket_pat_density_input: f64,
+    pub bucket_plaid_preset_pop_open: bool,
+    pub bucket_plaid_tile_size_pop_open: bool,
+    #[initial(64.0)]
+    pub bucket_plaid_tile_size_input: f64,
+    pub bucket_plaid_angle_pop_open: bool,
+    #[initial(0.0)]
+    pub bucket_plaid_angle_input: f64,
     pub enclose_pop_open: bool,
     pub persp_pop_open: bool,
     pub symmetry_pop_open: bool,

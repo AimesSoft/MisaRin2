@@ -2,12 +2,13 @@ use crate::brush_library::BrushShape;
 
 use super::app::{
     clamp_autosave_threshold_mb, clamp_finite, decode_history_limit, decode_new_canvas_dimension,
-    round_bucket_pattern_size,
+    round_bucket_pattern_size, round_bucket_plaid_angle_deg, round_bucket_plaid_tile_size,
+    sanitize_bucket_plaid_preset_id,
 };
 use super::*;
 
 impl AppPreferences {
-    /// 编码为当前版本的定长 `.rinconfig`，保留历史字段偏移。
+    /// 编码为当前版本的 `.rinconfig`（保留 v1–v59 历史字段偏移，v60 追加格纹参数与变长预设 ID）。
     pub fn encode(&self) -> Vec<u8> {
         let mut p = self.clone();
         p.sanitize();
@@ -44,8 +45,21 @@ impl AppPreferences {
         let scatter_slider =
             encode_optional_slider_range(p.scatter_stroke_slider_range, PenStrokeSliderRange::Huge);
         let [scatter_angle_lo, scatter_angle_hi] = p.scatter_angle.to_le_bytes();
+        let plaid_tile_tenths = (p.bucket_plaid_tile_size * 10.0).round().clamp(
+            BUCKET_PLAID_PREF_MIN_TILE_SIZE * 10.0,
+            BUCKET_PLAID_PREF_MAX_TILE_SIZE * 10.0,
+        ) as u16;
+        let plaid_angle_tenths = (p.bucket_plaid_angle_deg * 10.0).round().clamp(
+            BUCKET_PLAID_PREF_MIN_ANGLE_DEG * 10.0,
+            BUCKET_PLAID_PREF_MAX_ANGLE_DEG * 10.0,
+        ) as i16;
+        let [plaid_angle_lo, plaid_angle_hi] = plaid_angle_tenths.to_le_bytes();
+        let plaid_preset_id_bytes = p.bucket_plaid_preset_id.as_bytes();
+        let [plaid_id_len_lo, plaid_id_len_hi] =
+            (plaid_preset_id_bytes.len().min(BUCKET_PLAID_PRESET_ID_MAX_BYTES) as u16)
+                .to_le_bytes();
 
-        let out = vec![
+        let mut out = vec![
             PREFERENCES_VERSION,                  // 0
             u8::from(p.bucket_sample_all_layers), // 1
             u8::from(p.bucket_contiguous),        // 2
@@ -171,12 +185,28 @@ impl AppPreferences {
             p.scatter_hue_jitter,            // 118
             p.scatter_lightness_jitter,      // 119
             p.scatter_aspect_ratio,          // 120
+            (plaid_tile_tenths & 0xff) as u8, // 121
+            (plaid_tile_tenths >> 8) as u8,  // 122
+            plaid_angle_lo,                  // 123
+            plaid_angle_hi,                  // 124
+            p.bucket_plaid_color_mode as u8, // 125
+            u8::from(p.bucket_plaid_twill),  // 126
+            u8::from(p.bucket_plaid_drag_scale), // 127
+            plaid_id_len_lo,                 // 128
+            plaid_id_len_hi,                 // 129
         ];
-        debug_assert_eq!(out.len(), PREFERENCES_V58_BYTE_LEN);
+        out.extend_from_slice(
+            &plaid_preset_id_bytes[..plaid_preset_id_bytes.len().min(BUCKET_PLAID_PRESET_ID_MAX_BYTES)],
+        );
+        debug_assert_eq!(
+            out.len(),
+            PREFERENCES_V60_MIN_BYTE_LEN
+                + plaid_preset_id_bytes.len().min(BUCKET_PLAID_PRESET_ID_MAX_BYTES)
+        );
         out
     }
 
-    /// 解码 `.rinconfig`（兼容 v1–v58，缺失字段保留默认值）。
+    /// 解码 `.rinconfig`（兼容 v1–v60，缺失字段保留默认值）。
     pub fn decode(bytes: &[u8]) -> Self {
         if bytes.is_empty() {
             return Self::default();
@@ -267,6 +297,35 @@ impl AppPreferences {
             prefs.scatter_lightness_jitter = bytes[119].min(100);
             prefs.scatter_aspect_ratio =
                 bytes[120].clamp(SCATTER_MIN_ASPECT_RATIO, SCATTER_MAX_ASPECT_RATIO);
+        }
+        if version >= 60 && bytes.len() >= PREFERENCES_V60_MIN_BYTE_LEN {
+            let raw_plaid_tile = u16::from_le_bytes([bytes[121], bytes[122]]);
+            prefs.bucket_plaid_tile_size = round_bucket_plaid_tile_size(clamp_finite(
+                f64::from(raw_plaid_tile) / 10.0,
+                BUCKET_PLAID_PREF_DEFAULT_TILE_SIZE,
+                BUCKET_PLAID_PREF_MIN_TILE_SIZE,
+                BUCKET_PLAID_PREF_MAX_TILE_SIZE,
+            ));
+            let raw_plaid_angle = i16::from_le_bytes([bytes[123], bytes[124]]);
+            prefs.bucket_plaid_angle_deg = round_bucket_plaid_angle_deg(clamp_finite(
+                f64::from(raw_plaid_angle) / 10.0,
+                BUCKET_PLAID_PREF_DEFAULT_ANGLE_DEG,
+                BUCKET_PLAID_PREF_MIN_ANGLE_DEG,
+                BUCKET_PLAID_PREF_MAX_ANGLE_DEG,
+            ));
+            prefs.bucket_plaid_color_mode = PlaidColorModePreference::from_u8(bytes[125]);
+            prefs.bucket_plaid_twill = bytes[126] != 0;
+            prefs.bucket_plaid_drag_scale = bytes[127] != 0;
+            let id_len = u16::from_le_bytes([bytes[128], bytes[129]]) as usize;
+            if id_len <= BUCKET_PLAID_PRESET_ID_MAX_BYTES
+                && bytes.len() >= PREFERENCES_V60_MIN_BYTE_LEN + id_len
+            {
+                if let Ok(id_str) =
+                    std::str::from_utf8(&bytes[PREFERENCES_V60_MIN_BYTE_LEN..PREFERENCES_V60_MIN_BYTE_LEN + id_len])
+                {
+                    prefs.bucket_plaid_preset_id = sanitize_bucket_plaid_preset_id(id_str);
+                }
+            }
         }
         // 通用扩展块
         if version >= 15 && bytes.len() >= 20 {

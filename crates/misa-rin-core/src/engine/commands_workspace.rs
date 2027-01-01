@@ -3,10 +3,10 @@
 use bern::CommandError;
 use misa_rin_protocol::misarin::{
     self, BlendMode, BrushPresetInfo, BrushShapeKind, BucketTexture, CanvasTool, DialogKind,
-    EncloseMode, EncloseTarget, LiquifyMode, NewCanvasCategory, ScatterTexture, SelectionPenMode,
-    SelectionShape, ShapeOrigin, ShapeVariant, ShortcutPreset, SprayMode, SprayTexture,
-    StrokeSliderRange, SwallowColorLineMode, TouchActionBarMode, TouchModifierKind, VectorPenMode,
-    WorkspaceLayout,
+    EncloseMode, EncloseTarget, LiquifyMode, NewCanvasCategory, PlaidColorMode, ScatterTexture,
+    SelectionPenMode, SelectionShape, ShapeOrigin, ShapeVariant, ShortcutPreset, SprayMode,
+    SprayTexture, StrokeSliderRange, SwallowColorLineMode, TouchActionBarMode, TouchModifierKind,
+    VectorPenMode, WorkspaceLayout,
 };
 
 use super::MisaRinEngine;
@@ -613,6 +613,94 @@ impl misarin::WorkspaceCommands for MisaRinEngine {
 
     fn step_bucket_pattern_density(&mut self, delta: f64) -> Result<(), CommandError> {
         self.cmd_step_bucket_pattern_density(delta)
+    }
+
+    fn set_bucket_plaid_preset(&mut self, preset_id: String) -> Result<(), CommandError> {
+        self.cmd_set_bucket_plaid_preset(preset_id)
+    }
+
+    fn set_bucket_plaid_tile_size(&mut self, size: f64) -> Result<(), CommandError> {
+        self.cmd_set_bucket_plaid_tile_size(size)
+    }
+
+    fn step_bucket_plaid_tile_size(&mut self, delta: f64) -> Result<(), CommandError> {
+        self.cmd_step_bucket_plaid_tile_size(delta)
+    }
+
+    fn set_bucket_plaid_angle_deg(&mut self, angle_deg: f64) -> Result<(), CommandError> {
+        self.cmd_set_bucket_plaid_angle_deg(angle_deg)
+    }
+
+    fn step_bucket_plaid_angle_deg(&mut self, delta: f64) -> Result<(), CommandError> {
+        self.cmd_step_bucket_plaid_angle_deg(delta)
+    }
+
+    fn set_bucket_plaid_color_mode(&mut self, mode: PlaidColorMode) -> Result<(), CommandError> {
+        self.cmd_set_bucket_plaid_color_mode(mode)
+    }
+
+    fn set_bucket_plaid_twill(&mut self, enabled: bool) -> Result<(), CommandError> {
+        self.cmd_set_bucket_plaid_twill(enabled)
+    }
+
+    fn set_bucket_plaid_drag_scale(&mut self, enabled: bool) -> Result<(), CommandError> {
+        self.cmd_set_bucket_plaid_drag_scale(enabled)
+    }
+
+    fn cancel_bucket_drag(&mut self) -> Result<(), CommandError> {
+        self.cmd_cancel_bucket_drag()
+    }
+
+    fn open_bucket_plaid_editor(&mut self, preset_id: String) -> Result<(), CommandError> {
+        self.cmd_open_bucket_plaid_editor(preset_id)
+    }
+
+    fn close_bucket_plaid_editor(&mut self) -> Result<(), CommandError> {
+        self.cmd_close_bucket_plaid_editor()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn update_bucket_plaid_editor(
+        &mut self,
+        name: String,
+        structure_id: String,
+        base_hex: String,
+        primary_hex: String,
+        secondary_hex: String,
+        accent_hex: String,
+        tile_size: f64,
+        twill: bool,
+    ) -> Result<(), CommandError> {
+        self.cmd_update_bucket_plaid_editor(
+            name,
+            structure_id,
+            base_hex,
+            primary_hex,
+            secondary_hex,
+            accent_hex,
+            tile_size,
+            twill,
+        )
+    }
+
+    fn pick_foreground_for_plaid_slot(&mut self, slot: String) -> Result<(), CommandError> {
+        self.cmd_pick_foreground_for_plaid_slot(slot)
+    }
+
+    fn set_bucket_plaid_editor_slot_argb(
+        &mut self,
+        slot: String,
+        argb: i64,
+    ) -> Result<(), CommandError> {
+        self.cmd_set_bucket_plaid_editor_slot_argb(slot, argb)
+    }
+
+    fn save_bucket_plaid_custom_preset(&mut self, as_new: bool) -> Result<(), CommandError> {
+        self.cmd_save_bucket_plaid_custom_preset(as_new)
+    }
+
+    fn delete_bucket_plaid_custom_preset(&mut self, preset_id: String) -> Result<(), CommandError> {
+        self.cmd_delete_bucket_plaid_custom_preset(preset_id)
     }
 
     fn set_magic_wand_tolerance(&mut self, tolerance: i64) -> Result<(), CommandError> {

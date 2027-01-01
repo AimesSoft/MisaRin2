@@ -51,7 +51,10 @@ use misa_rin_creative::{
 };
 use misa_rin_engine::{
     api::{
-        bucket_fill::{BucketPattern, flood_fill_patch_with_pattern, magic_wand_mask},
+        bucket_fill::{
+            BucketPattern, LockedBucketRegion, compute_locked_bucket_region,
+            flood_fill_patch_with_pattern, magic_wand_mask,
+        },
         cpu_filters::{EdgeSofteningPreview, antialias_argb, cpu_filters_apply_filter_rgba_bytes},
     },
     blend::blend_brush_pixel,
@@ -139,7 +142,9 @@ use compositor::{
     composite_single_layer, div_255_round, write_rgba_and_bgra_premul,
 };
 use fill_and_vector::polygon_spans;
-pub use fill_and_vector::{CurvePenInteractiveState, PerspectivePenPreview, ShapePreviewOverlay};
+pub use fill_and_vector::{
+    CurvePenInteractiveState, DocumentBucketPreview, PerspectivePenPreview, ShapePreviewOverlay,
+};
 use filters::SoftenedLayer;
 pub use filters::{
     FilterRegion, LiveFilterBackup, apply_filter_pixels, apply_filter_pixels_with_meta,

@@ -10,7 +10,8 @@ use crate::brush_library::BrushShape;
 
 use super::types::{
     default_brush_cursor_follows_pressure, default_bucket_pattern_density,
-    default_bucket_pattern_size, default_grab_stroke_width, default_lasso_mask_enabled,
+    default_bucket_pattern_size, default_bucket_plaid_angle_deg, default_bucket_plaid_tile_size,
+    default_bucket_plaid_twill, default_grab_stroke_width, default_lasso_mask_enabled,
     default_scatter_aspect_ratio, default_scatter_density, default_scatter_opacity_jitter,
     default_scatter_particle_size, default_scatter_rotation_jitter, default_scatter_size_jitter,
     default_scatter_slider_range, default_scatter_stroke_width,
@@ -112,6 +113,18 @@ pub struct AppPreferences {
     pub bucket_pattern_size: f64,
     #[serde(default = "default_bucket_pattern_density")]
     pub bucket_pattern_density: u8,
+    #[serde(default)]
+    pub bucket_plaid_preset_id: String,
+    #[serde(default = "default_bucket_plaid_tile_size")]
+    pub bucket_plaid_tile_size: f64,
+    #[serde(default = "default_bucket_plaid_angle_deg")]
+    pub bucket_plaid_angle_deg: f64,
+    #[serde(default)]
+    pub bucket_plaid_color_mode: PlaidColorModePreference,
+    #[serde(default = "default_bucket_plaid_twill")]
+    pub bucket_plaid_twill: bool,
+    #[serde(default)]
+    pub bucket_plaid_drag_scale: bool,
     /// ARGB (`0xAARRGGBB`)
     pub primary_color: u32,
     pub shape_tool_fill_enabled: bool,
@@ -212,6 +225,12 @@ impl Default for AppPreferences {
             bucket_texture: BucketTexturePreference::Solid,
             bucket_pattern_size: BUCKET_PATTERN_DEFAULT_SIZE,
             bucket_pattern_density: BUCKET_PATTERN_DEFAULT_DENSITY,
+            bucket_plaid_preset_id: String::new(),
+            bucket_plaid_tile_size: BUCKET_PLAID_PREF_DEFAULT_TILE_SIZE,
+            bucket_plaid_angle_deg: BUCKET_PLAID_PREF_DEFAULT_ANGLE_DEG,
+            bucket_plaid_color_mode: PlaidColorModePreference::PresetFull,
+            bucket_plaid_twill: true,
+            bucket_plaid_drag_scale: false,
             primary_color: 0xFF00_0000,
             shape_tool_fill_enabled: false,
             shape_tool_origin: ShapeOriginPreference::TopLeft,
@@ -354,6 +373,20 @@ impl AppPreferences {
         self.bucket_pattern_density = self
             .bucket_pattern_density
             .clamp(BUCKET_PATTERN_MIN_DENSITY, BUCKET_PATTERN_MAX_DENSITY);
+        self.bucket_plaid_preset_id =
+            sanitize_bucket_plaid_preset_id(&self.bucket_plaid_preset_id);
+        self.bucket_plaid_tile_size = round_bucket_plaid_tile_size(clamp_finite(
+            self.bucket_plaid_tile_size,
+            BUCKET_PLAID_PREF_DEFAULT_TILE_SIZE,
+            BUCKET_PLAID_PREF_MIN_TILE_SIZE,
+            BUCKET_PLAID_PREF_MAX_TILE_SIZE,
+        ));
+        self.bucket_plaid_angle_deg = round_bucket_plaid_angle_deg(clamp_finite(
+            self.bucket_plaid_angle_deg,
+            BUCKET_PLAID_PREF_DEFAULT_ANGLE_DEG,
+            BUCKET_PLAID_PREF_MIN_ANGLE_DEG,
+            BUCKET_PLAID_PREF_MAX_ANGLE_DEG,
+        ));
         self.new_canvas_width =
             decode_new_canvas_dimension(self.new_canvas_width, DEFAULT_NEW_CANVAS_WIDTH);
         self.new_canvas_height =
@@ -431,6 +464,37 @@ pub(super) fn clamp_autosave_threshold_mb(v: u16) -> u16 {
 
 pub(super) fn round_bucket_pattern_size(v: f64) -> f64 {
     (v.clamp(BUCKET_PATTERN_MIN_SIZE, BUCKET_PATTERN_MAX_SIZE) * 10.0).round() / 10.0
+}
+
+pub(super) fn round_bucket_plaid_tile_size(v: f64) -> f64 {
+    (v.clamp(
+        BUCKET_PLAID_PREF_MIN_TILE_SIZE,
+        BUCKET_PLAID_PREF_MAX_TILE_SIZE,
+    ) * 10.0)
+        .round()
+        / 10.0
+}
+
+pub(super) fn round_bucket_plaid_angle_deg(v: f64) -> f64 {
+    let rounded = (v.clamp(
+        BUCKET_PLAID_PREF_MIN_ANGLE_DEG,
+        BUCKET_PLAID_PREF_MAX_ANGLE_DEG,
+    ) * 10.0)
+        .round()
+        / 10.0;
+    if rounded == 0.0 { 0.0 } else { rounded }
+}
+
+pub(super) fn sanitize_bucket_plaid_preset_id(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.len() <= BUCKET_PLAID_PRESET_ID_MAX_BYTES {
+        return trimmed.to_string();
+    }
+    let mut end = BUCKET_PLAID_PRESET_ID_MAX_BYTES;
+    while end > 0 && !trimmed.is_char_boundary(end) {
+        end -= 1;
+    }
+    trimmed[..end].to_string()
 }
 
 pub(super) fn clamp_finite(value: f64, fallback: f64, min: f64, max: f64) -> f64 {

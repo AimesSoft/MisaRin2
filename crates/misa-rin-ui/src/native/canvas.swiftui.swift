@@ -819,6 +819,16 @@ private struct CanvasOverlayPayload: Decodable, Sendable {
         let center: [Double]
         let axes: Scene3dGizmoAxes
     }
+    struct BucketPlaidDragPreviewInfo: Decodable, Sendable {
+        let origin_x: Double
+        let origin_y: Double
+        let current_x: Double?
+        let current_y: Double?
+        let angle_deg: Double?
+        let tile_size: Double?
+        let dragged: Bool?
+        let scale_unlocked: Bool?
+    }
 
     let canvas_width: Int
     let canvas_height: Int
@@ -852,6 +862,7 @@ private struct CanvasOverlayPayload: Decodable, Sendable {
     let text_hover: TextHoverInfo?
     let text_preview: TextPreviewInfo?
     let scene3d_gizmo: Scene3dGizmoInfo?
+    let bucket_plaid_drag_preview: BucketPlaidDragPreviewInfo?
 }
 
 // MARK: - Zero-Copy Aligned Persistent Pixel Buffer (Software Fallback)
@@ -3147,6 +3158,7 @@ private final class CanvasSurfaceRenderer {
         if let pp = ov.perspective_pen_preview, pp.anchor.count >= 2, pp.snapped.count >= 2 {
             return true
         }
+        if ov.bucket_plaid_drag_preview != nil { return true }
         if !ov.curve_points.isEmpty || ov.curve_pen?.active == true { return true }
         if ov.vector_pen?.active == true { return true }
         if let th = ov.text_hover, th.bounds.count >= 4 || (th.corners?.count == 4) { return true }
@@ -3943,6 +3955,7 @@ private final class CanvasSurfaceRenderer {
             drawFreeTransformOverlay(in: ctx, overlay: ov, viewSize: viewSize)
             drawScene3dGizmoOverlay(in: ctx, overlay: ov, viewSize: viewSize)
             drawPerspectivePenPreviewOverlay(in: ctx, overlay: ov, viewSize: viewSize)
+            drawBucketPlaidDragPreviewOverlay(in: ctx, overlay: ov, viewSize: viewSize)
             drawCurvePenOverlay(in: ctx, overlay: ov, viewSize: viewSize)
             drawVectorPenOverlay(in: ctx, overlay: ov, viewSize: viewSize)
             drawTextHoverOverlay(in: ctx, overlay: ov, viewSize: viewSize)
@@ -5100,6 +5113,136 @@ private final class CanvasSurfaceRenderer {
         let cd: CGFloat = 1.8
         ctx.setFillColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 0.98)
         ctx.fillEllipse(in: CGRect(x: cPt.x - cd, y: cPt.y - cd, width: cd * 2, height: cd * 2))
+
+        ctx.restoreGState()
+    }
+
+    private func drawBucketPlaidDragPreviewOverlay(
+        in ctx: CGContext,
+        overlay: CanvasOverlayPayload,
+        viewSize: CGSize
+    ) {
+        guard let bp = overlay.bucket_plaid_drag_preview,
+              bp.origin_x.isFinite,
+              bp.origin_y.isFinite else { return }
+
+        ctx.saveGState()
+        let curX = (bp.current_x?.isFinite == true) ? bp.current_x! : bp.origin_x
+        let curY = (bp.current_y?.isFinite == true) ? bp.current_y! : bp.origin_y
+        let oPt = canvasToView(CGPoint(x: bp.origin_x, y: bp.origin_y), viewSize: viewSize)
+        let cPt = canvasToView(CGPoint(x: curX, y: curY), viewSize: viewSize)
+
+        if bp.dragged == true {
+            let rad = (bp.angle_deg ?? 0.0) * Double.pi / 180.0
+            let ux = cos(rad)
+            let uy = sin(rad)
+            let vx = -uy
+            let vy = ux
+            let tile = max(4.0, bp.tile_size ?? 64.0)
+            let uEnd = canvasToView(
+                CGPoint(x: bp.origin_x + ux * tile, y: bp.origin_y + uy * tile),
+                viewSize: viewSize
+            )
+            let vEnd = canvasToView(
+                CGPoint(x: bp.origin_x + vx * tile, y: bp.origin_y + vy * tile),
+                viewSize: viewSize
+            )
+            let uvEnd = canvasToView(
+                CGPoint(x: bp.origin_x + (ux + vx) * tile, y: bp.origin_y + (uy + vy) * tile),
+                viewSize: viewSize
+            )
+
+            // Subtle dashed opposite edges to frame one exact repeat cell.
+            ctx.setLineCap(.butt)
+            ctx.setLineDash(phase: 0, lengths: [4.0, 4.0])
+            ctx.beginPath()
+            ctx.move(to: uEnd)
+            ctx.addLine(to: uvEnd)
+            ctx.addLine(to: vEnd)
+            ctx.setStrokeColor(red: 0.04, green: 0.04, blue: 0.06, alpha: 0.42)
+            ctx.setLineWidth(2.0)
+            ctx.strokePath()
+
+            ctx.beginPath()
+            ctx.move(to: uEnd)
+            ctx.addLine(to: uvEnd)
+            ctx.addLine(to: vEnd)
+            ctx.setStrokeColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 0.62)
+            ctx.setLineWidth(1.0)
+            ctx.strokePath()
+
+            // Primary warp/weft unit period bars from origin.
+            ctx.setLineDash(phase: 0, lengths: [])
+            ctx.setLineCap(.round)
+            for endPt in [uEnd, vEnd] {
+                ctx.beginPath()
+                ctx.move(to: oPt)
+                ctx.addLine(to: endPt)
+                ctx.setStrokeColor(red: 0.04, green: 0.04, blue: 0.06, alpha: 0.62)
+                ctx.setLineWidth(2.6)
+                ctx.strokePath()
+
+                ctx.beginPath()
+                ctx.move(to: oPt)
+                ctx.addLine(to: endPt)
+                ctx.setStrokeColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 0.88)
+                ctx.setLineWidth(1.3)
+                ctx.strokePath()
+            }
+
+            // Direction guide line from origin to current cursor.
+            ctx.beginPath()
+            ctx.move(to: oPt)
+            ctx.addLine(to: cPt)
+            ctx.setStrokeColor(red: 0.04, green: 0.04, blue: 0.06, alpha: 0.68)
+            ctx.setLineWidth(3.0)
+            ctx.strokePath()
+
+            ctx.beginPath()
+            ctx.move(to: oPt)
+            ctx.addLine(to: cPt)
+            ctx.setStrokeColor(red: 0.24, green: 0.68, blue: 1.0, alpha: 0.96)
+            ctx.setLineWidth(1.6)
+            ctx.strokePath()
+
+            // Endpoint indicator: solid accent dot when tile scaling is unlocked, hollow white ring when locked.
+            if bp.scale_unlocked == true {
+                let hr: CGFloat = 6.2
+                ctx.setStrokeColor(red: 0.04, green: 0.04, blue: 0.06, alpha: 0.78)
+                ctx.setLineWidth(2.0)
+                ctx.strokeEllipse(in: CGRect(x: cPt.x - hr, y: cPt.y - hr, width: hr * 2, height: hr * 2))
+
+                let dr: CGFloat = 5.0
+                let dotRect = CGRect(x: cPt.x - dr, y: cPt.y - dr, width: dr * 2, height: dr * 2)
+                ctx.setFillColor(red: 0.24, green: 0.68, blue: 1.0, alpha: 0.96)
+                ctx.fillEllipse(in: dotRect)
+                ctx.setStrokeColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 0.96)
+                ctx.setLineWidth(1.4)
+                ctx.strokeEllipse(in: dotRect)
+            } else {
+                let rr: CGFloat = 5.2
+                let ringRect = CGRect(x: cPt.x - rr, y: cPt.y - rr, width: rr * 2, height: rr * 2)
+                ctx.setStrokeColor(red: 0.04, green: 0.04, blue: 0.06, alpha: 0.78)
+                ctx.setLineWidth(2.6)
+                ctx.strokeEllipse(in: ringRect)
+                ctx.setStrokeColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 0.96)
+                ctx.setLineWidth(1.5)
+                ctx.strokeEllipse(in: ringRect)
+            }
+        }
+
+        // Origin dual-contrast anchor ring (visible on both dark and light artwork).
+        let orR: CGFloat = 6.0
+        let originRect = CGRect(x: oPt.x - orR, y: oPt.y - orR, width: orR * 2, height: orR * 2)
+        ctx.setStrokeColor(red: 0.04, green: 0.04, blue: 0.06, alpha: 0.78)
+        ctx.setLineWidth(2.8)
+        ctx.strokeEllipse(in: originRect)
+        ctx.setStrokeColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 0.96)
+        ctx.setLineWidth(1.5)
+        ctx.strokeEllipse(in: originRect)
+        let dotR: CGFloat = 2.0
+        ctx.setFillColor(red: 0.24, green: 0.68, blue: 1.0, alpha: 0.96)
+        ctx.fillEllipse(in: CGRect(x: oPt.x - dotR, y: oPt.y - dotR, width: dotR * 2, height: dotR * 2))
 
         ctx.restoreGState()
     }

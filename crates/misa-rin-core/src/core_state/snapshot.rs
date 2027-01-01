@@ -319,12 +319,33 @@ impl CoreState {
                 == BucketTexturePreference::Solid
             {
                 self.bucket_solid_preview_url.clone()
+            } else if self.prefs.bucket_texture == BucketTexturePreference::Plaid {
+                self.bucket_plaid_active_preview.clone()
             } else {
                 self.bucket_texture_preview_url.clone()
             },
             bucket_solid_preview_url: self.bucket_solid_preview_url.clone(),
             bucket_screentone_preview_url: self.bucket_screentone_preview_url.clone(),
             bucket_manga_grid_preview_url: self.bucket_manga_grid_preview_url.clone(),
+            bucket_plaid_available: self.bucket_plaid_available(),
+            bucket_plaid_preset_id: self
+                .active_bucket_plaid_preset()
+                .map(|p| p.id.clone())
+                .unwrap_or_default(),
+            bucket_plaid_preset_name: self.active_bucket_plaid_preset_name(),
+            bucket_plaid_tile_size: self.prefs.bucket_plaid_tile_size,
+            bucket_plaid_tile_size_pos: ((self.prefs.bucket_plaid_tile_size - 16.0) / 496.0
+                * 100.0)
+                .clamp(0.0, 100.0),
+            bucket_plaid_angle_deg: self.prefs.bucket_plaid_angle_deg,
+            bucket_plaid_angle_pos: ((self.prefs.bucket_plaid_angle_deg + 180.0) / 360.0 * 100.0)
+                .clamp(0.0, 100.0),
+            bucket_plaid_color_mode: plaid_color_mode_from_pref(self.prefs.bucket_plaid_color_mode),
+            bucket_plaid_twill: self.prefs.bucket_plaid_twill,
+            bucket_plaid_drag_scale: self.prefs.bucket_plaid_drag_scale,
+            bucket_plaid_preview: self.bucket_plaid_active_preview.clone(),
+            bucket_plaid_presets: self.build_bucket_plaid_preset_items(),
+            bucket_drag_active: self.bucket_drag_session.is_some(),
             color_line_argb: self.prefs.color_line_color as i64,
             magic_wand_tolerance: self.prefs.magic_wand_tolerance as i64,
             wand_tolerance_pos: int_to_linear_pos(self.prefs.magic_wand_tolerance, 255),
@@ -1070,6 +1091,7 @@ impl CoreState {
                 vector_pen_auto_add_delete: tools.vector_pen_auto_add_delete,
             },
             tools,
+            plaid_editor: self.build_plaid_editor_state(),
             brushes,
             selected_brush_id: self.brush_library.selected_id().to_string(),
             selected_brush_name,

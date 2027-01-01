@@ -11,6 +11,7 @@ pub mod brush_studio_sections;
 pub mod document_modals;
 pub mod filter_modals;
 pub mod font_palette_modals;
+pub mod plaid_preset_editor;
 
 pub use brush_dynamics::*;
 pub use brush_studio::*;
@@ -18,6 +19,7 @@ pub use brush_studio_sections::*;
 pub use document_modals::*;
 pub use filter_modals::*;
 pub use font_palette_modals::*;
+pub use plaid_preset_editor::*;
 
 use crate::actions_dialogs::*;
 use crate::anime_pose_ui::*;
@@ -71,6 +73,7 @@ pub fn dialog_host(app: misarin::Client) -> impl View {
             DialogKind::HandRefStudio => { handref_studio_modal(app: app) }
             DialogKind::Timelapse => { timelapse_modal(app: app) }
             DialogKind::Onboarding => { onboarding_modal(app: app) }
+            DialogKind::PlaidPresetEditor => { plaid_preset_editor_modal(app: app) }
         }
     }
 }

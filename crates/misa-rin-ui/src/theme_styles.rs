@@ -1127,4 +1127,27 @@ style! {
         pressed: background(color(light: "#D4D4DC", dark: "#D4D4DC")) + foreground(color(light: "#0D0D0F", dark: "#0D0D0F")),
         disabled: background(color(light: "#D4D4DC", dark: "#D4D4DC")) + foreground(color(light: "#6E6E78", dark: "#6E6E78")),
     }
+
+    // --- Bucket Plaid Texture Preset Cards & Editor Preview ---
+    Stack.plaid_card_active {
+        background: fill.strong,
+        border: accent,
+        corner: 4,
+    }
+    Stack.plaid_card_idle {
+        background: surface.panel,
+        border: control.border,
+        corner: 4,
+        hover: background(fill.subtle),
+    }
+    Stack.plaid_preview_frame {
+        background: surface.canvas,
+        border: control.border,
+        corner: 4,
+    }
+    Stack.plaid_thumb_frame {
+        background: surface.canvas,
+        border: control.border,
+        corner: 2,
+    }
 }

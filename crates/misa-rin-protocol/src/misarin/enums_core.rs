@@ -206,7 +206,7 @@ pub enum SwallowColorLineMode {
     Blue,
 }
 
-/// Bucket fill texture mode (Solid / Screentone / Manga Grid).
+/// Bucket fill texture mode (Solid / Screentone / Manga Grid / Plaid).
 #[value]
 pub enum BucketTexture {
     #[label(tr! { "zh-Hans" => "纯色", "zh-Hant" => "純色", "en" => "Solid", "ja" => "単色", "ko" => "단색" })]
@@ -215,6 +215,19 @@ pub enum BucketTexture {
     Screentone,
     #[label(tr! { "zh-Hans" => "漫画网格", "zh-Hant" => "漫畫網格", "en" => "Manga Grid", "ja" => "漫画グリッド", "ko" => "만화 그리드" })]
     MangaGrid,
+    #[label(tr! { "zh-Hans" => "格纹", "zh-Hant" => "格紋", "en" => "Plaid", "ja" => "チェック柄", "ko" => "체크 무늬" })]
+    Plaid,
+}
+
+/// Bucket plaid fill coloring mode.
+#[value]
+pub enum PlaidColorMode {
+    #[label(tr! { "zh-Hans" => "预设配色", "zh-Hant" => "預設配色", "en" => "Preset Colors", "ja" => "プリセット配色", "ko" => "프리셋 색상" })]
+    PresetFull,
+    #[label(tr! { "zh-Hans" => "透明叠加", "zh-Hant" => "透明疊加", "en" => "Transparent Overlay", "ja" => "透明オーバーレイ", "ko" => "투명 오버레이" })]
+    TransparentOverlay,
+    #[label(tr! { "zh-Hans" => "前景色派生", "zh-Hant" => "前景色派生", "en" => "Foreground Derived", "ja" => "描画色ベース", "ko" => "전경색 기반" })]
+    ForegroundDerived,
 }
 
 /// Selection tool 3 shapes.
@@ -914,4 +927,6 @@ pub enum DialogKind {
     Timelapse,
     #[label(tr! { "zh-Hans" => "欢迎使用 MisaRin2", "zh-Hant" => "歡迎使用 MisaRin2", "en" => "Welcome to MisaRin2", "ja" => "MisaRin2 へようこそ", "ko" => "MisaRin2 시작하기" })]
     Onboarding,
+    #[label(tr! { "zh-Hans" => "格纹预设编辑器", "zh-Hant" => "格紋預設編輯器", "en" => "Plaid Preset Editor", "ja" => "チェック柄プリセット編集", "ko" => "체크 무늬 프리셋 편집기" })]
+    PlaidPresetEditor,
 }

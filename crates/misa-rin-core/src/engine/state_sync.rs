@@ -61,6 +61,7 @@ struct OverlayFingerprint {
     text_hover_cursor: &'static str,
     text_vertical: bool,
     hover_text_layer_some: bool,
+    bucket_drag_active: bool,
 }
 
 impl OverlayFingerprint {
@@ -175,6 +176,7 @@ impl OverlayFingerprint {
             text_vertical: text_overlay_active
                 && core.text_tool.orientation == TextOrientation::Vertical,
             hover_text_layer_some: core.hover_text_layer_id.is_some(),
+            bucket_drag_active: core.bucket_drag_session.is_some(),
         }
     }
 }
@@ -459,6 +461,8 @@ impl misarin::Engine for MisaRinEngine {
                 if plugin_poll.installed_plugins_changed {
                     guard.sync_pack_brush_localizations();
                     guard.reload_3d_plugin_hosts();
+                    guard.sync_bucket_texture_plugins();
+                    changed = true;
                 }
                 if !plugin_poll.pending_brush_imports.is_empty() {
                     guard.import_pending_plugin_brushes(plugin_poll.pending_brush_imports);

@@ -84,6 +84,7 @@ struct LoadedPlugin {
     root_dir: Option<PathBuf>,
     assets_vfs: Option<Arc<HashMap<String, Vec<u8>>>>,
     scene3d_models: Vec<PluginModelManifest>,
+    bucket_textures: Vec<misa_rin_formats::bucket_plaid::BucketPlaidPreset>,
     brush_lang_json: Option<Vec<u8>>,
     palette_lang_table: Option<misa_rin_formats::palette::PackPaletteLocalizationTable>,
     entry_source: String,
@@ -526,6 +527,19 @@ impl PluginManager {
 
     pub fn has_plugin(&self, plugin_id: &str) -> bool {
         self.plugins.iter().any(|p| p.manifest.id == plugin_id)
+    }
+
+    /// Collect all bucket texture (plaid) presets contributed by currently enabled plugins.
+    pub fn collect_enabled_bucket_textures(
+        &self,
+    ) -> Vec<misa_rin_formats::bucket_plaid::BucketPlaidPreset> {
+        let mut out = Vec::new();
+        for plugin in &self.plugins {
+            if plugin.enabled && !plugin.bucket_textures.is_empty() {
+                out.extend(plugin.bucket_textures.iter().cloned());
+            }
+        }
+        out
     }
 
     /// Return all installed brush pack plugins with their display title and enabled state.

@@ -2532,6 +2532,121 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
       c.restore();
     }
 
+    // 3f3. Bucket Plaid interactive drag preview guide (Plan B)
+    const bp = ov.bucket_plaid_drag_preview;
+    if (bp && Number.isFinite(bp.origin_x) && Number.isFinite(bp.origin_y)) {
+      const curX = Number.isFinite(bp.current_x) ? bp.current_x : bp.origin_x;
+      const curY = Number.isFinite(bp.current_y) ? bp.current_y : bp.origin_y;
+      const [ox, oy] = canvasToView(bp.origin_x, bp.origin_y);
+      const [cx, cy] = canvasToView(curX, curY);
+      const darkHalo = "rgba(10, 10, 15, 0.78)";
+      const accent = "rgba(61, 173, 255, 0.96)";
+      const crispWhite = "rgba(255, 255, 255, 0.96)";
+
+      c.save();
+      if (bp.dragged) {
+        const rad = ((Number.isFinite(bp.angle_deg) ? bp.angle_deg : 0) * Math.PI) / 180;
+        const ux = Math.cos(rad);
+        const uy = Math.sin(rad);
+        const vx = -uy;
+        const vy = ux;
+        const tile = Math.max(4, Number.isFinite(bp.tile_size) ? bp.tile_size : 64);
+        const [uEndX, uEndY] = canvasToView(bp.origin_x + ux * tile, bp.origin_y + uy * tile);
+        const [vEndX, vEndY] = canvasToView(bp.origin_x + vx * tile, bp.origin_y + vy * tile);
+        const [uvEndX, uvEndY] = canvasToView(
+          bp.origin_x + (ux + vx) * tile,
+          bp.origin_y + (uy + vy) * tile
+        );
+
+        // Subtle dashed opposite edges to frame one exact repeat cell.
+        c.lineCap = "butt";
+        c.setLineDash([4, 4]);
+        c.beginPath();
+        c.moveTo(uEndX, uEndY);
+        c.lineTo(uvEndX, uvEndY);
+        c.lineTo(vEndX, vEndY);
+        c.strokeStyle = "rgba(10, 10, 15, 0.42)";
+        c.lineWidth = 2.0;
+        c.stroke();
+        c.strokeStyle = "rgba(255, 255, 255, 0.62)";
+        c.lineWidth = 1.0;
+        c.stroke();
+
+        // Primary warp/weft unit period bars from origin.
+        c.setLineDash([]);
+        c.lineCap = "round";
+        const axisEnds = [
+          [uEndX, uEndY],
+          [vEndX, vEndY],
+        ];
+        for (let i = 0; i < axisEnds.length; i++) {
+          const [ex, ey] = axisEnds[i];
+          c.beginPath();
+          c.moveTo(ox, oy);
+          c.lineTo(ex, ey);
+          c.strokeStyle = "rgba(10, 10, 15, 0.62)";
+          c.lineWidth = 2.6;
+          c.stroke();
+          c.strokeStyle = "rgba(255, 255, 255, 0.88)";
+          c.lineWidth = 1.3;
+          c.stroke();
+        }
+
+        // Direction guide line from origin to current cursor.
+        c.beginPath();
+        c.moveTo(ox, oy);
+        c.lineTo(cx, cy);
+        c.strokeStyle = "rgba(10, 10, 15, 0.68)";
+        c.lineWidth = 3.0;
+        c.stroke();
+        c.strokeStyle = accent;
+        c.lineWidth = 1.6;
+        c.stroke();
+
+        // Endpoint indicator: solid accent dot when tile scaling is unlocked, hollow white ring when locked.
+        if (bp.scale_unlocked) {
+          c.beginPath();
+          c.arc(cx, cy, 6.2, 0, Math.PI * 2);
+          c.strokeStyle = darkHalo;
+          c.lineWidth = 2.0;
+          c.stroke();
+
+          c.beginPath();
+          c.arc(cx, cy, 5.0, 0, Math.PI * 2);
+          c.fillStyle = accent;
+          c.fill();
+          c.strokeStyle = crispWhite;
+          c.lineWidth = 1.4;
+          c.stroke();
+        } else {
+          c.beginPath();
+          c.arc(cx, cy, 5.2, 0, Math.PI * 2);
+          c.strokeStyle = darkHalo;
+          c.lineWidth = 2.6;
+          c.stroke();
+          c.strokeStyle = crispWhite;
+          c.lineWidth = 1.5;
+          c.stroke();
+        }
+      }
+
+      // Origin dual-contrast anchor ring (visible on both dark and light artwork).
+      c.beginPath();
+      c.arc(ox, oy, 6.0, 0, Math.PI * 2);
+      c.strokeStyle = darkHalo;
+      c.lineWidth = 2.8;
+      c.stroke();
+      c.strokeStyle = crispWhite;
+      c.lineWidth = 1.5;
+      c.stroke();
+      c.beginPath();
+      c.arc(ox, oy, 2.0, 0, Math.PI * 2);
+      c.fillStyle = accent;
+      c.fill();
+
+      c.restore();
+    }
+
     // 3g. Curve pen committed nodes & interactive preview
     if (Array.isArray(ov.curve_points) && ov.curve_points.length > 0) {
       const pts = ov.curve_points.map((pt) => canvasToView(pt.x, pt.y));

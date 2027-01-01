@@ -1314,6 +1314,59 @@ fn dispatch_plugin_cli_on_core(
             .map(|(line_id, tone_id)| {
                 json!({ "ok": true, "line_layer_id": line_id, "tone_layer_id": tone_id })
             }),
+        "misarin.select_tool" => {
+            if let Some(tool) = match str_param("tool").trim().to_ascii_lowercase().as_str() {
+                "bucket" => Some(misa_rin_protocol::misarin::CanvasTool::Bucket),
+                "pen" => Some(misa_rin_protocol::misarin::CanvasTool::Pen),
+                "eraser" => Some(misa_rin_protocol::misarin::CanvasTool::Eraser),
+                _ => None,
+            } {
+                core.cancel_bucket_drag_session();
+                core.active_tool = tool;
+            }
+            Ok(json!({ "ok": true }))
+        }
+        "misarin.set_bucket_texture" => {
+            let next = match str_param("texture").trim().to_ascii_lowercase().as_str() {
+                "screentone" => {
+                    misa_rin_formats::preferences::BucketTexturePreference::Screentone
+                }
+                "manga_grid" | "mangagrid" => {
+                    misa_rin_formats::preferences::BucketTexturePreference::MangaGrid
+                }
+                "plaid" => misa_rin_formats::preferences::BucketTexturePreference::Plaid,
+                _ => misa_rin_formats::preferences::BucketTexturePreference::Solid,
+            };
+            if next != misa_rin_formats::preferences::BucketTexturePreference::Plaid
+                || core.bucket_plaid_available()
+            {
+                core.prefs.bucket_texture = next;
+                core.refresh_bucket_texture_preview();
+                core.save_preferences_best_effort();
+            }
+            Ok(json!({ "ok": true }))
+        }
+        "misarin.set_bucket_plaid_preset" => {
+            let pid = str_param("preset_id");
+            if let Some(found_id) = core
+                .find_bucket_plaid_preset(&pid)
+                .map(|p| p.id.clone())
+            {
+                core.prefs.bucket_plaid_preset_id = found_id;
+                core.refresh_bucket_plaid_active_preview();
+                core.save_preferences_best_effort();
+            }
+            Ok(json!({ "ok": true }))
+        }
+        "misarin.open_bucket_plaid_editor" => {
+            let pid = str_param("preset_id");
+            core.open_bucket_plaid_editor_for(&pid);
+            Ok(json!({ "ok": true }))
+        }
+        "misarin.close_bucket_plaid_editor" => {
+            core.close_bucket_plaid_editor();
+            Ok(json!({ "ok": true }))
+        }
         other => Err(format!("unsupported in-process test CLI target: {other}")),
     };
     core.sync_thumbnail_refresh_if_needed();

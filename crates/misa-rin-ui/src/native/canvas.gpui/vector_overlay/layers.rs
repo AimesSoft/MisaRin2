@@ -627,5 +627,124 @@ pub(super) fn paint_overlay_layers(
         fill_circle(window, origin, cx, cy, 1.8, rgba(1.0, 1.0, 1.0, 0.98));
     }
 
+    // 9. Bucket Plaid interactive drag preview guide (Plan B)
+    if let Some(ref bp) = ov.bucket_plaid_drag_preview {
+        let (ox, oy) = st.canvas_to_view(bp.origin.0, bp.origin.1, vw, vh);
+        let (cx, cy) = st.canvas_to_view(bp.current.0, bp.current.1, vw, vh);
+        let dark_halo = rgba(0.04, 0.04, 0.06, 0.78);
+        let accent = rgba(0.24, 0.68, 1.0, 0.96);
+        let crisp_white = rgba(1.0, 1.0, 1.0, 0.96);
+
+        if bp.dragged {
+            // Single-cycle tile period reference axes along `angle_deg` and `angle_deg + 90°`.
+            let rad = bp.angle_deg.to_radians();
+            let (ux, uy) = (rad.cos(), rad.sin());
+            let (vx, vy) = (-uy, ux);
+            let tile = bp.tile_size.max(4.0);
+            let (u_end_x, u_end_y) =
+                st.canvas_to_view(bp.origin.0 + ux * tile, bp.origin.1 + uy * tile, vw, vh);
+            let (v_end_x, v_end_y) =
+                st.canvas_to_view(bp.origin.0 + vx * tile, bp.origin.1 + vy * tile, vw, vh);
+            let (uv_end_x, uv_end_y) = st.canvas_to_view(
+                bp.origin.0 + (ux + vx) * tile,
+                bp.origin.1 + (uy + vy) * tile,
+                vw,
+                vh,
+            );
+
+            // Subtle dashed opposite edges to frame one exact repeat cell.
+            let cell_far = [(u_end_x, u_end_y), (uv_end_x, uv_end_y), (v_end_x, v_end_y)];
+            stroke_dashed_polyline(
+                window,
+                origin,
+                &cell_far,
+                false,
+                4.0,
+                4.0,
+                0.0,
+                2.0,
+                LineCap::Butt,
+                rgba(0.04, 0.04, 0.06, 0.42),
+            );
+            stroke_dashed_polyline(
+                window,
+                origin,
+                &cell_far,
+                false,
+                4.0,
+                4.0,
+                0.0,
+                1.0,
+                LineCap::Butt,
+                rgba(1.0, 1.0, 1.0, 0.62),
+            );
+
+            // Primary warp/weft unit period bars from origin.
+            for (ex, ey) in [(u_end_x, u_end_y), (v_end_x, v_end_y)] {
+                stroke_line(
+                    window,
+                    origin,
+                    ox,
+                    oy,
+                    ex,
+                    ey,
+                    2.6,
+                    LineCap::Round,
+                    rgba(0.04, 0.04, 0.06, 0.62),
+                );
+                stroke_line(
+                    window,
+                    origin,
+                    ox,
+                    oy,
+                    ex,
+                    ey,
+                    1.3,
+                    LineCap::Round,
+                    rgba(1.0, 1.0, 1.0, 0.88),
+                );
+            }
+
+            // Direction guide line from origin to current cursor.
+            stroke_line(
+                window,
+                origin,
+                ox,
+                oy,
+                cx,
+                cy,
+                3.0,
+                LineCap::Round,
+                rgba(0.04, 0.04, 0.06, 0.68),
+            );
+            stroke_line(
+                window,
+                origin,
+                ox,
+                oy,
+                cx,
+                cy,
+                1.6,
+                LineCap::Round,
+                accent,
+            );
+
+            // Endpoint indicator: solid accent dot when tile scaling is unlocked, hollow white ring when locked.
+            if bp.scale_unlocked {
+                stroke_circle(window, origin, cx, cy, 6.2, 2.0, dark_halo);
+                fill_circle(window, origin, cx, cy, 5.0, accent);
+                stroke_circle(window, origin, cx, cy, 5.0, 1.4, crisp_white);
+            } else {
+                stroke_circle(window, origin, cx, cy, 5.2, 2.6, dark_halo);
+                stroke_circle(window, origin, cx, cy, 5.2, 1.5, crisp_white);
+            }
+        }
+
+        // Origin dual-contrast anchor ring (visible on both dark and light artwork).
+        stroke_circle(window, origin, ox, oy, 6.0, 2.8, dark_halo);
+        stroke_circle(window, origin, ox, oy, 6.0, 1.5, crisp_white);
+        fill_circle(window, origin, ox, oy, 2.0, accent);
+    }
+
     super::pen_text::paint_pen_and_text_overlays(st, ov, origin, vw, vh, z, window);
 }

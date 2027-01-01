@@ -79,6 +79,7 @@ pub fn bucket_texture_from_pref(t: BucketTexturePreference) -> BucketTexture {
         BucketTexturePreference::Solid => BucketTexture::Solid,
         BucketTexturePreference::Screentone => BucketTexture::Screentone,
         BucketTexturePreference::MangaGrid => BucketTexture::MangaGrid,
+        BucketTexturePreference::Plaid => BucketTexture::Plaid,
     }
 }
 
@@ -87,6 +88,7 @@ pub fn bucket_texture_to_pref(t: BucketTexture) -> BucketTexturePreference {
         BucketTexture::Solid => BucketTexturePreference::Solid,
         BucketTexture::Screentone => BucketTexturePreference::Screentone,
         BucketTexture::MangaGrid => BucketTexturePreference::MangaGrid,
+        BucketTexture::Plaid => BucketTexturePreference::Plaid,
     }
 }
 
@@ -95,6 +97,7 @@ pub fn bucket_texture_kind_from_pref(t: BucketTexturePreference) -> BucketTextur
         BucketTexturePreference::Solid => BucketTextureKind::Solid,
         BucketTexturePreference::Screentone => BucketTextureKind::Screentone,
         BucketTexturePreference::MangaGrid => BucketTextureKind::MangaGrid,
+        BucketTexturePreference::Plaid => BucketTextureKind::Plaid,
     }
 }
 
@@ -103,6 +106,7 @@ pub fn bucket_texture_action_tag(t: BucketTexturePreference) -> &'static str {
         BucketTexturePreference::Solid => "solid",
         BucketTexturePreference::Screentone => "screentone",
         BucketTexturePreference::MangaGrid => "manga_grid",
+        BucketTexturePreference::Plaid => "plaid",
     }
 }
 
@@ -110,6 +114,7 @@ pub fn bucket_texture_from_action_tag(tag: &str) -> BucketTexturePreference {
     match tag {
         "screentone" => BucketTexturePreference::Screentone,
         "manga_grid" => BucketTexturePreference::MangaGrid,
+        "plaid" => BucketTexturePreference::Plaid,
         _ => BucketTexturePreference::Solid,
     }
 }
@@ -206,15 +211,28 @@ pub fn render_active_bucket_texture_preview(
 ) -> bern::media::MediaSource {
     let kind = bucket_texture_kind_from_pref(texture);
     let preview_elem = match kind {
-        BucketTextureKind::Solid => 7.0,
+        BucketTextureKind::Solid | BucketTextureKind::Plaid => 7.0,
         BucketTextureKind::Screentone => (element_size as f32 * 1.4).clamp(3.0, 20.0),
         BucketTextureKind::MangaGrid => (element_size as f32 * 0.9).clamp(2.0, 14.0),
     };
-    render_bucket_texture_preview("bucket_tex_active", kind, preview_elem, f32::from(density))
+    let render_kind = if kind == BucketTextureKind::Plaid {
+        BucketTextureKind::Solid
+    } else {
+        kind
+    };
+    render_bucket_texture_preview(
+        "bucket_tex_active",
+        render_kind,
+        preview_elem,
+        f32::from(density),
+    )
 }
 
 impl CoreState {
     pub fn current_bucket_pattern(&self) -> BucketPattern {
+        if self.prefs.bucket_texture == BucketTexturePreference::Plaid {
+            return self.current_bucket_plaid_pattern_at(0.0, 0.0);
+        }
         BucketPattern::new(
             bucket_texture_kind_from_pref(self.prefs.bucket_texture),
             self.prefs.bucket_pattern_size as f32,
@@ -225,6 +243,9 @@ impl CoreState {
     pub fn refresh_bucket_texture_preview(&mut self) {
         if self.prefs.bucket_texture == BucketTexturePreference::Solid {
             self.bucket_texture_preview_url = self.bucket_solid_preview_url.clone();
+        } else if self.prefs.bucket_texture == BucketTexturePreference::Plaid {
+            self.refresh_bucket_plaid_active_preview();
+            self.bucket_texture_preview_url = self.bucket_plaid_active_preview.clone();
         } else {
             self.bucket_texture_preview_url = render_active_bucket_texture_preview(
                 self.prefs.bucket_texture,

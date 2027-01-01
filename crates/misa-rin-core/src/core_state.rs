@@ -174,6 +174,7 @@ pub(crate) use streamline::LiveStreamline;
 
 mod assets_palettes;
 mod brush_sync;
+mod bucket_plaid;
 mod gestures_overlay;
 mod host_3d_cards;
 mod host_anime_pose;
@@ -227,6 +228,11 @@ pub use brush_sync::env_external_brush_resources;
 pub use brush_sync::{
     brush_preset_from_info, brush_preset_to_info, brush_shape_from_proto, brush_shape_to_proto,
     collect_external_brush_resources_for_path,
+};
+pub use bucket_plaid::{
+    BucketDragSession, PlaidEditorRuntime, plaid_bands_from_specs, plaid_color_mode_action_tag,
+    plaid_color_mode_from_action_tag, plaid_color_mode_from_pref, plaid_color_mode_to_engine,
+    plaid_color_mode_to_pref, round_plaid_angle_deg, round_plaid_tile_size,
 };
 #[cfg(not(target_family = "wasm"))]
 use brush_sync::{collect_companion_brush_resources, collect_upload_dir_files};
@@ -410,6 +416,13 @@ pub struct CoreState {
     pub bucket_screentone_preview_url: bern::media::MediaSource,
     pub bucket_manga_grid_preview_url: bern::media::MediaSource,
     pub bucket_texture_preview_url: bern::media::MediaSource,
+    pub plugin_bucket_plaid_presets: Vec<misa_rin_formats::bucket_plaid::BucketPlaidPreset>,
+    pub custom_bucket_plaid_presets: Vec<misa_rin_formats::bucket_plaid::BucketPlaidPreset>,
+    pub bucket_plaid_preset_previews: HashMap<String, bern::media::MediaSource>,
+    pub bucket_plaid_active_preview: bern::media::MediaSource,
+    pub plaid_editor: PlaidEditorRuntime,
+    pub bucket_drag_session: Option<BucketDragSession>,
+    pub next_custom_plaid_seq: u64,
     pub spray_solid_preview_url: bern::media::MediaSource,
     pub spray_screentone_preview_url: bern::media::MediaSource,
     pub spray_texture_preview_url: bern::media::MediaSource,

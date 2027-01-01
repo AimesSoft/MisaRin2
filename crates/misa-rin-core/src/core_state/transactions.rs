@@ -229,6 +229,9 @@ impl CoreState {
         if self.cancel_crop() {
             return true;
         }
+        if self.cancel_bucket_drag_session() {
+            return true;
+        }
         if self.cancel_active_grab() || self.cancel_selection_move() {
             return true;
         }
@@ -315,6 +318,9 @@ impl CoreState {
     /// Unified Redo coordinator used by `MisaRinEngine::redo`, multi-touch gestures, and `TEXT_ACTION_REDO`.
     pub fn perform_redo(&mut self) -> bool {
         if self.cancel_crop() {
+            return true;
+        }
+        if self.cancel_bucket_drag_session() {
             return true;
         }
         if self.cancel_active_grab() || self.cancel_selection_move() {

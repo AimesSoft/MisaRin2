@@ -5,6 +5,7 @@ pub mod actions;
 pub mod atn;
 pub mod blend;
 pub mod brush_library;
+pub mod bucket_plaid;
 pub mod color_range;
 pub mod export;
 pub mod gbr;
@@ -32,6 +33,12 @@ pub use actions::{
     import_action_sets_from_json, parse_action_library_json, serialize_action_library_json,
 };
 pub use atn::{parse_atn_bytes, parse_atn_file};
+pub use bucket_plaid::{
+    BUCKET_PLAID_CUSTOM_PRESETS_FILE_NAME, BucketPlaidPreset, BucketTexturesFile,
+    PlaidBandAxisSpec, PlaidBandRoleSpec, PlaidBandSpec, PlaidColorModeSpec,
+    custom_plaid_presets_path, format_hex_argb, format_hex_rgb, load_custom_plaid_presets,
+    parse_hex_argb, save_custom_plaid_presets,
+};
 pub use gbr::{GbrFrame, GihBrush, GihSelectionMode, decode_gbr, decode_gih};
 pub use kpp::{
     KppImportResult, PresetExternalResources, convert_kpp_bytes_to_mrb,

@@ -513,7 +513,10 @@ impl CoreState {
     #[inline]
     pub fn has_active_overlay(&self) -> bool {
         let doc = self.active_doc();
-        if self.crop.is_some() || doc.has_active_document_overlay() {
+        if self.crop.is_some()
+            || self.bucket_drag_session.is_some()
+            || doc.has_active_document_overlay()
+        {
             return true;
         }
         if self.active_tool == CanvasTool::Text {
@@ -850,6 +853,7 @@ impl CoreState {
     pub(crate) fn is_thumbnail_worker_blocked(&self) -> bool {
         let doc = self.active_doc();
         self.thumb_debouncer.is_stroke_active()
+            || self.bucket_drag_session.is_some()
             || doc.active_stroke.is_some()
             || doc.layer_adjust_preview.is_some()
             || doc
@@ -865,6 +869,7 @@ impl CoreState {
         let doc = self.active_doc();
         self.actions.is_replaying
             || self.thumb_debouncer.is_stroke_active()
+            || self.bucket_drag_session.is_some()
             || doc.active_stroke.is_some()
             || doc.layer_adjust_preview.is_some()
             || doc.filter_backup.is_some()
@@ -1047,6 +1052,7 @@ impl CoreState {
 
     /// Update primary color without triggering text preview rebuild (internal helper when loading text layer).
     pub(super) fn set_primary_color_quiet(&mut self, argb: u32) {
+        let changed = self.prefs.primary_color != argb;
         self.prefs.primary_color = argb;
         let (h, s, v) = rgb_to_hsv_f64(
             ((argb >> 16) & 0xff) as u8,
@@ -1058,6 +1064,9 @@ impl CoreState {
         }
         self.push_recent_color(argb);
         self.save_preferences_best_effort();
+        if changed {
+            self.on_primary_color_changed_for_plaid();
+        }
     }
 
     pub fn set_primary_color(&mut self, argb: u32) {
@@ -1089,6 +1098,7 @@ impl CoreState {
             if self.text_tool.session_active {
                 self.rebuild_active_text_preview();
             }
+            self.on_primary_color_changed_for_plaid();
             self.bridge_mutated = true;
         }
         changed
@@ -1123,6 +1133,7 @@ impl CoreState {
             if self.text_tool.session_active {
                 self.rebuild_active_text_preview();
             }
+            self.on_primary_color_changed_for_plaid();
         }
     }
 
@@ -1149,6 +1160,7 @@ impl CoreState {
             if self.text_tool.session_active {
                 self.rebuild_active_text_preview();
             }
+            self.on_primary_color_changed_for_plaid();
         }
         self.bridge_mutated = true;
         true

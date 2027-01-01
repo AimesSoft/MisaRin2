@@ -330,6 +330,15 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
         Pt2 snapped{};
         bool valid = false;
     };
+    struct BucketPlaidDragPreview {
+        bool active = false;
+        Pt2 origin{};
+        Pt2 current{};
+        double angleDeg = 0.0;
+        double tileSize = 64.0;
+        bool dragged = false;
+        bool scaleUnlocked = false;
+    };
     struct SymmetryLine {
         double x0 = 0.0;
         double y0 = 0.0;
@@ -774,6 +783,7 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
     winrt::com_ptr<ID2D1StrokeStyle> curveCtrlDashStroke;
     winrt::com_ptr<ID2D1StrokeStyle> vectorPenDashStroke;
     winrt::com_ptr<ID2D1StrokeStyle> symmetryDashStroke;
+    winrt::com_ptr<ID2D1StrokeStyle> plaidCellHaloDashStroke;
     winrt::com_ptr<ID2D1StrokeStyle> roundSolidStroke;
     winrt::com_ptr<ID2D1PathGeometry> cachedSelectionGeometry;
     bool selectionGeometriesDirty = true;
@@ -855,6 +865,7 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
     SelectionPreview selectionPreview;
     ShapePreview shapePreview;
     PerspectivePenPreview perspectivePenPreview;
+    BucketPlaidDragPreview bucketPlaidDragPreview;
     std::vector<std::array<double, 6>> cropPrimitives;
     bool freeTransformActive = false;
     std::array<Pt2, 4> freeTransformCorners{};
@@ -2189,6 +2200,7 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
         curveCtrlDashStroke = nullptr;
         vectorPenDashStroke = nullptr;
         symmetryDashStroke = nullptr;
+        plaidCellHaloDashStroke = nullptr;
         roundSolidStroke = nullptr;
 
         if (waitableObject) {
@@ -2422,6 +2434,14 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
                 D2D1_LINE_JOIN_MITER, 10.0f, D2D1_DASH_STYLE_CUSTOM, 0.0f
             ),
             symDashes, 2, symmetryDashStroke.put()
+        );
+        float plaidHaloDashes[2] = {2.0f, 2.0f};
+        d2dFactory->CreateStrokeStyle(
+            D2D1::StrokeStyleProperties(
+                D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_FLAT,
+                D2D1_LINE_JOIN_MITER, 10.0f, D2D1_DASH_STYLE_CUSTOM, 0.0f
+            ),
+            plaidHaloDashes, 2, plaidCellHaloDashStroke.put()
         );
         d2dFactory->CreateStrokeStyle(
             D2D1::StrokeStyleProperties(
@@ -3094,6 +3114,33 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
             TryGetPt2(ppObj, L"target", perspectivePenPreview.target);
             TryGetPt2(ppObj, L"snapped", perspectivePenPreview.snapped);
             perspectivePenPreview.valid = ppObj.GetNamedBoolean(L"valid", false);
+        }
+
+        // Bucket Plaid interactive drag preview guide (Plan B)
+        bucketPlaidDragPreview = BucketPlaidDragPreview{};
+        winrt::Windows::Data::Json::JsonObject bpObj{nullptr};
+        if (TryGetObject(obj, L"bucket_plaid_drag_preview", bpObj) &&
+            bpObj.HasKey(L"origin_x") && bpObj.HasKey(L"origin_y")) {
+            auto oxVal = bpObj.Lookup(L"origin_x");
+            auto oyVal = bpObj.Lookup(L"origin_y");
+            if (oxVal && oyVal &&
+                oxVal.ValueType() == winrt::Windows::Data::Json::JsonValueType::Number &&
+                oyVal.ValueType() == winrt::Windows::Data::Json::JsonValueType::Number) {
+                double ox = oxVal.GetNumber();
+                double oy = oyVal.GetNumber();
+                if (std::isfinite(ox) && std::isfinite(oy)) {
+                    bucketPlaidDragPreview.active = true;
+                    bucketPlaidDragPreview.origin = Pt2{ox, oy};
+                    bucketPlaidDragPreview.current = Pt2{
+                        GetNumberOr(bpObj, L"current_x", ox),
+                        GetNumberOr(bpObj, L"current_y", oy)
+                    };
+                    bucketPlaidDragPreview.angleDeg = GetNumberOr(bpObj, L"angle_deg", 0.0);
+                    bucketPlaidDragPreview.tileSize = (std::max)(1.0, GetNumberOr(bpObj, L"tile_size", 64.0));
+                    bucketPlaidDragPreview.dragged = GetBoolOr(bpObj, L"dragged", false);
+                    bucketPlaidDragPreview.scaleUnlocked = GetBoolOr(bpObj, L"scale_unlocked", false);
+                }
+            }
         }
 
         cropPrimitives.clear();
@@ -4304,6 +4351,102 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
             d2dContext->FillEllipse(endEll, solidBrush.get());
             solidBrush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.95f));
             d2dContext->DrawEllipse(endEll, solidBrush.get(), 1.2f);
+        }
+
+        // 3c. Bucket Plaid interactive drag preview guide (Plan B)
+        if (bucketPlaidDragPreview.active) {
+            auto pOrigin = CanvasToView(bucketPlaidDragPreview.origin.x, bucketPlaidDragPreview.origin.y, vw, vh);
+            auto pCurr = CanvasToView(bucketPlaidDragPreview.current.x, bucketPlaidDragPreview.current.y, vw, vh);
+            D2D1_COLOR_F darkHalo = D2D1::ColorF(0.04f, 0.04f, 0.06f, 0.78f);
+            D2D1_COLOR_F accent = D2D1::ColorF(0.24f, 0.68f, 1.0f, 0.96f);
+            D2D1_COLOR_F crispWhite = D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.96f);
+            ID2D1StrokeStyle* roundStyle = roundSolidStroke.get();
+
+            if (bucketPlaidDragPreview.dragged) {
+                double rad = bucketPlaidDragPreview.angleDeg * kPi / 180.0;
+                double ux = std::cos(rad);
+                double uy = std::sin(rad);
+                double vx = -uy;
+                double vy = ux;
+                double tile = (std::max)(4.0, bucketPlaidDragPreview.tileSize);
+                auto pU = CanvasToView(
+                    bucketPlaidDragPreview.origin.x + ux * tile,
+                    bucketPlaidDragPreview.origin.y + uy * tile,
+                    vw, vh
+                );
+                auto pV = CanvasToView(
+                    bucketPlaidDragPreview.origin.x + vx * tile,
+                    bucketPlaidDragPreview.origin.y + vy * tile,
+                    vw, vh
+                );
+                auto pUV = CanvasToView(
+                    bucketPlaidDragPreview.origin.x + (ux + vx) * tile,
+                    bucketPlaidDragPreview.origin.y + (uy + vy) * tile,
+                    vw, vh
+                );
+
+                // Subtle dashed opposite edges to frame one exact repeat cell.
+                if (d2dFactory) {
+                    winrt::com_ptr<ID2D1PathGeometry> cellGeo;
+                    winrt::com_ptr<ID2D1GeometrySink> sink;
+                    if (SUCCEEDED(d2dFactory->CreatePathGeometry(cellGeo.put())) &&
+                        SUCCEEDED(cellGeo->Open(sink.put()))) {
+                        sink->BeginFigure(pU, D2D1_FIGURE_BEGIN_HOLLOW);
+                        sink->AddLine(pUV);
+                        sink->AddLine(pV);
+                        sink->EndFigure(D2D1_FIGURE_END_OPEN);
+                        if (SUCCEEDED(sink->Close())) {
+                            solidBrush->SetColor(D2D1::ColorF(0.04f, 0.04f, 0.06f, 0.42f));
+                            d2dContext->DrawGeometry(cellGeo.get(), solidBrush.get(), 2.0f, plaidCellHaloDashStroke.get());
+                            solidBrush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.62f));
+                            d2dContext->DrawGeometry(cellGeo.get(), solidBrush.get(), 1.0f, textPointDashStroke.get());
+                        }
+                    }
+                }
+
+                // Primary warp/weft unit period bars from origin.
+                D2D1_POINT_2F axisEnds[2] = { pU, pV };
+                for (int i = 0; i < 2; ++i) {
+                    solidBrush->SetColor(D2D1::ColorF(0.04f, 0.04f, 0.06f, 0.62f));
+                    d2dContext->DrawLine(pOrigin, axisEnds[i], solidBrush.get(), 2.6f, roundStyle);
+                    solidBrush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.88f));
+                    d2dContext->DrawLine(pOrigin, axisEnds[i], solidBrush.get(), 1.3f, roundStyle);
+                }
+
+                // Direction guide line from origin to current cursor.
+                solidBrush->SetColor(D2D1::ColorF(0.04f, 0.04f, 0.06f, 0.68f));
+                d2dContext->DrawLine(pOrigin, pCurr, solidBrush.get(), 3.0f, roundStyle);
+                solidBrush->SetColor(accent);
+                d2dContext->DrawLine(pOrigin, pCurr, solidBrush.get(), 1.6f, roundStyle);
+
+                // Endpoint indicator: solid accent dot when tile scaling is unlocked, hollow white ring when locked.
+                if (bucketPlaidDragPreview.scaleUnlocked) {
+                    auto haloEll = D2D1::Ellipse(pCurr, 6.2f, 6.2f);
+                    solidBrush->SetColor(darkHalo);
+                    d2dContext->DrawEllipse(haloEll, solidBrush.get(), 2.0f);
+                    auto dotEll = D2D1::Ellipse(pCurr, 5.0f, 5.0f);
+                    solidBrush->SetColor(accent);
+                    d2dContext->FillEllipse(dotEll, solidBrush.get());
+                    solidBrush->SetColor(crispWhite);
+                    d2dContext->DrawEllipse(dotEll, solidBrush.get(), 1.4f);
+                } else {
+                    auto ringEll = D2D1::Ellipse(pCurr, 5.2f, 5.2f);
+                    solidBrush->SetColor(darkHalo);
+                    d2dContext->DrawEllipse(ringEll, solidBrush.get(), 2.6f);
+                    solidBrush->SetColor(crispWhite);
+                    d2dContext->DrawEllipse(ringEll, solidBrush.get(), 1.5f);
+                }
+            }
+
+            // Origin dual-contrast anchor ring (visible on both dark and light artwork).
+            auto originRing = D2D1::Ellipse(pOrigin, 6.0f, 6.0f);
+            solidBrush->SetColor(darkHalo);
+            d2dContext->DrawEllipse(originRing, solidBrush.get(), 2.8f);
+            solidBrush->SetColor(crispWhite);
+            d2dContext->DrawEllipse(originRing, solidBrush.get(), 1.5f);
+            auto originDot = D2D1::Ellipse(pOrigin, 2.0f, 2.0f);
+            solidBrush->SetColor(accent);
+            d2dContext->FillEllipse(originDot, solidBrush.get());
         }
 
         // 4. Curve pen committed points + smooth interactive preview

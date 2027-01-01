@@ -18,6 +18,16 @@ impl CoreState {
         history_limit: usize,
         cancelled: bool,
     ) -> bool {
+        // Finish or cancel active Plan B interactive bucket plaid drag preview.
+        if self.bucket_drag_session.is_some() {
+            if cancelled {
+                self.cancel_bucket_drag_session();
+            } else {
+                let _ = self.commit_bucket_drag_session();
+            }
+            return true;
+        }
+
         // End Color Range eyedropper drag.
         if let Some(cr) = self.active_doc_mut().color_range.as_mut() {
             if cr.active_drag_mode.take().is_some() {

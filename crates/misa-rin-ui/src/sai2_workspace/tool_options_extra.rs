@@ -4,7 +4,11 @@ use crate::state::StudioDraft;
 use crate::tool_bar::{
     bucket_aa_popover, bucket_aa_popover_props, bucket_pattern_density_control,
     bucket_pattern_density_control_props, bucket_pattern_size_control,
-    bucket_pattern_size_control_props, bucket_texture_picker_trigger,
+    bucket_pattern_size_control_props, bucket_plaid_angle_control,
+    bucket_plaid_angle_control_props, bucket_plaid_mode_controls_docked,
+    bucket_plaid_mode_controls_docked_props, bucket_plaid_preset_control,
+    bucket_plaid_preset_control_props, bucket_plaid_tile_size_control,
+    bucket_plaid_tile_size_control_props, bucket_texture_picker_trigger,
     bucket_texture_picker_trigger_props, scrub_tick_track, scrub_tick_track_props,
     text_size_popover, text_size_popover_props, text_typography_popover,
     text_typography_popover_props,
@@ -134,7 +138,18 @@ pub fn sai2_bucket_options_panel(app: misarin::Client, #[session] draft: StudioD
             Column(gap: 6) {
                 bucket_texture_picker_trigger(app: app)
 
-                if app.tools.bucket_texture != BucketTexture::Solid {
+                if app.tools.bucket_texture == BucketTexture::Plaid
+                    && app.tools.bucket_plaid_available
+                {
+                    bucket_plaid_preset_control(app: app)
+                    Flow(gap: 6) {
+                        bucket_plaid_tile_size_control(app: app)
+                        bucket_plaid_angle_control(app: app)
+                    }
+                    bucket_plaid_mode_controls_docked(app: app)
+                } else if app.tools.bucket_texture == BucketTexture::Screentone
+                    || app.tools.bucket_texture == BucketTexture::MangaGrid
+                {
                     Flow(gap: 6) {
                         bucket_pattern_size_control(app: app)
                         bucket_pattern_density_control(app: app)

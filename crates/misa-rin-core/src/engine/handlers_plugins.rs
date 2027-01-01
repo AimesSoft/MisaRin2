@@ -18,6 +18,7 @@ impl MisaRinEngine {
         self.with_core(false, |core| {
             core.plugins.refresh();
             core.reload_3d_plugin_hosts();
+            core.sync_bucket_texture_plugins();
             core.plugins.last_notice = "已刷新插件列表".to_string();
             core.status_notice = core.plugins.last_notice.clone();
             Ok(())
@@ -63,6 +64,7 @@ impl MisaRinEngine {
             }
             let synced = core.sync_brush_pack_plugins();
             let synced_pal = core.sync_palette_pack_plugins();
+            core.sync_bucket_texture_plugins();
             if synced == 0 && synced_pal == 0 {
                 core.status_notice = core.plugins.last_notice.clone();
             }
@@ -82,6 +84,7 @@ impl MisaRinEngine {
             core.reload_3d_plugin_hosts();
             let imported = core.sync_brush_pack_plugins();
             let imported_pal = core.sync_palette_pack_plugins();
+            core.sync_bucket_texture_plugins();
             if imported == 0 && imported_pal == 0 {
                 core.status_notice = core.plugins.last_notice.clone();
             }
@@ -98,6 +101,7 @@ impl MisaRinEngine {
             core.reload_3d_plugin_hosts();
             core.sync_brush_pack_plugins();
             core.sync_palette_pack_plugins();
+            core.sync_bucket_texture_plugins();
             core.status_notice = core.plugins.last_notice.clone();
             Ok(())
         })

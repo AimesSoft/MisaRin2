@@ -692,7 +692,9 @@ pub fn sai2_smudge_options_panel(app: misarin::Client, #[session] draft: StudioD
             Column(gap: 6) {
                 bucket_texture_picker_trigger(app: app)
 
-                if app.tools.bucket_texture != BucketTexture::Solid {
+                if app.tools.bucket_texture == BucketTexture::Screentone
+                    || app.tools.bucket_texture == BucketTexture::MangaGrid
+                {
                     Flow(gap: 6) {
                         bucket_pattern_size_control(app: app)
                         bucket_pattern_density_control(app: app)

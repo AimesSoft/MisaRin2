@@ -487,6 +487,109 @@ impl CanvasState {
                 let _ = cr.fill();
             }
 
+            // 3f3. Bucket Plaid interactive drag preview guide (Plan B)
+            if let Some(ref bp) = ov.bucket_plaid_drag_preview {
+                let (ox, oy) = self.canvas_to_view(bp.origin.0, bp.origin.1, vw, vh);
+                let (cx, cy) = self.canvas_to_view(bp.current.0, bp.current.1, vw, vh);
+
+                if bp.dragged {
+                    let rad = bp.angle_deg.to_radians();
+                    let (ux, uy) = (rad.cos(), rad.sin());
+                    let (vx, vy) = (-uy, ux);
+                    let tile = bp.tile_size.max(4.0);
+                    let (u_end_x, u_end_y) = self.canvas_to_view(
+                        bp.origin.0 + ux * tile,
+                        bp.origin.1 + uy * tile,
+                        vw,
+                        vh,
+                    );
+                    let (v_end_x, v_end_y) = self.canvas_to_view(
+                        bp.origin.0 + vx * tile,
+                        bp.origin.1 + vy * tile,
+                        vw,
+                        vh,
+                    );
+                    let (uv_end_x, uv_end_y) = self.canvas_to_view(
+                        bp.origin.0 + (ux + vx) * tile,
+                        bp.origin.1 + (uy + vy) * tile,
+                        vw,
+                        vh,
+                    );
+
+                    // Subtle dashed opposite edges to frame one exact repeat cell.
+                    cr.set_line_cap(cairo::LineCap::Butt);
+                    cr.set_dash(&[4.0, 4.0], 0.0);
+                    cr.move_to(u_end_x, u_end_y);
+                    cr.line_to(uv_end_x, uv_end_y);
+                    cr.line_to(v_end_x, v_end_y);
+                    cr.set_source_rgba(0.04, 0.04, 0.06, 0.42);
+                    cr.set_line_width(2.0);
+                    let _ = cr.stroke_preserve();
+                    cr.set_source_rgba(1.0, 1.0, 1.0, 0.62);
+                    cr.set_line_width(1.0);
+                    let _ = cr.stroke();
+                    cr.set_dash(&[], 0.0);
+
+                    // Primary warp/weft unit period bars from origin.
+                    cr.set_line_cap(cairo::LineCap::Round);
+                    for &(ex, ey) in &[(u_end_x, u_end_y), (v_end_x, v_end_y)] {
+                        cr.move_to(ox, oy);
+                        cr.line_to(ex, ey);
+                        cr.set_source_rgba(0.04, 0.04, 0.06, 0.62);
+                        cr.set_line_width(2.6);
+                        let _ = cr.stroke_preserve();
+                        cr.set_source_rgba(1.0, 1.0, 1.0, 0.88);
+                        cr.set_line_width(1.3);
+                        let _ = cr.stroke();
+                    }
+
+                    // Direction guide line from origin to current cursor.
+                    cr.move_to(ox, oy);
+                    cr.line_to(cx, cy);
+                    cr.set_source_rgba(0.04, 0.04, 0.06, 0.68);
+                    cr.set_line_width(3.0);
+                    let _ = cr.stroke_preserve();
+                    cr.set_source_rgba(0.24, 0.68, 1.0, 0.96);
+                    cr.set_line_width(1.6);
+                    let _ = cr.stroke();
+
+                    // Endpoint indicator: solid accent dot when tile scaling is unlocked, hollow white ring when locked.
+                    if bp.scale_unlocked {
+                        cr.arc(cx, cy, 6.2, 0.0, std::f64::consts::TAU);
+                        cr.set_source_rgba(0.04, 0.04, 0.06, 0.78);
+                        cr.set_line_width(2.0);
+                        let _ = cr.stroke();
+
+                        cr.arc(cx, cy, 5.0, 0.0, std::f64::consts::TAU);
+                        cr.set_source_rgba(0.24, 0.68, 1.0, 0.96);
+                        let _ = cr.fill_preserve();
+                        cr.set_source_rgba(1.0, 1.0, 1.0, 0.96);
+                        cr.set_line_width(1.4);
+                        let _ = cr.stroke();
+                    } else {
+                        cr.arc(cx, cy, 5.2, 0.0, std::f64::consts::TAU);
+                        cr.set_source_rgba(0.04, 0.04, 0.06, 0.78);
+                        cr.set_line_width(2.6);
+                        let _ = cr.stroke_preserve();
+                        cr.set_source_rgba(1.0, 1.0, 1.0, 0.96);
+                        cr.set_line_width(1.5);
+                        let _ = cr.stroke();
+                    }
+                }
+
+                // Origin dual-contrast anchor ring (visible on both dark and light artwork).
+                cr.arc(ox, oy, 6.0, 0.0, std::f64::consts::TAU);
+                cr.set_source_rgba(0.04, 0.04, 0.06, 0.78);
+                cr.set_line_width(2.8);
+                let _ = cr.stroke_preserve();
+                cr.set_source_rgba(1.0, 1.0, 1.0, 0.96);
+                cr.set_line_width(1.5);
+                let _ = cr.stroke();
+                cr.arc(ox, oy, 2.0, 0.0, std::f64::consts::TAU);
+                cr.set_source_rgba(0.24, 0.68, 1.0, 0.96);
+                let _ = cr.fill();
+            }
+
             // 3g. Curve pen committed nodes & interactive smooth Bezier/quadratic preview
             if !ov.curve_points.is_empty() {
                 let pts: Vec<(f64, f64)> = ov

@@ -23,6 +23,19 @@ pub struct PerspectivePenPreview {
     pub valid: bool,
 }
 
+/// Interactive locked-region bucket fill preview session (Plan B: press to lock region,
+/// drag to adjust plaid angle/tile size at 60fps, release to commit 1 Undo step or cancel losslessly).
+pub struct DocumentBucketPreview {
+    pub layer_id: String,
+    pub region: LockedBucketRegion,
+    pub original_pixels: Arc<Vec<u32>>,
+    pub original_overflow: Option<LayerOverflowBuffer>,
+    pub original_content_bbox: Option<(u32, u32, u32, u32)>,
+    pub original_content_bbox_dirty: bool,
+    pub alpha_lock: bool,
+    pub has_visible_change: bool,
+}
+
 /// Interactive quadratic Bézier state for 1:1 original MisaRin CurvePen workflow.
 #[derive(Clone, Debug, Default)]
 pub struct CurvePenInteractiveState {
@@ -352,6 +365,7 @@ impl LiveDocument {
             }
         }
 
+        let pattern_is_solid = pattern.is_solid();
         let patch = flood_fill_patch_with_pattern(
             self.width as i32,
             self.height as i32,
@@ -433,7 +447,7 @@ impl LiveDocument {
                 patch.top + patch.height,
             );
             if contiguous
-                && pattern.is_solid()
+                && pattern_is_solid
                 && !sample_all_layers
                 && !alpha_lock
                 && !swallow_color_line
@@ -510,6 +524,266 @@ impl LiveDocument {
             patch.top + patch.height,
             true,
         );
+        true
+    }
+
+    /// Phase 1 of Plan B interactive bucket fill: lock flood-fill connectivity region on the
+    /// active regular raster layer, zero-copy backup original pixels, and render the initial preview.
+    #[allow(clippy::too_many_arguments)]
+    pub fn begin_locked_bucket_preview(
+        &mut self,
+        start_x: i32,
+        start_y: i32,
+        fill_color_argb: u32,
+        tolerance: i32,
+        fill_gap: i32,
+        antialias_level: i32,
+        sample_all_layers: bool,
+        contiguous: bool,
+        swallow_color_line: bool,
+        swallow_mode: SwallowColorLineMode,
+        pattern: BucketPattern,
+    ) -> Option<DocumentBucketPreview> {
+        let idx = self.selected_layer_index()?;
+        let layer = &self.layers[idx];
+        if layer.is_group
+            || self.is_effective_locked(idx)
+            || layer.text.is_some()
+            || layer.scene_3d.is_some()
+        {
+            return None;
+        }
+        let alpha_lock = layer.alpha_lock;
+        let is_erase = (fill_color_argb >> 24) == 0;
+        if alpha_lock && is_erase {
+            return None;
+        }
+        if start_x < 0
+            || start_y < 0
+            || (start_x as u32) >= self.width
+            || (start_y as u32) >= self.height
+        {
+            return None;
+        }
+
+        let layer_id = layer.id.clone();
+        let original_pixels = Arc::clone(&*layer.pixels);
+        let original_overflow = layer.overflow.clone();
+        let original_content_bbox = layer.content_bbox;
+        let original_content_bbox_dirty = layer.content_bbox_dirty;
+
+        let sample_pixels = if sample_all_layers {
+            Some(self.composite_argb())
+        } else {
+            None
+        };
+        let swallow_colors = if swallow_color_line {
+            Some(match swallow_mode {
+                SwallowColorLineMode::All => vec![0xFFFF_0000, 0xFF00_FF00, 0xFF00_00FF],
+                SwallowColorLineMode::Red => vec![0xFFFF_0000],
+                SwallowColorLineMode::Green => vec![0xFF00_FF00],
+                SwallowColorLineMode::Blue => vec![0xFF00_00FF],
+            })
+        } else {
+            None
+        };
+
+        let region = compute_locked_bucket_region(
+            self.width as i32,
+            self.height as i32,
+            original_pixels.as_ref().clone(),
+            sample_pixels,
+            start_x,
+            start_y,
+            fill_color_argb,
+            None,
+            contiguous,
+            tolerance.clamp(0, 255),
+            fill_gap.clamp(0, 64),
+            self.selection_mask.as_deref().map(|m| m.to_vec()),
+            swallow_colors,
+            antialias_level.clamp(0, 9),
+            pattern.clone(),
+        )?;
+
+        let mut preview = DocumentBucketPreview {
+            layer_id,
+            region,
+            original_pixels,
+            original_overflow,
+            original_content_bbox,
+            original_content_bbox_dirty,
+            alpha_lock,
+            has_visible_change: false,
+        };
+        self.update_locked_bucket_preview(&mut preview, fill_color_argb, pattern);
+        Some(preview)
+    }
+
+    /// Phase 2 of Plan B interactive bucket fill: restore only `region.bounds()` from `original_pixels`
+    /// and re-shade with the updated pattern/angle/tile_size in place (no full-canvas allocations).
+    pub fn update_locked_bucket_preview(
+        &mut self,
+        preview: &mut DocumentBucketPreview,
+        fill_color_argb: u32,
+        pattern: BucketPattern,
+    ) -> bool {
+        let Some(idx) = self.layer_index(&preview.layer_id) else {
+            return false;
+        };
+        let bounds = preview.region.bounds();
+        if bounds.width <= 0 || bounds.height <= 0 {
+            return false;
+        }
+        let Some((bx0, by0, bx1, by1)) = clip_canvas_rect(
+            self.width,
+            self.height,
+            bounds.left,
+            bounds.top,
+            bounds.left.saturating_add(bounds.width),
+            bounds.top.saturating_add(bounds.height),
+        ) else {
+            return false;
+        };
+
+        let w = self.width as usize;
+        let h = self.height as usize;
+        let orig = preview.original_pixels.as_slice();
+        if orig.len() < w.saturating_mul(h) {
+            return false;
+        }
+
+        let patch = preview.region.render_patch(fill_color_argb, pattern);
+        let alpha_lock = preview.alpha_lock;
+        let selection = self
+            .selection_mask
+            .as_deref()
+            .filter(|mask| mask.len() == w.saturating_mul(h));
+
+        let dst_pixels = self.layers[idx].pixels_mut();
+        if dst_pixels.len() < w.saturating_mul(h) {
+            return false;
+        }
+
+        // Restore only the locked region bounding box from the untouched baseline pixels.
+        let copy_w = (bx1 - bx0) as usize;
+        for cy in by0..by1 {
+            let row_start = (cy as usize) * w + (bx0 as usize);
+            dst_pixels[row_start..row_start + copy_w]
+                .copy_from_slice(&orig[row_start..row_start + copy_w]);
+        }
+
+        let mut any_changed = false;
+        if let Some(patch) = patch {
+            let pw = patch.width.max(0) as usize;
+            let ph = patch.height.max(0) as usize;
+            if pw > 0 && ph > 0 && patch.pixels.len() >= pw.saturating_mul(ph) {
+                for py in 0..ph {
+                    let cy = patch.top + py as i32;
+                    if cy < 0 || cy >= self.height as i32 {
+                        continue;
+                    }
+                    let row_off = (cy as usize) * w;
+                    let patch_row = py * pw;
+                    for px in 0..pw {
+                        let cx = patch.left + px as i32;
+                        if cx < 0 || cx >= self.width as i32 {
+                            continue;
+                        }
+                        let i = row_off + cx as usize;
+                        let base_px = orig[i];
+                        let raw_fill = patch.pixels[patch_row + px];
+                        let fill = if alpha_lock {
+                            let dst_a = base_px & 0xFF00_0000;
+                            if dst_a == 0 || (raw_fill >> 24) == 0 {
+                                base_px
+                            } else {
+                                dst_a | (raw_fill & 0x00FF_FFFF)
+                            }
+                        } else {
+                            raw_fill
+                        };
+                        let next = match selection {
+                            Some(mask) => mix_selected_argb(base_px, fill, mask[i]),
+                            None => fill,
+                        };
+                        if next != base_px {
+                            any_changed = true;
+                        }
+                        dst_pixels[i] = next;
+                    }
+                }
+            }
+        }
+
+        preview.has_visible_change = any_changed;
+        self.layers[idx].overflow = None;
+        self.layers[idx].thumb_dirty = true;
+        self.mark_changed_rect(bx0, by0, bx1, by1, false);
+        true
+    }
+
+    /// Phase 3a of Plan B interactive bucket fill: commit preview into a single Undo step.
+    /// If no pixels visibly changed, restores cleanly without pushing history or dirtying the doc.
+    pub fn commit_locked_bucket_preview(
+        &mut self,
+        preview: DocumentBucketPreview,
+        history_limit: usize,
+    ) -> bool {
+        if !preview.has_visible_change {
+            self.cancel_locked_bucket_preview(preview);
+            return false;
+        }
+        let Some(idx) = self.layer_index(&preview.layer_id) else {
+            return false;
+        };
+        if self.tile_undo_recorder.is_some() {
+            let _ = self.commit_tile_undo(history_limit);
+        }
+        let mut pre_snap = self.capture_snapshot();
+        if let Some(layer_hist) = pre_snap
+            .layers
+            .iter_mut()
+            .find(|l| l.id == preview.layer_id)
+        {
+            layer_hist.pixels = LayerPixels::from(Arc::clone(&preview.original_pixels));
+            layer_hist.overflow = preview.original_overflow.clone();
+        }
+        self.push_history_entry(HistoryEntry::Full(pre_snap), history_limit);
+
+        let bounds = preview.region.bounds();
+        self.layers[idx].overflow = None;
+        self.layers[idx].thumb_dirty = true;
+        self.mark_changed_rect(
+            bounds.left,
+            bounds.top,
+            bounds.left.saturating_add(bounds.width),
+            bounds.top.saturating_add(bounds.height),
+            true,
+        );
+        self.sync_dirty_from_revision();
+        true
+    }
+
+    /// Phase 3b of Plan B interactive bucket fill: restore untouched pixels without touching Undo/Redo.
+    pub fn cancel_locked_bucket_preview(&mut self, preview: DocumentBucketPreview) -> bool {
+        let Some(idx) = self.layer_index(&preview.layer_id) else {
+            return false;
+        };
+        let bounds = preview.region.bounds();
+        self.layers[idx].set_pixels_arc(preview.original_pixels);
+        self.layers[idx].overflow = preview.original_overflow;
+        self.layers[idx].content_bbox = preview.original_content_bbox;
+        self.layers[idx].content_bbox_dirty = preview.original_content_bbox_dirty;
+        self.layers[idx].thumb_dirty = true;
+        self.mark_changed_rect(
+            bounds.left,
+            bounds.top,
+            bounds.left.saturating_add(bounds.width),
+            bounds.top.saturating_add(bounds.height),
+            false,
+        );
+        self.sync_dirty_from_revision();
         true
     }
 

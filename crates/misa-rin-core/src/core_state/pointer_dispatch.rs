@@ -353,6 +353,18 @@ impl CoreState {
             return result;
         }
 
+        // Right-click during an active Plan B bucket plaid drag cancels the preview cleanly
+        // without switching to Eyedropper or touching Undo history.
+        if self.bucket_drag_session.is_some()
+            && kind == POINTER_DOWN
+            && (modifiers & MOD_SECONDARY) != 0
+        {
+            self.cancel_bucket_drag_session();
+            self.thumb_debouncer.set_stroke_active(false);
+            self.bridge_mutated = true;
+            return (true, true, true);
+        }
+
         // Log stylus diagnostics (capped at 64 entries) when stylus events arrive.
         if matches!(device_type, DEVICE_STYLUS | DEVICE_STYLUS_ERASER)
             && matches!(kind, POINTER_DOWN | POINTER_UP)
@@ -553,7 +565,9 @@ impl CoreState {
         ) || lasso_alt_reserved
             || scene3d_camera_mode
             || color_range_active;
-        let effective_tool = if matches!(kind, POINTER_MOVE | POINTER_UP | POINTER_CANCEL)
+        let effective_tool = if self.bucket_drag_session.is_some() {
+            CanvasTool::Bucket
+        } else if matches!(kind, POINTER_MOVE | POINTER_UP | POINTER_CANCEL)
             && self
                 .active_doc()
                 .active_stroke
@@ -736,6 +750,7 @@ impl CoreState {
                 | CanvasTool::Text
         ) || self.active_doc().free_transform.is_some()
             || self.active_doc().perspective.active_handle().is_some()
+            || self.bucket_drag_session.is_some()
             || color_range_active;
 
         let is_pure_paint_tool = !color_range_active
@@ -1057,6 +1072,7 @@ impl CoreState {
         if kind != POINTER_MOVE {
             let active_now = self.active_doc().active_stroke.is_some()
                 || self.active_doc().layer_adjust_preview.is_some()
+                || self.bucket_drag_session.is_some()
                 || self.scene3d_camera_drag.is_some()
                 || self.scene3d_gizmo_drag.is_some();
             self.thumb_debouncer.set_stroke_active(active_now);

@@ -2,8 +2,12 @@
 
 use super::{
     brush_size_background, brush_size_background_props, brush_size_readout,
-    brush_size_readout_props, lasso_mask_switch, lasso_mask_switch_props, scrub_tick_track,
-    scrub_tick_track_props, selection_pen_pressure_switch, selection_pen_pressure_switch_props,
+    brush_size_readout_props, bucket_plaid_angle_control, bucket_plaid_angle_control_props,
+    bucket_plaid_mode_controls, bucket_plaid_mode_controls_props, bucket_plaid_preset_control,
+    bucket_plaid_preset_control_props, bucket_plaid_tile_size_control,
+    bucket_plaid_tile_size_control_props, lasso_mask_switch, lasso_mask_switch_props,
+    scrub_tick_track, scrub_tick_track_props, selection_pen_pressure_switch,
+    selection_pen_pressure_switch_props,
 };
 use crate::state::StudioDraft;
 use bern::prelude::*;
@@ -608,21 +612,40 @@ pub fn bucket_texture_picker_trigger(
                         variant: swatch_btn,
                     ) {
                         Row(gap: 0, padding_x: 4, padding_y: 0, height: 24, align: center) {
-                            Image(
-                                source: app.tools.bucket_texture_preview_url,
-                                width: 68,
-                                height: 18,
-                                fit: contain,
-                                rendering: template,
-                                label: tr! {
-                                    "zh-Hans" => "{t}",
-                                    "zh-Hant" => "{t}",
-                                    "en" => "{t}",
-                                    "ja" => "{t}",
-                                    "ko" => "{t}";
-                                    t: app.tools.bucket_texture
-                                },
-                            )
+                            if app.tools.bucket_texture == BucketTexture::Plaid
+                                && app.tools.bucket_plaid_available
+                            {
+                                Image(
+                                    source: app.tools.bucket_plaid_preview,
+                                    width: 68,
+                                    height: 18,
+                                    fit: cover,
+                                    label: tr! {
+                                        "zh-Hans" => "{t}",
+                                        "zh-Hant" => "{t}",
+                                        "en" => "{t}",
+                                        "ja" => "{t}",
+                                        "ko" => "{t}";
+                                        t: app.tools.bucket_texture
+                                    },
+                                )
+                            } else {
+                                Image(
+                                    source: app.tools.bucket_texture_preview_url,
+                                    width: 68,
+                                    height: 18,
+                                    fit: contain,
+                                    rendering: template,
+                                    label: tr! {
+                                        "zh-Hans" => "{t}",
+                                        "zh-Hant" => "{t}",
+                                        "en" => "{t}",
+                                        "ja" => "{t}",
+                                        "ko" => "{t}";
+                                        t: app.tools.bucket_texture
+                                    },
+                                )
+                            }
                         }
                     } => draft.bucket_texture_pop_open.toggle()
                     PopoverButton(
@@ -806,6 +829,58 @@ pub fn bucket_texture_popover(app: misarin::Client) -> impl View {
                             )
                         }
                     } => app.set_bucket_texture(BucketTexture::MangaGrid)
+                }
+            }
+
+            // 4. Plaid (only visible when a bucket plaid texture plugin is enabled)
+            if app.tools.bucket_plaid_available {
+                if app.tools.bucket_texture == BucketTexture::Plaid {
+                    Stack(variant: layer_row_active, height: 36) {
+                        Row(gap: 6, padding_x: 0, padding_y: 0, height: 36, align: center) {
+                            Stack(variant: active_accent_line, width: 2, height: 32) {}
+                            Button(
+                                id: bkt_tex_plaid_on,
+                                label: tr! { "zh-Hans" => "格子裙格纹", "zh-Hant" => "格子裙格紋", "en" => "Plaid", "ja" => "チェック柄", "ko" => "체크 무늬" },
+                                width: fill,
+                                height: 34,
+                                variant: layer_name_active,
+                            ) {
+                                Row(gap: 6, padding_x: 4, padding_y: 0, height: 32, align: center) {
+                                    Text(content: tr! { "zh-Hans" => "格子裙格纹", "zh-Hant" => "格子裙格紋", "en" => "Plaid", "ja" => "チェック柄", "ko" => "체크 무늬" }, style: caption, bold: true, lines: 1)
+                                    Spacer
+                                    Image(
+                                        source: app.tools.bucket_plaid_preview,
+                                        width: 80,
+                                        height: 22,
+                                        fit: cover,
+                                        label: tr! { "zh-Hans" => "格子裙格纹", "zh-Hant" => "格子裙格紋", "en" => "Plaid", "ja" => "チェック柄", "ko" => "체크 무늬" },
+                                    )
+                                }
+                            } => app.set_bucket_texture(BucketTexture::Plaid)
+                        }
+                    }
+                } else {
+                    Column(gap: 0, padding_x: 6, padding_y: 1, height: 36) {
+                        Button(
+                            id: bkt_tex_plaid_off,
+                            label: tr! { "zh-Hans" => "格子裙格纹", "zh-Hant" => "格子裙格紋", "en" => "Plaid", "ja" => "チェック柄", "ko" => "체크 무늬" },
+                            width: fill,
+                            height: 34,
+                            variant: layer_name_idle,
+                        ) {
+                            Row(gap: 6, padding_x: 2, padding_y: 0, height: 32, align: center) {
+                                Text(content: tr! { "zh-Hans" => "格子裙格纹", "zh-Hant" => "格子裙格紋", "en" => "Plaid", "ja" => "チェック柄", "ko" => "체크 무늬" }, style: caption, emphasis: secondary, lines: 1)
+                                Spacer
+                                Image(
+                                    source: app.tools.bucket_plaid_preview,
+                                    width: 80,
+                                    height: 22,
+                                    fit: cover,
+                                    label: tr! { "zh-Hans" => "格子裙格纹", "zh-Hant" => "格子裙格紋", "en" => "Plaid", "ja" => "チェック柄", "ko" => "체크 무늬" },
+                                )
+                            }
+                        } => app.set_bucket_texture(BucketTexture::Plaid)
+                    }
                 }
             }
         }
@@ -1079,7 +1154,17 @@ pub fn bucket_options_inline(app: misarin::Client, #[session] draft: StudioDraft
             }
 
             Row(gap: 6, align: center) {
-                if app.tools.bucket_texture != BucketTexture::Solid {
+                if app.tools.bucket_texture == BucketTexture::Plaid
+                    && app.tools.bucket_plaid_available
+                {
+                    bucket_plaid_preset_control(app: app)
+                    bucket_plaid_tile_size_control(app: app)
+                    bucket_plaid_angle_control(app: app)
+                    bucket_plaid_mode_controls(app: app)
+                    Divider
+                } else if app.tools.bucket_texture == BucketTexture::Screentone
+                    || app.tools.bucket_texture == BucketTexture::MangaGrid
+                {
                     bucket_pattern_size_control(app: app)
                     bucket_pattern_density_control(app: app)
                     Divider

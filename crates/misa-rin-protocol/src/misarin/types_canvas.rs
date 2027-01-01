@@ -177,6 +177,59 @@ pub struct BrushOptions {
     pub vector_pen_auto_add_delete: bool,
 }
 
+/// Built-in or custom bucket plaid texture preset item.
+#[value]
+pub struct BucketPlaidPresetItem {
+    #[content]
+    pub id: String,
+    #[content]
+    pub name: String,
+    pub is_custom: bool,
+    #[content]
+    pub structure_id: String,
+    #[content]
+    pub base_hex: String,
+    #[content]
+    pub primary_hex: String,
+    #[content]
+    pub secondary_hex: String,
+    #[content]
+    pub accent_hex: String,
+    pub default_tile_size: f64,
+    pub default_twill: bool,
+    pub preview_image: MediaSource,
+}
+
+/// Custom bucket plaid preset editor dialog state.
+#[value]
+pub struct PlaidEditorState {
+    pub open: bool,
+    #[content]
+    pub editing_preset_id: String,
+    pub editing_is_custom: bool,
+    #[content]
+    pub name: String,
+    #[content]
+    pub structure_id: String,
+    #[content]
+    pub base_hex: String,
+    #[content]
+    pub primary_hex: String,
+    #[content]
+    pub secondary_hex: String,
+    #[content]
+    pub accent_hex: String,
+    pub base_argb: i64,
+    pub primary_argb: i64,
+    pub secondary_argb: i64,
+    pub accent_argb: i64,
+    pub tile_size: f64,
+    pub twill: bool,
+    pub preview_image: MediaSource,
+    #[content]
+    pub error_message: String,
+}
+
 /// Complete parameter set for all 17 tools.
 #[value]
 pub struct ToolSettings {
@@ -313,6 +366,21 @@ pub struct ToolSettings {
     pub bucket_solid_preview_url: MediaSource,
     pub bucket_screentone_preview_url: MediaSource,
     pub bucket_manga_grid_preview_url: MediaSource,
+    pub bucket_plaid_available: bool,
+    #[content]
+    pub bucket_plaid_preset_id: String,
+    #[content]
+    pub bucket_plaid_preset_name: String,
+    pub bucket_plaid_tile_size: f64,
+    pub bucket_plaid_tile_size_pos: f64,
+    pub bucket_plaid_angle_deg: f64,
+    pub bucket_plaid_angle_pos: f64,
+    pub bucket_plaid_color_mode: PlaidColorMode,
+    pub bucket_plaid_twill: bool,
+    pub bucket_plaid_drag_scale: bool,
+    pub bucket_plaid_preview: MediaSource,
+    pub bucket_plaid_presets: Vec<BucketPlaidPresetItem>,
+    pub bucket_drag_active: bool,
     pub color_line_argb: i64,
     pub magic_wand_tolerance: i64,
     pub wand_tolerance_pos: f64,

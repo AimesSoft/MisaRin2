@@ -123,6 +123,17 @@ impl CoreState {
                     self.active_doc_mut().active_stroke = Some(session);
                     return false;
                 }
+                let is_3d_layer = self
+                    .active_doc()
+                    .selected_layer()
+                    .is_some_and(|l| l.scene_3d.is_some());
+                if !is_erase
+                    && !is_3d_layer
+                    && self.prefs.bucket_texture == BucketTexturePreference::Plaid
+                    && self.bucket_plaid_available()
+                {
+                    return self.begin_bucket_drag_at(pos, primary_color, history_limit);
+                }
                 self.execute_bucket_fill_at(pos, primary_color, is_erase, history_limit)
             }),
             CanvasTool::MagicWand => run_tool_handler(|| {

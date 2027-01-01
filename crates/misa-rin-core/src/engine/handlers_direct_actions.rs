@@ -1,7 +1,9 @@
 //! Direct canvas tool commands and Photoshop-style Actions recording/playback/batch handlers.
 
 use crate::actions;
-use crate::core_state::{bucket_texture_action_tag, swallow_mode_from_pref};
+use crate::core_state::{
+    bucket_texture_action_tag, plaid_color_mode_action_tag, swallow_mode_from_pref,
+};
 use crate::file_io;
 use bern::CommandError;
 use misa_rin_creative::Point2;
@@ -60,22 +62,51 @@ impl MisaRinEngine {
             if filled {
                 core.schedule_thumbnail_refresh();
             }
+            let mut rec_params = json!({
+                "x": x,
+                "y": y,
+                "tolerance": tolerance,
+                "fill_gap": fill_gap,
+                "antialias_level": antialias_level,
+                "sample_all_layers": sample_all_layers,
+                "contiguous": contiguous,
+                "swallow_color_line": swallow_color_line,
+                "texture": texture_tag,
+                "pattern_size": core.prefs.bucket_pattern_size,
+                "pattern_density": core.prefs.bucket_pattern_density as i64,
+                "erase": is_erase,
+            });
+            if core.prefs.bucket_texture
+                == misa_rin_formats::preferences::BucketTexturePreference::Plaid
+            {
+                if let Some(obj) = rec_params.as_object_mut() {
+                    obj.insert(
+                        "plaid_preset_id".to_string(),
+                        json!(core.prefs.bucket_plaid_preset_id),
+                    );
+                    obj.insert(
+                        "plaid_tile_size".to_string(),
+                        json!(core.prefs.bucket_plaid_tile_size),
+                    );
+                    obj.insert(
+                        "plaid_angle_deg".to_string(),
+                        json!(core.prefs.bucket_plaid_angle_deg),
+                    );
+                    obj.insert(
+                        "plaid_color_mode".to_string(),
+                        json!(plaid_color_mode_action_tag(
+                            core.prefs.bucket_plaid_color_mode
+                        )),
+                    );
+                    obj.insert(
+                        "plaid_twill".to_string(),
+                        json!(core.prefs.bucket_plaid_twill),
+                    );
+                }
+            }
             core.actions.record_command(
                 "misarin.canvas_bucket_fill",
-                json!({
-                    "x": x,
-                    "y": y,
-                    "tolerance": tolerance,
-                    "fill_gap": fill_gap,
-                    "antialias_level": antialias_level,
-                    "sample_all_layers": sample_all_layers,
-                    "contiguous": contiguous,
-                    "swallow_color_line": swallow_color_line,
-                    "texture": texture_tag,
-                    "pattern_size": core.prefs.bucket_pattern_size,
-                    "pattern_density": core.prefs.bucket_pattern_density as i64,
-                    "erase": is_erase,
-                }),
+                rec_params,
                 Some(LayerTargetRef::Active),
                 if is_erase {
                     "油漆桶擦除"

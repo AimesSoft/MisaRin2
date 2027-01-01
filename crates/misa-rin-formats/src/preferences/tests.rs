@@ -67,7 +67,7 @@ mod appearance_tuning_tests {
         assert!(!prefs.eyedropper_ignore_layer_effects);
         assert!(prefs.lasso_mask_enabled);
         let encoded_default = prefs.encode();
-        assert_eq!(encoded_default.len(), PREFERENCES_V58_BYTE_LEN);
+        assert_eq!(encoded_default.len(), PREFERENCES_V60_MIN_BYTE_LEN);
         let mut legacy_v57 = encoded_default[..PREFERENCES_V57_BYTE_LEN].to_vec();
         legacy_v57[0] = 57;
         let decoded_v57 = AppPreferences::decode(&legacy_v57);
@@ -297,7 +297,7 @@ mod appearance_tuning_tests {
             ..AppPreferences::default()
         };
         let mut bytes = prefs.encode();
-        assert_eq!(bytes.len(), PREFERENCES_V58_BYTE_LEN);
+        assert_eq!(bytes.len(), PREFERENCES_V60_MIN_BYTE_LEN);
         assert_eq!(AppPreferences::decode(&bytes).grab_stroke_width, 427.0);
         let mut small = prefs.clone();
         small.grab_stroke_width = 18.5;
@@ -359,7 +359,7 @@ mod appearance_tuning_tests {
             prefs.bucket_pattern_size = size;
             prefs.bucket_pattern_density = density;
             let encoded = prefs.encode();
-            assert_eq!(encoded.len(), PREFERENCES_V58_BYTE_LEN);
+            assert_eq!(encoded.len(), PREFERENCES_V60_MIN_BYTE_LEN);
             let decoded = AppPreferences::decode(&encoded);
             assert_eq!(decoded.bucket_texture, texture);
             assert_eq!(decoded.bucket_pattern_size, size);
@@ -383,7 +383,7 @@ mod appearance_tuning_tests {
             let mut prefs = AppPreferences::default();
             prefs.shape_tool_origin = origin;
             let encoded = prefs.encode();
-            assert_eq!(encoded.len(), PREFERENCES_V58_BYTE_LEN);
+            assert_eq!(encoded.len(), PREFERENCES_V60_MIN_BYTE_LEN);
             let decoded = AppPreferences::decode(&encoded);
             assert_eq!(decoded.shape_tool_origin, origin);
         }
@@ -412,7 +412,7 @@ mod appearance_tuning_tests {
         prefs.scatter_aspect_ratio = 45;
 
         let encoded = prefs.encode();
-        assert_eq!(encoded.len(), PREFERENCES_V58_BYTE_LEN);
+        assert_eq!(encoded.len(), PREFERENCES_V60_MIN_BYTE_LEN);
         let decoded = AppPreferences::decode(&encoded);
         assert_eq!(decoded.spray_texture, SprayTexturePreference::Screentone);
         assert_eq!(decoded.spray_flow, 68);
@@ -442,10 +442,10 @@ mod appearance_tuning_tests {
         assert_eq!(DEFAULT_HISTORY_LIMIT, HISTORY_LIMIT_AUTO);
         assert_eq!(AppPreferences::default().history_limit, HISTORY_LIMIT_AUTO);
 
-        // v59 roundtrips auto (0) and explicit manual values including 30.
+        // v60 roundtrips auto (0) and explicit manual values including 30.
         let auto_bytes = AppPreferences::default().encode();
         assert_eq!(auto_bytes[0], PREFERENCES_VERSION);
-        assert_eq!(auto_bytes.len(), PREFERENCES_V59_BYTE_LEN);
+        assert_eq!(auto_bytes.len(), PREFERENCES_V60_MIN_BYTE_LEN);
         assert_eq!(
             AppPreferences::decode(&auto_bytes).history_limit,
             HISTORY_LIMIT_AUTO
@@ -456,8 +456,16 @@ mod appearance_tuning_tests {
         let manual_30_bytes = manual_30.encode();
         assert_eq!(AppPreferences::decode(&manual_30_bytes).history_limit, 30);
 
+        // v59 storing 30 stays 30 (no legacy auto-migration).
+        let mut legacy_v59_manual_30 = manual_30_bytes[..PREFERENCES_V59_BYTE_LEN].to_vec();
+        legacy_v59_manual_30[0] = 59;
+        assert_eq!(
+            AppPreferences::decode(&legacy_v59_manual_30).history_limit,
+            30
+        );
+
         // v58 (and older) storing the legacy default 30 auto-migrates to HISTORY_LIMIT_AUTO.
-        let mut legacy_v58_default = manual_30_bytes.clone();
+        let mut legacy_v58_default = manual_30_bytes[..PREFERENCES_V58_BYTE_LEN].to_vec();
         legacy_v58_default[0] = 58;
         assert_eq!(
             AppPreferences::decode(&legacy_v58_default).history_limit,
@@ -467,8 +475,114 @@ mod appearance_tuning_tests {
         // v58 storing a user-customized value (e.g., 75) stays untouched.
         let mut manual_75 = AppPreferences::default();
         manual_75.history_limit = 75;
-        let mut legacy_v58_custom = manual_75.encode();
+        let mut legacy_v58_custom = manual_75.encode()[..PREFERENCES_V58_BYTE_LEN].to_vec();
         legacy_v58_custom[0] = 58;
         assert_eq!(AppPreferences::decode(&legacy_v58_custom).history_limit, 75);
+    }
+
+    #[test]
+    fn bucket_plaid_preferences_v60_roundtrip_and_v59_backward_compat() {
+        let mut prefs = AppPreferences::default();
+        assert_eq!(prefs.bucket_plaid_preset_id, "");
+        assert_eq!(
+            prefs.bucket_plaid_tile_size,
+            BUCKET_PLAID_PREF_DEFAULT_TILE_SIZE
+        );
+        assert_eq!(
+            prefs.bucket_plaid_angle_deg,
+            BUCKET_PLAID_PREF_DEFAULT_ANGLE_DEG
+        );
+        assert_eq!(
+            prefs.bucket_plaid_color_mode,
+            PlaidColorModePreference::PresetFull
+        );
+        assert!(prefs.bucket_plaid_twill);
+        assert!(!prefs.bucket_plaid_drag_scale);
+
+        prefs.bucket_texture = BucketTexturePreference::Plaid;
+        prefs.bucket_plaid_preset_id = "plaid_sakura_经典格裙".to_string();
+        prefs.bucket_plaid_tile_size = 142.5;
+        prefs.bucket_plaid_angle_deg = -37.5;
+        prefs.bucket_plaid_color_mode = PlaidColorModePreference::ForegroundDerived;
+        prefs.bucket_plaid_twill = false;
+        prefs.bucket_plaid_drag_scale = true;
+
+        let encoded = prefs.encode();
+        assert_eq!(encoded[0], PREFERENCES_VERSION);
+        assert_eq!(
+            encoded.len(),
+            PREFERENCES_V60_MIN_BYTE_LEN + prefs.bucket_plaid_preset_id.len()
+        );
+
+        let decoded = AppPreferences::decode(&encoded);
+        assert_eq!(decoded.bucket_texture, BucketTexturePreference::Plaid);
+        assert_eq!(decoded.bucket_plaid_preset_id, "plaid_sakura_经典格裙");
+        assert_eq!(decoded.bucket_plaid_tile_size, 142.5);
+        assert_eq!(decoded.bucket_plaid_angle_deg, -37.5);
+        assert_eq!(
+            decoded.bucket_plaid_color_mode,
+            PlaidColorModePreference::ForegroundDerived
+        );
+        assert!(!decoded.bucket_plaid_twill);
+        assert!(decoded.bucket_plaid_drag_scale);
+
+        // v59 历史配置文件（121 字节）升级后格纹字段安全回退到默认值。
+        let mut legacy_v59 = encoded[..PREFERENCES_V59_BYTE_LEN].to_vec();
+        legacy_v59[0] = 59;
+        let decoded_v59 = AppPreferences::decode(&legacy_v59);
+        assert_eq!(decoded_v59.bucket_plaid_preset_id, "");
+        assert_eq!(
+            decoded_v59.bucket_plaid_tile_size,
+            BUCKET_PLAID_PREF_DEFAULT_TILE_SIZE
+        );
+        assert_eq!(
+            decoded_v59.bucket_plaid_angle_deg,
+            BUCKET_PLAID_PREF_DEFAULT_ANGLE_DEG
+        );
+        assert_eq!(
+            decoded_v59.bucket_plaid_color_mode,
+            PlaidColorModePreference::PresetFull
+        );
+        assert!(decoded_v59.bucket_plaid_twill);
+        assert!(!decoded_v59.bucket_plaid_drag_scale);
+
+        // 超界值与旧 JSON 缺省字段均向后兼容并正确裁剪。
+        let mut out_of_range = AppPreferences::default();
+        out_of_range.bucket_plaid_tile_size = 9999.0;
+        out_of_range.bucket_plaid_angle_deg = -720.0;
+        let decoded_clamped = AppPreferences::decode(&out_of_range.encode());
+        assert_eq!(
+            decoded_clamped.bucket_plaid_tile_size,
+            BUCKET_PLAID_PREF_MAX_TILE_SIZE
+        );
+        assert_eq!(
+            decoded_clamped.bucket_plaid_angle_deg,
+            BUCKET_PLAID_PREF_MIN_ANGLE_DEG
+        );
+
+        let mut json = serde_json::to_value(&prefs).unwrap();
+        let obj = json.as_object_mut().unwrap();
+        obj.remove("bucket_plaid_preset_id");
+        obj.remove("bucket_plaid_tile_size");
+        obj.remove("bucket_plaid_angle_deg");
+        obj.remove("bucket_plaid_color_mode");
+        obj.remove("bucket_plaid_twill");
+        obj.remove("bucket_plaid_drag_scale");
+        let from_legacy_json: AppPreferences = serde_json::from_value(json).unwrap();
+        assert_eq!(from_legacy_json.bucket_plaid_preset_id, "");
+        assert_eq!(
+            from_legacy_json.bucket_plaid_tile_size,
+            BUCKET_PLAID_PREF_DEFAULT_TILE_SIZE
+        );
+        assert_eq!(
+            from_legacy_json.bucket_plaid_angle_deg,
+            BUCKET_PLAID_PREF_DEFAULT_ANGLE_DEG
+        );
+        assert_eq!(
+            from_legacy_json.bucket_plaid_color_mode,
+            PlaidColorModePreference::PresetFull
+        );
+        assert!(from_legacy_json.bucket_plaid_twill);
+        assert!(!from_legacy_json.bucket_plaid_drag_scale);
     }
 }

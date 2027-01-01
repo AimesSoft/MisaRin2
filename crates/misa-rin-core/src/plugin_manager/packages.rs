@@ -234,6 +234,7 @@ pub(crate) fn is_reserved_non_palette_json_name(lower_path: &str) -> bool {
             | "plugins_entry.json"
             | "brush_lang.json"
             | "palette_lang.json"
+            | "bucket_textures.json"
     ) || fname.ends_with("_meta.json")
         || fname.ends_with("_lang.json")
 }

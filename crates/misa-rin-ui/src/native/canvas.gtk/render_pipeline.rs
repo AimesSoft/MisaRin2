@@ -343,6 +343,7 @@ impl CanvasState {
             || ov.text_hover.is_some()
             || ov.text_preview.is_some()
             || ov.scene3d_gizmo.is_some()
+            || ov.bucket_plaid_drag_preview.is_some()
     }
 
     pub(super) fn cursor_view_pos(&self, ov: &OverlayData, vw: f64, vh: f64) -> Option<(f64, f64)> {

@@ -152,6 +152,8 @@ pub struct PluginManifest {
     pub brush_i18n: Option<String>,
     #[serde(default)]
     pub palette_i18n: Option<String>,
+    #[serde(default, alias = "bucketTextures")]
+    pub bucket_textures: Option<String>,
 }
 
 impl PluginManifest {

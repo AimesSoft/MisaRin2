@@ -502,6 +502,17 @@ impl CoreState {
             100,
         );
         let scatter_texture_preview_url = render_active_scatter_texture_preview(&prefs);
+        let custom_bucket_plaid_presets = {
+            #[cfg(not(target_family = "wasm"))]
+            {
+                misa_rin_formats::bucket_plaid::load_custom_plaid_presets(&user_data_dir)
+                    .unwrap_or_default()
+            }
+            #[cfg(target_family = "wasm")]
+            {
+                Vec::new()
+            }
+        };
         let mut core = Self {
             assets_dir,
             shortcut_profile: crate::shortcuts::ShortcutProfile::load(&user_data_dir),
@@ -588,6 +599,13 @@ impl CoreState {
             bucket_screentone_preview_url,
             bucket_manga_grid_preview_url,
             bucket_texture_preview_url,
+            plugin_bucket_plaid_presets: Vec::new(),
+            custom_bucket_plaid_presets,
+            bucket_plaid_preset_previews: HashMap::new(),
+            bucket_plaid_active_preview: mem_images::blank_placeholder(),
+            plaid_editor: PlaidEditorRuntime::default(),
+            bucket_drag_session: None,
+            next_custom_plaid_seq: 0,
             spray_solid_preview_url,
             spray_screentone_preview_url,
             spray_texture_preview_url,
@@ -756,6 +774,7 @@ impl CoreState {
         core.plugins.set_locale(startup_locale);
         core.sync_brush_pack_plugins();
         core.sync_palette_pack_plugins();
+        core.sync_bucket_texture_plugins();
         let active_id = core.brush_library.selected_id().to_string();
         core.sync_brush_editor_draft_from_id(&active_id);
         core.refresh_project_lists();

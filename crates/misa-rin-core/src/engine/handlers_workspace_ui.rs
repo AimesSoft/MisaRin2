@@ -48,6 +48,7 @@ impl MisaRinEngine {
             ));
         }
         self.with_core(true, |core| {
+            core.cancel_bucket_drag_session();
             let _ = core.commit_text_session();
             let locale = core.effective_locale_tag();
             let name = if title.trim().is_empty() {
@@ -210,6 +211,7 @@ impl MisaRinEngine {
 
     pub(super) fn cmd_switch_tab(&mut self, tab_id: String) -> Result<(), CommandError> {
         self.with_core(true, |core| {
+            core.cancel_bucket_drag_session();
             let _ = core.commit_text_session();
             let pos = core
                 .documents
@@ -230,6 +232,7 @@ impl MisaRinEngine {
 
     pub(super) fn cmd_close_tab(&mut self, tab_id: String) -> Result<(), CommandError> {
         self.with_core(true, |core| {
+            core.cancel_bucket_drag_session();
             let _ = core.commit_text_session();
             let Some(pos) = core.documents.iter().position(|d| d.id == tab_id) else {
                 return Err(CommandError::new("not_found", "未找到目标标签页"));
@@ -389,6 +392,11 @@ impl MisaRinEngine {
             if dialog == DialogKind::About {
                 core.external_ai_available = bern::external_ai::available();
                 core.external_ai_copy_notice.clear();
+            }
+            if dialog == DialogKind::PlaidPresetEditor {
+                core.open_bucket_plaid_editor_for("");
+                core.sync_cpu_sampling_enabled();
+                return Ok(AsyncDialogTask::None);
             }
             core.active_dialog = dialog.clone();
             core.sync_cpu_sampling_enabled();
@@ -743,6 +751,9 @@ impl MisaRinEngine {
             }
             if core.active_dialog == DialogKind::Timelapse {
                 core.timelapse.close_preview_session();
+            }
+            if core.active_dialog == DialogKind::PlaidPresetEditor {
+                core.close_bucket_plaid_editor();
             }
             core.external_ai_copy_notice.clear();
             core.active_dialog = DialogKind::None;

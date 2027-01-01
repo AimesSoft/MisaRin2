@@ -1,6 +1,8 @@
 use misa_rin_engine::api::bucket_fill::{
-    flood_fill_in_place, flood_fill_in_place_with_pattern, flood_fill_patch,
-    flood_fill_patch_with_pattern, BucketPattern, BucketTextureKind,
+    compute_locked_bucket_region, flood_fill_in_place, flood_fill_in_place_with_pattern,
+    flood_fill_patch, flood_fill_patch_with_pattern, render_plaid_preview_rgba, BucketPattern,
+    BucketTextureKind, PlaidBand, PlaidBandAxis, PlaidBandRole, PlaidColorMode, PlaidPattern,
+    PreparedPlaid,
 };
 
 const RED: u32 = 0xffff_0000;
@@ -779,4 +781,461 @@ fn patterned_bucket_swallow_erases_color_line_directly_without_tinting() {
             assert_eq!(pixels[y * w + 18], BLUE);
         }
     }
+}
+
+#[test]
+fn plaid_color_modes_twill_rotation_origin_and_preview_parity() {
+    // 1. PresetFull with empty bands falls back to default tartan and outputs opaque multi-color cloth.
+    let mut preset_empty = PlaidPattern::default();
+    preset_empty.bands.clear();
+    preset_empty.tile_size = 64.0;
+    let prepared_preset = PreparedPlaid::from_pattern(&preset_empty, BLACK);
+    let mut distinct_preset = std::collections::HashSet::new();
+    for y in 0..64 {
+        for x in 0..64 {
+            let p = prepared_preset.sample_argb(x as f32 + 0.5, y as f32 + 0.5, 2);
+            assert_eq!(p >> 24, 255, "PresetFull must be fully opaque");
+            distinct_preset.insert(p);
+        }
+    }
+    assert!(
+        distinct_preset.len() >= 8,
+        "PresetFull fallback tartan should produce rich cloth variation"
+    );
+
+    // 2. TransparentOverlay keeps base pixels fully transparent, paints single bands,
+    //    and deepens warp/weft intersections.
+    let overlay_pattern = PlaidPattern {
+        tile_size: 40.0,
+        angle_deg: 0.0,
+        origin_x: 0.0,
+        origin_y: 0.0,
+        base_color: WHITE,
+        primary_color: 0xff22_4488,
+        secondary_color: 0xff88_2244,
+        accent_color: 0xffee_cc44,
+        color_mode: PlaidColorMode::TransparentOverlay,
+        twill_enabled: false,
+        bands: vec![PlaidBand::new(
+            0.5,
+            0.25,
+            PlaidBandRole::Primary,
+            0.5,
+            PlaidBandAxis::Both,
+        )],
+    };
+    let prepared_overlay = PreparedPlaid::from_pattern(&overlay_pattern, WHITE);
+    // Base area away from band center 0.5 (x=4 => u=0.1, y=4 => v=0.1) must be fully transparent.
+    let base_sample = prepared_overlay.sample_argb(4.5, 4.5, 0);
+    assert_eq!(base_sample, 0, "TransparentOverlay base must be 0x00000000");
+    // Single warp stripe (u=0.5, v=0.1) has alpha ~0.5 (128).
+    let single_band = prepared_overlay.sample_argb(20.5, 4.5, 0);
+    let single_a = single_band >> 24;
+    assert!(
+        (120..=136).contains(&single_a),
+        "single stripe alpha expected ~128, got {single_a}"
+    );
+    // Intersection (u=0.5, v=0.5) accumulates coverage: 0.5 + 0.5 - 0.25 = 0.75 (~191).
+    let cross_band = prepared_overlay.sample_argb(20.5, 20.5, 0);
+    let cross_a = cross_band >> 24;
+    assert!(
+        cross_a > single_a + 40,
+        "intersection alpha ({cross_a}) must exceed single stripe alpha ({single_a})"
+    );
+
+    // Compositing TransparentOverlay onto a colored backing preserves untouched base pixels exactly.
+    let backing_color = 0xfff7_e6d0;
+    let overlay_patch = flood_fill_patch_with_pattern(
+        40,
+        40,
+        vec![backing_color; 40 * 40],
+        None,
+        2,
+        2,
+        BLACK,
+        None,
+        true,
+        0,
+        0,
+        None,
+        None,
+        0,
+        BucketPattern::plaid(overlay_pattern.clone()),
+    );
+    assert!(overlay_patch.width > 0 && overlay_patch.height > 0);
+    // Check canvas coordinate (4, 4) relative to patch origin stays untouched backing_color or outside patch.
+    let mut composed = vec![backing_color; 40 * 40];
+    for py in 0..overlay_patch.height as usize {
+        for px in 0..overlay_patch.width as usize {
+            let cx = overlay_patch.left as usize + px;
+            let cy = overlay_patch.top as usize + py;
+            composed[cy * 40 + cx] = overlay_patch.pixels[py * overlay_patch.width as usize + px];
+        }
+    }
+    assert_eq!(composed[4 * 40 + 4], backing_color);
+    assert_ne!(composed[20 * 40 + 20], backing_color);
+
+    // TransparentOverlay eraser mode (color_value == 0) erases stripe pixels while leaving base intact.
+    let mut erase_canvas = vec![backing_color; 40 * 40];
+    flood_fill_in_place_with_pattern(
+        erase_canvas.as_mut_ptr() as usize,
+        40,
+        40,
+        None,
+        2,
+        2,
+        0,
+        None,
+        true,
+        0,
+        0,
+        None,
+        None,
+        0,
+        BucketPattern::plaid(overlay_pattern.clone()),
+    );
+    assert_eq!(erase_canvas[4 * 40 + 4], backing_color);
+    assert!((erase_canvas[20 * 40 + 20] >> 24) < 255);
+
+    // 3. ForegroundDerived derives distinct tonal palettes for different foreground colors,
+    //    including dark/light/achromatic colors, and does not short-circuit when seed == foreground.
+    let fg_plaid = PlaidPattern {
+        tile_size: 48.0,
+        color_mode: PlaidColorMode::ForegroundDerived,
+        ..PlaidPattern::default()
+    };
+    let fg_pink = 0xfff0_9ab4;
+    let fg_navy = 0xff1a_2b4c;
+    let fg_black = 0xff05_0505;
+    let fg_white = 0xfffc_fcfc;
+    let pink_patch = flood_fill_patch_with_pattern(
+        48,
+        48,
+        vec![fg_pink; 48 * 48], // seed pixel == foreground color must still fill!
+        None,
+        5,
+        5,
+        fg_pink,
+        None,
+        true,
+        0,
+        0,
+        None,
+        None,
+        2,
+        BucketPattern::plaid(fg_plaid.clone()),
+    );
+    let navy_patch = flood_fill_patch_with_pattern(
+        48,
+        48,
+        vec![0; 48 * 48],
+        None,
+        5,
+        5,
+        fg_navy,
+        None,
+        true,
+        0,
+        0,
+        None,
+        None,
+        2,
+        BucketPattern::plaid(fg_plaid.clone()),
+    );
+    assert_eq!(pink_patch.width, 48);
+    assert_eq!(navy_patch.width, 48);
+    assert_ne!(pink_patch.pixels, navy_patch.pixels);
+    for fg in [fg_pink, fg_navy, fg_black, fg_white] {
+        let p = PreparedPlaid::from_pattern(&fg_plaid, fg);
+        let uniq: std::collections::HashSet<u32> = (0..48)
+            .flat_map(|y| (0..48).map(move |x| (x, y)))
+            .map(|(x, y)| p.sample_argb(x as f32 + 0.5, y as f32 + 0.5, 0))
+            .collect();
+        assert!(
+            uniq.len() >= 4,
+            "ForegroundDerived for {fg:#010x} should derive visible multi-tone plaid"
+        );
+    }
+
+    // 4. Twill toggle: twill_enabled produces diagonal weave modulation; disabled gives flat stripe color.
+    let single_warp = PlaidPattern {
+        tile_size: 80.0,
+        angle_deg: 0.0,
+        origin_x: 0.0,
+        origin_y: 0.0,
+        base_color: 0xffc0_4040,
+        primary_color: 0xff20_4080,
+        secondary_color: 0xff20_8040,
+        accent_color: 0xffe0_d060,
+        color_mode: PlaidColorMode::PresetFull,
+        twill_enabled: true,
+        bands: vec![PlaidBand::new(
+            0.5,
+            0.4,
+            PlaidBandRole::Primary,
+            1.0,
+            PlaidBandAxis::Warp,
+        )],
+    };
+    let mut flat_warp = single_warp.clone();
+    flat_warp.twill_enabled = false;
+    let p_twill = PreparedPlaid::from_pattern(&single_warp, BLACK);
+    let p_flat = PreparedPlaid::from_pattern(&flat_warp, BLACK);
+    let twill_vals: std::collections::HashSet<u32> = (32..48)
+        .map(|y| p_twill.sample_argb(40.5, y as f32 + 0.5, 0))
+        .collect();
+    let flat_vals: std::collections::HashSet<u32> = (32..48)
+        .map(|y| p_flat.sample_argb(40.5, y as f32 + 0.5, 0))
+        .collect();
+    assert!(
+        twill_vals.len() >= 2,
+        "twill_enabled should create diagonal yarn modulation along a stripe"
+    );
+    assert_eq!(
+        flat_vals.len(),
+        1,
+        "twill_enabled=false should produce clean flat cel-shaded stripe"
+    );
+
+    // 5. Rotation (90 deg turns a vertical Warp stripe into a horizontal stripe) & origin alignment.
+    let mut rot90 = flat_warp.clone();
+    rot90.angle_deg = 90.0;
+    let p_rot0 = PreparedPlaid::from_pattern(&flat_warp, BLACK);
+    let p_rot90 = PreparedPlaid::from_pattern(&rot90, BLACK);
+    // At 0 deg, stripe is at u=40 (x=40, y=5). At 90 deg CW, (x=40, y=5) rotates to horizontal stripe around y=40.
+    let stripe_col = p_rot0.sample_argb(40.5, 5.5, 0);
+    let base_col = p_rot0.sample_argb(5.5, 5.5, 0);
+    assert_ne!(stripe_col, base_col);
+    assert_eq!(p_rot90.sample_argb(5.5, 40.5, 0), stripe_col);
+    assert_eq!(p_rot90.sample_argb(40.5, 5.5, 0), base_col);
+
+    // Origin shift by (dx, dy) translates pattern sampling identically.
+    let mut shifted = single_warp.clone();
+    shifted.angle_deg = 27.5;
+    shifted.origin_x = 13.25;
+    shifted.origin_y = -7.5;
+    let mut unshifted = shifted.clone();
+    unshifted.origin_x = 0.0;
+    unshifted.origin_y = 0.0;
+    let p_shifted = PreparedPlaid::from_pattern(&shifted, BLACK);
+    let p_unshifted = PreparedPlaid::from_pattern(&unshifted, BLACK);
+    for (x, y) in [(10.5f32, 12.5f32), (24.5, 31.5), (50.5, 19.5)] {
+        assert_eq!(
+            p_shifted.sample_argb(x + 13.25, y - 7.5, 3),
+            p_unshifted.sample_argb(x, y, 3)
+        );
+    }
+
+    // 6. render_plaid_preview_rgba matches PreparedPlaid::sample_argb(..., 4) 1:1.
+    let preview_w = 32u32;
+    let preview_h = 24u32;
+    let rgba = render_plaid_preview_rgba(&fg_plaid, fg_pink, preview_w, preview_h);
+    assert_eq!(rgba.len(), (preview_w * preview_h * 4) as usize);
+    let expected_sampler = PreparedPlaid::from_pattern(&fg_plaid, fg_pink);
+    for y in 0..preview_h as usize {
+        for x in 0..preview_w as usize {
+            let argb = expected_sampler.sample_argb(x as f32 + 0.5, y as f32 + 0.5, 4);
+            let idx = (y * preview_w as usize + x) * 4;
+            assert_eq!(rgba[idx], ((argb >> 16) & 0xff) as u8);
+            assert_eq!(rgba[idx + 1], ((argb >> 8) & 0xff) as u8);
+            assert_eq!(rgba[idx + 2], (argb & 0xff) as u8);
+            assert_eq!(rgba[idx + 3], ((argb >> 24) & 0xff) as u8);
+        }
+    }
+
+    // PreparedPattern helper predicates.
+    assert!(BucketPattern::SOLID.prepare().is_solid());
+    assert!(!BucketPattern::SOLID.prepare().is_color_pattern());
+    let prep_plaid = BucketPattern::plaid(PlaidPattern::default()).prepare();
+    assert!(!prep_plaid.is_solid());
+    assert!(prep_plaid.is_color_pattern());
+}
+
+#[test]
+fn locked_bucket_region_matches_single_pass_across_pattern_reconfigurations() {
+    // Build a 180x160 canvas (28_800 px > parallel threshold) with an enclosed antialiased ink box,
+    // a swallowable red guide line inside, and a selection mask so both serial & parallel paths,
+    // edge::underpaint, edge::smooth, and swallow::dye are exercised.
+    let w = 180usize;
+    let h = 160usize;
+    let mut canvas = vec![WHITE; w * h];
+    let mut selection = vec![0u8; w * h];
+
+    // Draw outer black border at [10..170, 10..150] with 1px soft AA fringe just inside.
+    for y in 10..150 {
+        for x in 10..170 {
+            selection[y * w + x] = 255;
+            if x == 10 || x == 169 || y == 10 || y == 149 {
+                canvas[y * w + x] = BLACK;
+            } else if x == 11 || x == 168 || y == 11 || y == 148 {
+                // Soft opaque gray AA ramp on white backing.
+                canvas[y * w + x] = 0xff80_8080;
+            }
+        }
+    }
+    // Add an internal red guide line across x=90 to test swallow consistency.
+    for y in 20..140 {
+        canvas[y * w + 90] = RED;
+    }
+
+    let initial_pattern = BucketPattern::plaid(PlaidPattern::default());
+    let locked = compute_locked_bucket_region(
+        w as i32,
+        h as i32,
+        canvas.clone(),
+        None,
+        30,
+        30,
+        WHITE, // Deliberately equal to seed pixel: non-solid Plaid must NOT short-circuit!
+        None,
+        true,
+        4,
+        0,
+        Some(selection.clone()),
+        Some(vec![RED]),
+        3,
+        initial_pattern,
+    )
+    .expect("Plaid locked region should succeed even when color_value == seed");
+
+    let bounds = locked.bounds();
+    assert!(bounds.left >= 10 && bounds.top >= 10);
+    assert!(bounds.width > 50 && bounds.height > 50);
+
+    let variants: Vec<(u32, BucketPattern)> = vec![
+        (
+            0xff33_6699,
+            BucketPattern::plaid(PlaidPattern {
+                tile_size: 48.0,
+                angle_deg: 0.0,
+                origin_x: 15.0,
+                origin_y: 22.0,
+                color_mode: PlaidColorMode::PresetFull,
+                twill_enabled: true,
+                ..PlaidPattern::default()
+            }),
+        ),
+        (
+            0xffe8_6b90,
+            BucketPattern::plaid(PlaidPattern {
+                tile_size: 96.0,
+                angle_deg: 33.5,
+                origin_x: 40.0,
+                origin_y: 60.0,
+                color_mode: PlaidColorMode::ForegroundDerived,
+                twill_enabled: true,
+                ..PlaidPattern::default()
+            }),
+        ),
+        (
+            BLACK,
+            BucketPattern::plaid(PlaidPattern {
+                tile_size: 32.0,
+                angle_deg: -45.0,
+                origin_x: 0.0,
+                origin_y: 0.0,
+                color_mode: PlaidColorMode::TransparentOverlay,
+                twill_enabled: false,
+                ..PlaidPattern::default()
+            }),
+        ),
+        (
+            0xff22_3344,
+            BucketPattern::new(BucketTextureKind::Screentone, 6.0, 35.0),
+        ),
+        (
+            0xff44_2211,
+            BucketPattern::new(BucketTextureKind::MangaGrid, 2.0, 25.0),
+        ),
+    ];
+
+    let mut rendered_patches = Vec::new();
+    for (color, pattern) in variants {
+        let two_phase = locked
+            .render_patch(color, pattern.clone())
+            .expect("two-phase render_patch should produce a patch");
+        let one_shot = flood_fill_patch_with_pattern(
+            w as i32,
+            h as i32,
+            canvas.clone(),
+            None,
+            30,
+            30,
+            color,
+            None,
+            true,
+            4,
+            0,
+            Some(selection.clone()),
+            Some(vec![RED]),
+            3,
+            pattern,
+        );
+        assert_eq!(two_phase.left, one_shot.left);
+        assert_eq!(two_phase.top, one_shot.top);
+        assert_eq!(two_phase.width, one_shot.width);
+        assert_eq!(two_phase.height, one_shot.height);
+        assert_eq!(two_phase.pixels, one_shot.pixels);
+        rendered_patches.push(two_phase.pixels);
+    }
+
+    // Switching angle / tile_size / mode must produce distinct patches from the same locked region.
+    assert_ne!(rendered_patches[0], rendered_patches[1]);
+    assert_ne!(rendered_patches[1], rendered_patches[2]);
+
+    // Also verify small (serial path) locked region matches one-shot Solid fill bit-for-bit.
+    let sw = 32usize;
+    let sh = 24usize;
+    let mut small = vec![0u32; sw * sh];
+    for y in 4..20 {
+        small[y * sw + 4] = BLACK;
+        small[y * sw + 27] = BLACK;
+    }
+    for x in 4..28 {
+        small[4 * sw + x] = BLACK;
+        small[19 * sw + x] = BLACK;
+    }
+    let small_locked = compute_locked_bucket_region(
+        sw as i32,
+        sh as i32,
+        small.clone(),
+        None,
+        10,
+        10,
+        GREEN,
+        None,
+        true,
+        0,
+        0,
+        None,
+        None,
+        2,
+        BucketPattern::SOLID,
+    )
+    .expect("small solid locked region should succeed");
+    let small_two_phase = small_locked
+        .render_patch(GREEN, BucketPattern::SOLID)
+        .expect("small solid render_patch should succeed");
+    let small_one_shot = flood_fill_patch_with_pattern(
+        sw as i32,
+        sh as i32,
+        small,
+        None,
+        10,
+        10,
+        GREEN,
+        None,
+        true,
+        0,
+        0,
+        None,
+        None,
+        2,
+        BucketPattern::SOLID,
+    );
+    assert_eq!(small_two_phase.left, small_one_shot.left);
+    assert_eq!(small_two_phase.top, small_one_shot.top);
+    assert_eq!(small_two_phase.width, small_one_shot.width);
+    assert_eq!(small_two_phase.height, small_one_shot.height);
+    assert_eq!(small_two_phase.pixels, small_one_shot.pixels);
 }

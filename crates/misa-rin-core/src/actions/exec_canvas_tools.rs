@@ -8,7 +8,7 @@ use serde_json::Value;
 use crate::{
     core_state::{
         CoreState, bucket_texture_from_action_tag, bucket_texture_kind_from_pref,
-        normalize_opaque_color_argb, swallow_mode_from_pref,
+        normalize_opaque_color_argb, plaid_color_mode_from_action_tag, swallow_mode_from_pref,
     },
     document::{LiveLayer, text_align_to_rin, text_orientation_to_rin},
 };
@@ -116,21 +116,65 @@ pub(super) fn execute_canvas_tool_command(
             let pattern = match params.get("texture").and_then(Value::as_str) {
                 Some(tag) => {
                     let pref = bucket_texture_from_action_tag(tag);
-                    let elem_size = params
-                        .get("pattern_size")
-                        .and_then(Value::as_f64)
-                        .unwrap_or(core.prefs.bucket_pattern_size)
-                        as f32;
-                    let density = params
-                        .get("pattern_density")
-                        .and_then(Value::as_i64)
-                        .unwrap_or(core.prefs.bucket_pattern_density as i64)
-                        as f32;
-                    misa_rin_engine::api::bucket_fill::BucketPattern::new(
-                        bucket_texture_kind_from_pref(pref),
-                        elem_size,
-                        density,
-                    )
+                    if pref == misa_rin_formats::preferences::BucketTexturePreference::Plaid {
+                        let preset = params
+                            .get("plaid_preset_id")
+                            .and_then(Value::as_str)
+                            .and_then(|id| core.find_bucket_plaid_preset(id))
+                            .or_else(|| core.active_bucket_plaid_preset())
+                            .cloned();
+                        if let Some(preset) = preset {
+                            let tile_size = params
+                                .get("plaid_tile_size")
+                                .and_then(Value::as_f64)
+                                .unwrap_or(core.prefs.bucket_plaid_tile_size)
+                                as f32;
+                            let angle_deg = params
+                                .get("plaid_angle_deg")
+                                .and_then(Value::as_f64)
+                                .unwrap_or(core.prefs.bucket_plaid_angle_deg)
+                                as f32;
+                            let color_mode = params
+                                .get("plaid_color_mode")
+                                .and_then(Value::as_str)
+                                .map(plaid_color_mode_from_action_tag)
+                                .unwrap_or(core.prefs.bucket_plaid_color_mode);
+                            let twill = params
+                                .get("plaid_twill")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(core.prefs.bucket_plaid_twill);
+                            let origin_x = params
+                                .get("plaid_origin_x")
+                                .and_then(Value::as_f64)
+                                .unwrap_or(0.0) as f32;
+                            let origin_y = params
+                                .get("plaid_origin_y")
+                                .and_then(Value::as_f64)
+                                .unwrap_or(0.0) as f32;
+                            core.build_bucket_plaid_pattern(
+                                &preset, tile_size, angle_deg, origin_x, origin_y, color_mode,
+                                twill,
+                            )
+                        } else {
+                            misa_rin_engine::api::bucket_fill::BucketPattern::SOLID
+                        }
+                    } else {
+                        let elem_size = params
+                            .get("pattern_size")
+                            .and_then(Value::as_f64)
+                            .unwrap_or(core.prefs.bucket_pattern_size)
+                            as f32;
+                        let density = params
+                            .get("pattern_density")
+                            .and_then(Value::as_i64)
+                            .unwrap_or(core.prefs.bucket_pattern_density as i64)
+                            as f32;
+                        misa_rin_engine::api::bucket_fill::BucketPattern::new(
+                            bucket_texture_kind_from_pref(pref),
+                            elem_size,
+                            density,
+                        )
+                    }
                 }
                 None => misa_rin_engine::api::bucket_fill::BucketPattern::SOLID,
             };

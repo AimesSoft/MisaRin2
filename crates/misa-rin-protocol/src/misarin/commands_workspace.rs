@@ -381,7 +381,7 @@ pub trait WorkspaceCommands {
     /// Set bucket fill gap from normalized slider position (`0.0..=100.0`, `0..=64`).
     #[idempotent]
     fn set_bucket_gap_pos(&mut self, pos: f64) -> Result<(), CommandError>;
-    /// Set bucket fill texture mode (Solid / Screentone / MangaGrid).
+    /// Set bucket fill texture mode (Solid / Screentone / MangaGrid / Plaid).
     #[idempotent]
     fn set_bucket_texture(&mut self, texture: BucketTexture) -> Result<(), CommandError>;
     /// Set bucket pattern single-element size in px (`1.0..=128.0`).
@@ -402,6 +402,65 @@ pub trait WorkspaceCommands {
     /// Step bucket pattern density percentage by mouse wheel delta.
     #[idempotent]
     fn step_bucket_pattern_density(&mut self, delta: f64) -> Result<(), CommandError>;
+    /// Select active bucket plaid texture preset by id.
+    #[idempotent]
+    fn set_bucket_plaid_preset(&mut self, preset_id: String) -> Result<(), CommandError>;
+    /// Set bucket plaid repeat tile size in px (`16.0..=512.0`).
+    #[idempotent]
+    fn set_bucket_plaid_tile_size(&mut self, size: f64) -> Result<(), CommandError>;
+    /// Step bucket plaid repeat tile size by mouse wheel delta.
+    #[idempotent]
+    fn step_bucket_plaid_tile_size(&mut self, delta: f64) -> Result<(), CommandError>;
+    /// Set bucket plaid rotation angle in degrees (`-180.0..=180.0`).
+    #[idempotent]
+    fn set_bucket_plaid_angle_deg(&mut self, angle_deg: f64) -> Result<(), CommandError>;
+    /// Step bucket plaid rotation angle by mouse wheel delta.
+    #[idempotent]
+    fn step_bucket_plaid_angle_deg(&mut self, delta: f64) -> Result<(), CommandError>;
+    /// Set bucket plaid coloring mode.
+    #[idempotent]
+    fn set_bucket_plaid_color_mode(&mut self, mode: PlaidColorMode) -> Result<(), CommandError>;
+    /// Toggle twill weave micro-texture on bucket plaid fills.
+    #[idempotent]
+    fn set_bucket_plaid_twill(&mut self, enabled: bool) -> Result<(), CommandError>;
+    /// Toggle interactive drag-to-scale while dragging a bucket plaid fill preview.
+    #[idempotent]
+    fn set_bucket_plaid_drag_scale(&mut self, enabled: bool) -> Result<(), CommandError>;
+    /// Cancel an active interactive bucket fill drag preview (Esc).
+    fn cancel_bucket_drag(&mut self) -> Result<(), CommandError>;
+    /// Open the custom bucket plaid preset editor (empty id opens from active preset as template).
+    #[idempotent]
+    fn open_bucket_plaid_editor(&mut self, preset_id: String) -> Result<(), CommandError>;
+    /// Close the custom bucket plaid preset editor dialog.
+    #[idempotent]
+    fn close_bucket_plaid_editor(&mut self) -> Result<(), CommandError>;
+    /// Update live draft fields inside the custom bucket plaid preset editor.
+    #[allow(clippy::too_many_arguments)]
+    #[idempotent]
+    fn update_bucket_plaid_editor(
+        &mut self,
+        name: String,
+        structure_id: String,
+        base_hex: String,
+        primary_hex: String,
+        secondary_hex: String,
+        accent_hex: String,
+        tile_size: f64,
+        twill: bool,
+    ) -> Result<(), CommandError>;
+    /// Fill one plaid editor color slot (`base`, `primary`, `secondary`, `accent`) with current foreground color.
+    fn pick_foreground_for_plaid_slot(&mut self, slot: String) -> Result<(), CommandError>;
+    /// Set one plaid editor color slot (`base`, `primary`, `secondary`, `accent`) from an ARGB integer.
+    #[idempotent]
+    fn set_bucket_plaid_editor_slot_argb(
+        &mut self,
+        slot: String,
+        argb: i64,
+    ) -> Result<(), CommandError>;
+    /// Save the plaid editor draft as a custom preset (create new or overwrite existing custom preset).
+    fn save_bucket_plaid_custom_preset(&mut self, as_new: bool) -> Result<(), CommandError>;
+    /// Delete a user-defined custom bucket plaid preset by id.
+    fn delete_bucket_plaid_custom_preset(&mut self, preset_id: String) -> Result<(), CommandError>;
     /// Set magic wand tolerance (0–255).
     #[idempotent]
     fn set_magic_wand_tolerance(&mut self, tolerance: i64) -> Result<(), CommandError>;

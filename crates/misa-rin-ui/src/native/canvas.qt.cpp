@@ -752,6 +752,15 @@ public:
         Pt2 snapped{};
         bool valid = false;
     };
+    struct BucketPlaidDragPreview {
+        bool active = false;
+        Pt2 origin{};
+        Pt2 current{};
+        double angleDeg = 0.0;
+        double tileSize = 64.0;
+        bool dragged = false;
+        bool scaleUnlocked = false;
+    };
     struct CurvePenState {
         bool active = false;
         bool placing = false;
@@ -1292,6 +1301,7 @@ public:
         if (m_shapePreview.active) return true;
         if (m_freeTransformActive || !m_crop.empty()) return true;
         if (m_perspectivePenPreview.active) return true;
+        if (m_bucketPlaidDragPreview.active) return true;
         if (!m_curvePoints.empty() || m_curvePen.active) return true;
         if (m_vectorPen.active) return true;
         if (m_textHover.active || m_textPreview.active) return true;
@@ -4023,6 +4033,34 @@ private:
             m_perspectivePenPreview.valid = pp.value(QLatin1String("valid")).toBool(false);
         }
 
+        // Bucket Plaid interactive drag preview guide (Plan B)
+        m_bucketPlaidDragPreview = BucketPlaidDragPreview{};
+        if (auto bpv = obj.value(QLatin1String("bucket_plaid_drag_preview")); bpv.isObject()) {
+            QJsonObject bp = bpv.toObject();
+            auto oxVal = bp.value(QLatin1String("origin_x"));
+            auto oyVal = bp.value(QLatin1String("origin_y"));
+            if (oxVal.isDouble() && oyVal.isDouble()) {
+                double ox = oxVal.toDouble();
+                double oy = oyVal.toDouble();
+                if (std::isfinite(ox) && std::isfinite(oy)) {
+                    m_bucketPlaidDragPreview.active = true;
+                    m_bucketPlaidDragPreview.origin = Pt2{ox, oy};
+                    double cx = bp.value(QLatin1String("current_x")).toDouble(ox);
+                    double cy = bp.value(QLatin1String("current_y")).toDouble(oy);
+                    m_bucketPlaidDragPreview.current = Pt2{
+                        std::isfinite(cx) ? cx : ox,
+                        std::isfinite(cy) ? cy : oy
+                    };
+                    double ang = bp.value(QLatin1String("angle_deg")).toDouble(0.0);
+                    m_bucketPlaidDragPreview.angleDeg = std::isfinite(ang) ? ang : 0.0;
+                    double ts = bp.value(QLatin1String("tile_size")).toDouble(64.0);
+                    m_bucketPlaidDragPreview.tileSize = std::max(1.0, std::isfinite(ts) ? ts : 64.0);
+                    m_bucketPlaidDragPreview.dragged = bp.value(QLatin1String("dragged")).toBool(false);
+                    m_bucketPlaidDragPreview.scaleUnlocked = bp.value(QLatin1String("scale_unlocked")).toBool(false);
+                }
+            }
+        }
+
         // Free transform quad & handles
         m_crop.clear();
         const auto crop = obj.value(QLatin1String("crop")).toArray();
@@ -4570,6 +4608,98 @@ private:
             p->setBrush(lineCol);
             p->setPen(QPen(QColor(255, 255, 255, 242), 1.2));
             p->drawEllipse(pEnd, 3.5, 3.5);
+        }
+
+        // 3c. Bucket Plaid interactive drag preview guide (Plan B)
+        if (m_bucketPlaidDragPreview.active) {
+            QPointF pOrigin = CanvasToView(m_bucketPlaidDragPreview.origin.x, m_bucketPlaidDragPreview.origin.y, vw, vh);
+            QPointF pCurr = CanvasToView(m_bucketPlaidDragPreview.current.x, m_bucketPlaidDragPreview.current.y, vw, vh);
+            const QColor darkHalo(10, 10, 15, 199);
+            const QColor accent(61, 173, 255, 245);
+            const QColor crispWhite(255, 255, 255, 245);
+
+            if (m_bucketPlaidDragPreview.dragged) {
+                double rad = m_bucketPlaidDragPreview.angleDeg * kPi / 180.0;
+                double ux = std::cos(rad);
+                double uy = std::sin(rad);
+                double vx = -uy;
+                double vy = ux;
+                double tile = std::max(4.0, m_bucketPlaidDragPreview.tileSize);
+                QPointF pU = CanvasToView(
+                    m_bucketPlaidDragPreview.origin.x + ux * tile,
+                    m_bucketPlaidDragPreview.origin.y + uy * tile,
+                    vw, vh
+                );
+                QPointF pV = CanvasToView(
+                    m_bucketPlaidDragPreview.origin.x + vx * tile,
+                    m_bucketPlaidDragPreview.origin.y + vy * tile,
+                    vw, vh
+                );
+                QPointF pUV = CanvasToView(
+                    m_bucketPlaidDragPreview.origin.x + (ux + vx) * tile,
+                    m_bucketPlaidDragPreview.origin.y + (uy + vy) * tile,
+                    vw, vh
+                );
+
+                // Subtle dashed opposite edges to frame one exact repeat cell.
+                QPainterPath cellFar;
+                cellFar.moveTo(pU);
+                cellFar.lineTo(pUV);
+                cellFar.lineTo(pV);
+                p->setBrush(Qt::NoBrush);
+                QPen cellHaloPen(QColor(10, 10, 15, 107), 2.0, Qt::CustomDashLine, Qt::FlatCap, Qt::MiterJoin);
+                cellHaloPen.setDashPattern({4.0 / 2.0, 4.0 / 2.0});
+                p->setPen(cellHaloPen);
+                p->drawPath(cellFar);
+
+                QPen cellCorePen(QColor(255, 255, 255, 158), 1.0, Qt::CustomDashLine, Qt::FlatCap, Qt::MiterJoin);
+                cellCorePen.setDashPattern({4.0, 4.0});
+                p->setPen(cellCorePen);
+                p->drawPath(cellFar);
+
+                // Primary warp/weft unit period bars from origin.
+                QPen barHaloPen(QColor(10, 10, 15, 158), 2.6, Qt::SolidLine, Qt::RoundCap);
+                QPen barCorePen(QColor(255, 255, 255, 224), 1.3, Qt::SolidLine, Qt::RoundCap);
+                const QPointF axisEnds[2] = { pU, pV };
+                for (int i = 0; i < 2; ++i) {
+                    p->setPen(barHaloPen);
+                    p->drawLine(pOrigin, axisEnds[i]);
+                    p->setPen(barCorePen);
+                    p->drawLine(pOrigin, axisEnds[i]);
+                }
+
+                // Direction guide line from origin to current cursor.
+                p->setPen(QPen(QColor(10, 10, 15, 173), 3.0, Qt::SolidLine, Qt::RoundCap));
+                p->drawLine(pOrigin, pCurr);
+                p->setPen(QPen(accent, 1.6, Qt::SolidLine, Qt::RoundCap));
+                p->drawLine(pOrigin, pCurr);
+
+                // Endpoint indicator: solid accent dot when tile scaling is unlocked, hollow white ring when locked.
+                if (m_bucketPlaidDragPreview.scaleUnlocked) {
+                    p->setBrush(Qt::NoBrush);
+                    p->setPen(QPen(darkHalo, 2.0));
+                    p->drawEllipse(pCurr, 6.2, 6.2);
+                    p->setBrush(accent);
+                    p->setPen(QPen(crispWhite, 1.4));
+                    p->drawEllipse(pCurr, 5.0, 5.0);
+                } else {
+                    p->setBrush(Qt::NoBrush);
+                    p->setPen(QPen(darkHalo, 2.6));
+                    p->drawEllipse(pCurr, 5.2, 5.2);
+                    p->setPen(QPen(crispWhite, 1.5));
+                    p->drawEllipse(pCurr, 5.2, 5.2);
+                }
+            }
+
+            // Origin dual-contrast anchor ring (visible on both dark and light artwork).
+            p->setBrush(Qt::NoBrush);
+            p->setPen(QPen(darkHalo, 2.8));
+            p->drawEllipse(pOrigin, 6.0, 6.0);
+            p->setPen(QPen(crispWhite, 1.5));
+            p->drawEllipse(pOrigin, 6.0, 6.0);
+            p->setBrush(accent);
+            p->setPen(Qt::NoPen);
+            p->drawEllipse(pOrigin, 2.0, 2.0);
         }
 
         // 4. Curve pen committed points + interactive preview
@@ -5999,6 +6129,7 @@ private:
     SelectionPreview m_selectionPreview;
     ShapePreview m_shapePreview;
     PerspectivePenPreview m_perspectivePenPreview;
+    BucketPlaidDragPreview m_bucketPlaidDragPreview;
     std::vector<std::array<double, 6>> m_crop;
     bool m_freeTransformActive = false;
     std::array<Pt2, 4> m_freeTransformCorners{};

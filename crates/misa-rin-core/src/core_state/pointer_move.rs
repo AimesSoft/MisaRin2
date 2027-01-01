@@ -143,6 +143,11 @@ impl CoreState {
         params: BrushDrawParams,
         primary_color: u32,
     ) -> bool {
+        // Active Plan B interactive locked-region bucket plaid drag preview.
+        if self.bucket_drag_session.is_some() {
+            return self.update_bucket_drag_at(pos, modifiers);
+        }
+
         // Active Color Range live canvas eyedropper drag.
         if let Some(drag_mode) = self
             .active_doc()

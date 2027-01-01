@@ -2,19 +2,21 @@
 
 use crate::core_state::{
     CoreState, bucket_pos_to_density, bucket_texture_to_pref, linear_pos_to_int, log_pos_to_size,
-    round_bucket_pattern_size_px, swallow_mode_to_pref, touch_action_bar_mode_to_pref,
+    plaid_color_mode_to_pref, round_bucket_pattern_size_px, round_plaid_angle_deg,
+    round_plaid_tile_size, swallow_mode_to_pref, touch_action_bar_mode_to_pref,
 };
 use crate::native_bridge;
 use bern::CommandError;
 use misa_rin_formats::preferences::{
     BUCKET_PATTERN_MAX_DENSITY, BUCKET_PATTERN_MAX_SIZE, BUCKET_PATTERN_MIN_DENSITY,
-    BUCKET_PATTERN_MIN_SIZE, EncloseFillPreferences, EncloseMode as ModePref,
-    EncloseTarget as TargetPref, ShapeOriginPreference, round_stroke_width_clamped,
+    BUCKET_PATTERN_MIN_SIZE, BucketTexturePreference, EncloseFillPreferences,
+    EncloseMode as ModePref, EncloseTarget as TargetPref, ShapeOriginPreference,
+    round_stroke_width_clamped,
 };
 use misa_rin_protocol::misarin::{
-    BucketTexture, CanvasTool, EncloseMode, EncloseTarget, SelectionPenMode, SelectionShape,
-    ShapeOrigin, ShapeVariant, SwallowColorLineMode, TouchActionBarMode, TouchModifierKind,
-    VectorPenMode,
+    BucketTexture, CanvasTool, EncloseMode, EncloseTarget, PlaidColorMode, SelectionPenMode,
+    SelectionShape, ShapeOrigin, ShapeVariant, SwallowColorLineMode, TouchActionBarMode,
+    TouchModifierKind, VectorPenMode,
 };
 use serde_json::json;
 
@@ -160,7 +162,12 @@ impl MisaRinEngine {
     ) -> Result<(), CommandError> {
         self.with_core(false, |core| {
             let next = bucket_texture_to_pref(texture);
+            if next == BucketTexturePreference::Plaid && !core.bucket_plaid_available() {
+                core.status_notice = "请先安装并启用油漆桶格纹纹理插件".to_string();
+                return Ok(());
+            }
             if core.prefs.bucket_texture != next {
+                core.cancel_bucket_drag_session();
                 core.prefs.bucket_texture = next;
                 core.refresh_bucket_texture_preview();
                 core.save_preferences_best_effort();
@@ -270,6 +277,221 @@ impl MisaRinEngine {
                 core.refresh_bucket_texture_preview();
                 core.save_preferences_best_effort();
             }
+            Ok(())
+        })
+    }
+
+    pub(super) fn cmd_set_bucket_plaid_preset(
+        &mut self,
+        preset_id: String,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let Some(found_id) = core
+                .find_bucket_plaid_preset(&preset_id)
+                .map(|p| p.id.clone())
+            else {
+                return Ok(());
+            };
+            if core.prefs.bucket_plaid_preset_id != found_id {
+                core.prefs.bucket_plaid_preset_id = found_id;
+                core.refresh_bucket_plaid_active_preview();
+                core.save_preferences_best_effort();
+            }
+            Ok(())
+        })
+    }
+
+    pub(super) fn cmd_set_bucket_plaid_tile_size(&mut self, size: f64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let next = round_plaid_tile_size(size);
+            if (core.prefs.bucket_plaid_tile_size - next).abs() > 1e-6 {
+                core.prefs.bucket_plaid_tile_size = next;
+                core.refresh_bucket_plaid_active_preview();
+                core.save_preferences_best_effort();
+            }
+            Ok(())
+        })
+    }
+
+    pub(super) fn cmd_step_bucket_plaid_tile_size(
+        &mut self,
+        delta: f64,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            if !delta.is_finite() {
+                return Ok(());
+            }
+            let next = round_plaid_tile_size(core.prefs.bucket_plaid_tile_size + delta);
+            if (core.prefs.bucket_plaid_tile_size - next).abs() > 1e-6 {
+                core.prefs.bucket_plaid_tile_size = next;
+                core.refresh_bucket_plaid_active_preview();
+                core.save_preferences_best_effort();
+            }
+            Ok(())
+        })
+    }
+
+    pub(super) fn cmd_set_bucket_plaid_angle_deg(
+        &mut self,
+        angle_deg: f64,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let next = round_plaid_angle_deg(angle_deg);
+            if (core.prefs.bucket_plaid_angle_deg - next).abs() > 1e-6 {
+                core.prefs.bucket_plaid_angle_deg = next;
+                core.refresh_bucket_plaid_active_preview();
+                core.save_preferences_best_effort();
+            }
+            Ok(())
+        })
+    }
+
+    pub(super) fn cmd_step_bucket_plaid_angle_deg(
+        &mut self,
+        delta: f64,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            if !delta.is_finite() {
+                return Ok(());
+            }
+            let next = round_plaid_angle_deg(core.prefs.bucket_plaid_angle_deg + delta);
+            if (core.prefs.bucket_plaid_angle_deg - next).abs() > 1e-6 {
+                core.prefs.bucket_plaid_angle_deg = next;
+                core.refresh_bucket_plaid_active_preview();
+                core.save_preferences_best_effort();
+            }
+            Ok(())
+        })
+    }
+
+    pub(super) fn cmd_set_bucket_plaid_color_mode(
+        &mut self,
+        mode: PlaidColorMode,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let next = plaid_color_mode_to_pref(mode);
+            if core.prefs.bucket_plaid_color_mode != next {
+                core.prefs.bucket_plaid_color_mode = next;
+                core.refresh_bucket_plaid_active_preview();
+                core.save_preferences_best_effort();
+            }
+            Ok(())
+        })
+    }
+
+    pub(super) fn cmd_set_bucket_plaid_twill(&mut self, enabled: bool) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            if core.prefs.bucket_plaid_twill != enabled {
+                core.prefs.bucket_plaid_twill = enabled;
+                core.refresh_bucket_plaid_active_preview();
+                core.save_preferences_best_effort();
+            }
+            Ok(())
+        })
+    }
+
+    pub(super) fn cmd_set_bucket_plaid_drag_scale(
+        &mut self,
+        enabled: bool,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            if core.prefs.bucket_plaid_drag_scale != enabled {
+                core.prefs.bucket_plaid_drag_scale = enabled;
+                core.save_preferences_best_effort();
+            }
+            Ok(())
+        })
+    }
+
+    pub(super) fn cmd_cancel_bucket_drag(&mut self) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            let _ = core.cancel_bucket_drag_session();
+            Ok(())
+        })
+    }
+
+    pub(super) fn cmd_open_bucket_plaid_editor(
+        &mut self,
+        preset_id: String,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.open_bucket_plaid_editor_for(&preset_id);
+            Ok(())
+        })
+    }
+
+    pub(super) fn cmd_close_bucket_plaid_editor(&mut self) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.close_bucket_plaid_editor();
+            Ok(())
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn cmd_update_bucket_plaid_editor(
+        &mut self,
+        name: String,
+        structure_id: String,
+        base_hex: String,
+        primary_hex: String,
+        secondary_hex: String,
+        accent_hex: String,
+        tile_size: f64,
+        twill: bool,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.update_bucket_plaid_editor_draft(
+                name,
+                structure_id,
+                base_hex,
+                primary_hex,
+                secondary_hex,
+                accent_hex,
+                tile_size,
+                twill,
+            );
+            Ok(())
+        })
+    }
+
+    pub(super) fn cmd_pick_foreground_for_plaid_slot(
+        &mut self,
+        slot: String,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.pick_foreground_for_plaid_editor_slot(&slot)
+                .map_err(CommandError::invalid_params)
+        })
+    }
+
+    pub(super) fn cmd_set_bucket_plaid_editor_slot_argb(
+        &mut self,
+        slot: String,
+        argb: i64,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let color = (argb as u32) | 0xFF00_0000;
+            core.set_plaid_editor_slot_argb(&slot, color)
+                .map_err(CommandError::invalid_params)
+        })
+    }
+
+    pub(super) fn cmd_save_bucket_plaid_custom_preset(
+        &mut self,
+        as_new: bool,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let _ = core.save_bucket_plaid_custom_preset_from_editor(as_new);
+            Ok(())
+        })
+    }
+
+    pub(super) fn cmd_delete_bucket_plaid_custom_preset(
+        &mut self,
+        preset_id: String,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let _ = core.delete_bucket_plaid_custom_preset_by_id(&preset_id);
             Ok(())
         })
     }

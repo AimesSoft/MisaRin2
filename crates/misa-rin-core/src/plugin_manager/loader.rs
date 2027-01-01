@@ -5,9 +5,22 @@ use std::sync::Arc;
 use std::sync::Mutex;
 
 use bern::media::MediaSource;
+use misa_rin_formats::bucket_plaid::{BucketPlaidPreset, BucketTexturesFile};
 use misa_rin_formats::export::{decode_bitmap_image, encode_png_rgba, rasterize_svg};
 use misa_rin_protocol::misarin::PluginSource;
 use serde_json::Value;
+
+fn parse_plugin_bucket_textures(raw: &str, plugin_id: &str) -> Vec<BucketPlaidPreset> {
+    let Ok(mut file) = BucketTexturesFile::from_json_str(raw) else {
+        return Vec::new();
+    };
+    file.sanitize();
+    for preset in &mut file.presets {
+        preset.plugin_id = Some(plugin_id.to_string());
+        preset.is_custom = false;
+    }
+    file.presets
+}
 
 use crate::mem_images;
 #[cfg(any(target_family = "wasm", test))]
@@ -108,6 +121,17 @@ pub(super) fn scan_plugin_dir(
             })
             .unwrap_or_else(mem_images::blank_placeholder);
 
+        let bucket_textures = manifest
+            .bucket_textures
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .and_then(|rel| safe_join(&dir, rel))
+            .filter(|p| p.is_file())
+            .and_then(|p| std::fs::read_to_string(&p).ok())
+            .map(|raw| parse_plugin_bucket_textures(&raw, &manifest.id))
+            .unwrap_or_default();
+
         let (entry_source, has_error, error_message) =
             if manifest.is_asset_only_package() && manifest.entry.trim().is_empty() {
                 (String::new(), false, String::new())
@@ -118,6 +142,9 @@ pub(super) fn scan_plugin_dir(
                             Ok(src) => (src, false, String::new()),
                             Err(e) => (String::new(), true, format!("读取插件脚本失败: {e}")),
                         }
+                    }
+                    _ if !bucket_textures.is_empty() && manifest.main.trim().is_empty() => {
+                        (String::new(), false, String::new())
                     }
                     _ => (
                         String::new(),
@@ -165,6 +192,7 @@ pub(super) fn scan_plugin_dir(
             root_dir: Some(dir),
             assets_vfs: None,
             scene3d_models,
+            bucket_textures,
             brush_lang_json,
             palette_lang_table,
             entry_source,
@@ -324,6 +352,22 @@ pub(super) fn load_plugin_and_files_from_zip_bytes(
         })
         .unwrap_or_else(mem_images::blank_placeholder);
 
+    let bucket_textures = manifest
+        .bucket_textures
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|rel| {
+            let norm = sanitize_archive_rel_path(rel)
+                .ok()?
+                .to_string_lossy()
+                .replace('\\', "/");
+            let raw = files.get(&norm)?;
+            let text = std::str::from_utf8(raw).ok()?;
+            Some(parse_plugin_bucket_textures(text, &manifest.id))
+        })
+        .unwrap_or_default();
+
     let (entry_source, has_error, error_message) =
         if manifest.is_asset_only_package() && manifest.entry.trim().is_empty() {
             (String::new(), false, String::new())
@@ -336,6 +380,9 @@ pub(super) fn load_plugin_and_files_from_zip_bytes(
                     Ok(src) => (src, false, String::new()),
                     Err(e) => (String::new(), true, format!("解码插件脚本 UTF-8 失败: {e}")),
                 },
+                None if !bucket_textures.is_empty() && manifest.main.trim().is_empty() => {
+                    (String::new(), false, String::new())
+                }
                 None => (
                     String::new(),
                     true,
@@ -402,6 +449,7 @@ pub(super) fn load_plugin_and_files_from_zip_bytes(
             root_dir: None,
             assets_vfs,
             scene3d_models,
+            bucket_textures,
             brush_lang_json,
             palette_lang_table,
             entry_source,

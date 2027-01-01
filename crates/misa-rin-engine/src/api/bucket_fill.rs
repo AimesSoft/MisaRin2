@@ -11,9 +11,19 @@ pub use pattern::{
     BUCKET_PATTERN_DEFAULT_SIZE, BUCKET_PATTERN_MAX_DENSITY, BUCKET_PATTERN_MAX_SIZE,
     BUCKET_PATTERN_MIN_DENSITY, BUCKET_PATTERN_MIN_SIZE,
 };
+pub(crate) mod plaid;
+pub use plaid::{
+    default_plaid_bands, render_plaid_preview_rgba, PlaidBand, PlaidBandAxis, PlaidBandRole,
+    PlaidColorMode, PlaidPattern, PreparedPlaid, PLAID_DEFAULT_ANGLE_DEG, PLAID_DEFAULT_TILE_SIZE,
+    PLAID_MAX_ANGLE_DEG, PLAID_MAX_TILE_SIZE, PLAID_MIN_ANGLE_DEG, PLAID_MIN_TILE_SIZE,
+};
 mod swallow;
 
 use std::cmp;
+use std::sync::Arc;
+
+#[cfg(not(target_family = "wasm"))]
+use rayon::prelude::*;
 
 #[derive(Debug, Clone)]
 pub struct FloodFillPatch {
@@ -36,7 +46,7 @@ impl FloodFillPatch {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FloodFillRect {
     pub left: i32,
     pub top: i32,
@@ -53,6 +63,279 @@ impl FloodFillRect {
             height: 0,
         }
     }
+}
+
+/// Phase-1 locked flood-fill region that caches the connectivity mask, edge coverage and
+/// swallowed guide map so phase-2 [`Self::render_patch`] can rapidly re-shade the exact same
+/// region while the user adjusts pattern angle, tile size, origin, or preset interactively.
+#[derive(Debug, Clone)]
+pub struct LockedBucketRegion {
+    width: usize,
+    height: usize,
+    mask: Vec<u8>,
+    swallowed: Option<Vec<u8>>,
+    bounds: FloodFillRect,
+    dst_base: u32,
+    aa: u8,
+    src_pixels: Arc<Vec<u32>>,
+    sample_pixels: Option<Arc<Vec<u32>>>,
+    selection: Option<Arc<Vec<u8>>>,
+}
+
+impl LockedBucketRegion {
+    /// Bounding rectangle of all pixels included in the locked fill mask.
+    #[inline]
+    pub fn bounds(&self) -> FloodFillRect {
+        self.bounds.clone()
+    }
+
+    /// Phase-2 shading: iterates only over `self.bounds` and renders a [`FloodFillPatch`]
+    /// whose pixels are bit-for-bit identical to a single-pass `flood_fill_patch_with_pattern`.
+    pub fn render_patch(&self, color_value: u32, pattern: BucketPattern) -> Option<FloodFillPatch> {
+        if self.bounds.width <= 0 || self.bounds.height <= 0 {
+            return None;
+        }
+        let is_solid = pattern.is_solid();
+        let mut prepared_pattern = pattern.prepare();
+        prepared_pattern.bind_foreground(color_value);
+
+        let b_left = self.bounds.left as usize;
+        let b_top = self.bounds.top as usize;
+        let b_w = self.bounds.width as usize;
+        let b_h = self.bounds.height as usize;
+        let buf_len = b_w.checked_mul(b_h)?;
+        let mut buf = vec![0u32; buf_len];
+
+        let src_pixels = self.src_pixels.as_slice();
+        let sample_pixels = self.sample_pixels.as_deref().map(Vec::as_slice);
+        let selection = self.selection.as_deref().map(Vec::as_slice);
+        let swallowed = self.swallowed.as_deref();
+        let mask = self.mask.as_slice();
+        let width = self.width;
+        let height = self.height;
+        let dst_base = self.dst_base;
+        let aa = self.aa;
+
+        let shade_row = |local_y: usize, row_out: &mut [u32]| -> Option<(usize, usize)> {
+            let y = b_top + local_y;
+            let row_start = y * width + b_left;
+            let mut row_min_x = usize::MAX;
+            let mut row_max_x = 0usize;
+            for local_x in 0..b_w {
+                let i = row_start + local_x;
+                let dst = src_pixels[i];
+                let coverage = mask[i];
+                if coverage == 0 {
+                    row_out[local_x] = dst;
+                    continue;
+                }
+                let opacity = swallowed.map_or(0, |line| line[i]);
+                let next = shade_bucket_pixel(
+                    i,
+                    coverage,
+                    dst,
+                    dst_base,
+                    opacity,
+                    color_value,
+                    is_solid,
+                    &prepared_pattern,
+                    mask,
+                    width,
+                    height,
+                    aa,
+                    src_pixels,
+                    sample_pixels,
+                    selection,
+                );
+                row_out[local_x] = next;
+                if next != dst {
+                    let x = b_left + local_x;
+                    row_min_x = row_min_x.min(x);
+                    row_max_x = row_max_x.max(x);
+                }
+            }
+            (row_min_x != usize::MAX).then_some((row_min_x, row_max_x))
+        };
+
+        let mut min_x = width;
+        let mut min_y = height;
+        let mut max_x = 0usize;
+        let mut max_y = 0usize;
+
+        #[cfg(not(target_family = "wasm"))]
+        const PARALLEL_PIXEL_THRESHOLD: usize = 16_384;
+
+        #[cfg(not(target_family = "wasm"))]
+        let use_parallel = buf_len >= PARALLEL_PIXEL_THRESHOLD && b_h >= 8;
+
+        #[cfg(not(target_family = "wasm"))]
+        if use_parallel {
+            let row_extents: Vec<Option<(usize, usize)>> = buf
+                .par_chunks_mut(b_w)
+                .enumerate()
+                .map(|(local_y, row_out)| shade_row(local_y, row_out))
+                .collect();
+            for (local_y, extent) in row_extents.into_iter().enumerate() {
+                if let Some((rmin, rmax)) = extent {
+                    let y = b_top + local_y;
+                    min_x = min_x.min(rmin);
+                    max_x = max_x.max(rmax);
+                    min_y = min_y.min(y);
+                    max_y = max_y.max(y);
+                }
+            }
+        } else {
+            for (local_y, row_out) in buf.chunks_mut(b_w).enumerate() {
+                if let Some((rmin, rmax)) = shade_row(local_y, row_out) {
+                    let y = b_top + local_y;
+                    min_x = min_x.min(rmin);
+                    max_x = max_x.max(rmax);
+                    min_y = min_y.min(y);
+                    max_y = max_y.max(y);
+                }
+            }
+        }
+
+        #[cfg(target_family = "wasm")]
+        {
+            for (local_y, row_out) in buf.chunks_mut(b_w).enumerate() {
+                if let Some((rmin, rmax)) = shade_row(local_y, row_out) {
+                    let y = b_top + local_y;
+                    min_x = min_x.min(rmin);
+                    max_x = max_x.max(rmax);
+                    min_y = min_y.min(y);
+                    max_y = max_y.max(y);
+                }
+            }
+        }
+
+        if min_x >= width || min_y >= height {
+            return None;
+        }
+
+        let b_right = b_left + b_w - 1;
+        let b_bottom = b_top + b_h - 1;
+        if min_x == b_left && min_y == b_top && max_x == b_right && max_y == b_bottom {
+            return Some(FloodFillPatch {
+                left: self.bounds.left,
+                top: self.bounds.top,
+                width: self.bounds.width,
+                height: self.bounds.height,
+                pixels: buf,
+            });
+        }
+
+        let crop_w = max_x - min_x + 1;
+        let crop_h = max_y - min_y + 1;
+        let dx = min_x - b_left;
+        let dy = min_y - b_top;
+        let mut cropped = Vec::with_capacity(crop_w * crop_h);
+        for row in 0..crop_h {
+            let off = (dy + row) * b_w + dx;
+            cropped.extend_from_slice(&buf[off..off + crop_w]);
+        }
+        Some(FloodFillPatch {
+            left: min_x as i32,
+            top: min_y as i32,
+            width: crop_w as i32,
+            height: crop_h as i32,
+            pixels: cropped,
+        })
+    }
+}
+
+/// Phase-1 flood-fill region computation.
+///
+/// Uses the same region/edge/guide logic as [`flood_fill_patch_with_pattern`] and returns a
+/// reusable [`LockedBucketRegion`] whose [`LockedBucketRegion::render_patch`] can be invoked
+/// repeatedly with different patterns/colors without re-running flood fill.
+#[allow(clippy::too_many_arguments)]
+pub fn compute_locked_bucket_region(
+    width: i32,
+    height: i32,
+    pixels: Vec<u32>,
+    sample_pixels: Option<Vec<u32>>,
+    start_x: i32,
+    start_y: i32,
+    color_value: u32,
+    target_color_value: Option<u32>,
+    contiguous: bool,
+    tolerance: i32,
+    fill_gap: i32,
+    selection_mask: Option<Vec<u8>>,
+    swallow_colors: Option<Vec<u32>>,
+    antialias_level: i32,
+    pattern: BucketPattern,
+) -> Option<LockedBucketRegion> {
+    if width <= 0 || height <= 0 {
+        return None;
+    }
+    let width_usize = width as usize;
+    let height_usize = height as usize;
+    let len = width_usize.checked_mul(height_usize)?;
+    if pixels.len() != len {
+        return None;
+    }
+
+    let sample_pixels = sample_pixels.filter(|p| p.len() == len);
+    let selection_mask = selection_mask.filter(|m| m.len() == len);
+    let is_solid = pattern.is_solid();
+
+    let traced = trace_bucket_region(
+        width_usize,
+        height_usize,
+        pixels.as_slice(),
+        sample_pixels.as_deref(),
+        start_x,
+        start_y,
+        color_value,
+        target_color_value,
+        contiguous,
+        tolerance,
+        fill_gap,
+        selection_mask.as_deref(),
+        swallow_colors.as_deref().unwrap_or_default(),
+        antialias_level,
+        is_solid,
+    )?;
+
+    let mut left = width_usize;
+    let mut top = height_usize;
+    let mut right = 0usize;
+    let mut bottom = 0usize;
+    for (i, &cov) in traced.mask.iter().enumerate() {
+        if cov != 0 {
+            let x = i % width_usize;
+            let y = i / width_usize;
+            left = left.min(x);
+            top = top.min(y);
+            right = right.max(x);
+            bottom = bottom.max(y);
+        }
+    }
+    if left >= width_usize || top >= height_usize {
+        return None;
+    }
+
+    let bounds = FloodFillRect {
+        left: left as i32,
+        top: top as i32,
+        width: (right - left + 1) as i32,
+        height: (bottom - top + 1) as i32,
+    };
+
+    Some(LockedBucketRegion {
+        width: width_usize,
+        height: height_usize,
+        mask: traced.mask,
+        swallowed: traced.swallowed,
+        bounds,
+        dst_base: traced.dst_base,
+        aa: traced.aa,
+        src_pixels: Arc::new(pixels),
+        sample_pixels: sample_pixels.map(Arc::new),
+        selection: selection_mask.map(Arc::new),
+    })
 }
 
 pub fn flood_fill_patch(
@@ -321,12 +604,19 @@ pub fn magic_wand_mask(
     Some(fill_mask)
 }
 
+struct TracedBucketRegion {
+    mask: Vec<u8>,
+    swallowed: Option<Vec<u8>>,
+    dst_base: u32,
+    aa: u8,
+}
+
 #[allow(clippy::too_many_arguments)]
-fn flood_fill_bounds(
+fn trace_bucket_region(
     width: usize,
     height: usize,
-    pixels: &mut [u32],
-    sample_pixels: Option<Vec<u32>>,
+    pixels: &[u32],
+    sample_pixels: Option<&[u32]>,
     start_x: i32,
     start_y: i32,
     color_value: u32,
@@ -334,11 +624,11 @@ fn flood_fill_bounds(
     contiguous: bool,
     tolerance: i32,
     fill_gap: i32,
-    selection_mask: Option<Vec<u8>>,
-    swallow_colors: Option<Vec<u32>>,
+    selection: Option<&[u8]>,
+    swallow: &[u32],
     antialias_level: i32,
-    fill_pattern: BucketPattern,
-) -> Option<(i32, i32, i32, i32)> {
+    is_solid: bool,
+) -> Option<TracedBucketRegion> {
     if width == 0 || height == 0 {
         return None;
     }
@@ -353,15 +643,9 @@ fn flood_fill_bounds(
         return None;
     }
 
-    let is_solid = fill_pattern.is_solid();
-    let prepared_pattern = fill_pattern.prepare();
-
     let start = start_y as usize * width + start_x as usize;
-    let sample_pixels = sample_pixels.filter(|p| p.len() == len);
-    let samples = sample_pixels.as_deref().unwrap_or(pixels);
+    let samples = sample_pixels.unwrap_or(pixels);
     let base = target_color_value.unwrap_or(samples[start]);
-    let selection = selection_mask.as_deref().filter(|m| m.len() == len);
-    let swallow = swallow_colors.as_deref().unwrap_or_default();
     if selection.is_some_and(|mask| mask[start] == 0)
         || (is_solid && pixels[start] == color_value && base == color_value && swallow.is_empty())
     {
@@ -421,7 +705,136 @@ fn flood_fill_bounds(
         return None;
     }
 
-    let dst_base = pixels[start];
+    Some(TracedBucketRegion {
+        mask,
+        swallowed,
+        dst_base: pixels[start],
+        aa,
+    })
+}
+
+#[inline]
+#[allow(clippy::too_many_arguments)]
+fn shade_bucket_pixel(
+    i: usize,
+    coverage: u8,
+    dst: u32,
+    dst_base: u32,
+    opacity: u8,
+    color_value: u32,
+    is_solid: bool,
+    prepared_pattern: &PreparedPattern,
+    mask: &[u8],
+    width: usize,
+    height: usize,
+    aa: u8,
+    pixels_for_smooth: &[u32],
+    sample_pixels: Option<&[u32]>,
+    selection: Option<&[u8]>,
+) -> u32 {
+    if opacity != 0 {
+        if is_solid {
+            swallow::dye(dst, dst_base, color_value, opacity)
+        } else {
+            // Non-solid textured bucket fills still trace and swallow color lines,
+            // erasing the guide pixels directly instead of tinting them to a flat color.
+            swallow::dye(dst, dst_base, 0, opacity)
+        }
+    } else if !is_solid {
+        let x = i % width;
+        let y = i / width;
+        if coverage != INTERIOR {
+            let backed = prepared_pattern.sample_pixel(dst_base, color_value, x, y, aa);
+            edge::underpaint(dst, dst_base, backed, coverage)
+        } else {
+            let painted = prepared_pattern.sample_pixel(dst, color_value, x, y, aa);
+            if aa > 0 && has_neighbor(mask, width, i, 0) {
+                edge::smooth(
+                    mask,
+                    width,
+                    height,
+                    i,
+                    aa,
+                    pixels_for_smooth,
+                    sample_pixels,
+                    selection,
+                    painted,
+                )
+            } else {
+                painted
+            }
+        }
+    } else if coverage != INTERIOR {
+        edge::underpaint(dst, dst_base, color_value, coverage)
+    } else if aa > 0 && has_neighbor(mask, width, i, 0) {
+        // Only read neighbours outside the mask. Their colour is never
+        // changed by this pass, even for the in-place API.
+        edge::smooth(
+            mask,
+            width,
+            height,
+            i,
+            aa,
+            pixels_for_smooth,
+            sample_pixels,
+            selection,
+            color_value,
+        )
+    } else {
+        color_value
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn flood_fill_bounds(
+    width: usize,
+    height: usize,
+    pixels: &mut [u32],
+    sample_pixels: Option<Vec<u32>>,
+    start_x: i32,
+    start_y: i32,
+    color_value: u32,
+    target_color_value: Option<u32>,
+    contiguous: bool,
+    tolerance: i32,
+    fill_gap: i32,
+    selection_mask: Option<Vec<u8>>,
+    swallow_colors: Option<Vec<u32>>,
+    antialias_level: i32,
+    fill_pattern: BucketPattern,
+) -> Option<(i32, i32, i32, i32)> {
+    let len = width.checked_mul(height)?;
+    let sample_pixels = sample_pixels.filter(|p| p.len() == len);
+    let selection = selection_mask.as_deref().filter(|m| m.len() == len);
+    let swallow = swallow_colors.as_deref().unwrap_or_default();
+
+    let is_solid = fill_pattern.is_solid();
+    let traced = trace_bucket_region(
+        width,
+        height,
+        pixels,
+        sample_pixels.as_deref(),
+        start_x,
+        start_y,
+        color_value,
+        target_color_value,
+        contiguous,
+        tolerance,
+        fill_gap,
+        selection,
+        swallow,
+        antialias_level,
+        is_solid,
+    )?;
+
+    let mut prepared_pattern = fill_pattern.prepare();
+    prepared_pattern.bind_foreground(color_value);
+
+    let mask = traced.mask;
+    let swallowed = traced.swallowed;
+    let dst_base = traced.dst_base;
+    let aa = traced.aa;
+
     let mut left = width;
     let mut top = height;
     let mut right = 0;
@@ -432,58 +845,23 @@ fn flood_fill_bounds(
         }
         let dst = pixels[i];
         let opacity = swallowed.as_ref().map_or(0, |line| line[i]);
-        let next = if opacity != 0 {
-            if is_solid {
-                swallow::dye(dst, dst_base, color_value, opacity)
-            } else {
-                // Non-solid textured bucket fills still trace and swallow color lines,
-                // erasing the guide pixels directly instead of tinting them to a flat color.
-                swallow::dye(dst, dst_base, 0, opacity)
-            }
-        } else if !is_solid {
-            let x = i % width;
-            let y = i / width;
-            let tex_cov = prepared_pattern.coverage_at(x, y, aa);
-            if coverage != INTERIOR {
-                let backed = pattern::apply_pixel(dst_base, color_value, tex_cov);
-                edge::underpaint(dst, dst_base, backed, coverage)
-            } else {
-                let painted = pattern::apply_pixel(dst, color_value, tex_cov);
-                if aa > 0 && has_neighbor(&mask, width, i, 0) {
-                    edge::smooth(
-                        &mask,
-                        width,
-                        height,
-                        i,
-                        aa,
-                        pixels,
-                        sample_pixels.as_deref(),
-                        selection,
-                        painted,
-                    )
-                } else {
-                    painted
-                }
-            }
-        } else if coverage != INTERIOR {
-            edge::underpaint(dst, dst_base, color_value, coverage)
-        } else if aa > 0 && has_neighbor(&mask, width, i, 0) {
-            // Only read neighbours outside the mask. Their colour is never
-            // changed by this pass, even for the in-place API.
-            edge::smooth(
-                &mask,
-                width,
-                height,
-                i,
-                aa,
-                pixels,
-                sample_pixels.as_deref(),
-                selection,
-                color_value,
-            )
-        } else {
-            color_value
-        };
+        let next = shade_bucket_pixel(
+            i,
+            coverage,
+            dst,
+            dst_base,
+            opacity,
+            color_value,
+            is_solid,
+            &prepared_pattern,
+            &mask,
+            width,
+            height,
+            aa,
+            pixels,
+            sample_pixels.as_deref(),
+            selection,
+        );
         if next != dst {
             pixels[i] = next;
             let x = i % width;

@@ -4,6 +4,7 @@
 //! crisp single-column left tool rail (52px, 32×32 cells) with foreground/background color controls,
 //! plus homologous iPad (50px) and iPhone (46px) tool rails.
 
+pub mod bucket_plaid;
 pub mod doc_tabs;
 pub mod options_bar_and_view_bay;
 pub mod options_brush;
@@ -14,6 +15,7 @@ pub mod tool_buttons;
 pub mod tool_meta;
 pub mod tool_rails;
 
+pub use bucket_plaid::*;
 pub use doc_tabs::*;
 pub use options_bar_and_view_bay::*;
 pub use options_brush::*;

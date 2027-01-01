@@ -200,3 +200,70 @@ fn plugin_manager_locale_switch_and_pack_brush_localization_collection() {
 
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn zip_plugin_loads_bucket_textures_with_plugin_id_and_blocks_traversal() {
+    use std::io::Write as _;
+
+    let build_zip = |bucket_textures_field: &str| -> Vec<u8> {
+        let mut cursor = std::io::Cursor::new(Vec::new());
+        {
+            let mut zip = zip::ZipWriter::new(&mut cursor);
+            let opts = zip::write::SimpleFileOptions::default();
+            zip.start_file("pack.json", opts).unwrap();
+            let manifest = format!(
+                r#"{{
+                    "schema_version": 1,
+                    "id": "zip-plaid-pack",
+                    "title": "Zip Plaid",
+                    "version": "1.0.0",
+                    "default_enabled": true,
+                    "bucketTextures": "{bucket_textures_field}"
+                }}"#
+            );
+            zip.write_all(manifest.as_bytes()).unwrap();
+            zip.start_file("textures/bucket_textures.json", opts)
+                .unwrap();
+            zip.write_all(
+                br##"{
+                    "schema_version": 1,
+                    "presets": [
+                        {
+                            "id": "zip_tartan",
+                            "name": "Zip Tartan",
+                            "structure_id": "tartan_classic",
+                            "base_color": "#8B1E2D",
+                            "primary_color": "#1E2D42",
+                            "secondary_color": "#1F4D36",
+                            "accent_color": "#E8C96B",
+                            "is_custom": true,
+                            "bands": [
+                                { "center": 0.25, "width": 0.2, "role": "primary", "opacity": 0.9, "axis": "both" }
+                            ]
+                        }
+                    ]
+                }"##,
+            )
+            .unwrap();
+            zip.finish().unwrap();
+        }
+        cursor.into_inner()
+    };
+
+    let persisted = PersistedPluginsState::default();
+    let ok_bytes = build_zip("textures/bucket_textures.json");
+    let loaded = super::loader::load_plugin_from_zip_bytes(&ok_bytes, None, &persisted).unwrap();
+    assert!(!loaded.has_error);
+    assert_eq!(loaded.bucket_textures.len(), 1);
+    assert_eq!(loaded.bucket_textures[0].id, "zip_tartan");
+    assert_eq!(
+        loaded.bucket_textures[0].plugin_id.as_deref(),
+        Some("zip-plaid-pack")
+    );
+    assert!(!loaded.bucket_textures[0].is_custom);
+
+    let bad_bytes = build_zip("../textures/bucket_textures.json");
+    let bad_loaded =
+        super::loader::load_plugin_from_zip_bytes(&bad_bytes, None, &persisted).unwrap();
+    assert!(bad_loaded.bucket_textures.is_empty());
+}

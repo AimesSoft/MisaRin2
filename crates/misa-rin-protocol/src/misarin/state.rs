@@ -74,6 +74,8 @@ pub struct State {
     pub brush_options: BrushOptions,
     /// All 17 tools & full tool settings.
     pub tools: ToolSettings,
+    /// Custom bucket plaid preset editor dialog state.
+    pub plaid_editor: PlaidEditorState,
     /// Brush library presets (10 built-in + custom).
     pub brushes: Vec<BrushPresetInfo>,
     #[content]

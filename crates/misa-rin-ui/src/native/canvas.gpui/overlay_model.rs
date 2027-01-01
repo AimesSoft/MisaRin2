@@ -433,6 +433,16 @@ pub(super) struct Scene3dGizmoData {
     pub(super) axis_z: (f64, f64),
 }
 
+#[derive(Clone, Debug)]
+pub(super) struct BucketPlaidDragPreviewData {
+    pub(super) origin: (f64, f64),
+    pub(super) current: (f64, f64),
+    pub(super) angle_deg: f64,
+    pub(super) tile_size: f64,
+    pub(super) dragged: bool,
+    pub(super) scale_unlocked: bool,
+}
+
 #[derive(Clone)]
 pub(super) struct OverlayData {
     pub(super) canvas_width: u32,
@@ -471,6 +481,7 @@ pub(super) struct OverlayData {
     pub(super) text_hover: Option<TextHoverData>,
     pub(super) text_preview: Option<TextPreviewData>,
     pub(super) scene3d_gizmo: Option<Scene3dGizmoData>,
+    pub(super) bucket_plaid_drag_preview: Option<BucketPlaidDragPreviewData>,
 }
 
 impl OverlayData {
@@ -725,6 +736,47 @@ impl OverlayData {
                     axis_x,
                     axis_y,
                     axis_z,
+                })
+            });
+
+        let bucket_plaid_drag_preview = root
+            .get("bucket_plaid_drag_preview")
+            .filter(|v| !v.is_null())
+            .and_then(|bp| {
+                let origin_x = bp.get("origin_x").and_then(JsonVal::as_f64)?;
+                let origin_y = bp.get("origin_y").and_then(JsonVal::as_f64)?;
+                let current_x = bp
+                    .get("current_x")
+                    .and_then(JsonVal::as_f64)
+                    .unwrap_or(origin_x);
+                let current_y = bp
+                    .get("current_y")
+                    .and_then(JsonVal::as_f64)
+                    .unwrap_or(origin_y);
+                let angle_deg = bp
+                    .get("angle_deg")
+                    .and_then(JsonVal::as_f64)
+                    .unwrap_or(0.0);
+                let tile_size = bp
+                    .get("tile_size")
+                    .and_then(JsonVal::as_f64)
+                    .unwrap_or(64.0)
+                    .max(1.0);
+                let dragged = bp
+                    .get("dragged")
+                    .and_then(JsonVal::as_bool)
+                    .unwrap_or(false);
+                let scale_unlocked = bp
+                    .get("scale_unlocked")
+                    .and_then(JsonVal::as_bool)
+                    .unwrap_or(false);
+                Some(BucketPlaidDragPreviewData {
+                    origin: (origin_x, origin_y),
+                    current: (current_x, current_y),
+                    angle_deg,
+                    tile_size,
+                    dragged,
+                    scale_unlocked,
                 })
             });
 
@@ -1029,6 +1081,7 @@ impl OverlayData {
             text_hover,
             text_preview,
             scene3d_gizmo,
+            bucket_plaid_drag_preview,
         })
     }
 }

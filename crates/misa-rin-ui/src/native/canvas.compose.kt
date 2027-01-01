@@ -635,6 +635,15 @@ private data class PerspectivePenPreviewData(
     val valid: Boolean,
 )
 
+private data class BucketPlaidDragPreviewData(
+    val origin: Pair<Double, Double>,
+    val current: Pair<Double, Double>,
+    val angleDeg: Double,
+    val tileSize: Double,
+    val dragged: Boolean,
+    val scaleUnlocked: Boolean,
+)
+
 private data class CurvePenData(
     val active: Boolean = false,
     val placing: Boolean = false,
@@ -719,6 +728,7 @@ private data class OverlayState(
     val symmetryHasAxis: Boolean = false,
     val symmetryLines: List<SymmetryLineData> = emptyList(),
     val perspectivePenPreview: PerspectivePenPreviewData? = null,
+    val bucketPlaidDragPreview: BucketPlaidDragPreviewData? = null,
     val crop: List<DoubleArray> = emptyList(),
     val freeTransformCorners: List<Pair<Double, Double>> = emptyList(),
     val freeTransformHandles: List<Triple<Double, Double, Boolean>> = emptyList(),
@@ -1158,6 +1168,32 @@ private class CanvasSurfaceHolder {
             }
         }
 
+        val bucketPlaidObj = json.optJSONObject("bucket_plaid_drag_preview")
+        val bucketPlaidDragPreview = bucketPlaidObj?.let { bp ->
+            if (!bp.isNull("origin_x") && !bp.isNull("origin_y")) {
+                val ox = bp.optDouble("origin_x", Double.NaN)
+                val oy = bp.optDouble("origin_y", Double.NaN)
+                if (ox.isFinite() && oy.isFinite()) {
+                    val rawCx = bp.optDouble("current_x", ox)
+                    val rawCy = bp.optDouble("current_y", oy)
+                    val rawAngle = bp.optDouble("angle_deg", 0.0)
+                    val rawTile = bp.optDouble("tile_size", 64.0)
+                    BucketPlaidDragPreviewData(
+                        origin = ox to oy,
+                        current = (if (rawCx.isFinite()) rawCx else ox) to (if (rawCy.isFinite()) rawCy else oy),
+                        angleDeg = if (rawAngle.isFinite()) rawAngle else 0.0,
+                        tileSize = max(1.0, if (rawTile.isFinite()) rawTile else 64.0),
+                        dragged = bp.optBoolean("dragged", false),
+                        scaleUnlocked = bp.optBoolean("scale_unlocked", false),
+                    )
+                } else {
+                    null
+                }
+            } else {
+                null
+            }
+        }
+
         val ftCorners = mutableListOf<Pair<Double, Double>>()
         val ftHandles = mutableListOf<Triple<Double, Double, Boolean>>()
         val crop = mutableListOf<DoubleArray>()
@@ -1366,6 +1402,7 @@ private class CanvasSurfaceHolder {
             symmetryHasAxis = symHasAxis,
             symmetryLines = symLines,
             perspectivePenPreview = perspectivePenPreview,
+            bucketPlaidDragPreview = bucketPlaidDragPreview,
             crop = crop,
             freeTransformCorners = ftCorners,
             freeTransformHandles = ftHandles,
@@ -3648,6 +3685,147 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
                 drawCircle(color = lineColor, radius = 6.5f, center = a, style = Stroke(width = 2.2f))
                 drawCircle(color = lineColor, radius = 5.5f, center = s)
                 drawCircle(color = Color.White, radius = 5.5f, center = s, style = Stroke(width = 1.8f))
+            }
+
+            // 5b. Bucket Plaid interactive drag preview guide (Plan B)
+            ov.bucketPlaidDragPreview?.let { bp ->
+                val oPt = holder.canvasToView(bp.origin.first, bp.origin.second, size, rulerPx)
+                val cPt = holder.canvasToView(bp.current.first, bp.current.second, size, rulerPx)
+                val darkHalo = Color(0.04f, 0.04f, 0.06f, 0.78f)
+                val accent = Color(0.24f, 0.68f, 1.0f, 0.96f)
+                val crispWhite = Color(1.0f, 1.0f, 1.0f, 0.96f)
+
+                if (bp.dragged) {
+                    val rad = bp.angleDeg * PI / 180.0
+                    val ux = cos(rad)
+                    val uy = sin(rad)
+                    val vx = -uy
+                    val vy = ux
+                    val tile = max(4.0, bp.tileSize)
+                    val uEnd = holder.canvasToView(
+                        bp.origin.first + ux * tile,
+                        bp.origin.second + uy * tile,
+                        size,
+                        rulerPx,
+                    )
+                    val vEnd = holder.canvasToView(
+                        bp.origin.first + vx * tile,
+                        bp.origin.second + vy * tile,
+                        size,
+                        rulerPx,
+                    )
+                    val uvEnd = holder.canvasToView(
+                        bp.origin.first + (ux + vx) * tile,
+                        bp.origin.second + (uy + vy) * tile,
+                        size,
+                        rulerPx,
+                    )
+
+                    // Subtle dashed opposite edges to frame one exact repeat cell.
+                    val dashEffect = PathEffect.dashPathEffect(floatArrayOf(4f * d, 4f * d), 0f)
+                    val cellPath = Path().apply {
+                        moveTo(uEnd.x, uEnd.y)
+                        lineTo(uvEnd.x, uvEnd.y)
+                        lineTo(vEnd.x, vEnd.y)
+                    }
+                    drawPath(
+                        path = cellPath,
+                        color = Color(0.04f, 0.04f, 0.06f, 0.42f),
+                        style = Stroke(width = 2.0f * d, cap = StrokeCap.Butt, pathEffect = dashEffect),
+                    )
+                    drawPath(
+                        path = cellPath,
+                        color = Color(1.0f, 1.0f, 1.0f, 0.62f),
+                        style = Stroke(width = 1.0f * d, cap = StrokeCap.Butt, pathEffect = dashEffect),
+                    )
+
+                    // Primary warp/weft unit period bars from origin.
+                    for (endPt in listOf(uEnd, vEnd)) {
+                        drawLine(
+                            color = Color(0.04f, 0.04f, 0.06f, 0.62f),
+                            start = oPt,
+                            end = endPt,
+                            strokeWidth = 2.6f * d,
+                            cap = StrokeCap.Round,
+                        )
+                        drawLine(
+                            color = Color(1.0f, 1.0f, 1.0f, 0.88f),
+                            start = oPt,
+                            end = endPt,
+                            strokeWidth = 1.3f * d,
+                            cap = StrokeCap.Round,
+                        )
+                    }
+
+                    // Direction guide line from origin to current cursor.
+                    drawLine(
+                        color = Color(0.04f, 0.04f, 0.06f, 0.68f),
+                        start = oPt,
+                        end = cPt,
+                        strokeWidth = 3.0f * d,
+                        cap = StrokeCap.Round,
+                    )
+                    drawLine(
+                        color = accent,
+                        start = oPt,
+                        end = cPt,
+                        strokeWidth = 1.6f * d,
+                        cap = StrokeCap.Round,
+                    )
+
+                    // Endpoint indicator: solid accent dot when tile scaling is unlocked, hollow white ring when locked.
+                    if (bp.scaleUnlocked) {
+                        drawCircle(
+                            color = darkHalo,
+                            radius = 6.2f * d,
+                            center = cPt,
+                            style = Stroke(width = 2.0f * d),
+                        )
+                        drawCircle(
+                            color = accent,
+                            radius = 5.0f * d,
+                            center = cPt,
+                        )
+                        drawCircle(
+                            color = crispWhite,
+                            radius = 5.0f * d,
+                            center = cPt,
+                            style = Stroke(width = 1.4f * d),
+                        )
+                    } else {
+                        drawCircle(
+                            color = darkHalo,
+                            radius = 5.2f * d,
+                            center = cPt,
+                            style = Stroke(width = 2.6f * d),
+                        )
+                        drawCircle(
+                            color = crispWhite,
+                            radius = 5.2f * d,
+                            center = cPt,
+                            style = Stroke(width = 1.5f * d),
+                        )
+                    }
+                }
+
+                // Origin dual-contrast anchor ring (visible on both dark and light artwork).
+                drawCircle(
+                    color = darkHalo,
+                    radius = 6.0f * d,
+                    center = oPt,
+                    style = Stroke(width = 2.8f * d),
+                )
+                drawCircle(
+                    color = crispWhite,
+                    radius = 6.0f * d,
+                    center = oPt,
+                    style = Stroke(width = 1.5f * d),
+                )
+                drawCircle(
+                    color = accent,
+                    radius = 2.0f * d,
+                    center = oPt,
+                )
             }
 
             for (item in ov.crop) {

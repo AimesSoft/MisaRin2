@@ -753,6 +753,23 @@ impl CoreState {
             None
         };
 
+        let bucket_plaid_drag_preview = self
+            .bucket_drag_session
+            .as_ref()
+            .filter(|s| s.doc_id == doc.id)
+            .map(|s| {
+                json!({
+                    "origin_x": s.anchor.x,
+                    "origin_y": s.anchor.y,
+                    "current_x": s.current.x,
+                    "current_y": s.current.y,
+                    "angle_deg": f64::from(s.angle_deg),
+                    "tile_size": f64::from(s.tile_size),
+                    "dragged": s.dragged,
+                    "scale_unlocked": s.scale_unlocked,
+                })
+            });
+
         json!({
             "doc_id": doc.id,
             "revision": doc.revision,
@@ -817,6 +834,7 @@ impl CoreState {
             "text_preview": text_preview,
             "text_hover": text_hover,
             "scene3d_gizmo": scene3d_gizmo,
+            "bucket_plaid_drag_preview": bucket_plaid_drag_preview,
         })
         .to_string()
     }

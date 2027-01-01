@@ -1,10 +1,11 @@
 use serde::{Deserialize, Serialize};
 
 use super::{
-    BUCKET_PATTERN_DEFAULT_DENSITY, BUCKET_PATTERN_DEFAULT_SIZE, SCATTER_DEFAULT_ASPECT_RATIO,
-    SCATTER_DEFAULT_DENSITY, SCATTER_DEFAULT_OPACITY_JITTER, SCATTER_DEFAULT_PARTICLE_SIZE,
-    SCATTER_DEFAULT_ROTATION_JITTER, SCATTER_DEFAULT_SIZE_JITTER, SCATTER_DEFAULT_WIDTH,
-    SPRAY_SCREENTONE_DEFAULT_ANGLE, SPRAY_SCREENTONE_DEFAULT_SPACING,
+    BUCKET_PATTERN_DEFAULT_DENSITY, BUCKET_PATTERN_DEFAULT_SIZE,
+    BUCKET_PLAID_PREF_DEFAULT_ANGLE_DEG, BUCKET_PLAID_PREF_DEFAULT_TILE_SIZE,
+    SCATTER_DEFAULT_ASPECT_RATIO, SCATTER_DEFAULT_DENSITY, SCATTER_DEFAULT_OPACITY_JITTER,
+    SCATTER_DEFAULT_PARTICLE_SIZE, SCATTER_DEFAULT_ROTATION_JITTER, SCATTER_DEFAULT_SIZE_JITTER,
+    SCATTER_DEFAULT_WIDTH, SPRAY_SCREENTONE_DEFAULT_ANGLE, SPRAY_SCREENTONE_DEFAULT_SPACING,
 };
 
 /// 主题模式。
@@ -165,6 +166,7 @@ pub enum BucketTexturePreference {
     Solid = 0,
     Screentone = 1,
     MangaGrid = 2,
+    Plaid = 3,
 }
 
 impl BucketTexturePreference {
@@ -172,7 +174,28 @@ impl BucketTexturePreference {
         match v {
             1 => Self::Screentone,
             2 => Self::MangaGrid,
+            3 => Self::Plaid,
             _ => Self::Solid,
+        }
+    }
+}
+
+/// 油漆桶格纹着色模式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[repr(u8)]
+pub enum PlaidColorModePreference {
+    #[default]
+    PresetFull = 0,
+    TransparentOverlay = 1,
+    ForegroundDerived = 2,
+}
+
+impl PlaidColorModePreference {
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::TransparentOverlay,
+            2 => Self::ForegroundDerived,
+            _ => Self::PresetFull,
         }
     }
 }
@@ -183,6 +206,18 @@ pub(super) fn default_bucket_pattern_size() -> f64 {
 
 pub(super) fn default_bucket_pattern_density() -> u8 {
     BUCKET_PATTERN_DEFAULT_DENSITY
+}
+
+pub(super) fn default_bucket_plaid_tile_size() -> f64 {
+    BUCKET_PLAID_PREF_DEFAULT_TILE_SIZE
+}
+
+pub(super) fn default_bucket_plaid_angle_deg() -> f64 {
+    BUCKET_PLAID_PREF_DEFAULT_ANGLE_DEG
+}
+
+pub(super) fn default_bucket_plaid_twill() -> bool {
+    true
 }
 
 /// 喷枪纹理类型（纯色 / 网点纸）。

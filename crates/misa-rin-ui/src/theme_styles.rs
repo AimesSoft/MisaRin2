@@ -75,6 +75,10 @@ style! {
         background: surface.panel,
         corner: 0,
     }
+    Stack.doc_tab_label_hover {
+        corner: 0,
+        hover: background(fill.strong),
+    }
     Stack.active_accent_line {
         background: accent,
         corner: 0,

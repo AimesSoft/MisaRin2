@@ -1015,3 +1015,99 @@ fn lasso_shortcut_preferences_validation_rollback_reset_and_query_cleanup() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn rename_tab_updates_title_dirty_and_validates_inputs() {
+    let dir = std::env::temp_dir().join(format!(
+        "misarin2-rename-tab-test-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::create_dir_all(&dir);
+
+    let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+
+    let tab0_id = engine.state().active_tab_id.clone();
+    let original_title = engine.state().document_title.clone();
+    assert!(!engine.state().tabs[0].dirty);
+    let (rev_before_noop, updated_before_noop) = {
+        let guard = engine.inner.lock().unwrap();
+        let doc = &guard.documents[0];
+        (doc.revision, doc.updated_at_micros)
+    };
+
+    // Same title (even with surrounding whitespace) is a no-op: does not dirty or bump revision.
+    engine
+        .rename_tab(tab0_id.clone(), format!("  {original_title}  "))
+        .unwrap();
+    assert_eq!(engine.state().document_title, original_title);
+    assert_eq!(engine.state().tabs[0].title, original_title);
+    assert!(!engine.state().tabs[0].dirty);
+    {
+        let guard = engine.inner.lock().unwrap();
+        let doc = &guard.documents[0];
+        assert_eq!(doc.revision, rev_before_noop);
+        assert_eq!(doc.updated_at_micros, updated_before_noop);
+    }
+
+    // Empty or whitespace-only title is rejected with invalid_params.
+    for bad in ["", "   ", "\t\n "] {
+        let err = engine
+            .rename_tab(tab0_id.clone(), bad.to_string())
+            .expect_err("empty/blank title must be rejected");
+        assert_eq!(err.code, "invalid_params");
+    }
+    assert_eq!(engine.state().document_title, original_title);
+    assert!(!engine.state().tabs[0].dirty);
+
+    // Non-existent tab_id returns not_found.
+    let err = engine
+        .rename_tab("tab-does-not-exist".into(), "新标题".into())
+        .expect_err("unknown tab_id must return not_found");
+    assert_eq!(err.code, "not_found");
+
+    // Normal rename trims title, updates tab + document_title + suggested filename, marks dirty,
+    // bumps revision, and does not push onto undo stack.
+    let undo_before = engine.state().undo_count;
+    engine
+        .rename_tab(tab0_id.clone(), "  角色立绘精草  ".into())
+        .unwrap();
+    assert_eq!(engine.state().document_title, "角色立绘精草");
+    assert_eq!(engine.state().tabs[0].title, "角色立绘精草");
+    assert!(engine.state().tabs[0].dirty);
+    assert_eq!(engine.state().suggested_save_rin_name, "角色立绘精草.rin");
+    assert_eq!(engine.state().undo_count, undo_before);
+    {
+        let guard = engine.inner.lock().unwrap();
+        assert!(guard.documents[0].revision > rev_before_noop);
+    }
+
+    // Open a second canvas (now active) and rename the inactive first tab by id.
+    engine.new_canvas(128, 128).unwrap();
+    let tab1_id = engine.state().active_tab_id.clone();
+    let tab1_title = engine.state().document_title.clone();
+    assert_ne!(tab0_id, tab1_id);
+    assert!(!engine.state().tabs[1].dirty);
+
+    engine
+        .rename_tab(tab0_id.clone(), "封面线稿".into())
+        .unwrap();
+    // Active tab 1 stays unaffected while inactive tab 0 is updated and dirty.
+    assert_eq!(engine.state().active_tab_id, tab1_id);
+    assert_eq!(engine.state().document_title, tab1_title);
+    assert!(!engine.state().tabs[1].dirty);
+    let tab0_summary = engine
+        .state()
+        .tabs
+        .iter()
+        .find(|t| t.id == tab0_id)
+        .expect("tab0 present");
+    assert_eq!(tab0_summary.title, "封面线稿");
+    assert!(tab0_summary.dirty);
+
+    // Switching back to tab 0 reflects the renamed title in document_title too.
+    engine.switch_tab(tab0_id).unwrap();
+    assert_eq!(engine.state().document_title, "封面线稿");
+
+    let _ = fs::remove_dir_all(&dir);
+}

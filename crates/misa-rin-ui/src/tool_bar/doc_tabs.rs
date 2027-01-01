@@ -76,44 +76,25 @@ pub fn scrub_tick_track_int(pos: i64) -> impl View {
 
 /// Shared document tab items (`{name}  {z}%` + dirty dot + `×`) and trailing `+` button.
 #[component]
-pub fn document_tab_items(app: misarin::Client, tab_height: f64) -> impl View {
+pub fn document_tab_items(
+    app: misarin::Client,
+    tab_height: f64,
+    #[session] draft: StudioDraft,
+) -> impl View {
     ui! {
         Row(gap: 0, height: tab_height, align: center) {
             ForEach(items: app.tabs, key: id) |tab| {
-                if tab.active {
-                    Stack(variant: doc_tab_active, height: tab_height) {
-                        Row(gap: 4, padding_x: 10, padding_y: 0, height: tab_height, align: center) {
-                            if tab.dirty {
-                                Tooltip(
-                                    content: tr! {
-                                        "zh-Hans" => "当前文档（未保存）",
-                                        "zh-Hant" => "目前文件（未儲存）",
-                                        "en" => "Active Document (Unsaved)",
-                                        "ja" => "現在のドキュメント（未保存）",
-                                        "ko" => "현재 문서(저장 안 됨)",
-                                    },
-                                    detail: tr! {
-                                        "zh-Hans" => "正在编辑此画布并显示当前缩放比例，圆点表示存在未保存的修改。",
-                                        "zh-Hant" => "正在編輯此畫布並顯示目前縮放比例，圓點表示尚有未儲存的修改。",
-                                        "en" => "Currently editing this canvas with zoom readout; the dot marks unsaved changes.",
-                                        "ja" => "編集中のキャンバスと表示倍率を示します。丸印は未保存の変更がある状態です。",
-                                        "ko" => "편집 중인 캔버스와 확대 배율을 표시하며, 점은 저장되지 않은 변경을 뜻합니다.",
-                                    },
-                                ) {
-                                    Button(
-                                        id: tab_select_active_dirty,
-                                        label: tr! {
-                                            "zh-Hans" => "• {name}  {z}%",
-                                            "zh-Hant" => "• {name}  {z}%",
-                                            "en" => "• {name}  {z}%",
-                                            "ja" => "• {name}  {z}%",
-                                            "ko" => "• {name}  {z}%";
-                                            name: tab.title,
-                                            z: app.view.zoom_pct
-                                        },
-                                        height: 24,
-                                        variant: sharp_tab_active,
-                                    ) {
+                // Single stable outer Stack so switching `tab.active` NEVER unmounts
+                // `NativeView(id: tab_surface)` or cancels an in-flight double-click rename.
+                Stack(variant: doc_tab_idle, height: tab_height) {
+                    Canvas(opacity: if tab.active { 1.0 } else { 0.0 }) {
+                        Shape(kind: rect, fill: fill.subtle)
+                    }
+                    Row(gap: 4, padding_x: 10, padding_y: 0, height: tab_height, align: center) {
+                        Stack(variant: doc_tab_label_hover, height: tab_height) {
+                            Row(padding_x: 4, padding_y: 0, height: tab_height, align: center) {
+                                if tab.active {
+                                    if tab.dirty {
                                         Text(
                                             content: tr! {
                                                 "zh-Hans" => "• {name}  {z}%",
@@ -127,39 +108,7 @@ pub fn document_tab_items(app: misarin::Client, tab_height: f64) -> impl View {
                                             font_size: 12,
                                             lines: 1,
                                         )
-                                    } => app.switch_tab(tab.id)
-                                }
-                            } else {
-                                Tooltip(
-                                    content: tr! {
-                                        "zh-Hans" => "当前文档",
-                                        "zh-Hant" => "目前文件",
-                                        "en" => "Active Document",
-                                        "ja" => "現在のドキュメント",
-                                        "ko" => "현재 문서",
-                                    },
-                                    detail: tr! {
-                                        "zh-Hans" => "正在编辑此画布，显示文档名称与当前视图缩放比例。",
-                                        "zh-Hant" => "正在編輯此畫布，顯示文件名稱與目前檢視縮放比例。",
-                                        "en" => "Currently editing this canvas, showing its title and current view zoom.",
-                                        "ja" => "現在編集中のキャンバスです。ドキュメント名と表示倍率を確認できます。",
-                                        "ko" => "현재 편집 중인 캔버스이며 문서 이름과 현재 보기 배율을 표시합니다.",
-                                    },
-                                ) {
-                                    Button(
-                                        id: tab_select_active_clean,
-                                        label: tr! {
-                                            "zh-Hans" => "{name}  {z}%",
-                                            "zh-Hant" => "{name}  {z}%",
-                                            "en" => "{name}  {z}%",
-                                            "ja" => "{name}  {z}%",
-                                            "ko" => "{name}  {z}%";
-                                            name: tab.title,
-                                            z: app.view.zoom_pct
-                                        },
-                                        height: 24,
-                                        variant: sharp_tab_active,
-                                    ) {
+                                    } else {
                                         Text(
                                             content: tr! {
                                                 "zh-Hans" => "{name}  {z}%",
@@ -173,77 +122,9 @@ pub fn document_tab_items(app: misarin::Client, tab_height: f64) -> impl View {
                                             font_size: 12,
                                             lines: 1,
                                         )
-                                    } => app.switch_tab(tab.id)
-                                }
-                            }
-                            Tooltip(
-                                content: tr! {
-                                    "zh-Hans" => "关闭标签",
-                                    "zh-Hant" => "關閉分頁",
-                                    "en" => "Close Tab",
-                                    "ja" => "タブを閉じる",
-                                    "ko" => "탭 닫기",
-                                },
-                                keys: app.keymap.mb_close_tab,
-                                detail: tr! {
-                                    "zh-Hans" => "关闭当前画布文档，若有未保存修改将先提示确认。",
-                                    "zh-Hant" => "關閉目前畫布文件，若有未儲存修改將先提示確認。",
-                                    "en" => "Close the active canvas document; prompts first if there are unsaved changes.",
-                                    "ja" => "現在のキャンバスを閉じます。未保存の変更がある場合は確認が表示されます。",
-                                    "ko" => "현재 캔버스 문서를 닫습니다. 저장되지 않은 변경이 있으면 먼저 확인합니다.",
-                                },
-                            ) {
-                                IconButton(
-                                    id: tab_close_active,
-                                    icon: "xmark",
-                                    font_size: 10,
-                                    height: 20,
-                                    prominence: plain,
-                                    variant: sharp_tool,
-                                    label: tr! {
-                                        "zh-Hans" => "关闭标签",
-                                        "zh-Hant" => "關閉分頁",
-                                        "en" => "Close Tab",
-                                        "ja" => "タブを閉じる",
-                                        "ko" => "탭 닫기"
-                                    },
-                                ) => app.close_tab(tab.id)
-                            }
-                        }
-                    }
-                } else {
-                    Stack(variant: doc_tab_idle, height: tab_height) {
-                        Row(gap: 4, padding_x: 10, padding_y: 0, height: tab_height, align: center) {
-                            if tab.dirty {
-                                Tooltip(
-                                    content: tr! {
-                                        "zh-Hans" => "切换文档（未保存）",
-                                        "zh-Hant" => "切換文件（未儲存）",
-                                        "en" => "Switch Document (Unsaved)",
-                                        "ja" => "ドキュメントを切替（未保存）",
-                                        "ko" => "문서 전환(저장 안 됨)",
-                                    },
-                                    detail: tr! {
-                                        "zh-Hans" => "点击切换到此画布继续编辑，圆点表示存在未保存的修改。",
-                                        "zh-Hant" => "點擊切換到此畫布繼續編輯，圓點表示尚有未儲存的修改。",
-                                        "en" => "Click to switch to this canvas; the dot indicates unsaved changes.",
-                                        "ja" => "クリックでこのキャンバスへ切り替えます。丸印は未保存の変更がある状態です。",
-                                        "ko" => "클릭하여 이 캔버스로 전환합니다. 점은 저장되지 않은 변경을 뜻합니다.",
-                                    },
-                                ) {
-                                    Button(
-                                        id: tab_select_idle_dirty,
-                                        label: tr! {
-                                            "zh-Hans" => "• {name}",
-                                            "zh-Hant" => "• {name}",
-                                            "en" => "• {name}",
-                                            "ja" => "• {name}",
-                                            "ko" => "• {name}";
-                                            name: tab.title
-                                        },
-                                        height: 24,
-                                        variant: sharp_tab,
-                                    ) {
+                                    }
+                                } else {
+                                    if tab.dirty {
                                         Text(
                                             content: tr! {
                                                 "zh-Hans" => "• {name}",
@@ -254,73 +135,88 @@ pub fn document_tab_items(app: misarin::Client, tab_height: f64) -> impl View {
                                                 name: tab.title
                                             },
                                             font_size: 12,
+                                            emphasis: secondary,
                                             lines: 1,
                                         )
-                                    } => app.switch_tab(tab.id)
-                                }
-                            } else {
-                                Tooltip(
-                                    content: tr! {
-                                        "zh-Hans" => "切换文档",
-                                        "zh-Hant" => "切換文件",
-                                        "en" => "Switch Document",
-                                        "ja" => "ドキュメントを切替",
-                                        "ko" => "문서 전환",
-                                    },
-                                    detail: tr! {
-                                        "zh-Hans" => "点击切换到此画布继续编辑，支持多文档并行创作。",
-                                        "zh-Hant" => "點擊切換到此畫布繼續編輯，支援多文件並行創作。",
-                                        "en" => "Click to switch to this canvas for editing across multiple open documents.",
-                                        "ja" => "クリックでこのキャンバスに切り替えて編集を続けます。",
-                                        "ko" => "클릭하여 이 캔버스로 전환하고 여러 문서를 오가며 작업합니다.",
-                                    },
-                                ) {
-                                    Button(
-                                        id: tab_select_idle_clean,
-                                        label: tab.title,
-                                        height: 24,
-                                        variant: sharp_tab,
-                                    ) {
+                                    } else {
                                         Text(
                                             content: tab.title,
                                             font_size: 12,
+                                            emphasis: secondary,
                                             lines: 1,
                                         )
-                                    } => app.switch_tab(tab.id)
+                                    }
                                 }
                             }
-                            Tooltip(
-                                content: tr! {
+                            NativeView(
+                                id: tab_surface,
+                                label: tab.title,
+                                swiftui: "../native/tab_surface.swiftui.swift",
+                                winui3: "../native/tab_surface.winui3.cpp",
+                                compose: "../native/tab_surface.compose.kt",
+                                gtk: "../native/tab_surface.gtk.rs",
+                                gpui: "../native/tab_surface.gpui.rs",
+                                qt: "../native/tab_surface.qt.cpp",
+                                web: "../native/tab_surface.web.js",
+                            ) {
+                                NativeValue(name: tab_id, value: tab.id)
+                                NativeValue(name: active, value: tab.active)
+                                NativeDraft(name: rename_open, value: draft.tab_rename_open)
+                                NativeText(name: hint, content: tr! {
+                                    "zh-Hans" => "单击切换画布，双击重命名。",
+                                    "zh-Hant" => "按一下切換畫布，按兩下重新命名。",
+                                    "en" => "Click to switch canvas, double-click to rename.",
+                                    "ja" => "クリックでキャンバス切替、ダブルクリックで名前変更。",
+                                    "ko" => "클릭하여 캔버스 전환, 더블클릭하여 이름 변경."
+                                })
+                                NativeText(name: cancel_text, content: tr! { "zh-Hans" => "取消", "zh-Hant" => "取消", "en" => "Cancel", "ja" => "キャンセル", "ko" => "취소" })
+                                NativeText(name: save_text, content: tr! { "zh-Hans" => "保存", "zh-Hant" => "儲存", "en" => "Save", "ja" => "保存", "ko" => "저장" })
+                                NativeAction(id: select_tab, label: tab.title) => app.switch_tab(tab.id)
+                                NativeInput(
+                                    id: tab_title,
+                                    label: tr! {
+                                        "zh-Hans" => "重命名画布",
+                                        "zh-Hant" => "重新命名畫布",
+                                        "en" => "Rename Canvas",
+                                        "ja" => "キャンバス名を変更",
+                                        "ko" => "캔버스 이름 변경"
+                                    },
+                                    current: tab.title,
+                                ) => app.rename_tab(tab.id, tab.title)
+                            }
+                        }
+                        Tooltip(
+                            content: tr! {
+                                "zh-Hans" => "关闭标签",
+                                "zh-Hant" => "關閉分頁",
+                                "en" => "Close Tab",
+                                "ja" => "タブを閉じる",
+                                "ko" => "탭 닫기",
+                            },
+                            keys: app.keymap.mb_close_tab,
+                            detail: tr! {
+                                "zh-Hans" => "关闭此画布标签页，若有未保存修改将先提示确认。",
+                                "zh-Hant" => "關閉此畫布分頁，若有未儲存修改將先提示確認。",
+                                "en" => "Close this canvas tab; prompts first if there are unsaved changes.",
+                                "ja" => "このキャンバスタブを閉じます。未保存の変更がある場合は確認が表示されます。",
+                                "ko" => "이 캔버스 탭을 닫습니다. 저장되지 않은 변경이 있으면 먼저 확인합니다.",
+                            },
+                        ) {
+                            IconButton(
+                                id: tab_close,
+                                icon: "xmark",
+                                font_size: 10,
+                                height: 20,
+                                prominence: plain,
+                                variant: sharp_tool,
+                                label: tr! {
                                     "zh-Hans" => "关闭标签",
                                     "zh-Hant" => "關閉分頁",
                                     "en" => "Close Tab",
                                     "ja" => "タブを閉じる",
-                                    "ko" => "탭 닫기",
+                                    "ko" => "탭 닫기"
                                 },
-                                detail: tr! {
-                                    "zh-Hans" => "关闭此画布标签页，若有未保存修改将先提示确认。",
-                                    "zh-Hant" => "關閉此畫布分頁，若有未儲存修改將先提示確認。",
-                                    "en" => "Close this canvas tab; prompts first if there are unsaved changes.",
-                                    "ja" => "このキャンバスタブを閉じます。未保存の変更がある場合は確認が表示されます。",
-                                    "ko" => "이 캔버스 탭을 닫습니다. 저장되지 않은 변경이 있으면 먼저 확인합니다.",
-                                },
-                            ) {
-                                IconButton(
-                                    id: tab_close_idle,
-                                    icon: "xmark",
-                                    font_size: 10,
-                                    height: 20,
-                                    prominence: plain,
-                                    variant: sharp_tool,
-                                    label: tr! {
-                                        "zh-Hans" => "关闭标签",
-                                        "zh-Hant" => "關閉分頁",
-                                        "en" => "Close Tab",
-                                        "ja" => "タブを閉じる",
-                                        "ko" => "탭 닫기"
-                                    },
-                                ) => app.close_tab(tab.id)
-                            }
+                            ) => app.close_tab(tab.id)
                         }
                     }
                 }

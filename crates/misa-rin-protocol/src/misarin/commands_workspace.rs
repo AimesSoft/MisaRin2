@@ -51,6 +51,8 @@ pub trait WorkspaceCommands {
     fn close_tab(&mut self, tab_id: String) -> Result<(), CommandError>;
     /// Reorder tabs from one index to another.
     fn reorder_tabs(&mut self, from_index: i64, to_index: i64) -> Result<(), CommandError>;
+    /// Rename an open document tab by id.
+    fn rename_tab(&mut self, tab_id: String, title: String) -> Result<(), CommandError>;
     /// Switch workspace layout style (Floating / SAI2 / CSP).
     #[idempotent]
     fn set_workspace_layout(&mut self, layout: WorkspaceLayout) -> Result<(), CommandError>;

@@ -396,6 +396,7 @@ pub struct StudioDraft {
     pub palette_dialog_open: bool,
     pub tablet_diag_open: bool,
     pub layer_rename_open: bool,
+    pub tab_rename_open: bool,
 
     // Visible row indices; the floating card's top is in logical points.
     #[initial(-1)]

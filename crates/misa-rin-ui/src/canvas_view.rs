@@ -62,7 +62,8 @@ pub fn canvas_stage(app: misarin::Client, #[session] draft: StudioDraft) -> impl
                         || draft.command_palette_open
                         || draft.palette_dialog_open
                         || draft.tablet_diag_open
-                        || draft.layer_rename_open,
+                        || draft.layer_rename_open
+                        || draft.tab_rename_open,
                 )
 
                 NativeAction(

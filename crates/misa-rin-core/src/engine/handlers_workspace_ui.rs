@@ -9,6 +9,7 @@ use crate::document::LiveDocument;
 use crate::{mem_images, native_bridge};
 use bern::CommandError;
 use misa_rin_formats::export::encode_png_rgba;
+use misa_rin_formats::rin::now_micros;
 use misa_rin_protocol::misarin::{
     DialogKind, NewCanvasCategory, PreferenceItemId, PreferencesTab, ShortcutPreset,
     WorkspaceCommands as _, WorkspaceLayout,
@@ -283,6 +284,32 @@ impl MisaRinEngine {
             if let Some(new_idx) = core.documents.iter().position(|d| d.id == active_id) {
                 core.active_doc_index = new_idx;
             }
+            Ok(())
+        })
+    }
+
+    pub(super) fn cmd_rename_tab(
+        &mut self,
+        tab_id: String,
+        title: String,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let Some(doc) = core.documents.iter_mut().find(|d| d.id == tab_id) else {
+                return Err(CommandError::new("not_found", "未找到画布标签"));
+            };
+            let trimmed = title.trim();
+            if trimmed.is_empty() {
+                return Err(CommandError::invalid_params(
+                    "document title cannot be empty",
+                ));
+            }
+            if doc.title == trimmed {
+                return Ok(());
+            }
+            doc.title = trimmed.to_string();
+            doc.revision = doc.revision.saturating_add(1);
+            doc.updated_at_micros = now_micros();
+            doc.dirty = true;
             Ok(())
         })
     }

@@ -82,6 +82,10 @@ impl misarin::WorkspaceCommands for MisaRinEngine {
         self.cmd_reorder_tabs(from_index, to_index)
     }
 
+    fn rename_tab(&mut self, tab_id: String, title: String) -> Result<(), CommandError> {
+        self.cmd_rename_tab(tab_id, title)
+    }
+
     fn set_workspace_layout(&mut self, layout: WorkspaceLayout) -> Result<(), CommandError> {
         self.cmd_set_workspace_layout(layout)
     }

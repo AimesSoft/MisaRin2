@@ -292,9 +292,16 @@ impl MisaRinEngine {
     }
 
     pub(super) fn cmd_refresh_clipboard_state(&mut self) -> Result<(), CommandError> {
-        let changed = {
+        let probe = {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            guard.refresh_os_clipboard_image_flag(true)
+            guard.begin_os_clipboard_image_probe(true)
+        };
+        let changed = if probe {
+            let result = bern::platform::has_clipboard_image();
+            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            guard.apply_os_clipboard_image_probe(result)
+        } else {
+            false
         };
         if changed {
             let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());

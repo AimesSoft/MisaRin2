@@ -158,7 +158,6 @@ impl TimelapseRuntime {
         let config = self.render_config();
         let duration_preset = self.duration_preset.clone();
         let filter_undo = self.filter_undo;
-        let host_fonts = bern::platform::system_fonts().unwrap_or_default();
 
         self.preview_playing = false;
         self.exporting = true;
@@ -209,6 +208,9 @@ impl TimelapseRuntime {
                         Err(e) => return Err(format!("读取过程元数据流失败: {e}")),
                     };
 
+                    // Query platform fonts from this worker, not under the core
+                    // lock held by the caller that started the export.
+                    let host_fonts = bern::platform::system_fonts().unwrap_or_default();
                     let mut text_engine = TextEngine::new_with_system_fonts();
                     if !host_fonts.is_empty() {
                         let _ = crate::core_state::merge_platform_system_fonts(

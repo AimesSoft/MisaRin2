@@ -17,7 +17,15 @@ impl CoreState {
     /// Re-query `bern::platform::system_fonts()` (merged with `fontdb` fallback)
     /// and update `text_tool.available_fonts`, `cached_font_items`, and `system_font_paths`.
     pub fn refresh_system_fonts(&mut self) {
-        let (families, paths) = discover_system_fonts(&mut self.text_engine);
+        let host_fonts = bern::platform::system_fonts().unwrap_or_default();
+        self.refresh_system_fonts_with_host(host_fonts);
+    }
+
+    /// Apply a pre-fetched platform font list. Callers that already hold the
+    /// core lock should fetch `bern::platform::system_fonts()` while unlocked
+    /// and call this method, avoiding a UI-thread round trip under the lock.
+    pub fn refresh_system_fonts_with_host(&mut self, host_fonts: Vec<bern::platform::SystemFont>) {
+        let (families, paths) = merge_system_fonts(&mut self.text_engine, host_fonts);
         self.system_font_paths = paths;
         self.cached_font_items = families
             .iter()

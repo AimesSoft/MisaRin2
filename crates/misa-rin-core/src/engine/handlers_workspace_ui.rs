@@ -546,12 +546,18 @@ impl MisaRinEngine {
                         None
                     };
                     let rendered = rendered_rev.map(|vp_rev| (vp_rev, png));
+                    // Fetch host fonts without holding the core lock: the Qt
+                    // bridge answers this synchronously on the UI thread.
+                    let host_fonts =
+                        need_fonts.then(|| bern::platform::system_fonts().unwrap_or_default());
                     let mut should_wake = false;
                     {
                         let mut guard =
                             core_arc.lock().unwrap_or_else(|poison| poison.into_inner());
-                        if need_fonts && guard.system_font_paths.is_empty() {
-                            guard.refresh_system_fonts();
+                        if let Some(host_fonts) = host_fonts
+                            && guard.system_font_paths.is_empty()
+                        {
+                            guard.refresh_system_fonts_with_host(host_fonts);
                             guard.bridge_mutated = true;
                             should_wake = true;
                         }

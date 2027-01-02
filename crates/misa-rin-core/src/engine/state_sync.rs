@@ -417,6 +417,18 @@ impl misarin::Engine for MisaRinEngine {
         let mut actions_pixels_changed = false;
         let mut actions_overlay_changed = false;
         let mut actions_viewport_changed = false;
+        // The clipboard probe calls into the Qt platform host, which services
+        // clipboard access synchronously on the UI thread. Do it before taking
+        // the core lock so a UI pointer/hover event waiting on this lock can
+        // still return to the event loop and complete the platform request.
+        let clipboard_probe = {
+            let mut guard = self
+                .inner
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            guard.begin_os_clipboard_image_probe(false)
+        };
+        let clipboard_probe_result = clipboard_probe.then(bern::platform::has_clipboard_image);
         {
             let mut guard = self
                 .inner
@@ -438,7 +450,9 @@ impl misarin::Engine for MisaRinEngine {
                 changed = true;
             }
 
-            if guard.refresh_os_clipboard_image_flag(false) {
+            if let Some(result) = clipboard_probe_result
+                && guard.apply_os_clipboard_image_probe(result)
+            {
                 changed = true;
             }
 

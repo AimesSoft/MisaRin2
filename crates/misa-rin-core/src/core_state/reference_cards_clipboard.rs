@@ -348,13 +348,19 @@ impl CoreState {
         }
     }
 
-    /// Lightweight metadata-only probe of the OS system clipboard (no image decode,
-    /// no iOS/Android paste prompt). Returns `true` when effective clipboard visibility changed.
-    pub fn refresh_os_clipboard_image_flag(&mut self, force: bool) -> bool {
+    /// Start a metadata-only OS clipboard probe if the throttle allows it.
+    ///
+    /// Call this while holding the core lock, release the lock, then call
+    /// `bern::platform::has_clipboard_image()` and feed the result to
+    /// [`Self::apply_os_clipboard_image_probe`]. The Qt backend services this
+    /// request synchronously on the UI thread, so calling the platform bridge
+    /// while still holding the core lock can deadlock against a UI event that
+    /// needs the same lock.
+    pub fn begin_os_clipboard_image_probe(&mut self, force: bool) -> bool {
         #[cfg(target_family = "wasm")]
         {
             let _ = force;
-            return false;
+            false
         }
         #[cfg(not(target_family = "wasm"))]
         {
@@ -363,9 +369,26 @@ impl CoreState {
                 return false;
             }
             self.last_clipboard_probe_ms = now_ms;
-            let prev_effective = self.effective_has_clipboard_image();
-            match bern::platform::has_clipboard_image() {
+            true
+        }
+    }
+
+    /// Apply the result of a previously started OS clipboard probe. Returns
+    /// `true` when effective clipboard visibility changed.
+    pub fn apply_os_clipboard_image_probe(
+        &mut self,
+        result: Result<bool, bern::CommandError>,
+    ) -> bool {
+        #[cfg(target_family = "wasm")]
+        {
+            let _ = result;
+            false
+        }
+        #[cfg(not(target_family = "wasm"))]
+        {
+            match result {
                 Ok(has) => {
+                    let prev_effective = self.effective_has_clipboard_image();
                     self.os_clipboard_probe_available = true;
                     let became_available = !self.has_os_clipboard_image && has;
                     self.has_os_clipboard_image = has;
@@ -377,6 +400,19 @@ impl CoreState {
                 Err(_) => false,
             }
         }
+    }
+
+    /// Lightweight metadata-only probe of the OS system clipboard (no image decode,
+    /// no iOS/Android paste prompt). Returns `true` when effective clipboard visibility changed.
+    ///
+    /// Prefer `begin_os_clipboard_image_probe` + `apply_os_clipboard_image_probe`
+    /// when the caller owns the core lock so the platform call runs unlocked.
+    pub fn refresh_os_clipboard_image_flag(&mut self, force: bool) -> bool {
+        if !self.begin_os_clipboard_image_probe(force) {
+            return false;
+        }
+        let result = bern::platform::has_clipboard_image();
+        self.apply_os_clipboard_image_probe(result)
     }
 
     /// Compute placement offset `(off_x, off_y)` when pasting an image into the active document:
